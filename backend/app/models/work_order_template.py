@@ -11,78 +11,63 @@ press-brake part set. Two doors already existed and neither is a catalog:
 * **Duplicate** copies a plan onto a fresh DRAFT correctly, but you have to go
   *find* last month's work order first. There is no list of "the jobs we re-run".
 
-This row is that list. It is a NAME, a NOTE and a POINTER at the work order whose
-plan is the exemplar — nothing else. Using it calls
-``services/work_order_duplicate_service.duplicate_work_order`` against that source,
-which is the SAME copy engine ``POST /work-orders/{id}/duplicate`` uses, so a
-template can never mint a work order a duplicate could not.
+This row is that list. It is a NAME, a NOTE, a captured PLAN SNAPSHOT and a
+provenance link to the work order the plan was captured from. Using it hands the
+snapshot to ``services/work_order_duplicate_service.build_work_order_from_plan`` —
+the build half of the SAME copy engine ``POST /work-orders/{id}/duplicate`` uses — so
+a template can never mint a work order a duplicate could not.
 
-**A template is a POINTER, never a frozen plan.** That is the load-bearing choice
-here and it has consequences worth stating before someone files them as bugs:
+**A template holds its OWN copy of the plan, captured when it is saved.** That is an
+owner decision (2026-11-30) reversing the original pointer design: a catalog entry
+must not drift when somebody edits the job it came from. Before it, adding an
+operation to last month's job, soft-deleting one of its nests or cancelling a tie
+silently changed what every future click of the template produced, with the name —
+the only thing anyone reads — unchanged.
 
-* Edit the source work order — add an operation, soft-delete a nest, cancel a tie —
-  and the template's next use reflects the edit. This is intended: the exemplar IS
-  the plan, and a planner improving the master job expects the improvement to carry.
-  It is also why the list endpoint returns a LIVE plan summary read off the source
-  (operation count, nest count, open ties, work centers) rather than a stored one:
-  what the planner is shown is what they will get, with no hidden drift.
-* Delete the source work order and the template KEEPS WORKING. It is not
-  auto-removed, not hidden, and — since 2026-08-27 — not refused either: the plan is
-  read straight through the tombstone and ``…/use`` still produces a DRAFT. That is an
-  owner decision overriding the original design (*"templates need to stay even if there
-  is no work order present for it"*); a catalog entry that stops working because
-  somebody tidied up a finished job is the worse failure, since the name and the
-  one-click re-run are the curated part and an unrelated action destroyed them. Only
-  the refusal was dropped, never the signal: every read still discloses
-  ``plan.source_work_order_deleted``. Silently hiding it would be the mask trap
-  invariant 3 documents; silently deleting it destroys a name nobody asked to lose.
-* Process-sheet steps are re-snapshotted from each family's currently-RELEASED
-  revision at use time (``_resnapshot_process_sheet_steps``), so one template used
-  twice six months apart can legitimately produce two different travelers. Correct,
-  and only possible because this is a pointer.
+* ``plan_snapshot`` is the JSON form of
+  ``app.schemas.work_order_plan_snapshot.WorkOrderPlanSnapshot``: the header plan
+  fields, operations and their instructions, live laser nests (incl. the drawing
+  ``document_id`` REFERENCE) and open material ties, exactly what the duplicate copy
+  reads off the source. Nothing from the production record.
+* Only the source WORK ORDER's content is frozen. Master data is captured by id and
+  re-read at use time, so a part retired since the save still refuses (409), a tie on
+  a deleted part is still skipped and reported, and process-sheet steps are still
+  re-snapshotted from each family's currently-RELEASED revision.
+* Editing or deleting the source job changes nothing a template produces. To take a
+  newer version of the job into the template, ``POST /work-order-templates/{id}/refresh``
+  re-captures the plan from a live work order (the same one, or another) under a
+  required audit row. That verb is also the only writer of ``source_work_order_id``
+  after the save.
 
-The alternative — freezing the plan into ``work_order_template_operations`` /
-``_nests`` / ``_allocations`` — was rejected outright, and STAYS rejected. It would
-mean a SECOND copy service reimplementing every decision the 1,300-line duplicate
-service already makes (what scales with quantity, what a nest tie's ``qty_planned`` is
-derived from, which skips reach the planner and which refuse the whole call), and every
-future fix would have to be made twice or the two would drift. One copy engine, one set
-of rules.
+**One engine, not two.** The rejected alternative used to be argued here: a frozen plan
+"would need a second copy service". It does not, because the engine was SPLIT rather
+than duplicated — ``capture_work_order_plan`` reads a work order into the snapshot,
+``build_work_order_from_plan`` turns a snapshot into a DRAFT, and
+``duplicate_work_order`` is just capture-then-build. Every rule (quantity scaling,
+nest-derived quantity, tie re-derivation, skips, refusals) lives in build, once.
 
-WHY DELETION DOES NOT REOPEN THAT QUESTION — THE LOAD-BEARING FK
------------------------------------------------------------------
-"Read through the tombstone" is a complete answer, not a partial one, and the reason is
-a schema fact nobody would rediscover from the service code: ``source_work_order_id``
-below is ``nullable=False`` with a PLAIN ``ForeignKey("work_orders.id")`` and **no**
-``ON DELETE`` clause — in this model and in migration ``087`` alike. Postgres therefore
-refuses to remove a ``work_orders`` row any template still points at. So the source row
-**cannot be physically gone while the template exists**, and *"there is no work order
-present for it"* can only ever mean **soft-deleted** — a state in which every operation,
-laser nest, material tie and process-sheet step the job had is still sitting there to be
-read.
+**Legacy rows (pre-136) have a NULL snapshot.** They are captured lazily from their
+source the first time they are read by a person or used, inside that transaction,
+with a required audit row (``work_order_template_service.ensure_plan_snapshot``) — so
+no template keeps silently following its source after rollout. Until then a read
+summarises an in-memory capture, which is exactly what the backfill will store.
 
-That is what makes the frozen-plan alternative buy nothing: it would exist to survive a
-disappearance that cannot happen. One predicate dropped from one resolver covers 100% of
-the reachable cases; a snapshot table would cover the same cases with a second copy
-engine and all the drift that comes with it.
+THE SOURCE IS PROVENANCE NOW — AND THE FK STILL HOLDS IT
+---------------------------------------------------------
+``source_work_order_id`` below is ``nullable=False`` with a PLAIN
+``ForeignKey("work_orders.id")`` and **no** ``ON DELETE`` clause (migration ``087``).
+The template no longer reads the source to produce a job, but the link is kept and so
+is ``DELETE /work-orders/{id}?hard_delete=true``'s **409** while a template names the
+job, for two reasons: it is the provenance the catalog discloses ("captured from
+WO-123"), and a captured nest's ``document_id`` references the drawing row that hangs
+off that job. **Soft delete is unaffected** and changes nothing a template produces;
+``plan.source_work_order_deleted`` still discloses it.
 
-The FK guarantee used to be an ACCIDENT (a hard delete hit a ``ForeignKeyViolation`` and
-surfaced as a 500). It is now depended upon, so it is enforced legibly:
-``DELETE /work-orders/{id}?hard_delete=true`` refuses **409** naming the templates saved
-from the job, before its first mutation. **Soft delete is deliberately unaffected** —
-that is the entire point.
-
-**The invariant-3 tension, stated rather than argued away.** Invariant 3 wants an
-``is_deleted`` predicate on every read of a soft-deletable model, with four legitimate
-non-filterers: delete, restore, a duplicate probe, and a HISTORICAL RECORD. A template's
-source is the historical-record shape — the template permanently names the job it was
-saved from, and the FK above means it owns that row for the row's whole life. The
-counter-argument is real and is not waved off: minting a NEW work order from a deleted
-plan is closer to SELECTION than to reading a record, and selection is exactly what
-invariant 3 gates. It is decided rather than resolved, and the half that stays gated is
-the asymmetry that carries the decision: **saving** a template FROM a deleted work order
-is still 404 (``work_order_template_service.resolve_catalogable_work_order``). An
-already-saved template is a catalog entry; a new one is a fresh selection.
+Saving a NEW template (and refreshing one) still requires a LIVE source — selection
+keeps invariant 3's tombstone filter
+(``work_order_template_service.resolve_catalogable_work_order``). The only read that
+goes through a tombstone is the legacy backfill above, which captures the job the
+template already named.
 
 WHY THIS IS NOT A SECOND WORK-ORDER TABLE
 ------------------------------------------
@@ -112,19 +97,12 @@ Two consequences are deliberate:
 * **The unique name index is PARTIAL — live rows only.** Deleting "Miratech nest
   group" frees the name immediately. An unconditional constraint would burn the
   name forever and force the planner to invent "Miratech nest group 2".
-* **There is no restore verb, on purpose.** A template holds no information that
-  cannot be reproduced in one click: re-open the source work order and press "Save
-  as template" again, and the result is identical, because the plan was never in
-  here. **One narrow case now escapes that argument and is recorded rather than
-  patched**: if the source work order has been soft-deleted, "Save as template" is
-  404 (the selection half keeps its filter, above), so deleting such a template
-  cannot be undone from the UI — restore the work order first, then re-save. It is a
-  two-step recovery rather than a lost one, and nobody has asked for a restore verb;
-  revisit if that changes. The tombstone exists so nothing is physically destroyed
-  (invariant 3's letter) — not because the row needs an undo path, and not to keep
-  audit rows
-  readable: ``_live_template_or_404`` 404s a deleted template anyway, and every
-  audit row already carries the name verbatim in ``resource_identifier`` and
+* **There is no restore verb, on purpose.** Since the plan is now stored here, a
+  deleted template's captured plan is no longer reproducible by re-saving if the
+  source job has changed since — re-saving captures the job as it is NOW. Nobody has
+  asked for a restore verb; revisit if that changes. The tombstone keeps the row (and
+  its snapshot) physically present (invariant 3's letter), and every audit row
+  carries the name verbatim in ``resource_identifier`` and
   ``extra_data.template_name``.
 
 THIS ROW IS NOT THE AUDIT RECORD
@@ -141,7 +119,7 @@ See ``app/services/work_order_template_service.py`` for the rules,
 
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import JSON, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, text
 
 from app.db.database import Base
 from app.db.mixins import SoftDeleteMixin, TenantMixin
@@ -168,7 +146,7 @@ UNIQUE_LIVE_NAME_INDEX = "uq_work_order_templates_company_name_live"
 
 
 class WorkOrderTemplate(Base, SoftDeleteMixin, TenantMixin):
-    """A named plan the shop re-runs: a pointer at the work order that exemplifies it."""
+    """A named plan the shop re-runs: a captured copy of a work order's plan."""
 
     __tablename__ = "work_order_templates"
     __table_args__ = (
@@ -203,19 +181,10 @@ class WorkOrderTemplate(Base, SoftDeleteMixin, TenantMixin):
     # Free text: "the Miratech housing set — run 3 sheets unless Ken says otherwise".
     notes = Column(Text, nullable=True)
 
-    # THE POINTER. Not nullable: a template with no exemplar has no plan, and there
-    # is nothing sensible for the use endpoint to copy.
-    #
-    # The NOT NULL + plain FK + no ``ON DELETE`` combination is LOAD-BEARING, not
-    # incidental — see "WHY DELETION DOES NOT REOPEN THAT QUESTION" above. It is what
-    # guarantees the referenced row cannot be physically removed while this template
-    # exists, so a source that is "gone" is always merely tombstoned and its plan is
-    # always still readable. ``work_order_template_service.resolve_source_work_order``
-    # therefore deliberately carries NO ``is_deleted`` filter (the invariant-3
-    # historical-record exception, argued above), while
-    # ``resolve_catalogable_work_order`` — the SELECTION half, used when saving a NEW
-    # template — keeps it. Don't add an ``ON DELETE`` here, and don't "restore
-    # consistency" by putting the filter back on the read-through resolver.
+    # PROVENANCE: the work order the current plan snapshot was captured from. Not
+    # nullable, plain FK, no ``ON DELETE`` — see "THE SOURCE IS PROVENANCE NOW" above for
+    # why the link (and the hard-delete refusal it implies) is kept. Moved only by the
+    # refresh verb, which re-captures the plan in the same write.
     source_work_order_id = Column(Integer, ForeignKey("work_orders.id"), nullable=False, index=True)
 
     # A PREFILL, not a stored plan number. ``POST /work-order-templates/{id}/use``
@@ -227,6 +196,18 @@ class WorkOrderTemplate(Base, SoftDeleteMixin, TenantMixin):
     # the source ran" is a legitimate answer and is what the use path falls back to.
     default_quantity = Column(Float, nullable=True)
 
+    # THE PLAN, captured at save / refresh: ``WorkOrderPlanSnapshot.model_dump(mode="json")``.
+    # Plain ``JSON`` like every other JSON column in this schema (``json`` on Postgres,
+    # TEXT-backed on SQLite). NULL only on a pre-136 row awaiting its lazy backfill
+    # (module docstring) — never written NULL by any verb.
+    plan_snapshot = Column(JSON, nullable=True)
+    # When ``plan_snapshot`` was captured (naive UTC). Mirrors the snapshot's own
+    # ``captured_at``; a column so the catalog can show it without parsing the JSON.
+    plan_captured_at = Column(DateTime, nullable=True)
+    # ``WorkOrderPlanSnapshot.schema_version`` of the stored snapshot, so a future
+    # schema change can find the rows it must upgrade with a plain WHERE.
+    plan_snapshot_version = Column(Integer, nullable=True)
+
     # Hand-rolled rather than ``TimestampMixin``, matching ``WorkOrder`` itself: the
     # mixin's tz-aware columns with ``server_default='now()'`` are not what the rest
     # of this table's neighbourhood uses, and mixing the two shapes is how a schema
@@ -236,7 +217,7 @@ class WorkOrderTemplate(Base, SoftDeleteMixin, TenantMixin):
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     # Deliberately NO ``relationship()`` to the source work order. Nothing reads one:
-    # the plan summary is built from BATCHED queries in
+    # the catalog's provenance read is BATCHED in
     # ``work_order_template_service.plan_summaries_for`` precisely so a catalog page
     # costs a bounded number of round trips, and a lazy relationship sitting here is an
     # invitation to write the per-row version that reintroduces the N+1.

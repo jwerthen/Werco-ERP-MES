@@ -6,6 +6,24 @@ re-paying the extraction cost and re-confirming every row, so this copies the
 PLAN (header, operations, nests, material ties) onto a fresh DRAFT work order and
 leaves the PRODUCTION RECORD behind.
 
+One engine, two halves: capture and build
+-----------------------------------------
+The copy is split (owner decision 2026-11-30) so a work order template can hold its OWN
+copy of a plan without a second copy implementation:
+
+* :func:`capture_work_order_plan` reads a source work order into a
+  ``WorkOrderPlanSnapshot`` (``app/schemas/work_order_plan_snapshot.py``) — exactly what
+  the copy reads off the source, nothing from the production record. Reads only.
+* :func:`build_work_order_from_plan` turns a snapshot plus the caller's quantity / due
+  date into a new DRAFT work order. EVERY rule below lives here and runs against LIVE
+  master data — the produced part's retirement, each tie's part (deleted / not
+  tieable / unit of measure), each component part (prefix re-mint), each process-sheet
+  family's currently-released revision. It never reads the source work order row.
+* :func:`duplicate_work_order` is capture-then-build in one call; a template stores the
+  capture and calls build on every use. Same rules, one implementation — a new rule
+  goes in build (or, if it is about what the source job says, in capture), never in a
+  caller.
+
 The rule that decides every field
 ---------------------------------
 **Instructions carry; the production record does not.** Anything that describes
@@ -78,7 +96,9 @@ work order, so the operator preview works on the duplicate exactly as on the sou
 
 **The Document row still belongs to the source work order.** Deleting the source's
 drawing (or the source work order, if that ever cascades to its documents) breaks
-the duplicate's preview. Copying the blob was rejected as the alternative: it
+the duplicate's preview — and a template's stored plan carries the same reference,
+which is one reason ``DELETE /work-orders/{id}?hard_delete=true`` still refuses while a
+template names the job. Copying the blob was rejected as the alternative: it
 doubles storage per duplicate for a byte-identical PDF and creates a second
 document number for one drawing, which is worse for traceability than a shared
 reference.
@@ -119,7 +139,8 @@ it carries its material demand, no shortage shows, and stock is never deducted.
 Tenancy, audit, atomicity
 -------------------------
 Every read here is company-scoped through ``tenant_query`` (invariant 1) — the
-caller resolves the source work order the same way. Nothing commits: the work
+caller resolves the source work order the same way, and build re-scopes every master-data
+read to the caller's company, so a stored plan can never pull another tenant's rows. Nothing commits: the work
 order, its operations, their process-sheet step snapshots, the nest package, the
 nests, the material ties and every ``audit_log`` row are flushed into ONE unit of
 work that the CALLER commits, so a partial duplicate (a header with no nests, or
@@ -130,11 +151,11 @@ operations with no snapshot steps) cannot survive a failure mid-copy.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
-from typing import Optional
+from datetime import date, datetime
+from typing import Optional, Union
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.db.tenant_filter import tenant_query
 from app.models.laser_nest import LaserNest, LaserNestPackage
@@ -142,8 +163,14 @@ from app.models.part import Part
 from app.models.part_number_alias import normalize_alias_key
 from app.models.process_sheet import WOOperationStep
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
-from app.models.work_order_material import AllocationStatus, WorkOrderMaterialAllocation
+from app.models.work_order_material import AllocationSource, AllocationStatus, WorkOrderMaterialAllocation
 from app.schemas.work_order import WorkOrderDuplicateSkippedAllocation, WorkOrderDuplicateSkippedOperation
+from app.schemas.work_order_plan_snapshot import (
+    PlanLaserNest,
+    PlanMaterialTie,
+    PlanOperation,
+    WorkOrderPlanSnapshot,
+)
 from app.services import process_sheet_service
 from app.services.audit_service import AuditService
 
@@ -235,6 +262,12 @@ def duplicate_work_order(
 ) -> DuplicateResult:
     """Copy ``source``'s plan onto a new DRAFT work order in the same company.
 
+    Capture-then-build: :func:`capture_work_order_plan` reads the source's plan, and
+    :func:`build_work_order_from_plan` creates the new work order from it. The two
+    halves are the ONE copy engine; this function is the in-memory composition of
+    them, and a work order template is the same composition with the snapshot stored
+    in between.
+
     ``source`` must already be resolved company-scoped and non-deleted by the caller
     (the endpoint answers a miss with 404). Everything this function reads is
     re-scoped to ``company_id`` anyway — a duplicate that pulled another tenant's
@@ -247,6 +280,121 @@ def duplicate_work_order(
 
     Flushes but never commits. Wrap the call in ``atomic_transaction(db)``.
     """
+    plan = capture_work_order_plan(db, source=source, company_id=company_id)
+    return build_work_order_from_plan(
+        db,
+        plan=plan,
+        quantity_ordered=quantity_ordered,
+        due_date=due_date,
+        company_id=company_id,
+        user_id=user_id,
+        audit=audit,
+    )
+
+
+def capture_work_order_plan(db: Session, *, source: WorkOrder, company_id: int) -> WorkOrderPlanSnapshot:
+    """Read ``source``'s PLAN into a snapshot. Reads only; writes nothing.
+
+    Captures exactly what the build half copies off the source work order — the header
+    plan fields, every operation's instructions, the LIVE laser nests and the OPEN
+    material ties — and nothing from the production record (module docstring: the
+    instructions carry, the record does not). Master data is captured by id only and
+    re-read at build time; see ``app.schemas.work_order_plan_snapshot``.
+
+    Every read is scoped to ``company_id`` (invariant 1). The source WORK ORDER itself is
+    NOT filtered for ``is_deleted``: the caller decides whether a tombstoned job may be
+    captured (``resolve_catalogable_work_order`` refuses one for a NEW template; a
+    legacy template's lazy backfill reads through it — see the template service).
+    Laser nests ARE filtered (invariant 3): a soft-deleted nest is never captured, and
+    an operation whose only nest is dead is captured flagged ``laser_nest_deleted`` so
+    build can skip it with a reason.
+    """
+    nest_backing = _laser_nest_backing(db, source=source, company_id=company_id)
+
+    source_operations = (
+        tenant_query(db, WorkOrderOperation, company_id)
+        .filter(WorkOrderOperation.work_order_id == source.id)
+        .order_by(WorkOrderOperation.sequence, WorkOrderOperation.id)
+        .all()
+    )
+    sheet_ids = _capture_process_sheet_ids(
+        db, operation_ids=[operation.id for operation in source_operations], company_id=company_id
+    )
+    operations = [
+        PlanOperation(
+            source_operation_id=operation.id,
+            sequence=operation.sequence,
+            operation_number=operation.operation_number,
+            name=operation.name,
+            description=operation.description,
+            operation_group=operation.operation_group,
+            setup_instructions=operation.setup_instructions,
+            run_instructions=operation.run_instructions,
+            work_center_id=operation.work_center_id,
+            component_part_id=operation.component_part_id,
+            component_quantity=operation.component_quantity,
+            setup_time_hours=operation.setup_time_hours,
+            run_time_hours=operation.run_time_hours,
+            run_time_per_piece=operation.run_time_per_piece,
+            requires_inspection=operation.requires_inspection,
+            inspection_type=operation.inspection_type,
+            process_sheet_source_sheet_id=sheet_ids.get(operation.id),
+            nest_backed=operation.id in nest_backing.nest_backed_operation_ids,
+            laser_nest_deleted=operation.id in nest_backing.deleted_only_operation_ids,
+        )
+        for operation in source_operations
+    ]
+
+    nests, package_name = _capture_laser_nests(db, source=source, company_id=company_id)
+    ties = _capture_material_ties(db, source=source, company_id=company_id)
+
+    return WorkOrderPlanSnapshot(
+        captured_at=datetime.utcnow(),
+        source_work_order_id=source.id,
+        source_work_order_number=source.work_order_number,
+        part_id=source.part_id,
+        work_order_type=getattr(source.work_order_type, "value", source.work_order_type),
+        quantity_ordered=float(source.quantity_ordered or 0.0),
+        priority=source.priority,
+        customer_name=source.customer_name,
+        customer_po=source.customer_po,
+        po_line_item=source.po_line_item,
+        po_date=source.po_date,
+        sales_order_id=source.sales_order_id,
+        notes=source.notes,
+        special_instructions=source.special_instructions,
+        sequential_operations=bool(source.sequential_operations),
+        estimated_hours=source.estimated_hours,
+        estimated_cost=source.estimated_cost,
+        operations=operations,
+        laser_nests=nests,
+        laser_nest_package_name=package_name,
+        material_ties=ties,
+    )
+
+
+def build_work_order_from_plan(
+    db: Session,
+    *,
+    plan: WorkOrderPlanSnapshot,
+    quantity_ordered: float,
+    due_date: Optional[date],
+    company_id: int,
+    user_id: int,
+    audit: AuditService,
+) -> DuplicateResult:
+    """Create a new DRAFT work order from a captured plan. The rules live HERE.
+
+    Every refusal, skip, rescale and re-snapshot this module documents is applied by
+    this function, against LIVE master data at the moment it runs: the produced part
+    (retired → 409), each tie's part (deleted / not tieable → skip, unit of measure
+    re-snapshotted), each component part (prefix re-mint), each process-sheet family
+    (currently-released revision, or 409). Only the source WORK ORDER's content is
+    frozen in ``plan`` — and this function never reads the source work order row, so it
+    builds identically whether that job is live, soft-deleted or since edited.
+
+    Flushes but never commits. Wrap the call in ``atomic_transaction(db)``.
+    """
     # Local import: ``generate_work_order_number`` lives in the work-orders ENDPOINT
     # module, which imports this service at load time. Importing it at module scope
     # would close the cycle. Same precedent as ``laser_nest_service._create_nest_document``
@@ -255,13 +403,11 @@ def duplicate_work_order(
 
     # Refusal gate first, before a single row is written: a duplicate must not be able
     # to put a retired part back into production.
-    _assert_source_part_available(db, source=source, company_id=company_id)
-
-    nest_backing = _laser_nest_backing(db, source=source, company_id=company_id)
+    _assert_plan_part_available(db, plan=plan, company_id=company_id)
 
     new_work_order = _copy_header(
         db,
-        source=source,
+        plan=plan,
         quantity_ordered=quantity_ordered,
         due_date=due_date,
         company_id=company_id,
@@ -271,19 +417,23 @@ def duplicate_work_order(
 
     operation_map, skipped_operations = _copy_operations(
         db,
-        source=source,
+        plan=plan,
         new_work_order=new_work_order,
         company_id=company_id,
-        skip_operation_ids=nest_backing.deleted_only_operation_ids,
     )
 
     # Re-snapshot the traveler BEFORE the nests and ties, so the 409 for an unreleasable
     # sheet family lands as early as the create path's does.
-    process_sheet_snapshot = _resnapshot_process_sheet_steps(db, operation_map=operation_map, company_id=company_id)
+    process_sheet_snapshot = _resnapshot_process_sheet_steps(
+        db, plan=plan, operation_map=operation_map, company_id=company_id
+    )
 
-    package, nests, planned_runs_by_source_operation = _copy_laser_nests(
+    package, nests, planned_runs_by_source_operation = _build_laser_nests(
         db,
-        source=source,
+        nests=plan.laser_nests,
+        package_name=plan.laser_nest_package_name,
+        source_work_order_id=plan.source_work_order_id,
+        source_work_order_number=plan.source_work_order_number,
         new_work_order=new_work_order,
         operation_map=operation_map,
         company_id=company_id,
@@ -313,17 +463,16 @@ def duplicate_work_order(
     quantity_ratio = _scale_quantity_derived_plan(
         new_work_order,
         operation_map,
-        source_quantity=float(source.quantity_ordered or 0),
+        source_quantity=float(plan.quantity_ordered or 0),
         new_quantity=effective_quantity,
         quantity_is_derived=bool(nests),
     )
 
     allocations, skipped = _copy_material_allocations(
         db,
-        source=source,
+        plan=plan,
         new_work_order=new_work_order,
         operation_map=operation_map,
-        nest_backed_operation_ids=nest_backing.nest_backed_operation_ids,
         planned_runs_by_source_operation=planned_runs_by_source_operation,
         quantity_ratio=quantity_ratio,
         company_id=company_id,
@@ -345,17 +494,18 @@ def duplicate_work_order(
     # Lineage on the tamper-evident chain (invariant 2). The source work order's id AND
     # number are recorded so an auditor reading the new job can see it was DERIVED from
     # another one — the row on the new WO is the only place that fact exists, since the
-    # duplicate carries no FK back to its source.
+    # duplicate carries no FK back to its source. Both come from the PLAN, i.e. the job
+    # as it stood when the plan was captured.
     audit.log_create(
         resource_type="work_order",
         resource_id=new_work_order.id,
         resource_identifier=new_work_order.work_order_number,
         new_values=new_work_order,
-        description=(f"Duplicated work order {source.work_order_number} as {new_work_order.work_order_number}"),
+        description=(f"Duplicated work order {plan.source_work_order_number} as {new_work_order.work_order_number}"),
         extra_data={
             "source": "work_order_duplicate",
-            "source_work_order_id": source.id,
-            "source_work_order_number": source.work_order_number,
+            "source_work_order_id": plan.source_work_order_id,
+            "source_work_order_number": plan.source_work_order_number,
             "part_id": new_work_order.part_id,
             "quantity": float(new_work_order.quantity_ordered),
             # Recorded only when the two differ, i.e. a nest-bearing WO whose
@@ -388,8 +538,11 @@ def duplicate_work_order(
     return result
 
 
-def _assert_source_part_available(db: Session, *, source: WorkOrder, company_id: int) -> None:
-    """Refuse (409) to duplicate a work order whose produced part has been retired.
+def _assert_plan_part_available(db: Session, *, plan: WorkOrderPlanSnapshot, company_id: int) -> None:
+    """Refuse (409) to build a work order whose produced part has been retired.
+
+    Judged against the LIVE part row, never the plan: a part retired after a template
+    captured its plan still refuses, exactly as a duplicate of the live source would.
 
     ``POST /work-orders`` has the same gap today — it resolves the part by id without a
     soft-delete predicate — so this is not fixing a regression, it is refusing to make
@@ -402,21 +555,21 @@ def _assert_source_part_available(db: Session, *, source: WorkOrder, company_id:
     ``_copy_material_allocations`` skips ties whose part is gone; refusing the tie's part
     while blindly copying the PRODUCED part would be the service contradicting itself.
 
-    Part-less sources (standalone laser-cutting nest WOs) are a no-op here: the
+    Part-less plans (standalone laser-cutting nest WOs) are a no-op here: the
     ``ck_work_orders_part_required_unless_laser`` CHECK is what makes ``part_id IS NULL``
     legal for them, and there is no part to retire.
     """
-    if source.part_id is None:
+    if plan.part_id is None:
         return
-    part = tenant_query(db, Part, company_id).filter(Part.id == source.part_id).first()
+    part = tenant_query(db, Part, company_id).filter(Part.id == plan.part_id).first()
     if part is not None and not getattr(part, "is_deleted", False):
         return
 
-    identifier = part.part_number if part is not None else f"id {source.part_id}"
+    identifier = part.part_number if part is not None else f"id {plan.part_id}"
     raise HTTPException(
         status_code=409,
         detail=(
-            f"Cannot duplicate work order {source.work_order_number}: its part {identifier} has been deleted. "
+            f"Cannot duplicate work order {plan.source_work_order_number}: its part {identifier} has been deleted. "
             "Restore the part, or create a new work order against a current part."
         ),
     )
@@ -458,9 +611,34 @@ def _laser_nest_backing(db: Session, *, source: WorkOrder, company_id: int) -> _
     )
 
 
+def _capture_process_sheet_ids(db: Session, *, operation_ids: list[int], company_id: int) -> dict[int, int]:
+    """``{source_operation_id: source_sheet_id}`` — the sheet each operation's steps came from.
+
+    ``WorkOrderOperation`` carries no ``process_sheet_id``, so the sheet FAMILY is
+    resolved through the operation's own ``wo_operation_steps.source_sheet_id``. One id
+    per operation: the snapshot writes every step of ONE resolved sheet onto an
+    operation, so the lowest ``(sequence, id)`` step's sheet id identifies the family
+    unambiguously. Operations with no snapshot steps contribute no entry — they had no
+    sheet attached. This is the CAPTURE half of ``_resnapshot_process_sheet_steps``.
+    """
+    if not operation_ids:
+        return {}
+    steps = (
+        tenant_query(db, WOOperationStep, company_id)
+        .filter(WOOperationStep.work_order_operation_id.in_(operation_ids))
+        .order_by(WOOperationStep.work_order_operation_id, WOOperationStep.sequence, WOOperationStep.id)
+        .all()
+    )
+    sheet_id_by_source_operation: dict[int, int] = {}
+    for step in steps:
+        sheet_id_by_source_operation.setdefault(step.work_order_operation_id, step.source_sheet_id)
+    return sheet_id_by_source_operation
+
+
 def _resnapshot_process_sheet_steps(
     db: Session,
     *,
+    plan: WorkOrderPlanSnapshot,
     operation_map: dict[int, WorkOrderOperation],
     company_id: int,
 ) -> list[dict]:
@@ -504,23 +682,16 @@ def _resnapshot_process_sheet_steps(
     if not operation_map:
         return []
 
-    steps = (
-        tenant_query(db, WOOperationStep, company_id)
-        .filter(WOOperationStep.work_order_operation_id.in_(list(operation_map)))
-        .order_by(WOOperationStep.work_order_operation_id, WOOperationStep.sequence, WOOperationStep.id)
-        .all()
-    )
-    if not steps:
-        return []
-
-    sheet_id_by_source_operation: dict[int, int] = {}
-    for step in steps:
-        sheet_id_by_source_operation.setdefault(step.work_order_operation_id, step.source_sheet_id)
-
+    # The sheet ids were captured with the plan (``_capture_process_sheet_ids``); the
+    # REVISION is resolved now, by the shared seam. Ordered by source operation id, the
+    # order the pre-split read produced, so the audit summary reads the same.
     pairs: list[tuple[WorkOrderOperation, Optional[int]]] = [
-        (operation_map[source_operation_id], sheet_id)
-        for source_operation_id, sheet_id in sheet_id_by_source_operation.items()
+        (operation_map[operation.source_operation_id], operation.process_sheet_source_sheet_id)
+        for operation in sorted(plan.operations, key=lambda captured: captured.source_operation_id)
+        if operation.source_operation_id in operation_map and operation.process_sheet_source_sheet_id is not None
     ]
+    if not pairs:
+        return []
     return process_sheet_service.snapshot_steps_for_work_order(db, company_id, pairs)
 
 
@@ -634,7 +805,7 @@ def _scale_quantity_derived_plan(
 def _copy_header(
     db: Session,
     *,
-    source: WorkOrder,
+    plan: WorkOrderPlanSnapshot,
     quantity_ordered: float,
     due_date: Optional[date],
     company_id: int,
@@ -673,31 +844,31 @@ def _copy_header(
     new_work_order = WorkOrder(
         company_id=company_id,
         work_order_number=work_order_number,
-        part_id=source.part_id,
-        work_order_type=source.work_order_type,
+        part_id=plan.part_id,
+        work_order_type=plan.work_order_type,
         quantity_ordered=float(quantity_ordered),
         due_date=due_date,
         status=WorkOrderStatus.DRAFT,
-        priority=source.priority,
-        customer_name=source.customer_name,
-        customer_po=source.customer_po,
-        po_line_item=source.po_line_item,
-        po_date=source.po_date,
-        sales_order_id=source.sales_order_id,
-        notes=source.notes,
-        special_instructions=source.special_instructions,
+        priority=plan.priority,
+        customer_name=plan.customer_name,
+        customer_po=plan.customer_po,
+        po_line_item=plan.po_line_item,
+        po_date=plan.po_date,
+        sales_order_id=plan.sales_order_id,
+        notes=plan.notes,
+        special_instructions=plan.special_instructions,
         # How this job's operations unlock is PLAN, not record: re-running the same weld
         # assembly must re-run it in the same order. Copied explicitly rather than left
         # to the column default, which is the OPPOSITE value for a pooled source -- a
         # duplicated batch/pool work order would otherwise come back as a sequenced
         # routing and show the floor one item of eighteen.
-        sequential_operations=bool(source.sequential_operations),
+        sequential_operations=bool(plan.sequential_operations),
         # Estimates are part of the PLAN (what this job is expected to take), so they
         # carry; the actuals beside them are the record and do not. Both are stated at
         # the SOURCE's quantity, so ``_scale_quantity_derived_plan`` rescales them once
         # the duplicate's effective quantity is known.
-        estimated_hours=source.estimated_hours or 0.0,
-        estimated_cost=source.estimated_cost or 0.0,
+        estimated_hours=plan.estimated_hours or 0.0,
+        estimated_cost=plan.estimated_cost or 0.0,
         created_by=user_id,
     )
     db.add(new_work_order)
@@ -739,9 +910,16 @@ def _remint_component_prefix(operation: WorkOrderOperation, company_id: int, db:
     change what the operation is for. The closer precedent is laser-nest descriptors,
     which this same service deliberately re-canonicalizes on the way across so a
     duplicate cannot re-inject a legacy spelling.
+
+    The build half calls :func:`_remint_name` directly with the plan's captured name and
+    the LIVE component part; this wrapper keeps the operation-shaped entry point.
     """
-    name = operation.name or ""
-    component = operation.component_part
+    return _remint_name(operation.name, operation.component_part, company_id, db)
+
+
+def _remint_name(name: Optional[str], component: Optional[Part], company_id: int, db: Session) -> str:
+    """The rule behind :func:`_remint_component_prefix`, over a name and a live component part."""
+    name = name or ""
     if not component or " - " not in name:
         return name
 
@@ -766,19 +944,19 @@ def _remint_component_prefix(operation: WorkOrderOperation, company_id: int, db:
 def _copy_operations(
     db: Session,
     *,
-    source: WorkOrder,
+    plan: WorkOrderPlanSnapshot,
     new_work_order: WorkOrder,
     company_id: int,
-    skip_operation_ids: frozenset[int],
 ) -> tuple[dict[int, WorkOrderOperation], list[WorkOrderDuplicateSkippedOperation]]:
-    """One fresh operation per source operation. Returns ``({source_op_id: new_op}, skipped)``.
+    """One fresh operation per captured operation. Returns ``({source_op_id: new_op}, skipped)``.
 
     ``WorkOrderOperation`` carries no ``SoftDeleteMixin`` (only ``TenantMixin``), so
     there is no ``is_deleted`` predicate to apply here — every operation row on the
-    source is live by definition. That is exactly why ``skip_operation_ids`` has to be
-    passed in: an operation whose LASER NEST was soft-deleted is a dead operation wearing
-    a live row, and only the nest table knows it (see ``_LaserNestBacking``). Each skip is
-    returned with its reason for the audit row and the caller's response.
+    source is live by definition. That is exactly why capture records
+    ``PlanOperation.laser_nest_deleted``: an operation whose LASER NEST was soft-deleted
+    is a dead operation wearing a live row, and only the nest table knows it (see
+    ``_LaserNestBacking``). Each skip is returned with its reason for the audit row and
+    the caller's response.
 
     Carried (the instructions): ``sequence``, ``operation_number``, ``name``,
     ``description``, ``operation_group``, ``setup_instructions``, ``run_instructions``,
@@ -815,20 +993,19 @@ def _copy_operations(
     all the ops sharing one work center, but not one at a downstream work center).
     Birthing them READY here would put un-released work on the kiosk queue.
     """
-    source_operations = (
-        tenant_query(db, WorkOrderOperation, company_id)
-        # component_part is read by _remint_component_prefix on every row; without
-        # this it is one lazy SELECT per operation on a 40-nest package.
-        .options(selectinload(WorkOrderOperation.component_part))
-        .filter(WorkOrderOperation.work_order_id == source.id)
-        .order_by(WorkOrderOperation.sequence, WorkOrderOperation.id)
-        .all()
-    )
+    # The component parts the prefix re-mint reads, LIVE and in one batched read --
+    # otherwise one SELECT per operation on a 40-nest package.
+    component_ids = {operation.component_part_id for operation in plan.operations if operation.component_part_id}
+    components: dict[int, Part] = {}
+    if component_ids:
+        components = {
+            part.id: part for part in tenant_query(db, Part, company_id).filter(Part.id.in_(component_ids)).all()
+        }
 
     operation_map: dict[int, WorkOrderOperation] = {}
     skipped_operations: list[WorkOrderDuplicateSkippedOperation] = []
-    for operation in source_operations:
-        if operation.id in skip_operation_ids:
+    for operation in plan.operations:
+        if operation.laser_nest_deleted:
             # The nest this operation exists to run was soft-deleted. Copying it would
             # put a nest task with no nest on the kiosk queue at release.
             #
@@ -837,7 +1014,7 @@ def _copy_operations(
             # instead of 500-ing on the response of a work order that already committed.
             skipped_operations.append(
                 WorkOrderDuplicateSkippedOperation(
-                    source_operation_id=operation.id,
+                    source_operation_id=operation.source_operation_id,
                     operation_number=operation.operation_number,
                     sequence=operation.sequence,
                     reason="laser_nest_deleted",
@@ -855,7 +1032,12 @@ def _copy_operations(
             # Re-minted when (and only when) the existing prefix provably names this
             # operation's own component part -- see _remint_component_prefix. Anything
             # else copies verbatim.
-            name=_remint_component_prefix(operation, company_id, db),
+            name=_remint_name(
+                operation.name,
+                components.get(operation.component_part_id) if operation.component_part_id else None,
+                company_id,
+                db,
+            ),
             description=operation.description,
             operation_group=operation.operation_group,
             setup_instructions=operation.setup_instructions,
@@ -874,12 +1056,62 @@ def _copy_operations(
             inspection_complete=False,
         )
         db.add(new_operation)
-        operation_map[operation.id] = new_operation
+        operation_map[operation.source_operation_id] = new_operation
 
     # Flush before the snapshots, nests and ties are built: all three scope themselves
     # to an operation id, and the session runs with autoflush off.
     db.flush()
     return operation_map, skipped_operations
+
+
+def _capture_laser_nests(
+    db: Session, *, source: WorkOrder, company_id: int
+) -> tuple[list[PlanLaserNest], Optional[str]]:
+    """The source's LIVE nests, in id order, plus the name their copy's package takes.
+
+    Nests are reached through their OPERATION (the same join
+    ``laser_nest_service._recompute_child_quantity_ordered`` uses), which does three
+    things at once: it scopes to this work order, it drops soft-deleted nests
+    (``is_deleted == False`` — invariant 3), and it drops any nest whose
+    ``work_order_operation_id`` is NULL. That last one is deliberate: a nest with no
+    operation has nothing to attach to on the duplicate and would be invisible anyway
+    (``WorkOrderResponse`` surfaces nests through operations).
+
+    The package name is resolved here, at capture, because it is a fact about the
+    SOURCE's packages (see ``_source_package_name``). ``None`` when there are no nests.
+    """
+    source_nests = (
+        db.query(LaserNest)
+        .join(WorkOrderOperation, LaserNest.work_order_operation_id == WorkOrderOperation.id)
+        .filter(
+            LaserNest.company_id == company_id,
+            LaserNest.is_deleted == False,  # noqa: E712
+            WorkOrderOperation.company_id == company_id,
+            WorkOrderOperation.work_order_id == source.id,
+        )
+        .order_by(LaserNest.id)
+        .all()
+    )
+    if not source_nests:
+        return [], None
+
+    captured = [
+        PlanLaserNest(
+            source_nest_id=nest.id,
+            source_operation_id=nest.work_order_operation_id,
+            nest_name=nest.nest_name,
+            cnc_file_name=nest.cnc_file_name,
+            cnc_file_path=nest.cnc_file_path,
+            cnc_number=nest.cnc_number,
+            document_id=nest.document_id,
+            planned_runs=nest.planned_runs,
+            material=nest.material,
+            thickness=nest.thickness,
+            sheet_size=nest.sheet_size,
+        )
+        for nest in source_nests
+    ]
+    return captured, _source_package_name(db, source_nests, company_id, source)
 
 
 def _copy_laser_nests(
@@ -892,18 +1124,47 @@ def _copy_laser_nests(
     user_id: int,
     audit: AuditService,
 ) -> tuple[Optional[LaserNestPackage], list[LaserNest], dict[int, int]]:
-    """Copy the source's live nests onto ONE new package on the duplicate.
+    """Capture ``source``'s live nests and build them onto ``new_work_order`` in one step.
+
+    The nest-only composition of :func:`_capture_laser_nests` and
+    :func:`_build_laser_nests` — the same two halves ``duplicate_work_order`` runs,
+    scoped to the nests. Kept as the narrow entry point for driving the nest copy
+    against a hand-built ``operation_map`` (which is how the unreachable
+    "live nest whose operation was not copied" refusal is pinned). Not a second copy
+    implementation: it adds no rule of its own.
+    """
+    nests, package_name = _capture_laser_nests(db, source=source, company_id=company_id)
+    return _build_laser_nests(
+        db,
+        nests=nests,
+        package_name=package_name,
+        source_work_order_id=source.id,
+        source_work_order_number=source.work_order_number,
+        new_work_order=new_work_order,
+        operation_map=operation_map,
+        company_id=company_id,
+        user_id=user_id,
+        audit=audit,
+    )
+
+
+def _build_laser_nests(
+    db: Session,
+    *,
+    nests: list[PlanLaserNest],
+    package_name: Optional[str],
+    source_work_order_id: int,
+    source_work_order_number: str,
+    new_work_order: WorkOrder,
+    operation_map: dict[int, WorkOrderOperation],
+    company_id: int,
+    user_id: int,
+    audit: AuditService,
+) -> tuple[Optional[LaserNestPackage], list[LaserNest], dict[int, int]]:
+    """Copy the captured live nests onto ONE new package on the duplicate.
 
     Returns ``(package, new_nests, {source_op_id: planned_runs})`` — the last map is
     the run basis the material-tie copy scales an operation-scoped ``qty_planned`` by.
-
-    Nests are reached through their OPERATION (the same join
-    ``laser_nest_service._recompute_child_quantity_ordered`` uses), which does three
-    things at once: it scopes to this work order, it drops soft-deleted nests
-    (``is_deleted == False`` — invariant 3), and it drops any nest whose
-    ``work_order_operation_id`` is NULL. That last one is deliberate: a nest with no
-    operation has nothing to attach to on the duplicate and would be invisible anyway
-    (``WorkOrderResponse`` surfaces nests through operations).
 
     ONE package for all of them, regardless of how many the source had. The two unique
     constraints both hold by construction: ``uq_laser_nests_operation`` because every
@@ -932,20 +1193,12 @@ def _copy_laser_nests(
     "Manual entry" package on the same work order, exactly as they would on any
     imported one. That is the existing behavior for imported packages, not a
     regression introduced here.
+
+    ``document_id`` is carried as a REFERENCE (module docstring). Nothing here reads the
+    source work order row, so a captured plan builds the same nests whether that job is
+    live or soft-deleted.
     """
-    source_nests = (
-        db.query(LaserNest)
-        .join(WorkOrderOperation, LaserNest.work_order_operation_id == WorkOrderOperation.id)
-        .filter(
-            LaserNest.company_id == company_id,
-            LaserNest.is_deleted == False,  # noqa: E712
-            WorkOrderOperation.company_id == company_id,
-            WorkOrderOperation.work_order_id == source.id,
-        )
-        .order_by(LaserNest.id)
-        .all()
-    )
-    if not source_nests:
+    if not nests:
         return None, [], {}
 
     package = LaserNestPackage(
@@ -953,7 +1206,7 @@ def _copy_laser_nests(
         # Independent job: the duplicate's package hangs off the NEW work order only.
         parent_work_order_id=None,
         child_work_order_id=new_work_order.id,
-        package_name=_source_package_name(db, source_nests, company_id, source),
+        package_name=package_name or f"Duplicated from {source_work_order_number}",
         source_path=None,
         import_status="imported",
         created_by=user_id,
@@ -963,11 +1216,11 @@ def _copy_laser_nests(
 
     new_nests: list[LaserNest] = []
     planned_runs_by_source_operation: dict[int, int] = {}
-    for nest in source_nests:
-        new_operation = operation_map.get(nest.work_order_operation_id)
+    for nest in nests:
+        new_operation = operation_map.get(nest.source_operation_id)
         if new_operation is None:
             # Unreachable today: the only operations ``_copy_operations`` skips are those
-            # with no LIVE nest, and the join above returns live nests only.
+            # with no LIVE nest, and capture records live nests only.
             #
             # It RAISES rather than logging-and-continuing because this is the one
             # omission in the whole service with no channel to the planner: there is no
@@ -978,11 +1231,11 @@ def _copy_laser_nests(
             # 500 someone has to explain — which is the correct cost for an invariant
             # that was supposed to be impossible to violate.
             raise RuntimeError(
-                f"Cannot duplicate work order {source.work_order_number}: live nest {nest.id} is backed by "
-                f"source operation {nest.work_order_operation_id}, which was not copied. A nest that reaches "
-                "neither the response nor the audit chain must not be silently dropped."
+                f"Cannot duplicate work order {source_work_order_number}: live nest {nest.source_nest_id} is "
+                f"backed by source operation {nest.source_operation_id}, which was not copied. A nest that "
+                "reaches neither the response nor the audit chain must not be silently dropped."
             )
-        planned_runs_by_source_operation[nest.work_order_operation_id] = int(nest.planned_runs or 0)
+        planned_runs_by_source_operation[nest.source_operation_id] = int(nest.planned_runs or 0)
         # The sheet descriptors are canonicalized on the way across, NOT copied
         # byte-for-byte -- the one field group on this path where faithful
         # copying works against the caller. Duplicating a pre-normalization job
@@ -1036,8 +1289,8 @@ def _copy_laser_nests(
             extra_data={
                 "child_work_order_id": new_work_order.id,
                 "source": "work_order_duplicate",
-                "source_work_order_id": source.id,
-                "source_work_order_number": source.work_order_number,
+                "source_work_order_id": source_work_order_id,
+                "source_work_order_number": source_work_order_number,
                 # The drawing is SHARED with the source work order, not re-uploaded.
                 "document_shared_with_source": new_nest.document_id is not None,
             },
@@ -1073,13 +1326,44 @@ def _source_package_name(
     return f"Duplicated from {source.work_order_number}"
 
 
+def _capture_material_ties(db: Session, *, source: WorkOrder, company_id: int) -> list[PlanMaterialTie]:
+    """The source's OPEN material ties, in id order. See ``_copy_material_allocations``.
+
+    Only ``status == OPEN`` ties are captured. CANCELLED/CLOSED rows are tombstones
+    (``work_order_material.py``: status IS the tombstone, there is no ``is_deleted``
+    here) — a tie the planner untied, or one a nest re-import superseded, is not part
+    of the plan being re-run. Lot pins, consumption and the unit snapshot are NOT
+    captured: build clears the first two and re-snapshots the third from the live part.
+    """
+    source_allocations = (
+        tenant_query(db, WorkOrderMaterialAllocation, company_id)
+        .filter(
+            WorkOrderMaterialAllocation.work_order_id == source.id,
+            WorkOrderMaterialAllocation.status == AllocationStatus.OPEN,
+        )
+        .order_by(WorkOrderMaterialAllocation.id)
+        .all()
+    )
+    return [
+        PlanMaterialTie(
+            source_allocation_id=allocation.id,
+            part_id=allocation.part_id,
+            work_order_operation_id=allocation.work_order_operation_id,
+            source=getattr(allocation.source, "value", allocation.source),
+            qty_per_run=allocation.qty_per_run,
+            qty_planned=allocation.qty_planned,
+            notes=allocation.notes,
+        )
+        for allocation in source_allocations
+    ]
+
+
 def _copy_material_allocations(
     db: Session,
     *,
-    source: WorkOrder,
+    plan: WorkOrderPlanSnapshot,
     new_work_order: WorkOrder,
     operation_map: dict[int, WorkOrderOperation],
-    nest_backed_operation_ids: frozenset[int],
     planned_runs_by_source_operation: dict[int, int],
     quantity_ratio: float,
     company_id: int,
@@ -1183,17 +1467,14 @@ def _copy_material_allocations(
         work-order quantity — is a ~40x planning error, and refusing beats that. See
         ``_recomputed_qty_planned``.
     """
-    source_allocations = (
-        tenant_query(db, WorkOrderMaterialAllocation, company_id)
-        .filter(
-            WorkOrderMaterialAllocation.work_order_id == source.id,
-            WorkOrderMaterialAllocation.status == AllocationStatus.OPEN,
-        )
-        .order_by(WorkOrderMaterialAllocation.id)
-        .all()
-    )
+    source_allocations = plan.material_ties
     if not source_allocations:
         return [], []
+
+    # Which source operations a NEST backs (live or dead) — captured with the plan.
+    nest_backed_operation_ids = frozenset(
+        operation.source_operation_id for operation in plan.operations if operation.nest_backed
+    )
 
     # No ``part_id is not None`` filter: ``work_order_material_allocations.part_id`` is
     # NOT NULL, so every row has one and a guard here would be dead code that also made
@@ -1204,12 +1485,12 @@ def _copy_material_allocations(
     new_allocations: list[WorkOrderMaterialAllocation] = []
     skipped: list[WorkOrderDuplicateSkippedAllocation] = []
 
-    def _skip(allocation: WorkOrderMaterialAllocation, reason: str) -> None:
+    def _skip(allocation: PlanMaterialTie, reason: str) -> None:
         # The RESPONSE SCHEMA, not a dict — validated here, inside the caller's
         # transaction, rather than at response-build time after the commit.
         skipped.append(
             WorkOrderDuplicateSkippedAllocation(
-                source_allocation_id=allocation.id,
+                source_allocation_id=allocation.source_allocation_id,
                 part_id=allocation.part_id,
                 # Named so a chain reader can join a skipped tie to the skipped
                 # operation entry that explains it.
@@ -1258,7 +1539,7 @@ def _copy_material_allocations(
             work_order_id=new_work_order.id,
             work_order_operation_id=new_operation_id,
             part_id=allocation.part_id,
-            source=allocation.source,
+            source=AllocationSource(allocation.source),
             status=AllocationStatus.OPEN,
             qty_per_run=allocation.qty_per_run,
             qty_planned=qty_planned,
@@ -1292,7 +1573,7 @@ def _copy_material_allocations(
             description=(
                 f"Tied {new_allocation.qty_planned} {new_allocation.unit_of_measure} of part {part_number} "
                 f"to work order {new_work_order.work_order_number} (duplicated from "
-                f"{source.work_order_number})"
+                f"{plan.source_work_order_number})"
             ),
             extra_data={
                 "work_order_id": new_work_order.id,
@@ -1300,8 +1581,8 @@ def _copy_material_allocations(
                 "part_id": new_allocation.part_id,
                 "source": new_allocation.source.value,
                 "pinned_inventory_item_id": None,
-                "duplicated_from_work_order_id": source.id,
-                "duplicated_from_work_order_number": source.work_order_number,
+                "duplicated_from_work_order_id": plan.source_work_order_id,
+                "duplicated_from_work_order_number": plan.source_work_order_number,
             },
         )
 
@@ -1309,7 +1590,7 @@ def _copy_material_allocations(
 
 
 def _recomputed_qty_planned(
-    allocation: WorkOrderMaterialAllocation,
+    allocation: Union[WorkOrderMaterialAllocation, PlanMaterialTie],
     *,
     nest_backed: bool,
     planned_runs: Optional[int],

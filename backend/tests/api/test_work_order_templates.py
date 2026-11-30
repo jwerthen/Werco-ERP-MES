@@ -952,10 +952,11 @@ class TestQuantityResolution:
         suite's zero-source-quantity test.)
         """
         template = SimpleNamespace(name="Legacy set", default_quantity=None)
-        source = SimpleNamespace(work_order_number="WO-LEGACY-1", quantity_ordered=0.0)
+        # The source's quantity is read off the template's STORED plan (as captured).
+        plan = SimpleNamespace(source_work_order_number="WO-LEGACY-1", quantity_ordered=0.0)
 
         with pytest.raises(Exception) as excinfo:
-            templates._resolve_quantity(template, source, None)
+            templates._resolve_quantity(template, plan, None)
 
         assert excinfo.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert "Legacy set" in excinfo.value.detail
@@ -965,10 +966,10 @@ class TestQuantityResolution:
     def test_a_non_positive_candidate_never_wins_it_falls_through(self):
         """ "Positive to win", not "present to win" — a zero must not shadow a good fallback."""
         template = SimpleNamespace(name="Set", default_quantity=0.0)
-        source = SimpleNamespace(work_order_number="WO-1", quantity_ordered=12.0)
+        plan = SimpleNamespace(source_work_order_number="WO-1", quantity_ordered=12.0)
 
-        assert templates._resolve_quantity(template, source, None) == 12.0
-        assert templates._resolve_quantity(template, source, -4.0) == 12.0
+        assert templates._resolve_quantity(template, plan, None) == 12.0
+        assert templates._resolve_quantity(template, plan, -4.0) == 12.0
 
     def test_a_non_positive_requested_quantity_is_refused_at_the_data_boundary(
         self, client: TestClient, db_session: Session
@@ -1834,39 +1835,37 @@ class TestTheCatalogRead:
         assert len(ties_of(db_session, draft)) == plan["open_material_tie_count"]
         assert draft.quantity_ordered == float(plan["planned_runs_total"])
 
-    def test_editing_the_source_moves_the_summary_because_a_template_is_a_pointer(
+    def test_editing_the_source_after_the_save_moves_neither_the_summary_nor_the_copy(
         self, client: TestClient, db_session: Session
     ):
-        """Intended, not a bug: the exemplar IS the plan, and a planner improving the
-        master job expects the improvement to carry."""
+        """Owner decision 2026-11-30: a template holds its OWN copy of the plan.
+
+        This test used to assert the opposite (``..._because_a_template_is_a_pointer``):
+        soft-deleting a nest on the source dropped it from every future use. Now the plan
+        is captured at save, so the catalog keeps promising, and the use keeps
+        delivering, exactly what was saved.
+        """
         admin = make_user(db_session)
         source = build_nest_source(db_session, runs=(3, 2))
         template_id = saved(client, headers_for(admin), source.work_order.id, "Nest group")
-        assert client.get(f"{BASE}/{template_id}", headers=headers_for(admin)).json()["plan"]["nest_count"] == 2
+        before = client.get(f"{BASE}/{template_id}", headers=headers_for(admin)).json()["plan"]
+        assert before["nest_count"] == 2
 
         source.nests[1].is_deleted = True
         db_session.commit()
 
         plan = client.get(f"{BASE}/{template_id}", headers=headers_for(admin)).json()["plan"]
-        assert plan["nest_count"] == 1
-        assert plan["planned_runs_total"] == 3
+        assert plan == before, "an edit to the source job must not move the stored plan's summary"
+        assert plan["nest_count"] == 2
+        assert plan["planned_runs_total"] == 5
+        assert plan["operation_count"] == 2
+        assert plan["open_material_tie_count"] == 2
 
-        # ...and so do the counts the copy would SKIP for the same reason. This is the
-        # assertion this test was missing when it first shipped: the summary reported
-        # `operation_count == 2` and `open_material_tie_count == 2` while the copy
-        # carried one of each, because it counted the source's rows instead of the
-        # rows the copy keeps. On a laser job that renders as "2 ops - 1 nest", which is
-        # self-contradictory; the tie half is the one that matters, since a tie the copy
-        # drops means the new job carries no demand for that material.
-        assert plan["operation_count"] == 1, "an operation whose only nest is dead is not copied"
-        assert plan["open_material_tie_count"] == 1, "nor is a tie scoped to it"
-
-        # And the use delivers exactly the reduced numbers, which is the property the
-        # whole pointer-not-frozen-plan design rests on.
         draft = created_work_order(db_session, use_template(client, headers_for(admin), template_id))
         assert len(operations_of(db_session, draft)) == plan["operation_count"]
         assert len(nests_of(db_session, draft)) == plan["nest_count"]
         assert len(ties_of(db_session, draft)) == plan["open_material_tie_count"]
+        assert draft.quantity_ordered == 5.0
 
     def test_a_tie_whose_part_the_copy_would_skip_is_not_counted(self, client: TestClient, db_session: Session):
         """The summary applies the copy's OWN part predicates, not a second opinion.
@@ -2098,12 +2097,12 @@ class TestTheDraftAssertionGuard:
 # The model's own shape
 # --------------------------------------------------------------------------- #
 class TestTheTemplateRowItself:
-    def test_the_row_stores_a_pointer_and_nothing_about_the_plan(self, client: TestClient, db_session: Session):
-        """No operations, no nests, no allocations, no status — by design.
+    def test_the_row_stores_the_captured_plan_and_no_child_tables(self, client: TestClient, db_session: Session):
+        """The plan lives in ONE JSON column — no template operation / nest / tie tables.
 
-        A frozen plan would need a SECOND copy service re-deciding everything the
-        1,300-line duplicate service already decides, and every future fix would have to
-        be made twice or the two would drift.
+        The plan is the capture half's output (``WorkOrderPlanSnapshot``), and the only
+        thing that ever turns it into rows is the build half the duplicate path uses —
+        so there is no second copy engine to drift (owner decision 2026-11-30).
         """
         admin = make_user(db_session)
         source = build_nest_source(db_session, runs=(3, 2))
@@ -2124,10 +2123,23 @@ class TestTheTemplateRowItself:
             "is_deleted",
             "deleted_at",
             "deleted_by",
+            "plan_snapshot",
+            "plan_captured_at",
+            "plan_snapshot_version",
         }
         assert row.source_work_order_id == source.work_order.id
         assert row.created_by == admin.id
         assert row.company_id == COMPANY_A
+
+        stored = row.plan_snapshot
+        assert stored["schema_version"] == row.plan_snapshot_version == 1
+        assert row.plan_captured_at is not None
+        assert stored["source_work_order_id"] == source.work_order.id
+        assert len(stored["operations"]) == 2
+        assert sorted(nest["planned_runs"] for nest in stored["laser_nests"]) == [2, 3]
+        # Nothing from the production record is captured.
+        for operation in stored["operations"]:
+            assert not {"quantity_complete", "status", "actual_start", "run_order"} & set(operation)
 
     def test_the_parts_and_work_orders_a_template_names_are_never_touched_by_deleting_it(
         self, client: TestClient, db_session: Session

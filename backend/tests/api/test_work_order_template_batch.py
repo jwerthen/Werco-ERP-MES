@@ -648,7 +648,7 @@ class TestAllOrNothing:
         proves two work orders genuinely existed inside the transaction, so "they are
         gone" is a rollback rather than a batch that never started.
         """
-        real = templates.duplicate_work_order
+        real = templates.build_work_order_from_plan
         created: list = []
 
         def failing(db, **kwargs):
@@ -658,7 +658,7 @@ class TestAllOrNothing:
             created.append(result.work_order.id)
             return result
 
-        monkeypatch.setattr(templates, "duplicate_work_order", failing)
+        monkeypatch.setattr(templates, "build_work_order_from_plan", failing)
         return created
 
     def test_a_failure_on_the_third_copy_leaves_none_of_the_first_two(
@@ -716,7 +716,7 @@ class TestAllOrNothing:
         def failing(db, **kwargs):
             raise IntegrityError("INSERT INTO work_orders ...", {}, Exception("simulated constraint fault"))
 
-        monkeypatch.setattr(templates, "duplicate_work_order", failing)
+        monkeypatch.setattr(templates, "build_work_order_from_plan", failing)
 
         response = use_template(client, headers_for(admin), template_id, quantity_ordered=1)
         assert response.status_code == status.HTTP_409_CONFLICT, response.text

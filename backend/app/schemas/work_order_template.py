@@ -1,13 +1,15 @@
 """Request/response contracts for ``/api/v1/work-order-templates``.
 
-A template is a NAME plus a POINTER at the work order whose plan it stands for. That
-shape is what these schemas encode, and the two things they deliberately do NOT carry
-are the interesting part:
+A template is a NAME plus its own captured copy of a work order's plan (owner decision
+2026-11-30). The two things these schemas deliberately do NOT carry are the
+interesting part:
 
-* **No plan fields.** There is no ``operations``, no ``nests``, no ``material_ties``
-  on any request here. The plan lives on the source work order and is copied at USE
-  time by ``work_order_duplicate_service``; a request that could describe a plan would
-  be the beginning of a second copy engine.
+* **No plan fields on any request.** There is no ``operations``, no ``nests``, no
+  ``material_ties``. A plan only ever enters a template by CAPTURE from a live work
+  order (save, or ``POST .../refresh``), through
+  ``work_order_duplicate_service.capture_work_order_plan``; a request that could
+  describe a plan would be the beginning of a second copy engine, and an unvalidated
+  path around every gate the capture/build pair applies.
 * **No status.** A template has none. What it produces always lands ``DRAFT``.
 
 ``POST /work-order-templates/{id}/use`` returns
@@ -51,8 +53,8 @@ MAX_TEMPLATE_USE_COUNT = 20
 class WorkOrderTemplateCreate(BaseModel):
     """Body for ``POST /work-order-templates`` — save a work order's plan under a name.
 
-    The source work order is NOT modified by this call. It is read to confirm it
-    exists and is live in the active company, and then pointed at.
+    The source work order is NOT modified by this call. It is read to confirm it is live
+    in the active company, and its plan is captured and stored on the template.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -78,7 +80,8 @@ class WorkOrderTemplateCreate(BaseModel):
         None,
         gt=Decimal("0"),
         description="Prefilled quantity for a run from this template. Optional — the use endpoint "
-        "falls back to the source work order's own quantity. IGNORED for a nest-bearing template, "
+        "falls back to the source work order's quantity as captured in the plan. IGNORED for a "
+        "nest-bearing template, "
         "whose quantity is derived from the sum of its nests' planned runs.",
     )
 
@@ -100,10 +103,10 @@ class WorkOrderTemplateUpdate(BaseModel):
     The endpoint distinguishes the two through ``model_fields_set``, so a planner can
     undo a typo rather than being stuck with it.
 
-    ``source_work_order_id`` is deliberately absent. Re-pointing a template at a
-    different work order under the same name silently changes what every future click
-    produces, with the only thing anyone reads unchanged. Save a new template and
-    delete the old one — both halves are then on the audit chain.
+    ``source_work_order_id`` is deliberately absent. Changing what a template produces
+    is ``POST /work-order-templates/{id}/refresh`` — a separate, explicitly named verb that
+    re-captures the plan and writes a REQUIRED audit row — never a side effect of editing
+    the label.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -136,7 +139,7 @@ class WorkOrderTemplateUseRequest(BaseModel):
     empty body still means "one draft, quantity from the template, no due date".
 
     ``quantity_ordered`` resolves to the first POSITIVE value of: this field, the
-    template's ``default_quantity``, the source work order's ``quantity_ordered``. All
+    template's ``default_quantity``, the source's ``quantity_ordered`` as captured in the plan. All
     three non-positive is a 422 rather than a fabricated 1 — a quantity of one on a job
     that should have run fifty is a plan nobody approved. It is the quantity of EACH
     work order, never a total to divide: a weld assembly is built one unit per work
@@ -167,7 +170,7 @@ class WorkOrderTemplateUseRequest(BaseModel):
         None,
         gt=Decimal("0"),
         description="Quantity for EACH new work order — not a total to split across the batch. Omit to use "
-        "the template's default, or the source work order's quantity. For a nest-bearing template this does "
+        "the template's default, or the source work order's quantity as captured. For a nest-bearing template this does "
         "NOT rescale the copied nests: each keeps its own planned_runs and the stored quantity is DERIVED "
         "from their sum, so read it back from the response rather than assuming this value was stored.",
     )
@@ -260,7 +263,7 @@ class WorkOrderTemplateUseResponse(WorkOrderDuplicateResponse):
 
     ``skipped_operations`` / ``skipped_material_allocations`` are the UNION across every
     copy in the batch, deduplicated by ``source_operation_id`` /
-    ``source_allocation_id``. Every copy reads the SAME source work order, so an
+    ``source_allocation_id``. Every copy builds the SAME stored plan, so an
     omission the source causes is reported identically by all of them; listing it once
     per copy would read as five separate missing material ties rather than one, which is
     the opposite of what a skip list is for. Deduplicating by the SOURCE row's id is
@@ -287,42 +290,39 @@ class WorkOrderTemplateUseResponse(WorkOrderDuplicateResponse):
 
 
 class WorkOrderTemplatePlan(UTCModel):
-    """What using this template would produce, read LIVE off the source work order.
+    """What using this template would produce, computed from its STORED plan.
 
-    Nothing in here is stored. A template is a pointer, so the only honest summary is
-    the one computed at read time: a stored ``nest_count`` goes stale the first time
-    somebody soft-deletes a nest on the source, and the planner picks a template
-    believing it carries 21 nests and gets 20.
+    Since 2026-11-30 a template holds its own copy of the plan, captured when it was
+    saved (or last refreshed). Editing or deleting the job it came from changes nothing
+    here. The counts are net of the skips the build will apply against TODAY's master
+    data — a tie on a part deleted since the capture is not counted, because it will not
+    be carried.
 
-    **A soft-deleted source does NOT make a template unavailable.** It is summarised
-    in full, ``available`` stays true, ``POST .../use`` produces the same DRAFT, and
-    the deletion is disclosed through ``source_work_order_deleted``. That is an owner
-    decision — a catalog entry must not stop working because somebody deleted a job —
-    and the service module docstring carries the invariant-3 argument behind it.
+    ``available`` is false only when there is no plan to build from (see
+    ``unavailable_reason``); every count is then zero. Such a template is still LISTED —
+    hiding it is the mask trap invariant 3 documents — and ``POST .../use`` refuses it 409.
 
-    ``available`` is false only when the source ROW could not be resolved at all, which
-    the NOT NULL foreign key makes near-unreachable; every other field is then
-    null/zero. Such a template is still LISTED — hiding it is the mask trap invariant 3
-    documents — and ``POST .../use`` refuses it 409.
+    The ``source_*`` fields describe the job the plan was captured from AS IT IS NOW —
+    provenance, disclosed, never a gate.
     """
 
     available: bool = Field(
         ...,
-        description="False only when the source work order row could not be resolved at all — NOT when "
-        "it has been deleted (see source_work_order_deleted). The template is still listed; using it is "
-        "refused 409.",
+        description="False only when there is no plan to build from — NOT when the source work order has "
+        "been deleted (see source_work_order_deleted). The template is still listed; using it is refused 409.",
     )
     unavailable_reason: Optional[str] = Field(
         None,
-        description="Machine-readable cause when available is false. Currently only "
-        "'source_work_order_missing'. Treat the set as open and tolerate an unknown value. Note that "
-        "'source_work_order_deleted' was retired as a value here: deletion is now a flag, not a refusal.",
+        description="Machine-readable cause when available is false: 'source_work_order_missing' (a "
+        "template saved before plans were stored whose source cannot be found to capture one) or "
+        "'plan_snapshot_unreadable' (the stored plan cannot be read by this version — refresh the template). "
+        "Treat the set as open and tolerate an unknown value.",
     )
     source_work_order_deleted: bool = Field(
         False,
-        description="True when the work order this template was saved from has been soft-deleted. The "
-        "template still WORKS — this is disclosure, not a gate — but the exemplar is in the archive, so "
-        "surface it rather than dropping it silently.",
+        description="True when the work order this template's plan was captured from has been "
+        "soft-deleted. Disclosure only: the template produces exactly what it did before, from its stored "
+        "plan.",
     )
 
     source_work_order_number: Optional[str] = None
@@ -341,30 +341,81 @@ class WorkOrderTemplatePlan(UTCModel):
     priority: Optional[int] = None
 
     operation_count: int = 0
-    nest_count: int = Field(0, description="LIVE laser nests. Non-zero means the quantity is derived, not typed.")
+    nest_count: int = Field(0, description="Captured laser nests. Non-zero means the quantity is derived, not typed.")
     planned_runs_total: int = Field(
         0,
         description="Sum of those nests' planned runs — the quantity a nest-bearing copy will be given.",
     )
     open_material_tie_count: int = Field(
         0,
-        description="OPEN ties only, the exact set the copy carries. Cancelled/closed ties are "
-        "tombstones and are not copied, so they are not counted.",
+        description="Captured OPEN ties the build will actually carry — a tie whose part has since been "
+        "deleted, or is one the shop produces, is skipped at use and so not counted.",
     )
     work_centers: List[str] = Field(
         default_factory=list,
         description="Distinct work centers the operations sit on, in sequence order.",
     )
-    source_quantity_ordered: Optional[float] = None
+    source_quantity_ordered: Optional[float] = Field(
+        None, description="The source work order's ordered quantity at capture — the last-resort run quantity."
+    )
+    plan_captured_at: Optional[datetime] = Field(
+        None,
+        description="When the stored plan was captured (UTC). Null only when available is false.",
+    )
+    plan_snapshot_version: Optional[int] = Field(None, description="Schema version of the stored plan.")
+    plan_stored: bool = Field(
+        True,
+        description="False for a template saved before plans were stored whose one-time capture has not run "
+        "yet (it runs on the first read by a person, or the first use). The summary is then of a capture "
+        "taken now — exactly what will be stored.",
+    )
+
+    @field_serializer("plan_captured_at")
+    def _serialize_captured_at(self, value: Optional[datetime], _info):
+        return to_utc_iso(value)
+
+
+class WorkOrderTemplateRefreshRequest(BaseModel):
+    """Body for ``POST /work-order-templates/{id}/refresh`` — re-capture the plan.
+
+    Every field is optional; an empty body re-captures from the template's CURRENT source
+    work order (take that job's latest edits into the template). ``work_order_id`` names
+    another live work order to capture from instead, and moves the template's source to
+    it. ``expected_plan_captured_at`` is an optional compare-and-swap guard: send the
+    ``plan.plan_captured_at`` the planner was looking at, and a template someone else
+    refreshed in the meantime answers 409 instead of being overwritten unseen.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    work_order_id: Optional[int] = Field(
+        None,
+        description="The live work order to capture the plan from. Omit to re-capture from the template's "
+        "current source. A soft-deleted or cross-tenant id answers 404.",
+    )
+    reason: Optional[str] = Field(
+        None,
+        max_length=500,
+        description="Why the plan is being replaced. Optional; recorded on the audit row verbatim.",
+    )
+    expected_plan_captured_at: Optional[datetime] = Field(
+        None,
+        description="Optional concurrency guard: the plan_captured_at the caller last read. A mismatch "
+        "answers 409 and changes nothing.",
+    )
 
 
 class WorkOrderTemplateResponse(UTCModel):
-    """One template: what it is called, what it points at, and what it would produce."""
+    """One template: what it is called, where its plan came from, and what it would produce."""
 
     id: int
     name: str
     notes: Optional[str] = None
-    source_work_order_id: int
+    source_work_order_id: int = Field(
+        ...,
+        description="Provenance: the work order the stored plan was captured from. Changed only by "
+        "POST .../refresh.",
+    )
     default_quantity: Optional[float] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

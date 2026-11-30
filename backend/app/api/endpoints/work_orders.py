@@ -4990,12 +4990,14 @@ def delete_work_order(
     **Hard delete**: Only allowed for draft or cancelled work orders.
     Permanently removes the record and associated operations. Refused **409** when
     inventory-ledger movement is tied to it, or when a work order template was saved
-    from it — a template copies its plan live off the job it points at, so the row has
-    to outlive the template. A soft-deleted template still counts: its foreign key is
-    just as real, and only Postgres would notice. Also refused **409** when the work
+    from it — the template records this job as the one its stored plan was captured
+    from (and may reference its nest drawings), so the row has to outlive the template.
+    A soft-deleted template still counts: its foreign key is just as real, and only
+    Postgres would notice. Also refused **409** when the work
     order has comments (deleted ones included — their notification events still
     reference it). Every refusal names a remedy, and all leave soft delete available:
-    a soft-deleted work order keeps every template and its comment thread working.
+    soft-deleting a work order changes nothing a template produces and keeps its comment
+    thread working.
     """
     work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id, WorkOrder.company_id == company_id).first()
     if not work_order:
@@ -5040,18 +5042,18 @@ def delete_work_order(
                 ),
             )
 
-        # A saved TEMPLATE points at this work order, and a template reads its plan LIVE
-        # off the work order it points at -- there is no frozen copy anywhere. Since
-        # templates now read THROUGH a soft-delete (owner decision: a catalog entry must
-        # not stop working because somebody deleted a job), this FK is what guarantees
-        # "no work order present" can only ever mean tombstoned, never physically gone.
+        # A saved TEMPLATE names this work order as the job its plan was captured from.
+        # Since 2026-11-30 a template stores its own plan and no longer reads this row to
+        # produce a job, but the link is kept (and so is this refusal): it is the
+        # provenance the catalog discloses, a captured laser nest's ``document_id`` can
+        # reference a drawing that hangs off this job, and a pre-136 template not yet
+        # backfilled still captures its plan from here.
         #
-        # That guarantee was an ACCIDENT until now: work_order_templates
-        # .source_work_order_id is NOT NULL with a plain FK and no ON DELETE, so this
-        # branch hit a ForeignKeyViolation on Postgres and surfaced as a 500. Something
-        # load-bearing should refuse legibly and name what is in the way, before the
-        # first mutation. Soft delete is deliberately unaffected -- it is the whole
-        # point: the templates keep working.
+        # work_order_templates.source_work_order_id is NOT NULL with a plain FK and no ON
+        # DELETE, so without this branch the physical delete hits a ForeignKeyViolation
+        # on Postgres and surfaces as a 500. Refuse legibly, naming what is in the way,
+        # before the first mutation. Soft delete is deliberately unaffected: it changes
+        # nothing a template produces.
         #
         # The probe reads TOMBSTONED templates too (``templates_pointing_at_work_order``,
         # not ``live_templates_query``). Postgres does not consult ``is_deleted`` before
@@ -5074,9 +5076,9 @@ def delete_work_order(
                 status_code=409,
                 detail=(
                     f"{len(blocking_templates)} work order template(s) were saved from this work order"
-                    f"{named}, and a template copies its plan straight off the job it points at, so "
-                    "permanently deleting it would leave them with nothing to run. Soft delete instead — "
-                    "a soft-deleted work order keeps every template working."
+                    f"{named}. A template records the job its plan was captured from (and may reference "
+                    "its nest drawings), so it cannot be permanently deleted. Soft delete instead — a "
+                    "soft-deleted work order changes nothing any template produces."
                 ),
             )
 
