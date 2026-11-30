@@ -49,6 +49,7 @@ import userEvent from '@testing-library/user-event';
 import UseTemplateModal from './UseTemplateModal';
 import api from '../../services/api';
 import { ToastProvider } from '../ui';
+import { formatCentralDateTime } from '../../utils/centralTime';
 import type {
   WorkOrder,
   WorkOrderDuplicateSkippedAllocation,
@@ -551,7 +552,9 @@ describe('UseTemplateModal: a deleted source work order still copies', () => {
     renderModal({ template: deletedSourceTemplate });
 
     const note = screen.getByTestId('use-template-source-deleted');
-    expect(note).toHaveTextContent(/That work order has been deleted/i);
+    // Provenance wording, not a problem statement: the template keeps its own plan.
+    expect(note).toHaveTextContent(/Saved from WO-\S+, since deleted/i);
+    expect(note).toHaveTextContent(/keeps its own copy of the plan/i);
     // `role="alert"` is the treatment the refusal box and the server-error box get.
     // This is context: it interrupts nobody.
     expect(note).not.toHaveAttribute('role', 'alert');
@@ -560,6 +563,34 @@ describe('UseTemplateModal: a deleted source work order still copies', () => {
   it('says nothing at all when the source is live', async () => {
     renderModal();
     expect(screen.queryByTestId('use-template-source-deleted')).not.toBeInTheDocument();
+  });
+});
+
+describe('UseTemplateModal: the template builds from its own captured plan', () => {
+  it('says the plan was captured, and when, rather than copying the source "right now"', async () => {
+    renderModal({
+      template: makeTemplate({ plan: makePlan({ plan_captured_at: '2026-11-30T15:14:00Z' }) }),
+    });
+
+    const explainer = screen.getByTestId('use-template-explainer');
+    expect(explainer).toHaveTextContent(
+      `Builds from the plan this template saved from WO-20260501-004 on ${formatCentralDateTime('2026-11-30T15:14:00Z')}`
+    );
+    expect(explainer).toHaveTextContent(/Later edits to that job are not included unless the template is refreshed/i);
+    expect(explainer).not.toHaveTextContent(/as it stands right now/i);
+  });
+
+  it('points an unreadable stored plan at Refresh, with no submit control', async () => {
+    renderModal({
+      template: makeTemplate({
+        plan: makePlan({ available: false, unavailable_reason: 'plan_snapshot_unreadable' }),
+      }),
+    });
+
+    expect(screen.getByTestId('use-template-unavailable')).toHaveTextContent(
+      /saved plan cannot be read by this version of the app\. Refresh it from a work order/i
+    );
+    expect(screen.queryByRole('button', { name: /Creat/i })).not.toBeInTheDocument();
   });
 });
 

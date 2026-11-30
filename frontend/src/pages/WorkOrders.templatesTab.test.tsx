@@ -241,7 +241,7 @@ describe('WorkOrders: the row action that fills the catalog', () => {
     await userEvent.click(saveButton);
 
     expect(await screen.findByText('Save as template — WO-1001')).toBeInTheDocument();
-    // It writes ONE row pointing at the work order — nothing is copied now.
+    // It writes ONE row holding a captured copy of the plan — the work order is untouched.
     expect(screen.getByRole('dialog')).toHaveTextContent(/nothing on that work order changes/i);
   });
 });

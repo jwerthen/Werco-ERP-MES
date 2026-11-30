@@ -100,6 +100,7 @@ import {
   WorkOrderTemplate,
   WorkOrderTemplateCreatePayload,
   WorkOrderTemplateListResult,
+  WorkOrderTemplateRefreshPayload,
   WorkOrderTemplateUpdatePayload,
   WorkOrderTemplateUsePayload,
   WorkOrderTemplateUseResult,
@@ -1425,9 +1426,10 @@ class ApiService {
   // ---------------------------------------------------------------------------
   // Work Order Templates — /api/v1/work-order-templates
   //
-  // A template is a NAME plus a POINTER at the work order whose plan it stands
-  // for; the plan itself is copied at USE time by the SAME engine
-  // `duplicateWorkOrder` drives. Every verb here is role-gated
+  // A template is a NAME plus its own captured copy of a work order's plan (owner
+  // decision 2026-11-30): editing the job it was saved from does not change it;
+  // only `refreshWorkOrderTemplate` re-captures it. Use builds new DRAFT work
+  // orders from that stored plan. Every verb here is role-gated
   // (admin/manager/supervisor), so callers stay non-optimistic and render only
   // what comes back.
   //
@@ -1452,14 +1454,15 @@ class ApiService {
     return response.data;
   }
 
-  /** One template plus its LIVE plan summary. 404 when it is not live in this company. */
+  /** One template plus the summary of its STORED plan. 404 when it is not live in this company. */
   async getWorkOrderTemplate(id: number): Promise<WorkOrderTemplate> {
     const response = await this.api.get<WorkOrderTemplate>(`/work-order-templates/${id}`);
     return response.data;
   }
 
   /**
-   * Point a name at a work order. **The source work order is not modified.**
+   * Save a work order's plan under a name: the plan is captured now and stored on
+   * the template. **The source work order is not modified.**
    *
    * 404 when the source is not live in the active company; 409 when another live
    * template already holds the name (compared case-insensitively).
@@ -1481,6 +1484,27 @@ class ApiService {
     return response.data;
   }
 
+  /**
+   * Re-capture the template's stored plan from a live work order — the ONLY verb
+   * that changes what a template produces. The work order is not modified.
+   *
+   * Keys are forwarded only when set: the body is `extra="forbid"`, an omitted
+   * `work_order_id` means "the current source", and `expected_plan_captured_at`
+   * is the compare-and-swap guard (409 when someone refreshed it since). 404 for a
+   * deleted or foreign work order; 503 when the required audit row cannot be saved.
+   */
+  async refreshWorkOrderTemplate(
+    id: number,
+    data: WorkOrderTemplateRefreshPayload = {}
+  ): Promise<WorkOrderTemplate> {
+    const body: WorkOrderTemplateRefreshPayload = {};
+    if (data.work_order_id !== undefined) body.work_order_id = data.work_order_id;
+    if (data.reason !== undefined && data.reason.trim() !== '') body.reason = data.reason.trim();
+    if (data.expected_plan_captured_at) body.expected_plan_captured_at = data.expected_plan_captured_at;
+    const response = await this.api.post<WorkOrderTemplate>(`/work-order-templates/${id}/refresh`, body);
+    return response.data;
+  }
+
   /** Soft delete. Frees the name immediately; a second delete answers 404. */
   async deleteWorkOrderTemplate(id: number): Promise<{ message: string; id: number }> {
     const response = await this.api.delete<{ message: string; id: number }>(`/work-order-templates/${id}`);
@@ -1488,7 +1512,7 @@ class ApiService {
   }
 
   /**
-   * Run the saved plan again — ONE new work order, or several, each with its own
+   * Run the STORED plan again — ONE new work order, or several, each with its own
    * number and its own copy of the plan. New number(s), a new due date, **DRAFT**.
    *
    * Returns a STRICT SUPERSET of the `WorkOrderDuplicateResult` envelope

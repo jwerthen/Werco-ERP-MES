@@ -1,9 +1,9 @@
 /**
  * Use a work order template — run the saved plan again as a new DRAFT.
  *
- * The server side of this is `duplicate_work_order` against the work order the
- * template points at: the SAME copy engine the Duplicate dialog drives, and the
- * SAME response envelope. So this dialog is deliberately the Duplicate dialog's
+ * The server builds the new work order(s) from the plan the template STORES —
+ * captured when it was saved, replaced only by Refresh — through the SAME build
+ * engine the Duplicate dialog drives, and with the SAME response envelope. So this dialog is deliberately the Duplicate dialog's
  * twin, and the properties below are copied because they were decisions, not
  * because the file was.
  *
@@ -38,19 +38,17 @@
  * ---------------------------------------------------------------------------
  * A DELETED SOURCE JOB DOES NOT MAKE A TEMPLATE UNUSABLE
  * ---------------------------------------------------------------------------
- * It used to: the plan came back `available = false` and this dialog refused it.
- * It no longer does. A soft-deleted work order — the only kind reachable, since
- * `source_work_order_id` is NOT NULL with no `ON DELETE` — keeps every operation,
- * nest and tie it had, so the plan is read straight through it and the copy runs
- * normally. The deletion is disclosed as a muted line above the form, because a
- * planner is entitled to know the job they are copying is in the archive; it is
- * not a warning and it gates nothing.
+ * The template keeps its own copy of the plan, so the job it was saved from
+ * being deleted changes nothing it builds. The deletion is disclosed as a muted
+ * provenance line above the form ("saved from WO-…, since deleted"); it is not a
+ * warning and it gates nothing.
  *
  * ---------------------------------------------------------------------------
  * AN UNUSABLE TEMPLATE IS SHOWN, NOT HIDDEN
  * ---------------------------------------------------------------------------
- * A source the server genuinely cannot resolve still comes back
- * `available = false`, and `POST .../use` refuses it 409. This dialog refuses
+ * A template with no plan to build from still comes back `available = false`,
+ * and `POST .../use` refuses it 409 (`plan_snapshot_unreadable` is fixed by
+ * Refresh on the templates list). This dialog refuses
  * first, in words, with no submit control at all. The branch is reachable only
  * from a stale list (the modal reads `template.plan` off the prop rather than
  * re-fetching), which is exactly why it stays: a stale row must not submit a
@@ -143,6 +141,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import api from '../../services/api';
 import { Button, FormField, LoadingButton, Modal, useToast } from '../ui';
 import { CopyPlanSkipReport, hasSkips, serverErrorDetail, storedQuantityNote } from './copyPlanSkips';
+import { formatCentralDateTime, toDate } from '../../utils/centralTime';
 import type {
   WorkOrder,
   WorkOrderTemplate,
@@ -158,16 +157,18 @@ import type {
  * being dropped or guessed at — the same rule the copy skip reasons follow.
  */
 const TEMPLATE_UNAVAILABLE_REASONS: Record<string, string> = {
-  // The only reason the CURRENT server sends. It does not mean "deleted" — a deleted
-  // source is read straight through and reported as `plan.source_work_order_deleted`
-  // — it means the source row could not be resolved at all, which the NOT NULL FK on
-  // `work_order_templates.source_work_order_id` makes near-unreachable. So the sentence
-  // deliberately does not name restoring a work order as the remedy: there is no
-  // tombstone to restore, and sending someone to the Deleted tab to look for one is
-  // worse than admitting the template needs re-saving.
+  // A template saved before plans were stored, whose source cannot be found to
+  // capture one. It does not mean "deleted" — that is `plan.source_work_order_deleted`,
+  // which gates nothing — so the sentence does not send anyone to the Deleted tab.
+  // Refresh from another work order captures a plan and fixes it.
   source_work_order_missing:
     'The work order this template was saved from can no longer be found, so there is no plan to ' +
-    'copy. Save a new template from a current job.',
+    'copy. Refresh it from a current work order, or save a new template.',
+  // The stored plan was written in a shape this version cannot read. Refresh
+  // re-captures it from a live work order and is the whole fix.
+  plan_snapshot_unreadable:
+    'This template’s saved plan cannot be read by this version of the app. Refresh it from a work ' +
+    'order to capture the plan again.',
   // Retained for a PRE-CHANGE server, or a list cached from one. That server DID refuse
   // a deleted source; this one never does. Kept because the sentence has to be true of
   // the server that sent the token, not of the one we happen to be running.
@@ -333,6 +334,9 @@ export default function UseTemplateModal({ open, template, onClose, onUsed }: Us
    */
   const nestBearing = (plan?.nest_count ?? 0) > 0;
   const quantityLocked = nestBearing;
+  const capturedAt =
+    plan?.plan_captured_at && toDate(plan.plan_captured_at) ? formatCentralDateTime(plan.plan_captured_at) : null;
+
   // The prefill the planner saved, falling back to what the source job ran.
   const prefillQuantity = template?.default_quantity ?? plan?.source_quantity_ordered ?? null;
   const prefillQuantityText = prefillQuantity != null ? String(prefillQuantity) : '';
@@ -662,8 +666,8 @@ export default function UseTemplateModal({ open, template, onClose, onUsed }: Us
           ) : (
             <div className="modal-body max-h-[70vh] space-y-4 overflow-y-auto">
               {!available ? (
-                // No form and no submit control: the only fixes are to restore
-                // the work order or delete the template, and both start here.
+                // No form and no submit control: the fix (Refresh, or delete the
+                // template) lives on the templates list, and the sentence names it.
                 <div
                   role="alert"
                   data-testid="use-template-unavailable"
@@ -673,25 +677,38 @@ export default function UseTemplateModal({ open, template, onClose, onUsed }: Us
                 </div>
               ) : (
                 <>
-                  <div className="rounded-sm border border-fd-line bg-fd-sunken/40 px-3 py-2 text-xs text-slate-400">
-                    Copies the plan from{' '}
+                  <div
+                    data-testid="use-template-explainer"
+                    className="rounded-sm border border-fd-line bg-fd-sunken/40 px-3 py-2 text-xs text-slate-400"
+                  >
+                    Builds from the plan this template saved from{' '}
                     <span className="font-mono text-slate-300">
                       {plan?.source_work_order_number ?? `work order #${template.source_work_order_id}`}
-                    </span>{' '}
-                    as it stands right now: operations and their setup/run instructions, any laser nests and any
-                    open material ties. What that job actually did stays with it — quantities, actual hours,
-                    lot/serial. The new work order starts as a <strong className="text-slate-300">draft</strong>{' '}
-                    under a new number, so nothing reaches the floor until somebody releases it.
+                    </span>
+                    {capturedAt ? (
+                      <>
+                        {' '}
+                        on <span className="text-slate-300">{capturedAt}</span>
+                      </>
+                    ) : null}
+                    : operations and their setup/run instructions, any laser nests and any open material ties.
+                    Later edits to that job are not included unless the template is refreshed. What the job
+                    actually did stays with it — quantities, actual hours, lot/serial. The new work order starts as
+                    a <strong className="text-slate-300">draft</strong> under a new number, so nothing reaches the
+                    floor until somebody releases it.
                   </div>
 
-                  {/* Muted, never an alert: the source job being in the archive
-                      changes nothing about this copy — a soft-deleted work order
-                      keeps its whole plan — but the planner should not learn it
+                  {/* Muted, never an alert: provenance only. The template keeps its
+                      own plan, so the source job being in the archive changes
+                      nothing about this copy — but the planner should not learn it
                       afterwards from a work order number that leads nowhere. */}
                   {plan?.source_work_order_deleted === true ? (
                     <p data-testid="use-template-source-deleted" className="text-xs text-slate-400">
-                      That work order has been deleted. Its plan is still intact and copies exactly as it
-                      stands; only the job itself is in the archive.
+                      Saved from{' '}
+                      <span className="font-mono">
+                        {plan?.source_work_order_number ?? `work order #${template.source_work_order_id}`}
+                      </span>
+                      , since deleted. The template keeps its own copy of the plan.
                     </p>
                   ) : null}
 
@@ -740,8 +757,8 @@ export default function UseTemplateModal({ open, template, onClose, onUsed }: Us
                           : isBatch
                             ? 'How many pieces EACH of these work orders builds — one, for a serialized unit. Not a total to split between them.'
                             : prefillQuantity != null
-                              ? 'Prefilled from this template. Change it if this run is a different size, or clear it to fall back to the source work order’s quantity.'
-                              : 'Optional. Left blank, the quantity comes from the source work order.'
+                              ? 'Prefilled from this template. Change it if this run is a different size, or clear it to fall back to the source work order’s quantity as saved.'
+                              : 'Optional. Left blank, the quantity comes from the source work order as saved.'
                       }
                     >
                       {(field) => (
