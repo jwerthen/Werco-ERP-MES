@@ -487,8 +487,8 @@ def test_wo_quantity_does_not_regress_when_earlier_op_completed_after_later(clie
     seed_recorded_good(db_session, op1, 10, admin)
     seed_recorded_good(db_session, op2, 10, admin)
 
-    # Complete the LATER op (seq 20) to full first. allow_same_work_center lets this
-    # proceed despite op1 (seq 10) being incomplete in the same work center.
+    # Complete the LATER op (seq 20) to full first. With sequencing OFF nothing gates, so
+    # this proceeds despite op1 (seq 10) being incomplete.
     r2 = client.post(
         f"/api/v1/shop-floor/operations/{op2.id}/complete",
         headers=headers_for(admin),
@@ -591,12 +591,13 @@ def test_same_work_center_completion_releases_lower_sequence_pending(client: Tes
       seq30 PENDING (only lower-sequence open op is seq10, SAME work center)
     After completing seq20, the finalizer's release_next_ready_operation promotes BOTH
     seq10 and seq30. seq30 is not "gated behind seq10": the promotion gate is the same
-    one clock-in uses (``allow_same_work_center=True``), under which an operator could
+    one clock-in uses (sequencing OFF: fully parallel), under which an operator could
     always have clocked into seq30 while seq10 sat open -- it was merely invisible,
     since the dispatch board and kiosk surface READY work only."""
     admin = make_user(db_session)
-    # POOLED (081): RUP-4's claim is the same-work-center waiver -- seq30 promoting while
-    # seq10 is still open only holds on a dispatch pool, which is what a batch WO is.
+    # PARALLEL (sequencing OFF): seq30 promoting while seq10 is still open only holds on a
+    # parallel work order, where nothing blocks. The shared work center is incidental to
+    # the fixture; the rule ignores work center.
     wo, _ = make_wo(db_session, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5, sequential_operations=False)
     wc = make_work_center(db_session)
     op10 = make_op(db_session, wo, wc, sequence=10, status_=OperationStatus.PENDING)
@@ -617,7 +618,7 @@ def test_same_work_center_completion_releases_lower_sequence_pending(client: Tes
     refreshed_op10 = _reload(db_session, WorkOrderOperation, op10.id)
     refreshed_op30 = _reload(db_session, WorkOrderOperation, op30.id)
     assert refreshed_op10.status == OperationStatus.READY, "RUP-4: lowest-seq eligible PENDING self-heals to READY"
-    assert refreshed_op30.status == OperationStatus.READY, "same-WC sibling is unordered -- promoted, not gated"
+    assert refreshed_op30.status == OperationStatus.READY, "parallel WO: sibling is promoted, not gated"
 
 
 # ===========================================================================

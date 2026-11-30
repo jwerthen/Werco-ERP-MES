@@ -618,16 +618,16 @@ def _ready_events(db: Session, operation_id: int):
 def test_a_sibling_promoted_by_a_resume_gets_its_first_ready_event(client: TestClient, db_session: Session):
     """The metrics loss the old ``db=None`` caused, pinned.
 
-    Two operations share a work center, so the predecessor gate leaves them
-    mutually unordered and the promotion flips BOTH. The sibling's flip is the
+    The work order runs its operations in parallel (sequencing OFF), so the
+    predecessor gate blocks nothing and the promotion flips BOTH. The sibling's flip is the
     only ``PENDING -> READY`` it will ever have -- the read-path heal skips a row
     that is already READY -- so an unemitted event here is not a duplicate
     avoided, it is a measurement that never happens.
     """
     wc = make_work_center(db_session, company_id=COMPANY_A)
     operator = make_user(db_session, company_id=COMPANY_A)
-    # POOLED (081): the sibling shares the held op's work center, and "the predecessor
-    # gate leaves them mutually unordered" is the dispatch-pool rule. On a sequenced
+    # PARALLEL (sequencing OFF): nothing blocks, so the sibling promotes; sharing the
+    # held op's work center is incidental to the fixture. On a sequenced
     # routing the resumed op (seq 10) still blocks the sibling (seq 20), so there is no
     # sibling promotion to measure -- a different scenario, not this one.
     work_order, held_op = make_wo_with_operation(

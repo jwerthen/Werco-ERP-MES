@@ -185,9 +185,10 @@ export interface WorkOrder {
    * Operation sequencing mode.
    *
    * `true`  = SEQUENCED ROUTING — an operation reaches READY only once every
-   *           lower-sequence operation is COMPLETE, its own work center included.
-   * `false` = DISPATCH POOL — operations sharing a work center are mutually
-   *           startable and go READY together (the pre-migration-081 behavior).
+   *           lower-sequence operation is COMPLETE or SKIPPED, whatever its work center.
+   * `false` = FULLY PARALLEL — no lower-sequence operation ever blocks, on any
+   *           work center, ON_HOLD included (a held operation stops only
+   *           itself); every operation goes READY together.
    *
    * New work orders default to `true`; every row that predates the column is
    * `false`, so nothing in flight changed rules underneath the floor. IGNORED on
@@ -195,7 +196,7 @@ export interface WorkOrder {
    *
    * OPTIONAL on purpose: absent from a response served by an older API, and
    * absent from the ~30 test fixtures that build `WorkOrder` literals. Read it
-   * as `?? false` — pooled is what a work order without the column behaves as.
+   * as `?? false` — parallel is what a work order without the column behaves as.
    */
   sequential_operations?: boolean;
   quantity_ordered: number;
@@ -923,7 +924,7 @@ export interface WorkOrderTemplatePlan {
   /** `production` | `laser_cutting`. */
   work_order_type?: string | null;
   /**
-   * True = a sequenced routing; false = a same-work-center dispatch POOL. Carried
+   * True = a sequenced routing; false = fully parallel (any order). Carried
    * by the copy, and inert on a laser work order (whose pooling comes from its
    * type instead).
    */

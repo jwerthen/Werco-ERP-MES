@@ -1385,8 +1385,8 @@ company-scoped.
 >   `Operation was modified by someone else. Refresh and try again.` on a stale `version`.
 > - **Never in front of recorded work.** A change may not leave an unfinished step in front of a step
 >   that already has recorded work (good, scrap, a start or any labor), judged by the work order's own
->   predecessor rule — on a sequenced routing any lower sequence, on a pooled one a lower sequence at a
->   different work center: **409** `Cannot add a step at sequence 15: Op 20 (sequence 20) already has
+>   predecessor rule — on a sequenced routing any lower sequence, on a parallel one only an ON_HOLD
+>   lower sequence: **409** `Cannot add a step at sequence 15: Op 20 (sequence 20) already has
 >   recorded work, and a step in front of it that is not finished would block it from being completed.
 >   Use a sequence after the work already done.` (`restore this step` / `move a step` for unskip and
 >   resequence). That step would become an uncompletable predecessor, because every completion verb
@@ -1544,7 +1544,7 @@ company-scoped.
 > "Reviewed task contract"), so the two doors cannot drift apart. The `PUT` only judges the change
 > there; its own `setattr` loop still writes the value.
 >
-> **READY promotion: a sequenced ROUTING or a DISPATCH POOL, chosen per work order.** Which of the two
+> **READY promotion: a sequenced ROUTING or a fully PARALLEL work order, chosen per work order.** Which of the two
 > a work order is, is its own setting — `sequential_operations`, added by migration `081` and carried on
 > the create body, the update body, and every work-order response and summary.
 > - **`true` — a sequenced ROUTING.** An operation reaches READY only once **every** lower-sequence
@@ -1552,24 +1552,42 @@ company-scoped.
 >   WO-20260807-006 is a 4-operation weld assembly (10 Skid Fit → 20 Wall Fit Up → 30 Accessory Fit Up →
 >   40 Weld Out) whose first three operations sit on one weld cell, so the pooled rule unlocked all three
 >   at once and the build order was lost on the floor.
-> - **`false` — a DISPATCH POOL.** Operations sharing a work center do **not** block each other: they
->   promote together and are mutually startable. This is the pre-`081` rule unchanged — a batch WO
->   carrying ~18 press-brake items as one operation each on one machine shows all 18, where a
->   lowest-sequence-only rule showed 1 (the board and kiosk surface READY work **only**).
+> - **`false` — PARALLEL, no exceptions.** No lower-sequence operation blocks any operation, on **any**
+>   work center and **whatever its status** — an ON_HOLD operation included: every operation promotes at
+>   release and is startable in any order. A held operation stops only itself; to stop the whole job,
+>   put the **work order** on hold (a DRAFT or ON_HOLD work order refuses every start — see "Draft and
+>   on-hold work orders refuse every start"). A batch WO carrying ~18
+>   press-brake items as one operation each on one machine shows all 18, where a lowest-sequence-only
+>   rule showed 1 (the board and kiosk surface READY work **only**).
+>
+> **Changed 2026-11-30 (owner decision): `false` is now fully parallel, with no hold carve-out.** Until
+> then `false` waived only predecessors sharing the candidate's work center (the pre-`081` rule), kept
+> cross-work-center ordering, and let an ON_HOLD lower-sequence operation block every later operation of
+> the work order. The owner chose "nothing blocks": a held operation stops only itself, and holding the
+> work order is how to stop the job. A WO built from a brake-and-roll template had operations 10–80 on BRK-01 and 90–110 on
+> BND-01; with sequencing off the brake operations went READY but the roll operations sat PENDING until
+> every brake operation finished — not what the floor means by "off". `true` is unchanged (a held
+> predecessor blocks there only because it is not finished), as is the laser exemption. No migration and no API field changed. **Existing open `false` work orders converge
+> on read:** the next reconciling read (`GET /work-orders`, `GET /work-orders/{id}`,
+> `GET /shop-floor/dashboard`, `GET /shop-floor/operations`, `GET /shop-floor/operations/{id}`)
+> promotes any operation that was PENDING only because of a cross-work-center or held predecessor (see "A read
+> heals a stranded work order" below). The kiosk queue and the dispatch-board reads do not reconcile,
+> so they show the new READY cards only after one of those reads.
 >
 > **The create default and the backfill default are deliberately opposite.** The column's
 > `server_default` is `false`, so every work order that already existed when `081` ran backfilled to
-> **pooled** — exactly what it was released and scheduled under, so no in-flight job changed rules
-> underneath the floor. The **create** default is `true`, so every work order minted from here on is a
-> **sequenced routing** (the common case, and the one the pooled rule got wrong). The migration carries
+> **`false`** — exactly what it was released and scheduled under, so no in-flight job changed rules
+> underneath the floor (since 2026-11-30 `false` means parallel, a loosening that strands nothing). The **create** default is `true`, so every work order minted from here on is a
+> **sequenced routing** (the common case, and the one the non-sequenced rule got wrong). The migration carries
 > no backfill pass and no `UPDATE`: converting an existing job is an explicit, audited flip through
 > `PUT /work-orders/{id}` (below). The column is `NOT NULL`, so the field is always present on a
 > response — a client never has to interpret an absent value.
 >
-> **Cross-work-center ordering is preserved either way**, and the two modes are **indistinguishable on a
-> conventional routing** whose steps each sit at a *different* work center — the same-work-center
-> question never arises, at most one operation can pass the gate, and exactly one goes READY under
-> either setting.
+> **Cross-work-center ordering holds only on a sequenced routing.** Since 2026-11-30 the two modes
+> differ on every multi-operation work order, whatever its work centers: `true` lets exactly one
+> operation through the gate at a time, `false` lets every operation through at once. The scheduler
+> follows suit: a parallel work order is scheduled without predecessor chaining (2026-11-30 — see
+> "Scheduling a parallel work order" below).
 >
 > **One rule, four seams, and the action gates read the same setting.** Promotion is a single
 > implementation (`promote_ready_operations`) reached from **four** places — `POST
@@ -1587,15 +1605,16 @@ company-scoped.
 > operation a badge can start is visible. Don't read the flag anywhere else: two readings is exactly how
 > the office and floor rules drifted apart the first time.
 >
-> **Unresolvable → pooled.** `work_order_allows_same_work_center` returns *pooled* whenever it cannot
-> read the flag (a null work order, a row or stub predating the column) — the pre-`081` value every
-> caller used to hard-code. An unresolvable work order can therefore never silently **tighten** a gate
+> **Unresolvable → parallel.** `work_order_runs_operations_in_parallel` (renamed from
+> `work_order_allows_same_work_center` 2026-11-30) returns *parallel* whenever it cannot read the flag
+> (a null work order, a row or stub predating the column) — the fail-open value. An unresolvable work order can therefore never silently **tighten** a gate
 > and strand work the floor was already allowed to start.
 >
 > **Laser WOs ignore the setting entirely.** `is_laser_dispatch_work_order` short-circuits **above** it
-> at every seam and is **strictly fuller** — it drops predecessor gating altogether, so nests promote
-> across two lasers and a **held nest does not block its siblings**. It must not be collapsed into the
-> same-work-center allowance. Both laser work-order constructors pin `sequential_operations=false` so a
+> at every seam and is **its own rule** — it drops predecessor gating altogether, so nests promote
+> across two lasers and a **held nest does not block its siblings**. Since 2026-11-30 a parallel work
+> order behaves the same way at the gate, but the laser exemption is still its own rule above the flag
+> (it ignores the flag's value) and must not be collapsed into the `sequential_operations` flag. Both laser work-order constructors pin `sequential_operations=false` so a
 > nest package never serializes a claim its own behavior contradicts, and `PUT /work-orders/{id}`
 > returns **409** on an attempt to set it `true` on one.
 >
@@ -1603,7 +1622,7 @@ company-scoped.
 > inline "promote **exactly one** operation" release rule, and it does not pin the flag — so an imported
 > work order takes the sequenced create default and the read-path seam converges it onto the
 > **sequenced** rule, which promotes exactly the one operation the loader already promoted. (Under the
-> pooled rule the first reconciling read promoted the rest of the pool instead.)
+> non-sequenced rule the first reconciling read promoted the rest instead.)
 >
 > **Flipping the setting — `PUT /work-orders/{id}`.** Roles **Admin / Manager / Supervisor**. The body
 > already requires the work order's current `version` (stale → **409** before any field is written), and
@@ -1620,7 +1639,7 @@ company-scoped.
 >   **uncompletable** the instant the flag flipped, and nothing would heal it (promotion only ever moves
 >   forward). Complete those operations — or the earlier ones they run ahead of — then flip.
 >
-> On a successful **ON** flip the endpoint also **demotes** the un-worked operations the pooled rule had
+> On a successful **ON** flip the endpoint also **demotes** the un-worked operations the parallel rule had
 > already promoted: READY → PENDING, one `audit_log` **status-change** row per operation
 > (`extra_data.transition = "sequential_operations_enabled"`), and the count on the `work_order_updated`
 > event payload as `operations_returned_to_pending`. It is one of the callers of the **one** rule
@@ -1637,18 +1656,18 @@ company-scoped.
 > never left with a work order it cannot start at all.
 >
 > **Turning it OFF needs no sweep.** `true` → `false` is repaired by the read-path heal, which
-> re-promotes the pool on the next reconciling read.
+> re-promotes every PENDING operation on the next reconciling read.
 >
 > **A cleared blocker lands at PENDING on a sequenced routing.** When the last open blocker on a held
 > operation clears, an operation that was **already started** (`actual_start`) returns to IN_PROGRESS as
 > before; an **un-started** operation whose predecessors are still open now lands at **PENDING**, not
 > READY. READY would put a card on the dispatch board and the kiosk that every start verb refuses, and
-> nothing would heal it (the read-path heal reads PENDING rows only). Unchanged for a pooled work order
+> nothing would heal it (the read-path heal reads PENDING rows only). Unchanged for a parallel work order
 > and for a laser nest, where the shared gate short-circuits to "not blocked".
 >
 > **Duplicating a work order carries the setting.** `sequential_operations` is *plan*, not production
 > record, so `POST /work-orders/{id}/duplicate` copies it **explicitly** rather than letting the new row
-> take the create default — which is the *opposite* value for a pooled source, so a duplicated
+> take the create default — which is the *opposite* value for a parallel source, so a duplicated
 > batch/pool WO would otherwise come back as a sequenced routing and show the floor one item of eighteen.
 >
 > **What this setting is NOT: an airtight enforcement control.** It governs what reaches READY and what
@@ -1683,6 +1702,21 @@ company-scoped.
 > operation only when some lower-sequence operation is **not** COMPLETE — so the sequenced rule can never
 > block the one operation this path promotes. Adding a gate here would change no behavior and would
 > create a fifth copy of the rule.
+>
+> **Scheduling a parallel work order (2026-11-30).** The scheduler's dates follow the same setting,
+> read through the same resolver (`work_order_runs_operations_in_parallel`). On a sequenced routing
+> (`true`) nothing changed: each operation is scheduled to start the day after the previous-sequence
+> operation ends. On a parallel work order (`false`, and every laser nest work order) operations are
+> scheduled **without predecessor chaining** — `POST /scheduling/run` gives each operation an
+> earliest start of today, and the forward cascade of `PUT /scheduling/work-orders/{id}/schedule`,
+> `…/schedule-earliest`, `POST /scheduling/bulk-schedule-earliest`, the `capacity-for-date`
+> projection, the `impact-preview` plans (earliest and shift) and the delivery prediction start
+> operations at other work centers alongside the current one instead of after it. Capacity still
+> applies: the run scheduler places each operation by its own work center's free hours, and the
+> projections still queue operations that share one work center one after another (a machine runs
+> one step at a time), so a brake-and-roll job's brake steps queue on the press brake while its roll
+> steps start on the plate roll the same day. The job's projected finish is its latest operation
+> end, not its last-sequence operation's. Scheduling is advisory and gates nothing.
 >
 > **A read heals a stranded work order.** The release and completion seams above cannot reach a work
 > order that was **already RELEASED** before the pooled rule shipped: `POST /work-orders/{id}/release`
@@ -1720,10 +1754,10 @@ company-scoped.
 >   moment, it does not lose it. Terminal WOs (COMPLETE / CLOSED / CANCELLED) are
 >   likewise skipped, including one this same pass just drove to COMPLETE. Every other non-terminal
 >   status promotes — a work order whose **header** is ON_HOLD included, matching what the completion
->   seam already does; the **operation**-level ON_HOLD carve-out is the one that stops a pool.
-> - **The heal runs the rule, it does not relax it.** Cross-work-center ordering still holds, the
->   ON_HOLD carve-out below still blocks (a page load is not a way around a quality stop), only
->   PENDING rows are touched, and the write set is scoped to the work order's own company. It is
+>   seam already does (a held work order still refuses every *start* — see "Draft and on-hold work
+>   orders refuse every start").
+> - **The heal runs the rule, it does not relax it.** A sequenced routing's ordering still holds
+>   (a held predecessor blocks there because it is unfinished), only PENDING rows are touched, and the write set is scoped to the work order's own company. It is
 >   idempotent — a second read promotes nothing and emits no duplicate `operation_ready` event — and
 >   best-effort per work order, so a failure on one cannot 500 a board load for the rest.
 > - **Still unaudited, as at the other two seams.** PENDING → READY writes no `audit_log` row (READY
@@ -1765,27 +1799,24 @@ company-scoped.
 > status flip as incidental, not as a way to take work off the dispatch board. (Use ON_HOLD for that
 > — it survives the read.)
 >
-> **An ON_HOLD predecessor blocks its own work center too.** The same-work-center allowance carries
-> one carve-out: a predecessor whose status is **ON_HOLD** blocks from **any** work center, its own
-> included. A hold is a quality or material stop, so while item 3 of a batch is held its siblings stop
-> being startable rather than staying on the dispatch board around the problem. Because the predicate
-> is shared, this **tightens clock-in as well** — `POST /shop-floor/clock-in`,
-> `/shop-floor/operations/{id}/start|complete`, the two office verbs, and the scanner resolver all
-> read it, and a hold that took the pool off the board while a badge scan could still start a sibling
-> would be no stop at all. **Exception:** on a **laser** WO a held nest still does not block its
-> siblings — the laser exemption short-circuits the whole predicate before this carve-out is reached.
+> **An ON_HOLD predecessor blocks only on a sequenced routing (since 2026-11-30).** On a `true` work
+> order a held lower-sequence operation blocks every later one because it is not finished (COMPLETE or
+> SKIPPED) — no special case. On a `false` (parallel) work order it blocks nothing: the hold carve-out
+> that used to stop every later operation was removed by owner decision 2026-11-30. A held operation
+> stops only itself; to take a whole job off the floor, hold the **work order**. On a **laser** WO a
+> held nest has never blocked its siblings.
 >
 > **Every live predecessor gate now calls the one shared predicate — no inline copies remain.**
 > This landed in two steps. First the **office** verbs: `POST /work-orders/operations/{id}/start` and
-> `…/complete` each held an **inline copy** passing `allow_same_work_center=False` while the shop-floor
-> twins passed `True`, so the office refused an operation the floor would happily start; both were moved
-> onto `operation_action_gates.operation_blocked_by_predecessors` (what clock-in and the scanner
+> `…/complete` each held an **inline copy** passing the old same-work-center allowance as `False`
+> while the shop-floor twins passed `True`, so the office refused an operation the floor would
+> happily start; both were moved onto `operation_action_gates.operation_blocked_by_predecessors` (what clock-in and the scanner
 > resolver already used). Then, with `081`, the **shop-floor** verbs: `PUT /shop-floor/operations/{id}/start`
 > and `POST /shop-floor/operations/{id}/complete` still carried inline copies of their own, hard-coding
-> `allow_same_work_center=True`. Left alone, those two would have kept **pooling on the operator's
+> the allowance `True`. Left alone, those two would have kept **pooling on the operator's
 > primary start and complete verbs while the board and every other gate honored a work order's
 > sequenced setting** — an operation hidden from the dispatch board but startable by badge scan. Both
-> now call the shared predicate too. So the per-work-order pool/routing setting, the ON_HOLD carve-out,
+> now call the shared predicate too. So the per-work-order parallel/routing setting
 > and the laser dispatch-pool exemption hold identically on **every** live gate: both office verbs,
 > `PUT /shop-floor/operations/{id}/start`, `POST /shop-floor/operations/{id}/complete`,
 > `POST /shop-floor/clock-in`, the queue's check-in-state read, and `POST /scanner/resolve-action`.
@@ -1797,7 +1828,7 @@ company-scoped.
 > (`get_current_user`), so any authenticated tenant user — **Viewer included** — could stamp
 > `actual_start` / `started_by`, drive the work order to IN_PROGRESS, and write tamper-evident audit
 > rows. The gap predates this work but was masked while the stricter office gate refused nearly every
-> operation such a user could reach; with same-work-center operations promoting together, the reachable
+> operation such a user could reach; with parallel operations promoting together, the reachable
 > operations are exactly the ones the gate no longer refuses. An Operator gets **403** here and is
 > unaffected in practice — the shop-floor `PUT /shop-floor/operations/{id}/start` and the kiosk stay
 > open to operators by design (since P0.4, 2026-11-13, the shop-floor verb refuses Viewer and
@@ -2117,7 +2148,7 @@ company-scoped.
 >   replenished components can still record its full count. A main stage whose operations are all
 >   COMPLETE passes on what it actually made when that is more than the feed predicted (it was
 >   replenished), and the feed loss before it stops counting for the stages after it.
-> - **On a pooled work order the main chain gets no credit** (owner decision): its same-target
+> - **On a parallel (non-sequenced) work order the main chain gets no credit** (owner decision): its same-target
 >   operations cannot be told apart from line items. A later stage there must **not** record scrap for
 >   units an earlier stage already declared lost — that records the same loss twice and consumes the
 >   later stage's tied material for runs that never happened (invariant 6, never reversed). The floor
@@ -2439,7 +2470,7 @@ company-scoped.
 > `_enrich_work_order_operations` — `GET /work-orders/{id}`, by-number, create, duplicate, both
 > nest-package imports, template use) carries `quantity_short_declared` (the column) and, computed in
 > memory, `upstream_quantity_short`, `quantity_good_ceiling`, `quantity_unaccounted`,
-> `upstream_short_uncredited` (a pooled work order's earlier declared short, not credited),
+> `upstream_short_uncredited` (a parallel work order's earlier declared short, not credited),
 > `has_labor_evidence` and `quantity_recorded_good` (the floor's evidence-floored good — the office
 > modal asks for `quantity_override_reason` exactly when the server will) — all `null` outside that
 > enrichment. `WorkOrderResponse` there carries `quantity_deliverable` and
@@ -4439,18 +4470,16 @@ environment variable or deployment configuration change is needed.
 > so can never be released again, on its next **reconciling read** (see "A read heals a stranded
 > work order" under Work Orders).
 >
-> **The laser exemption is strictly fuller than work-center pooling, and the two are not the same
-> rule.** A non-laser WO promotes every startable PENDING operation under the *predecessor* gate, and
-> whether operations sharing a work center block each other is that work order's own
-> `sequential_operations` setting — pooled or sequenced. Cross-work-center ordering holds under both,
-> and an **ON_HOLD** predecessor blocks even at its own work center (see "READY promotion: a sequenced ROUTING or a DISPATCH POOL" and "An ON_HOLD predecessor
-> blocks its own work center too" under Work Orders). A laser WO drops predecessor gating
-> **entirely**: nests promote and start across different lasers, which the same-work-center allowance
-> would not cover, and — the difference worth knowing on the floor — **a held nest does not block its
-> siblings**, because `is_laser_dispatch_work_order` short-circuits the predicate before the ON_HOLD
-> carve-out is reached — and above the `sequential_operations` flag, which is therefore **inert** on a
-> laser WO (both laser constructors pin it `false`, and `PUT /work-orders/{id}` returns **409** on an
-> attempt to set it `true`). On a non-laser pool, holding one item stops the rest.
+> **The laser exemption gates the same as a parallel work order, but the two are not the same
+> rule** — laser ignores the flag's value and is exempt from the flip. A non-laser WO promotes every startable PENDING operation under the *predecessor* gate, and
+> whether lower-sequence operations block at all is that work order's own `sequential_operations`
+> setting — parallel or sequenced (see "READY promotion: a sequenced ROUTING or a fully PARALLEL work
+> order" under Work Orders). A laser WO drops predecessor gating **entirely** — **a held nest does not
+> block its siblings** — because `is_laser_dispatch_work_order` short-circuits the predicate above the
+> `sequential_operations` flag, which is therefore **inert** on a laser WO (both laser constructors pin
+> it `false`, and `PUT /work-orders/{id}` returns **409** on an attempt to set it `true`). Since
+> 2026-11-30 a non-laser parallel work order also lets the rest run while one item is held; a
+> sequenced one does not.
 >
 > **Pool WO header progress is the SUM of per-nest progress.** On a `laser_cutting` WO the header
 > `quantity_complete` (sheets complete) is derived as the **sum over its nest operations of
@@ -7020,7 +7049,7 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 | POST | `/shop-floor/operations/{id}/reduce-production` | Correct (walk back) good-count an operator OVER-reported on their **own unapproved** labor (open clock-in first, then their own earlier unapproved sessions), **before** the operation/WO is complete — a miscount fix, **not** scrap (see note + schema below). A standing API token is **403** (a crew badge is a person and may) | Yes |
 | POST | `/shop-floor/operations/{id}/complete` | **Close** an operation at the good count the floor already recorded — there is no partial branch, so a **200** always means COMPLETE. Viewer / Shipping get **403** `Insufficient permissions` before the operation is read or the body validated (owner decision P0.4, 2026-11-13). Refused **409**, writing nothing, while recorded good + scrap leave any received unit unaccounted (declare the lost pieces with `quantity_scrapped` + a reason, or leave it open), **403** for an API token declaring scrap (owner decision 2026-11-07: only a person declares scrap) or closing short, **409** for a READY operation on a draft or on-hold work order (completing it would start it); an IN_PROGRESS one stays completable under the same rules. See "Floor completion contract" below | Admin / Manager / Supervisor / Operator / Quality |
 | PUT | `/shop-floor/operations/{id}/hold` | Put an operation on hold and close open time entries. For a live laser nest, optional category/severity/note are saved on the hold event and **do not create a blocker**; Resume/Clear Hold is sufficient. Non-nest categorized holds retain their structured blocker behavior. Cancelled nests return **409** and must be restored first | Yes |
-| PUT | `/shop-floor/operations/{id}/resume` | Take an operation **off** hold. **Restores, never promotes**: `IN_PROGRESS` if it ever started, else `PENDING` — lifted to `READY` only where the shared promotion rule would grant it (parent WO released and non-terminal, no incomplete predecessor — which predecessors count is the work order's `sequential_operations` setting: cross-work-center only on a pool, any earlier-sequence operation on a routing), so `pending` is a normal success status. **409** if the operation backs a **cancelled (soft-deleted) laser nest** — that is a tombstone, not a hold; **400** if it is not `ON_HOLD`; cross-tenant id → **404**. Deliberately does **not** resolve the blocker that caused the hold (that stays with the blocker resolve/dismiss flow); the response carries `open_blockers` so the caller can warn (BLK-4) — each `{ id, category, severity, status, has_note, free_text_withheld }`, plus the caller-supplied `title` **only** for a non-station caller (withheld from a badge-minted crew-station token, same rule as `held`). Each `PENDING → READY` flip it does cause emits `operation_ready` (`user_id: null`). Audited **`STATUS_CHANGE`** (old→new status; `extra_data.transition = "resume_operation"`). Reachable by a badge-minted kiosk token — see "Held work" below | Yes |
+| PUT | `/shop-floor/operations/{id}/resume` | Take an operation **off** hold. **Restores, never promotes**: `IN_PROGRESS` if it ever started, else `PENDING` — lifted to `READY` only where the shared promotion rule would grant it (parent WO released and non-terminal, no incomplete predecessor — which predecessors count is the work order's `sequential_operations` setting: none on a parallel work order, any unfinished earlier-sequence operation on a routing), so `pending` is a normal success status. **409** if the operation backs a **cancelled (soft-deleted) laser nest** — that is a tombstone, not a hold; **400** if it is not `ON_HOLD`; cross-tenant id → **404**. Deliberately does **not** resolve the blocker that caused the hold (that stays with the blocker resolve/dismiss flow); the response carries `open_blockers` so the caller can warn (BLK-4) — each `{ id, category, severity, status, has_note, free_text_withheld }`, plus the caller-supplied `title` **only** for a non-station caller (withheld from a badge-minted crew-station token, same rule as `held`). Each `PENDING → READY` flip it does cause emits `operation_ready` (`user_id: null`). Audited **`STATUS_CHANGE`** (old→new status; `extra_data.transition = "resume_operation"`). Reachable by a badge-minted kiosk token — see "Held work" below | Yes |
 | POST | `/shop-floor/operations/{id}/inspection` | Sign off an operation's in-process inspection — the **only** writer of `inspection_complete`. A person only: any standing API token is **403** before anything is read, and a crew-station badge token is **403** by the kiosk path fence. **404** for a missing or other-company operation, or one whose work order is soft-deleted. **409** (`MSG_OPERATION_SKIPPED`) for a skipped step — it never ran, so there is nothing to sign; restoring it reopens sign-off. The `MARK_OPERATION_INSPECTED` audit row is required evidence (**503**, nothing signed, when it cannot be written). Not an MCP tool. See "Inspection Schema" below | Admin / Manager / Supervisor / Quality |
 | GET | `/shop-floor/time-entries` | Labor Review list: time entries by production day with review flags, server-paged (see "Labor Review" below). Pure read. A kiosk badge is **403** | Admin / Manager / Supervisor / Quality |
 | POST | `/shop-floor/time-entries/{id}/set-clock-out` | Close or correct another person's **unapproved** entry at a stated time with a reason (hours only; see "Labor Review" below). An API token and a kiosk badge are **403**; not an MCP tool | Admin / Manager / Supervisor |
@@ -7444,8 +7473,8 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > ops_total, ops_complete, open_blocker_count, any_material_short, operations}`. `promise_date` is
 > `must_ship_by` when set, else `due_date` (date-only). `open_blocker_count` counts open +
 > acknowledged blockers. **`mode`** is `routing` (a sequenced work order — the routing **is** the
-> order, read-only), `pool` (`sequential_operations` false — the planner may order the queued
-> operations) or `laser` (a nest package: a pool with no predecessor gating). Decide from `mode`,
+> order, read-only), `pool` (`sequential_operations` false — a parallel work order, every operation
+> startable in any order, so the planner may order the queued operations) or `laser` (a nest package, ungated whatever its flag says). Decide from `mode`,
 > never from `sequential_operations`, which is inert on a laser work order. A held planned work
 > order **keeps** its `dispatch_position` here (it is still in the plan), while its rows read
 > `dispatch_position: null` on the machine view (they carry no effective rank).
@@ -7702,8 +7731,8 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 >
 > - **`startable: false`** — stated explicitly rather than inferred from `status`, and it has **no
 >   `true` twin on `queue` rows** on purpose. Whether a queued operation may actually start is
->   decided by the server gates at the moment of the action (predecessors, ON_HOLD siblings, open
->   entries), so a poll asserting `startable: true` would make a claim this read cannot honor. "Held
+>   decided by the server gates at the moment of the action (predecessors on a sequenced routing,
+>   work-order draft/hold, open entries), so a poll asserting `startable: true` would make a claim this read cannot honor. "Held
 >   work cannot be started" is one it can.
 > - **`hold`** — `{held_at, held_by_user_id, held_by_name, category, severity, note, has_note,
 >   free_text_withheld, blocker}`, where top-level reason fields describe an ordinary hold and
@@ -7979,7 +8008,7 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > | `upstream_quantity_short` | Units of this operation's target that never reached it, because an upstream close in its chain declared them short (`0` almost everywhere) |
 > | `quantity_good_ceiling` | The most good the server accepts here (`/production` and clock-out refuse **400** above it) |
 > | `quantity_unaccounted` | Received units recorded neither good nor scrapped — what a Complete must still account for |
-> | `upstream_short_uncredited` | On a **pooled** work order only: units an earlier whole-order operation already closed short. **Not credited** (no accounting change) — the floor is told not to report them as scrap again, and to have sequencing turned on |
+> | `upstream_short_uncredited` | On a **parallel** (non-sequenced) work order only: units an earlier whole-order operation already closed short. **Not credited** (no accounting change) — the floor is told not to report them as scrap again, and to have sequencing turned on |
 >
 > `quantity_ordered` keeps meaning the operation target; a client derives
 > `received = quantity_ordered − upstream_quantity_short`. The figures come from **one**
@@ -8352,8 +8381,8 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > **400** `{"detail": "Clock in to this operation before completing it — no one has clocked in to it
 > yet."}`, raised after the quantity and predecessor checks and before any mutation. The verb closes
 > at whatever good is recorded and auto-starts a READY operation, so without this one call could
-> close an operation nobody worked (declaring its whole target as scrap), and work-center pooling
-> offers a batch work order N such operations where it offered one.
+> close an operation nobody worked (declaring its whole target as scrap), and a parallel
+> (`sequential_operations` off) work order offers N such operations where a routing offers one.
 >
 > **Any** entry satisfies the gate, **open or closed**, and it is deliberately **not** "the caller is
 > clocked in right now": the kiosk clocks out first and completes second (so the caller's entry is
@@ -13556,7 +13585,8 @@ service makes **no** external call and returns **409**. Write actions are RBAC-g
 >   now all become READY at work-order release rather than one at a time, so for those operations the
 >   ready anchor means "released", not "the previous step finished", and measured queue time steps up
 >   without the shop's flow having changed. Windows spanning that date are not comparable — see
->   [docs/LEAN_ROADMAP.md](LEAN_ROADMAP.md) → "Queue time — series break".
+>   [docs/LEAN_ROADMAP.md](LEAN_ROADMAP.md) → "Queue time — series break" (and its later anchor shifts,
+>   incl. 2026-11-30, when sequencing-off work orders became fully parallel).
 > - **`/wip-aging`** — every open released WO with days since release, the current operation and days
 >   in it (since its `actual_start`, or since it became READY), and days to due (negative = past due).
 > - **`/fpy`** — quantity-weighted first-pass yield (`(complete − reworked − scrapped) ÷ attempted`)
@@ -16028,8 +16058,9 @@ every created row):
 > released routing** (operations are generated through the same path as `POST /work-orders/`, never
 > raw inserts); the WO is released on import (first pending op promoted to READY) so it lands in
 > floor queues — and because the imported WO lands RELEASED / IN_PROGRESS, the read-path promotion
-> seam brings the rest of a same-work-center pool to READY on its first reconciling read (see
-> Work Orders → "READY promotion: a sequenced ROUTING or a DISPATCH POOL"). **Paper-complete seeding:** operations with `sequence <= completed_through_seq` are
+> seam brings any further operation the work order's sequencing setting allows to READY on its first
+> reconciling read (see Work Orders → "READY promotion: a sequenced ROUTING or a fully PARALLEL work
+> order"). **Paper-complete seeding:** operations with `sequence <= completed_through_seq` are
 > set COMPLETE at target quantity with **no fabricated `actual_start`/`actual_end`, operators, or
 > TimeEntry labor** (that evidence doesn't exist; inventing it would corrupt cycle-time/labor
 > analytics and the AS9100D story). Each paper-completed op emits an `operation_completed`

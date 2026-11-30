@@ -4,10 +4,12 @@
  *
  * The motivating job is WO-20260807-006, a 4-operation weld assembly (10 Skid
  * Fit → 20 Wall Fit Up → 30 Accessory Fit Up → 40 Weld Out) whose first three
- * operations sit on ONE weld cell. READY promotion pools by work center, so all
- * three unlocked at once and the floor lost the build order. `sequential_
- * operations` on the work order is the per-WO discriminator between that pool
- * and a real sequenced routing, and this switch is how it gets flipped.
+ * operations sit on ONE weld cell. With sequencing OFF every operation runs in
+ * parallel (owner decision 2026-11-30: no lower-sequence operation blocks, on any
+ * work center, held or not), so all of them unlocked at once and the
+ * floor lost the build order. `sequential_operations` on the work order is the
+ * per-WO discriminator between that parallel pool and a real sequenced routing,
+ * and this switch is how it gets flipped.
  *
  * Three properties are what this file exists to pin down, in order of how badly
  * they would hurt if they regressed:
@@ -28,12 +30,13 @@
  *
  * 3. NOT RENDERED ON A LASER WORK ORDER. The backend's
  *    `is_laser_dispatch_work_order` short-circuits ABOVE this flag at every seam
- *    and is strictly fuller (it drops predecessor gating entirely, across work
- *    centers), so the column is ignored there. A switch that writes a value the
+ *    and is its own rule (it drops predecessor gating entirely — since 2026-11-30
+ *    the same gating as a parallel work order — but ignores the flag's value), so
+ *    the column is ignored there. A switch that writes a value the
  *    server never reads is worse than no switch: it would read as a broken
  *    feature the first time a nest still went READY out of order.
  *
- * Also covered: the absent-flag fallback (`?? false` — pooled is what a row
+ * Also covered: the absent-flag fallback (`?? false` — parallel is what a row
  * predating migration 081 actually behaves as), the exact `updateWorkOrder`
  * payload including `version` for the optimistic lock, the work_orders:edit role
  * gate, and the in-flight pending state.
@@ -45,7 +48,7 @@
  * be completed first"; on a SEQUENCED routing that refusal covers every operation
  * above the lowest incomplete one, which on this very work order is two of the
  * three weld-cell rows. Offering Complete on all three sends the user through the
- * quantity/scrap modal to reach a 400 — and pooled, the same call SUCCEEDED, so
+ * quantity/scrap modal to reach a 400 — and parallel (OFF), the same call SUCCEEDED, so
  * the switch is what turns a rare mismatch into the common one.
  *
  * The mirror has to be exact in BOTH directions, so the tests below pin the
@@ -128,7 +131,7 @@ jest.mock('../services/realtime', () => ({
 const mockedApi = api as jest.Mocked<typeof api>;
 
 const SEQUENCED_HELP = 'Each operation unlocks when the previous one is complete';
-const POOLED_HELP = 'Operations at the same work center can run in any order';
+const POOLED_HELP = 'Operations can run in any order';
 
 function makeOperation(overrides: Partial<WorkOrderOperation> = {}): WorkOrderOperation {
   return {
@@ -136,7 +139,7 @@ function makeOperation(overrides: Partial<WorkOrderOperation> = {}): WorkOrderOp
     version: 1,
     work_order_id: 42,
     // The three fit-up operations deliberately SHARE work center 9 (the weld
-    // cell) — that shared machine is the whole reason they pooled.
+    // cell) — under sequencing a shared cell still does not waive a predecessor.
     work_center_id: 9,
     sequence: 10,
     name: 'Skid Fit',
@@ -156,13 +159,13 @@ function makeOperation(overrides: Partial<WorkOrderOperation> = {}): WorkOrderOp
   };
 }
 
-/** The three weld-cell operations as the POOL promoted them: all READY at once. */
+/** The routing as the parallel (OFF) rule promoted it: every operation READY at once. */
 const POOLED_OPERATIONS: WorkOrderOperation[] = [
   makeOperation({ id: 701, sequence: 10, name: 'Skid Fit', status: 'ready' }),
   makeOperation({ id: 702, sequence: 20, name: 'Wall Fit Up', status: 'ready' }),
   makeOperation({ id: 703, sequence: 30, name: 'Accessory Fit Up', status: 'ready' }),
-  // Different work center, so it was PENDING even under the pooled rule.
-  makeOperation({ id: 704, sequence: 40, name: 'Weld Out', work_center_id: 12, status: 'pending' }),
+  // Different work center — still READY: the parallel rule ignores work centers.
+  makeOperation({ id: 704, sequence: 40, name: 'Weld Out', work_center_id: 12, status: 'ready' }),
 ];
 
 /** The same routing after the server re-ran promotion under the sequenced rule. */
@@ -363,8 +366,8 @@ describe('Sequential operations switch — the write', () => {
       )
     ).toBeInTheDocument();
 
-    // Property 2: the Status column reflects the REFETCH. Under the pool three
-    // operations read "ready"; under the routing exactly one does.
+    // Property 2: the Status column reflects the REFETCH. Under the parallel pool
+    // all four operations read "ready"; under the routing exactly one does.
     await waitFor(() => {
       expect(within(routingTable()).getAllByText('ready')).toHaveLength(1);
     });
@@ -385,7 +388,7 @@ describe('Sequential operations switch — the write', () => {
       version: 3,
     });
     expect(
-      await screen.findByText('Operations at the same work center can now run in any order')
+      await screen.findByText('Operations can now run in any order')
     ).toBeInTheDocument();
   });
 
@@ -425,8 +428,8 @@ describe('Sequential operations switch — refused writes stay non-optimistic', 
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByText(POOLED_HELP)).toBeInTheDocument();
     expect(screen.queryByText(SEQUENCED_HELP)).not.toBeInTheDocument();
-    // The three weld operations are still pooled, because nothing changed.
-    expect(within(routingTable()).getAllByText('ready')).toHaveLength(3);
+    // All four operations are still READY in parallel, because nothing changed.
+    expect(within(routingTable()).getAllByText('ready')).toHaveLength(4);
     // A 409 refetches so the next attempt carries a fresh version.
     await waitFor(() => expect(mockedApi.getWorkOrder.mock.calls.length).toBeGreaterThan(1));
   });
@@ -535,7 +538,7 @@ describe('Sequenced routing — the office Complete button matches the server ga
     expect(requireCompleteButton('Skid Fit')).toBeEnabled();
 
     // 20 and 30 share work center 9 with it. Under sequencing the same-work-
-    // center waiver does NOT apply (`work_order_allows_same_work_center` is
+    // center waiver does NOT apply (`work_order_runs_operations_in_parallel` is
     // false), so both are refused — this pair IS the reported defect.
     expect(requireCompleteButton('Wall Fit Up')).toBeDisabled();
     expect(requireCompleteButton('Accessory Fit Up')).toBeDisabled();
@@ -601,8 +604,8 @@ describe('Sequenced routing — the office Complete button matches the server ga
 
 describe('Pooled work orders — the Complete button is deliberately left alone', () => {
   it('keeps every operation’s Complete button live under the dispatch pool', async () => {
-    // Today's behavior, preserved byte for byte. The pooled rule waives a
-    // same-work-center predecessor EXCEPT an ON_HOLD one, and the failure modes
+    // The parallel (OFF) rule waives every predecessor, held ones included, so
+    // there is nothing to gate — and the failure modes
     // are not symmetric: disabling a control the server would have ACCEPTED
     // hides a legal action with no override, which is worse than the 400.
     mockedApi.getWorkOrder.mockResolvedValue(
@@ -615,8 +618,8 @@ describe('Pooled work orders — the Complete button is deliberately left alone'
       expect(requireCompleteButton(name)).toBeEnabled();
       expect(requireCompleteButton(name)).toHaveAttribute('title', 'Complete Operation');
     }
-    // Including the cross-work-center one the pooled server rule WOULD refuse:
-    // gating it is a behavior change this defect fix deliberately does not make.
+    // Including the cross-work-center one: the parallel server rule accepts it
+    // too, so nothing on a pooled work order is gated.
     expect(requireCompleteButton('Weld Out')).toBeEnabled();
   });
 

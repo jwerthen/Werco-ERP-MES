@@ -687,10 +687,13 @@ class TestOfficeReduceReopen:
         demotions = [r for r in op_audit_rows(db_session, op20.id) if r.action == "STATUS_CHANGE"]
         assert [r.new_values for r in demotions] == [{"status": "pending"}]
 
-    def test_a_pooled_job_demotes_across_work_centers_only(self, client, db_session, supervisor):
+    def test_a_parallel_job_demotes_nothing(self, client, db_session, supervisor):
+        """Sequencing OFF is FULLY PARALLEL (owner decision 2026-11-30): a reopened lower
+        operation blocks nothing, at another work center or the same one, so the
+        ``blocked_by`` demotion has nothing to take off the board."""
         _, op10, op20, _ = self._completed_first_stage(db_session, sequential=False)
         assert _reduce(client, op10, supervisor, delta=1, reopen=True).status_code == 200
-        assert fresh(db_session, WorkOrderOperation, op20.id).status == PENDING
+        assert fresh(db_session, WorkOrderOperation, op20.id).status == READY, "another machine: not blocked"
 
         _, op10b, op20b, _ = self._completed_first_stage(db_session, sequential=False, same_work_center=True)
         assert _reduce(client, op10b, supervisor, delta=1, reopen=True).status_code == 200

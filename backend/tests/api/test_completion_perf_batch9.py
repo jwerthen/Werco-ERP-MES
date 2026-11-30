@@ -498,10 +498,9 @@ def test_perf4_successor_not_released_while_earlier_op_incomplete(client: TestCl
     """Completing op1 of a 3-op WO where op2 stays the next-in-sequence releases op2
     READY (its predecessor op1 is now COMPLETE) but NOT op3 (op2 still open).
 
-    Each op sits at its OWN work center, which is what makes op2 block op3: promotion
-    runs the same predecessor gate clock-in does (``allow_same_work_center=True``), so
-    the block is the CROSS-work-center one. The same three ops on ONE work center are
-    mutually unordered and all promote -- see
+    The work order is a SEQUENCED routing (the fixture default), which is what makes op2
+    block op3: promotion runs the same predecessor gate clock-in does. With sequencing
+    OFF the ops are fully parallel and all promote -- see
     ``test_perf4_same_work_center_ops_all_release_together``.
     """
     admin = make_user(db_session)
@@ -574,11 +573,11 @@ def test_perf4_release_next_ready_unit_promotes_earliest_eligible(db_session: Se
 def test_perf4_release_next_ready_unit_blocks_on_incomplete_predecessor(db_session: Session):
     """release_next_ready_operation must NOT release a PENDING op while an earlier
     non-COMPLETE op at ANOTHER work center exists (the in-memory blocked test replicates
-    has_incomplete_predecessors with allow_same_work_center=True exactly)."""
+    has_incomplete_predecessors with the same ``parallel`` value exactly)."""
     from app.services.work_order_state_service import release_next_ready_operation
 
     wo = make_wo(db_session, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5)
-    # Earlier, NOT complete, and at a DIFFERENT work center -- so it still blocks.
+    # Earlier and NOT complete on a sequenced routing (the fixture default) -- so it blocks.
     op1 = make_op(db_session, wo, make_work_center(db_session), sequence=10, status_=OperationStatus.IN_PROGRESS)
     op2 = make_op(db_session, wo, make_work_center(db_session), sequence=20, status_=OperationStatus.PENDING)
     db_session.commit()
@@ -591,8 +590,8 @@ def test_perf4_release_next_ready_unit_blocks_on_incomplete_predecessor(db_sessi
 
 
 def test_perf4_same_work_center_ops_all_release_together(db_session: Session):
-    """The counterpart: on ONE work center an open earlier op does NOT block, because
-    clock-in never blocked it either (``allow_same_work_center=True``).
+    """The counterpart: with sequencing OFF an open earlier op does NOT block (fully
+    parallel), because clock-in does not block it either.
 
     Before this rule, op2 and op3 were legal to clock into yet stayed PENDING, and the
     dispatch board / kiosk show READY only -- so the work was invisible.
@@ -600,8 +599,9 @@ def test_perf4_same_work_center_ops_all_release_together(db_session: Session):
     from app.services.work_order_state_service import release_next_ready_operation
 
     wc = make_work_center(db_session)
-    # POOLED (081): the claim under test is the same-work-center waiver, which only
-    # exists on a dispatch-pool work order. A sequenced routing is the other mode.
+    # PARALLEL (sequencing OFF): the claim under test is that nothing blocks, so every op
+    # promotes together. The shared work center is incidental to the fixture. A sequenced
+    # routing is the other mode.
     wo = make_wo(db_session, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5, sequential_operations=False)
     op1 = make_op(db_session, wo, wc, sequence=10, status_=OperationStatus.IN_PROGRESS)  # earlier, NOT complete
     op2 = make_op(db_session, wo, wc, sequence=20, status_=OperationStatus.PENDING)
@@ -614,7 +614,7 @@ def test_perf4_same_work_center_ops_all_release_together(db_session: Session):
     db_session.refresh(op2)
     db_session.refresh(op3)
     assert op2.status == OperationStatus.READY
-    assert op3.status == OperationStatus.READY, "same-WC siblings are mutually unordered -- all promote"
+    assert op3.status == OperationStatus.READY, "parallel WO: nothing blocks -- all promote"
 
 
 def test_perf4_same_work_center_promotion_runs_no_per_candidate_query(db_session: Session, monkeypatch):

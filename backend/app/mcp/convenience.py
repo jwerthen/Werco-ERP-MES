@@ -320,7 +320,8 @@ _CREATE_WORK_ORDER_SCHEMA: Dict[str, Any] = {
             "type": "boolean",
             "default": True,
             "description": "True = sequenced routing (each op waits for every lower-sequence op); "
-            "False = dispatch pool (same-work-center ops are mutually startable).",
+            "False = fully parallel (any op, any work center, any order; no earlier op ever blocks, "
+            "a held one included).",
         },
         "serial_numbers": {
             "type": "array",
@@ -622,8 +623,9 @@ _UPDATE_WORK_ORDER_SCHEMA: Dict[str, Any] = {
         },
         "sequential_operations": {
             "type": "boolean",
-            "description": "True = sequenced routing; False = dispatch pool. Turning it ON is refused 409 on a laser "
-            "job and on a job already worked out of sequence (the route names the operations).",
+            "description": "True = sequenced routing; False = fully parallel (no earlier op ever blocks). "
+            "Turning it ON is refused 409 on a laser job and on a job already worked out of sequence (the route "
+            "names the operations).",
         },
         "due_date": {"type": "string", "format": "date"},
         "customer_name": {"type": "string", "maxLength": 255},

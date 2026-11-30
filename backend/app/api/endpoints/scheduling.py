@@ -46,10 +46,15 @@ from app.services.scheduling_projection import (
     _operation_total_hours,
     _project_work_order_schedule,
     _projection_daily_load,
+    projection_finish,
 )
 from app.services.scheduling_service import SchedulingService
 from app.services.work_center_type_service import get_work_center_group
-from app.services.work_order_state_service import FINISHED_OPERATION_STATUSES, is_operation_finished
+from app.services.work_order_state_service import (
+    FINISHED_OPERATION_STATUSES,
+    is_operation_finished,
+    work_order_runs_operations_in_parallel,
+)
 from app.services.working_calendar_service import (
     audit_working_calendar_save,
     load_working_calendars,
@@ -272,6 +277,9 @@ def _apply_work_order_schedule(
             work_center_id=current_op.work_center_id,
             forward_schedule=forward_schedule,
             calendars=calendars,
+            # Sequential operations OFF: forward-scheduled steps are not chained behind
+            # lower-sequence steps at other work centers (2026-11-30).
+            parallel=work_order_runs_operations_in_parallel(work_order),
         )
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
@@ -330,7 +338,14 @@ def _find_earliest_capacity_date(
     start_date: Optional[date],
     horizon_days: int,
     forward_schedule: bool = False,
+    parallel: bool = False,
 ) -> date:
+    """Earliest start whose projection fits every touched work center's capacity.
+
+    ``parallel`` is ``work_order_runs_operations_in_parallel(work_order)`` from the caller:
+    a parallel work order's forward projection does not chain steps behind lower-sequence
+    steps at other work centers (see ``_project_work_order_schedule``).
+    """
     start = max(start_date or date.today(), date.today())
     wc = _resolve_work_center(db, work_center_id, company_id)
     calendars = load_working_calendars(db, company_id)
@@ -358,13 +373,19 @@ def _find_earliest_capacity_date(
     for offset in range(max(1, horizon_days)):
         try:
             projected = _project_work_order_schedule(
-                rows, operation, start + timedelta(days=offset), work_center_id, forward_schedule, calendars
+                rows,
+                operation,
+                start + timedelta(days=offset),
+                work_center_id,
+                forward_schedule,
+                calendars,
+                parallel=parallel,
             )
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
-        if projected[0]["scheduled_start"] >= start + timedelta(days=horizon_days) or projected[-1][
-            "scheduled_end"
-        ] >= start + timedelta(days=horizon_days):
+        if projected[0]["scheduled_start"] >= start + timedelta(days=horizon_days) or projection_finish(
+            projected
+        ) >= start + timedelta(days=horizon_days):
             break
         candidate = {key: dict(value) for key, value in loads.items()}
         fits = True
@@ -825,6 +846,7 @@ def schedule_work_order_earliest(
         ),
         horizon_days=request.horizon_days,
         forward_schedule=request.forward_schedule,
+        parallel=work_order_runs_operations_in_parallel(work_order),
     )
 
     schedule_result = _apply_work_order_schedule(
@@ -1553,6 +1575,7 @@ def get_capacity_for_date(
                 work_center_id=request.work_center_id,
                 forward_schedule=request.forward_schedule,
                 calendars=calendars,
+                parallel=work_order_runs_operations_in_parallel(work_order),
             )
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
@@ -1663,6 +1686,7 @@ def bulk_schedule_earliest(
                 start_date=material_start_date(materials),
                 horizon_days=request.horizon_days,
                 forward_schedule=request.forward_schedule,
+                parallel=work_order_runs_operations_in_parallel(work_order),
             )
 
             _apply_work_order_schedule(

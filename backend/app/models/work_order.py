@@ -90,23 +90,31 @@ class WorkOrder(Base, SoftDeleteMixin, TenantMixin):
     part_id = Column(Integer, ForeignKey("parts.id"), nullable=True)
     parent_work_order_id = Column(Integer, ForeignKey("work_orders.id"), nullable=True, index=True)
     work_order_type = Column(String(50), default=WorkOrderType.PRODUCTION.value, nullable=False, index=True)
-    # Operation sequencing mode. True = a real ROUTING: an operation only becomes READY
-    # once every lower-sequence operation is COMPLETE, its own work center included.
-    # False = a DISPATCH POOL: operations sharing a work center are mutually startable
-    # and promote together (``allow_same_work_center``), which is what the 18-item
-    # press-brake / weld-subassembly batch WOs and the imported laser packages need.
+    # Operation sequencing mode, read ONLY through
+    # ``work_order_state_service.work_order_runs_operations_in_parallel``. True = a real
+    # ROUTING: an operation only becomes READY once every lower-sequence operation is
+    # FINISHED (COMPLETE or SKIPPED), whatever its work center. False = FULLY PARALLEL
+    # (owner decision 2026-11-30): no lower-sequence operation blocks, on ANY work
+    # center and in ANY status (ON_HOLD included), so every operation is startable and
+    # promotes together; a held operation stops only itself, and stopping the whole job
+    # is a work-order hold. That is what the 18-item press-brake / weld-subassembly batch
+    # WOs and multi-machine sets such as a brake-and-roll job need. (Before 2026-11-30,
+    # False only waived predecessors sharing the candidate's work center, and a held
+    # predecessor blocked everything after it.)
     #
     # THE TWO DEFAULTS ARE DELIBERATELY DIFFERENT, and this is the whole migration
     # story: ``server_default=false`` so every row that already existed when migration
-    # 081 ran keeps the pooled behavior it was released under byte-for-byte, while
+    # 081 ran keeps the non-sequenced setting it was released under, while
     # ``default=True`` makes every WO created from here on a sequenced routing -- the
-    # common case, and the one the pooled rule got wrong (a 4-op weld assembly on one
+    # common case, and the one the non-sequenced rule got wrong (a 4-op weld assembly on one
     # cell unlocked all 4 at once). Existing jobs are converted by flipping this field,
     # never by a backfill.
     #
     # IGNORED on laser_cutting WOs: ``is_laser_dispatch_work_order`` short-circuits
-    # above this flag at every seam and is STRICTLY FULLER (it drops predecessor gating
-    # entirely, across work centers). Setting this True on a nest WO changes nothing.
+    # above this flag at every seam and is its own rule there: it drops predecessor gating
+    # entirely, which since 2026-11-30 gates the same as a parallel WO, but it ignores this
+    # flag's value and is exempt from the flip. Setting this True on a nest WO changes
+    # nothing (and PUT refuses it 409). Do not merge the two rules.
     sequential_operations = Column(Boolean, nullable=False, server_default="false", default=True)
     quantity_ordered = Column(Float, nullable=False)
     quantity_complete = Column(Float, default=0.0)

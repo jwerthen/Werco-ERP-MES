@@ -60,7 +60,7 @@ from app.services.work_order_state_service import (
     is_operation_finished,
     operation_blocked_by_incomplete_predecessors,
     operation_target_quantity,
-    work_order_allows_same_work_center,
+    work_order_runs_operations_in_parallel,
 )
 
 # Unresolved blocker statuses -- the same set the wallboard's blocked rail counts.
@@ -297,7 +297,7 @@ def _lane_ordered_queue_rows(
 ) -> Tuple[List[dispatch_service.QueueOrderRow], List[dispatch_service.QueueOrderRow]]:
     """``(all rows at the work order's machines, this work order's rows in LANE order)``.
 
-    Lane order for a pool/laser lane's queued operations is (machine code, position in
+    Lane order for a pool (parallel) / laser lane's queued operations is (machine code, position in
     that machine's live queue) -- the order :func:`build_work_order_board` renders.
     """
     work_center_ids = dispatch_service.queued_work_center_ids_for_work_orders(db, company_id, [work_order_id])
@@ -371,7 +371,7 @@ def set_operation_order(
         raise HTTPException(status_code=409, detail=WORK_ORDER_CLOSED_DETAIL)
     if work_order.status == WorkOrderStatus.ON_HOLD:
         raise HTTPException(status_code=409, detail=WORK_ORDER_ON_HOLD_DETAIL)
-    if not is_laser_dispatch_work_order(work_order) and not work_order_allows_same_work_center(work_order):
+    if not is_laser_dispatch_work_order(work_order) and not work_order_runs_operations_in_parallel(work_order):
         raise HTTPException(status_code=409, detail=ROUTING_SEQUENCE_DETAIL)
     if work_order.dispatch_rank is None:
         raise HTTPException(status_code=409, detail=NOT_IN_PLAN_DETAIL)
@@ -472,8 +472,11 @@ def set_operation_order(
 def _lane_mode(work_order: WorkOrder) -> str:
     if is_laser_dispatch_work_order(work_order):
         return "laser"
-    # THE single reader of ``sequential_operations`` (081).
-    return "pool" if work_order_allows_same_work_center(work_order) else "routing"
+    # Read through THE single resolver of ``sequential_operations`` (081). The wire value
+    # "pool" is kept for compatibility: it now means sequential operations OFF, i.e. FULLY
+    # PARALLEL (any operation, any work center, any order -- no lower-sequence operation
+    # ever blocks, a held one included), not the pre-2026-11-30 same-work-center pool.
+    return "pool" if work_order_runs_operations_in_parallel(work_order) else "routing"
 
 
 def _promise_date(work_order: WorkOrder) -> Optional[date]:
@@ -495,7 +498,7 @@ def _unranked_lane_key(work_order: WorkOrder) -> Tuple:
 def _pool_lane_key(
     operation: WorkOrderOperation, wc_by_id: Mapping[int, WorkCenter], queue_index: Mapping[int, int]
 ) -> Tuple:
-    """Pool/laser lane order: machine (by code), then the live queue's own order there.
+    """Pool (parallel) / laser lane order: machine (by code), then the live queue's own order there.
 
     Queued operations first within a machine, in the position the shared queue sort
     gives them (never re-sorted here); off-queue operations after, by routing step.
@@ -646,7 +649,7 @@ def _build_lanes(
         shown = shown_ops_by_wo.get(work_order.id, [])
         mode = _lane_mode(work_order)
         is_laser = mode == "laser"
-        allow_same_wc = work_order_allows_same_work_center(work_order)
+        parallel = work_order_runs_operations_in_parallel(work_order)
         incomplete = [op for op in all_ops if not is_operation_finished(op.status)]
 
         if mode == "routing":
@@ -667,9 +670,7 @@ def _build_lanes(
             blocked = False
             if op.status == OperationStatus.PENDING and not is_laser:
                 # THE shared predecessor rule (the promotion/clock-in gate), never a copy.
-                blocked = operation_blocked_by_incomplete_predecessors(
-                    op, incomplete, allow_same_work_center=allow_same_wc
-                )
+                blocked = operation_blocked_by_incomplete_predecessors(op, incomplete, parallel=parallel)
             lane_ops.append(
                 DispatchLaneOperation(
                     operation_id=op.id,
@@ -703,7 +704,7 @@ def _build_lanes(
             unit_number=work_order.unit_number,
             status=_status_value(work_order.status) or "",
             work_order_type=work_order.work_order_type,
-            sequential_operations=not allow_same_wc,
+            sequential_operations=not parallel,
             is_laser=is_laser,
             mode=mode,
             dispatch_position=position,

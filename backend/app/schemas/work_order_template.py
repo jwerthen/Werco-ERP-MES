@@ -334,9 +334,10 @@ class WorkOrderTemplatePlan(UTCModel):
     work_order_type: Optional[str] = Field(None, description="'production' or 'laser_cutting'.")
     sequential_operations: Optional[bool] = Field(
         None,
-        description="True = a sequenced routing; false = a same-work-center dispatch pool (the "
-        "press-brake / weld-sub batch shape). Carried by the copy. Inert on a laser work order, whose "
-        "pooling comes from its type instead.",
+        description="True = a sequenced routing; false = fully parallel operations (any order, any work "
+        "center; no earlier operation ever blocks, a held one included -- the press-brake / weld-sub batch "
+        "shape). Carried "
+        "by the copy. Inert on a laser work order, whose pooling comes from its type instead.",
     )
     priority: Optional[int] = None
 

@@ -288,14 +288,14 @@ export default function WorkOrderTemplatesPanel({
               >
                 {nestBearing ? 'Nest group' : 'Production'}
               </span>
-              {/* `sequential_operations === false` is a same-work-center dispatch
-                  POOL: operations sharing a work center promote together and are
-                  mutually startable. The copy carries the setting, so it belongs
-                  on the card a planner picks from. */}
+              {/* `sequential_operations === false` is a dispatch POOL: operations
+                  run in parallel, in any order, on any work center — no
+                  lower-sequence operation blocks, held or not. The copy carries
+                  the setting, so it belongs on the card a planner picks from. */}
               {template.plan.sequential_operations === false && (
                 <span
                   className="badge border border-fd-amber/40 bg-fd-amber/10 text-fd-amber"
-                  title="Same-work-center operations run as a dispatch pool rather than in sequence"
+                  title="Operations run in any order rather than in sequence"
                 >
                   Pool
                 </span>

@@ -315,9 +315,11 @@ class DispatchLaneOperation(UTCModel):
     # identical to the kiosk RUN chip. Null for an off-queue (pending/held/complete)
     # or unranked operation.
     run_position: Optional[int] = None
-    # PENDING only: a lower-sequence operation still has to finish first. Computed by
-    # the SAME predecessor rule promotion and clock-in use (never a copy of it);
-    # always false on a laser work order (a dispatch pool with no ordering).
+    # PENDING only: a lower-sequence operation still has to finish first (sequenced
+    # routing only). Computed by the SAME predecessor rule promotion and clock-in use
+    # (never a copy of it); always false on a parallel (sequential-operations-OFF) work
+    # order, where nothing blocks, and on a laser work order (a dispatch pool with no
+    # ordering).
     blocked_by_predecessor: bool = False
     on_hold: bool = False
     crew: List[DispatchCrewMember] = []
@@ -335,9 +337,11 @@ class DispatchWorkOrderLane(UTCModel):
 
     ``mode`` tells the client what the planner may do with the operation order:
     ``routing`` (sequenced -- the routing IS the order, read-only), ``pool``
-    (operations at a machine are mutually startable; their order is a dispatch
-    preference the planner may set) or ``laser`` (a nest package: a pool with no
-    predecessor gating at all).
+    (sequential operations OFF: fully parallel -- every operation is startable in any
+    order, on any work center, and no lower-sequence operation ever blocks, a held one
+    included; the order at each machine is a dispatch preference the planner may set) or
+    ``laser`` (a nest package: a pool with no predecessor gating at all). The wire values
+    are unchanged; ``pool`` predates the fully-parallel rule.
     """
 
     work_order_id: int

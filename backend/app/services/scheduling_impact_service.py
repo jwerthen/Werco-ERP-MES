@@ -29,9 +29,10 @@ from app.services.scheduling_projection import (
     _build_daily_load_for_work_center,
     _project_work_order_schedule,
     _projection_daily_load,
+    projection_finish,
 )
 from app.services.scheduling_service import SchedulingService
-from app.services.work_order_state_service import is_operation_finished
+from app.services.work_order_state_service import is_operation_finished, work_order_runs_operations_in_parallel
 from app.services.working_calendar_service import load_working_calendars, working_hours
 
 TERMINAL = (WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED, WorkOrderStatus.CANCELLED)
@@ -283,13 +284,20 @@ class SchedulingImpactService:
                     reason="Current operation is already scheduled; use Shift Dates to move its plan.",
                 )
                 continue
+            # Sequential operations OFF (2026-11-30): a parallel work order's steps are not
+            # chained behind lower-sequence steps at other work centers -- only a shared
+            # work center queues one step behind another, the same lane rule as
+            # _project_work_order_schedule. Read through the one resolver, never the column.
+            parallel = work_order_runs_operations_in_parallel(wo)
             if request.action == "shift":
                 projections = []
                 try:
-                    previous_end = None
+                    lane_ends: dict = {}
                     for op in remaining:
                         if not op.scheduled_start:
                             continue
+                        lane = op.work_center_id if parallel else None
+                        previous_end = lane_ends.get(lane)
                         target = _day(op.scheduled_start) + timedelta(days=request.shift_days)
                         if previous_end is not None:
                             target = max(target, previous_end + timedelta(days=1))
@@ -306,7 +314,7 @@ class SchedulingImpactService:
                             projection = _project_work_order_schedule(
                                 [op], op, target, op.work_center_id, False, state.calendars
                             )[0]
-                        previous_end = projection["scheduled_end"]
+                        lane_ends[lane] = projection["scheduled_end"]
                         projections.append(projection)
                 except ValueError as error:
                     item.update(outcome="blocked", reason=str(error))
@@ -328,11 +336,12 @@ class SchedulingImpactService:
                             current.work_center_id,
                             True,
                             state.calendars,
+                            parallel=parallel,
                         )
                     except ValueError as error:
                         calendar_error = str(error)
                         break
-                    if candidate[-1]["scheduled_end"] >= today + timedelta(days=request.horizon_days):
+                    if projection_finish(candidate) >= today + timedelta(days=request.horizon_days):
                         break
                     candidate_loads = {key: dict(value) for key, value in base_loads.items()}
                     fits = True

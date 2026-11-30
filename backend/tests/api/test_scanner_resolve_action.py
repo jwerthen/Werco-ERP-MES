@@ -108,12 +108,10 @@ def make_wo(
 ) -> tuple:
     """A work order with one operation per entry in op_statuses (default one READY op).
 
-    Every operation lands on the SAME work center, so ``sequential_operations`` decides
-    whether they gate each other. It defaults to **False (POOLED)** -- the pre-081 rule
-    this suite's existing parity assertions were written against, and the reason
-    ``test_clock_in_gate_parity_incomplete_predecessor`` has to move an op to its own
-    work center to make the predecessor gate bite at all. Pass ``True`` to build a
-    sequenced ROUTING, where a same-work-center predecessor blocks on its own.
+    Every operation lands on the SAME work center. ``sequential_operations`` decides
+    whether they gate each other: it defaults to **False** (FULLY PARALLEL since
+    2026-11-30 -- nothing gates, whatever the work center); pass ``True`` to build a
+    sequenced ROUTING, where any unfinished lower-sequence operation blocks.
     """
     _ensure_company(db, company_id)
     n = _next()
@@ -246,11 +244,17 @@ def test_operation_scan_work_center_match_flag(client: TestClient, db_session: S
 def test_clock_in_gate_parity_incomplete_predecessor(client: TestClient, db_session: Session):
     """Resolver blocker text for a predecessor-blocked op == the real clock-in 400 detail.
 
-    Different work centers per op so allow_same_work_center does not bypass the gate.
+    A SEQUENCED work order with op2 on a different work center: since the fully-parallel
+    rule (2026-11-30) sequencing OFF gates nothing at all, across work centers included,
+    so only a sequenced routing has a predecessor gate to be in parity with.
     """
     user = make_user(db_session)
-    wo, (op1, op2), wc, _ = make_wo(db_session, op_statuses=[OperationStatus.IN_PROGRESS, OperationStatus.PENDING])
-    # Move op2 to its own work center so the predecessor gate applies.
+    wo, (op1, op2), wc, _ = make_wo(
+        db_session,
+        op_statuses=[OperationStatus.IN_PROGRESS, OperationStatus.PENDING],
+        sequential_operations=True,
+    )
+    # Move op2 to its own work center: the gate is about sequence, not work center.
     wc2 = WorkCenter(
         name=f"A04SCAN-WC2-{_next()}",
         code=f"A04SCAN-WC2-{_next()}",
@@ -338,6 +342,43 @@ def test_clock_in_gate_parity_same_work_center_stays_legal_on_a_pooled_work_orde
     real = client.post(
         CLOCK_IN,
         json={"work_order_id": wo.id, "operation_id": op2.id, "work_center_id": wc.id, "entry_type": "run"},
+        headers=headers_for(user),
+    )
+    assert real.status_code == 200, real.text
+
+
+def test_clock_in_gate_parity_cross_work_center_stays_legal_when_sequencing_is_off(
+    client: TestClient, db_session: Session
+):
+    """Fully-parallel rule (2026-11-30): with sequencing OFF a lower-sequence op at ANOTHER
+    work center gates nothing either -- the resolver offers clock_in and the real endpoint
+    accepts it, so the kiosk and the endpoint still agree."""
+    user = make_user(db_session)
+    wo, (op1, op2), wc, _ = make_wo(
+        db_session,
+        op_statuses=[OperationStatus.IN_PROGRESS, OperationStatus.READY],
+        sequential_operations=False,
+    )
+    wc2 = WorkCenter(
+        name=f"A04SCAN-WC2-{_next()}",
+        code=f"A04SCAN-WC2-{_next()}",
+        work_center_type="welding",
+        hourly_rate=100.0,
+        is_active=True,
+        company_id=COMPANY_A,
+    )
+    db_session.add(wc2)
+    db_session.flush()
+    op2.work_center_id = wc2.id
+    db_session.commit()
+
+    body = resolve(client, user, f"OP:{op2.id}")
+    assert "clock_in" in body["legal_actions"]
+    assert "Previous operations must be completed first" not in body.get("blockers", {}).get("clock_in", [])
+
+    real = client.post(
+        CLOCK_IN,
+        json={"work_order_id": wo.id, "operation_id": op2.id, "work_center_id": wc2.id, "entry_type": "run"},
         headers=headers_for(user),
     )
     assert real.status_code == 200, real.text

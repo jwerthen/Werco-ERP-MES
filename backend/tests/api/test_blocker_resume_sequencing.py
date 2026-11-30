@@ -106,20 +106,6 @@ class TestAResolvedBlockerNeverPutsRefusableWorkOnTheBoard:
         held = _op(db_session, test_company.id, wo, sequence=20, work_center=cell, status=OperationStatus.ON_HOLD)
         assert _resolve_only_blocker(db_session, test_company.id, wo, held) == OperationStatus.PENDING
 
-    def test_a_pooled_op_behind_a_cross_work_center_predecessor_floors_at_pending(self, db_session, test_company, shop):
-        """Deliberate: this tightens POOLED work orders too, and that is the point.
-
-        The pooled gate waives a SAME-work-center predecessor, not a cross-work-center
-        one, so READY here was always a card the start verbs refused on arrival.
-        """
-        part, cell, other = shop
-        wo = _wo(
-            db_session, test_company.id, part, status=WorkOrderStatus.RELEASED, sequential=False, number="BLK-POOL"
-        )
-        _op(db_session, test_company.id, wo, sequence=10, work_center=cell, status=OperationStatus.READY)
-        held = _op(db_session, test_company.id, wo, sequence=20, work_center=other, status=OperationStatus.ON_HOLD)
-        assert _resolve_only_blocker(db_session, test_company.id, wo, held) == OperationStatus.PENDING
-
 
 class TestItStillLiftsWorkThatIsGenuinelyStartable:
     def test_an_unblocked_released_op_returns_to_ready(self, db_session, test_company, shop):
@@ -128,8 +114,23 @@ class TestItStillLiftsWorkThatIsGenuinelyStartable:
         op = _op(db_session, test_company.id, wo, sequence=10, work_center=cell, status=OperationStatus.ON_HOLD)
         assert _resolve_only_blocker(db_session, test_company.id, wo, op) == OperationStatus.READY
 
+    def test_a_parallel_op_behind_a_cross_work_center_predecessor_returns_to_ready(
+        self, db_session, test_company, shop
+    ):
+        """Sequencing OFF is FULLY PARALLEL (owner decision 2026-11-30): nothing blocks,
+        across work centers included, so the start verbs accept the op and READY is the
+        right card. (Before that rule a cross-work-center predecessor still gated a pooled
+        work order, and this resume floored at PENDING.)"""
+        part, cell, other = shop
+        wo = _wo(
+            db_session, test_company.id, part, status=WorkOrderStatus.RELEASED, sequential=False, number="BLK-POOL"
+        )
+        _op(db_session, test_company.id, wo, sequence=10, work_center=cell, status=OperationStatus.READY)
+        held = _op(db_session, test_company.id, wo, sequence=20, work_center=other, status=OperationStatus.ON_HOLD)
+        assert _resolve_only_blocker(db_session, test_company.id, wo, held) == OperationStatus.READY
+
     def test_a_pooled_same_work_center_sibling_returns_to_ready(self, db_session, test_company, shop):
-        """The pooled waiver still applies -- this is the batch-WO shape."""
+        """The batch-WO shape: sequencing OFF, same machine -- nothing blocks."""
         part, cell, _ = shop
         wo = _wo(
             db_session, test_company.id, part, status=WorkOrderStatus.RELEASED, sequential=False, number="BLK-POOL2"

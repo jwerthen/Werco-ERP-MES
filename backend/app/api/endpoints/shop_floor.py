@@ -892,7 +892,7 @@ def _short_count_fields(
     * ``quantity_good_ceiling`` -- the most good the server will accept here;
     * ``quantity_unaccounted`` -- received units recorded neither good nor scrapped: what a
       Complete must still account for (record the pieces, or report them as scrap);
-    * ``upstream_short_uncredited`` -- on a POOLED work order, units an earlier whole-order
+    * ``upstream_short_uncredited`` -- on a PARALLEL work order, units an earlier whole-order
       operation already declared short. Not credited (no accounting change), so the client
       warns not to scrap them again and to have sequencing turned on instead.
 
@@ -919,7 +919,7 @@ def _short_count_fields(
         "upstream_quantity_short": acct.upstream_short,
         "quantity_good_ceiling": acct.ceiling,
         "quantity_unaccounted": acct.unaccounted,
-        # A POOLED work order's earlier whole-order stage declared these short; they are NOT
+        # A PARALLEL work order's earlier whole-order stage declared these short; they are NOT
         # credited here (owner decision), so the floor must not scrap them a second time.
         "upstream_short_uncredited": acct.uncredited_upstream,
     }
@@ -4445,7 +4445,7 @@ def start_operation(
 
     # THE shared predecessor gate -- the same one clock-in, the office verbs and the
     # scanner resolver call. This used to be an INLINE copy hard-coding
-    # allow_same_work_center=True, which 081 would have left pooling on the operator's
+    # a same-work-center waiver (pre-081), which would have left pooling on the operator's
     # primary start/complete verbs while the board gated them: an operation refused on
     # the dispatch board but startable by badge scan. It keeps the laser dispatch-pool
     # exemption (is_laser_dispatch_work_order short-circuits inside it) and now also
@@ -4899,9 +4899,10 @@ def complete_operation(
     written with REQUIRED audit evidence: when that row cannot be saved, nothing is and the
     answer is **503**.
 
-    Predecessor gate: operations sharing this one's **work center** do not block it on a
-    pooled work order, except an **ON_HOLD** predecessor, which blocks from any work center.
-    Laser dispatch-pool WOs are exempt entirely.
+    Predecessor gate: on a work order with sequential operations OFF (fully parallel) no
+    earlier operation ever blocks it, on any work center, a held one included; on a sequenced
+    routing every earlier operation must be finished. Laser dispatch-pool WOs are exempt
+    entirely.
     """
     operation = (
         db.query(WorkOrderOperation)
@@ -5002,7 +5003,7 @@ def complete_operation(
 
     # THE shared predecessor gate -- the same one clock-in, the office verbs and the
     # scanner resolver call. This used to be an INLINE copy hard-coding
-    # allow_same_work_center=True, which 081 would have left pooling on the operator's
+    # a same-work-center waiver (pre-081), which would have left pooling on the operator's
     # primary start/complete verbs while the board gated them: an operation refused on
     # the dispatch board but startable by badge scan. It keeps the laser dispatch-pool
     # exemption (is_laser_dispatch_work_order short-circuits inside it) and now also
@@ -5083,7 +5084,7 @@ def complete_operation(
         )
     acct = operation_accounting(work_order, operation, good=recorded_good, scrapped=stored_scrap + scrap_delta)
     if not acct.is_accounted:
-        # Ruling 1: "or the operation stays open". NOTHING has been written. On a POOLED work
+        # Ruling 1: "or the operation stays open". NOTHING has been written. On a PARALLEL work
         # order an earlier whole-order stage's declared short is not credited here, so the
         # message also says not to scrap units this stage never received.
         uncredited = uncredited_upstream_by_operation(work_order, active_work_order_operations(work_order)).get(

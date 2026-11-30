@@ -799,7 +799,7 @@ class WorkOrderOperationResponse(WorkOrderOperationBase):
     upstream_quantity_short: Optional[float] = None
     quantity_good_ceiling: Optional[float] = None
     quantity_unaccounted: Optional[float] = None
-    # Also injected by ``_enrich_work_order_operations``: on a POOLED work order, units an
+    # Also injected by ``_enrich_work_order_operations``: on a PARALLEL work order, units an
     # earlier whole-order operation declared short (NOT credited -- the client warns not to
     # scrap them again); whether the operation has ANY TimeEntry; and its evidence-floored
     # good. The office modal requires ``quantity_override_reason`` exactly when the server
@@ -912,13 +912,14 @@ class WorkOrderBase(UTCModel):
     # 081. Defaults TRUE here, which is the CREATE-side default: a new work order is a
     # sequenced routing unless the caller says otherwise. This deliberately DISAGREES
     # with the column server_default (false) -- that one exists only to backfill rows
-    # predating the column with the pooled behavior they were released under.
+    # predating the column with the non-sequenced (now fully parallel) behavior.
     sequential_operations: bool = Field(
         default=True,
         description="True = a sequenced ROUTING: an operation becomes READY only once every lower-sequence "
-        "operation is COMPLETE, its own work center included. False = a DISPATCH POOL: "
-        "operations sharing a work center are mutually startable and go READY together. "
-        "Ignored on laser_cutting work orders, which are always pools.",
+        "operation is COMPLETE (or skipped). False = FULLY PARALLEL: every operation is startable in any order, "
+        "on any work center, and they go READY together; no lower-sequence operation ever blocks, a held one "
+        "included (hold the work order to stop the whole job). Ignored on laser_cutting work orders, which are "
+        "always pools.",
     )
 
 
@@ -1005,7 +1006,7 @@ class WorkOrderUpdate(BaseModel):
     priority: Optional[int] = Field(None, ge=1, le=10)
     status: Optional[WorkOrderStatus] = None
     # 081. Optional, so an update that never mentions sequencing never changes it.
-    # Flipping False -> True also DEMOTES un-started READY operations the pooled rule
+    # Flipping False -> True also DEMOTES un-started READY operations the parallel rule
     # had promoted (see work_orders.update_work_order), through the one demotion core
     # (work_order_state_service.demote_ready_operations, whose other callers are a
     # work-order resume landing DRAFT, this same update moving a job to DRAFT, and the
@@ -1013,9 +1014,10 @@ class WorkOrderUpdate(BaseModel):
     sequential_operations: Optional[bool] = Field(
         default=None,
         description="True = a sequenced ROUTING: an operation becomes READY only once every lower-sequence "
-        "operation is COMPLETE, its own work center included. False = a DISPATCH POOL: "
-        "operations sharing a work center are mutually startable and go READY together. "
-        "Ignored on laser_cutting work orders, which are always pools.",
+        "operation is COMPLETE (or skipped). False = FULLY PARALLEL: every operation is startable in any order, "
+        "on any work center, and they go READY together; no lower-sequence operation ever blocks, a held one "
+        "included (hold the work order to stop the whole job). Ignored on laser_cutting work orders, which are "
+        "always pools.",
     )
     due_date: Optional[date] = None
     customer_name: Optional[str] = Field(None, max_length=255)
@@ -1503,7 +1505,7 @@ class WorkOrderSummary(UTCModel):
     work_order_type: str = "production"
     # 081. Defaults False on this list shape (unlike WorkOrderBase, which is also the
     # CREATE contract): a summary is READ from an existing row, so the safe reading of a
-    # missing value is the pooled behavior every pre-081 row was released under.
+    # missing value is the non-sequenced (parallel) setting every pre-081 row backfilled to.
     sequential_operations: bool = False
     # 083. The list card renders a UNIT badge from this; None on every work order
     # that does not track one, which is most of them.

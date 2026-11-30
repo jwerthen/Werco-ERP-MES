@@ -1723,20 +1723,23 @@ export default function WorkOrderDetail() {
   // --- Operation sequencing mode -------------------------------------------
   // `sequential_operations` decides which rule promotes an operation to READY:
   // walk the routing in order (an operation unlocks only once every
-  // lower-sequence operation is COMPLETE, its own work center included), or pool
-  // by work center (operations sharing a machine go READY together). Pooling is
-  // right for a laser package and for the 18-item batch WOs; it is wrong for a
-  // routing like the 4-op weld assembly whose first three operations sit on one
-  // weld cell and all unlocked at once.
+  // lower-sequence operation is COMPLETE or SKIPPED, whatever its work center),
+  // or run FULLY PARALLEL (OFF, owner decision 2026-11-30: no lower-sequence
+  // operation ever blocks, on any work center, and not even when it is ON_HOLD —
+  // a held operation stops only itself; to stop the whole job, hold the work
+  // order). Parallel is right for the 18-item batch WOs and a brake-and-roll set
+  // whose roll operations need not wait on the brake; it is wrong for a routing
+  // like the 4-op weld assembly whose build order matters.
   //
-  // Absent reads as OFF — pooled is what a work order served without the column
+  // Absent reads as OFF — parallel is what a work order served without the column
   // actually behaves as, and what migration 081's server_default gives every row
   // that predates it. Do not flip that fallback to `?? true`.
   const sequentialOperations = workOrder?.sequential_operations ?? false;
   // The flag is IGNORED on laser_cutting work orders: nest dispatch
   // (`is_laser_dispatch_work_order`) short-circuits above it at every backend
-  // seam and is strictly fuller — it drops predecessor gating entirely, across
-  // work centers. So the switch is not rendered there at all; a control that
+  // seam and is its own rule — it drops predecessor gating entirely (since
+  // 2026-11-30 the same gating as a parallel work order) but ignores the flag's
+  // value. So the switch is not rendered there at all; a control that
   // changes a column the server never reads is worse than no control.
   const sequencingApplies = workOrder?.work_order_type !== 'laser_cutting';
 
@@ -1753,18 +1756,16 @@ export default function WorkOrderDetail() {
   // Without this the page offers Complete on all three weld-cell operations of a
   // sequenced routing — the shape this feature exists for — and the server 400s
   // whichever one the user picks, AFTER they have filled in the quantity/scrap
-  // modal. Pooled, that same call succeeded, so sequencing turns a rare mismatch
-  // into the common one.
+  // modal. Parallel (OFF), that same call succeeds, so sequencing turns a rare
+  // mismatch into the common one.
   //
   // Three boundaries are the server's, not this file's taste:
   //
-  //  * SEQUENCED ONLY. A pooled work order is deliberately left ungated, exactly
-  //    as it renders today. Disabling a control the server would have accepted is
-  //    the worse failure of the two — it hides a legal action with no override —
-  //    and the pooled rule additionally waives same-work-center predecessors
-  //    unless one is ON_HOLD, so a half-mirror of it would refuse work the floor
-  //    is allowed to start.
-  //  * NO WORK-CENTER LOGIC. Under sequencing `work_order_allows_same_work_center`
+  //  * SEQUENCED ONLY. A parallel (OFF) work order is deliberately left ungated:
+  //    the server's OFF rule never blocks an operation behind a predecessor, so
+  //    there is nothing to mirror. (A held work order is refused by the
+  //    work-order start gate, which this predecessor mirror does not model.)
+  //  * NO WORK-CENTER LOGIC. Under sequencing `work_order_runs_operations_in_parallel`
   //    resolves to False, so a predecessor blocks from EVERY work center, its own
   //    included. A same-cell waiver here would re-open the reported defect.
   //  * LASER IS NEVER BLOCKED. `is_laser_dispatch_work_order` short-circuits above
@@ -1805,7 +1806,7 @@ export default function WorkOrderDetail() {
         {
           successMessage: next
             ? 'Operations now run in sequence — each one unlocks when the previous is complete'
-            : 'Operations at the same work center can now run in any order',
+            : 'Operations can now run in any order',
           failureMessage: 'Failed to change operation sequencing',
         }
       );
@@ -2924,7 +2925,7 @@ export default function WorkOrderDetail() {
                 <p id="wo-sequencing-help" className="mt-0.5 text-xs text-fd-mute">
                   {sequentialOperations
                     ? 'Each operation unlocks when the previous one is complete'
-                    : 'Operations at the same work center can run in any order'}
+                    : 'Operations can run in any order'}
                 </p>
               </div>
               {savingSequencing && <Spinner size="sm" className="mt-0.5 shrink-0" />}

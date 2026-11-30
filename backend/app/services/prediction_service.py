@@ -30,7 +30,11 @@ from app.schemas.analytics import (
 from app.services.material_readiness_service import material_readiness
 from app.services.owned_property_service import COMPANY_OWNED_ITEM_CLAUSES
 from app.services.scheduling_projection import _project_work_order_schedule
-from app.services.work_order_state_service import FINISHED_OPERATION_STATUSES, is_operation_finished
+from app.services.work_order_state_service import (
+    FINISHED_OPERATION_STATUSES,
+    is_operation_finished,
+    work_order_runs_operations_in_parallel,
+)
 from app.services.working_calendar_service import load_working_calendars, working_hours
 
 logger = logging.getLogger(__name__)
@@ -142,7 +146,18 @@ class PredictionService:
         bottleneck = None
         max_queue_wait = 0
 
+        # A sequenced routing chains every step behind the one before it (one shared lane).
+        # Sequential operations OFF (2026-11-30, read only through the one resolver): a
+        # parallel work order's steps do not wait on lower-sequence steps at other work
+        # centers, so each work center is its own lane -- the same rule as
+        # _project_work_order_schedule -- and the job finishes when its LAST lane does.
+        parallel = work_order_runs_operations_in_parallel(wo)
+        start_time = current_time
+        lane_times: Dict[Optional[int], datetime] = {}
+
         for op in operations:
+            lane = op.work_center_id if parallel else None
+            current_time = lane_times.get(lane, start_time)
             if is_operation_finished(op.status):
                 # Already done (a SKIPPED step is done too: it carries no actuals and no
                 # remaining time, so it contributes zero hours and leaves current_time alone)
@@ -159,6 +174,7 @@ class PredictionService:
                 )
                 if op.actual_end:
                     current_time = max(current_time, op.actual_end.replace(tzinfo=None))
+                lane_times[lane] = current_time
                 continue
 
             wc_id = op.work_center_id
@@ -252,9 +268,17 @@ class PredictionService:
 
             if predicted_end is not None:
                 current_time = predicted_end + timedelta(days=1)
+            lane_times[lane] = current_time
 
         # Final prediction
         predicted_completion = predicted_ops[-1].predicted_end if predicted_ops and not forecast_unknown else None
+        if parallel and predicted_completion is not None:
+            # The last-sequence step is not necessarily the last to finish on a parallel
+            # work order: the job completes when every lane has.
+            predicted_completion = max(
+                (row.predicted_end.replace(tzinfo=None) for row in predicted_ops if row.predicted_end is not None),
+                default=predicted_completion,
+            )
 
         # Calculate confidence based on queue variability
         confidence = self._calculate_confidence(operations, cycle_times)

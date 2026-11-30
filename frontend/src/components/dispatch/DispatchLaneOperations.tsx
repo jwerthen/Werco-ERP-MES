@@ -5,9 +5,10 @@
  *   routing IS the order — read-only here, because re-sequencing a released
  *   routing is the migration-081 hazard and the operation-order PUT refuses it.
  * - `pool` / `laser`: operations grouped by machine in a compact vertical list.
- *   Operations sharing a machine are mutually startable, so the planner may order
- *   them (drag, or Move up / Move down) — only ever WITHIN one machine, because
- *   only that relative order means anything to the server. Each operation can be
+ *   Every operation is startable in any order (sequencing OFF is fully parallel:
+ *   no lower-sequence operation blocks, held or not), so the planner may order them
+ *   (drag, or Move up / Move down) — only ever WITHIN one machine, because only
+ *   that relative order means anything to the server. Each operation can be
  *   sent to another machine ("Move to machine…", non-optimistic: the server
  *   refuses running / completed work), and several at once ("Move selected to…").
  *
