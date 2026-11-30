@@ -37,6 +37,12 @@ must not drift when somebody edits the job it came from.** Saving a template run
 Editing, re-nesting or soft-deleting the source job afterwards changes nothing a
 template produces.
 
+**The last run's order references are not part of a template's plan** (owner decision
+2026-11-30): ``customer_po``, ``po_line_item``, ``po_date`` and ``sales_order_id`` are
+cleared whenever a template stores a plan and again when it builds
+(:func:`plan_for_template`). ``customer_name`` is kept — a template is often per
+customer. A plain duplicate still copies all four.
+
 What is frozen is the source WORK ORDER's content only. Build re-reads master data
 when it runs: a produced part retired since the save refuses 409, so does a work center
 that is gone or inactive, a component part that is gone or deleted, or a nest drawing
@@ -450,11 +456,36 @@ def stored_plan(template: WorkOrderTemplate) -> Optional[WorkOrderPlanSnapshot]:
         raise PlanSnapshotUnreadable(str(exc)) from exc
 
 
-def _store_plan(template: WorkOrderTemplate, plan: WorkOrderPlanSnapshot) -> None:
-    """Write ``plan`` onto the template row — the ONE writer of the three snapshot columns."""
+# Header fields that belong to the LAST RUN'S ORDER, not to the job's plan. Owner
+# decision 2026-11-30: a template must not carry the previous customer PO (or its line,
+# date or sales order) onto new jobs — a new job is a new order. ``customer_name`` is
+# deliberately NOT here: a template is often per customer. A plain duplicate still copies
+# all four (it re-runs one specific job); only the template path clears them.
+TEMPLATE_CLEARED_ORDER_FIELDS = ("customer_po", "po_line_item", "po_date", "sales_order_id")
+
+
+def plan_for_template(plan: WorkOrderPlanSnapshot) -> WorkOrderPlanSnapshot:
+    """``plan`` with the last run's order references cleared — the form a template holds.
+
+    Applied wherever a template STORES a plan (save, refresh, lazy backfill — all through
+    :func:`_store_plan`) and again when a template BUILDS (:func:`use_template`), so a
+    stored snapshot that somehow still holds them cannot leak them onto a new job.
+    Idempotent.
+    """
+    return plan.model_copy(update={name: None for name in TEMPLATE_CLEARED_ORDER_FIELDS})
+
+
+def _store_plan(template: WorkOrderTemplate, plan: WorkOrderPlanSnapshot) -> WorkOrderPlanSnapshot:
+    """Write ``plan`` onto the template row — the ONE writer of the three snapshot columns.
+
+    Stores :func:`plan_for_template` of it, and returns what was stored so callers keep
+    using exactly that.
+    """
+    plan = plan_for_template(plan)
     template.plan_snapshot = plan.model_dump(mode="json")
     template.plan_captured_at = plan.captured_at
     template.plan_snapshot_version = plan.schema_version
+    return plan
 
 
 def _plan_audit_facts(plan: Optional[WorkOrderPlanSnapshot]) -> dict[str, Any]:
@@ -739,7 +770,7 @@ def create_template(
         default_quantity=float(default_quantity) if default_quantity is not None else None,
         created_by=user_id,
     )
-    _store_plan(template, plan)
+    plan = _store_plan(template, plan)
     db.add(template)
     db.flush()
 
@@ -816,7 +847,7 @@ def ensure_plan_snapshot(
         return None
 
     plan = capture_work_order_plan(db, source=source, company_id=company_id)
-    _store_plan(template, plan)
+    plan = _store_plan(template, plan)
     db.flush()
 
     audit.log_update(
@@ -881,7 +912,7 @@ def refresh_template(
 
     plan = capture_work_order_plan(db, source=source, company_id=company_id)
     template.source_work_order_id = source.id
-    _store_plan(template, plan)
+    plan = _store_plan(template, plan)
     db.flush()
 
     old_facts = _plan_audit_facts(previous_plan)
@@ -1278,6 +1309,9 @@ def use_template(
 
     # Both gates run before the first work order is written: the shape refusal, then
     # the quantity one.
+    # Belt and braces: whatever the stored snapshot holds, a template never builds with
+    # the last run's order references (``plan_for_template``).
+    plan = plan_for_template(plan)
     _assert_batch_shape_allowed(template=template, plan=plan, count=count)
     effective_quantity = _resolve_quantity(template, plan, quantity_ordered)
 
@@ -1432,6 +1466,7 @@ def summary_for_one(db: Session, template: WorkOrderTemplate, company_id: int) -
 __all__ = [
     "NEST_BEARING_BATCH_REFUSAL",
     "UNAVAILABLE_SOURCE_MISSING",
+    "TEMPLATE_CLEARED_ORDER_FIELDS",
     "UNAVAILABLE_PLAN_UNREADABLE",
     "PlanSnapshotUnreadable",
     "TemplatePlanSummary",
@@ -1442,6 +1477,7 @@ __all__ = [
     "refresh_template",
     "stored_plan",
     "live_templates_query",
+    "plan_for_template",
     "templates_pointing_at_work_order",
     "plan_summaries_for",
     "resolve_catalogable_work_order",

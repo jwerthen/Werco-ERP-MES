@@ -33,6 +33,11 @@ Exactly what the copy reads off the SOURCE WORK ORDER, and nothing else:
   The one exception is ``sales_order_id``, which is carried UNVALIDATED, exactly as the
   duplicate path has always carried it.
 
+A TEMPLATE stores and builds the plan with the last run's order references cleared
+(``customer_po``, ``po_line_item``, ``po_date``, ``sales_order_id`` →
+``work_order_template_service.plan_for_template``; owner decision 2026-11-30).
+``customer_name`` is kept. A plain duplicate captures and copies all of them.
+
 Two source-side facts the copy needs are captured as FLAGS rather than re-derived,
 because they describe the source work order's own nests:
 

@@ -3437,7 +3437,10 @@ company-scoped.
 > build in one call) — once, or up to **20** times in one all-or-nothing call (`count`, each copy its
 > own work order and its own optional `unit_number`) — so everything the section above decides holds
 > here byte-for-byte: the plan is copied, the production record is left behind, and every result
-> lands **DRAFT** with **PENDING** operations. **Only the source job's content is frozen; master data
+> lands **DRAFT** with **PENDING** operations. One deliberate difference from a duplicate (owner
+> decision 2026-11-30): a template never carries the last run's **order** — `customer_po`,
+> `po_line_item`, `po_date` and `sales_order_id` are stored NULL on save / refresh / backfill and
+> cleared again at use, so the drafts land with them NULL; `customer_name` carries. **Only the source job's content is frozen; master data
 > is not.** Build checks or re-reads every captured id at use time, so a produced part retired since
 > the save still refuses **409**; a captured work center that is gone or **inactive**, a component part
 > that is gone or deleted, or a nest drawing that no longer exists refuses **409** before anything is

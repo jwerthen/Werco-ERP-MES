@@ -19,6 +19,8 @@ What this file pins:
 * an unreadable stored plan is refused rather than half-read, and refresh repairs it.
 """
 
+from datetime import date
+
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
@@ -693,3 +695,84 @@ class TestBackfillRaceAndCasOnLegacyRows:
         response = refresh(client, headers_for(admin), template_id, expected_plan_captured_at="2026-11-30T15:14:00Z")
         assert response.status_code == status.HTTP_200_OK, response.text
         assert response.json()["plan"]["plan_stored"] is True
+
+
+# --------------------------------------------------------------------------- #
+# 8. A template never carries the last run's order references (owner 2026-11-30)
+# --------------------------------------------------------------------------- #
+ORDER_FIELDS = {"customer_po": "PO-77812", "po_line_item": "3", "po_date": date(2026, 10, 1), "sales_order_id": 4412}
+
+
+def _source_with_an_order(db_session: Session):
+    source = build_brake_source(db_session, quantity=20.0, customer_name="Miratech", **ORDER_FIELDS)
+    for name, value in ORDER_FIELDS.items():
+        assert getattr(source.work_order, name) == value
+    return source
+
+
+class TestTemplatesDoNotCarryTheLastRunsOrder:
+    def test_a_template_use_clears_the_po_fields_and_keeps_the_customer(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = _source_with_an_order(db_session)
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Per-customer set")
+
+        response = use_template(client, headers_for(admin), template_id)
+        assert response.status_code == status.HTTP_201_CREATED, response.text
+        draft = created_work_order(db_session, response)
+        for name in ORDER_FIELDS:
+            assert getattr(draft, name) is None, name
+        assert draft.customer_name == "Miratech"
+
+    def test_save_refresh_and_backfill_all_store_them_null(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = _source_with_an_order(db_session)
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Stored clean")
+
+        def stored() -> dict:
+            db_session.expire_all()
+            return template_row(db_session, template_id).plan_snapshot
+
+        for name in ORDER_FIELDS:
+            assert stored()[name] is None, f"save stored {name}"
+        assert stored()["customer_name"] == "Miratech"
+
+        assert refresh(client, headers_for(admin), template_id).status_code == status.HTTP_200_OK
+        for name in ORDER_FIELDS:
+            assert stored()[name] is None, f"refresh stored {name}"
+
+        forget_plan(db_session, template_id)
+        plan_from_list(client, headers_for(admin), template_id)  # first read -> backfill
+        snapshot = stored()
+        assert snapshot is not None
+        for name in ORDER_FIELDS:
+            assert snapshot[name] is None, f"backfill stored {name}"
+        assert snapshot["customer_name"] == "Miratech"
+
+    def test_a_stored_snapshot_that_still_holds_them_does_not_leak_them(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = _source_with_an_order(db_session)
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Belt and braces")
+        row = template_row(db_session, template_id)
+        row.plan_snapshot = {
+            **row.plan_snapshot,
+            "customer_po": "PO-LEAK",
+            "po_line_item": "9",
+            "po_date": "2026-10-01",
+            "sales_order_id": 1,
+        }
+        db_session.commit()
+
+        draft = created_work_order(db_session, use_template(client, headers_for(admin), template_id))
+        for name in ORDER_FIELDS:
+            assert getattr(draft, name) is None, name
+
+    def test_a_plain_duplicate_still_copies_them(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = _source_with_an_order(db_session)
+
+        response = duplicate(client, headers_for(admin), source.work_order.id, quantity=20)
+        assert response.status_code == status.HTTP_201_CREATED, response.text
+        draft = created_work_order(db_session, response)
+        for name, value in ORDER_FIELDS.items():
+            assert getattr(draft, name) == value, name
+        assert draft.customer_name == "Miratech"

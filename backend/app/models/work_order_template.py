@@ -28,7 +28,10 @@ the only thing anyone reads — unchanged.
   ``app.schemas.work_order_plan_snapshot.WorkOrderPlanSnapshot``: the header plan
   fields, operations and their instructions, live laser nests (incl. the drawing
   ``document_id`` REFERENCE) and open material ties, exactly what the duplicate copy
-  reads off the source. Nothing from the production record.
+  reads off the source. Nothing from the production record — and none of the last
+  run's ORDER references: ``customer_po``, ``po_line_item``, ``po_date`` and
+  ``sales_order_id`` are stored NULL (owner decision 2026-11-30; ``customer_name`` is
+  kept). A new job from a template is a new order.
 * Only the source WORK ORDER's content is frozen. Master data is captured by id and
   checked or re-read at use time: a part retired since the save still refuses (409); a
   work center, component part or nest drawing that is gone (or a work center that is
