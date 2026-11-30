@@ -4209,7 +4209,7 @@ export default function WorkOrderDetail() {
       )}
 
       {/* Catalog this work order's plan under a name. Unlike Duplicate this
-          creates NOTHING to navigate to — one row pointing at this work order —
+          creates NOTHING to navigate to — one row holding a copy of this plan —
           and it must leave this page's record completely untouched, so there is
           no reload on success either. */}
       {canSaveAsTemplate && (

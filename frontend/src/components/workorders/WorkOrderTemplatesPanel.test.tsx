@@ -213,7 +213,7 @@ describe('WorkOrderTemplatesPanel: a deleted source job is context, not a broken
     await screen.findByText('Old weld fixture');
 
     const note = screen.getByTestId('template-source-deleted-9');
-    expect(note).toHaveTextContent(/source work order was deleted — the saved plan still copies/i);
+    expect(note).toHaveTextContent('Saved from WO-20260420-007, since deleted.');
     // The red class is the error treatment; this is context and must not borrow it.
     expect(note.className).not.toMatch(/text-fd-red/);
     // And it is not the unavailable line — that branch is for a source the server

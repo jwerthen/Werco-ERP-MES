@@ -913,7 +913,7 @@ describe('WorkOrders: the Templates panel is told who can restore', () => {
     renderAt('/work-orders?tab=templates');
 
     expect(
-      await screen.findByText(/source work order was deleted — the saved plan still copies/i)
+      await screen.findByText(/Saved from WO-20260420-007, since deleted/i)
     ).toBeInTheDocument();
     expect(
       screen.queryByRole('link', { name: 'Find it on the Deleted tab.' })

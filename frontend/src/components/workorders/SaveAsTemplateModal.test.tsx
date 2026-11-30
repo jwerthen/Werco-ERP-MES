@@ -301,11 +301,15 @@ describe('SaveAsTemplateModal: server-gated, therefore non-optimistic', () => {
 });
 
 describe('SaveAsTemplateModal: what the planner is told will happen', () => {
-  it('spells out that nothing is copied now and nothing on the source changes', async () => {
+  it('spells out that the plan is captured now, kept, and nothing on the source changes', async () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
 
-    expect(dialog).toHaveTextContent(/Saves a NAME pointing at/i);
+    // A template keeps its own copy of the plan (owner decision 2026-11-30): the
+    // dialog must not promise that later edits to the job carry over.
+    expect(dialog).toHaveTextContent(/Saves the plan of/i);
+    expect(dialog).toHaveTextContent(/later edits to the work order do not change it unless someone refreshes/i);
+    expect(dialog).not.toHaveTextContent(/read fresh/i);
     expect(dialog).toHaveTextContent(/nothing on that work order changes/i);
     expect(dialog).toHaveTextContent(/each use creates a new/i);
     expect(dialog).toHaveTextContent('draft');

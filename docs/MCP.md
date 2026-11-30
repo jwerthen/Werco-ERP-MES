@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **797 tools** — 16 hand-written *convenience* tools plus
-**781 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **798 tools** — 16 hand-written *convenience* tools plus
+**782 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -202,6 +202,15 @@ dropped). `add_operation` refuses **409** a work order that is not a DRAFT and s
 `work_orders_update_operation` no longer takes `change_reason` (`catalog.WITHHELD_BODY_FIELDS`), so
 its content edits on a released job are refused by the route (**422**) while a work-center move stays
 open. The read-only catalog is unchanged at 8 convenience + **310** generated.
+
+**Re-checked again on 2026-11-30 after work order templates began storing their own plan**: one
+Work Order Templates tool, `refresh_work_order_template` (`POST /work-order-templates/{id}/refresh`,
+Admin / Manager / Supervisor; re-captures a template's stored plan from a live work order under a
+required audit row), was added. No existing name shifted: 16 convenience + **782** generated, 17
+shadowed, one more than the 781 above. It is a write, so the read-only catalog is unchanged at 8
+convenience + **310** generated, and it is not on the AI-external allowlist. See
+[API.md → Work order templates](API.md#work-orders) and
+[WORK_ORDER_TEMPLATES.md](WORK_ORDER_TEMPLATES.md).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -843,7 +852,7 @@ pages are `frontend/src/pages/*.tsx`; routes are from `frontend/src/App.tsx`.
 | `Notifications` (`/notifications`) | Notifications | `list_notifications`, `get_unread_count`, `mark_notification_read`, `mark_all_read` |
 | `MySettings` (`/settings`) | Users (self-service) | `get_current_user_info`, `get_my_notification_preferences`, `update_my_notification_preferences`, `update_my_phone`, `send_test_sms` — **changing your own password is not a tool**: `POST /users/change-password` is in `EXCLUDED_OPERATIONS` (§6.1) and refuses every API token and badge / station token |
 | `SetupWizard` (`/setup`) | Setup & Readiness | `get_setup_health`, `get_part_readiness` |
-| `WorkOrders` (`/work-orders`) | Work Orders, Work Order Templates | `work_orders_list_work_orders`, `get_work_order_by_number`, `update_work_order_priority`, `work_orders_delete_work_order`, `work_orders_restore_work_order`, `list_work_order_templates`, `use_work_order_template`, `release_work_order`★ — **bulk release is not a tool**: `POST /work-orders/bulk-release` is in `EXCLUDED_OPERATIONS` (§6.1), so release one job per call |
+| `WorkOrders` (`/work-orders`) | Work Orders, Work Order Templates | `work_orders_list_work_orders`, `get_work_order_by_number`, `update_work_order_priority`, `work_orders_delete_work_order`, `work_orders_restore_work_order`, `list_work_order_templates`, `use_work_order_template`, `refresh_work_order_template`, `release_work_order`★ — **bulk release is not a tool**: `POST /work-orders/bulk-release` is in `EXCLUDED_OPERATIONS` (§6.1), so release one job per call |
 | `WorkOrderNew` (`/work-orders/new`) | Work Orders, Parts, Bill of Materials, Routing, Customers, Setup & Readiness, Work Centers | `create_work_order`★, `preview_work_order_operations`, `get_routing_by_part`, `list_customer_names`, `get_part_readiness`, `list_work_centers`★ |
 | `WorkOrderDetail` (`/work-orders/:id`) | Work Orders, Work Order Materials, Laser Nests, Work Order Blockers, Documents, Shop Floor, Comments, Users | `get_work_order`★, `add_operation`★, `update_work_order`★, `release_work_order`★, `duplicate_work_order`★, `add_laser_nest`★, `work_orders_start_work_order`, `work_orders_resume_work_order`, `work_orders_complete_work_order`, `work_orders_complete_operation`, `work_orders_update_operation`, `update_laser_nest`, `delete_laser_nest`, `list_material_allocations`, `create_work_order_blocker`, `attach_document_to_work_order`, `list_record_comments`, `get_record_watch_state`, `search_mentionable_users` (the Comments panel's reads; **posting, editing or deleting a comment and watching are not tools**: the five writes are in `EXCLUDED_OPERATIONS`, §6.1) |
 | `UntiedLaserNests` (`/laser-nests/untied`) | Laser Nests, Work Order Materials, Inventory | `list_untied_laser_nests`, `get_laser_nest_tie_coverage`, `get_untied_sheet_report`, `create_material_allocation` (Tie this sheet), `create_cycle_count` (Start cycle count); Work Order Detail's untied-nest line and Release warning read `get_work_order_nest_tie_summary` |
@@ -1079,8 +1088,8 @@ list, the Sheet Gaps list, the four untied laser-nest reads and System Health we
 then Labor Review added one read and moved the two labor-approval tools into the exclusions with the
 new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exclusions
 (thirty-two) and the ship route was shadowed by `mark_shipped` (17 shadowed): **781**; on 2026-11-25
-skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781
-generated tools**.
+skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
+on 2026-11-30 the work order template refresh route made it **782 generated tools**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

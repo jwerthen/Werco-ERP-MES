@@ -3407,6 +3407,12 @@ company-scoped.
 > - **409 `PROCESS_SHEET_UNAVAILABLE`** — an attached process-sheet family has no released revision.
 >   The same structured detail `POST /work-orders/` raises for the same condition; the rule is that a
 >   duplicate must never mint a work order the create path would have rejected.
+> - **409** — a work center an operation sits on no longer exists in the company or is **inactive**,
+>   an operation's component part no longer exists or is soft-deleted, or a laser nest's drawing
+>   `document_id` no longer exists in the company. Checked in one batched, tenant-scoped pass before
+>   anything is written; the detail names each problem, e.g. *"Cannot duplicate work order WO-…:
+>   work center 'Laser 2' is inactive. Fix the work order's routing or nests, then duplicate it
+>   again."* (`sales_order_id` is carried unvalidated.)
 > - **409** on an `IntegrityError` (a work-order-number race, a nest key collision, a violated CHECK on
 >   the copied data). The message deliberately does **not** promise that a retry helps: only the number
 >   race is transient, and the rest are properties of the source and would fail identically forever.
@@ -3450,83 +3456,127 @@ company-scoped.
 > failure mid-copy.
 
 > **Work order templates (`/api/v1/work-order-templates`).** A named, searchable catalog of the jobs
-> this shop re-runs. A template is a **name plus a pointer**, never a stored plan: one row carries a
-> name, an optional note, an optional default quantity, and the id of the work order whose plan it
-> stands for. `POST …/{id}/use` hands that work order to the **same copy engine**
-> `POST /work-orders/{id}/duplicate` uses — once, or up to **20** times in one all-or-nothing call
-> (`count`, each copy its own work order and its own optional `unit_number`) — so everything the
-> section above decides holds here byte-for-byte: the plan is copied, the production record is left
-> behind, and every result lands **DRAFT** with **PENDING** operations. A template adds a name and a
-> lookup; it adds **no authority**: every verb, reads included, is
-> `require_role([ADMIN, MANAGER, SUPERVISOR])` — the
-> duplicate endpoint's own trio — and every refusal the copy engine raises reaches the caller
-> untouched. Full runbook: [docs/WORK_ORDER_TEMPLATES.md](WORK_ORDER_TEMPLATES.md).
+> this shop re-runs. **A template stores its own captured copy of the plan** (owner decision
+> 2026-11-30, migration `136`, reversing the original "name plus a pointer, never a stored plan"
+> design): one row carries a name, an optional note, an optional default quantity, the plan captured
+> from a work order when the template was saved (`plan_snapshot` / `plan_captured_at` /
+> `plan_snapshot_version`), and `source_work_order_id`, the job that plan was captured from.
+> Editing, re-nesting or soft-deleting that job afterwards **changes nothing** the template produces;
+> `POST …/{id}/refresh` is the one verb that does. `POST …/{id}/use` hands the stored plan to
+> `work_order_duplicate_service.build_work_order_from_plan`, the **build half of the same copy
+> engine** `POST /work-orders/{id}/duplicate` uses (a duplicate is `capture_work_order_plan` then
+> build in one call) — once, or up to **20** times in one all-or-nothing call (`count`, each copy its
+> own work order and its own optional `unit_number`) — so everything the section above decides holds
+> here byte-for-byte: the plan is copied, the production record is left behind, and every result
+> lands **DRAFT** with **PENDING** operations. One deliberate difference from a duplicate (owner
+> decision 2026-11-30): a template never carries the last run's **order** — `customer_po`,
+> `po_line_item`, `po_date` and `sales_order_id` are stored NULL on save / refresh / backfill and
+> cleared again at use, so the drafts land with them NULL; `customer_name` carries. **Only the source job's content is frozen; master data
+> is not.** Build checks or re-reads every captured id at use time, so a produced part retired since
+> the save still refuses **409**; a captured work center that is gone or **inactive**, a component part
+> that is gone or deleted, or a nest drawing that no longer exists refuses **409** before anything is
+> written, naming each problem and telling the planner to refresh (*"Cannot create a work order from
+> template 'Bracket set': the drawing for nest CNC-1042 no longer exists. Refresh the template from a
+> current work order to re-capture its plan, or fix the record and try again."*); a tie on a since-deleted (or produced) part is still skipped and reported, every tie's unit
+> of measure is re-snapshotted, and process-sheet steps come from each family's **currently-released**
+> revision. A template adds a name and a lookup; it adds **no authority**: every verb, reads
+> included, is `require_role([ADMIN, MANAGER, SUPERVISOR])` — the duplicate endpoint's own trio —
+> and every refusal the copy engine raises reaches the caller untouched. Full runbook:
+> [docs/WORK_ORDER_TEMPLATES.md](WORK_ORDER_TEMPLATES.md).
 >
 > | Method | Endpoint | Description | Auth Required |
 > |--------|----------|-------------|---------------|
-> | GET | `/work-order-templates` | The catalog, each entry carrying a **live** plan summary. Query `search` — case-insensitive substring on **name and notes**. **Unpaged** (a curated set in the tens, not a feed): the response is `{templates, total}` | Admin / Manager / Supervisor |
-> | GET | `/work-order-templates/{id}` | One template + its live plan summary | Admin / Manager / Supervisor |
-> | POST | `/work-order-templates` | Save a work order's plan under a name. Body `{source_work_order_id, name, notes?, default_quantity?}`; **201**. **The source work order is not modified** | Admin / Manager / Supervisor |
-> | PUT | `/work-order-templates/{id}` | Rename / re-note / re-default. Body `{name?, notes?, default_quantity?}`, `extra="forbid"`. An explicit `null` **clears** `notes` / `default_quantity`; an omitted key leaves it alone (`model_fields_set`) | Admin / Manager / Supervisor |
+> | GET | `/work-order-templates` | The catalog, each entry carrying a summary of its **stored** plan. Query `search` — case-insensitive substring on **name and notes**. **Unpaged** (a curated set in the tens, not a feed): the response is `{templates, total}`. May write the one-time plan capture of a pre-`136` template (below) | Admin / Manager / Supervisor |
+> | GET | `/work-order-templates/{id}` | One template + its plan summary. May write the same one-time capture | Admin / Manager / Supervisor |
+> | POST | `/work-order-templates` | Save a work order's plan under a name: the plan is **captured now** and stored on the template. Body `{source_work_order_id, name, notes?, default_quantity?}`; **201**. **The source work order is not modified** | Admin / Manager / Supervisor |
+> | PUT | `/work-order-templates/{id}` | Rename / re-note / re-default. Body `{name?, notes?, default_quantity?}`, `extra="forbid"`. An explicit `null` **clears** `notes` / `default_quantity`; an omitted key leaves it alone (`model_fields_set`). Never changes the plan | Admin / Manager / Supervisor |
 > | DELETE | `/work-order-templates/{id}` | Soft delete → **200** `{message, id}`. The name is freed immediately; a second delete is **404** | Admin / Manager / Supervisor |
-> | POST | `/work-order-templates/{id}/use` | Create **one or more** new **DRAFT** work orders from the template. Body `{quantity_ordered?, due_date?, count?, unit_numbers?}` — **all optional**, `extra="forbid"`; **201** returning the **`WorkOrderTemplateUseResponse` envelope** (a strict superset of `WorkOrderDuplicateResponse`) | Admin / Manager / Supervisor |
+> | POST | `/work-order-templates/{id}/use` | Create **one or more** new **DRAFT** work orders from the **stored** plan. Body `{quantity_ordered?, due_date?, count?, unit_numbers?}` — **all optional**, `extra="forbid"`; **201** returning the **`WorkOrderTemplateUseResponse` envelope** (a strict superset of `WorkOrderDuplicateResponse`). Does not read the source work order | Admin / Manager / Supervisor |
+> | POST | `/work-order-templates/{id}/refresh` | **Re-capture** the template's stored plan from a live work order. Body `{work_order_id?, reason?, expected_plan_captured_at?}` — all optional, `extra="forbid"`; `work_order_id` defaults to the template's current source (take that job's latest edits) and, when another job is named, **moves** `source_work_order_id` to it; `reason` ≤ 500 chars, recorded on the audit row; `expected_plan_captured_at` is a compare-and-swap guard (send the `plan.plan_captured_at` you read; ignored while the template has no stored plan yet). **200** with the template. Required audit | Admin / Manager / Supervisor |
 >
-> **`plan` is computed on every read, never stored.** Each template response carries
+> **`plan` describes the STORED plan.** Each template response carries
 > `plan: {available, unavailable_reason, source_work_order_deleted, source_work_order_number,
 > source_status, work_order_type, sequential_operations, priority, operation_count, nest_count,
-> planned_runs_total, open_material_tie_count, work_centers[], source_quantity_ordered}`, read live off the source work
-> order — the list builds them **batched**, five queries for the whole page rather than a handful per row.
-> Nothing in it can go stale, which is the point: a *stored* `nest_count` would be wrong the first
-> time somebody soft-deleted a nest on the source, and the planner would pick a template believing it
-> carries 21 nests and get 20. The consequence to state plainly: **editing the source changes what the
-> template produces**, and that is intended — the exemplar *is* the plan. `work_centers` is distinct
-> **in sequence order**, not alphabetical.
+> planned_runs_total, open_material_tie_count, work_centers[], source_quantity_ordered,
+> plan_captured_at, plan_snapshot_version, plan_stored}`. The counts are computed from the stored
+> plan **net of the skips the build will apply against today's master data**, using the build's own
+> rules: an operation captured with a dead laser nest is not counted (nor its work center, nor a tie
+> scoped to it), and a tie whose part is now soft-deleted or is one the shop produces
+> (`material_tie_part_gate.part_is_tieable_material`, the predicate build itself calls) is not
+> counted — so what the planner is shown is what they will get. Parts and work-center names are read
+> live; the list builds every summary **batched**. `work_centers` is distinct **in sequence order**,
+> not alphabetical. `source_quantity_ordered` is the source's ordered quantity **at capture**.
+> `plan_captured_at` (UTC `Z`) is when the stored plan was captured; `plan_snapshot_version` is its
+> schema version (currently `1`). Both are **null** while `plan_stored` is false (an in-memory capture
+> has no time a client could echo back as the refresh guard).
 >
-> **A template whose source has been deleted still works — that is the whole posture** (owner decision
-> 2026-08-27, overriding the original refuse-on-deleted design: *"templates need to stay even if there
-> is no work order present for it"*). The plan is read straight **through** the tombstone: the summary
-> is computed in full (real operation / nest / tie counts, not zeros), `plan.available` stays **true**,
-> `plan.unavailable_reason` stays **null**, and `POST …/use` returns **201** with a normal DRAFT. The
-> copy engine is unaffected — `duplicate_work_order` never asked whether its source was deleted; it
-> copies the object it is handed. **Only the refusal was dropped, never the signal:**
-> `plan.source_work_order_deleted` is `true` on every read. It is **disclosure, not a gate** — do not
-> disable Use, dim the row, or hide the counts on it. (The app renders it as a muted note, and links
-> Admins/Managers to `/work-orders?tab=deleted` so *"where did that job go?"* is answerable — context,
-> not a remedy.)
+> **`source_work_order_deleted`, `source_status` and `source_work_order_number` are provenance**,
+> read off the source job **as it is now** — disclosure, never a gate. A soft-deleted source changes
+> nothing except `source_work_order_deleted: true`: the counts are the stored plan's, `available`
+> stays **true**, and `POST …/use` returns **201** with a normal DRAFT. Do not disable Use, dim the
+> row, or hide the counts on it. (The app renders it as a muted note, and links Admins/Managers to
+> `/work-orders?tab=deleted`.) One consequence that used to differ: the soft delete auto-cancels the
+> source's open material ties, and a template that already captured them **keeps them** — the cancel
+> lands on the source job, not on the stored plan.
 >
-> **Why read-through is a complete answer, and not a lucky one.**
+> **Pre-`136` templates are captured lazily.** Migration `136` added the three columns NULL on every
+> existing row (no SQL backfill — that would be a second copy implementation). The **first read by a
+> person** (either GET) **or the first use** captures the plan from the source as it is at that
+> moment and stores it under a **required** audit row (`extra_data.source =
+> "work_order_template_plan_backfill"`), after which it never follows the source again. The legacy
+> capture reads **through** a soft-deleted source, since the template already named that job.
+> `plan.plan_stored` is `false` until it has run, and the summary is then of an in-memory capture —
+> exactly what will be stored. A **read-only or AI-external API token** never writes on a GET: it is
+> served the in-memory capture and stores nothing. On a read, a failed backfill (its audit row
+> included) is rolled back and logged, the read is still served, and the next read retries; on
+> `…/use` it is part of the use transaction, so a failed backfill audit row is **503** and nothing is
+> created.
+>
+> **Refresh is the only verb that changes what a template produces.** It re-captures from a **live**
+> work order — `work_order_id`, or the template's current source when omitted — replaces the stored
+> plan (not versioned: the audit row records both captures' facts), and points `source_work_order_id`
+> at that job, so provenance always names the job the plan came from. The template row is locked for
+> the compare-and-swap; a stale `expected_plan_captured_at` is **409** and changes nothing. The guard
+> is skipped while the stored capture time is NULL (a pre-`136` template not yet backfilled). A
+> backfill and a refresh racing on one row take the same row lock, and the backfill re-checks the
+> locked row and captures from its **current** source, so it never overwrites a refresh. Refresh is
+> also the documented remedy for an unreadable stored plan (it never refuses one). The work order it
+> reads is not modified.
+>
+> **Saving and refreshing are SELECTION, so both require a live source.** `POST /work-order-templates`
+> and `POST …/refresh` answer **404** for a soft-deleted or cross-tenant work order
+> (`resolve_catalogable_work_order` keeps invariant 3's tombstone filter). The only read of a
+> tombstoned source is the one-time legacy capture above.
+>
+> **The FK and the hard-delete refusal are kept, for provenance.**
 > `work_order_templates.source_work_order_id` is **`NOT NULL`**, a plain `ForeignKey("work_orders.id")`,
-> with **no `ON DELETE`** (model and migration `087` alike). Postgres will not remove a `work_orders`
-> row a template still points at, so *"no work order present"* can only ever mean **soft-deleted** —
-> and a soft-deleted work order keeps every operation, laser nest, material tie and process-sheet step
-> it had. The plan is therefore always still there to read, which is also why freezing a snapshot of it
-> into the template would buy nothing (it would guard a disappearance that cannot happen, at the cost
-> of a second copy service). That FK guarantee used to be an accident surfacing as a 500; it is now
-> load-bearing, so `DELETE /work-orders/{id}?hard_delete=true` **refuses 409** naming the templates
-> rather than orphaning one. **Soft delete is deliberately unaffected.**
+> with **no `ON DELETE`** (migration `087`). A template no longer reads its source to produce a job,
+> but the link is what the catalog discloses and a pre-`136` template not yet backfilled still
+> captures from it — so
+> `DELETE /work-orders/{id}?hard_delete=true` still **refuses 409** naming the templates saved from
+> the job. **Soft delete is deliberately unaffected.** The FK does **not** protect what the stored
+> plan references (a drawing can be detached and deleted, a work center deactivated) — that is what
+> the build's re-check above is for.
 >
-> **The half that stays gated is SAVING.** `POST /work-order-templates` still answers **404** for a
-> soft-deleted `source_work_order_id`. Reading and using an already-saved template is the invariant-3
-> *historical record* exception; cataloguing a **new** one is *selection*, which invariant 3 gates.
-> Stated as an asymmetry on purpose, not an inconsistency to "fix".
->
-> **`plan.available = false` survives, with a narrower meaning:** the source row could not be resolved
-> **at all** (a cross-tenant id, or a row that escaped the FK) — near-unreachable, kept anyway, and
-> `POST …/use` answers **409** for it. `plan.unavailable_reason` is then `"source_work_order_missing"`.
-> The old `"source_work_order_deleted"` value was **retired** from this field: a token whose text says
-> *deleted* would actively mislead a client that renders it verbatim, now that deletion makes nothing
-> unavailable. Such a template is still **listed, never hidden** — hiding it is the mask trap invariant
-> 3 documents; auto-deleting it destroys a curated name as a side effect of something else. **Treat
+> **`plan.available = false` means there is no plan to build from**, and `POST …/use` answers **409**
+> for it. `plan.unavailable_reason` is then `"source_work_order_missing"` (a pre-`136` template with
+> no stored plan whose source row cannot be resolved at all — a template with a stored plan never
+> needs its source again) or `"plan_snapshot_unreadable"` (the stored plan does not validate against
+> this code's `WorkOrderPlanSnapshot` — an unknown `schema_version` after a code rollback, or a
+> hand-edited row; refused rather than half-read, and fixed by a refresh). Such a template is still
+> **listed, never hidden** — hiding it is the mask trap invariant 3 documents. The value
+> `"source_work_order_deleted"` was retired from this field on 2026-08-27. **Treat
 > `unavailable_reason` as an open set** — render an unrecognized value verbatim rather than dropping
 > the row.
 >
 > **Quantity resolves server-side to the first POSITIVE of:** the request's `quantity_ordered` → the
-> template's `default_quantity` → the source work order's `quantity_ordered`. All three non-positive
-> is **422** naming the template and the source, *not* a fabricated `1` — a quantity of one on a job
-> that should have run fifty is a plan nobody approved. **For a nest-bearing template
-> (`plan.nest_count > 0`) the server overrules all of it** and derives the quantity from the copied
-> nests' `planned_runs`, exactly as the duplicate path does. **Quote the stored quantity off the
-> response, never off the form**; the audit row records `requested_quantity` only when the two differ.
+> template's `default_quantity` → the source's `quantity_ordered` **as captured in the plan**. All
+> three non-positive is **422** naming the template and the source, *not* a fabricated `1` — a
+> quantity of one on a job that should have run fifty is a plan nobody approved. **For a nest-bearing
+> template (`plan.nest_count > 0`) the server overrules all of it** and derives the quantity from the
+> copied nests' `planned_runs`, exactly as the duplicate path does. **Quote the stored quantity off
+> the response, never off the form**; the audit row records `requested_quantity` only when the two
+> differ.
 >
 > **`due_date` always starts blank.** It is never inherited from the source — that date belongs to the
 > run that already happened, and carrying it forward would make the new job overdue the moment it
@@ -3586,43 +3636,46 @@ company-scoped.
 > Reusing the singular half is deliberate, not tidiness: the skip lists reach the same result view the
 > Duplicate dialog already renders, so the two paths cannot describe an omission differently. **On a
 > batch both skip lists are the deduplicated UNION across the copies** — deduped by
-> `source_operation_id` / `source_allocation_id`, because every copy reads the **same** source work
-> order, so an omission the source causes is reported once rather than once per copy (five entries for
-> one missing tie reads as five missing ties). A client rendering them for a batch must say the
-> omissions apply to **every** draft. Both lists empty is the "clean copy" signal; a non-empty list is
-> **not** an error, but the drafts are missing something the source had — **a skipped material tie
-> means the new job carries no demand for that material, so no shortage is raised, the work runs, and
-> stock is never deducted.**
+> `source_operation_id` / `source_allocation_id`, because every copy builds the **same** stored plan,
+> so an omission is reported once rather than once per copy (five entries for one missing tie reads as
+> five missing ties). A client rendering them for a batch must say the omissions apply to **every**
+> draft. Both lists empty is the "clean copy" signal; a non-empty list is **not** an error, but the
+> drafts are missing something the captured plan had — **a skipped material tie means the new job
+> carries no demand for that material, so no shortage is raised, the work runs, and stock is never
+> deducted.**
 >
 > **The batch is ALL-OR-NOTHING.** The whole loop runs inside the router's single
-> `atomic_transaction` — there is exactly one in the module and it wraps the loop, never each copy
-> (`atomic_transaction` is not re-entrant) — so every created work order, its operations, nests, ties
-> and all `USE_TEMPLATE` rows commit together or not at all. A partial batch is never returned, and
-> `created_count` always equals `count`. When `count > 1`, the `IntegrityError` 409 detail ends with
-> **"Nothing was created — the whole batch was rolled back."**, because the safe guess (the drafts
-> before the failure survived) is the wrong one.
+> `atomic_transaction` — there is exactly one in the use verb and it wraps the loop, never each copy
+> (`atomic_transaction` is not re-entrant) — so every created work order, its operations, nests, ties,
+> all `USE_TEMPLATE` rows and any lazy plan capture commit together or not at all. A partial batch is
+> never returned, and `created_count` always equals `count`. When `count > 1`, the `IntegrityError`
+> 409 detail ends with **"Nothing was created — the whole batch was rolled back."**, because the safe
+> guess (the drafts before the failure survived) is the wrong one.
 >
 > **Refusals — nothing is written in any of these cases:**
 >
 > | Code | When |
 > |------|------|
-> | **404** | The template is not live in the active company (a cross-tenant or soft-deleted id is indistinguishable from one that never existed), or — on `POST` — the `source_work_order_id` is not live in the active company |
+> | **404** | The template is not live in the active company (a cross-tenant or soft-deleted id is indistinguishable from one that never existed), or — on `POST` and `…/refresh` — the work order to capture from is soft-deleted or not in the active company |
 > | **409** | On `POST` / `PUT`, another **live** template in this company already holds the name. Compared **case-insensitively**, deliberately stricter than the byte-wise unique index: two names differing only in case are indistinguishable in a picker. The partial index is the backstop for the concurrent-save race the probe cannot close, and returns the same 409 rather than a 500 |
-> | **409** | On `…/use`, the source work order row cannot be **resolved at all** (`plan.available = false`). A merely **soft-deleted** source is *not* this case and is used normally — see above |
-> | **409** | On `…/use`, `count > 1` on a **nest-bearing** template (`plan.nest_count > 0`). A laser job's quantity **is** the sum of its nests' `planned_runs`, so five copies would be five work orders each claiming the same sheets. The message names the template and ends with the remedy that actually produces more parts: *"Create one draft and raise the nests' planned runs on it."* Probed through the same live `summary_for_one` the catalog renders, and only when `count > 1`, so the one-click path pays nothing for a gate that cannot fire |
-> | **409** | On `…/use`, every refusal the copy engine raises, untouched — a **retired produced part**, `PROCESS_SHEET_UNAVAILABLE` (structured `code`) for a process-sheet family with no released revision, and an `IntegrityError` on the generated data (whose detail gains the batch rollback sentence when `count > 1`) |
-> | **422** | On `…/use`, no positive quantity is resolvable from the request, the template's default, or the source work order; `count` above **20**; `unit_numbers` whose length is not exactly `count`; or a non-blank unit number repeated **within** the request |
+> | **409** | On `…/use`, there is no plan to build from (`plan.available = false`): a pre-`136` template whose source cannot be found, or a stored plan this version cannot read (the detail says to refresh it). A merely **soft-deleted** source is *not* this case and is used normally — see above |
+> | **409** | On `…/use`, `count > 1` on a **nest-bearing** template (the stored plan carries laser nests). A laser job's quantity **is** the sum of its nests' `planned_runs`, so five copies would be five work orders each claiming the same sheets. The message names the template and ends with the remedy that actually produces more parts: *"Create one draft and raise the nests' planned runs on it."* Judged from the stored plan — the same captured nests `plan.nest_count` counts — so the button's disclosure and the refusal cannot disagree |
+> | **409** | On `…/use`, every refusal the build half raises, untouched — a **retired produced part**, `PROCESS_SHEET_UNAVAILABLE` (structured `code`) for a process-sheet family with no released revision, and an `IntegrityError` on the generated data (whose detail gains the batch rollback sentence when `count > 1`) |
+> | **409** | On `…/refresh`, `expected_plan_captured_at` does not match the stored capture time (someone refreshed it since) |
+> | **422** | On `…/use`, no positive quantity is resolvable from the request, the template's default, or the captured source quantity; `count` above **20**; `unit_numbers` whose length is not exactly `count`; or a non-blank unit number repeated **within** the request. On `…/refresh`, a `reason` over 500 characters |
+> | **503** | On `…/use`, the required audit row for a pre-`136` template's lazy plan capture could not be written; on `…/refresh`, the refresh's required audit row could not be written. Rolled back — nothing created, the template unchanged |
 >
 > **The name is freed the moment a template is deleted.** Uniqueness is enforced by a **partial**
 > unique index — `uq_work_order_templates_company_name_live`, `UNIQUE (company_id, name) WHERE NOT
 > is_deleted` (migration `087`, declared for **both** dialects) — so tidying the list does not burn
-> "Miratech nest group" forever. **There is no restore verb, on purpose**: a template stores no plan,
-> so re-creating it is one click on "Save as template" against the same work order.
+> "Miratech nest group" forever. **There is no restore verb.** Now that the plan is stored, a deleted
+> template's plan is not exactly reproducible once the source job has changed — re-saving captures the
+> job as it is *now* — so this is a recorded limitation, not a free one-click undo; nobody has asked
+> for a restore verb. The tombstone keeps the row and its snapshot physically present.
 >
-> **`source_work_order_id` is not editable.** It is deliberately absent from the update schema:
-> re-pointing a template at a different work order under the same name silently changes what every
-> future click produces, with the only thing anyone reads unchanged. Save a new template and delete
-> the old one — both halves are then on the chain.
+> **`source_work_order_id` is not editable through `PUT`.** It is deliberately absent from the update
+> schema: changing what a template produces is `POST …/refresh`, a separately named verb with a
+> required audit row, never a side effect of editing the label.
 >
 > **The result reaches no dispatch board, and note what that rests on.** The dispatch query
 > (`dispatch_service.queued_operations_query`) filters on **operation** status (`READY` /
@@ -3635,21 +3688,29 @@ company-scoped.
 > **unchanged** and still force-sets `RELEASED` — deliberately, since the planner has just reviewed
 > every extracted row in the wizard. Templates are the draft door.
 >
-> **Audit.** `POST` / `PUT` / `DELETE` write the usual `log_create` / `log_update` / `log_delete` rows
-> against `work_order_template` (the delete records `name_released_for_reuse`). `…/use` writes **two
-> rows per created work order**: the copy engine's own work-order `log_create` naming the source work
-> order, plus a `USE_TEMPLATE` row against the **template** naming the work order it produced, the
-> stored quantity, the operation / nest / tie counts and that copy's own skip lists (**not** the
-> envelope's deduplicated union — a per-work-order row must describe the work order it names) — the
-> only place the fact that a *catalog entry* produced this job exists, and what makes "how often do we
-> run this template" answerable. Each `USE_TEMPLATE` row also carries **`unit_number`** (the build
-> identity this draft was given, or `null` — the one field the template path supplies that the copy
-> engine does not, so nothing else records who set it) and the batch correlators **`batch_id`** (a
-> `uuid4().hex` minted once per request), **`batch_size`** and **`batch_index`** (1-based). All four
-> are stamped for a **single** use as well, so there is one code path and one shape to read: five rows
-> minutes apart are otherwise indistinguishable from five separate clicks. Every write is wrapped in
-> `atomic_transaction`, so every created work order, its operations, nests, ties and every audit row
-> commit together or not at all.
+> **Audit.** `POST` writes `log_create` against `work_order_template` with the capture's facts in
+> `extra_data` (`source: "work_order_template_save"`, the source work order, `plan_captured_at`,
+> `plan_snapshot_version`, and the captured operation / nest / tie counts); `PUT` / `DELETE` write the
+> usual `log_update` / `log_delete` (the delete records `name_released_for_reuse`). The lazy capture
+> writes a **required** `log_update` (`source: "work_order_template_plan_backfill"`, the source work
+> order and whether it was deleted, the capture facts), and `…/refresh` a **required** `log_update`
+> (`source: "work_order_template_refresh"`) whose old/new values carry both captures' facts and
+> `source_work_order_id`, with `reason`, `previous_source_work_order_id` and
+> `previous_plan_unreadable` in `extra_data`. `…/use` writes **two rows per created work order**:
+> the copy engine's own work-order `log_create`, plus a `USE_TEMPLATE` row against the **template**
+> naming the work order it produced, the plan it was built from (`source_work_order_id` /
+> `source_work_order_number` as captured, `plan_captured_at`, `plan_snapshot_version`), the stored
+> quantity, the operation / nest / tie counts and that copy's own skip lists (**not** the envelope's
+> deduplicated union — a per-work-order row must describe the work order it names) — the only place
+> the fact that a *catalog entry* produced this job exists, and what makes "how often do we run this
+> template" answerable. Each `USE_TEMPLATE` row also carries **`unit_number`** (the build identity this
+> draft was given, or `null` — the one field the template path supplies that the copy engine does
+> not) and the batch correlators **`batch_id`** (a `uuid4().hex` minted once per request),
+> **`batch_size`** and **`batch_index`** (1-based). All four are stamped for a **single** use as well,
+> so there is one code path and one shape to read: five rows minutes apart are otherwise
+> indistinguishable from five separate clicks. Every write is wrapped in `atomic_transaction`, so
+> every created work order, its operations, nests, ties and every audit row commit together or not at
+> all.
 
 > **Material ties (`/work-orders/{id}/material-allocations`).** The optional tie between a work order
 > (or one of its operations) and a **material** part — what makes stock deplete as work completes.
@@ -4012,12 +4073,15 @@ company-scoped.
 >   the work order, each audited first (`reason: "work_order_hard_deleted"`).
 
 > **Hard delete is also refused 409 when a work order template was saved from the work order**
-> (2026-08-27). A template is a name plus a **pointer** — it holds no copy of the plan and reads it
-> live off the job it points at, *including through a soft delete* — so permanently removing the row
-> would leave the template with nothing to run. The refusal is raised **before the first mutation**,
-> alongside the ledger probe above, and names the live templates in the way (*"N work order template(s)
-> were saved from this work order (…), and a template copies its plan straight off the job it points
-> at… Soft delete instead — a soft-deleted work order keeps every template working."*).
+> (2026-08-27; reasoning updated 2026-11-30). Since migration `136` a template stores its own captured
+> plan and no longer reads this row to produce a job, but `source_work_order_id` still names the job
+> its plan was captured from — the provenance the catalog discloses — a captured laser nest's
+> `document_id` can reference a drawing that hangs off this job, and a pre-`136` template not yet
+> backfilled still captures its plan from here. So the row has to outlive the template. The refusal is
+> raised **before the first mutation**, alongside the ledger probe above, and names the live templates
+> in the way (*"N work order template(s) were saved from this work order (…). A template records the
+> job its plan was captured from (and may reference its nest drawings), so it cannot be permanently
+> deleted. Soft delete instead — a soft-deleted work order changes nothing any template produces."*).
 >
 > Two details are deliberate. **The probe counts soft-deleted templates too**, because
 > `work_order_templates.source_work_order_id` is `NOT NULL` with a plain FK and no `ON DELETE`, and
@@ -4025,8 +4089,8 @@ company-scoped.
 > template holds the FK exactly as hard as a live one, and filtering it out would put the old
 > `ForeignKeyViolation` **500** back for that population (the SQLite test backend could never show it;
 > FK enforcement is off there). **Only live templates are named**, since a tombstone has no name the
-> planner can act on. And **soft delete is untouched** — it is the point: a soft-deleted work order
-> keeps every template working. See Work Orders → "Work order templates".
+> planner can act on. And **soft delete is untouched**: it changes nothing a template produces. See
+> Work Orders → "Work order templates".
 
 > **Hard delete is also refused 409 when the work order has comments** (2026-11-16). Comments and
 > watchers name the work order with no foreign key, but every comment's `comment_added` /

@@ -880,25 +880,22 @@ export interface WorkOrderBulkReleaseResponse {
 }
 
 /**
- * What USING a work order template would produce, read LIVE off the source work
- * order on every request.
+ * What USING a work order template would produce, computed from the plan the
+ * template STORES.
  *
- * Nothing in here is stored on the template row, and that is deliberate: a
- * template is a NAME plus a POINTER at a work order, so the only honest summary
- * is the one computed at read time. A stored `nest_count` goes stale the first
- * time somebody soft-deletes a nest on the source, and the planner picks a
- * template believing it carries 21 nests and gets 20.
+ * Since 2026-11-30 (owner decision) a template holds its own captured copy of a
+ * work order's plan, taken when it was saved and replaced only by
+ * `POST /work-order-templates/{id}/refresh`. Editing or deleting the job it was
+ * saved from changes nothing here. The counts are net of the skips the build will
+ * apply against TODAY's master data (a tie on a part deleted since the capture is
+ * not counted, because it will not be carried).
  *
- * A DELETED source work order does NOT make the plan unavailable. The template
- * is a catalog entry and must keep working: `source_work_order_id` is NOT NULL
- * with no `ON DELETE`, so the source row can only ever be SOFT-deleted, and a
- * soft-deleted work order keeps every operation, nest, tie and process-sheet step
- * it had. The plan reads through to it, `available` stays true, and
- * `source_work_order_deleted` carries the fact as context.
+ * The `source_*` fields describe the job the plan was captured from AS IT IS NOW —
+ * provenance, disclosed, never a gate.
  *
- * When `available` IS false the source is genuinely unresolvable and every other
- * field is null/zero. The template is still LISTED — hiding it tells the planner
- * nothing — but `POST .../use` refuses it 409.
+ * When `available` is false there is no plan to build from and every count is
+ * zero. The template is still LISTED — hiding it tells the planner nothing — but
+ * `POST .../use` refuses it 409. `plan_snapshot_unreadable` is fixed by Refresh.
  */
 export interface WorkOrderTemplatePlan {
   available: boolean;
@@ -909,9 +906,9 @@ export interface WorkOrderTemplatePlan {
    */
   unavailable_reason?: string | null;
   /**
-   * INFORMATIONAL only — the template is usable regardless. True means the source
-   * work order has been soft-deleted; the plan is read through to it unchanged, so
-   * every count below is real and `POST .../use` succeeds. Optional because a
+   * PROVENANCE only — the template is usable regardless. True means the work order
+   * the plan was captured from has since been soft-deleted; the template builds
+   * from its own stored plan, so nothing about it changes. Optional because a
    * pre-change server omits the field, and absent reads the same as false.
    */
   source_work_order_deleted?: boolean;
@@ -931,20 +928,35 @@ export interface WorkOrderTemplatePlan {
   sequential_operations?: boolean | null;
   priority?: number | null;
   operation_count: number;
-  /** LIVE laser nests. Non-zero means the new job's quantity is DERIVED, not typed. */
+  /** Captured laser nests. Non-zero means the new job's quantity is DERIVED, not typed. */
   nest_count: number;
   /** Sum of those nests' planned runs — the quantity a nest-bearing copy is given. */
   planned_runs_total: number;
-  /** OPEN ties only: the exact set the copy carries. Tombstoned ties are not counted. */
+  /** Captured OPEN ties the build will actually carry. Skipped ties are not counted. */
   open_material_tie_count: number;
   /** Distinct work centers the operations sit on, in sequence order. */
   work_centers: string[];
+  /** The source's ordered quantity AT CAPTURE — the last-resort run quantity. */
   source_quantity_ordered?: number | null;
+  /**
+   * When the stored plan was captured (UTC `Z`). Null only when `available` is
+   * false. It is also the compare-and-swap token for `POST .../refresh`.
+   */
+  plan_captured_at?: string | null;
+  /** Schema version of the stored plan. */
+  plan_snapshot_version?: number | null;
+  /**
+   * False for a template saved before plans were stored whose one-time capture has
+   * not run yet; the summary is then of a capture taken now. Optional because a
+   * pre-change server omits it.
+   */
+  plan_stored?: boolean;
 }
 
 /**
- * One saved work order template: what it is called, what it points at, and what
- * using it would produce.
+ * One saved work order template: what it is called, where its stored plan was
+ * captured from (`source_work_order_id`, moved only by Refresh), and what using it
+ * would produce.
  *
  * `default_quantity` is a PREFILL, not a promise. At use time the server resolves
  * the first positive of (request quantity, this default, the source work order's
@@ -990,13 +1002,29 @@ export interface WorkOrderTemplateCreatePayload {
  *
  * `null` is MEANINGFUL for the two nullable fields — it CLEARS them — while an
  * omitted key leaves the stored value alone. `source_work_order_id` is deliberately
- * not editable: re-pointing a name at a different job silently changes what every
- * future click produces.
+ * not editable here: changing what a template produces is the separate, audited
+ * Refresh verb (`WorkOrderTemplateRefreshPayload`), never a side effect of a rename.
  */
 export interface WorkOrderTemplateUpdatePayload {
   name?: string;
   notes?: string | null;
   default_quantity?: number | null;
+}
+
+/**
+ * Body for `POST /work-order-templates/{id}/refresh` — re-capture the stored plan.
+ * Every field is optional and extra fields are FORBIDDEN server-side.
+ *
+ * - `work_order_id`: the LIVE work order to capture from; omit to re-capture from
+ *   the template's current source. A deleted or foreign id answers 404.
+ * - `reason`: recorded verbatim on the required audit row (max 500 characters).
+ * - `expected_plan_captured_at`: the `plan.plan_captured_at` the planner was
+ *   looking at; a template refreshed by someone else since answers 409.
+ */
+export interface WorkOrderTemplateRefreshPayload {
+  work_order_id?: number;
+  reason?: string;
+  expected_plan_captured_at?: string;
 }
 
 /**

@@ -58,7 +58,8 @@ class TestScriptWiring:
         cfg = Config()
         cfg.set_main_option("script_location", os.path.join(BACKEND_DIR, "alembic"))
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == [REVISION]
+        # A later revision (136+) is the head now; what 135 owns is a single head and its own link.
+        assert len(script.get_heads()) == 1, script.get_heads()
         assert script.get_revision(REVISION).down_revision == DOWN_REVISION
         assert len(REVISION) <= 32
         assert os.path.basename(MIGRATION_FILE) == f"{REVISION}.py"
