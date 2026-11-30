@@ -32,9 +32,11 @@ So saving a template runs `capture_work_order_plan` on the source and stores the
 
 ### Only the source job is frozen — master data stays live
 
-Master data is captured **by id only** (`part_id`, `component_part_id`, `work_center_id`, a tie's `part_id`, a process sheet's `source_sheet_id`, a nest's `document_id`), and build re-reads those rows at use time. So:
+Master data is captured **by id only** (`part_id`, `component_part_id`, `work_center_id`, a tie's `part_id`, a process sheet's `source_sheet_id`, a nest's `document_id`, `sales_order_id`), and build checks or re-reads those rows at use time — a stored id is never trusted just because it was valid at capture. So:
 
 - a produced part **retired** since the save still refuses the use **409**;
+- before anything is written, build checks every captured **work center** (must exist in the company **and be active**), **component part** (must exist in the company, not deleted) and **nest drawing** `document_id` (must exist in the company) in one batched, tenant-scoped pass (`_assert_plan_references_available`), and refuses **409** naming what is gone — e.g. *"Cannot create a work order from template 'Bracket set': work center 'Laser 2' is inactive. Refresh the template from a current work order to re-capture its plan, or fix the record and try again."* or *"…: the drawing for nest CNC-1042 no longer exists. …"*. A plain duplicate runs the same check on its fresh capture and refuses the same way (*"Cannot duplicate work order WO-…: …. Fix the work order's routing or nests, then duplicate it again."*), so a live source carrying one of these defects is refused rather than copied;
+- `sales_order_id` is the one exception: carried **unvalidated**, as the duplicate path always has;
 - a tie whose part has since been deleted (`part_not_available`) or is one the shop produces (`part_not_tieable`) is still **skipped and reported**;
 - every tie's unit of measure is re-snapshotted;
 - process-sheet steps still come from each family's **currently released** revision (`_resnapshot_process_sheet_steps`), so a released Rev B replaces Rev A on the new traveler without anyone touching the template, and a family with no released revision refuses `PROCESS_SHEET_UNAVAILABLE`.
@@ -57,7 +59,9 @@ The snapshot is versioned: `schema_version` is a `Literal`, and the model forbid
 
 - `work_order_id` — the job to capture from. Omitted, it is the template's current source (take that job's latest edits). Naming another job **moves** `source_work_order_id` to it, so provenance always names the job the stored plan came from.
 - `reason` — up to 500 characters, recorded verbatim on the audit row.
-- `expected_plan_captured_at` — a compare-and-swap guard: send the `plan.plan_captured_at` you were looking at. The template row is locked for the read-compare-write; if someone refreshed it since, the call answers **409** and changes nothing.
+- `expected_plan_captured_at` — a compare-and-swap guard: send the `plan.plan_captured_at` you were looking at. The template row is locked for the read-compare-write; if someone refreshed it since, the call answers **409** and changes nothing. It applies only to a **stored** plan: a pre-`136` template whose plan is not stored yet reports `plan.plan_captured_at: null` (`plan_stored: false`), and the guard is ignored for it.
+
+The FK does **not** protect what the stored plan references. A nest drawing can be detached and deleted, a work center deactivated, a component part retired, all without touching the source job — which is why build re-checks those ids (above) and the remedy is a refresh.
 
 The work order to capture from must be live in the active company — a soft-deleted or cross-tenant id is **404**, the same selection rule as saving. The previous plan is **replaced, not versioned**: the required audit row carries both captures' facts (when, from which job, how many operations / nests / ties) and the reason; if that row cannot be written the refresh rolls back and answers **503**. Refresh never refuses an unreadable stored plan — it is the documented remedy for one, and its audit row records `previous_plan_unreadable: true`. The work order it reads is not modified. Same role gate as every other verb (ADMIN / MANAGER / SUPERVISOR); MCP tool `refresh_work_order_template`.
 
@@ -112,8 +116,7 @@ The UI matches: the row renders at full opacity with its real counts, Use stays 
 Postgres therefore refuses to remove a `work_orders` row while a template still points at it, and `DELETE /work-orders/{id}?hard_delete=true` turns that into a legible **409** naming the templates saved from the job, raised before the first mutation (it used to surface as a `ForeignKeyViolation` 500). The template no longer *needs* the source row to produce a job, but the link and the refusal are kept on purpose:
 
 1. **Provenance.** It is what the catalog discloses ("captured from WO-…") and what a refresh with no `work_order_id` re-captures from.
-2. **The drawing.** A captured nest's `document_id` references the `Document` row that hangs off the source job; the stored plan carries that reference, not a copy of the PDF, so the drawing has to outlive the template.
-3. **Un-backfilled templates.** A pre-`136` template that nobody has read or used since rollout still captures its plan from the source.
+2. **Un-backfilled templates.** A pre-`136` template that nobody has read or used since rollout still captures its plan from the source.
 
 The probe counts **soft-deleted templates too** (`templates_pointing_at_work_order`, not `live_templates_query`): Postgres does not consult `is_deleted` before refusing to drop a referenced row, so a tombstoned template holds the FK exactly as hard as a live one. **Soft delete is deliberately unaffected** — it changes nothing a template produces. (Hard delete is draft/cancelled-only anyway, so this refusal is rare by construction.)
 
@@ -318,7 +321,7 @@ The result of a use renders through the **same** skip view the Duplicate dialog 
 
 **A batch has nowhere single to navigate, so it does not.** One copy hands off and the caller lands on the new draft, as before. Several copies stay in the dialog and render the **work order number → Unit # table**, with a copy-to-clipboard for whatever the shop tracks units in — that mapping exists nowhere else in the app, and the planner's next physical act is writing those numbers onto travelers. Closing a batch result still fires the hand-off, because for a batch it is a **list refresh** rather than a navigation: the drafts exist either way, and a caller that never hears about them shows a stale list. The single-copy rule is untouched — dismissing a *partial* single copy does not hand off, because nothing should navigate out from under a list of omissions the planner just declined to follow.
 
-**Refresh** is a row action that opens a dialog naming when and from which job the plan was captured, lets the planner pick the work order to capture from (the current source by default, unless it was deleted) and give an optional reason, and sends the row's `plan.plan_captured_at` as `expected_plan_captured_at` — server-gated, so it stays **non-optimistic** and a 409 tells the planner to reload.
+**Refresh** is a row action that opens a dialog naming when and from which job the plan was captured, lets the planner pick the work order to capture from (the current source by default, unless it was deleted) and give an optional reason, and sends the row's `plan.plan_captured_at` as `expected_plan_captured_at` (only when `plan.plan_stored` is true) — server-gated, so it stays **non-optimistic** and a 409 tells the planner to reload.
 
 Two client rules worth repeating because they are correctness, not styling: quote the stored quantity off the **response**, and render an unknown `unavailable_reason` or skip `reason` **verbatim** rather than dropping the row. A third, since 2026-08-27: **`source_work_order_deleted` is disclosure, never a gate** — do not disable Use, dim the row, or hide the plan counts on it.
 
@@ -326,11 +329,11 @@ Two client rules worth repeating because they are correctness, not styling: quot
 
 - **Do not write "the dispatch board filters out drafts."** It does not. See [The DRAFT guarantee](#the-draft-guarantee--and-what-it-actually-rests-on).
 - **Do not put a copy rule in the template service, or a second capture/build anywhere.** Rules live in `build_work_order_from_plan` (or, if they are about what the source job says, `capture_work_order_plan`); see [One engine, split rather than copied](#one-engine-split-rather-than-copied).
-- **Do not freeze master data into the snapshot.** Parts, materials, work centers and process sheets are captured by id and re-read at use time, so a retired part still refuses and a new released sheet revision still lands.
+- **Do not freeze master data into the snapshot, and do not trust a captured id.** Parts, materials, work centers, drawings and process sheets are captured by id and checked or re-read at use time, so a retired part or an inactive work center still refuses and a new released sheet revision still lands.
 - **Do not change a snapshot field's meaning without bumping `schema_version`** and teaching the loader. An unknown version must stay a loud `plan_snapshot_unreadable`, never a half-read plan.
 - **Do not make `source_work_order_id` editable through `PUT`.** Refresh is the verb that moves it, with a required audit row.
 - **Do not hide, auto-delete, or re-refuse a template whose source was deleted.** It builds from its stored plan; see [A deleted source changes nothing](#a-deleted-source-changes-nothing).
-- **Do not drop the FK, add an `ON DELETE`, or remove the hard-delete 409** because "templates no longer read the source". Provenance, the nest drawings and un-backfilled templates still depend on it; see [Why the FK and the hard-delete refusal are kept](#why-the-fk-and-the-hard-delete-refusal-are-kept).
+- **Do not drop the FK, add an `ON DELETE`, or remove the hard-delete 409** because "templates no longer read the source". Provenance and un-backfilled templates still depend on it; see [Why the FK and the hard-delete refusal are kept](#why-the-fk-and-the-hard-delete-refusal-are-kept).
 - **Do not let a narrowed API token write the lazy backfill on a GET.** Read-only means read-only; it is served the in-memory capture.
 - **Do not "align" the template gate with anything looser than the duplicate endpoint's trio.** A template that could route around a gate a planner would have hit by hand is a one-click hole in the create path.
 - **Do not remove `_assert_landed_as_draft`** because coverage says it never fires. It runs **per copy** — a batch that landed one RELEASED work order among four drafts is exactly what it exists to make impossible.

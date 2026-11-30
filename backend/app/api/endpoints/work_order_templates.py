@@ -60,6 +60,7 @@ The two catalog GETs may WRITE, once per legacy row: a template saved before mig
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -168,7 +169,9 @@ def _backfill_plans_on_read(
         with atomic_transaction(db):
             for template in pending:
                 templates.ensure_plan_snapshot(db, template=template, company_id=company_id, audit=audit)
-    except (AuditWriteError, SQLAlchemyError, templates.PlanSnapshotUnreadable) as exc:
+    except (AuditWriteError, SQLAlchemyError, ValidationError) as exc:
+        # ``ValidationError``: a capture that does not validate as a snapshot must not 500
+        # the catalog; the summary below reports the row instead.
         logger.warning("Work order template plan backfill on read failed (company %s): %s", company_id, exc)
         # atomic_transaction already rolled back; the rows are expired and re-read below.
 
@@ -627,7 +630,8 @@ def refresh_work_order_template(
     Body (all optional): ``work_order_id`` to capture from another job; ``reason``,
     recorded on the audit row; ``expected_plan_captured_at``, the ``plan.plan_captured_at``
     the caller last read — when given and the template has been refreshed since, the call
-    answers **409** and changes nothing.
+    answers **409** and changes nothing. It is ignored while the template has no stored
+    plan yet (a template saved before plans were stored).
 
     Writes a REQUIRED audit row (old and new capture time, source work order and counts,
     plus the reason); if it cannot be written the refresh is rolled back and answers
@@ -649,7 +653,10 @@ def refresh_work_order_template(
     if template is None:
         raise HTTPException(status_code=404, detail="Work order template not found")
 
-    if payload.expected_plan_captured_at is not None:
+    # The compare-and-swap applies only to a STORED plan. A legacy template whose plan is
+    # not stored yet has no capture time to compare against (its summary reports
+    # ``plan_captured_at: null``), and refusing every refresh of it would strand it.
+    if payload.expected_plan_captured_at is not None and template.plan_captured_at is not None:
         stored = ensure_utc(template.plan_captured_at)
         expected = ensure_utc(payload.expected_plan_captured_at)
         if stored != expected:

@@ -37,7 +37,9 @@ from tests.api.test_work_order_duplicate import (
     add_operation,
     duplicate,
     headers_for,
+    make_part,
     make_user,
+    make_work_center,
     nests_of,
     operations_of,
     ties_of,
@@ -465,3 +467,229 @@ class TestUnreadablePlan:
         [audit_row] = template_rows(db_session, template_id, source="work_order_template_refresh")
         assert audit_row.extra_data["previous_plan_unreadable"] is True
         assert use_template(client, headers_for(admin), template_id).status_code == status.HTTP_201_CREATED
+
+
+# --------------------------------------------------------------------------- #
+# 6. Build refuses captured master-data ids that no longer resolve
+# --------------------------------------------------------------------------- #
+class TestStaleMasterDataIsRefused:
+    """A stored plan can outlive the rows it names. Build checks them before writing."""
+
+    def _assert_refused_with_nothing_written(self, db_session: Session, response, *needles: str):
+        assert response.status_code == status.HTTP_409_CONFLICT, response.text
+        detail = response.json()["detail"]
+        for needle in needles:
+            assert needle in detail, detail
+        return detail
+
+    def test_a_work_center_deactivated_after_the_save_refuses_and_says_refresh(
+        self, client: TestClient, db_session: Session
+    ):
+        admin = make_user(db_session)
+        source = build_brake_source(db_session, quantity=20.0)
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Inactive WC")
+        before = db_session.query(WorkOrder).count()
+
+        source.work_center.is_active = False
+        db_session.commit()
+
+        detail = self._assert_refused_with_nothing_written(
+            db_session,
+            use_template(client, headers_for(admin), template_id),
+            f"work center '{source.work_center.name}' is inactive",
+            "template 'Inactive WC'",
+            "Refresh the template",
+        )
+        assert "duplicate" not in detail.lower()
+        assert db_session.query(WorkOrder).count() == before
+
+    def test_a_deleted_nest_drawing_refuses_naming_the_nest(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = build_nest_source(db_session, runs=(3, 2))
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Lost drawing")
+        before = db_session.query(WorkOrder).count()
+
+        # Detach from the source nests, then physically delete the document -- the path
+        # the document delete guard allows, since it cannot see a stored plan.
+        for nest in source.nests:
+            nest.document_id = None
+        db_session.commit()
+        db_session.delete(source.document)
+        db_session.commit()
+
+        label = source.nests[0].cnc_number or source.nests[0].nest_name
+        self._assert_refused_with_nothing_written(
+            db_session,
+            use_template(client, headers_for(admin), template_id),
+            f"the drawing for nest {label} no longer exists",
+            "Refresh the template",
+        )
+        assert db_session.query(WorkOrder).count() == before
+
+    def test_a_deleted_component_part_refuses(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = build_brake_source(db_session, quantity=20.0)
+        component = make_part(db_session, part_type="purchased")
+        source.operations[0].component_part_id = component.id
+        db_session.commit()
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Gone component")
+
+        component.is_deleted = True
+        db_session.commit()
+
+        self._assert_refused_with_nothing_written(
+            db_session,
+            use_template(client, headers_for(admin), template_id),
+            f"component part {component.part_number} has been deleted",
+        )
+
+    def test_a_foreign_tenant_work_center_in_a_plan_is_refused(self, client: TestClient, db_session: Session):
+        """A legacy cross-tenant row must not be copied into a new job (invariant 1)."""
+        admin = make_user(db_session)
+        source = build_brake_source(db_session, quantity=20.0)
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Cross tenant")
+        foreign = make_work_center(db_session, company_id=COMPANY_B)
+
+        row = template_row(db_session, template_id)
+        snapshot = dict(row.plan_snapshot)
+        snapshot["operations"] = [{**op, "work_center_id": foreign.id} for op in snapshot["operations"]]
+        row.plan_snapshot = snapshot
+        db_session.commit()
+
+        detail = self._assert_refused_with_nothing_written(
+            db_session,
+            use_template(client, headers_for(admin), template_id),
+            f"work center id {foreign.id} no longer exists",
+        )
+        assert foreign.name not in detail, "never name another company's row"
+
+    def test_refresh_after_the_fix_makes_the_template_usable_again(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = build_brake_source(db_session, quantity=20.0)
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Fix then refresh")
+        source.work_center.is_active = False
+        db_session.commit()
+        assert use_template(client, headers_for(admin), template_id).status_code == status.HTTP_409_CONFLICT
+
+        replacement = make_work_center(db_session, wc_type="press_brake")
+        for operation in source.operations:
+            operation.work_center_id = replacement.id
+        db_session.commit()
+        assert refresh(client, headers_for(admin), template_id).status_code == status.HTTP_200_OK
+        assert use_template(client, headers_for(admin), template_id).status_code == status.HTTP_201_CREATED
+
+    def test_a_plain_duplicate_of_a_live_source_with_an_inactive_work_center_is_refused_too(
+        self, client: TestClient, db_session: Session
+    ):
+        admin = make_user(db_session)
+        source = build_brake_source(db_session, quantity=20.0)
+        source.work_center.is_active = False
+        db_session.commit()
+        before = db_session.query(WorkOrder).count()
+
+        detail = self._assert_refused_with_nothing_written(
+            db_session,
+            duplicate(client, headers_for(admin), source.work_order.id),
+            f"Cannot duplicate work order {source.work_order.work_order_number}",
+            f"work center '{source.work_center.name}' is inactive",
+        )
+        assert "template" not in detail.lower()
+        assert db_session.query(WorkOrder).count() == before
+
+    def test_a_plain_duplicate_with_a_missing_drawing_is_refused(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        source = build_nest_source(db_session, runs=(3,))
+        # A dangling reference on a live source (only possible where the FK is not enforced,
+        # e.g. SQLite or a pre-FK row): refuse rather than copy it.
+        source.nests[0].document_id = 987654
+        db_session.commit()
+
+        self._assert_refused_with_nothing_written(
+            db_session,
+            duplicate(client, headers_for(admin), source.work_order.id),
+            "no longer exists",
+        )
+
+
+# --------------------------------------------------------------------------- #
+# 7. The backfill never overwrites a concurrent refresh; CAS vs unstored plans
+# --------------------------------------------------------------------------- #
+class TestBackfillRaceAndCasOnLegacyRows:
+    def test_ensure_rechecks_the_locked_row_and_writes_nothing_when_a_plan_appeared(
+        self, client: TestClient, db_session: Session
+    ):
+        """The stale-in-memory branch: another writer stored a plan after this row was loaded."""
+        from sqlalchemy.orm.attributes import set_committed_value
+
+        from app.services import work_order_template_service as templates
+
+        admin = make_user(db_session)
+        source = build_brake_source(db_session, quantity=20.0)
+        other = build_nest_source(db_session, runs=(4,))
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Race")
+        # The "concurrent refresh" landed: plan captured from ANOTHER work order.
+        assert refresh(client, headers_for(admin), template_id, work_order_id=other.work_order.id).status_code == 200
+
+        db_session.expire_all()
+        template = template_row(db_session, template_id)
+        stored_snapshot = dict(template.plan_snapshot)
+        # This request's in-memory copy is stale: it still thinks the plan is NULL and the
+        # source is the old job.
+        set_committed_value(template, "plan_snapshot", None)
+        set_committed_value(template, "source_work_order_id", source.work_order.id)
+        rows_before = len(template_rows(db_session, template_id))
+
+        plan = templates.ensure_plan_snapshot(
+            db_session, template=template, company_id=COMPANY_A, audit=AuditService(db_session, admin)
+        )
+        db_session.commit()
+
+        assert plan is not None and plan.source_work_order_id == other.work_order.id, "the refresh's plan wins"
+        db_session.expire_all()
+        row = template_row(db_session, template_id)
+        assert row.plan_snapshot == stored_snapshot
+        assert row.source_work_order_id == other.work_order.id
+        assert len(template_rows(db_session, template_id)) == rows_before, "no backfill audit row"
+
+    def test_the_backfill_captures_from_the_rows_current_source(self, client: TestClient, db_session: Session):
+        from sqlalchemy.orm.attributes import set_committed_value
+
+        from app.services import work_order_template_service as templates
+
+        admin = make_user(db_session)
+        old = build_brake_source(db_session, quantity=20.0)
+        current = build_nest_source(db_session, runs=(2,))
+        template_id = saved(client, headers_for(admin), old.work_order.id, "Moved source")
+        forget_plan(db_session, template_id)
+        row = template_row(db_session, template_id)
+        row.source_work_order_id = current.work_order.id
+        db_session.commit()
+
+        template = template_row(db_session, template_id)
+        set_committed_value(template, "source_work_order_id", old.work_order.id)  # stale in memory
+        plan = templates.ensure_plan_snapshot(
+            db_session, template=template, company_id=COMPANY_A, audit=AuditService(db_session, admin)
+        )
+        db_session.commit()
+        assert plan.source_work_order_id == current.work_order.id
+
+    def test_an_unstored_plan_reports_no_capture_time_and_refresh_ignores_the_guard(
+        self, client: TestClient, db_session: Session, monkeypatch
+    ):
+        admin = make_user(db_session)
+        source = build_brake_source(db_session, quantity=20.0)
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Legacy CAS")
+        forget_plan(db_session, template_id)
+
+        # Force the read-time backfill to fail, so the summary is of an in-memory capture.
+        failing_required_audit(monkeypatch)
+        plan = plan_from_list(client, headers_for(admin), template_id)
+        assert plan["plan_stored"] is False
+        assert plan["plan_captured_at"] is None
+        assert plan["plan_snapshot_version"] is None
+        monkeypatch.undo()
+
+        # Whatever guard a client sends, a NULL stored capture time is not compared.
+        response = refresh(client, headers_for(admin), template_id, expected_plan_captured_at="2026-11-30T15:14:00Z")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["plan"]["plan_stored"] is True

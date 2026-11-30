@@ -4991,7 +4991,7 @@ def delete_work_order(
     Permanently removes the record and associated operations. Refused **409** when
     inventory-ledger movement is tied to it, or when a work order template was saved
     from it — the template records this job as the one its stored plan was captured
-    from (and may reference its nest drawings), so the row has to outlive the template.
+    from (provenance, held by a plain foreign key), so the row has to outlive the template.
     A soft-deleted template still counts: its foreign key is just as real, and only
     Postgres would notice. Also refused **409** when the work
     order has comments (deleted ones included — their notification events still
@@ -5045,9 +5045,11 @@ def delete_work_order(
         # A saved TEMPLATE names this work order as the job its plan was captured from.
         # Since 2026-11-30 a template stores its own plan and no longer reads this row to
         # produce a job, but the link is kept (and so is this refusal): it is the
-        # provenance the catalog discloses, a captured laser nest's ``document_id`` can
-        # reference a drawing that hangs off this job, and a pre-136 template not yet
-        # backfilled still captures its plan from here.
+        # provenance the catalog discloses, and a pre-136 template not yet backfilled
+        # still captures its plan from here. (It does NOT protect a captured nest's
+        # drawing: documents are deleted independently of the job, and the build
+        # re-checks every captured document_id before it writes -- see
+        # work_order_duplicate_service._assert_plan_references_available.)
         #
         # work_order_templates.source_work_order_id is NOT NULL with a plain FK and no ON
         # DELETE, so without this branch the physical delete hits a ForeignKeyViolation
@@ -5076,9 +5078,9 @@ def delete_work_order(
                 status_code=409,
                 detail=(
                     f"{len(blocking_templates)} work order template(s) were saved from this work order"
-                    f"{named}. A template records the job its plan was captured from (and may reference "
-                    "its nest drawings), so it cannot be permanently deleted. Soft delete instead — a "
-                    "soft-deleted work order changes nothing any template produces."
+                    f"{named}. A template records the job its plan was captured from, so it cannot be "
+                    "permanently deleted. Soft delete instead — a soft-deleted work order changes nothing "
+                    "any template produces."
                 ),
             )
 

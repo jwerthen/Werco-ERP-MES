@@ -38,7 +38,9 @@ Editing, re-nesting or soft-deleting the source job afterwards changes nothing a
 template produces.
 
 What is frozen is the source WORK ORDER's content only. Build re-reads master data
-when it runs: a produced part retired since the save refuses 409, a tie whose part was
+when it runs: a produced part retired since the save refuses 409, so does a work center
+that is gone or inactive, a component part that is gone or deleted, or a nest drawing
+that no longer exists (with a message telling the planner to refresh), a tie whose part was
 deleted (or is one the shop produces) is skipped and reported, every tie's unit of
 measure is re-snapshotted, and process-sheet steps come from each family's
 currently-RELEASED revision. That is the same split a duplicate of the source would
@@ -217,7 +219,9 @@ class TemplatePlanSummary:
     # The SOURCE's ordered quantity at capture — the last-resort quantity of a use.
     source_quantity_ordered: Optional[float] = None
 
-    # When the plan was captured (naive UTC) and the snapshot schema version.
+    # When the STORED plan was captured (naive UTC) and its schema version. Both None
+    # while ``plan_stored`` is False — an in-memory capture's time is not a value the
+    # refresh compare-and-swap can match.
     plan_captured_at: Optional[datetime] = None
     plan_snapshot_version: Optional[int] = None
     # False = a pre-136 template whose plan is not stored yet: this summary is an
@@ -542,7 +546,12 @@ def plan_summaries_for(
         if source is None:
             unavailable[template.id] = UNAVAILABLE_SOURCE_MISSING
             continue
-        plans[template.id] = capture_work_order_plan(db, source=source, company_id=company_id)
+        try:
+            plans[template.id] = capture_work_order_plan(db, source=source, company_id=company_id)
+        except ValidationError:
+            # A source whose data does not validate as a plan: report it, never 500 a list.
+            unavailable[template.id] = UNAVAILABLE_PLAN_UNREADABLE
+            continue
         plan_stored[template.id] = False
 
     # One batched read of every tied part and every work center the plans name.
@@ -621,8 +630,11 @@ def plan_summaries_for(
             open_material_tie_count=tie_count,
             work_centers=names,
             source_quantity_ordered=float(plan.quantity_ordered or 0.0),
-            plan_captured_at=plan.captured_at,
-            plan_snapshot_version=plan.schema_version,
+            # Only a STORED capture has a time a client may echo back as the refresh
+            # compare-and-swap value; an in-memory capture of a legacy row would 409
+            # every refresh, since the stored column is NULL until the backfill runs.
+            plan_captured_at=plan.captured_at if plan_stored[template.id] else None,
+            plan_snapshot_version=plan.schema_version if plan_stored[template.id] else None,
             plan_stored=plan_stored[template.id],
         )
 
@@ -779,7 +791,27 @@ def ensure_plan_snapshot(
     if plan is not None:
         return plan
 
-    source = resolve_source_work_order(db, template.source_work_order_id, company_id)
+    # Re-read the row UNDER A LOCK before capturing. The in-memory row may be stale: a
+    # concurrent refresh (which takes the same row lock) may have stored a plan — and
+    # moved ``source_work_order_id`` — since this request loaded it. Without the lock and
+    # the re-check, this backfill would overwrite that refresh with a capture of the OLD
+    # source. ``populate_existing`` refreshes this same identity-map instance in place.
+    locked = (
+        tenant_query(db, WorkOrderTemplate, company_id)
+        .filter(WorkOrderTemplate.id == template.id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if locked is None:
+        return None
+    plan = stored_plan(locked)
+    if plan is not None:
+        # Somebody else captured it first: use theirs, write nothing.
+        return plan
+
+    # The row's CURRENT source, read after the lock.
+    source = resolve_source_work_order(db, locked.source_work_order_id, company_id)
     if source is None:
         return None
 
@@ -897,10 +929,11 @@ def update_template(
     router derives them from ``model_fields_set`` so an omitted key and an explicit
     ``null`` stay distinguishable.
 
-    Deliberately NOT editable: ``source_work_order_id``. Re-pointing a template at a
-    different work order under the same name silently changes what every future click
-    produces, with the name — the only thing anyone reads — unchanged. Save a new
-    template and delete the old one; both halves are then on the chain.
+    Deliberately NOT editable here: ``source_work_order_id`` and the stored plan.
+    Changing what a template produces is :func:`refresh_template` (``POST
+    /work-order-templates/{id}/refresh``) — an explicitly named verb that re-captures the
+    plan and moves the source together under a REQUIRED audit row — never a side effect
+    of editing the label.
 
     Flushes but never commits.
     """
@@ -1269,6 +1302,7 @@ def use_template(
             company_id=company_id,
             user_id=user_id,
             audit=audit,
+            template_name=template.name,
         )
 
         # The promise this whole feature rests on, checked where it is relied upon --

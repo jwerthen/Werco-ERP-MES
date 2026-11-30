@@ -198,6 +198,35 @@ describe('WorkOrderTemplatesPanel: Refresh from work order', () => {
     expect(mockApi.listWorkOrderTemplates).toHaveBeenCalledTimes(2);
   });
 
+  it('sends no CAS guard for a legacy template whose plan is not stored yet', async () => {
+    const legacy = makeTemplate({
+      plan: makePlan({ plan_stored: false, plan_captured_at: null, plan_snapshot_version: null }),
+    });
+    mockApi.listWorkOrderTemplates.mockResolvedValue(list([legacy]));
+    mockApi.refreshWorkOrderTemplate.mockResolvedValue(makeTemplate());
+    renderPanel();
+
+    const dialog = await openRefresh('Bracket brake set');
+    await waitFor(() => expect(within(dialog).getByLabelText(/Capture the plan from/i)).toHaveValue('WO-20260501-004'));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Refresh plan' }));
+
+    await waitFor(() => expect(mockApi.refreshWorkOrderTemplate).toHaveBeenCalledTimes(1));
+    expect(mockApi.refreshWorkOrderTemplate).toHaveBeenCalledWith(7, {});
+  });
+
+  it('sends no CAS guard even if an unstored plan carried a capture time', async () => {
+    const legacy = makeTemplate({ plan: makePlan({ plan_stored: false }) });
+    mockApi.listWorkOrderTemplates.mockResolvedValue(list([legacy]));
+    mockApi.refreshWorkOrderTemplate.mockResolvedValue(makeTemplate());
+    renderPanel();
+
+    const dialog = await openRefresh('Bracket brake set');
+    await waitFor(() => expect(within(dialog).getByLabelText(/Capture the plan from/i)).toHaveValue('WO-20260501-004'));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Refresh plan' }));
+
+    await waitFor(() => expect(mockApi.refreshWorkOrderTemplate).toHaveBeenCalledWith(7, {}));
+  });
+
   it('captures from another work order with a reason when the planner picks one', async () => {
     mockApi.listWorkOrderTemplates.mockResolvedValue(list([makeTemplate()]));
     mockApi.refreshWorkOrderTemplate.mockResolvedValue(

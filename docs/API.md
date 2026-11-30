@@ -3376,6 +3376,12 @@ company-scoped.
 > - **409 `PROCESS_SHEET_UNAVAILABLE`** — an attached process-sheet family has no released revision.
 >   The same structured detail `POST /work-orders/` raises for the same condition; the rule is that a
 >   duplicate must never mint a work order the create path would have rejected.
+> - **409** — a work center an operation sits on no longer exists in the company or is **inactive**,
+>   an operation's component part no longer exists or is soft-deleted, or a laser nest's drawing
+>   `document_id` no longer exists in the company. Checked in one batched, tenant-scoped pass before
+>   anything is written; the detail names each problem, e.g. *"Cannot duplicate work order WO-…:
+>   work center 'Laser 2' is inactive. Fix the work order's routing or nests, then duplicate it
+>   again."* (`sales_order_id` is carried unvalidated.)
 > - **409** on an `IntegrityError` (a work-order-number race, a nest key collision, a violated CHECK on
 >   the copied data). The message deliberately does **not** promise that a retry helps: only the number
 >   race is transient, and the rest are properties of the source and would fail identically forever.
@@ -3432,8 +3438,12 @@ company-scoped.
 > own work order and its own optional `unit_number`) — so everything the section above decides holds
 > here byte-for-byte: the plan is copied, the production record is left behind, and every result
 > lands **DRAFT** with **PENDING** operations. **Only the source job's content is frozen; master data
-> is not.** Build re-reads it at use time, so a produced part retired since the save still refuses
-> **409**, a tie on a since-deleted (or produced) part is still skipped and reported, every tie's unit
+> is not.** Build checks or re-reads every captured id at use time, so a produced part retired since
+> the save still refuses **409**; a captured work center that is gone or **inactive**, a component part
+> that is gone or deleted, or a nest drawing that no longer exists refuses **409** before anything is
+> written, naming each problem and telling the planner to refresh (*"Cannot create a work order from
+> template 'Bracket set': the drawing for nest CNC-1042 no longer exists. Refresh the template from a
+> current work order to re-capture its plan, or fix the record and try again."*); a tie on a since-deleted (or produced) part is still skipped and reported, every tie's unit
 > of measure is re-snapshotted, and process-sheet steps come from each family's **currently-released**
 > revision. A template adds a name and a lookup; it adds **no authority**: every verb, reads
 > included, is `require_role([ADMIN, MANAGER, SUPERVISOR])` — the duplicate endpoint's own trio —
@@ -3448,7 +3458,7 @@ company-scoped.
 > | PUT | `/work-order-templates/{id}` | Rename / re-note / re-default. Body `{name?, notes?, default_quantity?}`, `extra="forbid"`. An explicit `null` **clears** `notes` / `default_quantity`; an omitted key leaves it alone (`model_fields_set`). Never changes the plan | Admin / Manager / Supervisor |
 > | DELETE | `/work-order-templates/{id}` | Soft delete → **200** `{message, id}`. The name is freed immediately; a second delete is **404** | Admin / Manager / Supervisor |
 > | POST | `/work-order-templates/{id}/use` | Create **one or more** new **DRAFT** work orders from the **stored** plan. Body `{quantity_ordered?, due_date?, count?, unit_numbers?}` — **all optional**, `extra="forbid"`; **201** returning the **`WorkOrderTemplateUseResponse` envelope** (a strict superset of `WorkOrderDuplicateResponse`). Does not read the source work order | Admin / Manager / Supervisor |
-> | POST | `/work-order-templates/{id}/refresh` | **Re-capture** the template's stored plan from a live work order. Body `{work_order_id?, reason?, expected_plan_captured_at?}` — all optional, `extra="forbid"`; `work_order_id` defaults to the template's current source (take that job's latest edits) and, when another job is named, **moves** `source_work_order_id` to it; `reason` ≤ 500 chars, recorded on the audit row; `expected_plan_captured_at` is a compare-and-swap guard (send the `plan.plan_captured_at` you read). **200** with the template. Required audit | Admin / Manager / Supervisor |
+> | POST | `/work-order-templates/{id}/refresh` | **Re-capture** the template's stored plan from a live work order. Body `{work_order_id?, reason?, expected_plan_captured_at?}` — all optional, `extra="forbid"`; `work_order_id` defaults to the template's current source (take that job's latest edits) and, when another job is named, **moves** `source_work_order_id` to it; `reason` ≤ 500 chars, recorded on the audit row; `expected_plan_captured_at` is a compare-and-swap guard (send the `plan.plan_captured_at` you read; ignored while the template has no stored plan yet). **200** with the template. Required audit | Admin / Manager / Supervisor |
 >
 > **`plan` describes the STORED plan.** Each template response carries
 > `plan: {available, unavailable_reason, source_work_order_deleted, source_work_order_number,
@@ -3463,7 +3473,8 @@ company-scoped.
 > live; the list builds every summary **batched**. `work_centers` is distinct **in sequence order**,
 > not alphabetical. `source_quantity_ordered` is the source's ordered quantity **at capture**.
 > `plan_captured_at` (UTC `Z`) is when the stored plan was captured; `plan_snapshot_version` is its
-> schema version (currently `1`).
+> schema version (currently `1`). Both are **null** while `plan_stored` is false (an in-memory capture
+> has no time a client could echo back as the refresh guard).
 >
 > **`source_work_order_deleted`, `source_status` and `source_work_order_number` are provenance**,
 > read off the source job **as it is now** — disclosure, never a gate. A soft-deleted source changes
@@ -3491,7 +3502,10 @@ company-scoped.
 > work order — `work_order_id`, or the template's current source when omitted — replaces the stored
 > plan (not versioned: the audit row records both captures' facts), and points `source_work_order_id`
 > at that job, so provenance always names the job the plan came from. The template row is locked for
-> the compare-and-swap; a stale `expected_plan_captured_at` is **409** and changes nothing. Refresh is
+> the compare-and-swap; a stale `expected_plan_captured_at` is **409** and changes nothing. The guard
+> is skipped while the stored capture time is NULL (a pre-`136` template not yet backfilled). A
+> backfill and a refresh racing on one row take the same row lock, and the backfill re-checks the
+> locked row and captures from its **current** source, so it never overwrites a refresh. Refresh is
 > also the documented remedy for an unreadable stored plan (it never refuses one). The work order it
 > reads is not modified.
 >
@@ -3503,10 +3517,12 @@ company-scoped.
 > **The FK and the hard-delete refusal are kept, for provenance.**
 > `work_order_templates.source_work_order_id` is **`NOT NULL`**, a plain `ForeignKey("work_orders.id")`,
 > with **no `ON DELETE`** (migration `087`). A template no longer reads its source to produce a job,
-> but the link is what the catalog discloses, a captured nest's `document_id` references a drawing
-> that hangs off that job, and a pre-`136` template not yet backfilled still captures from it — so
+> but the link is what the catalog discloses and a pre-`136` template not yet backfilled still
+> captures from it — so
 > `DELETE /work-orders/{id}?hard_delete=true` still **refuses 409** naming the templates saved from
-> the job. **Soft delete is deliberately unaffected.**
+> the job. **Soft delete is deliberately unaffected.** The FK does **not** protect what the stored
+> plan references (a drawing can be detached and deleted, a work center deactivated) — that is what
+> the build's re-check above is for.
 >
 > **`plan.available = false` means there is no plan to build from**, and `POST …/use` answers **409**
 > for it. `plan.unavailable_reason` is then `"source_work_order_missing"` (a pre-`136` template with

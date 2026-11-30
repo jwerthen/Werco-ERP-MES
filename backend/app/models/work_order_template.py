@@ -30,9 +30,11 @@ the only thing anyone reads — unchanged.
   ``document_id`` REFERENCE) and open material ties, exactly what the duplicate copy
   reads off the source. Nothing from the production record.
 * Only the source WORK ORDER's content is frozen. Master data is captured by id and
-  re-read at use time, so a part retired since the save still refuses (409), a tie on
-  a deleted part is still skipped and reported, and process-sheet steps are still
-  re-snapshotted from each family's currently-RELEASED revision.
+  checked or re-read at use time: a part retired since the save still refuses (409); a
+  work center, component part or nest drawing that is gone (or a work center that is
+  inactive) refuses 409 with a pointer to refresh; a tie on a deleted part is still
+  skipped and reported; units of measure are re-snapshotted; and process-sheet steps
+  still come from each family's currently-RELEASED revision.
 * Editing or deleting the source job changes nothing a template produces. To take a
   newer version of the job into the template, ``POST /work-order-templates/{id}/refresh``
   re-captures the plan from a live work order (the same one, or another) under a
@@ -58,10 +60,15 @@ THE SOURCE IS PROVENANCE NOW — AND THE FK STILL HOLDS IT
 ``ForeignKey("work_orders.id")`` and **no** ``ON DELETE`` clause (migration ``087``).
 The template no longer reads the source to produce a job, but the link is kept and so
 is ``DELETE /work-orders/{id}?hard_delete=true``'s **409** while a template names the
-job, for two reasons: it is the provenance the catalog discloses ("captured from
-WO-123"), and a captured nest's ``document_id`` references the drawing row that hangs
-off that job. **Soft delete is unaffected** and changes nothing a template produces;
-``plan.source_work_order_deleted`` still discloses it.
+job: it is the provenance the catalog discloses ("captured from WO-123"), and a pre-136
+template not yet backfilled still captures from it. It does NOT protect anything the
+stored plan references: a captured nest's drawing ``document_id``, a work center or a
+component part can be detached, deleted or deactivated after the capture without
+touching the job. The build re-checks every such id before it writes and refuses 409
+naming what is gone, telling the planner to refresh the template
+(``work_order_duplicate_service._assert_plan_references_available``). **Soft delete is
+unaffected** and changes nothing a template produces; ``plan.source_work_order_deleted``
+still discloses it.
 
 Saving a NEW template (and refreshing one) still requires a LIVE source — selection
 keeps invariant 3's tombstone filter

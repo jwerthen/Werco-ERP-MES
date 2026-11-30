@@ -158,10 +158,12 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.db.tenant_filter import tenant_query
+from app.models.document import Document
 from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.part import Part
 from app.models.part_number_alias import normalize_alias_key
 from app.models.process_sheet import WOOperationStep
+from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_material import AllocationSource, AllocationStatus, WorkOrderMaterialAllocation
 from app.schemas.work_order import WorkOrderDuplicateSkippedAllocation, WorkOrderDuplicateSkippedOperation
@@ -382,8 +384,13 @@ def build_work_order_from_plan(
     company_id: int,
     user_id: int,
     audit: AuditService,
+    template_name: Optional[str] = None,
 ) -> DuplicateResult:
     """Create a new DRAFT work order from a captured plan. The rules live HERE.
+
+    ``template_name`` is set when the plan came from a work order template; it only
+    changes the wording of a master-data refusal (it tells the planner to refresh the
+    template). The rules are identical either way.
 
     Every refusal, skip, rescale and re-snapshot this module documents is applied by
     this function, against LIVE master data at the moment it runs: the produced part
@@ -404,6 +411,9 @@ def build_work_order_from_plan(
     # Refusal gate first, before a single row is written: a duplicate must not be able
     # to put a retired part back into production.
     _assert_plan_part_available(db, plan=plan, company_id=company_id)
+    # Every other captured master-data id the build writes into a new row, checked in
+    # one batched pass, also before the first write.
+    _assert_plan_references_available(db, plan=plan, company_id=company_id, template_name=template_name)
 
     new_work_order = _copy_header(
         db,
@@ -573,6 +583,92 @@ def _assert_plan_part_available(db: Session, *, plan: WorkOrderPlanSnapshot, com
             "Restore the part, or create a new work order against a current part."
         ),
     )
+
+
+def _assert_plan_references_available(
+    db: Session,
+    *,
+    plan: WorkOrderPlanSnapshot,
+    company_id: int,
+    template_name: Optional[str] = None,
+) -> None:
+    """Refuse (409) a build whose captured master-data ids no longer resolve. Writes nothing.
+
+    A plan names work centers, component parts and nest drawings BY ID, and the build
+    writes those ids straight into new rows. A stored template plan can outlive them —
+    a drawing detached from the source nest and then physically deleted (the document
+    delete guard cannot see a snapshot), a component part hard-deleted or retired, a
+    work center deactivated after the capture, or a legacy row pointing across tenants.
+    Building anyway would mint a job that cannot run (an inactive work center), reference
+    another company's row (invariant 1), or die on a foreign key at flush as an
+    unexplained 409. So every id the build will write is checked HERE, batched and
+    tenant-scoped, before the first mutation:
+
+    * each built operation's ``work_center_id`` — exists in this company AND is active;
+    * each built operation's ``component_part_id`` — exists in this company, not deleted;
+    * each captured nest's ``document_id`` — exists in this company.
+
+    Operations captured as ``laser_nest_deleted`` are skipped by the build, so they are
+    not checked. A plain duplicate runs the same check against its fresh capture: a live
+    source carrying one of these defects is refused too, rather than copied.
+
+    ``sales_order_id`` is deliberately NOT checked — it is carried unvalidated, exactly as
+    the duplicate path has always carried it.
+    """
+    built = [operation for operation in plan.operations if not operation.laser_nest_deleted]
+    problems: list[str] = []
+
+    work_center_ids = {operation.work_center_id for operation in built}
+    if work_center_ids:
+        work_centers = {
+            work_center.id: work_center
+            for work_center in tenant_query(db, WorkCenter, company_id).filter(WorkCenter.id.in_(work_center_ids)).all()
+        }
+        for work_center_id in sorted(work_center_ids):
+            work_center = work_centers.get(work_center_id)
+            if work_center is None:
+                problems.append(f"work center id {work_center_id} no longer exists")
+            elif work_center.is_active is False:
+                problems.append(f"work center '{work_center.name}' is inactive")
+
+    component_ids = {operation.component_part_id for operation in built if operation.component_part_id}
+    if component_ids:
+        components = {
+            part.id: part for part in tenant_query(db, Part, company_id).filter(Part.id.in_(component_ids)).all()
+        }
+        for component_id in sorted(component_ids):
+            component = components.get(component_id)
+            if component is None:
+                problems.append(f"component part id {component_id} no longer exists")
+            elif getattr(component, "is_deleted", False):
+                problems.append(f"component part {component.part_number} has been deleted")
+
+    document_ids = {nest.document_id for nest in plan.laser_nests if nest.document_id is not None}
+    if document_ids:
+        present = {
+            document_id
+            for (document_id,) in tenant_query(db, Document, company_id)
+            .with_entities(Document.id)
+            .filter(Document.id.in_(document_ids))
+            .all()
+        }
+        for nest in plan.laser_nests:
+            if nest.document_id is not None and nest.document_id not in present:
+                label = nest.cnc_number or nest.nest_name or f"id {nest.source_nest_id}"
+                problems.append(f"the drawing for nest {label} no longer exists")
+
+    if not problems:
+        return
+
+    if template_name is not None:
+        subject = f"Cannot create a work order from template '{template_name}'"
+        remedy = (
+            "Refresh the template from a current work order to re-capture its plan, or fix the record and try again."
+        )
+    else:
+        subject = f"Cannot duplicate work order {plan.source_work_order_number}"
+        remedy = "Fix the work order's routing or nests, then duplicate it again."
+    raise HTTPException(status_code=409, detail=f"{subject}: {'; '.join(problems)}. {remedy}")
 
 
 def _laser_nest_backing(db: Session, *, source: WorkOrder, company_id: int) -> _LaserNestBacking:

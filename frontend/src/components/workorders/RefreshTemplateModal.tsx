@@ -14,9 +14,10 @@
  * 404, the same rule as saving a template), so then the picker starts empty and
  * the dialog says why.
  *
- * SERVER-GATED, THEREFORE NON-OPTIMISTIC. The row's `plan.plan_captured_at` is
- * sent as `expected_plan_captured_at`, so a template someone else refreshed in the
- * meantime answers 409 instead of being overwritten unseen. Nothing is painted
+ * SERVER-GATED, THEREFORE NON-OPTIMISTIC. When the plan is stored, the row's
+ * `plan.plan_captured_at` is sent as `expected_plan_captured_at`, so a template someone
+ * else refreshed in the meantime answers 409 instead of being overwritten unseen. A
+ * legacy template whose plan is not stored yet sends no guard. Nothing is painted
  * before the server answers: `pending` holds the spinner, disables Cancel and
  * refuses backdrop/Escape dismissal. The caller decides what to do with a refusal
  * (toast it, and on a stale 409 close and re-read the catalog).
@@ -85,7 +86,12 @@ export default function RefreshTemplateModal({ template, pending, onCancel, onSu
     if (picked !== template.source_work_order_id) payload.work_order_id = picked;
     const trimmedReason = reason.trim();
     if (trimmedReason) payload.reason = trimmedReason;
-    if (template.plan.plan_captured_at) payload.expected_plan_captured_at = template.plan.plan_captured_at;
+    // The CAS guard only for a STORED plan. A template saved before plans were stored
+    // (`plan_stored: false`) has no stored capture time to match, so echoing one would
+    // make every refresh of it a 409; the server ignores the guard there anyway.
+    if (template.plan.plan_stored && template.plan.plan_captured_at) {
+      payload.expected_plan_captured_at = template.plan.plan_captured_at;
+    }
     onSubmit(payload);
   };
 

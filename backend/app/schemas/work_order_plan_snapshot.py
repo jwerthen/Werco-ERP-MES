@@ -24,9 +24,14 @@ Exactly what the copy reads off the SOURCE WORK ORDER, and nothing else:
   the scheduled slots are not captured because the copy never carries them;
 * master data is captured as an ID ONLY (``part_id``, ``component_part_id``,
   ``work_center_id``, a tie's ``part_id``, a process sheet's ``source_sheet_id``, a nest's
-  ``document_id``). Build re-reads those rows when it runs, so a part retired since the
-  capture still refuses / skips, a part's unit of measure is re-snapshotted, and a
-  process-sheet family lands on its currently-RELEASED revision.
+  ``document_id``, ``sales_order_id``). Build CHECKS each id against live rows before
+  it writes anything — the produced part (retired → 409), every work center (gone or
+  inactive → 409), component part (gone or deleted → 409) and nest drawing (gone → 409)
+  — and re-reads the rest when it uses them: a tie's part (deleted / not tieable → skip,
+  unit of measure re-snapshotted) and the process-sheet family (its currently-RELEASED
+  revision, or 409). A stored id is never trusted just because it was valid at capture.
+  The one exception is ``sales_order_id``, which is carried UNVALIDATED, exactly as the
+  duplicate path has always carried it.
 
 Two source-side facts the copy needs are captured as FLAGS rather than re-derived,
 because they describe the source work order's own nests:
