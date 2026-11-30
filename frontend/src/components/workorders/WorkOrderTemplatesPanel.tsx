@@ -1,28 +1,22 @@
 /**
  * Work Order Templates — the catalog of jobs the shop re-runs.
  *
- * A template is a NAME plus a POINTER at the work order whose plan it stands
- * for. Nothing about the plan is stored on the template row, so everything this
- * panel shows under "Plan" is computed by the server on every read, off the LIVE
- * source work order. That is the whole reason the summary is worth rendering: a
- * stored `nest_count` goes stale the first time somebody deletes a nest on the
- * source, and the planner picks a template believing it carries 21 nests and
- * gets 20.
+ * A template is a NAME plus its own captured copy of a work order's plan (owner
+ * decision 2026-11-30). The plan is captured when the template is saved and
+ * replaced only by REFRESH (`POST /work-order-templates/{id}/refresh`), which
+ * re-captures it from a live work order the planner picks — by default the one it
+ * was saved from. Editing that job afterwards changes nothing here; the "Plan"
+ * column summarizes the STORED plan and each row says when it was captured, so a
+ * planner can tell a stale template from a fresh one and refresh it on purpose.
  *
  * ---------------------------------------------------------------------------
- * A DELETED SOURCE JOB IS CONTEXT, NOT A BROKEN TEMPLATE
+ * A DELETED SOURCE JOB IS PROVENANCE, NOT A BROKEN TEMPLATE
  * ---------------------------------------------------------------------------
- * A template must not stop working because somebody deleted a job. It cannot,
- * either: `source_work_order_id` is NOT NULL with no `ON DELETE`, so the source
- * row can only ever be SOFT-deleted, and a soft-deleted work order still holds
- * every operation, nest, tie and process-sheet step it had. The server therefore
- * reads the plan straight through it — `available` stays true, the counts are
- * real, Use works — and reports the deletion as the informational
- * `plan.source_work_order_deleted`.
- *
- * So that row gets a MUTED note, not the red refusal it used to get. The note is
- * context ("the job it came from is gone, the plan is not"), and it must not read
- * as a warning: there is nothing here for the planner to fix.
+ * The template builds from its own stored plan, so the job it was saved from
+ * being deleted changes nothing it produces. The server reports it as the
+ * informational `plan.source_work_order_deleted`, and the row gets a MUTED
+ * provenance note ("saved from WO-…, since deleted") — never a warning, because
+ * there is nothing here for the planner to fix.
  *
  * It does still say WHERE the job went, because someone who wants the JOB back —
  * a different want from using the template — otherwise has nowhere to look: Work
@@ -34,8 +28,9 @@
  * ---------------------------------------------------------------------------
  * AN UNUSABLE TEMPLATE IS FLAGGED, NEVER HIDDEN
  * ---------------------------------------------------------------------------
- * A source the server genuinely cannot resolve still comes back with
- * `plan.available = false` and a reason. Filtering it out here would be the mask
+ * A template with no plan to build from still comes back with
+ * `plan.available = false` and a reason (`plan_snapshot_unreadable` is fixed by
+ * Refresh, which stays enabled on such a row). Filtering it out here would be the mask
  * trap invariant 3 documents: the row would simply vanish, and the fixes all start
  * with seeing it. So the row renders, carries the reason in words, and its Use
  * action is disabled to match the server's 409. The reason vocabulary is the
@@ -46,7 +41,9 @@
  * EVERY WRITE HERE IS SERVER-GATED, THEREFORE NON-OPTIMISTIC
  * ---------------------------------------------------------------------------
  * Rename can collide with another live name (409, case-insensitive); delete can
- * 404 on a row another session already removed; use can be refused for a retired
+ * 404 on a row another session already removed; refresh can 409 when someone
+ * else refreshed the template since this list was read (compare-and-swap on
+ * `plan_captured_at`) or 404 on a deleted work order; use can be refused for a retired
  * part or an unreleased process sheet. Nothing is painted before the server
  * answers: the dialogs hold `pending`, and the catalog is re-read from the
  * server rather than patched in place.
@@ -61,6 +58,7 @@ import { Link } from 'react-router-dom';
 import {
   BookmarkSquareIcon,
   MagnifyingGlassIcon,
+  ArrowPathIcon,
   PencilSquareIcon,
   PlayIcon,
   TrashIcon,
@@ -81,7 +79,13 @@ import { formatCentralDate } from '../../utils/centralTime';
 import { serverErrorDetail } from './copyPlanSkips';
 import UseTemplateModal, { templateUnavailableSentence } from './UseTemplateModal';
 import { TEMPLATE_NAME_MAX_LENGTH } from './SaveAsTemplateModal';
-import type { WorkOrderTemplate, WorkOrderTemplateUseResult } from '../../types';
+import RefreshTemplateModal, { planCapturedLabel } from './RefreshTemplateModal';
+import { apiErrorStatus } from '../../utils/apiError';
+import type {
+  WorkOrderTemplate,
+  WorkOrderTemplateRefreshPayload,
+  WorkOrderTemplateUseResult,
+} from '../../types';
 
 export interface WorkOrderTemplatesPanelProps {
   /**
@@ -108,12 +112,16 @@ export interface WorkOrderTemplatesPanelProps {
 }
 
 /**
- * The muted note on a template whose source job was soft-deleted.
+ * The muted provenance note on a template whose source job was soft-deleted.
  *
- * Deliberately short and free of any instruction: the plan copies, Use works, and
- * there is nothing to fix. Anything longer reads as a warning again.
+ * Deliberately short and free of any instruction: the template keeps its own
+ * plan, Use works, and there is nothing to fix. Anything longer reads as a
+ * warning again.
  */
-const SOURCE_DELETED_NOTE = 'Its source work order was deleted — the saved plan still copies.';
+export function sourceDeletedNote(template: WorkOrderTemplate): string {
+  const number = template.plan.source_work_order_number ?? `work order #${template.source_work_order_id}`;
+  return `Saved from ${number}, since deleted.`;
+}
 
 /** "3 ops · 21 nests · 63 runs · 2 ties" — only the parts that are non-zero. */
 function planSummaryParts(template: WorkOrderTemplate): string[] {
@@ -146,6 +154,8 @@ export default function WorkOrderTemplatesPanel({
   const [renaming, setRenaming] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<WorkOrderTemplate | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [refreshTarget, setRefreshTarget] = useState<WorkOrderTemplate | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Guards a slow response from overwriting a newer one (the search box can
   // change the query while a request is in flight).
@@ -202,6 +212,36 @@ export default function WorkOrderTemplatesPanel({
     [renameTarget, renaming, loadTemplates, showToast]
   );
 
+  const handleRefresh = useCallback(
+    async (payload: WorkOrderTemplateRefreshPayload) => {
+      const target = refreshTarget;
+      if (!target || refreshing) return;
+      setRefreshing(true);
+      try {
+        const refreshed = await api.refreshWorkOrderTemplate(target.id, payload);
+        // Quote the source off the RESPONSE: the planner may have picked another
+        // work order, and the toast must name what the server actually captured.
+        const from = refreshed.plan.source_work_order_number ?? `work order #${refreshed.source_work_order_id}`;
+        showToast('success', `Template "${refreshed.name}" now holds the plan captured from ${from}.`);
+        setRefreshTarget(null);
+        await loadTemplates();
+      } catch (err) {
+        showToast('error', serverErrorDetail(err, 'Failed to refresh this template'));
+        // A 409 is a stale compare-and-swap: somebody else refreshed it since this
+        // list was read. Retrying from this dialog would refuse forever, so close
+        // it and re-read — the row then shows the plan it holds now. Anything else
+        // (a 404 on the picked job, a 503) keeps the dialog up to correct or retry.
+        if (apiErrorStatus(err) === 409) {
+          setRefreshTarget(null);
+          await loadTemplates();
+        }
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    [refreshTarget, refreshing, loadTemplates, showToast]
+  );
+
   const handleDelete = useCallback(async () => {
     const target = deleteTarget;
     if (!target || deleting) return;
@@ -211,7 +251,7 @@ export default function WorkOrderTemplatesPanel({
       showToast(
         'success',
         `Template "${target.name}" deleted. The work orders it created are untouched, and so is ` +
-          'the job it pointed at.'
+          'the job it was saved from.'
       );
       setDeleteTarget(null);
       await loadTemplates();
@@ -239,16 +279,17 @@ export default function WorkOrderTemplatesPanel({
             {template.notes?.trim() ? (
               <p className="text-sm text-surface-500 line-clamp-2">{template.notes.trim()}</p>
             ) : null}
-            {/* Context, in the secondary text colour the notes above use — NOT the
-                red error treatment. The template works; only the job it was saved
-                from is gone. The Deleted-tab pointer rides along for the reader who
-                wants that JOB back, and only when they could actually restore it. */}
+            {/* Provenance, in the secondary text colour the notes above use — NOT
+                the red error treatment. The template keeps its own plan; only the
+                job it was saved from is gone. The Deleted-tab pointer rides along
+                for the reader who wants that JOB back, and only when they could
+                actually restore it. */}
             {template.plan.source_work_order_deleted === true && (
               <p
                 data-testid={`template-source-deleted-${template.id}`}
                 className="mt-1 text-xs text-surface-500"
               >
-                {SOURCE_DELETED_NOTE}
+                {sourceDeletedNote(template)}
                 {canRestoreWorkOrders && (
                   <>
                     {' '}
@@ -330,9 +371,20 @@ export default function WorkOrderTemplatesPanel({
         csv: (template) => planSummaryParts(template).join(' / '),
         render: (template) => {
           const parts = planSummaryParts(template);
-          if (parts.length === 0) return <span className="text-surface-500">—</span>;
+          const captured = planCapturedLabel(template);
           return (
-            <span className="text-sm text-surface-700 tabular-nums">{parts.join(' · ')}</span>
+            <div className="min-w-0">
+              {parts.length === 0 ? (
+                <span className="text-surface-500">—</span>
+              ) : (
+                <span className="text-sm text-surface-700 tabular-nums">{parts.join(' · ')}</span>
+              )}
+              {captured ? (
+                <p data-testid={`template-captured-${template.id}`} className="mt-0.5 text-xs text-surface-500">
+                  {captured}
+                </p>
+              ) : null}
+            </div>
           );
         },
       },
@@ -364,14 +416,14 @@ export default function WorkOrderTemplatesPanel({
       {
         key: 'actions',
         header: '',
-        className: 'w-56',
+        className: 'w-72',
         render: (template) => {
           const unusable = !template.plan.available;
           // No stopPropagation guard on the wrapper: this DataTable has no
           // onRowClick, so there is nothing to stop. Adding one "just in case" is an
           // inert handler that reads as if row click-through exists.
           return (
-            <div className="flex items-center justify-end gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               <Button
                 size="sm"
                 onClick={() => setUseTarget(template)}
@@ -381,6 +433,18 @@ export default function WorkOrderTemplatesPanel({
               >
                 <PlayIcon className="h-4 w-4 mr-1" aria-hidden="true" />
                 Use
+              </Button>
+              {/* Enabled even on an unusable row: re-capturing is the fix for a
+                  plan this version cannot read. */}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setRefreshTarget(template)}
+                aria-label={`Refresh template ${template.name} from a work order`}
+                title="Re-capture this template's plan from a work order"
+              >
+                <ArrowPathIcon className="h-4 w-4 mr-1" aria-hidden="true" />
+                Refresh
               </Button>
               <Button
                 variant="ghost"
@@ -421,8 +485,8 @@ export default function WorkOrderTemplatesPanel({
             icon: BookmarkSquareIcon,
             title: 'No work order templates yet',
             description:
-              'Open a work order and choose "Save as template". It saves the plan under a name — operations, ' +
-              'nests and material ties are copied fresh each time somebody uses it, onto a new draft.',
+              'Open a work order and choose "Save as template". It captures the plan — operations, nests and ' +
+              'material ties — under a name, and each use builds a new draft from that saved plan.',
           },
     [debouncedSearch]
   );
@@ -445,8 +509,9 @@ export default function WorkOrderTemplatesPanel({
           />
         </div>
         <p className="mt-2.5 pt-2.5 border-t border-fd-line text-xs text-surface-500">
-          Each template points at a live work order and copies its plan onto a new{' '}
-          <strong className="text-surface-700">draft</strong> — nothing reaches the dispatch board or the kiosk
+          Each template keeps the plan as it was captured from a work order — later edits to that job do not
+          change it; <strong className="text-surface-700">Refresh</strong> re-captures it. Using one builds a new{' '}
+          <strong className="text-surface-700">draft</strong>, so nothing reaches the dispatch board or the kiosk
           until somebody releases it.
         </p>
       </div>
@@ -477,7 +542,7 @@ export default function WorkOrderTemplatesPanel({
         title="Rename template"
         message={
           renameTarget
-            ? `Renames the label only — "${renameTarget.name}" keeps pointing at the same work order, and every draft it already created is untouched.`
+            ? `Renames the label only — "${renameTarget.name}" keeps the same captured plan, and every draft it already created is untouched.`
             : ''
         }
         label={`Template name (max ${TEMPLATE_NAME_MAX_LENGTH} characters)`}
@@ -490,15 +555,23 @@ export default function WorkOrderTemplatesPanel({
         }}
       />
 
+      <RefreshTemplateModal
+        template={refreshTarget}
+        pending={refreshing}
+        onSubmit={handleRefresh}
+        onCancel={() => {
+          if (!refreshing) setRefreshTarget(null);
+        }}
+      />
+
       <ConfirmDialog
         open={deleteTarget !== null}
         title="Delete template"
         message={
           deleteTarget
             ? `Delete the template "${deleteTarget.name}"?\n\nThis removes a name from this list and nothing else: ` +
-              'the work order it points at, and every draft it has already created, are untouched. The name ' +
-              'becomes available again immediately, and you can re-create the template in one click from the ' +
-              'same work order.'
+              'the work order it was saved from, and every draft it has already created, are untouched. The name ' +
+              'becomes available again immediately, and you can save a new template from any live work order.'
             : ''
         }
         confirmLabel="Delete"

@@ -127,6 +127,10 @@ EXPECTED_COLUMNS = [
     ("company_id", False),
 ]
 
+# Columns added to ``work_order_templates`` by revisions AFTER 087, which the model
+# carries and 087 deliberately does not. Each is covered by its own revision's test.
+LATER_REVISION_COLUMNS = frozenset({"plan_snapshot", "plan_captured_at", "plan_snapshot_version"})
+
 # Every index both paths must build. The first five come from ``index=True`` on the
 # columns themselves (is_deleted via SoftDeleteMixin, company_id via TenantMixin); the
 # last three are the model's explicit ``__table_args__``.
@@ -528,7 +532,9 @@ def test_every_column_matches_the_model_in_name_order_type_and_nullability():
     empty -- and a diff that is never empty is a diff nobody reads.
     """
     migration_columns = _record("upgrade", objects_exist=False).table_columns
-    model_columns = list(_model_table().columns)
+    # Columns a LATER revision added to this table are not 087's to create; they are
+    # pinned by their own migration's test (136: the template's stored plan snapshot).
+    model_columns = [column for column in _model_table().columns if column.name not in LATER_REVISION_COLUMNS]
 
     assert [column.name for column in migration_columns] == [name for name, _ in EXPECTED_COLUMNS]
     assert [column.name for column in model_columns] == [name for name, _ in EXPECTED_COLUMNS]

@@ -157,7 +157,7 @@ def soft_delete_via_api(client: TestClient, headers: dict, work_order_id: int) -
     ``WorkOrder.soft_delete()`` sets three columns; ``DELETE /work-orders/{id}`` does
     that AND auto-cancels every open material tie. That difference is not cosmetic: it
     changes what a template over the tombstone produces (see
-    :meth:`TestUsingATemplateOverATombstone.test_the_ties_the_delete_cancelled_are_not_promised_and_not_copied`),
+    :meth:`TestUsingATemplateOverATombstone.test_the_ties_the_delete_cancelled_are_still_promised_and_still_copied`),
     so every test in this file goes through the endpoint. A suite that soft-deleted the
     model directly would describe a state the app cannot actually be in and would miss
     the tie consequence entirely.
@@ -245,23 +245,17 @@ class TestUsingATemplateOverATombstone:
         db_session.refresh(doomed.work_order)
         assert doomed.work_order.is_deleted is True, "using a template is not a back-door restore"
 
-    def test_the_ties_the_delete_cancelled_are_not_promised_and_not_copied(
+    def test_the_ties_the_delete_cancelled_are_still_promised_and_still_copied(
         self, client: TestClient, db_session: Session
     ):
-        """The one thing a tombstoned source really does change — and it is DISCLOSED.
+        """The stored plan is immune to what the delete does to the SOURCE's ties.
 
-        ``DELETE /work-orders/{id}`` auto-cancels every OPEN material tie on its way
-        out, so a template used over that tombstone produces a job carrying no material
-        demand. That is not the read-through leaking: the summary counts OPEN ties only,
-        so the catalog says **0** and the copy carries **0**, which is the promise this
-        feature rests on ("what the planner is shown is what they will get") holding at
-        the one point where the number moved.
-
-        It matters because a dropped tie is the omission that succeeds silently — no
-        shortage is raised, the work runs, stock is never deducted, and the count is
-        where anyone finds out. Restoring the source puts the ties back
-        (:class:`TestRestoringTheSource`), which is the reason this is a disclosure and
-        not a defect.
+        ``DELETE /work-orders/{id}`` auto-cancels every OPEN material tie on its way out.
+        Before 2026-11-30 a template read its plan live off the source, so a use over that
+        tombstone carried no material demand (the catalog said 0 and the copy carried 0).
+        A template now stores the plan it captured at save — ties included — so neither
+        the catalog nor the copy moves. The delete changed the source's production record,
+        not the template's plan.
         """
         admin = make_user(db_session, role=UserRole.ADMIN)
         source = build_nest_source(db_session, runs=(3, 2), tie_material=True)
@@ -271,14 +265,12 @@ class TestUsingATemplateOverATombstone:
         soft_delete_via_api(client, headers_for(admin), source.work_order.id)
 
         promised = plan_from_list(client, headers_for(admin), template_id)["open_material_tie_count"]
-        assert promised == 0, "the delete cancelled them, so the catalog stops promising them"
+        assert promised == 2, "the stored plan still carries both ties"
 
         response = use_template(client, headers_for(admin), template_id)
         assert response.status_code == status.HTTP_201_CREATED, response.text
         draft = created_work_order(db_session, response)
         assert len(ties_of(db_session, draft)) == promised, "the summary and the copy agree — that is the promise"
-        # Nothing was SKIPPED: a cancelled tie is a tombstone the copy never considers,
-        # which is a different thing from a tie the copy tried and refused to carry.
         assert response.json()["skipped_material_allocations"] == []
 
     def test_a_pooled_brake_template_keeps_its_sequencing_flag_over_a_tombstone(
@@ -463,9 +455,9 @@ class TestRestoringTheSource:
     ):
         """Diffed against the pre-delete reading, so a partial restore cannot pass.
 
-        Delete -> restore is a round trip, and the summary is computed live off the
-        source on every read, so the plan must come back byte-identical. Anything that
-        did not is a column the delete mutated and the restore did not put back.
+        Delete -> restore is a round trip. The plan summary is computed from the stored
+        plan, so only the disclosure flag (read off the source) may move at all, and it
+        must come back.
         """
         admin = make_user(db_session, role=UserRole.ADMIN)
         # Untied, so the delete has nothing to cancel and the ONLY field that may move
@@ -491,10 +483,10 @@ class TestRestoringTheSource:
     def test_the_template_still_produces_a_draft_after_the_round_trip(self, client: TestClient, db_session: Session):
         """Use it on the far side. The delete/restore pair must leave no residue.
 
-        Worth its own test rather than folding into the read above: the WO restore verb
-        re-opens material ties that the delete cancelled, and a tie left CANCELLED is
-        precisely the omission that succeeds silently — the copy carries no demand, the
-        work runs, and stock is never deducted.
+        Worth its own test rather than folding into the read above: the WO delete
+        cancels the source's material ties, and a dropped tie is precisely the omission
+        that succeeds silently — the copy carries no demand, the work runs, and stock is
+        never deducted. The stored plan keeps them throughout.
         """
         admin = make_user(db_session, role=UserRole.ADMIN)
         source = build_nest_source(db_session, runs=(3, 2), tie_material=True)
@@ -503,15 +495,13 @@ class TestRestoringTheSource:
         assert plan_from_list(client, headers_for(admin), template_id)["open_material_tie_count"] == 2
         soft_delete_via_api(client, headers_for(admin), source.work_order.id)
         assert (
-            plan_from_list(client, headers_for(admin), template_id)["open_material_tie_count"] == 0
-        ), "the delete cancelled them"
+            plan_from_list(client, headers_for(admin), template_id)["open_material_tie_count"] == 2
+        ), "the delete cancelled the SOURCE's ties, not the template's stored plan"
         assert (
             client.post(f"{WORK_ORDERS}/{source.work_order.id}/restore", headers=headers_for(admin)).status_code
             == status.HTTP_200_OK
         )
-        assert (
-            plan_from_list(client, headers_for(admin), template_id)["open_material_tie_count"] == 2
-        ), "and the restore put them back — the catalog promises them again"
+        assert plan_from_list(client, headers_for(admin), template_id)["open_material_tie_count"] == 2
 
         response = use_template(client, headers_for(admin), template_id)
         assert response.status_code == status.HTTP_201_CREATED, response.text

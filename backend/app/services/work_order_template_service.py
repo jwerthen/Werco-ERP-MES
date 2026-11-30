@@ -2,11 +2,10 @@
 
 THE WHOLE FEATURE IN ONE SENTENCE
 ---------------------------------
-A template is a NAME plus a POINTER at the work order whose plan it stands for, and
-"use template" hands that work order to
-``work_order_duplicate_service.duplicate_work_order`` — the same copy engine ``POST
-/work-orders/{id}/duplicate`` uses, landing a new ``DRAFT`` with ``PENDING``
-operations.
+A template is a NAME plus its OWN captured copy of a work order's plan, and "use
+template" hands that plan to ``work_order_duplicate_service.build_work_order_from_plan``
+— the build half of the same copy engine ``POST /work-orders/{id}/duplicate`` uses,
+landing a new ``DRAFT`` with ``PENDING`` operations.
 
 THE RULE THIS MODULE EXISTS TO KEEP
 -----------------------------------
@@ -16,9 +15,9 @@ property a test pins rather than a convention:
 
 * The role gate is the duplicate endpoint's own trio (ADMIN / MANAGER / SUPERVISOR),
   enforced in the router.
-* Every refusal ``duplicate_work_order`` raises propagates untouched — the retired
-  produced part (409) and ``ProcessSheetUnavailableError``
-  (409 ``PROCESS_SHEET_UNAVAILABLE``). This module catches neither.
+* Every refusal the build half raises propagates untouched — the retired produced
+  part (409) and ``ProcessSheetUnavailableError`` (409 ``PROCESS_SHEET_UNAVAILABLE``),
+  both judged against LIVE master data at use time. This module catches neither.
 * The skip envelope propagates untouched. ``DuplicateResult.skipped_operations`` /
   ``.skipped_allocations`` are safety information, not telemetry: a skipped material
   tie means the new job carries NO demand for that material, so no shortage is
@@ -29,52 +28,52 @@ property a test pins rather than a convention:
   :func:`_assert_landed_as_draft` re-checks it before the caller commits — see that
   function for why a redundant check earns its keep here.
 
-WHY NOTHING ABOUT THE PLAN IS STORED
-------------------------------------
-A frozen plan would need ``work_order_template_operations`` / ``_nests`` /
-``_allocations`` and a second copy service to walk them, re-deciding everything the
-existing one already decides: what scales with quantity, how a nest tie's
-``qty_planned`` is derived, which omissions skip and which refuse the whole call.
-Two implementations of those rules is how the office and floor sequencing gates
-drifted apart, and this system has paid that bill once already.
+THE PLAN IS CAPTURED AT SAVE, AND ONLY THE SOURCE JOB IS FROZEN
+---------------------------------------------------------------
+Owner decision 2026-11-30, reversing the original pointer design: **a catalog entry
+must not drift when somebody edits the job it came from.** Saving a template runs
+``capture_work_order_plan`` on the source and stores the result
+(``work_order_templates.plan_snapshot``); every use builds from that stored plan.
+Editing, re-nesting or soft-deleting the source job afterwards changes nothing a
+template produces.
 
-So the plan is read LIVE off the source work order every time — including for the
-list, which returns a per-template :class:`TemplatePlanSummary` (operation count,
-nest count, open ties, work centers, type, pooled-vs-sequenced) so the planner sees
-what they are about to get. There is no stored summary that can go stale, because
-there is no stored summary.
+**The last run's order references are not part of a template's plan** (owner decision
+2026-11-30): ``customer_po``, ``po_line_item``, ``po_date`` and ``sales_order_id`` are
+cleared whenever a template stores a plan and again when it builds
+(:func:`plan_for_template`). ``customer_name`` is kept — a template is often per
+customer. A plain duplicate still copies all four.
 
-WHAT A DELETED SOURCE DOES: NOTHING TO THE TEMPLATE
----------------------------------------------------
-The source work order is soft-deletable, and a template **reads through** the
-tombstone: the plan summary is still computed off it, and ``POST /{id}/use`` still
-produces a DRAFT. That is an owner decision (2026-08-27) overriding the original
-refuse-on-deleted design — *"templates need to stay even if there is no work order
-present for it"*. A catalog entry that stops working because somebody tidied up a
-finished job is the worse failure: the name, the note and the one-click re-run are the
-curated part, and an unrelated action destroyed them.
+What is frozen is the source WORK ORDER's content only. Build re-reads master data
+when it runs: a produced part retired since the save refuses 409, so does a work center
+that is gone or inactive, a component part that is gone or deleted, or a nest drawing
+that no longer exists (with a message telling the planner to refresh), a tie whose part was
+deleted (or is one the shop produces) is skipped and reported, every tie's unit of
+measure is re-snapshotted, and process-sheet steps come from each family's
+currently-RELEASED revision. That is the same split a duplicate of the source would
+apply today, because it is the same build function.
 
-**The invariant-3 tension, stated rather than argued away.** Invariant 3 says every
-read of a soft-deletable model carries its own ``is_deleted`` predicate, with four
-legitimate non-filterers: the delete verb, the restore verb, a duplicate probe, and a
-HISTORICAL RECORD. A template's source is the historical-record shape — the template
-permanently names the job it was saved from, and ``source_work_order_id`` is
-``NOT NULL`` with a plain FK and no ``ON DELETE``, so the template owns that row for
-the row's whole life and the row can never physically vanish underneath it
-(``work_orders.py``'s hard delete refuses 409 rather than orphaning one — that refusal
-exists *because* this read stopped filtering).
+**One engine, kept by splitting it, not by copying it.** The pointer design rejected a
+frozen plan because it "would need a second copy service". The engine was split
+instead — capture / build — and ``duplicate_work_order`` is capture-then-build, so every
+rule still lives in exactly one place.
 
-The counter-argument is real: minting a NEW job from a deleted plan is closer to
-SELECTION than to reading a record, and selection is exactly what invariant 3 gates.
-It is not resolved, it is decided — and the half that stays gated is saving a template
-FROM a deleted work order, which is still 404 (:func:`resolve_catalogable_work_order`).
-An already-saved template is a catalog entry; a new one is a fresh selection.
+**Refresh** (:func:`refresh_template`, ``POST /{id}/refresh``) is how a planner takes a
+newer version of the job into the template: it re-captures from a LIVE work order (the
+same source or another one), moves ``source_work_order_id`` to it, and writes a REQUIRED
+audit row. It is the only verb that changes what a template produces.
 
-**Only the refusal is dropped, never the signal.** ``TemplatePlanSummary`` carries
-``source_work_order_deleted``, so every read still discloses that the job behind the
-name is gone. ``available`` now means the much narrower "the source row could not be
-resolved at all", which the FK makes near-unreachable and which is kept anyway: a
-defensive branch that can still answer is better than one that was deleted.
+**Legacy rows** (saved before migration 136) have a NULL snapshot.
+:func:`ensure_plan_snapshot` captures them from their source the first time a person
+reads or uses them, under a required audit row, so none keeps silently following its
+source after rollout. Until then every read summarises an in-memory capture — exactly
+what the backfill will store. The legacy capture reads through a soft-deleted source,
+because the template already named that job; that is the one remaining read of a
+tombstoned work order in this module.
+
+The catalog summary (:class:`TemplatePlanSummary`) is computed from the STORED plan,
+net of the skips build will apply against today's master data, so what the planner is
+shown is what they will get. ``source_work_order_deleted`` / ``source_status`` describe
+the source job as it is NOW — provenance, disclosed, never a gate.
 
 SEVERAL DRAFTS FROM ONE TEMPLATE, EACH ITS OWN UNIT
 ---------------------------------------------------
@@ -85,7 +84,7 @@ orders at the SAME quantity, never one work order at five.
 
 Three properties of the batch are decisions, not implementation details:
 
-* **It is one transaction, all-or-nothing.** ``duplicate_work_order`` flushes and never
+* **It is one transaction, all-or-nothing.** ``build_work_order_from_plan`` flushes and never
   commits, and ``atomic_transaction`` is not re-entrant, so the ROUTER's single
   ``with atomic_transaction(db):`` wraps the whole LOOP — never each copy. A batch that
   failed on the fourth draft and left three behind would leave the planner reconciling
@@ -123,39 +122,45 @@ Nothing here commits; the router wraps each write in ``atomic_transaction``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
-from typing import Optional
+from datetime import date, datetime
+from typing import Any, Optional
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func
+from pydantic import ValidationError
+from sqlalchemy import func
 from sqlalchemy.orm import Query, Session
 
 from app.db.tenant_filter import tenant_query
-from app.models.laser_nest import LaserNest
 from app.models.part import Part
 from app.models.work_center import WorkCenter
-from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
-from app.models.work_order_material import AllocationStatus, WorkOrderMaterialAllocation
+from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.models.work_order_template import WorkOrderTemplate
 from app.schemas.work_order import WorkOrderDuplicateSkippedAllocation, WorkOrderDuplicateSkippedOperation
+from app.schemas.work_order_plan_snapshot import WorkOrderPlanSnapshot
 from app.services.audit_service import AuditService
 from app.services.material_tie_part_gate import part_is_tieable_material
-from app.services.work_order_duplicate_service import DuplicateResult, duplicate_work_order
+from app.services.work_order_duplicate_service import (
+    DuplicateResult,
+    build_work_order_from_plan,
+    capture_work_order_plan,
+)
 
-# Machine-readable reason a template cannot be used at all. Returned on the summary so
+# Machine-readable reasons a template cannot be used at all. Returned on the summary so
 # the list can disable the button WITH the cause, and echoed in the 409 detail so the
 # two cannot disagree.
 #
-# ONE value, and it is deliberately NOT the one that used to live here.
-# ``source_work_order_deleted`` was retired as an *unavailability* reason when the owner
-# ruled that a deleted source must not stop a template from working (module docstring):
-# deletion is now disclosed on the summary as ``source_work_order_deleted: true`` while
-# ``available`` stays true. What is left is the case the ``NOT NULL`` FK makes
-# near-unreachable — the source ROW cannot be resolved at all (a cross-tenant id, or a
-# row that escaped the FK somehow). Kept rather than deleted, because a branch that can
-# still answer beats one that was removed on the argument that it cannot fire.
+# ``source_work_order_missing``: the template has NO stored plan yet (a pre-136 row
+# awaiting its lazy backfill) AND its source row cannot be resolved to capture one. A
+# template WITH a stored plan never needs its source again, so it can never be in this
+# state. (``source_work_order_deleted`` was retired as an unavailability reason
+# 2026-08-27; deletion is a disclosure flag, not a refusal.)
 UNAVAILABLE_SOURCE_MISSING = "source_work_order_missing"
+# ``plan_snapshot_unreadable``: the stored plan does not validate against this code's
+# ``WorkOrderPlanSnapshot`` (a newer schema_version after a code rollback, or a
+# hand-edited row). Refused rather than half-read — a partially understood plan is a
+# job nobody approved. Refresh the template to re-capture it.
+UNAVAILABLE_PLAN_UNREADABLE = "plan_snapshot_unreadable"
 
 # The 409 a nest-bearing template answers when asked for more than one copy. Kept beside
 # the probe that raises it, in the shape of the other refusals in this system: it names
@@ -172,33 +177,35 @@ NEST_BEARING_BATCH_REFUSAL = (
 
 @dataclass
 class TemplatePlanSummary:
-    """What using this template would produce, read LIVE off the source work order.
+    """What using this template would produce, computed from its STORED plan.
 
-    Nothing here is stored. That is the point: a template is a pointer, so the only
-    honest summary is the one computed at read time. A stored ``nest_count`` would go
-    stale the first time somebody soft-deleted a nest on the source, and the planner
-    would pick a template believing it carries 21 nests and get 20.
+    Since 2026-11-30 a template holds its own captured plan, so the summary describes
+    that plan — net of the skips the build half will apply against TODAY's master data
+    (a tie on a since-deleted part, a part the shop produces, an operation whose nest
+    was dead at capture). Nothing about the source job's later edits moves it; what the
+    planner is shown is what they will get.
 
-    ``available`` is False only when the source work order row could not be RESOLVED —
-    not when it has been soft-deleted. A soft-deleted source is summarised in full and
-    is usable; it is disclosed through ``source_work_order_deleted`` instead. See the
-    module docstring for why, and for the invariant-3 tension that decision carries.
+    ``available`` is False only when there is no plan to build from: a pre-136 template
+    whose source row cannot be resolved to capture one (``source_work_order_missing``),
+    or a stored plan this code cannot read (``plan_snapshot_unreadable``).
+
+    The ``source_*`` fields describe the source job as it is NOW — provenance, never a
+    gate. ``source_work_order_deleted`` stays the disclosure it has been since
+    2026-08-27; it no longer affects anything the template produces.
     """
 
     available: bool = True
     unavailable_reason: Optional[str] = None
-    # The disclosure that replaced the refusal. True means the job this template was
-    # saved from has been soft-deleted: the template still works and still produces the
-    # same DRAFT, but a planner reading the catalog should know the exemplar is in the
-    # archive — restoring it, or saving a fresh template from a current job, are both
-    # things they may want to do, and neither is discoverable if nothing says so.
+    # True means the job this template was captured from has been soft-deleted. The
+    # template produces exactly what it did before; the flag says the exemplar is in
+    # the archive, so the planner can restore it (or refresh from a current job).
     source_work_order_deleted: bool = False
 
     source_work_order_number: Optional[str] = None
     source_status: Optional[str] = None
     work_order_type: Optional[str] = None
     # False = a dispatch POOL (press-brake / weld-sub batches promote together);
-    # True = a sequenced routing. Carried by the duplicate, so it is part of what the
+    # True = a sequenced routing. Carried by the copy, so it is part of what the
     # planner is picking. Inert on a laser work order, whose pooling comes from
     # ``is_laser_dispatch_work_order`` instead — surfaced anyway rather than hidden,
     # because the column is what the copy will carry.
@@ -206,17 +213,27 @@ class TemplatePlanSummary:
     priority: Optional[int] = None
 
     operation_count: int = 0
-    # Live nests only. A nest-BEARING template is the laser case: its quantity is
+    # Captured live nests. A nest-BEARING template is the laser case: its quantity is
     # derived from the sum of these nests' planned runs, not typed.
     nest_count: int = 0
     planned_runs_total: int = 0
-    # OPEN ties only — cancelled/closed rows are tombstones the duplicate does not
-    # copy, so counting them would promise material the copy will not carry.
+    # Captured OPEN ties the build will actually carry.
     open_material_tie_count: int = 0
     # Distinct work centers the operations sit on, in sequence order. This is what
     # makes "the press-brake set" recognisable in a list of names.
     work_centers: list[str] = field(default_factory=list)
+    # The SOURCE's ordered quantity at capture — the last-resort quantity of a use.
     source_quantity_ordered: Optional[float] = None
+
+    # When the STORED plan was captured (naive UTC) and its schema version. Both None
+    # while ``plan_stored`` is False — an in-memory capture's time is not a value the
+    # refresh compare-and-swap can match.
+    plan_captured_at: Optional[datetime] = None
+    plan_snapshot_version: Optional[int] = None
+    # False = a pre-136 template whose plan is not stored yet: this summary is an
+    # in-memory capture of its source (exactly what the lazy backfill will store), so it
+    # can still move until the first person reads or uses the template.
+    plan_stored: bool = True
 
     @property
     def nest_bearing(self) -> bool:
@@ -230,7 +247,7 @@ def union_skipped_operations(
     """Every source operation the batch left behind, reported ONCE.
 
     Deduplicated by ``source_operation_id``, and the key is the point. Every copy in a
-    batch reads the SAME source work order, so a source operation whose laser nest is
+    batch builds the SAME stored plan, so a source operation whose laser nest is
     soft-deleted is skipped by all of them and would otherwise appear five times for one
     omission. A skip list is safety information the planner acts on — "five operations
     were dropped" when one was is the same class of error as reporting none.
@@ -378,35 +395,31 @@ def _live_template_or_404(db: Session, template_id: int, company_id: int) -> Wor
 
 
 def resolve_source_work_order(db: Session, work_order_id: int, company_id: int) -> Optional[WorkOrder]:
-    """The source work order behind a template — **soft-deleted or not**.
+    """The work order a template was captured from — **soft-deleted or not**.
 
-    This is the one read in this module that deliberately carries no ``is_deleted``
-    predicate, i.e. the one place it departs from invariant 3's default. The
-    justification AND the counter-argument are in the module docstring under "WHAT A
-    DELETED SOURCE DOES"; the short version is that a template permanently NAMES the
-    job it was saved from and the ``NOT NULL`` FK means it owns that row for the row's
-    whole life, so this is the historical-record exception rather than a forgotten
-    filter. It is not a comfortable one — see the docstring — and it was the owner's
-    call, not an inference from the invariant.
+    Provenance, not plan: since 2026-11-30 a template builds from its own stored plan
+    and never needs this row to produce a job. Two readers remain, and both
+    deliberately carry no ``is_deleted`` predicate:
+
+    * :func:`plan_summaries_for` reads it to DISCLOSE the job's current status and
+      whether it has been deleted (``source_work_order_deleted``);
+    * :func:`ensure_plan_snapshot` captures a pre-136 template's plan from it, once —
+      the template already named that job (it was usable over a tombstone since
+      2026-08-27), so its backfill reads through the tombstone too. This is the
+      invariant-3 historical-record exception, and after the backfill it never recurs.
 
     **Tenancy is unchanged.** ``tenant_query`` still scopes ``company_id``, so a
-    cross-tenant id still resolves to ``None`` (invariant 1). Nothing about this change
-    widens what one company can see.
+    cross-tenant id resolves to ``None`` (invariant 1). Returning ``None`` rather than
+    raising means "the row could not be resolved at all".
 
-    Returning ``None`` rather than raising is still deliberate, and it now means
-    something much narrower: the row could not be resolved AT ALL. The LIST path turns
-    that into ``available=False``, the USE path into a 409 — one resolver, two answers,
-    so the catalog and the write still cannot disagree. Deletion is no longer either
-    answer; it is disclosed as ``source_work_order_deleted`` on the summary.
-
-    The SELECTION half — which work order a NEW template may be saved from — is
-    :func:`resolve_catalogable_work_order`, and that one does filter.
+    The SELECTION half — which work order a NEW template may be saved (or refreshed)
+    FROM — is :func:`resolve_catalogable_work_order`, and that one does filter.
     """
     return tenant_query(db, WorkOrder, company_id).filter(WorkOrder.id == work_order_id).first()
 
 
 def resolve_catalogable_work_order(db: Session, work_order_id: int, company_id: int) -> Optional[WorkOrder]:
-    """The **live** work order a new template may be saved FROM, or ``None``.
+    """The **live** work order a new template may be saved (or refreshed) FROM, or ``None``.
 
     Keeps invariant 3's explicit tombstone filter, because pointing a brand-new
     template at a work order is SELECTION, not reading a record: a job somebody has
@@ -423,180 +436,157 @@ def resolve_catalogable_work_order(db: Session, work_order_id: int, company_id: 
     return source
 
 
+class PlanSnapshotUnreadable(Exception):
+    """The stored plan does not validate against ``WorkOrderPlanSnapshot``."""
+
+
+def stored_plan(template: WorkOrderTemplate) -> Optional[WorkOrderPlanSnapshot]:
+    """The template's stored plan, parsed; ``None`` for a pre-136 row not yet captured.
+
+    Raises :class:`PlanSnapshotUnreadable` when the stored JSON does not validate (an
+    unknown ``schema_version`` after a code rollback, or a hand-edited row) — never a
+    half-read plan.
+    """
+    raw = template.plan_snapshot
+    if raw is None:
+        return None
+    try:
+        return WorkOrderPlanSnapshot.model_validate(raw)
+    except ValidationError as exc:
+        raise PlanSnapshotUnreadable(str(exc)) from exc
+
+
+# Header fields that belong to the LAST RUN'S ORDER, not to the job's plan. Owner
+# decision 2026-11-30: a template must not carry the previous customer PO (or its line,
+# date or sales order) onto new jobs — a new job is a new order. ``customer_name`` is
+# deliberately NOT here: a template is often per customer. A plain duplicate still copies
+# all four (it re-runs one specific job); only the template path clears them.
+TEMPLATE_CLEARED_ORDER_FIELDS = ("customer_po", "po_line_item", "po_date", "sales_order_id")
+
+
+def plan_for_template(plan: WorkOrderPlanSnapshot) -> WorkOrderPlanSnapshot:
+    """``plan`` with the last run's order references cleared — the form a template holds.
+
+    Applied wherever a template STORES a plan (save, refresh, lazy backfill — all through
+    :func:`_store_plan`) and again when a template BUILDS (:func:`use_template`), so a
+    stored snapshot that somehow still holds them cannot leak them onto a new job.
+    Idempotent.
+    """
+    return plan.model_copy(update={name: None for name in TEMPLATE_CLEARED_ORDER_FIELDS})
+
+
+def _store_plan(template: WorkOrderTemplate, plan: WorkOrderPlanSnapshot) -> WorkOrderPlanSnapshot:
+    """Write ``plan`` onto the template row — the ONE writer of the three snapshot columns.
+
+    Stores :func:`plan_for_template` of it, and returns what was stored so callers keep
+    using exactly that.
+    """
+    plan = plan_for_template(plan)
+    template.plan_snapshot = plan.model_dump(mode="json")
+    template.plan_captured_at = plan.captured_at
+    template.plan_snapshot_version = plan.schema_version
+    return plan
+
+
+def _plan_audit_facts(plan: Optional[WorkOrderPlanSnapshot]) -> dict[str, Any]:
+    """The facts about a captured plan an audit row records (raw captured counts)."""
+    if plan is None:
+        return {
+            "plan_captured_at": None,
+            "plan_snapshot_version": None,
+            "plan_source_work_order_id": None,
+            "plan_operation_count": None,
+            "plan_laser_nest_count": None,
+            "plan_material_tie_count": None,
+        }
+    return {
+        "plan_captured_at": plan.captured_at.isoformat(),
+        "plan_snapshot_version": plan.schema_version,
+        "plan_source_work_order_id": plan.source_work_order_id,
+        "plan_operation_count": len(plan.operations),
+        "plan_laser_nest_count": len(plan.laser_nests),
+        "plan_material_tie_count": len(plan.material_ties),
+    }
+
+
 def plan_summaries_for(
     db: Session,
     templates: list[WorkOrderTemplate],
     company_id: int,
 ) -> dict[int, TemplatePlanSummary]:
-    """Live plan summaries for a whole page of templates, in a bounded number of queries.
+    """Plan summaries for a whole page of templates, computed from their STORED plans.
 
-    Batched rather than per-row on purpose: the catalog is a list screen, and a
-    per-template summary built with a handful of queries each is the PERF-4 N+1 shape
-    this repo has fixed elsewhere. FIVE queries total regardless of page size —
-    sources, operations+work-centers, nests, ties, tied parts — and every one of them
-    tenant-scoped, on every joined table.
+    Bounded queries for a page whose plans are stored: the source rows (provenance),
+    the tied parts and the work-center names — every one tenant-scoped. A pre-136
+    template with no stored plan is summarised from an in-memory capture of its source
+    (a handful of queries for that row only, and only until its lazy backfill runs).
 
-    THE COUNTS MUST MATCH WHAT THE COPY ACTUALLY PRODUCES
-    ----------------------------------------------------
-    This summary is the whole justification for a template being a POINTER rather than
-    a frozen plan: what the planner is shown is what they will get. A count that is
-    merely an upper bound breaks that promise in the direction that matters — a row
-    reading "2 ops · 21 nests · 4 open ties" when the copy will carry one fewer tie is
-    a planner releasing a job believing it carries material demand it does not have.
+    THE COUNTS MUST MATCH WHAT THE BUILD ACTUALLY PRODUCES
+    -----------------------------------------------------
+    A row reading "2 ops · 21 nests · 4 open ties" when the build will carry one fewer
+    tie is a planner releasing a job believing it carries material demand it does not
+    have. So the counts are reduced by exactly the skips ``build_work_order_from_plan``
+    will apply, using the SAME rules rather than a second opinion:
 
-    So the two counts that ``duplicate_work_order`` can SKIP are reduced by exactly the
-    skips it would apply, using the SAME rules rather than a second opinion:
+    * an operation captured as ``laser_nest_deleted`` is not built, so it is not counted,
+      and neither is its work center or a tie scoped to it (``operation_not_copied``);
+    * a tie whose part is now soft-deleted (``part_not_available``) or is one the shop
+      PRODUCES (``part_not_tieable``) is not built, so it is not counted. The second test
+      is ``material_tie_part_gate.part_is_tieable_material`` — the shared predicate the
+      build itself calls, imported rather than restated, so the two cannot drift.
 
-    * an operation whose only laser nest is soft-deleted is not copied
-      (``_copy_operations`` via ``_LaserNestBacking.deleted_only_operation_ids``), so it
-      is not counted, and neither is a tie scoped to it (``operation_not_copied``);
-    * a tie whose part has been soft-deleted (``part_not_available``) or is one the shop
-      PRODUCES (``part_not_tieable``) is not copied, so it is not counted. The second
-      test is ``material_tie_part_gate.part_is_tieable_material`` — the shared predicate
-      the copy itself calls, imported rather than restated, so the two cannot drift.
+    The parts and work centers are read LIVE because build reads them live; only the
+    plan is frozen. The remaining skip reason, ``nest_runs_unavailable``, is documented
+    as defensive and unreachable, so there is nothing to subtract for it.
 
-    That is reuse of the rules, not a reimplementation of the copy: no plan is built
-    here and nothing is written. The remaining skip reason, ``nest_runs_unavailable``,
-    is documented as defensive and unreachable, so there is nothing to subtract for it.
+    A soft-deleted SOURCE changes nothing here except the disclosure flag: the plan is
+    stored on the template. The source read carries no ``is_deleted`` predicate for that
+    reason — it is provenance, and a tombstone is exactly what it must be able to name.
 
-    A SOFT-DELETED source is summarised in full, exactly like a live one, and flagged
-    ``source_work_order_deleted``. The batched read below therefore carries no
-    ``is_deleted`` predicate — it must change in LOCKSTEP with
-    :func:`resolve_source_work_order` or a template the use path happily runs would
-    render with a blank plan, which is the "summary must match what the copy produces"
-    promise broken in the direction that matters.
-
-    Only a source that could not be resolved at all gets an ``available=False`` summary
-    carrying nothing but the reason. Such a template is still NOT dropped from the
-    list: hiding it is the mask trap invariant 3 documents — the planner's template
-    silently vanishes and nothing says why.
+    A template that cannot produce anything (``available=False``) is still NOT dropped
+    from the list: hiding it is the mask trap invariant 3 documents — the planner's
+    template silently vanishes and nothing says why.
     """
     summaries: dict[int, TemplatePlanSummary] = {}
     if not templates:
         return summaries
 
     source_ids = {template.source_work_order_id for template in templates}
-
-    # No ``is_deleted`` filter, in lockstep with ``resolve_source_work_order`` — a
-    # tombstoned source is summarised like any other. ``tenant_query`` still scopes
-    # ``company_id``, so this is narrower than it looks: it reads through a tombstone,
-    # never across a tenant.
+    # Provenance read. No ``is_deleted`` filter (see the docstring); ``tenant_query``
+    # still scopes ``company_id``, so it reads through a tombstone, never across a tenant.
     sources = {
         work_order.id: work_order
         for work_order in tenant_query(db, WorkOrder, company_id).filter(WorkOrder.id.in_(source_ids)).all()
     }
-    resolved_source_ids = set(sources)
 
-    operation_rows = []
-    nest_rows = []
-    tie_rows = []
-    if resolved_source_ids:
-        # Operations + their work centers, in sequence order, so ``work_centers``
-        # reads the way the traveler does rather than alphabetically.
-        #
-        # The company predicate on the OUTER-JOINED ``WorkCenter`` rides in the ON
-        # clause, not in ``.filter()``. Two reasons, both load-bearing:
-        #   * ``WorkCenter`` is a ``TenantMixin`` table and its ``name`` is SELECTed
-        #     straight into the response. Without a predicate, an operation pointing at
-        #     another company's work center (``_assert_work_center_in_company`` exists
-        #     in ``work_orders.py`` because that cross-tenant write really happened, so
-        #     pre-fix rows can still exist) would render that tenant's work-center name
-        #     here and in the panel's CSV export. That is invariant 1.
-        #   * putting it in ``.filter()`` would silently convert the OUTER join to an
-        #     INNER one, dropping every work-center-less operation from
-        #     ``operation_count`` — trading a leak for an undercount.
-        operation_rows = (
-            db.query(
-                WorkOrderOperation.work_order_id,
-                WorkOrderOperation.id,
-                WorkCenter.name,
-            )
-            .outerjoin(
-                WorkCenter,
-                and_(
-                    WorkOrderOperation.work_center_id == WorkCenter.id,
-                    WorkCenter.company_id == company_id,
-                ),
-            )
-            .filter(
-                WorkOrderOperation.company_id == company_id,
-                WorkOrderOperation.work_order_id.in_(resolved_source_ids),
-            )
-            .order_by(WorkOrderOperation.work_order_id, WorkOrderOperation.sequence, WorkOrderOperation.id)
-            .all()
-        )
-
-        # Nests reached through their operation — the same join ``_copy_laser_nests``
-        # and ``_laser_nest_backing`` use, which scopes to the work order and drops
-        # nests with a NULL operation. Unlike the copy's own read this does NOT filter
-        # ``is_deleted``: it needs BOTH, because a live nest feeds the nest count while
-        # an operation whose nests are ALL dead is an operation the copy will skip.
-        nest_rows = (
-            db.query(
-                WorkOrderOperation.work_order_id,
-                WorkOrderOperation.id,
-                LaserNest.is_deleted,
-                LaserNest.planned_runs,
-            )
-            .join(WorkOrderOperation, LaserNest.work_order_operation_id == WorkOrderOperation.id)
-            .filter(
-                LaserNest.company_id == company_id,
-                WorkOrderOperation.company_id == company_id,
-                WorkOrderOperation.work_order_id.in_(resolved_source_ids),
-            )
-            .all()
-        )
-
-        # OPEN ties only — cancelled/closed rows are tombstones the copy does not
-        # carry. This is the set ``_copy_material_allocations`` STARTS from; the skips
-        # it then applies are subtracted below.
-        tie_rows = (
-            db.query(
-                WorkOrderMaterialAllocation.work_order_id,
-                WorkOrderMaterialAllocation.work_order_operation_id,
-                WorkOrderMaterialAllocation.part_id,
-            )
-            .filter(
-                WorkOrderMaterialAllocation.company_id == company_id,
-                WorkOrderMaterialAllocation.work_order_id.in_(resolved_source_ids),
-                WorkOrderMaterialAllocation.status == AllocationStatus.OPEN,
-            )
-            .all()
-        )
-
-    # Which operations will the copy refuse to carry? An operation is nest-backed if it
-    # has any nest row at all; it is DEAD if none of them is live. Byte-identical to
-    # ``_LaserNestBacking``'s ``nest_backed - with_live_nest``.
-    nest_backed_operations: set[int] = set()
-    operations_with_live_nest: set[int] = set()
-    nest_counts: dict[int, tuple[int, int]] = {}
-    for work_order_id, operation_id, is_deleted, planned_runs in nest_rows:
-        nest_backed_operations.add(operation_id)
-        if is_deleted:
+    plans: dict[int, WorkOrderPlanSnapshot] = {}
+    plan_stored: dict[int, bool] = {}
+    unavailable: dict[int, str] = {}
+    for template in templates:
+        try:
+            plan = stored_plan(template)
+        except PlanSnapshotUnreadable:
+            unavailable[template.id] = UNAVAILABLE_PLAN_UNREADABLE
             continue
-        operations_with_live_nest.add(operation_id)
-        count, runs = nest_counts.get(work_order_id, (0, 0))
-        nest_counts[work_order_id] = (count + 1, runs + int(planned_runs or 0))
-    dead_nest_operations = nest_backed_operations - operations_with_live_nest
-
-    operation_counts: dict[int, int] = {}
-    work_centers: dict[int, list[str]] = {}
-    for work_order_id, operation_id, work_center_name in operation_rows:
-        if operation_id in dead_nest_operations:
-            # The copy skips this one (``laser_nest_deleted``), so neither its count
-            # nor its work center belongs in a summary of what the planner will get.
+        if plan is not None:
+            plans[template.id] = plan
+            plan_stored[template.id] = True
             continue
-        operation_counts[work_order_id] = operation_counts.get(work_order_id, 0) + 1
-        if work_center_name:
-            names = work_centers.setdefault(work_order_id, [])
-            # Distinct, but in first-appearance (sequence) order — a set would
-            # scramble the route into an arbitrary order on every read.
-            if work_center_name not in names:
-                names.append(work_center_name)
+        # Pre-136 row, not yet backfilled: summarise what the backfill WILL store.
+        source = sources.get(template.source_work_order_id)
+        if source is None:
+            unavailable[template.id] = UNAVAILABLE_SOURCE_MISSING
+            continue
+        try:
+            plans[template.id] = capture_work_order_plan(db, source=source, company_id=company_id)
+        except ValidationError:
+            # A source whose data does not validate as a plan: report it, never 500 a list.
+            unavailable[template.id] = UNAVAILABLE_PLAN_UNREADABLE
+            continue
+        plan_stored[template.id] = False
 
-    # One batched read of the tied parts, so the two part-shaped skips can be applied
-    # with the copy's own predicate instead of a second opinion.
-    tie_part_ids = {part_id for _wo, _op, part_id in tie_rows if part_id is not None}
+    # One batched read of every tied part and every work center the plans name.
+    tie_part_ids = {tie.part_id for plan in plans.values() for tie in plan.material_ties}
     tieable_part_ids: set[int] = set()
     if tie_part_ids:
         for part in tenant_query(db, Part, company_id).filter(Part.id.in_(tie_part_ids)).all():
@@ -606,47 +596,77 @@ def plan_summaries_for(
                 continue  # part_not_tieable — the SHARED predicate, not a restatement
             tieable_part_ids.add(part.id)
 
-    tie_counts: dict[int, int] = {}
-    for work_order_id, operation_id, part_id in tie_rows:
-        if part_id not in tieable_part_ids:
-            continue
-        if operation_id is not None and operation_id in dead_nest_operations:
-            continue  # operation_not_copied
-        tie_counts[work_order_id] = tie_counts.get(work_order_id, 0) + 1
+    work_center_ids = {operation.work_center_id for plan in plans.values() for operation in plan.operations}
+    work_center_names: dict[int, str] = {}
+    if work_center_ids:
+        # Tenant-scoped (invariant 1): an operation pointing at another company's work
+        # center (``_assert_work_center_in_company`` exists because that write really
+        # happened) must not render that tenant's name here or in the catalog's CSV.
+        work_center_names = {
+            work_center.id: work_center.name
+            for work_center in tenant_query(db, WorkCenter, company_id).filter(WorkCenter.id.in_(work_center_ids)).all()
+        }
 
     for template in templates:
         source = sources.get(template.source_work_order_id)
-        if source is None:
-            # Not the deleted case any more -- the read above sees tombstones. This is
-            # the source row failing to resolve at all, which the NOT NULL FK makes
-            # near-unreachable. Answered rather than crashed.
+        status_value = None
+        if source is not None:
+            status_value = source.status.value if hasattr(source.status, "value") else source.status
+
+        if template.id in unavailable:
             summaries[template.id] = TemplatePlanSummary(
                 available=False,
-                unavailable_reason=UNAVAILABLE_SOURCE_MISSING,
+                unavailable_reason=unavailable[template.id],
+                source_work_order_deleted=bool(source.is_deleted) if source is not None else False,
+                source_work_order_number=source.work_order_number if source is not None else None,
+                source_status=status_value,
+                plan_stored=template.plan_snapshot is not None,
             )
             continue
 
-        nest_count, planned_runs_total = nest_counts.get(source.id, (0, 0))
-        status_value = source.status.value if hasattr(source.status, "value") else source.status
-        type_value = (
-            source.work_order_type.value if hasattr(source.work_order_type, "value") else source.work_order_type
+        plan = plans[template.id]
+        built_operations = [operation for operation in plan.operations if not operation.laser_nest_deleted]
+        dead_operation_ids = {
+            operation.source_operation_id for operation in plan.operations if operation.laser_nest_deleted
+        }
+        names: list[str] = []
+        for operation in built_operations:
+            name = work_center_names.get(operation.work_center_id)
+            # Distinct, but in first-appearance (sequence) order — a set would scramble
+            # the route into an arbitrary order on every read.
+            if name and name not in names:
+                names.append(name)
+        tie_count = sum(
+            1
+            for tie in plan.material_ties
+            if tie.part_id in tieable_part_ids
+            and not (tie.work_order_operation_id is not None and tie.work_order_operation_id in dead_operation_ids)
         )
+
         summaries[template.id] = TemplatePlanSummary(
             available=True,
-            # Usable AND deleted is the ordinary state now, not a contradiction: the
-            # flag discloses, it does not gate.
-            source_work_order_deleted=bool(source.is_deleted),
-            source_work_order_number=source.work_order_number,
+            source_work_order_deleted=bool(source.is_deleted) if source is not None else False,
+            # The job's CURRENT number when it still resolves, else the number it had
+            # when the plan was captured — provenance either way.
+            source_work_order_number=(
+                source.work_order_number if source is not None else plan.source_work_order_number
+            ),
             source_status=status_value,
-            work_order_type=type_value,
-            sequential_operations=bool(source.sequential_operations),
-            priority=source.priority,
-            operation_count=operation_counts.get(source.id, 0),
-            nest_count=nest_count,
-            planned_runs_total=planned_runs_total,
-            open_material_tie_count=tie_counts.get(source.id, 0),
-            work_centers=work_centers.get(source.id, []),
-            source_quantity_ordered=float(source.quantity_ordered or 0.0),
+            work_order_type=plan.work_order_type,
+            sequential_operations=bool(plan.sequential_operations),
+            priority=plan.priority,
+            operation_count=len(built_operations),
+            nest_count=len(plan.laser_nests),
+            planned_runs_total=sum(int(nest.planned_runs or 0) for nest in plan.laser_nests),
+            open_material_tie_count=tie_count,
+            work_centers=names,
+            source_quantity_ordered=float(plan.quantity_ordered or 0.0),
+            # Only a STORED capture has a time a client may echo back as the refresh
+            # compare-and-swap value; an in-memory capture of a legacy row would 409
+            # every refresh, since the stored column is NULL until the backfill runs.
+            plan_captured_at=plan.captured_at if plan_stored[template.id] else None,
+            plan_snapshot_version=plan.schema_version if plan_stored[template.id] else None,
+            plan_stored=plan_stored[template.id],
         )
 
     return summaries
@@ -716,28 +736,32 @@ def create_template(
     user_id: int,
     audit: AuditService,
 ) -> WorkOrderTemplate:
-    """Save ``source``'s plan under a name. Writes ONE row and touches nothing else.
+    """Save ``source``'s plan under a name: capture it, store it, write ONE row.
 
     ``source`` must already be resolved company-scoped and non-deleted by the caller.
 
-    **The source work order is not modified.** Not its status, not its quantities, not
-    its ties, not its dispatch position — this function adds a row that points AT it.
-    That is worth stating because "save as template" reads like an action on the work
-    order, and the acceptance criterion for this feature is that the exemplar comes
-    through untouched.
+    **The plan is captured NOW** (``capture_work_order_plan``) and stored on the
+    template, so later edits to the source job never change what this template produces
+    (owner decision 2026-11-30). Capture only reads.
 
-    There is deliberately no validity gate here beyond the name. A template may name a
-    work order whose part is currently retired or whose process-sheet family has no
-    released revision — both of which ``duplicate_work_order`` refuses at USE time,
-    which is the right moment: refusing to SAVE would block cataloguing a job that
-    will be perfectly fine next month, and the refusal would name a condition the
-    planner cannot see from the save dialog.
+    **The source work order is not modified.** Not its status, not its quantities, not
+    its ties, not its dispatch position. That is worth stating because "save as
+    template" reads like an action on the work order, and the acceptance criterion for
+    this feature is that the exemplar comes through untouched.
+
+    There is deliberately no validity gate here beyond the name. A template may capture
+    a job whose part is currently retired or whose process-sheet family has no released
+    revision — the build half refuses both at USE time, against live master data, which
+    is the right moment: refusing to SAVE would block cataloguing a job that will be
+    perfectly fine next month, and the refusal would name a condition the planner cannot
+    see from the save dialog.
 
     Flushes but never commits. Wrap the call in ``atomic_transaction(db)``.
     """
     stored_name = _normalized_name(name)
     _assert_name_available(db, name=stored_name, company_id=company_id)
 
+    plan = capture_work_order_plan(db, source=source, company_id=company_id)
     template = WorkOrderTemplate(
         company_id=company_id,
         name=stored_name,
@@ -746,6 +770,7 @@ def create_template(
         default_quantity=float(default_quantity) if default_quantity is not None else None,
         created_by=user_id,
     )
+    plan = _store_plan(template, plan)
     db.add(template)
     db.flush()
 
@@ -760,7 +785,157 @@ def create_template(
             "source_work_order_id": source.id,
             "source_work_order_number": source.work_order_number,
             "default_quantity": template.default_quantity,
+            **_plan_audit_facts(plan),
         },
+    )
+    return template
+
+
+def ensure_plan_snapshot(
+    db: Session,
+    *,
+    template: WorkOrderTemplate,
+    company_id: int,
+    audit: AuditService,
+) -> Optional[WorkOrderPlanSnapshot]:
+    """The template's plan — capturing and storing it first if this is a pre-136 row.
+
+    THE LAZY BACKFILL. Migration 136 added ``plan_snapshot`` NULL on every existing
+    template rather than capturing in SQL (that would be a second copy implementation,
+    and a migration must not import app services). This is where those rows freeze: the
+    first person to read or use the template captures its source as it is at that
+    moment, inside that request's transaction, under a REQUIRED audit row — so a snapshot
+    can never land without the record of it, and no template keeps silently following
+    its source after rollout. Idempotent: a stored plan is returned untouched, with no
+    write and no audit row.
+
+    The legacy capture reads THROUGH a soft-deleted source (``resolve_source_work_order``)
+    — the template already named that job, and its plan is exactly what the pre-136
+    template would have produced. Returns ``None`` when the source row cannot be resolved
+    at all (nothing to capture); raises :class:`PlanSnapshotUnreadable` for a stored plan
+    this code cannot read.
+
+    Raises ``AuditWriteError`` when the required row cannot be written; the caller rolls
+    back (``app.api.audit_guard.required_audit``). Flushes but never commits.
+    """
+    plan = stored_plan(template)
+    if plan is not None:
+        return plan
+
+    # Re-read the row UNDER A LOCK before capturing. The in-memory row may be stale: a
+    # concurrent refresh (which takes the same row lock) may have stored a plan — and
+    # moved ``source_work_order_id`` — since this request loaded it. Without the lock and
+    # the re-check, this backfill would overwrite that refresh with a capture of the OLD
+    # source. ``populate_existing`` refreshes this same identity-map instance in place.
+    locked = (
+        tenant_query(db, WorkOrderTemplate, company_id)
+        .filter(WorkOrderTemplate.id == template.id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if locked is None:
+        return None
+    plan = stored_plan(locked)
+    if plan is not None:
+        # Somebody else captured it first: use theirs, write nothing.
+        return plan
+
+    # The row's CURRENT source, read after the lock.
+    source = resolve_source_work_order(db, locked.source_work_order_id, company_id)
+    if source is None:
+        return None
+
+    plan = capture_work_order_plan(db, source=source, company_id=company_id)
+    plan = _store_plan(template, plan)
+    db.flush()
+
+    audit.log_update(
+        resource_type="work_order_template",
+        resource_id=template.id,
+        resource_identifier=template.name,
+        old_values={"plan_snapshot_version": None, "plan_captured_at": None},
+        new_values={"plan_snapshot_version": plan.schema_version, "plan_captured_at": plan.captured_at.isoformat()},
+        description=(
+            f"Captured the plan of work order template '{template.name}' from work order "
+            f"{source.work_order_number} (one-time backfill of a template saved before plans were stored)"
+        ),
+        extra_data={
+            "source": "work_order_template_plan_backfill",
+            "source_work_order_id": source.id,
+            "source_work_order_number": source.work_order_number,
+            # A pre-136 template kept working over a tombstoned source; its backfill reads
+            # through it too. Recorded so a chain reader can tell.
+            "source_work_order_deleted": bool(source.is_deleted),
+            **_plan_audit_facts(plan),
+        },
+        required=True,
+    )
+    return plan
+
+
+def refresh_template(
+    db: Session,
+    *,
+    template: WorkOrderTemplate,
+    source: WorkOrder,
+    reason: Optional[str],
+    company_id: int,
+    audit: AuditService,
+) -> WorkOrderTemplate:
+    """Re-capture the template's plan from ``source`` and point the template at it.
+
+    The ONE verb that changes what a template produces. ``source`` must already be
+    resolved company-scoped and LIVE by the caller (``resolve_catalogable_work_order`` —
+    the same selection gate as saving: a deleted job cannot be catalogued). It may be the
+    template's current source (take the job's latest edits) or another work order (the
+    planner built a better exemplar); either way ``source_work_order_id`` moves to it in
+    the same write, so provenance always names the job the stored plan came from.
+
+    The source is not modified. The previous plan is replaced, not versioned — the
+    REQUIRED audit row records both captures' facts (when, from which job, how many
+    operations / nests / ties) and the optional ``reason``. Raises ``AuditWriteError`` if
+    that row cannot be written; the caller rolls back (``required_audit``) so a refresh
+    never lands without its record.
+
+    Flushes but never commits.
+    """
+    previous_plan_unreadable = False
+    try:
+        previous_plan = stored_plan(template)
+    except PlanSnapshotUnreadable:
+        # Refresh is the documented remedy for an unreadable plan, so it must not refuse
+        # one; the audit row records that the plan it replaced could not be read.
+        previous_plan = None
+        previous_plan_unreadable = True
+    previous_source_id = template.source_work_order_id
+
+    plan = capture_work_order_plan(db, source=source, company_id=company_id)
+    template.source_work_order_id = source.id
+    plan = _store_plan(template, plan)
+    db.flush()
+
+    old_facts = _plan_audit_facts(previous_plan)
+    new_facts = _plan_audit_facts(plan)
+    audit.log_update(
+        resource_type="work_order_template",
+        resource_id=template.id,
+        resource_identifier=template.name,
+        old_values={"source_work_order_id": previous_source_id, **old_facts},
+        new_values={"source_work_order_id": source.id, **new_facts},
+        description=(
+            f"Refreshed the plan of work order template '{template.name}' from work order {source.work_order_number}"
+        ),
+        extra_data={
+            "source": "work_order_template_refresh",
+            "reason": reason,
+            "previous_source_work_order_id": previous_source_id,
+            "source_work_order_id": source.id,
+            "source_work_order_number": source.work_order_number,
+            # True when the plan this replaced could not be read (the remedy case).
+            "previous_plan_unreadable": previous_plan_unreadable,
+        },
+        required=True,
     )
     return template
 
@@ -785,10 +960,11 @@ def update_template(
     router derives them from ``model_fields_set`` so an omitted key and an explicit
     ``null`` stay distinguishable.
 
-    Deliberately NOT editable: ``source_work_order_id``. Re-pointing a template at a
-    different work order under the same name silently changes what every future click
-    produces, with the name — the only thing anyone reads — unchanged. Save a new
-    template and delete the old one; both halves are then on the chain.
+    Deliberately NOT editable here: ``source_work_order_id`` and the stored plan.
+    Changing what a template produces is :func:`refresh_template` (``POST
+    /work-order-templates/{id}/refresh``) — an explicitly named verb that re-captures the
+    plan and moves the source together under a REQUIRED audit row — never a side effect
+    of editing the label.
 
     Flushes but never commits.
     """
@@ -996,17 +1172,16 @@ def _apply_unit_number(
 
 
 def _assert_batch_shape_allowed(
-    db: Session,
     *,
     template: WorkOrderTemplate,
+    plan: WorkOrderPlanSnapshot,
     count: int,
-    company_id: int,
 ) -> None:
     """Refuse ``count > 1`` on a nest-bearing template (409), before anything is written.
 
     A laser work order's ``quantity_ordered`` is DEFINED as the sum of its nests'
     planned runs (``laser_nest_service._recompute_child_quantity_ordered``), and
-    ``duplicate_work_order`` re-derives it on every copy. So "five of this template" is
+    the build half re-derives it on every copy. So "five of this template" is
     not five times the work: it is five work orders each carrying the same 21 nests at
     the same run counts — 105 nest operations for a quantity the shop expresses as a run
     count on ONE job. The remedy in the message is the one that actually produces more
@@ -1017,18 +1192,14 @@ def _assert_batch_shape_allowed(
     for the transaction's life, so a five-copy nest batch would serialise every other
     company's writes behind it for the duration.
 
-    Probed through :func:`summary_for_one` — the SAME live summary the catalog renders —
-    so the button's disclosure and the endpoint's refusal cannot disagree about whether
-    a template carries nests. Only run when ``count > 1``: it costs five queries, and
-    the one-click path must not pay for a gate that cannot fire.
-
-    An UNRESOLVABLE source summarises as ``available=False`` with ``nest_count = 0``, so
-    it falls through here rather than being refused for the wrong reason —
-    :func:`use_template` has already raised its own 409 for that case by this point.
+    Judged from the STORED plan (``plan.laser_nests``) — the same captured nests the
+    catalog summary counts and the build will copy, so the button's disclosure and the
+    endpoint's refusal cannot disagree about whether a template carries nests, and an
+    edit to the source job after the save cannot change the answer.
     """
     if count <= 1:
         return
-    if summary_for_one(db, template, company_id).nest_bearing:
+    if plan.laser_nests:
         raise HTTPException(status_code=409, detail=NEST_BEARING_BATCH_REFUSAL.format(name=template.name))
 
 
@@ -1044,7 +1215,7 @@ def use_template(
     count: int = 1,
     unit_numbers: Optional[list[Optional[str]]] = None,
 ) -> TemplateUseResult:
-    """Create ``count`` DRAFT work orders from ``template``. The copy engine does the work.
+    """Create ``count`` DRAFT work orders from ``template``'s STORED plan. Build does the work.
 
     ``count`` defaults to 1, so every existing caller keeps its exact behavior. Above 1
     it produces that many SEPARATE work orders, each with its own number, each a full
@@ -1063,7 +1234,7 @@ def use_template(
 
     1. the caller's value, when they supplied one;
     2. ``template.default_quantity``, the number the planner saved with the template;
-    3. the source work order's own ``quantity_ordered``.
+    3. the source work order's ``quantity_ordered`` AS CAPTURED in the plan.
 
     If all three are non-positive the call is refused 422 rather than defaulted to 1:
     a fabricated quantity of one on a job that should have run fifty is a plan the
@@ -1072,7 +1243,7 @@ def use_template(
 
     For a NEST-BEARING template none of this matters and that is not a bug: a laser
     work order's ``quantity_ordered`` is DEFINED as the sum of its nests' planned runs
-    (``laser_nest_service._recompute_child_quantity_ordered``), the duplicate service
+    (``laser_nest_service._recompute_child_quantity_ordered``), the build half
     derives it, and the resolved value above is overruled. It is still resolved and
     still sent, because the underlying call requires a positive number — and the
     response reports what was actually STORED, so no planner is shown a quantity the
@@ -1085,17 +1256,17 @@ def use_template(
     where a stale date reads as "late". (``must_ship_by`` is not carried either; that
     refusal lives in the duplicate service.)
 
-    **A SOFT-DELETED source is used normally.** It used to be a 409; the owner
-    overrode that (module docstring), because a catalog entry that stops working
-    because somebody deleted last month's job is the worse failure. Nothing about the
-    copy changes — ``duplicate_work_order`` never inspected whether the source was
-    deleted, it copies the object it is handed, and its own ``is_deleted`` predicates
-    are about PARTS and LASER NESTS rather than the source work order.
+    **The source work order is never read to build.** The plan is the template's own
+    (``ensure_plan_snapshot`` — which, for a pre-136 template, first captures and stores
+    it under a required audit row, inside this same transaction). So a soft-deleted or
+    since-edited source changes nothing here.
 
-    Raises 409 when the source row cannot be resolved AT ALL (which the ``NOT NULL`` FK
-    makes near-unreachable) and when ``count > 1`` on a nest-bearing template — both
-    BEFORE the first mutation, so a refusal leaves nothing behind. Every refusal
-    ``duplicate_work_order`` raises propagates untouched. Flushes but never commits;
+    Raises 409 when there is no plan to build from (a pre-136 template whose source row
+    cannot be resolved, or a stored plan this code cannot read) and when ``count > 1``
+    on a nest-bearing template — both before the first work order is written, and the
+    caller's transaction rolls back on any refusal (a lazy backfill included), so a
+    refusal leaves nothing behind. Every refusal the build half raises propagates
+    untouched. Flushes but never commits;
     the caller wraps the WHOLE loop in ONE ``atomic_transaction(db)``, never each
     iteration — ``atomic_transaction`` is not re-entrant, and an all-or-nothing batch is
     the point (module docstring).
@@ -1116,8 +1287,17 @@ def use_template(
             "is not known yet), or be omitted entirely"
         )
 
-    source = resolve_source_work_order(db, template.source_work_order_id, company_id)
-    if source is None:
+    try:
+        plan = ensure_plan_snapshot(db, template=template, company_id=company_id, audit=audit)
+    except PlanSnapshotUnreadable as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Template '{template.name}' cannot be used: its saved plan could not be read by this version "
+                "of the system. Refresh the template from a current work order to re-capture its plan."
+            ),
+        ) from exc
+    if plan is None:
         raise HTTPException(
             status_code=409,
             detail=(
@@ -1127,9 +1307,13 @@ def use_template(
             ),
         )
 
-    # Both gates run before the first write: the shape refusal, then the quantity one.
-    _assert_batch_shape_allowed(db, template=template, count=count, company_id=company_id)
-    effective_quantity = _resolve_quantity(template, source, quantity_ordered)
+    # Both gates run before the first work order is written: the shape refusal, then
+    # the quantity one.
+    # Belt and braces: whatever the stored snapshot holds, a template never builds with
+    # the last run's order references (``plan_for_template``).
+    plan = plan_for_template(plan)
+    _assert_batch_shape_allowed(template=template, plan=plan, count=count)
+    effective_quantity = _resolve_quantity(template, plan, quantity_ordered)
 
     # Minted ONCE for the whole request, and stamped on a batch of one as well, so the
     # chain has a single shape to read rather than a key that appears only sometimes.
@@ -1137,22 +1321,22 @@ def use_template(
 
     duplicates: list[DuplicateResult] = []
     for index in range(count):
-        # Each iteration is a full, independent copy of the source plan. The source is
-        # re-read by nothing here -- ``duplicate_work_order`` scopes every read to
-        # ``source.id`` and the rows it writes belong to the NEW work order -- so the
-        # second copy sees exactly what the first one saw. What it MUST see is the first
+        # Each iteration is a full, independent build of the SAME stored plan (a frozen
+        # object nothing here mutates), so the second copy builds exactly what the first
+        # one built. What it MUST see is the first
         # copy's header row, and it does: ``_copy_header`` flushes before returning, so
         # ``generate_work_order_number``'s "highest number so far" read finds it even
         # though the session runs autoflush=False. The advisory lock does not provide
         # that; it is re-entrant and gives no protection inside one transaction.
-        result = duplicate_work_order(
+        result = build_work_order_from_plan(
             db,
-            source=source,
+            plan=plan,
             quantity_ordered=effective_quantity,
             due_date=due_date,
             company_id=company_id,
             user_id=user_id,
             audit=audit,
+            template_name=template.name,
         )
 
         # The promise this whole feature rests on, checked where it is relied upon --
@@ -1188,8 +1372,13 @@ def use_template(
                 "source": "work_order_template_use",
                 "template_id": template.id,
                 "template_name": template.name,
-                "source_work_order_id": source.id,
-                "source_work_order_number": source.work_order_number,
+                # Provenance of the PLAN that was built: the job it was captured from, and
+                # when. Not the template's current pointer read live -- the plan is what
+                # produced this work order.
+                "source_work_order_id": plan.source_work_order_id,
+                "source_work_order_number": plan.source_work_order_number,
+                "plan_captured_at": plan.captured_at.isoformat(),
+                "plan_snapshot_version": plan.schema_version,
                 "created_work_order_id": result.work_order.id,
                 "created_work_order_number": result.work_order.work_order_number,
                 "created_work_order_status": WorkOrderStatus.DRAFT.value,
@@ -1232,7 +1421,7 @@ def use_template(
 
 def _resolve_quantity(
     template: WorkOrderTemplate,
-    source: WorkOrder,
+    plan: WorkOrderPlanSnapshot,
     requested: Optional[float],
 ) -> float:
     """The quantity the duplicate is asked for. See :func:`use_template` for the order.
@@ -1241,7 +1430,7 @@ def _resolve_quantity(
     has a ``> 0`` CHECK on new rows, so a zero or negative candidate would only fail
     deeper in with a message about a constraint rather than about the template.
     """
-    for candidate in (requested, template.default_quantity, source.quantity_ordered):
+    for candidate in (requested, template.default_quantity, plan.quantity_ordered):
         if candidate is None:
             continue
         value = float(candidate)
@@ -1252,7 +1441,7 @@ def _resolve_quantity(
         status_code=422,
         detail=(
             f"Template '{template.name}' has no quantity to run: it carries no default quantity and "
-            f"work order {source.work_order_number} has none either. Enter a quantity for this run."
+            f"work order {plan.source_work_order_number} has none either. Enter a quantity for this run."
         ),
     )
 
@@ -1277,11 +1466,18 @@ def summary_for_one(db: Session, template: WorkOrderTemplate, company_id: int) -
 __all__ = [
     "NEST_BEARING_BATCH_REFUSAL",
     "UNAVAILABLE_SOURCE_MISSING",
+    "TEMPLATE_CLEARED_ORDER_FIELDS",
+    "UNAVAILABLE_PLAN_UNREADABLE",
+    "PlanSnapshotUnreadable",
     "TemplatePlanSummary",
     "TemplateUseResult",
     "create_template",
     "delete_template",
+    "ensure_plan_snapshot",
+    "refresh_template",
+    "stored_plan",
     "live_templates_query",
+    "plan_for_template",
     "templates_pointing_at_work_order",
     "plan_summaries_for",
     "resolve_catalogable_work_order",

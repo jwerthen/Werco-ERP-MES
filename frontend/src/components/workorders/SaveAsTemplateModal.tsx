@@ -4,13 +4,13 @@
  * ---------------------------------------------------------------------------
  * THIS DIALOG WRITES ONE ROW AND TOUCHES NOTHING ELSE
  * ---------------------------------------------------------------------------
- * A template is a NAME plus a POINTER at the work order whose plan it stands
- * for. Nothing about the plan is copied here — operations, nests and material
- * ties are read at USE time, against whatever the source looks like then. So
- * this dialog does not navigate anywhere and the source work order comes
- * through completely unchanged: same status, same quantities, same dispatch
- * position. A planner saving a template must never wonder what it did to the
- * job they were looking at.
+ * A template is a NAME plus its own captured copy of the work order's plan
+ * (owner decision 2026-11-30). The server captures the plan now and stores it on
+ * the template; later edits to the job do not reach it unless somebody refreshes
+ * the template. So this dialog does not navigate anywhere and the source work
+ * order comes through completely unchanged: same status, same quantities, same
+ * dispatch position. A planner saving a template must never wonder what it did
+ * to the job they were looking at.
  *
  * That is also why there is no validity gate beyond the name. A job whose part
  * is currently retired, or whose process-sheet family has no released revision,
@@ -189,11 +189,11 @@ export default function SaveAsTemplateModal({
 
           <div className="modal-body max-h-[70vh] space-y-4 overflow-y-auto">
             <div className="rounded-sm border border-fd-line bg-fd-sunken/40 px-3 py-2 text-xs text-slate-400">
-              Saves a NAME pointing at{' '}
-              <span className="font-mono text-slate-300">{workOrder.work_order_number}</span>. Nothing is copied
-              now and nothing on that work order changes — its operations, nests and material ties are read fresh
-              each time somebody uses the template, and each use creates a new{' '}
-              <strong className="text-slate-300">draft</strong>.
+              Saves the plan of{' '}
+              <span className="font-mono text-slate-300">{workOrder.work_order_number}</span> under a name — its
+              operations, nests and material ties as they stand now. The template keeps that plan: later edits to
+              the work order do not change it unless someone refreshes the template. Nothing on that work order
+              changes, and each use creates a new <strong className="text-slate-300">draft</strong>.
             </div>
 
             <FormField

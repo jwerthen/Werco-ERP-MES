@@ -273,6 +273,37 @@ describe('api.getWorkOrderTemplate / create / update / delete', () => {
   });
 });
 
+describe('api.refreshWorkOrderTemplate: the request', () => {
+  it('posts an EMPTY body to re-capture from the current source', async () => {
+    mockPost.mockResolvedValue(ok(template()));
+
+    const result = await api.refreshWorkOrderTemplate(7);
+
+    // `extra="forbid"` server-side, and an omitted work_order_id means "the current
+    // source" — so nothing unset goes on the wire.
+    expect(mockPost).toHaveBeenCalledWith('/work-order-templates/7/refresh', {});
+    expect(result.name).toBe('Miratech nest group');
+  });
+
+  it('forwards the work order, a trimmed reason and the CAS guard, dropping a blank reason', async () => {
+    mockPost.mockResolvedValue(ok(template()));
+
+    await api.refreshWorkOrderTemplate(7, {
+      work_order_id: 88,
+      reason: '  Rev C  ',
+      expected_plan_captured_at: '2026-11-30T15:14:00Z',
+    });
+    expect(mockPost).toHaveBeenLastCalledWith('/work-order-templates/7/refresh', {
+      work_order_id: 88,
+      reason: 'Rev C',
+      expected_plan_captured_at: '2026-11-30T15:14:00Z',
+    });
+
+    await api.refreshWorkOrderTemplate(7, { reason: '   ' });
+    expect(mockPost).toHaveBeenLastCalledWith('/work-order-templates/7/refresh', {});
+  });
+});
+
 describe('api.useWorkOrderTemplate: the request', () => {
   it('OMITS quantity_ordered when the caller has none', async () => {
     // Omitted, not null and not a fabricated 1: it is what lets the server

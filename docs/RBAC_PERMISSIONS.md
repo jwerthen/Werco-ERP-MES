@@ -372,6 +372,7 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | View work order templates | ✓ | ✓ | ✓ | | | | |
 | Save / rename / delete a work order template | ✓ | ✓ | ✓ | | | | |
 | Use a work order template (creates DRAFT WOs — up to 20 per call) | ✓ | ✓ | ✓ | | | | |
+| Refresh a work order template's stored plan from a live work order (`POST /work-order-templates/{id}/refresh`) | ✓ | ✓ | ✓ | | | | |
 | View the Sheet Gaps list (`GET /work-orders/process-sheet-gaps`) | ✓ | ✓ | | | ✓ | | |
 
 > **Sheet Gaps — endpoint mapping (wo_change/2).** `GET /api/v1/work-orders/process-sheet-gaps`
@@ -1097,23 +1098,30 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > "Material ties" and [docs/MATERIAL_CONSUMPTION_PLAN.md](MATERIAL_CONSUMPTION_PLAN.md).
 
 > **Work order templates — the same trio as Duplicate, on *every* verb including the reads.**
-> `/api/v1/work-order-templates` (`app/api/endpoints/work_order_templates.py`) gates all six verbs
-> — list, get, create, update, delete, use — with `require_role([ADMIN, MANAGER, SUPERVISOR])`,
+> `/api/v1/work-order-templates` (`app/api/endpoints/work_order_templates.py`) gates all seven verbs
+> — list, get, create, update, delete, use, refresh — with `require_role([ADMIN, MANAGER, SUPERVISOR])`,
 > the same set `POST /work-orders/` and `POST /work-orders/{id}/duplicate` require. **No role gained
-> a capability.** A template is a name plus a pointer at an existing work order; using one calls the
-> duplicate service against that work order, so it can only ever mint a work order the caller could
-> already have minted by hand — with the same refusals and landing in **DRAFT**, off every
+> a capability.** A template is a name plus its own captured copy of a work order's plan (since
+> 2026-11-30); using one runs the build half of the duplicate service on that stored plan, against
+> live master data, so it can only ever mint a work order the caller could already have minted by
+> duplicating the job as it stood at capture — with the same refusals and landing in **DRAFT**, off every
 > dispatch board until somebody with **Release** releases it. Since 2026-09-01 one call may mint up
 > to **20** of them (`count`, with an optional `unit_numbers` list); that is a batch of the same act,
 > **not a new capability** — same verb, same `require_role([ADMIN, MANAGER, SUPERVISOR])`, no new
 > endpoint, no new permission, and every copy still lands DRAFT. The cap is a server-side module
-> constant (422 above it), so the batch size is not something a role can raise. See `docs/API.md` →
+> constant (422 above it), so the batch size is not something a role can raise. **Refresh**
+> (`POST …/{id}/refresh`, 2026-11-30) re-captures the stored plan from a **live** work order in the
+> active company (404 for a soft-deleted or cross-tenant one, the same selection rule as saving) and
+> writes a required audit row (503, nothing changed, when it cannot) — it reads a work order the
+> caller can already duplicate, so it is no new capability either. The two catalog GETs may write a
+> pre-`136` template's one-time plan capture (required audit); a read-only or AI-external API token
+> is served an in-memory capture and writes nothing. See `docs/API.md` →
 > Work Orders → "Work order templates".
 >
 > Note the shape of the **View** row: unlike work-order **View** (every role), reading the catalog is
 > restricted to the same three roles. That is deliberate rather than an oversight to "fix" — the
 > only thing the catalog is for is creating work orders, so a role that cannot create one has nothing
-> to do with the list, and the entries carry a live plan summary of the source job. Widening the read
+> to do with the list, and the entries carry a summary of each template's stored plan. Widening the read
 > without widening the write would put a picker full of disabled buttons in front of an Operator.
 >
 > The frontend gates every template control (the Templates tab on `/work-orders`, "Save as template"

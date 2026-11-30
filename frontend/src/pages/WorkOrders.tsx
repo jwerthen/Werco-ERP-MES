@@ -1741,8 +1741,8 @@ export default function WorkOrders() {
             }
             void loadWorkOrders();
           }}
-          // A template whose source work order was deleted still WORKS (it reads the
-          // plan through the tombstone), so the panel's note about it is context, not
+          // A template whose source work order was deleted still WORKS (it keeps its
+          // own captured plan), so the panel's note about it is provenance, not
           // a remedy — but "where did that job go?" is a real question and the Deleted
           // tab above is the only screen that answers it. Link it for the population
           // that can actually reach that tab; everybody else gets the bare note, since
@@ -2249,9 +2249,8 @@ export default function WorkOrders() {
         />
       )}
 
-      {/* Save this work order's plan under a name. Writes ONE row and points it
-          at the work order: nothing is copied now, nothing on the source
-          changes, and there is nowhere to navigate — so it stays on this page
+      {/* Save this work order's plan under a name. Writes ONE row holding a
+          captured copy of the plan: nothing on the source changes, and there is nowhere to navigate — so it stays on this page
           and only nudges the catalog to re-read. */}
       {canEditWorkOrders && (
         <SaveAsTemplateModal

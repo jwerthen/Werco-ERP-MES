@@ -2,16 +2,19 @@
 
 WHAT THIS ROUTER IS
 -------------------
-Six thin verbs over ``services/work_order_template_service``. The one that matters is
+Seven thin verbs over ``services/work_order_template_service``. The one that matters is
 ``POST /{id}/use``, and what it does is call
-``work_order_duplicate_service.duplicate_work_order`` against the work order the
-template points at — the SAME copy engine ``POST /work-orders/{id}/duplicate`` uses.
-So the result is a new work order in ``DRAFT`` with ``PENDING`` operations, exactly as
-if a planner had found last month's job and pressed Duplicate.
+``work_order_duplicate_service.build_work_order_from_plan`` on the plan the template
+STORED when it was saved — the build half of the SAME copy engine ``POST
+/work-orders/{id}/duplicate`` uses. So the result is a new work order in ``DRAFT`` with
+``PENDING`` operations, exactly as if a planner had duplicated the job as it stood when
+the template was saved. ``POST /{id}/refresh`` re-captures that plan from a live work
+order (owner decision 2026-11-30: a template holds its own copy of the plan, so editing
+the source job no longer changes what it produces).
 
 It can do that ``count`` times in one call, producing that many SEPARATE drafts each
 with its own number and its own ``unit_number`` — the weld-assembly shape, one unit per
-work order. The batch is ONE unit of work: this module holds exactly ONE
+work order. The batch is ONE unit of work: the use verb holds exactly ONE
 ``with atomic_transaction(db):``, and it wraps the LOOP rather than each copy, because
 ``atomic_transaction`` is not re-entrant and a batch that half-succeeded would leave a
 planner reconciling a form against a work-order list.
@@ -44,19 +47,28 @@ doc or a test.
 
 WHAT THIS ROUTER DOES NOT DO
 ----------------------------
-It never touches the source work order. Saving a template reads it; using a template
-reads it. Its status, quantities, ties and dispatch position come through unchanged —
-which is the acceptance criterion for the feature, not an implementation detail.
+It never touches the source work order. Saving and refreshing a template read it (to
+capture its plan); using a template does not read it at all. Its status, quantities,
+ties and dispatch position come through unchanged — which is the acceptance criterion
+for the feature, not an implementation detail.
+
+The two catalog GETs may WRITE, once per legacy row: a template saved before migration
+136 has no stored plan, and the first read by a person captures and stores it
+(``ensure_plan_snapshot``, required audit row) — see :func:`_backfill_plans_on_read`.
 """
 
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.exc import IntegrityError
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_db, require_role
+from app.core.credentials import is_narrowed_api_token
 from app.core.realtime import safe_broadcast
+from app.core.time_utils import ensure_utc
 from app.core.websocket import broadcast_dashboard_update
 from app.db.database import atomic_transaction
 from app.models.laser_nest import LaserNest
@@ -68,13 +80,14 @@ from app.schemas.work_order_template import (
     WorkOrderTemplateCreate,
     WorkOrderTemplateListResponse,
     WorkOrderTemplatePlan,
+    WorkOrderTemplateRefreshRequest,
     WorkOrderTemplateResponse,
     WorkOrderTemplateUpdate,
     WorkOrderTemplateUseRequest,
     WorkOrderTemplateUseResponse,
 )
 from app.services import work_order_template_service as templates
-from app.services.audit_service import AuditService
+from app.services.audit_service import AuditService, AuditWriteError
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +101,11 @@ TEMPLATE_ROLES = [UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR]
 
 
 def _serialize(template: WorkOrderTemplate, plan: templates.TemplatePlanSummary) -> WorkOrderTemplateResponse:
-    """One template + its LIVE plan summary, as the response schema.
+    """One template + the summary of its STORED plan, as the response schema.
 
-    The summary is never read off the template row (it is not stored there) — it is
-    computed from the source work order on every read, so the planner is shown what
-    they will actually get. See ``TemplatePlanSummary``.
+    The counts are computed from the plan the template stored, net of the skips the
+    build will apply against today's master data, so the planner is shown what they
+    will actually get. See ``TemplatePlanSummary``.
     """
     return WorkOrderTemplateResponse(
         id=template.id,
@@ -118,8 +131,49 @@ def _serialize(template: WorkOrderTemplate, plan: templates.TemplatePlanSummary)
             open_material_tie_count=plan.open_material_tie_count,
             work_centers=list(plan.work_centers),
             source_quantity_ordered=plan.source_quantity_ordered,
+            plan_captured_at=plan.plan_captured_at,
+            plan_snapshot_version=plan.plan_snapshot_version,
+            plan_stored=plan.plan_stored,
         ),
     )
+
+
+def _backfill_plans_on_read(
+    db: Session,
+    rows: list[WorkOrderTemplate],
+    *,
+    company_id: int,
+    viewer: User,
+    audit: AuditService,
+) -> None:
+    """Capture and store the plan of every pre-136 template on this page. Once per row.
+
+    The lazy backfill (``templates.ensure_plan_snapshot``) runs on a catalog READ so a
+    legacy template freezes the first time a person looks at it, not only when it is next
+    used — otherwise a template nobody runs for months would keep following its source
+    for months. It is a no-op (no query, no write) once every row on the page is stored.
+
+    Fenced like reconcile-on-read: a READ-ONLY or AI-external API token never writes on a
+    GET (``credentials.is_narrowed_api_token``) — it is served the in-memory capture the
+    summary computes instead, which is exactly what the backfill will store.
+
+    Best-effort for the READ, fail-closed for the RECORD: the captures and their required
+    audit rows commit together or not at all. If anything fails, the whole backfill rolls
+    back, the read is still served (from in-memory captures), and the next read retries.
+    A GET must not 500 because a one-time migration step could not run.
+    """
+    pending = [template for template in rows if template.plan_snapshot is None]
+    if not pending or is_narrowed_api_token(viewer):
+        return
+    try:
+        with atomic_transaction(db):
+            for template in pending:
+                templates.ensure_plan_snapshot(db, template=template, company_id=company_id, audit=audit)
+    except (AuditWriteError, SQLAlchemyError, ValidationError) as exc:
+        # ``ValidationError``: a capture that does not validate as a snapshot must not 500
+        # the catalog; the summary below reports the row instead.
+        logger.warning("Work order template plan backfill on read failed (company %s): %s", company_id, exc)
+        # atomic_transaction already rolled back; the rows are expired and re-read below.
 
 
 def _live_source_or_404(db: Session, work_order_id: int, company_id: int) -> WorkOrder:
@@ -151,19 +205,22 @@ def list_work_order_templates(
     current_user: User = Depends(require_role(TEMPLATE_ROLES)),
     db: Session = Depends(get_db),
     company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
 ):
-    """The catalog, each entry carrying a LIVE summary of what using it would produce.
+    """The catalog, each entry carrying a summary of the plan it stores — what using it would produce.
 
-    A template whose source work order has been DELETED is included, summarised in
-    full, and **still usable** — ``plan.available`` stays true and
-    ``plan.source_work_order_deleted`` is the disclosure. Templates must not stop
-    working because somebody deleted a job (owner decision); the flag is there so the
-    planner can see that the exemplar is in the archive, not so the client can disable
-    anything.
+    Each template holds its OWN copy of the plan, captured when it was saved or last
+    refreshed (``plan.plan_captured_at``); editing or deleting the job it came from
+    changes nothing it produces. ``plan.source_work_order_deleted`` discloses that the
+    source job has been soft-deleted — the template still works exactly as before.
 
-    ``plan.available = false`` is reserved for a source row that could not be resolved
-    at all, with ``plan.unavailable_reason`` naming the cause. Such a template is still
-    not filtered out: one that silently vanishes tells the planner nothing.
+    A template saved before plans were stored has its plan captured from its source the
+    first time a person reads it (this call may write that one-time capture, with an
+    audit row); ``plan.plan_stored`` is false until it has.
+
+    ``plan.available = false`` means there is no plan to build from, with
+    ``plan.unavailable_reason`` naming the cause. Such a template is still listed: one
+    that silently vanishes tells the planner nothing.
 
     Unpaged — see ``WorkOrderTemplateListResponse``.
     """
@@ -173,6 +230,7 @@ def list_work_order_templates(
         pattern = f"%{needle}%"
         query = query.filter(WorkOrderTemplate.name.ilike(pattern) | WorkOrderTemplate.notes.ilike(pattern))
     rows = query.order_by(WorkOrderTemplate.name, WorkOrderTemplate.id).all()
+    _backfill_plans_on_read(db, rows, company_id=company_id, viewer=current_user, audit=audit)
 
     # ONE batched summary read for the whole page, not one per row — the PERF-4 N+1
     # shape this repo has fixed elsewhere.
@@ -195,9 +253,15 @@ def get_work_order_template(
     current_user: User = Depends(require_role(TEMPLATE_ROLES)),
     db: Session = Depends(get_db),
     company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
 ):
-    """One template plus its live plan summary. **404** when it is not live in this company."""
+    """One template plus the summary of its stored plan. **404** when it is not live in this company.
+
+    Like the list, the first read by a person of a template saved before plans were
+    stored captures its plan (one-time, audited).
+    """
     template = templates._live_template_or_404(db, template_id, company_id)
+    _backfill_plans_on_read(db, [template], company_id=company_id, viewer=current_user, audit=audit)
     return _serialize(template, templates.summary_for_one(db, template, company_id))
 
 
@@ -214,13 +278,15 @@ def create_work_order_template(
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
-    """Point a name at a work order. **The source work order is not modified.**
+    """Save a work order's plan under a name. **The source work order is not modified.**
 
-    Nothing about the plan is copied here — that happens at USE time, against whatever
-    the source looks like then. So there is no validity gate beyond the name: a job
-    whose part is currently retired, or whose process-sheet family has no released
-    revision, can still be catalogued, and the refusal lands at use time where the
-    planner can see and act on the cause.
+    The plan (header, operations and instructions, live laser nests, open material ties)
+    is CAPTURED NOW and stored on the template, so later edits to the job never change
+    what the template produces; ``POST /{id}/refresh`` takes a newer version on purpose.
+    Master data is not frozen: a job whose part is currently retired, or whose
+    process-sheet family has no released revision, can still be catalogued, and the
+    refusal lands at use time — against the live part and sheets — where the planner can
+    see and act on the cause.
 
     **404** when the source work order is not live in the active company.
     **409** when another LIVE template in this company already holds the name
@@ -327,9 +393,11 @@ def delete_work_order_template(
     and so is the source work order it pointed at.
 
     The name is released for reuse immediately — the unique index is partial
-    (``WHERE NOT is_deleted``). There is no restore verb on purpose: a template holds
-    no information that cannot be reproduced in one click by pressing "Save as
-    template" on the same work order again, because the plan was never stored in it.
+    (``WHERE NOT is_deleted``). There is no restore verb. The template holds a stored
+    plan captured at save or last refresh, so pressing "Save as template" on the same
+    work order again re-captures that work order's CURRENT plan, which may differ if the
+    job was edited since. If the source work order has been deleted, the stored plan
+    cannot be re-saved at all. Delete only a template you no longer want.
 
     **404** on a second delete, which is what makes the tombstone filter observable.
     """
@@ -358,14 +426,17 @@ def use_work_order_template(
 ):
     """Run the saved plan again: a new work order number, a new due date, **DRAFT**.
 
-    The copy is performed by ``duplicate_work_order`` against the work order the
-    template points at, so everything that verb decides holds here byte-for-byte: the
-    header plan, operations and their instructions, live laser nests (CNC number,
-    planned runs, material/thickness/sheet, the SHARED drawing reference), OPEN
-    material ties with their lot pins cleared, and process-sheet steps re-snapshotted
-    from each family's currently-released revision. What the last run actually did
-    stays with the source: quantities, actual hours, clocks, lot/serial,
-    ``parent_work_order_id``, ``must_ship_by``, dispatch rank.
+    The work order is built from the plan the template STORED when it was saved (or
+    last refreshed) by the same build step ``POST /work-orders/{id}/duplicate`` uses, so
+    everything that verb decides holds here byte-for-byte: the header plan, operations
+    and their instructions, the captured laser nests (CNC number, planned runs,
+    material/thickness/sheet, the SHARED drawing reference), the captured OPEN material
+    ties with their lot pins cleared, and process-sheet steps snapshotted from each
+    family's currently-released revision. Edits to the source job made after the save do
+    NOT carry — refresh the template to take them. What the last run actually did stays
+    with the source: quantities, actual hours, clocks, lot/serial,
+    ``parent_work_order_id``, ``must_ship_by``, dispatch rank. Parts, materials and
+    process sheets are checked LIVE at use time.
 
     **``count`` creates that many SEPARATE work orders** (1-20), each with its own
     number, each a full copy of the plan at the SAME ``quantity_ordered`` — not one work
@@ -383,21 +454,22 @@ def use_work_order_template(
     The response is a strict SUPERSET of the ``POST /work-orders/{id}/duplicate``
     envelope: ``work_order`` (the FIRST created draft) and the two skip lists as before,
     plus ``work_orders`` and ``created_count``. ``work_orders[0]`` is ``work_order``.
-    Both skip lists are the deduplicated union across the batch — every copy reads the
-    same source, so an omission is reported once, not once per copy. They are normally
+    Both skip lists are the deduplicated union across the batch — every copy builds the
+    same stored plan, so an omission is reported once, not once per copy. They are normally
     empty; when they are not, the drafts are valid but MISSING something the source had,
     and the planner has to be told — a skipped material tie that nobody surfaces means
     the job runs and stock is never deducted.
 
-    **A soft-deleted source work order is used normally** — that refusal was removed by
-    owner decision, because a template is a catalog entry and must not stop working
-    because somebody deleted a job. The copy is unaffected: ``duplicate_work_order``
-    never asked whether the source was deleted, it copies the object it is handed.
+    **A soft-deleted source work order changes nothing** — the template builds from its
+    own stored plan and does not read the source at all. A template saved before plans
+    were stored has its plan captured from its source first, inside this same
+    transaction, with a required audit row (**503**, nothing created, if that row cannot
+    be written).
 
     **404** when the template is not live in this company.
-    **409** when the source work order row cannot be resolved at all (near-unreachable:
-    ``source_work_order_id`` is NOT NULL with an FK, and the hard-delete verb refuses
-    rather than orphaning a template), when ``count > 1`` on a NEST-BEARING template (a
+    **409** when there is no plan to build from (a template saved before plans were
+    stored whose source cannot be found, or a stored plan this version cannot read —
+    refresh it), when ``count > 1`` on a NEST-BEARING template (a
     laser job's quantity is the sum of its nests' planned runs, so more of it is more
     runs rather than more work orders), when the source's produced part has been
     retired, when an operation's process-sheet family has no released revision
@@ -409,51 +481,59 @@ def use_work_order_template(
     """
     template = templates._live_template_or_404(db, template_id, company_id)
 
-    try:
-        # ONE unit of work for the WHOLE BATCH: every created work order, its
-        # operations, nest package, nests, material ties, the template's USE audit rows
-        # and every row the copies write commit together or not at all. A header without
-        # its nests is a plan nobody approved -- and three drafts of a five-draft batch
-        # is a form the planner has to reconcile by hand against the work order list.
-        #
-        # This is the module's ONLY atomic_transaction and it wraps the LOOP, never each
-        # copy: atomic_transaction is not re-entrant.
-        with atomic_transaction(db):
-            result = templates.use_template(
-                db,
-                template=template,
-                quantity_ordered=(float(payload.quantity_ordered) if payload.quantity_ordered is not None else None),
-                due_date=payload.due_date,
-                company_id=company_id,
-                user_id=current_user.id,
-                audit=audit,
-                count=payload.count,
-                unit_numbers=payload.unit_numbers,
+    # A template saved before plans were stored has its plan captured inside this same
+    # transaction under a REQUIRED audit row; if that row cannot be written the whole use
+    # rolls back and the caller gets a 503 -- never a draft built from an unrecorded capture.
+    with required_audit(
+        db, "The audit record for capturing this template's plan could not be saved; nothing was created. Retry."
+    ):
+        try:
+            # ONE unit of work for the WHOLE BATCH: every created work order, its
+            # operations, nest package, nests, material ties, the template's USE audit rows
+            # and every row the copies write commit together or not at all. A header without
+            # its nests is a plan nobody approved -- and three drafts of a five-draft batch
+            # is a form the planner has to reconcile by hand against the work order list.
+            #
+            # This is the use verb's ONLY atomic_transaction and it wraps the LOOP, never
+            # each copy: atomic_transaction is not re-entrant.
+            with atomic_transaction(db):
+                result = templates.use_template(
+                    db,
+                    template=template,
+                    quantity_ordered=(
+                        float(payload.quantity_ordered) if payload.quantity_ordered is not None else None
+                    ),
+                    due_date=payload.due_date,
+                    company_id=company_id,
+                    user_id=current_user.id,
+                    audit=audit,
+                    count=payload.count,
+                    unit_numbers=payload.unit_numbers,
+                )
+                new_work_order_ids = result.work_order_ids
+                # Read the skips off the result INSIDE the block: the objects survive the
+                # commit, but these lists are the only record of them outside the chain.
+                skipped_operations = list(result.skipped_operations)
+                skipped_material_allocations = list(result.skipped_allocations)
+        except IntegrityError as exc:
+            # Same handling and the same reasoning as the duplicate endpoint: a
+            # uniqueness/constraint fault must not surface as a 500 on a poisoned session,
+            # and the message deliberately does NOT say "retry" — only the work-order-number
+            # race is transient; the rest are properties of the source and fail identically
+            # every time.
+            logger.warning("Work order template use failed on a constraint error (template %s): %s", template_id, exc)
+            detail = (
+                "Could not create a work order from this template; a generated record conflicts with an "
+                "existing one. If it fails the same way again, the work order this template was saved from has "
+                "data that cannot be copied — check its nests and material ties."
             )
-            new_work_order_ids = result.work_order_ids
-            # Read the skips off the result INSIDE the block: the objects survive the
-            # commit, but these lists are the only record of them outside the chain.
-            skipped_operations = list(result.skipped_operations)
-            skipped_material_allocations = list(result.skipped_allocations)
-    except IntegrityError as exc:
-        # Same handling and the same reasoning as the duplicate endpoint: a
-        # uniqueness/constraint fault must not surface as a 500 on a poisoned session,
-        # and the message deliberately does NOT say "retry" — only the work-order-number
-        # race is transient; the rest are properties of the source and fail identically
-        # every time.
-        logger.warning("Work order template use failed on a constraint error (template %s): %s", template_id, exc)
-        detail = (
-            "Could not create a work order from this template; a generated record conflicts with an "
-            "existing one. If it fails the same way again, the work order this template was saved from has "
-            "data that cannot be copied — check its nests and material ties."
-        )
-        if payload.count > 1:
-            # Say it explicitly for a batch. Without this the planner has to guess
-            # whether the drafts before the failing one survived, and the safe guess
-            # (they did) is the wrong one -- they would then hunt for work orders that
-            # do not exist, or worse, not re-run the batch.
-            detail += " Nothing was created — the whole batch was rolled back."
-        raise HTTPException(status_code=409, detail=detail) from exc
+            if payload.count > 1:
+                # Say it explicitly for a batch. Without this the planner has to guess
+                # whether the drafts before the failing one survived, and the safe guess
+                # (they did) is the wrong one -- they would then hunt for work orders that
+                # do not exist, or worse, not re-run the batch.
+                detail += " Nothing was created — the whole batch was rolled back."
+            raise HTTPException(status_code=409, detail=detail) from exc
 
     # ONE query for the whole batch, not one per work order: this is the same eager-load
     # set the single-draft path used, and a per-id read would be the PERF-4 N+1 shape at
@@ -522,6 +602,94 @@ def use_work_order_template(
         skipped_operations=skipped_operations,
         skipped_material_allocations=skipped_material_allocations,
     )
+
+
+@router.post(
+    "/{template_id}/refresh",
+    response_model=WorkOrderTemplateResponse,
+    summary="Re-capture a template's stored plan from a live work order",
+)
+def refresh_work_order_template(
+    template_id: int,
+    payload: WorkOrderTemplateRefreshRequest,
+    current_user: User = Depends(require_role(TEMPLATE_ROLES)),
+    db: Session = Depends(get_db),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Replace the plan a template stores with a fresh capture of a live work order.
+
+    A template holds its own copy of a work order's plan, captured when it was saved, so
+    edits to that job do not reach it on their own. This verb is how a planner takes them
+    in on purpose: it re-reads ``work_order_id`` (default: the template's current source
+    work order) — header plan, operations and instructions, live laser nests, open
+    material ties — stores it as the template's plan, and points the template's
+    ``source_work_order_id`` at that work order. It is the ONLY verb that changes what a
+    template produces. The work order itself is not modified.
+
+    Body (all optional): ``work_order_id`` to capture from another job; ``reason``,
+    recorded on the audit row; ``expected_plan_captured_at``, the ``plan.plan_captured_at``
+    the caller last read — when given and the template has been refreshed since, the call
+    answers **409** and changes nothing. It is ignored while the template has no stored
+    plan yet (a template saved before plans were stored).
+
+    Writes a REQUIRED audit row (old and new capture time, source work order and counts,
+    plus the reason); if it cannot be written the refresh is rolled back and answers
+    **503**.
+
+    **404** when the template is not live in this company, or when the work order to
+    capture from is soft-deleted or not in this company (a deleted job cannot be
+    catalogued — the same rule as saving a template).
+    **409** on a stale ``expected_plan_captured_at``.
+    """
+    # Row-locked for the read-compare-write below, so two concurrent refreshes cannot
+    # both pass the compare-and-swap (Postgres; SQLite serialises writers anyway).
+    template = (
+        templates.live_templates_query(db, company_id)
+        .filter(WorkOrderTemplate.id == template_id)
+        .with_for_update()
+        .first()
+    )
+    if template is None:
+        raise HTTPException(status_code=404, detail="Work order template not found")
+
+    # The compare-and-swap applies only to a STORED plan. A legacy template whose plan is
+    # not stored yet has no capture time to compare against (its summary reports
+    # ``plan_captured_at: null``), and refusing every refresh of it would strand it.
+    if payload.expected_plan_captured_at is not None and template.plan_captured_at is not None:
+        stored = ensure_utc(template.plan_captured_at)
+        expected = ensure_utc(payload.expected_plan_captured_at)
+        if stored != expected:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Template '{template.name}' was refreshed by someone else since you loaded it. "
+                    "Reload it to see the plan it holds now, then refresh again if you still need to."
+                ),
+            )
+
+    source_id = payload.work_order_id if payload.work_order_id is not None else template.source_work_order_id
+    source = templates.resolve_catalogable_work_order(db, source_id, company_id)
+    if source is None:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Work order not found")
+
+    with required_audit(
+        db, "The audit record for this template refresh could not be saved; the template was not changed. Retry."
+    ):
+        with atomic_transaction(db):
+            templates.refresh_template(
+                db,
+                template=template,
+                source=source,
+                reason=payload.reason,
+                company_id=company_id,
+                audit=audit,
+            )
+
+    template = templates._live_template_or_404(db, template_id, company_id)
+    return _serialize(template, templates.summary_for_one(db, template, company_id))
 
 
 def _enrich(work_order, *, db: Session, company_id: int, viewer: User) -> None:

@@ -127,7 +127,7 @@ describe('WorkOrderTemplatesPanel: the deleted-source note points at the Deleted
     renderPanel({ canRestoreWorkOrders: false });
 
     const note = await screen.findByTestId('template-source-deleted-9');
-    expect(note).toHaveTextContent(/source work order was deleted/i);
+    expect(note).toHaveTextContent(/Saved from WO-20260420-007, since deleted/i);
     expect(within(note).queryByRole('link')).not.toBeInTheDocument();
   });
 
