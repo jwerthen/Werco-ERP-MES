@@ -390,9 +390,11 @@ def delete_work_order_template(
     and so is the source work order it pointed at.
 
     The name is released for reuse immediately — the unique index is partial
-    (``WHERE NOT is_deleted``). There is no restore verb on purpose: a template holds
-    no information that cannot be reproduced in one click by pressing "Save as
-    template" on the same work order again, because the plan was never stored in it.
+    (``WHERE NOT is_deleted``). There is no restore verb. The template holds a stored
+    plan captured at save or last refresh, so pressing "Save as template" on the same
+    work order again re-captures that work order's CURRENT plan, which may differ if the
+    job was edited since. If the source work order has been deleted, the stored plan
+    cannot be re-saved at all. Delete only a template you no longer want.
 
     **404** on a second delete, which is what makes the tombstone filter observable.
     """
