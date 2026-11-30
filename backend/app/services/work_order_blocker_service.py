@@ -589,12 +589,11 @@ class WorkOrderBlockerService:
                 #   it. Same carve-out ``shop_floor.resume_operation`` makes.
                 # * TERMINAL parent: a finished or cancelled job never returns to the board.
                 # * Predecessors incomplete: on a SEQUENCED routing this is any open
-                #   lower-sequence operation; on a POOLED work order it is still an open
-                #   lower-sequence operation at a DIFFERENT work center, or an ON_HOLD one
-                #   at any. So this genuinely tightens pooled work orders too -- that is
-                #   intended (the card it used to produce was refused on arrival), not a
-                #   side effect of 081. Laser nests are unaffected: the shared gate
-                #   short-circuits them to "not blocked".
+                #   lower-sequence operation (the card it used to produce was refused on
+                #   arrival). On a PARALLEL work order (sequential operations OFF) nothing
+                #   blocks, so this predecessor clause is never true there (the
+                #   DRAFT/terminal clauses still apply). Laser nests are unaffected: the
+                #   shared gate short-circuits them to "not blocked".
                 operation.status = OperationStatus.PENDING
             else:
                 operation.status = OperationStatus.READY

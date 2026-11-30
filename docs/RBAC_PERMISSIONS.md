@@ -460,8 +460,8 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 >   could stamp `actual_start` / `started_by`, move the work order to IN_PROGRESS, and write rows onto
 >   the tamper-evident chain from a page they were only meant to read. That gap predates this work; it
 >   was masked while the office path ran a **stricter** predecessor gate than the shop floor and so
->   refused nearly every operation such a user could reach. With same-work-center operations promoting
->   to READY together on a pooled work order (`docs/API.md` → Work Orders → "READY promotion: a sequenced ROUTING or a DISPATCH POOL"), the
+>   refused nearly every operation such a user could reach. With operations promoting
+>   to READY together on a non-sequenced work order (`docs/API.md` → Work Orders → "READY promotion: a sequenced ROUTING or a fully PARALLEL work order"), the
 >   operations a Viewer can reach are exactly the ones the gate no longer refuses, so the hole became
 >   reachable. The gate **matches its office twin** `…/operations/{id}/complete` —
 >   being able to start an operation but not complete it, or the reverse, is incoherent — which is why
@@ -963,9 +963,10 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > **403**. That is a display mismatch, not a bypass: the resolver performs no write and the verb
 > refuses. See `docs/API.md` → Scanner.
 
-> **Operation sequencing (pool vs routing) is an Edit-row capability — no new role, no new permission.**
+> **Operation sequencing (parallel vs routing) is an Edit-row capability — no new role, no new permission.**
 > `WorkOrder.sequential_operations` (migration `081`) decides whether a work order's operations are a
-> sequenced routing or a work-center dispatch pool. It is set on **create** (`POST /api/v1/work-orders/`,
+> sequenced routing or fully parallel (since 2026-11-30, owner decision: off means no operation waits on
+> an earlier one on any work center, even an ON_HOLD one — hold the work order to stop the job). It is set on **create** (`POST /api/v1/work-orders/`,
 > Work Orders **Create** row) and changed only through `PUT /api/v1/work-orders/{id}`, which already
 > carries `require_role([ADMIN, MANAGER, SUPERVISOR])` — the Work Orders **Edit** row above. Nothing was
 > added to the role matrix and no permission string was minted. Two properties matter for review rather
@@ -975,7 +976,7 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > so the rule change and every status it moved are attributable on the tamper-evident chain. Operators
 > gain and lose nothing: the setting changes which operations reach READY, and the shop-floor start /
 > complete verbs read the same resolved rule, so a hidden card and a refused badge scan agree. See
-> `docs/API.md` → Work Orders → "READY promotion: a sequenced ROUTING or a DISPATCH POOL".
+> `docs/API.md` → Work Orders → "READY promotion: a sequenced ROUTING or a fully PARALLEL work order".
 
 > **Unit # is an Edit-row field — no new role, no new permission, and it is deliberately ungated on
 > the floor screens.** `WorkOrder.unit_number` (migration `083`) is the build identity of a

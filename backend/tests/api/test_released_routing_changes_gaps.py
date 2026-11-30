@@ -1038,9 +1038,9 @@ class TestRestoreAsksTheWorkOrdersOwnGate:
         assert _rows(db_session, [op10, op20, op30]) == before
 
     def test_a_pooled_same_machine_step_does_not_block_so_the_restore_is_allowed(self, client, db_session, supervisor):
-        """On a POOLED work order the gate waives a same-work-center predecessor, so restoring
-        a step in front of running work at the SAME machine is allowed -- the routing verbs ask
-        the work order's own gate rather than a stricter copy of it."""
+        """With sequencing OFF the gate blocks nothing, so restoring a step in front of running
+        work at the SAME machine is allowed -- the routing verbs ask the work order's own gate
+        rather than a stricter copy of it."""
         wc = make_work_center(db_session)
         wo, (op10, op20) = make_routing(db_session, work_centers=[wc, wc], sequential=False, statuses=[READY, READY])
         headers = user_headers(supervisor)
@@ -1051,7 +1051,9 @@ class TestRestoreAsksTheWorkOrdersOwnGate:
         assert resp.status_code == 200, resp.text
         assert [r[0] for r in _rows(db_session, [op10, op20])] == [READY, IN_PROGRESS]
 
-    def test_a_pooled_step_at_another_machine_does_block(self, client, db_session, supervisor):
+    def test_a_parallel_step_at_another_machine_does_not_block_either(self, client, db_session, supervisor):
+        """Sequencing OFF is FULLY PARALLEL (owner decision 2026-11-30): no lower step blocks,
+        whatever its machine, so restoring one in front of running work elsewhere is allowed."""
         wcs = [make_work_center(db_session) for _ in range(2)]
         wo, (op10, op20) = make_routing(db_session, work_centers=wcs, sequential=False, statuses=[READY, PENDING])
         headers = user_headers(supervisor)
@@ -1059,8 +1061,8 @@ class TestRestoreAsksTheWorkOrdersOwnGate:
         add_entry(db_session, make_user(db_session), fresh(db_session, WorkOrderOperation, op20.id), open_entry=True)
         set_op(db_session, fresh(db_session, WorkOrderOperation, op20.id), status=IN_PROGRESS)
         resp = _unskip(client, db_session, op10, headers)
-        assert resp.status_code == 409 and "recorded work" in resp.json()["detail"]
-        assert [r[0] for r in _rows(db_session, [op10, op20])] == [SKIPPED, IN_PROGRESS]
+        assert resp.status_code == 200, resp.text
+        assert [r[0] for r in _rows(db_session, [op10, op20])] == [READY, IN_PROGRESS]
 
 
 class TestASkipFreesTheCapacityReservation:

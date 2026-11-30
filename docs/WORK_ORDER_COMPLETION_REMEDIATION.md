@@ -784,8 +784,11 @@ Findings: PERF-1, PERF-2, PERF-3, PERF-4, PERF-5.
 > behavior". **Amended 2026-08-14 (migration `081`):** `allow_same_work_center` is no longer a constant
 > at all — both the in-memory replica and the SQL twin now take it as a parameter, resolved per work
 > order from `WorkOrder.sequential_operations` by `work_order_allows_same_work_center`. The
-> exact-replica discipline is unchanged and now covers that parameter too. See `docs/API.md` →
-> Work Orders → "READY promotion: a sequenced ROUTING or a DISPATCH POOL".
+> exact-replica discipline is unchanged and now covers that parameter too. **Amended 2026-11-30:**
+> the resolver is now `work_order_runs_operations_in_parallel` and the parameter `parallel`
+> (keyword-only, required); with sequencing off no lower-sequence operation blocks at all — on any
+> work center, and not when it is ON_HOLD (the hold carve-out was removed). See `docs/API.md` → Work Orders → "READY promotion: a sequenced ROUTING or a
+> fully PARALLEL work order".
 >
 > **PERF-5 — `commit=False` atomicity fix + cache-invalidate-after-commit.** The four **live**
 > completion handlers — `clock_out` and `complete_operation` in `shop_floor.py`, `complete_work_order`

@@ -631,13 +631,11 @@ class TestASkippedStepProducesNothing:
     def test_both_predecessor_twins_treat_skipped_as_cleared(self, db_session, three_step):
         wo, (op10, op20, _) = three_step
         set_op(db_session, op10, status=SKIPPED)
-        assert not has_incomplete_predecessors(
-            db_session, wo.id, op20.sequence, op20.id, op20.work_center_id, allow_same_work_center=False
-        )
+        assert not has_incomplete_predecessors(db_session, wo.id, op20.sequence, op20.id, parallel=False)
         incomplete = [op for op in wo.operations if not is_operation_finished(op.status)]
-        assert not operation_blocked_by_incomplete_predecessors(op20, incomplete, allow_same_work_center=False)
+        assert not operation_blocked_by_incomplete_predecessors(op20, incomplete, parallel=False)
         # And the in-memory twin agrees even when handed the skipped row itself.
-        assert not operation_blocked_by_incomplete_predecessors(op20, list(wo.operations), allow_same_work_center=False)
+        assert not operation_blocked_by_incomplete_predecessors(op20, list(wo.operations), parallel=False)
         assert set(FINISHED_OPERATION_STATUSES) == {COMPLETE, SKIPPED}
 
     def test_a_skipped_step_is_not_an_obligation(self, db_session, three_step):
@@ -737,12 +735,14 @@ def test_audit_log_rows_are_tenant_tagged(client, db_session, supervisor, three_
 
 @pytest.mark.parametrize("predecessor_status", list(OperationStatus))
 @pytest.mark.parametrize("same_work_center", [True, False])
-@pytest.mark.parametrize("allow_same_work_center", [True, False])
-def test_the_predecessor_twins_agree_over_every_status(
-    db_session, predecessor_status, same_work_center, allow_same_work_center
-):
+@pytest.mark.parametrize("parallel", [True, False])
+def test_the_predecessor_twins_agree_over_every_status(db_session, predecessor_status, same_work_center, parallel):
     """``has_incomplete_predecessors`` (SQL) and its in-memory twin must answer identically,
-    SKIPPED included, over every predecessor status, both modes and both work-center shapes."""
+    SKIPPED included, over every predecessor status, both modes and both work-center shapes.
+
+    Under the fully-parallel rule (2026-11-30, revised) work center plays no role: a
+    parallel work order is blocked by NOTHING -- a held lower step included -- and a
+    sequenced one by any unfinished lower step (a held one only because it is unfinished)."""
     first = make_work_center(db_session)
     second = first if same_work_center else make_work_center(db_session)
     wo, (op10, op20) = make_routing(
@@ -753,16 +753,18 @@ def test_the_predecessor_twins_agree_over_every_status(
         wo.id,
         op20.sequence,
         op20.id,
-        op20.work_center_id,
-        allow_same_work_center=allow_same_work_center,
+        parallel=parallel,
     )
     incomplete = [op for op in (op10, op20) if not is_operation_finished(op.status)]
-    memory = operation_blocked_by_incomplete_predecessors(
-        op20, incomplete, allow_same_work_center=allow_same_work_center
-    )
+    memory = operation_blocked_by_incomplete_predecessors(op20, incomplete, parallel=parallel)
     assert sql == memory
     if predecessor_status in FINISHED_OPERATION_STATUSES:
-        assert sql is False
+        expected = False
+    elif parallel:
+        expected = False
+    else:
+        expected = True
+    assert sql is expected
 
 
 # --------------------------------------------------------------------------- review fixes (2026-11-25)
@@ -966,7 +968,7 @@ class TestAChangeMayNotReinterpretADeclaredShort:
     """Pooled work order, one machine, a component chain for part P: op10 COMPLETE at 8 good and
     2 declared short, op20 PENDING credited the 2 (component chains are always credited). Moving
     op20 -- or adding a P step -- in front of op10 would credit it nothing for units that no
-    longer exist; the same-work-center waiver on a pooled job means no other gate refuses it."""
+    longer exist; on a parallel job (sequencing OFF) nothing blocks, so no other gate refuses it."""
 
     def _chain(self, db_session):
         from tests.api.short_count_helpers import make_part

@@ -88,8 +88,8 @@ def is_laser_dispatch_work_order(work_order: Optional[WorkOrder]) -> bool:
     return wo_type_value == WorkOrderType.LASER_CUTTING.value
 
 
-def work_order_allows_same_work_center(work_order: Optional[WorkOrder]) -> bool:
-    """Is this work order a DISPATCH POOL (True) or a sequenced ROUTING (False)?
+def work_order_runs_operations_in_parallel(work_order: Optional[WorkOrder]) -> bool:
+    """Does this work order run its operations IN PARALLEL (True) or as a sequenced ROUTING (False)?
 
     THE one resolver for ``WorkOrder.sequential_operations`` (migration 081). Both
     predecessor gates read it and nothing else interprets the column, because the
@@ -98,23 +98,30 @@ def work_order_allows_same_work_center(work_order: Optional[WorkOrder]) -> bool:
     operation a badge can start must be visible. Two readings of this flag is exactly
     how those two rules would drift apart.
 
-    Returns the value the gates want as ``allow_same_work_center``:
+    Returns the value the gates want as ``parallel``:
 
-    * ``sequential_operations=True`` -> ``False``: operations sharing a work center DO
-      block each other, so a 4-operation weld assembly on one cell unlocks one step at
-      a time (the reported WO-20260807-006 behavior).
-    * ``sequential_operations=False`` -> ``True``: the pooled rule, unchanged -- the
-      18-item press-brake / weld-subassembly batch WOs and imported laser packages show
-      every item at once.
+    * ``sequential_operations=True`` -> ``False``: a sequenced routing -- every
+      lower-sequence operation must be FINISHED (COMPLETE or SKIPPED) first, whatever
+      its work center, so a 4-operation weld assembly on one cell unlocks one step at a
+      time (the reported WO-20260807-006 behavior).
+    * ``sequential_operations=False`` -> ``True``: FULLY PARALLEL, NO EXCEPTIONS (owner
+      decision 2026-11-30) -- no lower-sequence operation ever blocks any operation, on
+      ANY work center and in ANY status (ON_HOLD included), so every operation of the
+      work order is startable at once (a brake-and-roll set shows its plate-roll steps
+      beside its press-brake steps). A held operation stops only itself; to stop the
+      whole job, hold the WORK ORDER (``work_order_start_blocker`` refuses every start on
+      a DRAFT or ON_HOLD work order, independently of this flag). (Before 2026-11-30 OFF
+      only waived predecessors sharing the candidate's work center, and an ON_HOLD
+      predecessor still blocked everything -- both rules are gone.)
 
-    Defaults to POOLED (``True``) whenever the flag cannot be read -- a ``None`` work
-    order, or a row/stub predating the column. That is the pre-081 behavior every caller
-    had hard-coded, so an unresolvable work order can never silently TIGHTEN a gate and
-    strand work the floor was already allowed to start.
+    Defaults to PARALLEL (``True``) whenever the flag cannot be read -- a ``None`` work
+    order, or a row/stub predating the column -- so an unresolvable work order can never
+    silently TIGHTEN a gate and strand work the floor was already allowed to start.
 
     Laser WOs never reach a question this resolver can answer: ``is_laser_dispatch_work_order``
-    short-circuits above it at every seam and is strictly fuller (it drops predecessor
-    gating entirely, across work centers). The column is inert on those rows.
+    short-circuits above it at every seam and is its own rule there (it drops predecessor
+    gating entirely -- since 2026-11-30 the same gating as a parallel work order -- but it
+    ignores the flag's value and is exempt from the flip). The column is inert on those rows.
     """
     if work_order is None:
         return True
@@ -124,54 +131,44 @@ def work_order_allows_same_work_center(work_order: Optional[WorkOrder]) -> bool:
 def operation_blocked_by_incomplete_predecessors(
     candidate: WorkOrderOperation,
     incomplete_operations: Iterable[WorkOrderOperation],
-    allow_same_work_center: bool = True,
+    *,
+    parallel: bool,
 ) -> bool:
     """THE promotion gate, in memory: the same rule CLOCK-IN uses.
 
     Replicates ``has_incomplete_predecessors(db, wo_id, candidate.sequence,
-    current_operation_id=candidate.id, current_work_center_id=candidate.work_center_id,
-    allow_same_work_center=<same value>)`` EXACTLY -- "exists an op of THIS work order
-    with ``sequence < candidate.sequence`` AND ``status`` not FINISHED (COMPLETE or SKIPPED,
-    ``FINISHED_OPERATION_STATUSES``) AND ``id != candidate.id``" and, WHEN ``allow_same_work_center`` is True, additionally AND
-    (``work_center_id != candidate.work_center_id`` OR ``status == ON_HOLD``).
+    current_operation_id=candidate.id, parallel=<same value>)`` EXACTLY:
 
-    That last disjunct is the HOLD CARVE-OUT and it is load-bearing: a held predecessor
-    blocks from any work center, its own included, so a quality/material stop takes the
-    whole pool off the board instead of leaving 17 siblings startable around it. Keep
-    this branch and the SQL edited together -- "replicates EXACTLY" is a claim the
-    promotion rule and every clock-in gate both depend on.
+    * ``parallel`` True (sequential operations OFF): FULLY PARALLEL -- NOTHING blocks.
+      No lower-sequence operation, whatever its work center or status (ON_HOLD
+      included), ever blocks a candidate; the predicate returns False without looking.
+      A held operation stops only itself; stopping the whole job is a work-order hold.
+    * ``parallel`` False (a sequenced ROUTING): "exists an op of THIS work order with
+      ``sequence < candidate.sequence`` AND ``status`` not FINISHED (COMPLETE or SKIPPED,
+      ``FINISHED_OPERATION_STATUSES``) AND ``id != candidate.id``". A held predecessor
+      blocks here only because it is unfinished.
 
-    ``allow_same_work_center`` is NO LONGER A CONSTANT (081). Both this predicate and the
-    SQL twin are handed the value resolved by ``work_order_allows_same_work_center`` from
-    the work order's ``sequential_operations`` column -- by ``promote_ready_operations``
-    on the promotion side and by ``operation_action_gates.operation_blocked_by_predecessors``
-    on the clock-in/start/complete side. Both readings come from the SAME resolver and the
-    SAME work order, which is what keeps promotion and the action gates one rule; passing
-    a literal at a new call site is how they would drift apart again.
+    Work center plays no part in either twin. Keep this function and the SQL edited
+    together -- "replicates EXACTLY" is a claim the promotion rule and every clock-in
+    gate both depend on.
 
-    True (a DISPATCH POOL) is the historical behavior and stays the default here:
-    operations sharing a work center have always been legal to work in any order, and
-    promotion once used a STRICTER rule with no such allowance, so an operation could be
-    legal to clock into and yet never reach READY -- invisible, because the dispatch board
-    and kiosk surface READY work only (``dispatch_service.QUEUE_OPERATION_STATUSES``).
-    False (a sequenced ROUTING) is what a real route wants: a 4-operation weld assembly on
-    one cell unlocks one step at a time instead of offering all four at once.
-
-    The same-work-center allowance applies ONLY when the candidate actually has a work
-    center, because the query it mirrors applies its ``work_center_id !=
-    current_work_center_id`` filter only when ``current_work_center_id is not None``. A
-    work-center-less operation therefore keeps the strict gate rather than silently
-    exempting itself from every predecessor. In the mirror image -- a PREDECESSOR with no
-    work center -- this is deliberately one notch STRICTER than the SQL: three-valued
-    logic drops a ``NULL != :wc`` row from the COUNT, so the query would not let it block,
-    while here it does. ``WorkOrderOperation.work_center_id`` is ``nullable=False``, so no
-    persisted row can reach that difference; over-blocking (an op stays PENDING) is the
-    safe side of it if one ever does.
+    ``parallel`` is keyword-only and REQUIRED, so no caller silently picks a rule. Both
+    this predicate and the SQL twin are handed the value resolved by
+    ``work_order_runs_operations_in_parallel`` from the work order's
+    ``sequential_operations`` column -- by ``promote_ready_operations`` on the promotion
+    side and by ``operation_action_gates.operation_blocked_by_predecessors`` on the
+    clock-in/start/complete side. Both readings come from the SAME resolver and the SAME
+    work order, which is what keeps promotion and the action gates one rule. (A literal
+    ``parallel=False`` is passed only where a caller deliberately asks the strict routing
+    question -- see ``operations_worked_out_of_sequence`` and the demotion core.)
 
     ``incomplete_operations`` must be every not-FINISHED operation of the work order,
     materialized ONCE by the caller -- this predicate issues no query, which is what keeps
     ``release_next_ready_operation`` free of the PERF-4 N+1.
     """
+    if parallel:
+        # Fully parallel: nothing blocks (the SQL twin short-circuits identically).
+        return False
     for other in incomplete_operations:
         if other.id == candidate.id:
             continue
@@ -180,17 +177,6 @@ def operation_blocked_by_incomplete_predecessors(
         if is_operation_finished(other.status):
             # The SQL twin's ``status NOT IN (COMPLETE, SKIPPED)``: a finished op never blocks,
             # even when a caller's snapshot still carries it.
-            continue
-        if (
-            # 081: the waiver itself is now conditional. False == this WO is a sequenced
-            # routing, so a same-work-center predecessor blocks like any other and the
-            # rule collapses back to plain "every lower sequence must be COMPLETE".
-            allow_same_work_center
-            and candidate.work_center_id is not None
-            and other.work_center_id == candidate.work_center_id
-            # The hold carve-out: a held sibling is NOT waived, so it still blocks.
-            and other.status != OperationStatus.ON_HOLD
-        ):
             continue
         return True
     return False
@@ -396,35 +382,30 @@ def has_incomplete_predecessors(
     work_order_id: int,
     sequence: int,
     current_operation_id: Optional[int] = None,
-    current_work_center_id: Optional[int] = None,
-    allow_same_work_center: bool = False,
+    *,
+    parallel: bool,
 ) -> bool:
     """True when a lower-sequence operation of this WO is not FINISHED (and so blocks).
 
     FINISHED is COMPLETE or SKIPPED (``FINISHED_OPERATION_STATUSES``): a step skipped off a
     released job clears the gate exactly as a completed one does. Edited together with the
-    in-memory twin ``operation_blocked_by_incomplete_predecessors``.
+    in-memory twin ``operation_blocked_by_incomplete_predecessors``; the two replicate each
+    other EXACTLY.
 
-    ``allow_same_work_center`` waives the block for predecessors sitting at the SAME work
-    center as the candidate -- operations on one machine carry no process ordering among
-    themselves, so they are mutually startable. Since 081 it is resolved per work order by
-    ``work_order_allows_same_work_center`` (False on a sequenced routing) rather than
-    hard-coded True at the call site; the in-memory twin
-    ``operation_blocked_by_incomplete_predecessors`` takes the identical parameter and the
-    two must keep replicating each other exactly.
+    ``parallel`` (keyword-only, required) is resolved per work order by
+    ``work_order_runs_operations_in_parallel``. True (sequential operations OFF, owner
+    decision 2026-11-30): FULLY PARALLEL -- NOTHING blocks, held predecessors included;
+    returns False without querying. False (a sequenced routing): any unfinished
+    lower-sequence operation blocks (a held one because it is unfinished). Work center
+    plays no part.
 
-    THE HOLD CARVE-OUT: that waiver does NOT extend to an ``ON_HOLD`` predecessor. A hold
-    is a quality or material stop placed to keep the shop from building past a known
-    problem, so it must outrank the pooling convenience: while item 3 of a batch is held,
-    its 17 siblings stop being startable rather than staying on the board. An ON_HOLD op
-    therefore blocks from ANY work center, its own included.
-
-    That deliberately TIGHTENS clock-in as well, because this predicate is shared --
-    ``operation_action_gates.operation_blocked_by_predecessors`` (clock-in, shop-floor
-    start/complete, the scanner resolver) and the READY-promotion rule all read it, and a
-    hold that stopped the board but not the badge scanner would be no stop at all. It is
-    the intended behavior of the carve-out, not a side effect of it.
+    This predicate is shared: ``operation_action_gates.operation_blocked_by_predecessors``
+    (clock-in, shop-floor start/complete, the scanner resolver) reads it and the
+    READY-promotion rule reads its twin, so the board and the badge scanner agree.
     """
+    if parallel:
+        # Fully parallel: nothing blocks -- see the docstring. No query.
+        return False
     query = db.query(WorkOrderOperation).filter(
         and_(
             WorkOrderOperation.work_order_id == work_order_id,
@@ -434,14 +415,6 @@ def has_incomplete_predecessors(
     )
     if current_operation_id is not None:
         query = query.filter(WorkOrderOperation.id != current_operation_id)
-    if allow_same_work_center and current_work_center_id is not None:
-        # Waive the same-work-center block, EXCEPT for a held op -- see the docstring.
-        query = query.filter(
-            or_(
-                WorkOrderOperation.work_center_id != current_work_center_id,
-                WorkOrderOperation.status == OperationStatus.ON_HOLD,
-            )
-        )
     return query.count() > 0
 
 
@@ -466,33 +439,34 @@ def promote_ready_operations(
     first place, so resist re-inlining it.
 
     "Startable" is ``operation_blocked_by_incomplete_predecessors`` -- the SAME rule
-    clock-in enforces. Whether operations sharing a work center block each other is now
-    the work order's own ``sequential_operations`` setting, resolved ONCE per call through
-    ``work_order_allows_same_work_center`` (081) and handed to the gate:
+    clock-in enforces. Whether lower-sequence operations block at all is the work order's
+    own ``sequential_operations`` setting, resolved ONCE per call through
+    ``work_order_runs_operations_in_parallel`` (081) and handed to the gate:
 
-    * POOLED (the pre-081 rule, and what every pre-081 row backfilled to): they do not
-      block each other, so a work order carrying N unordered items at ONE work center
-      promotes all N instead of stranding N-1 in PENDING where no dispatch surface can
-      show them. Cross-work-center ordering still holds.
-    * SEQUENCED (the default for new work orders): they do block, so the route unlocks one
-      step at a time -- completing an operation is what promotes the next.
+    * PARALLEL (sequential operations OFF -- what every pre-081 row backfilled to): no
+      lower-sequence operation blocks, on ANY work center (owner decision 2026-11-30), so
+      every PENDING operation promotes at once -- a brake-and-roll set shows its roll steps
+      beside its brake steps. No exceptions: an ON_HOLD lower-sequence operation stops
+      only itself (holding the WORK ORDER is what stops the job).
+    * SEQUENCED (the default for new work orders): every lower-sequence operation must be
+      FINISHED, so the route unlocks one step at a time -- completing an operation is what
+      promotes the next.
 
-    Either way a routing whose steps each sit at a DIFFERENT work center promotes exactly
-    one op, which is why the two modes are indistinguishable on such a route.
-
-    Laser-nest WOs (``is_laser_dispatch_work_order``) keep their own, STRICTLY FULLER
-    exemption: they drop predecessor gating ENTIRELY, so every PENDING nest op promotes
-    even across work centers (a package's nests get spread over two lasers, which the
-    same-work-center allowance above would not cover), and a HELD nest does not block its
-    siblings. It also heals pre-existing laser WOs (imported before whole-package-ready)
-    whose nests 2+ are still PENDING. The two rules must not be collapsed into one.
+    Laser-nest WOs (``is_laser_dispatch_work_order``) keep their own exemption, a rule
+    above the flag that ignores its value: they drop predecessor gating ENTIRELY, so every PENDING nest op promotes
+    and a HELD nest does not block its siblings. Since 2026-11-30 the parallel rule above
+    gives the same promotion result on a non-laser work order, but the two are still
+    separate rules (laser short-circuits above the flag; the column is inert there). It
+    also heals pre-existing laser WOs (imported before
+    whole-package-ready) whose nests 2+ are still PENDING. The two rules must not be
+    collapsed into one.
 
     ``operations`` MUST be every operation of the work order (not just the PENDING
     ones): it supplies both the write set and the predecessor snapshot. It is
     materialized ONCE by the caller and the gate runs in memory over it, which is what
     keeps promotion free of the PERF-4 N+1 -- promoting N ops costs the caller the same
     single query as promoting one. The snapshot stays correct as promotions land: an op
-    flipped to READY is still not COMPLETE, so it keeps blocking its cross-work-center
+    flipped to READY is still not COMPLETE, so on a sequenced routing it keeps blocking its
     successors exactly as the query-backed gate would.
 
     Invariant 1: rows whose ``company_id`` disagrees with the work order's are dropped
@@ -549,19 +523,17 @@ def promote_ready_operations(
     else:
         # 081: resolved ONCE per call off the work order, never per candidate -- this is
         # the same bool operation_action_gates hands the SQL twin, so promotion and
-        # clock-in cannot disagree about whether this WO is a pool or a routing.
-        allow_same_work_center = work_order_allows_same_work_center(work_order)
+        # clock-in cannot disagree about whether this WO runs in parallel or is a routing.
+        parallel = work_order_runs_operations_in_parallel(work_order)
         incomplete = [op for op in scoped_ops if not is_operation_finished(op.status)]
         to_promote = [
             op
             for op in pending_ops
-            if not operation_blocked_by_incomplete_predecessors(
-                op, incomplete, allow_same_work_center=allow_same_work_center
-            )
+            if not operation_blocked_by_incomplete_predecessors(op, incomplete, parallel=parallel)
         ]
     if not to_promote:
         # The promotion list can legitimately be EMPTY (every PENDING op still blocked by
-        # an incomplete lower-sequence op at another work center).
+        # an incomplete lower-sequence op on a routing; never when parallel).
         return []
 
     if db is None:
@@ -630,7 +602,7 @@ def operations_worked_out_of_sequence(db: Session, work_order: WorkOrder) -> lis
 
     So the flip asks this question first and refuses with a 409 that NAMES the operations,
     instead of quietly bricking live work. Evaluated STRICTLY and unconditionally
-    (``allow_same_work_center=False``, never through ``work_order_allows_same_work_center``)
+    (``parallel=False``, never through ``work_order_runs_operations_in_parallel``)
     because it runs BEFORE the column is written: it asks what the NEW rule would do, not
     what the current one does.
 
@@ -656,7 +628,7 @@ def operations_worked_out_of_sequence(db: Session, work_order: WorkOrder) -> lis
         op
         for op in incomplete
         if _operation_has_been_worked(op, worked_operation_ids)
-        and operation_blocked_by_incomplete_predecessors(op, incomplete, allow_same_work_center=False)
+        and operation_blocked_by_incomplete_predecessors(op, incomplete, parallel=False)
     ]
 
 
@@ -676,7 +648,7 @@ def operations_worked_out_of_sequence(db: Session, work_order: WorkOrder) -> lis
 #                     ``reopen_operation`` (owner ruling 1): a COMPLETE operation an
 #                     over-count correction would leave short goes back to IN_PROGRESS, and
 #                     the un-worked READY operations it NOW blocks -- under the work order's
-#                     own rule (``work_order_allows_same_work_center``), and only those whose
+#                     own rule (``work_order_runs_operations_in_parallel``), and only those whose
 #                     block is that operation (``blocked_by``) -- return to PENDING. Reached
 #                     through ``reopen_completed_operation``. Also the routing-change verbs
 #                     (``routing_change_service``): restoring a SKIPPED step (``unskip``), adding
@@ -704,16 +676,16 @@ def _selected_for_demotion(
     operation: WorkOrderOperation,
     incomplete: list[WorkOrderOperation],
     *,
-    allow_same_work_center: bool = True,
+    parallel: bool,
     blocked_by: Optional[WorkOrderOperation] = None,
     already_blocked_ids: Optional[set[int]] = None,
 ) -> bool:
     """Does ``scope`` take this (READY, un-worked) operation off the board?"""
     if scope == "sequencing":
-        # The strict rule, unconditionally (allow_same_work_center=False): the lowest
-        # startable operation of the route stays READY, so the floor is never left with a
-        # work order it cannot start at all.
-        return operation_blocked_by_incomplete_predecessors(operation, incomplete, allow_same_work_center=False)
+        # The strict rule, unconditionally (parallel=False): the lowest startable operation
+        # of the route stays READY, so the floor is never left with a work order it cannot
+        # start at all.
+        return operation_blocked_by_incomplete_predecessors(operation, incomplete, parallel=False)
     if scope == "all_unworked":
         return True
     if scope == "blocked_by":
@@ -721,20 +693,16 @@ def _selected_for_demotion(
         # operation: without it in the incomplete set the gate would pass. An operation
         # some other incomplete predecessor already blocks is not this caller's business.
         assert blocked_by is not None  # guarded by demote_ready_operations
-        if not operation_blocked_by_incomplete_predecessors(
-            operation, incomplete, allow_same_work_center=allow_same_work_center
-        ):
+        # On a parallel work order nothing blocks, so a re-opened (now IN_PROGRESS)
+        # operation blocks nothing there and this scope demotes nothing.
+        if not operation_blocked_by_incomplete_predecessors(operation, incomplete, parallel=parallel):
             return False
         without = [other for other in incomplete if other.id != blocked_by.id]
-        return not operation_blocked_by_incomplete_predecessors(
-            operation, without, allow_same_work_center=allow_same_work_center
-        )
+        return not operation_blocked_by_incomplete_predecessors(operation, without, parallel=parallel)
     if scope == "newly_blocked":
         if operation.id in (already_blocked_ids or set()):
             return False
-        return operation_blocked_by_incomplete_predecessors(
-            operation, incomplete, allow_same_work_center=allow_same_work_center
-        )
+        return operation_blocked_by_incomplete_predecessors(operation, incomplete, parallel=parallel)
     raise ValueError(f"unknown demotion scope {scope!r}")  # pragma: no cover - guarded by the caller
 
 
@@ -747,14 +715,14 @@ def ready_operations_blocked_now(work_order: WorkOrder, operations: Iterable[Wor
     if is_laser_dispatch_work_order(work_order):
         return set()
     ops = [op for op in operations if op is not None]
-    allow_same_work_center = work_order_allows_same_work_center(work_order)
+    parallel = work_order_runs_operations_in_parallel(work_order)
     incomplete = [op for op in ops if not is_operation_finished(op.status)]
     return {
         op.id
         for op in ops
         if op.status == OperationStatus.READY
         and op.id is not None
-        and operation_blocked_by_incomplete_predecessors(op, incomplete, allow_same_work_center=allow_same_work_center)
+        and operation_blocked_by_incomplete_predecessors(op, incomplete, parallel=parallel)
     }
 
 
@@ -789,13 +757,15 @@ def demote_ready_operations(
     flag is inert there. The two DRAFT callers (resume-to-DRAFT, PUT to draft) pass
     ``False``: a DRAFT nest package must not leave READY nests on the floor's board either.
 
-    The ``"sequencing"`` scope is also a no-op on a POOLED work order: switching
+    The ``"sequencing"`` scope is also a no-op on a PARALLEL work order: switching
     sequencing OFF needs no demotion, promotion heals that direction by itself on the next
     reconciling read.
 
-    The ``"blocked_by"`` scope needs ``blocked_by`` (the re-opened operation, already
-    written back to a not-COMPLETE status) and evaluates the gate with the work order's
-    own ``work_order_allows_same_work_center`` value, resolved once here.
+    The ``"blocked_by"`` and ``"newly_blocked"`` scopes evaluate the gate with the work
+    order's own ``work_order_runs_operations_in_parallel`` value, resolved once here
+    (``"blocked_by"`` also needs the re-opened operation, already written back to a
+    not-COMPLETE status). On a parallel work order nothing blocks, so those scopes demote
+    nothing there.
 
     Returns the demoted operations WITH THEIR STATUS ALREADY WRITTEN, so the caller (which
     holds ``current_user`` and an ``AuditService``) can log a status change per row before
@@ -809,11 +779,11 @@ def demote_ready_operations(
         raise ValueError("the 'blocked_by' demotion scope needs the re-opened operation")
     if exempt_laser and is_laser_dispatch_work_order(work_order):
         return []
-    if scope == "sequencing" and work_order_allows_same_work_center(work_order):
+    if scope == "sequencing" and work_order_runs_operations_in_parallel(work_order):
         return []
-    allow_same_work_center = (
-        work_order_allows_same_work_center(work_order) if scope in ("blocked_by", "newly_blocked") else True
-    )
+    # "sequencing" asks the strict rule itself and "all_unworked" asks no rule, so the
+    # resolved value only matters to "blocked_by" / "newly_blocked".
+    parallel = work_order_runs_operations_in_parallel(work_order)
 
     # Invariant 1: scoped to the work order's OWN company_id, off the WO row the caller
     # already resolved tenant-scoped -- this both selects the rows to WRITE and supplies
@@ -841,7 +811,7 @@ def demote_ready_operations(
             scope,
             op,
             incomplete,
-            allow_same_work_center=allow_same_work_center,
+            parallel=parallel,
             blocked_by=blocked_by,
             already_blocked_ids=already_blocked_ids,
         ):
@@ -852,17 +822,17 @@ def demote_ready_operations(
 
 
 def demote_operations_for_sequencing(db: Session, work_order: WorkOrder) -> list[WorkOrderOperation]:
-    """READY -> PENDING for work the pooled rule promoted that a sequenced routing forbids.
+    """READY -> PENDING for work the parallel rule promoted that a sequenced routing forbids.
 
     A thin wrapper over :func:`demote_ready_operations` (scope ``"sequencing"``, laser
     pools exempt), kept so the ``PUT /work-orders/{id}`` flip's call site and every test
     pinning it stay byte-identical. Turning the flag on without this fixes only the NEXT
     work order, never the one being looked at.
 
-    Only demotes what the NEW rule actually blocks: the gate runs with
-    ``allow_same_work_center=False``, so the lowest startable operation of the route stays
-    READY and the floor is never left with a work order it cannot start at all. A pooled
-    work order is a no-op. Never touches worked operations -- see the core's docstring.
+    Only demotes what the NEW rule actually blocks: the gate runs with ``parallel=False``,
+    so the lowest startable operation of the route stays READY and the floor is never left
+    with a work order it cannot start at all. A parallel work order is a no-op. Never
+    touches worked operations -- see the core's docstring.
     """
     return demote_ready_operations(db, work_order, scope="sequencing")
 
@@ -1027,17 +997,17 @@ def release_next_ready_operation(
     """Promote EVERY PENDING op that is now startable to READY. Returns the lowest one.
 
     RUP-4: this is intentionally self-healing rather than strictly forward-only.
-    The shop-floor scan/complete path completes ops out of sequence within the same
-    work center (``allow_same_work_center=True``), which used to strand an
+    The shop-floor scan/complete path completes ops out of sequence on a parallel work
+    order (``parallel=True``), which used to strand an
     earlier-sequence PENDING op in PENDING forever (only ``release_first_ready_operation``
     at WO release would have promoted it). We scan every PENDING op on the WO in
     sequence order and promote the ones whose predecessor gate is satisfied,
     so single-op completions advance the route without depending on a read-time
     reconcile or a manual clock-in.
 
-    The rule itself lives in ``promote_ready_operations`` (one implementation, three
-    seams) -- including the same-work-center allowance, the ON_HOLD carve-out and the
-    strictly-fuller laser exemption. This function owns only the LOAD.
+    The rule itself lives in ``promote_ready_operations`` (one implementation, four
+    seams) -- including the fully-parallel (sequential-operations OFF) rule and the laser
+    exemption. This function owns only the LOAD.
 
     The session runs with ``autoflush=False``, so flush the just-completed
     operation's status first -- otherwise the load below would read its stale
@@ -1407,8 +1377,9 @@ def _skipped_line_item_target(work_order: WorkOrder, operations: Iterable[Any]) 
 #
 # Credit flows along CHAINS, by sequence (``operation_chain_key``): all operations of
 # one component part (always credited), and the work order's own whole-order
-# operations (credited only on a SEQUENCED work order -- on a pooled one they cannot
-# be told apart from same-target line items, so they get none). Laser dispatch pools
+# operations (credited only on a SEQUENCED work order -- on a parallel one, i.e.
+# sequential operations OFF, they cannot be told apart from same-target line items, so
+# they get none). Laser dispatch pools
 # and line items are singletons and never receive credit.
 # --------------------------------------------------------------------------- #
 
@@ -1465,13 +1436,18 @@ def chain_credit_enabled(work_order: Optional[WorkOrder], key: Optional[tuple]) 
 
     Component chains: always (a component part is a positive marker of one unit flow).
     The main chain: only on a SEQUENCED work order, read through THE one resolver
-    (``work_order_allows_same_work_center`` -> False). Singletons: never.
+    (``work_order_runs_operations_in_parallel`` -> False). Singletons: never.
+
+    Credit is about unit flow, not about the predecessor gate: a component chain stays
+    credited on a parallel work order (sequential operations OFF) even though its stages
+    may now be worked in any order; a write that would strand a completed stage is
+    refused by ``accounting_change_strands`` either way.
     """
     if key is None:
         return False
     if key[0] == "component":
         return True
-    return not work_order_allows_same_work_center(work_order)
+    return not work_order_runs_operations_in_parallel(work_order)
 
 
 @dataclass(frozen=True)
@@ -1501,7 +1477,7 @@ def stage_accounting(
 
     * ``chain_upstream(i)`` = SUM of ``quantity_short_declared`` over COMPLETE operations
       of the same chain with a LOWER sequence, when the chain is credited. There is
-      deliberately no same-work-center waiver: a chain is a unit flow.
+      deliberately no parallel (sequential-OFF) waiver: a chain is a unit flow.
     * ``feed_short(i)`` (main-chain operations of a credited main chain only): the units
       a component loss keeps from this assembly stage beyond its hard ceiling. A component
       chain's declared loss counts in assemblies as ``ceil(lost / qty_per)`` with
@@ -1596,16 +1572,16 @@ def stage_accounting(
 
 
 def uncredited_upstream_by_operation(work_order: WorkOrder, operations: Iterable[Any]) -> dict[int, float]:
-    """``{operation_id: units}`` an earlier whole-order operation of a POOLED work order declared short.
+    """``{operation_id: units}`` an earlier whole-order operation of a PARALLEL work order declared short.
 
-    The pooled main chain gets NO credit (owner decision: its same-target operations cannot
-    be told apart from line items). These figures change no accounting -- they exist so the
+    A parallel work order (sequential operations OFF) gives its main chain NO credit (owner
+    decision: its same-target operations cannot be told apart from line items). These figures change no accounting -- they exist so the
     floor is told NOT to report those units as scrap at a later stage it never received them
     at (that would double-count the loss and consume tied material for runs that never
     happened), and to ask a supervisor to turn on Sequential operations instead. Pure; empty
     on a sequenced or laser work order.
     """
-    if work_order is None or not work_order_allows_same_work_center(work_order):
+    if work_order is None or not work_order_runs_operations_in_parallel(work_order):
         return {}
     main_ops = [
         op for op in (operations or []) if op.id is not None and operation_chain_key(work_order, op) == MAIN_CHAIN_KEY
@@ -1639,8 +1615,8 @@ class OperationAccounting:
     chain_upstream: float = 0.0
     feed_short: float = 0.0
     # INFORMATIONAL only (no property reads it): units an earlier whole-order operation of a
-    # POOLED work order declared short. They never reached this operation either, but the
-    # pooled main chain gets no credit (owner decision), so the floor must be told NOT to
+    # PARALLEL work order (sequential operations OFF) declared short. They never reached this
+    # operation either, but that main chain gets no credit (owner decision), so the floor must be told NOT to
     # report them as scrap here. Filled by the read models and the close refusals, never by
     # ``operation_accounting`` (which reads no siblings on an uncredited chain).
     uncredited_upstream: float = 0.0
@@ -1711,7 +1687,7 @@ def operation_accounting(
 
     ``operations`` defaults to ``active_work_order_operations(work_order)``. A singleton or
     an uncredited chain never reads the sibling operations at all, so a laser pool or a
-    pooled work order costs no relationship load here.
+    parallel (sequential-OFF) work order costs no relationship load here.
     """
     target = operation_target_quantity(operation, work_order)
     good_value = _qty(operation.quantity_complete) if good is None else float(good)
@@ -1873,7 +1849,7 @@ def work_order_completion_bounds(
       component feed) are taken out; ``floor_loss`` = covered loss along the chain --
       a COMPLETE operation's declared short, an open operation's ``min(scrap,
       closing_short)``, plus feed into the last stage. On a credited (sequenced) main
-      chain the stages' losses are successive and SUM; on an uncredited (pooled) one each
+      chain the stages' losses are successive and SUM; on an uncredited (parallel) one each
       stage processes every unit independently, so the worst stage's loss is taken
       (summing would invent loss and let a smaller quantity through unscrapped).
     * Laser pools and line items whose targets sum to the order: ``deliverable`` =
@@ -2250,7 +2226,7 @@ def later_completed_chain_operation(
     The refusal behind re-opening a completed operation: a later stage of the same unit
     flow already completed with units that passed through it, so it has to be corrected
     first. Chain membership is ``operation_chain_key`` whether or not the chain is
-    credited -- a pooled whole-order chain still moves the same units. A singleton (line
+    credited -- an uncredited (parallel) whole-order chain still moves the same units. A singleton (line
     item, laser nest) has no later chain stage.
     """
     key = operation_chain_key(work_order, operation)
@@ -2413,8 +2389,8 @@ def routing_change_strands(
     # Credit flows BY SEQUENCE, so moving, adding or restoring an unfinished step in front of a
     # completed stage of its own chain that declared a short re-interprets that declaration --
     # the step would be credited nothing for units already declared lost upstream of where it
-    # now sits (and on a pooled work order the recorded-work gate waives a same-work-center
-    # predecessor, so nothing else refuses it). Only a NEW such position counts.
+    # now sits (and on a parallel work order the predecessor gate waives every predecessor,
+    # so nothing else refuses it). Only a NEW such position counts.
     already = _ahead_of_declared_short(work_order, ops)
     for op_id, (step, declaring) in sorted(
         _ahead_of_declared_short(work_order, proposed).items(),
@@ -2476,7 +2452,7 @@ def sequencing_flip_conflict(
       (an open one would have to account for units that never reached it; a completed one
       would become short) -- refused while any COMPLETE whole-order stage that has a later
       stage carries a declaration;
-    * turning it ON credits declarations stamped under the pooled rule, where a later stage
+    * turning it ON credits declarations stamped under the parallel rule, where a later stage
       had to cover the same loss itself -- refused once any later whole-order stage has
       already COMPLETED after the declaring one. Before that (the floor refused a stage that
       never received the units, and a supervisor turns sequencing on so it is credited) the
@@ -3074,8 +3050,10 @@ def _promote_stranded_ready_operations(db: Session, work_orders: Iterable[WorkOr
     ago must not have operations promoted onto the board. Every other non-terminal status
     promotes, which is exactly the set ``release_next_ready_operation`` already promotes
     on at operation completion (ON_HOLD included -- a held work order is not a terminal
-    one, and the operation-level ON_HOLD carve-out inside the gate still stops a held op's
-    successors from going anywhere).
+    one; its READY cards stay unstartable because ``work_order_start_blocker`` refuses
+    every start on a held work order. On a sequenced routing a held OPERATION still keeps
+    its successors PENDING because it is unfinished; on a parallel work order it stops
+    only itself).
 
     READ-SAFE. This runs from GET handlers whose reconcile guard catches only
     ``SQLAlchemyError``, so a stray exception here would 500 a board load. Each work order

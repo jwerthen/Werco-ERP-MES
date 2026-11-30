@@ -32,7 +32,7 @@ from app.services.work_order_state_service import (
     OperationAccounting,
     has_incomplete_predecessors,
     is_laser_dispatch_work_order,
-    work_order_allows_same_work_center,
+    work_order_runs_operations_in_parallel,
 )
 
 # Status lists used by the shop-floor handlers (verbatim).
@@ -276,7 +276,7 @@ def short_count_message(operation: WorkOrderOperation, acct: OperationAccounting
     if acct.upstream_short > 1e-9:
         message += f" ({_qty_text(acct.upstream_short)} never reached it — closed short upstream.)"
     if acct.uncredited_upstream > 1e-9:
-        # A POOLED work order: the whole-order chain gets no upstream credit (owner decision),
+        # A PARALLEL work order (sequential operations OFF): the whole-order chain gets no upstream credit (owner decision),
         # so the loss an earlier stage declared is counted against this one too. Scrapping it
         # here would record the same loss twice and consume tied material for runs that never
         # happened -- say so, and name the remedy (the audited sequencing flip credits it).
@@ -813,20 +813,19 @@ def operation_blocked_by_predecessors(db: Session, operation: WorkOrderOperation
 
     Laser-nest WOs are DISPATCH POOLS, not routings (see
     ``is_laser_dispatch_work_order``): their nest ops never predecessor-block each
-    other, even across work centers -- the same-work-center exemption below stops
-    helping the moment a package's nests are spread across two lasers. The
-    ``operation.work_order`` access is the relationship (already loaded at most
-    call sites; otherwise one cheap lazy load).
+    other at all -- not even a held nest blocks its siblings. It short-circuits above the
+    ``sequential_operations`` flag, which is inert on those rows. The ``operation.work_order`` access is the relationship
+    (already loaded at most call sites; otherwise one cheap lazy load).
 
-    ``allow_same_work_center`` is what lets operations on ONE machine be worked in
-    any order, and it is now also the READY-promotion rule, so the two cannot drift. It
-    is no longer a constant: ``work_order_allows_same_work_center`` resolves it per work
-    order from ``sequential_operations`` (081), so a sequenced routing blocks a
-    same-work-center predecessor here exactly as promotion refuses to promote past it. It
-    carries one carve-out that matters here: an **ON_HOLD** predecessor still blocks, its
-    own work center included (see ``has_incomplete_predecessors``). A held operation is a
-    quality/material stop, and it would be no stop at all if it took the pool off the
-    dispatch board while a badge scan could still start the siblings around it.
+    ``parallel`` is the READY-promotion rule too, so the two cannot drift:
+    ``work_order_runs_operations_in_parallel`` resolves it per work order from
+    ``sequential_operations`` (081). A sequenced routing (``parallel=False``) blocks on
+    any unfinished lower-sequence operation here exactly as promotion refuses to promote
+    past it; a parallel work order (sequential operations OFF, owner decision 2026-11-30)
+    lets every operation be worked in any order, on any work center, with NO exceptions:
+    an ON_HOLD lower-sequence operation stops only itself (see
+    ``has_incomplete_predecessors``). Stopping the whole job is a work-order hold, which
+    ``work_order_start_blocker`` enforces on every start independently of this gate.
     """
     if is_laser_dispatch_work_order(operation.work_order):
         return False
@@ -835,11 +834,9 @@ def operation_blocked_by_predecessors(db: Session, operation: WorkOrderOperation
         operation.work_order_id,
         operation.sequence,
         operation.id,
-        operation.work_center_id,
-        # 081: no longer hard-coded True. The SAME resolver promote_ready_operations
-        # uses, off the SAME work order, so a sequenced routing refuses the badge scan
-        # for exactly the operations it also keeps off the dispatch board.
-        allow_same_work_center=work_order_allows_same_work_center(operation.work_order),
+        # 081: the SAME resolver promote_ready_operations uses, off the SAME work order,
+        # so the badge scan is refused for exactly the operations the dispatch board hides.
+        parallel=work_order_runs_operations_in_parallel(operation.work_order),
     )
 
 

@@ -21,7 +21,7 @@ Rules every verb shares, decided here once:
   nests are managed by hold / the nest verbs, and the predecessor gates do not apply there);
 * a change may never put an un-finished step IN FRONT OF work already recorded, under the work
   order's own gate (``operation_blocked_by_incomplete_predecessors`` with the resolver's
-  ``allow_same_work_center`` -- the gate itself is asked, never a copy of it): that step would
+  ``parallel`` value -- the gate itself is asked, never a copy of it): that step would
   become an uncompletable predecessor of in-flight work, because every completion verb
   re-evaluates the gate at action time and no read path heals it;
 * a change may never strand another operation's short-count accounting
@@ -65,7 +65,7 @@ from app.services.work_order_state_service import (
     ready_operations_blocked_now,
     release_operation_schedule_reservation,
     routing_change_strands,
-    work_order_allows_same_work_center,
+    work_order_runs_operations_in_parallel,
 )
 
 # The required-audit 503 text every verb answers when its evidence cannot be written.
@@ -234,22 +234,20 @@ def _would_block_recorded_work(
 ) -> Optional[tuple[Any, WorkOrderOperation]]:
     """``(candidate, worked)`` when an un-finished candidate step would block an operation with recorded work.
 
-    Asks THE gate (the in-memory twin, with the work order's own ``allow_same_work_center``):
-    on a sequenced routing any lower sequence blocks; on a pooled one only a lower sequence at a
-    DIFFERENT work center (a new / restored / moved step is never ON_HOLD). ``candidates`` are the
+    Asks THE gate (the in-memory twin, with the work order's own ``parallel`` value): on a
+    sequenced routing any lower sequence blocks; on a parallel one (sequential operations OFF)
+    nothing blocks, so this never refuses on a parallel work order. ``candidates`` are the
     steps as the change would leave them (stand-ins carrying the new sequence); the worked
     operations are judged at their own, unchanged position.
     """
-    allow_same_work_center = work_order_allows_same_work_center(work_order)
+    parallel = work_order_runs_operations_in_parallel(work_order)
     candidate_list = [c for c in candidates if not is_operation_finished(c.status)]
     candidate_ids = {c.id for c in candidate_list}
     for worked in sorted(route, key=lambda op: (op.sequence or 0, op.id or 0)):
         if worked.id not in recorded_ids or worked.id in candidate_ids or is_operation_skipped(worked):
             continue
         for candidate in candidate_list:
-            if operation_blocked_by_incomplete_predecessors(
-                worked, [candidate], allow_same_work_center=allow_same_work_center
-            ):
+            if operation_blocked_by_incomplete_predecessors(worked, [candidate], parallel=parallel):
                 return candidate, worked
     return None
 
@@ -403,7 +401,7 @@ def unskip_operation(
     route = route_operations(db, work_order)
     # Add and resequence treat a skipped step's sequence as free (a replacement may take it), so
     # restoring the original must not put two live steps at one sequence: on a sequenced routing
-    # neither would block the other (both gates compare ``sequence <``), i.e. pooled behavior.
+    # neither would block the other (both gates compare ``sequence <``), i.e. parallel behavior.
     taken = next(
         (
             op

@@ -163,7 +163,7 @@ describe('api.listWorkOrderTemplates', () => {
     expect(row.plan.planned_runs_total).toBe(63);
     expect(row.plan.open_material_tie_count).toBe(2);
     expect(row.plan.work_centers).toEqual(['LASER-1', 'BRAKE-2']);
-    // false = a same-work-center dispatch POOL, not a missing value.
+    // false = a parallel dispatch POOL (any order), not a missing value.
     expect(row.plan.sequential_operations).toBe(false);
   });
 

@@ -18,13 +18,14 @@ Covers the ready-dispatch behavior on ``laser_cutting`` nest work orders:
     only the nests assigned to THAT work center when a package is spread
     across two work centers.
 
-Non-laser CROSS-work-center gating is pinned as a regression alongside each
-laser exemption so the dispatch-pool rule can never silently widen. Note what
-the pins are NOT: since the general promotion rule adopted clock-in's
-``allow_same_work_center=True`` semantics, ops sharing a work center promote
-together on EVERY work order. What still makes a laser WO special is that it
-drops cross-work-center gating too -- so every non-laser pin here uses a route
-whose steps sit at DIFFERENT work centers, or it would pin nothing.
+Non-laser gating is pinned as a regression alongside each laser exemption so the
+dispatch-pool rule can never silently widen. Since the fully-parallel rule
+(owner decision 2026-11-30) a non-laser work order with sequencing OFF drops
+predecessor gating entirely too -- every operation, any work center, a held
+predecessor included -- so the laser exemption is now distinguishable only
+from a SEQUENCED routing: every non-laser pin that means "this still gates"
+builds its work order with ``sequential_operations=True``, or it would pin
+nothing. What still makes a laser WO special is that it ignores the flag.
 
 Offline by contract: CNC-file packages (filename inference) and the PDF
 confirm-and-commit path (no extractor call) only; the AI extractor is patched
@@ -220,9 +221,9 @@ def make_routed_wo(
     rule -- what a laser nest package gets by type, and what a same-work-center batch WO
     gets by this flag -- so a pooled work order is the fixture the assertions describe,
     and it is the value every pre-081 row backfilled to. The sequenced-routing mode is
-    covered in ``test_sequential_operations.py``. Cross-work-center routes below behave
-    identically under either value, since the same-work-center waiver never applies to
-    them.
+    covered in ``test_sequential_operations.py``. Since the fully-parallel rule
+    (2026-11-30) the value matters on EVERY route -- with it False nothing gates at all --
+    so the tests below that pin non-laser gating pass ``sequential_operations=True``.
     """
     n = _next()
     part = Part(
@@ -451,8 +452,10 @@ class TestDispatchPoolGating:
         assert db_session.get(WorkOrder, child["id"]).status == WorkOrderStatus.IN_PROGRESS
 
     def test_non_laser_cross_wc_gating_unchanged(self, client, db_session):
-        """Regression: a production WO's op 2 on ANOTHER work center is still
-        predecessor-blocked on every path the laser exemption touched."""
+        """Regression: a SEQUENCED production WO's op 2 on ANOTHER work center is still
+        predecessor-blocked on every path the laser exemption touched. (With sequencing
+        OFF it would not be -- that is the fully-parallel rule, pinned in
+        ``test_sequential_operations.py``.)"""
         admin = make_user(db_session)
         operator = make_user(db_session, role=UserRole.OPERATOR)
         wc_a = make_laser_work_center(db_session)
@@ -461,6 +464,7 @@ class TestDispatchPoolGating:
             db_session,
             work_centers=[wc_a, wc_b],
             statuses=[OperationStatus.READY, OperationStatus.READY],
+            sequential_operations=True,
         )
         blocked_op = ops[1]
 
@@ -492,8 +496,8 @@ class TestDispatchPoolGating:
         verbs at 400 on a same-work-center operation.
 
         That pin was deliberately retired, not deleted: the office start/complete verbs used
-        to carry their own inline ``allow_same_work_center=False`` copy of the predecessor
-        gate while the shop-floor twins passed ``True``, so the office refused an operation
+        to carry their own inline strict copy of the predecessor gate while the shop-floor
+        twins pooled same-work-center operations, so the office refused an operation
         the floor would happily start. Both now route through the one shared predicate
         (``operation_action_gates.operation_blocked_by_predecessors``). This test pins the
         NEW contract -- office and floor give the same answer -- so a future divergence
@@ -526,7 +530,7 @@ class TestDispatchPoolGating:
         resp = client.put(f"/api/v1/shop-floor/operations/{floor_ops[1].id}/start", headers=headers_for(operator))
         assert resp.status_code == status.HTTP_200_OK, resp.text
 
-    def test_office_complete_allows_same_work_center_out_of_sequence(self, client, db_session):
+    def test_office_complete_allows_out_of_sequence_when_sequencing_is_off(self, client, db_session):
         """The office COMPLETE verb's half of the same contract."""
         admin = make_user(db_session)
         wc = make_laser_work_center(db_session)
@@ -548,11 +552,8 @@ class TestDispatchPoolGating:
         assert db_session.get(WorkOrderOperation, ops[0].id).status == OperationStatus.READY
 
     def test_office_verbs_still_block_across_work_centers(self, client, db_session):
-        """The cross-work-center gate is untouched on BOTH office verbs.
-
-        This is the half of the old pin that still means something: routing the office
-        verbs through the shared predicate widened the same-work-center case ONLY.
-        """
+        """On a SEQUENCED routing the cross-work-center gate holds on BOTH office verbs --
+        the shared predicate gives the office exactly the floor's answer."""
         admin = make_user(db_session)
         wc_a = make_laser_work_center(db_session)
         wc_b = make_laser_work_center(db_session)
@@ -560,6 +561,7 @@ class TestDispatchPoolGating:
             db_session,
             work_centers=[wc_a, wc_b],
             statuses=[OperationStatus.READY, OperationStatus.READY],
+            sequential_operations=True,
         )
         blocked_op = ops[1]
 
@@ -847,17 +849,16 @@ class TestFloorCompletionNeedsLaborEvidence:
 
 
 # --------------------------------------------------------------------------- #
-# The hold carve-out: an ON_HOLD predecessor blocks its own work center too
+# A held predecessor: blocks on a sequenced routing, never with sequencing OFF
 # --------------------------------------------------------------------------- #
-class TestHeldPredecessorBlocksThePool:
-    """A quality/material hold outranks the same-work-center pooling exemption.
-
-    Without the carve-out, holding item 3 of an 18-item batch would leave the other 17 on
-    the dispatch board and clock-in-able -- the shop would keep building past the exact
-    problem the hold was placed to stop.
+class TestHeldPredecessorUnderEachMode:
+    """With sequencing OFF a held operation stops ONLY ITSELF (owner decision 2026-11-30:
+    "nothing blocks" -- the old same-work-center hold carve-out is gone). Stopping the
+    whole job is a WORK-ORDER hold. On a sequenced routing a held predecessor still blocks
+    every later step, from any work center, because it is unfinished.
     """
 
-    def test_a_held_op_blocks_its_same_work_center_siblings_from_promoting(self, db_session):
+    def test_off_a_held_op_does_not_block_its_same_work_center_siblings_from_promoting(self, db_session):
         wc = make_laser_work_center(db_session)
         wo, ops = make_routed_wo(
             db_session,
@@ -868,18 +869,15 @@ class TestHeldPredecessorBlocksThePool:
         promoted = release_next_ready_operation(db_session, wo, ops[0])
         db_session.commit()
 
-        assert promoted is None, "a held predecessor blocks promotion at its OWN work center"
+        assert promoted is not None and promoted.id == ops[1].id
         db_session.expire_all()
+        assert db_session.get(WorkOrderOperation, ops[0].id).status == OperationStatus.ON_HOLD
         for op in ops[1:]:
-            assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.PENDING
-            assert _ready_events(db_session, op.id) == []
+            assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.READY
+            assert len(_ready_events(db_session, op.id)) == 1
 
-    def test_a_held_op_blocks_its_same_work_center_siblings_from_clocking_in(self, client, db_session):
-        """The carve-out reaches clock-in too -- deliberately, since the predicate is shared.
-
-        A hold that took the pool off the board but still let a badge scan start a sibling
-        would not be a stop at all.
-        """
+    def test_off_a_held_op_does_not_block_its_siblings_from_clocking_in(self, client, db_session):
+        """The predicate is shared, so clock-in agrees with promotion."""
         operator = make_user(db_session, role=UserRole.OPERATOR)
         wc = make_laser_work_center(db_session)
         wo, ops = make_routed_wo(
@@ -889,24 +887,48 @@ class TestHeldPredecessorBlocksThePool:
         )
 
         resp = _clock_in(client, operator, wo_id=wo.id, op=ops[1])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+
+    def test_sequenced_a_held_op_blocks_its_same_work_center_siblings(self, client, db_session):
+        """THE CONTROL: on a sequenced routing the held step blocks promotion and clock-in."""
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        wc = make_laser_work_center(db_session)
+        wo, ops = make_routed_wo(
+            db_session,
+            work_centers=[wc, wc, wc],
+            statuses=[OperationStatus.ON_HOLD, OperationStatus.PENDING, OperationStatus.READY],
+            sequential_operations=True,
+        )
+
+        promoted = release_next_ready_operation(db_session, wo, ops[0])
+        db_session.commit()
+        assert promoted is None
+        db_session.expire_all()
+        assert db_session.get(WorkOrderOperation, ops[1].id).status == OperationStatus.PENDING
+        assert _ready_events(db_session, ops[1].id) == []
+
+        resp = _clock_in(client, operator, wo_id=wo.id, op=ops[2])  # a stale READY row
         assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.text
         assert resp.json()["detail"] == "Previous operations must be completed first"
 
-    def test_clearing_the_hold_lets_the_siblings_promote(self, db_session):
-        """Once the hold is lifted the pool is startable again.
+    def test_finishing_the_held_step_lets_the_next_step_promote(self, db_session):
+        """Sequenced routing: once the held step is FINISHED, the next lifecycle event
+        promotes the next step -- and only that one.
 
-        Note what this does NOT assert: resuming an operation does not itself re-run
-        promotion (neither resume path calls a release helper), so the siblings flip on the
-        next lifecycle event rather than the instant the hold clears.
+        A held predecessor blocks on a sequenced routing simply because it is unfinished, so
+        lifting the hold back to READY changes nothing; completing it is what unlocks the
+        route. (On a parallel work order nothing blocks in the first place -- see
+        ``TestHeldPredecessorUnderEachMode`` -- so there is no "clearing" to test there.)
         """
         wc = make_laser_work_center(db_session)
         wo, ops = make_routed_wo(
             db_session,
             work_centers=[wc, wc, wc],
             statuses=[OperationStatus.ON_HOLD, OperationStatus.PENDING, OperationStatus.PENDING],
+            sequential_operations=True,
         )
 
-        ops[0].status = OperationStatus.READY  # the resume paths' "previous state"
+        ops[0].status = OperationStatus.COMPLETE
         db_session.commit()
 
         promoted = release_next_ready_operation(db_session, wo, ops[0])
@@ -914,23 +936,29 @@ class TestHeldPredecessorBlocksThePool:
 
         assert promoted is not None and promoted.id == ops[1].id
         db_session.expire_all()
-        for op in ops[1:]:
-            assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.READY
+        assert db_session.get(WorkOrderOperation, ops[1].id).status == OperationStatus.READY
+        assert db_session.get(WorkOrderOperation, ops[2].id).status == OperationStatus.PENDING
 
-    def test_a_held_op_at_another_work_center_still_blocks(self, db_session):
-        """Regression: the cross-work-center block was never conditional on status."""
+    @pytest.mark.parametrize("sequential", [True, False], ids=["sequenced", "parallel"])
+    def test_a_held_op_at_another_work_center(self, db_session, sequential):
+        """Sequenced: blocks (unfinished). Parallel: blocks nothing."""
         wo, ops = make_routed_wo(
             db_session,
             work_centers=[make_laser_work_center(db_session), make_laser_work_center(db_session)],
             statuses=[OperationStatus.ON_HOLD, OperationStatus.PENDING],
+            sequential_operations=sequential,
         )
 
         promoted = release_next_ready_operation(db_session, wo, ops[0])
         db_session.commit()
 
-        assert promoted is None
         db_session.expire_all()
-        assert db_session.get(WorkOrderOperation, ops[1].id).status == OperationStatus.PENDING
+        if sequential:
+            assert promoted is None
+            assert db_session.get(WorkOrderOperation, ops[1].id).status == OperationStatus.PENDING
+        else:
+            assert promoted is not None and promoted.id == ops[1].id
+            assert db_session.get(WorkOrderOperation, ops[1].id).status == OperationStatus.READY
 
 
 class TestHeldNestDoesNotBlockItsSiblings:
@@ -939,16 +967,14 @@ class TestHeldNestDoesNotBlockItsSiblings:
     An operator held one nest of a live laser job by accident and it disappeared
     from every shop-floor screen (ON_HOLD is not a queue status). The question
     that mattered next was whether the REST of the package stalled with it: on a
-    conventional routing it would, because the hold carve-out in
-    ``has_incomplete_predecessors`` makes a held predecessor block its own work
-    center too.
+    sequenced routing it would, because a held predecessor is unfinished.
 
     It does NOT stall, and the reason is ordering:
     ``operation_action_gates.operation_blocked_by_predecessors`` returns False
-    for a laser WO BEFORE ``has_incomplete_predecessors`` (and therefore the hold
-    carve-out) is ever reached, and ``promote_ready_operations`` takes the laser
-    branch before the predecessor filter. The exemption is strictly fuller than
-    the same-work-center allowance and must not be collapsed into it; these tests
+    for a laser WO BEFORE ``has_incomplete_predecessors`` is ever reached, and
+    ``promote_ready_operations`` takes the laser branch before the predecessor
+    filter -- whatever the work order's ``sequential_operations`` flag says. The
+    exemption ignores the flag and must not be collapsed into it; these tests
     pin the consequence so a future "simplification" of either branch shows up as
     a failure here rather than as a stalled package on the floor.
     """
@@ -988,8 +1014,8 @@ class TestHeldNestDoesNotBlockItsSiblings:
     def test_a_held_nest_at_another_laser_does_not_block_either(self, db_session):
         """A package spread across two lasers: still no stall.
 
-        The same-work-center allowance would not cover this case even without the
-        hold; the laser exemption is what does.
+        The laser exemption covers this case whatever the flag says. A non-laser work
+        order with sequencing ON would block here.
         """
         wo, ops = make_laser_pool_wo(
             db_session,
@@ -1052,13 +1078,12 @@ class TestPromotionHealing:
             assert len(_ready_events(db_session, op.id)) == 1
 
     def test_release_first_ready_non_laser_promotes_only_first(self, db_session):
-        """A conventional ROUTING -- one op per work center -- still promotes exactly one.
+        """A SEQUENCED ROUTING -- one op per work center -- still promotes exactly one.
 
         This is the regression pin for the laser exemption's remaining edge. Since the
-        general promotion rule adopted clock-in's ``allow_same_work_center=True``
-        semantics, same-work-center ops promote together everywhere; what still separates
-        a laser WO is that it drops CROSS-work-center gating too. So the pin has to be a
-        cross-work-center route, or it pins nothing.
+        fully-parallel rule (2026-11-30) a non-laser work order with sequencing OFF
+        promotes everything; what still separates a laser WO is that it ignores the flag.
+        So the pin has to be a sequenced routing, or it pins nothing.
         """
         admin = make_user(db_session)
         wo, ops = make_routed_wo(
@@ -1069,6 +1094,7 @@ class TestPromotionHealing:
                 make_laser_work_center(db_session),
             ],
             statuses=[OperationStatus.PENDING, OperationStatus.PENDING, OperationStatus.PENDING],
+            sequential_operations=True,
         )
 
         promoted = release_first_ready_operation(wo, db_session, user_id=admin.id)
@@ -1086,8 +1112,8 @@ class TestPromotionHealing:
         """The general rule: unordered items at ONE work center all become READY.
 
         The motivating record is a batch WO carrying ~18 press-brake items as one
-        operation each on one machine. Clock-in always allowed any of them
-        (``allow_same_work_center=True``); only the promotion rule disagreed, so 17 of 18
+        operation each on one machine. Clock-in always allowed any of them (the pooled
+        rule); only the promotion rule disagreed, so 17 of 18
         never reached READY and the dispatch board / kiosk (READY-only) never showed them.
         This is NOT the laser exemption -- see the cross-work-center pin above, which
         still promotes exactly one.
@@ -1109,10 +1135,12 @@ class TestPromotionHealing:
             assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.READY
             assert len(_ready_events(db_session, op.id)) == 1
 
-    def test_release_first_ready_mixed_route_promotes_only_the_first_cell(self, db_session):
+    def test_release_first_ready_mixed_route_promotes_every_op_when_sequencing_is_off(self, db_session):
         """Mixed route: two ops share a work center, a third sits downstream elsewhere.
 
-        Cross-work-center ordering is PRESERVED -- the downstream op waits.
+        With sequencing OFF the route is FULLY PARALLEL (2026-11-30) -- the downstream op
+        does not wait for the lower-sequence cell either. (The sequenced twin is the
+        cross-work-center pin above.)
         """
         admin = make_user(db_session)
         cell = make_laser_work_center(db_session)
@@ -1127,12 +1155,9 @@ class TestPromotionHealing:
         db_session.commit()
 
         db_session.expire_all()
-        assert db_session.get(WorkOrderOperation, ops[0].id).status == OperationStatus.READY
-        assert db_session.get(WorkOrderOperation, ops[1].id).status == OperationStatus.READY
-        assert (
-            db_session.get(WorkOrderOperation, ops[2].id).status == OperationStatus.PENDING
-        ), "an op at a DIFFERENT work center still waits for the lower-sequence ops"
-        assert _ready_events(db_session, ops[2].id) == []
+        for op in ops:
+            assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.READY
+            assert len(_ready_events(db_session, op.id)) == 1
 
     def test_release_next_ready_promotes_all_pending_on_laser_wo(self, db_session):
         """Healing path: a pre-change laser WO (nests 2-3 stranded PENDING) is
@@ -1155,7 +1180,7 @@ class TestPromotionHealing:
         assert len(_ready_events(db_session, ops[2].id)) == 1
 
     def test_release_next_ready_non_laser_promotes_next_in_sequence_only(self, db_session):
-        """Cross-work-center route: only the next op promotes (laser would promote all)."""
+        """Sequenced cross-work-center route: only the next op promotes (laser would promote all)."""
         wo, ops = make_routed_wo(
             db_session,
             work_centers=[
@@ -1164,6 +1189,7 @@ class TestPromotionHealing:
                 make_laser_work_center(db_session),
             ],
             statuses=[OperationStatus.COMPLETE, OperationStatus.PENDING, OperationStatus.PENDING],
+            sequential_operations=True,
         )
 
         promoted = release_next_ready_operation(db_session, wo, ops[0])
@@ -1203,7 +1229,7 @@ class TestPromotionHealing:
             assert len(_ready_events(db_session, healed["id"])) == 1
 
     def test_non_laser_completion_promotes_only_next(self, client, db_session):
-        """End-to-end cross-work-center route: completing op1 promotes op2 only."""
+        """End-to-end sequenced cross-work-center route: completing op1 promotes op2 only."""
         admin = make_user(db_session)
         wo, ops = make_routed_wo(
             db_session,
@@ -1213,6 +1239,7 @@ class TestPromotionHealing:
                 make_laser_work_center(db_session),
             ],
             statuses=[OperationStatus.READY, OperationStatus.PENDING, OperationStatus.PENDING],
+            sequential_operations=True,
         )
 
         resp = client.post(

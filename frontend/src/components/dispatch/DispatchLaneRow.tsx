@@ -45,7 +45,7 @@ const MODE_LABEL: Record<DispatchLaneMode, string> = { routing: 'Routing', pool:
 
 const MODE_TITLE: Record<DispatchLaneMode, string> = {
   routing: 'Sequenced routing — operations run in routing order (read-only here).',
-  pool: 'Dispatch pool — operations sharing a machine can run in any order; set it when expanded.',
+  pool: 'Dispatch pool — operations can run in any order; set it when expanded.',
   laser: 'Laser nest package — nests run in any order; set it when expanded.',
 };
 

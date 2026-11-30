@@ -4453,10 +4453,12 @@ def update_work_order(
     flag would be inert), and **409** when any operation the sequenced rule would block
     has already been worked -- naming those operations, because every completion verb
     re-checks the gate at action time and they would otherwise become uncompletable.
-    Both refusals run before any field is written. On success, operations the pooled
+    Both refusals run before any field is written. On success, operations the parallel
     rule had promoted but the sequenced rule forbids are returned READY -> PENDING, one
     audited status change each; operations anyone has worked are never touched. Turning
-    it OFF needs no repair -- the next reconciling read re-promotes the pool.
+    it OFF (fully parallel: any operation, any work center, any order; no earlier
+    operation ever blocks, a held one included) needs no repair -- the next reconciling read promotes every
+    operation the parallel rule no longer blocks.
 
     Lowering ``quantity_ordered`` below the good + scrap a whole-order operation has already
     accounted for is refused **409** naming the operation: lower the order only by units no
@@ -4653,8 +4655,8 @@ def update_work_order(
                 )
 
     # 081: remember which way sequencing moved BEFORE the setattr loop overwrites it.
-    # Only pooled -> sequenced needs repair; the other direction heals itself, because
-    # promotion is forward-only and the next reconciling read re-promotes the pool.
+    # Only parallel -> sequenced needs repair; the other direction heals itself, because
+    # promotion is forward-only and the next reconciling read promotes what is now unblocked.
     sequencing_turned_on = (
         "sequential_operations" in update_data
         and bool(update_data["sequential_operations"])
@@ -4740,7 +4742,7 @@ def update_work_order(
     )
 
     # Turning sequencing ON must fix THIS work order, not just the next one. Every
-    # promotion seam is forward-only, so operations the pooled rule already promoted
+    # promotion seam is forward-only, so operations the parallel rule already promoted
     # would otherwise sit READY on the dispatch board and the kiosk under a rule that
     # forbids them. Never touches worked operations -- see the helper's docstring.
     demoted_operations = demote_operations_for_sequencing(db, work_order) if sequencing_turned_on else []
@@ -6360,8 +6362,8 @@ def add_operation(
     (**503**, nothing saved, when it cannot be), a standing API token is refused **403**, and the
     new step's ``sequence`` may not collide with a step that is not skipped (**409**), nor sit in
     front of a step that already has recorded work under the work order's own predecessor rule
-    (**409** -- on a sequenced routing any lower sequence; on a pooled one a lower sequence at a
-    different work center), nor strand a short-count close (**409**). Un-worked READY steps the
+    (**409** -- on a sequenced routing any lower sequence; never on a work order with sequential
+    operations OFF, where nothing blocks), nor strand a short-count close (**409**). Un-worked READY steps the
     new one now blocks go back to PENDING (audited); the new step itself becomes READY when its
     predecessors are finished. **404** for a missing or deleted work order or another company's
     work center; **409** for a complete / closed / cancelled work order; **400** for a laser
@@ -7279,7 +7281,7 @@ def start_operation(
     # included. That was always wrong (starting an operation stamps actual_start /
     # started_by, moves the work order to IN_PROGRESS and writes the tamper-evident
     # chain), but it was masked while the predecessor gate refused nearly every
-    # operation a read-only user could reach. With same-work-center operations now
+    # operation a read-only user could reach. With non-sequenced operations now
     # promoting together, the ops a Viewer can reach are exactly the ones the gate
     # no longer refuses, so the hole became reachable.
     #
@@ -7309,11 +7311,11 @@ def start_operation(
     complete / closed / cancelled; **409** when the operation itself is on hold --
     starting does not lift a hold.
 
-    Predecessor gate: refused **400** ("Previous operations must be completed first")
-    while a lower-sequence operation of the same work order is incomplete. Operations
-    sharing the candidate's **work center** do not block it -- the same rule clock-in
-    enforces -- except when such a predecessor is **ON_HOLD**, which blocks from any work
-    center. Laser dispatch-pool work orders are exempt from the gate entirely.
+    Predecessor gate (the same rule clock-in enforces): on a work order with sequential
+    operations ON, refused **400** ("Previous operations must be completed first") while a
+    lower-sequence operation of the same work order is unfinished. With sequential
+    operations OFF (fully parallel) no earlier operation ever blocks, a held one included.
+    Laser dispatch-pool work orders are exempt from the gate entirely.
     """
     # Row-locked before the predecessor gate is read (lock_operation_for_start): a concurrent
     # routing change cannot put an unfinished step in front of the start it judged.
@@ -7354,10 +7356,10 @@ def start_operation(
         raise HTTPException(status_code=409, detail=MSG_OPERATION_ON_HOLD_NO_START)
 
     # One predicate, shared with the shop floor, so this gate cannot drift again.
-    # It used to be an inline copy passing allow_same_work_center=False while the
+    # It used to be an inline copy with no same-work-center waiver while the
     # shop-floor twin passed True, which meant the office refused an operation the
     # floor would happily start -- invisible while both surfaces only ever showed
-    # one READY operation, and immediately contradictory once same-work-center
+    # one READY operation, and immediately contradictory once non-sequenced
     # operations began promoting together. (The laser dispatch-pool exemption
     # lives inside the predicate too.)
     if operation_blocked_by_predecessors(db, operation):
@@ -7484,8 +7486,8 @@ def complete_operation(
     declared on ``quantity_short_declared``.
 
     Refused before any write, in order: non-finite quantity **400**; terminal work order **409**;
-    predecessors incomplete **400** (same-work-center predecessors don't block on a pooled work
-    order unless **ON_HOLD**; laser pools are exempt); bad ``quantity_complete`` / missing target
+    predecessors incomplete **400** (sequenced routings only: with sequential operations OFF no
+    earlier operation ever blocks, a held one included; laser pools are exempt); bad ``quantity_complete`` / missing target
     **400**; already complete **400**; operation ON_HOLD **409** (other non-startable status
     **400**); a READY operation under a **draft** / **on-hold** work order **409** (completing it
     starts it); negative scrap **400**; a scrap rise by an API token **403** (owner decision

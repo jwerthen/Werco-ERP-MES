@@ -92,7 +92,7 @@ const NEST_TEMPLATE = makeTemplate({
     source_work_order_number: 'WO-20260601-011',
     source_status: 'in_progress',
     work_order_type: 'laser_cutting',
-    // false = a same-work-center dispatch POOL, which the card has to disclose.
+    // false = a parallel dispatch POOL, which the card has to disclose.
     sequential_operations: false,
     operation_count: 21,
     nest_count: 21,
@@ -180,7 +180,7 @@ describe('WorkOrderTemplatesPanel: the catalog', () => {
 
     const nestRow = rowFor('Miratech nest group');
     expect(within(nestRow).getByText('Nest group')).toBeInTheDocument();
-    // `sequential_operations === false` is a same-work-center dispatch pool, and
+    // `sequential_operations === false` is a parallel dispatch pool, and
     // the copy carries the setting — so it belongs on the card a planner picks from.
     expect(within(nestRow).getByText('Pool')).toBeInTheDocument();
 

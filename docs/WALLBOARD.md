@@ -507,7 +507,7 @@ crowd actionable work off the top of the board.
     product explains the reversion). Both disappear the day work orders carry a **pool type**: one
     positive marker would replace all four guards. **`WorkOrder.sequential_operations` (migration
     `081`) is not that marker** — it is a per-WO routing/pool discriminator for READY *promotion*,
-    and every work order that existed when `081` ran backfilled to `false` (= pooled) whether it is a
+    and every work order that existed when `081` ran backfilled to `false` (= not sequenced) whether it is a
     batch of per-item lines or a conventional routing. Reading it as "this WO's operations are line
     items" would sum the restated-order-quantity impostor on the entire pre-`081` backlog. The four
     guards stay; a real pool type is still unbuilt. Until then the rule refuses rather than guesses,

@@ -146,7 +146,7 @@ These definitions are the contract for every implementation above — dashboards
 > What changed: READY promotion is now pooled by work center. Operations of a work order that share a
 > work center no longer block each other, so **all** of them are promoted to READY — and emit their
 > `operation_ready` event — at work-order **release**, instead of one at a time as each predecessor
-> completed (`docs/API.md` → Work Orders → "READY promotion: a sequenced ROUTING or a DISPATCH POOL"). For those
+> completed (`docs/API.md` → Work Orders → "READY promotion: a sequenced ROUTING or a fully PARALLEL work order"). For those
 > operations the ready marker therefore means *"the job was released"*, not *"the previous step
 > finished"*, and their measured queue time **steps up** by however long the siblings ahead of them
 > took. Nothing about the shop's actual flow changed on that date; the clock simply starts earlier.
@@ -202,6 +202,18 @@ These definitions are the contract for every implementation above — dashboards
 >   so the affected rows are identifiable on the tamper-evident chain rather than only inferable.
 > - **Laser dispatch pools are unaffected** — they ignore the flag and have always promoted all nests at
 >   once.
+>
+> **Fourth anchor shift, 2026-11-30 — sequencing off became fully parallel (owner decision).** On a
+> work order with `sequential_operations = false`, operations at a *different* work center from their
+> predecessors no longer wait for them, nor does any operation wait on a held one: every operation
+> goes READY at release. For those
+> operations the anchor moves from *"the previous step finished"* to *"the job was released"*, the same
+> step-up the 08-11 note describes, now extended across work centers. Open non-sequenced work orders
+> released before the deploy are healed by their first reconciling read, so their newly promoted
+> operations anchor at that read and **understate** the wait, as in the 08-12 note. Sequenced routings
+> and laser WOs are unaffected. Segment on the flag as above; on a non-sequenced work order after
+> 2026-11-30 neither "had a predecessor at another work center" nor "a predecessor was held" changes
+> the anchor.
 >
 > The `operation_ready` events themselves are still emitted per operation and `from_ready_events`
 > still counts them, so the **measurement mechanism** is unchanged — only the meaning of the anchor

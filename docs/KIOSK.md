@@ -391,7 +391,7 @@ right now. The single-operator COMPLETE clocks out first and completes second (i
 closed by then), and the crew station's signing badge often holds no entry of its own while
 it auto-closes the crew's. What the gate stops is an operation closed that nobody ever
 worked — reachable from the operations list when a job's items all
-sit READY together (see "Routings and work-center pools at clock-in" below). The scanner resolver reports
+sit READY together (see "Routings and parallel work orders at clock-in" below). The scanner resolver reports
 the same blocker, so a scanned traveler and the endpoint say the same thing. The office verb
 `POST /work-orders/operations/{id}/complete` is deliberately exempt — desk cleanup of
 never-clocked work stays a supervisor/quality call. See `docs/API.md` → Shop Floor →
@@ -432,8 +432,8 @@ sees one queue order everywhere: kiosk, crew station, desktop, and the manager's
 Full ordering rule and the endpoint contract: `docs/API.md` → Shop Floor → "Dispatch run order" /
 "Queue ordering" / "Desktop parity".
 
-**Routings and work-center pools at clock-in.** Whether the operations of one work order that share a
-**work center** block each other is now that work order's own setting (`sequential_operations`, set in
+**Routings and parallel work orders at clock-in.** Whether earlier operations of a work order block
+later ones is that work order's own setting (`sequential_operations`, set in
 the office app on the work order):
 
 - **A sequenced routing** — the default for every work order created since this shipped — unlocks one
@@ -442,16 +442,21 @@ the office app on the work order):
   appears on the queue itself), its own work center included. A 4-operation weld assembly whose first
   three steps sit on one weld cell (Skid Fit → Wall Fit Up → Accessory Fit Up → Weld Out) offers the
   floor exactly one of them at a time, so the build order survives.
-- **A dispatch pool** — what every work order that predates it carries, and what a
-  batch job wants — promotes same-work-center operations together, so a work order carrying ~18
-  press-brake items as one operation each shows all 18 at once. Nothing about what an operator may
-  clock into changed on those: the floor's gate has always allowed same-work-center operations in any
-  order, so the pool makes already-legal work visible rather than granting anything.
+- **Sequential operations off (parallel)** — what every work order that predates it carries, and
+  what a batch job wants — puts every operation of the work order on the queue together, on **every**
+  work center, startable in any order: a work order carrying ~18 press-brake items as one operation
+  each shows all 18 at once, and a brake-and-roll job shows its roll steps beside its brake steps.
+  **No exceptions** — not even a hold: an ON_HOLD operation stops only itself, and its siblings stay
+  on the queue and startable. To take the whole job off the floor, put the **work order** on hold.
 
-Operations at a **different, downstream** work center wait for their predecessors under **both**
-settings, so a routing whose steps each sit at a different machine behaves identically either way.
-**Laser-cutting WOs ignore the setting entirely** — they are always pools (see "Laser nests at
-clock-in" below).
+**Changed 2026-11-30 (owner decision).** Sequential-off used to free only operations that shared a
+work center; operations at a **different, downstream** work center still waited for their
+predecessors. A brake-and-roll job's roll steps on BND-01 sat waiting behind its brake steps on
+BRK-01 with sequencing off, and a held item used to hold every later item of the job; off now means
+fully parallel with no hold exception (hold the work order to stop the job). An open work order picks
+up the change on its next office/shop-floor read (see below).
+**Laser-cutting WOs ignore the setting entirely** — they are always pools, and a held nest does not
+hold its siblings (see "Laser nests at clock-in" below).
 
 **If the queue disagrees with the office screen, open the work order in the office app once.** Promotion
 runs at work-order release, at each operation completion, on operation resume, and on the reconciling
@@ -470,17 +475,16 @@ or operations list, repairs it permanently and the kiosk reflects it on the oper
 Refreshing the kiosk alone will not fix it. Nothing else is needed — no re-release, no re-import, no
 admin action.
 
-One consequence worth knowing on the floor: **holding one item stops its siblings being started.**
-An **ON_HOLD** operation blocks from any work center, its own included, so while item 3 of a batch is
-held the other 17 cannot be *started* — a quality or material stop is meant to stop the shop
-building past the problem, not leave the pool running around it. Resuming the held operation puts
-them back. This is the one place a non-laser pool and a laser pool differ (see the next paragraph):
-a held **nest** does *not* block its siblings.
+One consequence worth knowing on the floor: **on a parallel work order, holding one item does not
+stop its siblings** (since 2026-11-30). While item 3 of a batch is ON_HOLD the other 17 stay on the
+queue and can still be started. To stop the shop building past a problem, put the **work order** on
+hold — a held work order refuses every start. On a sequenced routing a held step still blocks every
+later step, simply because it is not finished. A held laser **nest** never blocked its siblings.
 
-The hold gates **starting**, not **finishing**. An operator already clocked in when the hold lands
+A hold gates **starting**, not **finishing**. An operator already clocked in when a hold lands
 can still clock out, and a clock-out whose good count covers every unit that reached the operation
 completes it and consumes its tied material — `POST /shop-floor/clock-out/{id}` carries no predecessor or ON_HOLD
-check. So a hold stops the *next* item, not the one on the machine. Don't read the containment as
+check. So a hold stops the *next* start, not the one on the machine. Don't read the containment as
 stronger than that when a problem is found mid-run.
 
 **Laser nests at clock-in.** A laser-cutting WO is a **dispatch pool**: every nest operation is
@@ -968,7 +972,8 @@ kiosk, inline on the crew sign screen, and nothing in the UI moves. Three refusa
 > by WO release, operation completion and the read-path heal — so it can only reach a state the next
 > board poll would have reached anyway. In practice: started before the hold → `IN_PROGRESS`;
 > `READY` before the hold on a live released WO → straight back to `READY`, net zero; `PENDING`
-> before the hold, or a `DRAFT`/terminal parent, or an incomplete cross-work-center predecessor →
+> before the hold, or a `DRAFT`/terminal parent, or a predecessor the work order's sequencing rule
+> still counts →
 > `PENDING`, and the job does **not** rejoin the queue. Both kiosks then show an *info* toast
 > (*"… hold lifted — still waiting on release or an earlier step."*) rather than a green *resumed*
 > that would send the operator hunting a card that is never going to appear.

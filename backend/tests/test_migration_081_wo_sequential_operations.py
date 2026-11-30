@@ -200,7 +200,7 @@ def test_column_add_only_so_no_rls_needed():
 @pytest.mark.unit
 def test_no_index_is_built():
     """The column is read row-wise off an already-selected work order (one resolver,
-    ``work_order_allows_same_work_center``), never filtered or sorted on -- deliberately
+    ``work_order_runs_operations_in_parallel``), never filtered or sorted on -- deliberately
     un-indexed, unlike 068's run_order."""
     assert "op.create_index" not in _body()
 

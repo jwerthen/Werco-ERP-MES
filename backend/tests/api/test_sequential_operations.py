@@ -23,16 +23,20 @@ What this suite pins:
    refused by a badge scan, and one a badge can start must be visible. The two shop-floor
    verbs carried INLINE copies of the gate until 081 collapsed them onto the shared
    ``operation_action_gates.operation_blocked_by_predecessors``, and an inline copy that
-   kept hard-coding ``allow_same_work_center=True`` is exactly how the floor would have
-   gone on starting work the board had already taken away.
+   kept hard-coding the pooled rule is exactly how the floor would have gone on starting
+   work the board had already taken away.
 
-3. **The ON_HOLD carve-out survives both modes.** A held predecessor blocks from ANY work
-   center, its own included -- a quality/material stop must take the pool off the board
-   rather than leave the siblings startable. 081 must not have widened or narrowed it.
+3. **Sequencing OFF is FULLY PARALLEL, no exceptions (owner decision 2026-11-30, revised).**
+   No lower-sequence operation ever blocks an operation of an OFF work order -- not across
+   work centers, and not when it is ON_HOLD: a held operation stops only itself, and
+   stopping the whole job is a WORK-ORDER hold (refused by ``work_order_start_blocker``,
+   unchanged). With sequencing ON a held predecessor still blocks, simply because it is
+   unfinished. Both twins of the gate (in-memory and SQL) are held to one truth table.
 
 4. **Laser work orders ignore the flag entirely.** ``is_laser_dispatch_work_order``
-   short-circuits ABOVE it at every seam and is strictly fuller (it drops predecessor
-   gating altogether, across work centers). Both flag values are asserted, because "the
+   short-circuits ABOVE it at every seam and is its own rule (it drops predecessor
+   gating altogether -- since 2026-11-30 the same gating as a parallel work order -- but
+   ignores the flag's value and is exempt from the flip). Both flag values are asserted, because "the
    column is inert here" is a claim, not an observation.
 
 5. **The flip, which is the only write in this system that moves an operation BACKWARDS.**
@@ -74,11 +78,15 @@ from app.models.work_order import (
     WorkOrderStatus,
     WorkOrderType,
 )
-from app.services.operation_action_gates import MSG_PREDECESSORS_INCOMPLETE
+from app.services.operation_action_gates import MSG_PREDECESSORS_INCOMPLETE, MSG_WORK_ORDER_ON_HOLD
 from app.services.work_order_state_service import (
+    FINISHED_OPERATION_STATUSES,
     demote_operations_for_sequencing,
+    has_incomplete_predecessors,
+    is_operation_finished,
+    operation_blocked_by_incomplete_predecessors,
     operations_worked_out_of_sequence,
-    work_order_allows_same_work_center,
+    work_order_runs_operations_in_parallel,
 )
 from tests.api.completion_test_helpers import seed_recorded_good
 
@@ -336,11 +344,12 @@ class TestTheReportedWeldAssembly:
         ]
 
     def test_the_same_route_pooled_promotes_the_whole_weld_cell(self, client: TestClient, db_session: Session):
-        """THE CONTROL. Identical route, flag flipped: all three fit-ups unlock together.
+        """THE CONTROL. Identical route, flag flipped: EVERY step unlocks together.
 
         Without this, "only op 10 is READY" above would be satisfied by a gate that
-        refuses everything, and the batch WOs the pooled rule exists for would be
-        silently broken.
+        refuses everything. Since the fully-parallel rule (2026-11-30) the weld-out bay
+        is not held back by the weld cell either -- work center plays no role with
+        sequencing OFF.
         """
         admin = make_user(db_session)
         wo, ops, _ = make_wo006(db_session, sequential_operations=False)
@@ -348,23 +357,18 @@ class TestTheReportedWeldAssembly:
         resp = client.post(f"/api/v1/work-orders/{wo.id}/release", headers=headers_for(admin))
 
         assert resp.status_code == status.HTTP_200_OK, resp.text
-        assert _statuses(db_session, ops) == [
-            OperationStatus.READY,  # the three weld-cell steps are one unordered pool
-            OperationStatus.READY,
-            OperationStatus.READY,
-            OperationStatus.PENDING,  # cross-work-center ordering still holds
-        ]
+        assert _statuses(db_session, ops) == [OperationStatus.READY] * 4  # any op, any order
 
     def test_the_resolver_reports_the_mode(self, db_session: Session):
-        """``work_order_allows_same_work_center`` is THE single reader of the column."""
+        """``work_order_runs_operations_in_parallel`` is THE single reader of the column."""
         sequenced, _, _ = make_wo006(db_session, sequential_operations=True)
         pooled, _, _ = make_wo006(db_session, sequential_operations=False)
 
-        assert work_order_allows_same_work_center(sequenced) is False
-        assert work_order_allows_same_work_center(pooled) is True
+        assert work_order_runs_operations_in_parallel(sequenced) is False
+        assert work_order_runs_operations_in_parallel(pooled) is True
         # Unresolvable -> POOLED, never a silently TIGHTENED gate on work the floor was
         # already allowed to start.
-        assert work_order_allows_same_work_center(None) is True
+        assert work_order_runs_operations_in_parallel(None) is True
 
 
 # --------------------------------------------------------------------------- #
@@ -376,7 +380,7 @@ class TestPromotionAndTheActionVerbsAgree:
     This is the parity doctrine, and the two shop-floor verbs are where it could drift:
     ``PUT /shop-floor/operations/{id}/start`` and
     ``POST /shop-floor/operations/{id}/complete`` each carried an INLINE copy of the gate
-    with ``allow_same_work_center=True`` hard-coded until 081 collapsed them onto the
+    with the pooled rule hard-coded until 081 collapsed them onto the
     shared predicate. Left inline, the operator's two primary verbs would have kept
     pooling while the dispatch board and the kiosk queue gated them -- an operation
     refused on the board but startable by badge scan.
@@ -463,8 +467,8 @@ class TestPromotionAndTheActionVerbsAgree:
         A READY row on a sequenced routing whose predecessor is still open is the state
         the predecessor gate exists for -- it survives an import, a hand-edited row, or
         any future promotion path that has not been taught the flag. The gate must refuse
-        it on evidence, not trust that promotion got there first: this verb hard-coded
-        ``allow_same_work_center=True`` inline until 081, which would have completed this
+        it on evidence, not trust that promotion got there first: this verb hard-coded the
+        pooled rule inline until 081, which would have completed this
         operation out of order while the dispatch board showed the route sequenced.
         """
         user = make_user(db_session, role=UserRole.OPERATOR)
@@ -594,61 +598,323 @@ class TestPromotionAndTheActionVerbsAgree:
 
 
 # --------------------------------------------------------------------------- #
-# 3. The ON_HOLD carve-out, under BOTH modes
+# 3. Sequencing OFF = FULLY PARALLEL, no exceptions (owner decision 2026-11-30)
 # --------------------------------------------------------------------------- #
-class TestHeldPredecessorBlocksUnderBothModes:
-    """A held predecessor blocks from ANY work center, its own included.
+def clock_in(client: TestClient, user: User, wo: WorkOrder, op: WorkOrderOperation):
+    return client.post(
+        "/api/v1/shop-floor/clock-in",
+        headers=headers_for(user),
+        json={
+            "work_order_id": wo.id,
+            "operation_id": op.id,
+            "work_center_id": op.work_center_id,
+            "entry_type": "run",
+        },
+    )
 
-    The carve-out is what makes a quality/material stop a stop: without it, holding item
-    1 of a batch would leave every sibling on the dispatch board and startable by badge.
-    081 changed whether a RUNNING same-work-center predecessor blocks; it must not have
-    touched whether a HELD one does, in either mode.
-    """
 
-    @pytest.mark.parametrize("sequential", [True, False], ids=["sequenced", "pooled"])
-    def test_a_held_operation_blocks_its_same_work_center_siblings_from_promoting(
-        self, client: TestClient, db_session: Session, sequential
+def sql_and_memory_gate(db: Session, wo: WorkOrder, candidate: WorkOrderOperation, *, parallel: bool) -> tuple:
+    """Both twins of the predecessor gate, asked about ``candidate`` from the rows as stored."""
+    db.expire_all()
+    rows = db.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == wo.id).all()
+    live = db.get(WorkOrderOperation, candidate.id)
+    sql = has_incomplete_predecessors(db, wo.id, live.sequence, live.id, parallel=parallel)
+    incomplete = [op for op in rows if not is_operation_finished(op.status)]
+    memory = operation_blocked_by_incomplete_predecessors(live, incomplete, parallel=parallel)
+    return sql, memory
+
+
+class TestSequencingOffRunsEveryOperationInParallel:
+    """The motivating job: a brake-and-roll set with ops 10-80 on the press brake and
+    90-110 on the roll. With sequencing OFF the roll ops sat PENDING until every brake op
+    finished; the floor wants OFF to mean "work any op in any order"."""
+
+    def _two_cell_route(self, db: Session, *, sequential: bool, statuses: list, wo_status=WorkOrderStatus.DRAFT):
+        """Ops 10/20 on cell A, op 30 on cell B."""
+        cell_a = make_work_center(db)
+        cell_b = make_work_center(db)
+        wo, ops = make_wo(
+            db,
+            sequential_operations=sequential,
+            work_centers=[cell_a, cell_a, cell_b],
+            statuses=statuses,
+            wo_status=wo_status,
+        )
+        return wo, ops
+
+    def test_release_puts_every_operation_on_both_work_centers_on_the_board(
+        self, client: TestClient, db_session: Session
     ):
         admin = make_user(db_session)
-        wc = make_work_center(db_session)
-        wo, ops = make_wo(
+        wo, ops = self._two_cell_route(db_session, sequential=False, statuses=[OperationStatus.PENDING] * 3)
+
+        resp = client.post(f"/api/v1/work-orders/{wo.id}/release", headers=headers_for(admin))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert _statuses(db_session, ops) == [OperationStatus.READY] * 3
+
+    def test_clock_in_on_the_other_work_center_succeeds_while_lower_ops_are_open(
+        self, client: TestClient, db_session: Session
+    ):
+        admin = make_user(db_session)
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        wo, ops = self._two_cell_route(db_session, sequential=False, statuses=[OperationStatus.PENDING] * 3)
+        assert (
+            client.post(f"/api/v1/work-orders/{wo.id}/release", headers=headers_for(admin)).status_code
+            == status.HTTP_200_OK
+        )
+
+        resp = clock_in(client, operator, wo, ops[2])
+
+        assert resp.status_code == 200, resp.text
+        statuses = _statuses(db_session, ops)
+        assert statuses[0] != OperationStatus.COMPLETE and statuses[1] != OperationStatus.COMPLETE
+        assert statuses[2] == OperationStatus.IN_PROGRESS
+
+    def test_shop_floor_start_on_the_other_work_center_is_allowed(self, client: TestClient, db_session: Session):
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        _, ops = self._two_cell_route(
             db_session,
-            sequential_operations=sequential,
-            work_centers=[wc] * 3,
-            statuses=[OperationStatus.ON_HOLD] + [OperationStatus.PENDING] * 2,
+            sequential=False,
+            statuses=[OperationStatus.IN_PROGRESS, OperationStatus.READY, OperationStatus.READY],
+            wo_status=WorkOrderStatus.IN_PROGRESS,
+        )
+
+        resp = client.put(f"/api/v1/shop-floor/operations/{ops[2].id}/start", headers=headers_for(operator))
+
+        assert resp.status_code == 200, resp.text
+        assert _statuses(db_session, ops)[2] == OperationStatus.IN_PROGRESS
+
+    def test_the_sequenced_twin_is_unchanged_across_work_centers(self, client: TestClient, db_session: Session):
+        """THE CONTROL: identical route, sequencing ON -- only op 10 is released, and a
+        badge scan on op 30 at the other work center is refused."""
+        admin = make_user(db_session)
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        wo, ops = self._two_cell_route(db_session, sequential=True, statuses=[OperationStatus.PENDING] * 3)
+
+        release = client.post(f"/api/v1/work-orders/{wo.id}/release", headers=headers_for(admin))
+        assert release.status_code == status.HTTP_200_OK, release.text
+        assert _statuses(db_session, ops) == [OperationStatus.READY, OperationStatus.PENDING, OperationStatus.PENDING]
+
+        resp = clock_in(client, operator, wo, ops[2])
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == MSG_PREDECESSORS_INCOMPLETE
+        assert _statuses(db_session, ops)[2] == OperationStatus.PENDING
+
+    def test_a_pending_op_stranded_behind_a_cross_work_center_predecessor_heals_on_read(
+        self, client: TestClient, db_session: Session
+    ):
+        """An OFF work order released under the old rule: op 30 at cell B was left PENDING
+        behind the open cell-A ops (the rows are written directly, as they stand in prod
+        at deploy). The next reconciling read puts it on the board -- no migration."""
+        admin = make_user(db_session)
+        wo, ops = self._two_cell_route(
+            db_session,
+            sequential=False,
+            statuses=[OperationStatus.IN_PROGRESS, OperationStatus.READY, OperationStatus.PENDING],
+            wo_status=WorkOrderStatus.IN_PROGRESS,
         )
 
         resp = client.get(f"/api/v1/work-orders/{wo.id}", headers=headers_for(admin))
 
         assert resp.status_code == status.HTTP_200_OK, resp.text
-        assert _statuses(db_session, ops) == [OperationStatus.ON_HOLD] + [OperationStatus.PENDING] * 2
+        assert _statuses(db_session, ops) == [
+            OperationStatus.IN_PROGRESS,
+            OperationStatus.READY,
+            OperationStatus.READY,
+        ]
 
-    @pytest.mark.parametrize("sequential", [True, False], ids=["sequenced", "pooled"])
-    def test_a_held_operation_blocks_its_same_work_center_siblings_from_clocking_in(
-        self, client: TestClient, db_session: Session, sequential
+    def test_the_heal_leaves_a_sequenced_routing_stranded_op_pending(self, client: TestClient, db_session: Session):
+        """THE CONTROL for the heal: the same rows with sequencing ON stay as they are."""
+        admin = make_user(db_session)
+        wo, ops = self._two_cell_route(
+            db_session,
+            sequential=True,
+            statuses=[OperationStatus.COMPLETE, OperationStatus.IN_PROGRESS, OperationStatus.PENDING],
+            wo_status=WorkOrderStatus.IN_PROGRESS,
+        )
+
+        resp = client.get(f"/api/v1/work-orders/{wo.id}", headers=headers_for(admin))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert _statuses(db_session, ops)[2] == OperationStatus.PENDING
+
+
+class TestAHeldOperationUnderEachMode:
+    """With sequencing OFF a held operation stops ONLY ITSELF (the old hold carve-out is
+    gone, by explicit owner choice: "nothing blocks"). Stopping the whole job is a
+    WORK-ORDER hold, which every start verb still refuses. With sequencing ON a held
+    predecessor blocks every later step -- because it is unfinished, nothing more."""
+
+    def _held_first(
+        self, db: Session, *, sequential: bool, later: OperationStatus, wo_status=WorkOrderStatus.IN_PROGRESS
     ):
-        user = make_user(db_session, role=UserRole.OPERATOR)
-        wc = make_work_center(db_session)
+        """Op 10 ON_HOLD and op 20 on cell A, op 30 on cell B."""
+        cell_a = make_work_center(db)
+        cell_b = make_work_center(db)
+        return make_wo(
+            db,
+            sequential_operations=sequential,
+            work_centers=[cell_a, cell_a, cell_b],
+            statuses=[OperationStatus.ON_HOLD, later, later],
+            wo_status=wo_status,
+        )
+
+    def test_off_a_held_lowest_op_does_not_stop_promotion_on_either_work_center(
+        self, client: TestClient, db_session: Session
+    ):
+        admin = make_user(db_session)
+        wo, ops = self._held_first(db_session, sequential=False, later=OperationStatus.PENDING)
+
+        resp = client.get(f"/api/v1/work-orders/{wo.id}", headers=headers_for(admin))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert _statuses(db_session, ops) == [OperationStatus.ON_HOLD, OperationStatus.READY, OperationStatus.READY]
+
+    @pytest.mark.parametrize("index", [1, 2], ids=["same-work-center", "other-work-center"])
+    def test_off_a_held_lowest_op_does_not_stop_clock_in(self, client: TestClient, db_session: Session, index):
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        wo, ops = self._held_first(db_session, sequential=False, later=OperationStatus.READY)
+
+        resp = clock_in(client, operator, wo, ops[index])
+
+        assert resp.status_code == 200, resp.text
+        assert _statuses(db_session, ops)[0] == OperationStatus.ON_HOLD  # the hold stops only itself
+
+    def test_off_both_twins_say_a_held_lowest_op_blocks_nothing(self, db_session: Session):
+        wo, ops = self._held_first(db_session, sequential=False, later=OperationStatus.PENDING)
+
+        for candidate in ops[1:]:
+            assert sql_and_memory_gate(db_session, wo, candidate, parallel=True) == (False, False)
+
+    def test_off_a_work_order_hold_still_refuses_every_start(self, client: TestClient, db_session: Session):
+        """UNCHANGED: the way to stop the whole job is to hold the work order."""
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        cell_a = make_work_center(db_session)
+        cell_b = make_work_center(db_session)
         wo, ops = make_wo(
             db_session,
-            sequential_operations=sequential,
-            work_centers=[wc, wc],
-            statuses=[OperationStatus.ON_HOLD, OperationStatus.READY],
+            sequential_operations=False,
+            work_centers=[cell_a, cell_a, cell_b],
+            statuses=[OperationStatus.READY] * 3,
+            wo_status=WorkOrderStatus.ON_HOLD,
         )
 
-        resp = client.post(
-            "/api/v1/shop-floor/clock-in",
-            headers=headers_for(user),
-            json={
-                "work_order_id": wo.id,
-                "operation_id": ops[1].id,
-                "work_center_id": wc.id,
-                "entry_type": "run",
-            },
-        )
+        for op in ops:
+            resp = clock_in(client, operator, wo, op)
+            assert resp.status_code == 409, resp.text
+            assert resp.json()["detail"] == MSG_WORK_ORDER_ON_HOLD
+            start = client.put(f"/api/v1/shop-floor/operations/{op.id}/start", headers=headers_for(operator))
+            assert start.status_code == 409, start.text
+        assert _statuses(db_session, ops) == [OperationStatus.READY] * 3
 
-        assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == MSG_PREDECESSORS_INCOMPLETE
+    def test_on_a_held_lowest_op_still_blocks_every_later_op(self, client: TestClient, db_session: Session):
+        """UNCHANGED: sequencing ON, a held step is unfinished, so nothing behind it moves --
+        not by a read, not by a badge scan on a stale READY row, on either work center."""
+        admin = make_user(db_session)
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        wo, ops = self._held_first(db_session, sequential=True, later=OperationStatus.PENDING)
+
+        resp = client.get(f"/api/v1/work-orders/{wo.id}", headers=headers_for(admin))
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert _statuses(db_session, ops) == [OperationStatus.ON_HOLD, OperationStatus.PENDING, OperationStatus.PENDING]
+
+        for candidate in ops[1:]:
+            assert sql_and_memory_gate(db_session, wo, candidate, parallel=False) == (True, True)
+
+        stale = db_session.get(WorkOrderOperation, ops[2].id)
+        stale.status = OperationStatus.READY  # a stale READY row on the other work center
+        db_session.commit()
+        refused = clock_in(client, operator, wo, ops[2])
+        assert refused.status_code == 400, refused.text
+        assert refused.json()["detail"] == MSG_PREDECESSORS_INCOMPLETE
+
+
+# Twin parity: every predecessor status x same / other work center x both modes. The
+# expected column is the rule itself, so the twins are held to the truth table, not
+# merely to each other.
+_PREDECESSOR_STATUSES = [
+    OperationStatus.PENDING,
+    OperationStatus.READY,
+    OperationStatus.IN_PROGRESS,
+    OperationStatus.ON_HOLD,
+    OperationStatus.COMPLETE,
+    OperationStatus.SKIPPED,
+]
+
+
+@pytest.mark.parametrize("predecessor_status", _PREDECESSOR_STATUSES, ids=lambda s: s.value)
+@pytest.mark.parametrize("same_work_center", [True, False], ids=["same-wc", "other-wc"])
+@pytest.mark.parametrize("parallel", [True, False], ids=["parallel", "sequenced"])
+def test_the_two_gate_twins_agree_with_the_rule(db_session: Session, predecessor_status, same_work_center, parallel):
+    first = make_work_center(db_session)
+    second = first if same_work_center else make_work_center(db_session)
+    wo, (lower, candidate) = make_wo(
+        db_session,
+        sequential_operations=not parallel,
+        work_centers=[first, second],
+        statuses=[predecessor_status, OperationStatus.PENDING],
+    )
+
+    sql, memory = sql_and_memory_gate(db_session, wo, candidate, parallel=parallel)
+
+    expected = (not parallel) and predecessor_status not in FINISHED_OPERATION_STATUSES
+    assert sql is expected
+    assert memory is expected
+
+
+@pytest.mark.parametrize("parallel", [True, False], ids=["parallel", "sequenced"])
+def test_a_higher_sequence_op_never_blocks_a_lower_one(db_session: Session, parallel):
+    """Only LOWER sequences gate, in both twins; the candidate never blocks itself."""
+    wc = make_work_center(db_session)
+    wo, (lower, higher) = make_wo(
+        db_session,
+        sequential_operations=not parallel,
+        work_centers=[wc, wc],
+        statuses=[OperationStatus.PENDING, OperationStatus.ON_HOLD],
+    )
+
+    assert sql_and_memory_gate(db_session, wo, lower, parallel=parallel) == (False, False)
+
+
+def test_the_sql_twin_does_not_query_when_parallel(db_session: Session):
+    """``parallel=True`` short-circuits: nothing can block, so there is nothing to read."""
+    from sqlalchemy import event
+
+    wc = make_work_center(db_session)
+    wo, (_, candidate) = make_wo(
+        db_session,
+        sequential_operations=False,
+        work_centers=[wc, wc],
+        statuses=[OperationStatus.ON_HOLD, OperationStatus.PENDING],
+    )
+    statements = []
+
+    def _count(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", _count)
+    try:
+        assert has_incomplete_predecessors(db_session, wo.id, candidate.sequence, candidate.id, parallel=True) is False
+        parallel_statements = list(statements)
+        # THE CONTROL: the listener does see the sequenced twin's query.
+        assert has_incomplete_predecessors(db_session, wo.id, candidate.sequence, candidate.id, parallel=False) is True
+    finally:
+        event.remove(engine, "before_cursor_execute", _count)
+    assert parallel_statements == []
+    assert statements, "the statement listener saw nothing at all -- the assertion above would be vacuous"
+
+
+def test_parallel_is_a_required_keyword_on_both_twins():
+    """No caller may silently pick a rule: ``parallel`` has no default and is keyword-only."""
+    import inspect
+
+    for fn in (has_incomplete_predecessors, operation_blocked_by_incomplete_predecessors):
+        param = inspect.signature(fn).parameters["parallel"]
+        assert param.kind is inspect.Parameter.KEYWORD_ONLY
+        assert param.default is inspect.Parameter.empty
 
 
 # --------------------------------------------------------------------------- #
@@ -656,7 +922,8 @@ class TestHeldPredecessorBlocksUnderBothModes:
 # --------------------------------------------------------------------------- #
 class TestLaserWorkOrdersAreUnaffected:
     """``is_laser_dispatch_work_order`` short-circuits ABOVE this flag at every seam and
-    is STRICTLY FULLER: it drops predecessor gating entirely, across work centers. Both
+    is its own rule: it drops predecessor gating entirely (since 2026-11-30 the same gating
+    as a parallel work order) but ignores the flag's value. Both
     values are asserted, because "the column is inert here" is a claim, not an
     observation -- and a laser WO can carry ``sequential_operations=True`` only by
     accident (the child-WO constructors pin it False), which must still change nothing.
@@ -718,7 +985,7 @@ class TestSchedulingIsSafelyUngated:
 
     The proof: ``_get_current_operation`` returns the LOWEST-sequence non-COMPLETE
     operation, so by construction every operation below it IS complete -- which is
-    exactly the strict rule's condition. The ON_HOLD carve-out cannot sneak past either,
+    exactly the strict rule's condition. A held lower step cannot sneak past either,
     because ON_HOLD is itself non-COMPLETE, so a held lower step would BE the returned
     operation and the promotion branch (guarded on PENDING) would not fire.
 
@@ -757,7 +1024,7 @@ class TestSchedulingIsSafelyUngated:
         ], "scheduling must not put a blocked operation on the board"
 
     def test_scheduling_never_promotes_past_a_held_step(self, client: TestClient, db_session: Session):
-        """The ON_HOLD carve-out's half of the proof: a held step IS the current
+        """The held-step half of the proof (sequenced routing): a held step IS the current
         operation, so the PENDING-guarded promotion cannot fire at all."""
         admin = make_user(db_session)
         wc = make_work_center(db_session)

@@ -32,7 +32,10 @@ from app.services.scheduling_projection import (
     _project_work_order_schedule,
     _projection_daily_load,
 )
-from app.services.work_order_state_service import FINISHED_OPERATION_STATUSES
+from app.services.work_order_state_service import (
+    FINISHED_OPERATION_STATUSES,
+    work_order_runs_operations_in_parallel,
+)
 from app.services.working_calendar_service import load_working_calendars, working_hours
 
 logger = logging.getLogger(__name__)
@@ -375,7 +378,19 @@ class SchedulingService:
         }
 
     def _get_earliest_start_date(self, operation: WorkOrderOperation) -> date:
-        """Get earliest possible start date considering dependencies"""
+        """Get earliest possible start date considering dependencies.
+
+        A sequenced routing chains: an operation's earliest start is the day after the
+        previous-sequence operation's ``scheduled_end``. A PARALLEL work order (sequential
+        operations OFF, 2026-11-30 -- read only through
+        ``work_order_runs_operations_in_parallel``) has no predecessor dependency at all,
+        so its earliest start is today; capacity at the operation's own work center still
+        applies afterwards via ``_find_available_capacity``. Advisory only -- the
+        scheduler gates nothing.
+        """
+
+        if work_order_runs_operations_in_parallel(self._operation_work_order(operation)):
+            return date.today()
 
         # Check if there are predecessor operations in same work order
         if operation.sequence > 10:
@@ -398,6 +413,22 @@ class SchedulingService:
 
         # Otherwise, earliest is today
         return date.today()
+
+    def _operation_work_order(self, operation: WorkOrderOperation) -> Optional[WorkOrder]:
+        """The operation's work order, tenant-scoped when it is not already loaded.
+
+        ``_get_operations_to_schedule`` joins and filters the work order, so the
+        relationship is normally already in the identity map; this only reads when it is
+        not. ``None`` (unresolvable) makes the resolver fail open to parallel, exactly as
+        every other caller of it does.
+        """
+        loaded = operation.__dict__.get("work_order")
+        if loaded is not None:
+            return loaded
+        query = self.db.query(WorkOrder).filter(WorkOrder.id == operation.work_order_id)
+        if self.company_id is not None:
+            query = query.filter(WorkOrder.company_id == self.company_id)
+        return query.first()
 
     def _find_available_capacity(
         self, work_center_id: int, hours_needed: float, earliest_start: date, horizon_days: int

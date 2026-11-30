@@ -19,9 +19,10 @@ What these tests pin:
 * DRAFT IS NEVER PROMOTED (standing owner decision: Release is the authorization step
   and the record of who authorized production, so a GET must not put unreleased work
   on the floor's board);
-* the rule is unchanged by the heal -- cross-work-center ordering still holds, and an
-  ON_HOLD predecessor still blocks its own work center's siblings (the carve-out must
-  not be bypassable by loading a page);
+* the rule is unchanged by the heal -- a sequenced routing still orders across work
+  centers and a held step still blocks every later one there (it is unfinished, and a
+  page load must not be a way around that), while a parallel (sequencing-off) work order
+  promotes every step whatever its lower steps are doing, a held one included;
 * idempotence -- a second read promotes nothing and emits no second ``operation_ready``;
 * terminal work orders are untouched;
 * ONE implementation -- all three promotion seams route through
@@ -145,9 +146,8 @@ def make_wo(
     old promotion: the subject under test IS a pool, and every row that existed when
     081 ran backfilled to exactly this value. A sequenced routing is the other mode and
     gets its own suite (``test_sequential_operations.py``); pass ``True`` here to build
-    one on purpose. On a route whose steps each sit at a DIFFERENT work center the two
-    modes are indistinguishable, so the cross-work-center tests below are unaffected
-    either way.
+    one on purpose. Since the fully-parallel rule (2026-11-30) the modes differ on EVERY
+    route, cross-work-center ones included, so the tests that mean a routing pin True.
     """
     _ensure_company(db, company_id)
     n = _next()
@@ -304,7 +304,7 @@ class TestStrandedWorkOrderHealsOnRead:
         assert len(ready_rows()) == 4
 
     def test_a_laser_pool_promotes_every_pending_nest_through_the_heal(self, db_session: Session):
-        """The laser exemption is STRICTLY FULLER and survives the heal: nests promote
+        """The laser exemption (its own rule, above the flag) survives the heal: nests promote
         across work centers, with no predecessor gating at all."""
         wc_one = make_work_center(db_session)
         wc_two = make_work_center(db_session)
@@ -376,12 +376,13 @@ class TestDraftIsNeverPromoted:
 # The heal runs THE rule -- it does not relax it
 # --------------------------------------------------------------------------- #
 class TestTheHealDoesNotWidenTheRule:
-    def test_cross_work_center_ordering_is_preserved(self, db_session: Session):
-        """A conventional routing -- one op per work center -- promotes exactly one."""
+    def test_cross_work_center_ordering_is_preserved_on_a_sequenced_routing(self, db_session: Session):
+        """A sequenced routing -- one op per work center -- promotes exactly one."""
         wo, ops = make_wo(
             db_session,
             work_centers=[make_work_center(db_session) for _ in range(3)],
             statuses=[OperationStatus.PENDING] * 3,
+            sequential_operations=True,
         )
 
         _reconcile(db_session, [wo])
@@ -392,28 +393,61 @@ class TestTheHealDoesNotWidenTheRule:
             OperationStatus.PENDING,
         ]
 
-    def test_a_later_op_is_not_promoted_past_an_in_progress_predecessor(self, db_session: Session):
+    def test_a_parallel_work_order_promotes_across_work_centers(self, db_session: Session):
+        """THE CONTROL (fully-parallel rule, 2026-11-30): the identical route with
+        sequencing OFF puts every step on the board -- no step waits on a lower one at
+        another work center."""
+        wo, ops = make_wo(
+            db_session,
+            work_centers=[make_work_center(db_session) for _ in range(3)],
+            statuses=[OperationStatus.PENDING] * 3,
+            sequential_operations=False,
+        )
+
+        _reconcile(db_session, [wo])
+
+        assert _statuses(db_session, ops) == [OperationStatus.READY] * 3
+
+    def test_a_later_op_is_not_promoted_past_an_in_progress_predecessor_on_a_sequenced_routing(
+        self, db_session: Session
+    ):
         wc_one = make_work_center(db_session)
         wc_two = make_work_center(db_session)
         wo, ops = make_wo(
             db_session,
             work_centers=[wc_one, wc_two],
             statuses=[OperationStatus.IN_PROGRESS, OperationStatus.PENDING],
+            sequential_operations=True,
         )
 
         _reconcile(db_session, [wo])
 
         assert _statuses(db_session, ops) == [OperationStatus.IN_PROGRESS, OperationStatus.PENDING]
 
-    def test_a_held_predecessor_still_blocks_its_own_work_center_siblings(self, db_session: Session):
-        """The ON_HOLD carve-out outranks the pooling exemption -- and a page load must
-        not be a way around it. Holding item 1 of a batch takes the pool off the board;
-        if the heal ignored the carve-out the shop would keep building past the stop."""
+    def test_a_parallel_later_op_is_promoted_past_an_in_progress_predecessor(self, db_session: Session):
+        """The parallel twin: a running step at another machine no longer holds it back."""
+        wc_one = make_work_center(db_session)
+        wc_two = make_work_center(db_session)
+        wo, ops = make_wo(
+            db_session,
+            work_centers=[wc_one, wc_two],
+            statuses=[OperationStatus.IN_PROGRESS, OperationStatus.PENDING],
+            sequential_operations=False,
+        )
+
+        _reconcile(db_session, [wo])
+
+        assert _statuses(db_session, ops) == [OperationStatus.IN_PROGRESS, OperationStatus.READY]
+
+    def test_a_held_predecessor_still_blocks_every_later_step_of_a_sequenced_routing(self, db_session: Session):
+        """On a sequenced routing a held step is unfinished, so it blocks every later one --
+        and a page load must not be a way around that."""
         wc = make_work_center(db_session)
         wo, ops = make_wo(
             db_session,
-            work_centers=[wc] * 4,
+            work_centers=[wc, wc, make_work_center(db_session), wc],
             statuses=[OperationStatus.ON_HOLD] + [OperationStatus.PENDING] * 3,
+            sequential_operations=True,
         )
 
         _reconcile(db_session, [wo])
@@ -422,20 +456,47 @@ class TestTheHealDoesNotWidenTheRule:
         for op in ops[1:]:
             assert _ready_events(db_session, op.id) == []
 
-    def test_clearing_the_hold_lets_the_next_read_promote_the_pool(self, db_session: Session):
-        """Resuming an operation does not itself re-run promotion -- the read does."""
+    def test_a_held_predecessor_blocks_nothing_on_a_parallel_work_order(self, db_session: Session):
+        """Fully-parallel rule, no exceptions (owner, 2026-11-30): with sequencing OFF a held
+        operation stops only itself. Its siblings -- same work center or not -- are healed
+        onto the board; stopping the whole job is a WORK-ORDER hold."""
+        wc = make_work_center(db_session)
+        wo, ops = make_wo(
+            db_session,
+            work_centers=[wc, wc, make_work_center(db_session), wc],
+            statuses=[OperationStatus.ON_HOLD] + [OperationStatus.PENDING] * 3,
+            sequential_operations=False,
+        )
+
+        _reconcile(db_session, [wo])
+
+        assert _statuses(db_session, ops) == [OperationStatus.ON_HOLD] + [OperationStatus.READY] * 3
+
+    def test_finishing_the_held_step_lets_the_next_read_promote_the_next_one(self, db_session: Session):
+        """Clearing a hold does not itself re-run promotion -- the read does. Built as a
+        sequenced routing, the only mode where a held step holds anything else back (and
+        there only because it is unfinished: a hold cleared to READY still blocks, so the
+        step is finished out of band here)."""
         wc = make_work_center(db_session)
         wo, ops = make_wo(
             db_session,
             work_centers=[wc] * 3,
             statuses=[OperationStatus.ON_HOLD] + [OperationStatus.PENDING] * 2,
+            sequential_operations=True,
         )
 
-        ops[0].status = OperationStatus.READY  # the resume paths' "previous state"
+        _reconcile(db_session, [wo])
+        assert _statuses(db_session, ops) == [OperationStatus.ON_HOLD] + [OperationStatus.PENDING] * 2
+
+        db_session.get(WorkOrderOperation, ops[0].id).status = OperationStatus.COMPLETE  # cleared, then finished
         db_session.commit()
 
-        assert _reconcile(db_session, [wo]) is True
-        assert _statuses(db_session, ops) == [OperationStatus.READY] * 3
+        _reconcile(db_session, [wo])
+        assert _statuses(db_session, ops) == [
+            OperationStatus.COMPLETE,
+            OperationStatus.READY,
+            OperationStatus.PENDING,
+        ]
 
     def test_only_pending_operations_are_touched(self, db_session: Session):
         """The heal is not a status reset: COMPLETE / IN_PROGRESS / ON_HOLD rows keep
@@ -598,7 +659,7 @@ class TestSinglePromotionImplementation:
         wc = make_work_center(db_session)
         wo_status = WorkOrderStatus.DRAFT if seam == "release" else WorkOrderStatus.RELEASED
         # The resume seam needs something to resume: op 2 is HELD rather than PENDING, so
-        # clearing the hold is what puts it (and its pooled sibling) back on the board.
+        # clearing the hold is what puts it back on the board.
         op_statuses = [OperationStatus.COMPLETE] + (
             [OperationStatus.ON_HOLD, OperationStatus.PENDING] if seam == "resume" else [OperationStatus.PENDING] * 2
         )

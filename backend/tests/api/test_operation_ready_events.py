@@ -44,11 +44,10 @@ def _ready_events(db: Session, operation_id: int):
 def _draft_wo_with_two_ops(db: Session):
     """A conventional two-step route: one op per work center.
 
-    The work centers must DIFFER. Promotion runs the same predecessor gate clock-in does
-    (``allow_same_work_center=True``), so two ops on ONE work center are mutually
-    unordered and BOTH go READY at release -- which would leave nothing for the
-    successor-promotion tests below to observe. See
-    ``test_release_promotes_every_op_sharing_a_work_center`` for that case.
+    Built with the fixture's default (a SEQUENCED routing), so release promotes only op 10
+    and leaves op 20 for the successor-promotion tests below to observe. With sequencing
+    OFF every op goes READY at release, whatever its work center (the fully-parallel
+    rule) -- see ``test_release_promotes_every_op_sharing_a_work_center``.
     """
     part = make_part(db)
     wo = make_wo(db, part, status_=WorkOrderStatus.DRAFT)
@@ -88,7 +87,7 @@ def test_release_emits_operation_ready_with_documented_payload(client: TestClien
 
 
 def test_release_promotes_every_op_sharing_a_work_center(client: TestClient, db_session: Session):
-    """Same work center = mutually unordered, so BOTH ops go READY at release and BOTH
+    """Sequencing OFF = fully parallel, so BOTH ops go READY at release and BOTH
     emit -- each carrying the releasing user, since one user action promoted them.
 
     Flow-metrics consequence, stated so it is not discovered later as a mystery: queue
@@ -100,8 +99,9 @@ def test_release_promotes_every_op_sharing_a_work_center(client: TestClient, db_
     manager = make_user(db_session, role=UserRole.MANAGER)
     part = make_part(db_session)
     wc = make_work_center(db_session)
-    # POOLED (081): "same work center = mutually unordered" is the dispatch-pool rule,
-    # so the fixture has to be a pool. On a sequenced routing only op1 promotes at
+    # PARALLEL (sequencing OFF, 2026-11-30): every op goes READY together, so the
+    # fixture has to be parallel; it shares a work center only because of how it is
+    # built (the rule ignores work center). On a sequenced routing only op1 promotes at
     # release and op2's ready event correctly waits for op1 to complete.
     wo = make_wo(db_session, part, status_=WorkOrderStatus.DRAFT, sequential_operations=False)
     op1 = make_op(db_session, wo, wc, sequence=10, status_=OperationStatus.PENDING)

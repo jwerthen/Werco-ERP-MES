@@ -277,7 +277,7 @@ A template is a different object and covers what a routing structurally cannot:
 - **Routings are keyed to a part** (`routings.part_id` is `nullable=False`). A standalone laser nest work order has **no part at all**, so a routing cannot describe one. A template can, because it captures a work order's plan.
 - **Routings hold no laser nests.** The nest package, the per-nest CNC numbers, planned runs and sheet descriptors live on the work order.
 - **Routings hold no material ties.** `work_order_material_allocations` is a work-order-level object, so the tie set that makes stock deplete cannot be expressed on a routing.
-- **Routings have no `sequential_operations`.** Sequenced-routing vs. same-work-center dispatch-pool is a **per-work-order** setting (migration `081`), and it is exactly the setting a repeat batch job needs to carry.
+- **Routings have no `sequential_operations`.** Sequenced-routing vs. fully parallel (every operation startable in any order, on any work center, since 2026-11-30) is a **per-work-order** setting (migration `081`), and it is exactly the setting a repeat batch job needs to carry.
 
 So: routings are the released engineering answer to *how a part is made*; templates are the planner's answer to *which job we run again, with its nests, its ties and its pooling*. Neither replaces the other, and a template captured from a work order that was itself built from a routing is the normal case. (A routing revised after the save does not reach the template; refresh it from a work order built on the new revision.)
 

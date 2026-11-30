@@ -561,7 +561,7 @@ class TestLanesRead:
     def test_blocked_flag_is_the_shared_predecessor_rule(self, client: TestClient, db_session: Session, monkeypatch):
         manager = make_user(db_session, role=UserRole.MANAGER)
         wc = make_work_center(db_session)
-        # Pooled, same machine, predecessor not complete: the shared rule waives it.
+        # Parallel (sequencing off), predecessor not complete: the shared rule waives it.
         pool, (_, pool_pending) = make_plan_wo(
             db_session, [ready(wc, 10), (wc, OperationStatus.PENDING, 20)], sequential=False
         )
@@ -573,8 +573,8 @@ class TestLanesRead:
 
         seen = []
 
-        def _spy(candidate, incomplete, allow_same_work_center=True):
-            seen.append((candidate.id, allow_same_work_center))
+        def _spy(candidate, incomplete, *, parallel):
+            seen.append((candidate.id, parallel))
             return False
 
         monkeypatch.setattr(dispatch_plan_service, "operation_blocked_by_incomplete_predecessors", _spy)

@@ -1034,3 +1034,212 @@ class TestGetSchedulableWorkOrders:
             json={"scheduled_start": date.today().isoformat()},
         )
         assert resp.status_code == status.HTTP_404_NOT_FOUND, "soft-deleted WO must not be reschedulable"
+
+
+# ---------------------------------------------------------------------------
+# Sequential operations OFF = fully parallel: no predecessor chaining in the
+# scheduler (owner request 2026-11-30). A sequenced routing is unchanged.
+# ---------------------------------------------------------------------------
+
+
+def _make_two_center_wo(db_session, *, sequential: bool, op10_hours: float = 8, op20_hours: float = 1):
+    """A released WO: op 10 on center A, op 20 on center B (both PENDING, unscheduled). Commits."""
+    n = _next()
+    wc_a = WorkCenter(
+        code=f"SCHED-PAR-A-{n}",
+        name=f"Parallel A {n}",
+        work_center_type="press_brake",
+        capacity_hours_per_day=8.0,
+        is_active=True,
+        company_id=1,
+    )
+    wc_b = WorkCenter(
+        code=f"SCHED-PAR-B-{n}",
+        name=f"Parallel B {n}",
+        work_center_type="machining",
+        capacity_hours_per_day=8.0,
+        is_active=True,
+        company_id=1,
+    )
+    part = Part(
+        part_number=f"SCHED-PAR-P-{n}",
+        name=f"Parallel Part {n}",
+        part_type="manufactured",
+        unit_of_measure="each",
+        is_active=True,
+        company_id=1,
+    )
+    db_session.add_all([wc_a, wc_b, part])
+    db_session.flush()
+    work_order = WorkOrder(
+        work_order_number=f"WO-SCHED-PAR-{n}",
+        part_id=part.id,
+        quantity_ordered=1,
+        status="released",
+        priority=3,
+        sequential_operations=sequential,
+        company_id=1,
+    )
+    db_session.add(work_order)
+    db_session.flush()
+    op10 = WorkOrderOperation(
+        work_order_id=work_order.id,
+        work_center_id=wc_a.id,
+        sequence=10,
+        operation_number="10",
+        name="Brake",
+        status=OperationStatus.PENDING,
+        setup_time_hours=0,
+        run_time_hours=op10_hours,
+        company_id=1,
+    )
+    op20 = WorkOrderOperation(
+        work_order_id=work_order.id,
+        work_center_id=wc_b.id,
+        sequence=20,
+        operation_number="20",
+        name="Roll",
+        status=OperationStatus.PENDING,
+        setup_time_hours=0,
+        run_time_hours=op20_hours,
+        company_id=1,
+    )
+    db_session.add_all([op10, op20])
+    db_session.commit()
+    return work_order, op10, op20
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+class TestParallelWorkOrderScheduling:
+    def test_parallel_wo_earliest_start_ignores_scheduled_predecessor(self, db_session):
+        from app.services.scheduling_service import SchedulingService
+
+        work_order, op10, op20 = _make_two_center_wo(db_session, sequential=False)
+        predecessor_end = date.today() + timedelta(days=5)
+        op10.scheduled_start = datetime.combine(predecessor_end, datetime.min.time())
+        op10.scheduled_end = datetime.combine(predecessor_end, datetime.min.time())
+        db_session.commit()
+        # Fresh load with the work_order relationship NOT in the identity map, so the
+        # tenant-scoped fallback read in _operation_work_order is the path exercised.
+        db_session.expire_all()
+        op20 = db_session.query(WorkOrderOperation).filter(WorkOrderOperation.id == op20.id).one()
+        assert "work_order" not in op20.__dict__
+
+        service = SchedulingService(db_session, company_id=1)
+        assert service._get_earliest_start_date(op20) == date.today()
+
+        # Not vacuous: the very same rows under a sequenced routing chain to D+1, which is
+        # what the pre-2026-11-30 code returned for this work order regardless of the flag.
+        work_order.sequential_operations = True
+        db_session.commit()
+        db_session.expire_all()
+        op20 = db_session.query(WorkOrderOperation).filter(WorkOrderOperation.id == op20.id).one()
+        assert service._get_earliest_start_date(op20) == predecessor_end + timedelta(days=1)
+
+    def test_sequenced_wo_earliest_start_still_chains_after_predecessor(self, db_session):
+        from app.services.scheduling_service import SchedulingService
+
+        _, op10, op20 = _make_two_center_wo(db_session, sequential=True)
+        predecessor_end = date.today() + timedelta(days=5)
+        op10.scheduled_start = datetime.combine(predecessor_end - timedelta(days=1), datetime.min.time())
+        op10.scheduled_end = datetime.combine(predecessor_end, datetime.min.time())
+        db_session.commit()
+
+        service = SchedulingService(db_session, company_id=1)
+        assert service._get_earliest_start_date(op20) == predecessor_end + timedelta(days=1)
+
+    @pytest.mark.parametrize("sequential", [False, True])
+    def test_forward_schedule_earliest_chains_only_sequenced_routings(
+        self, client: TestClient, auth_headers: dict, db_session, sequential
+    ):
+        work_order, op10, op20 = _make_two_center_wo(db_session, sequential=sequential)
+
+        response = client.post(
+            f"/api/v1/scheduling/work-orders/{work_order.id}/schedule-earliest",
+            headers=auth_headers,
+            json={"forward_schedule": True},
+        )
+        assert response.status_code == status.HTTP_200_OK, response.text
+
+        db_session.refresh(op10)
+        db_session.refresh(op20)
+        start = op10.scheduled_start.date()
+        if sequential:
+            # Unchanged: the roll step waits for the brake step to finish.
+            assert op20.scheduled_start.date() == op10.scheduled_end.date() + timedelta(days=1)
+        else:
+            # Parallel: different machines, so the roll step starts with the brake step.
+            assert op20.scheduled_start.date() == start
+
+    def test_parallel_projection_still_queues_steps_sharing_a_work_center(self):
+        from types import SimpleNamespace
+
+        from app.services.scheduling_projection import _project_work_order_schedule, projection_finish
+
+        def op(op_id, sequence, center, hours):
+            return SimpleNamespace(
+                id=op_id,
+                sequence=sequence,
+                status=OperationStatus.PENDING,
+                work_center_id=center,
+                setup_time_hours=0,
+                run_time_hours=hours,
+            )
+
+        # Brake 10/20 on center 1 (2 days, 1 day), roll 30 on center 2 (1 day).
+        ops = [op(1, 10, 1, 16), op(2, 20, 1, 8), op(3, 30, 2, 8)]
+        day0 = date(2026, 12, 1)
+
+        sequenced = _project_work_order_schedule(ops, ops[0], day0, forward_schedule=True)
+        assert [row["scheduled_start"] for row in sequenced] == [day0, day0 + timedelta(2), day0 + timedelta(3)]
+
+        parallel = _project_work_order_schedule(ops, ops[0], day0, forward_schedule=True, parallel=True)
+        starts = {row["operation"].id: row["scheduled_start"] for row in parallel}
+        # Same machine still queues; the other machine does not wait.
+        assert starts == {1: day0, 2: day0 + timedelta(2), 3: day0}
+        # The last row (op 30) is not the latest finish on a parallel plan.
+        assert parallel[-1]["scheduled_end"] == day0
+        assert projection_finish(parallel) == day0 + timedelta(2)
+
+    @pytest.mark.parametrize("sequential", [False, True])
+    def test_delivery_prediction_runs_parallel_steps_concurrently(self, db_session, sequential):
+        from app.services.prediction_service import PredictionService
+
+        # Op 10 takes two days, op 20 one day, on different machines.
+        work_order, _, _ = _make_two_center_wo(db_session, sequential=sequential, op10_hours=16, op20_hours=8)
+
+        forecast = PredictionService(db_session, 1).predict_delivery(work_order.id)
+        first, second = forecast.operations
+        assert first.predicted_start is not None and second.predicted_start is not None
+        if sequential:
+            assert second.predicted_start.date() == first.predicted_end.date() + timedelta(days=1)
+            assert forecast.predicted_completion == second.predicted_end
+        else:
+            assert second.predicted_start.date() == first.predicted_start.date()
+            # The job finishes when its longest lane does, not when the last-sequence step does.
+            assert forecast.predicted_completion.date() == first.predicted_end.date()
+            assert first.predicted_end.date() > second.predicted_end.date()
+
+    @pytest.mark.parametrize("sequential", [False, True])
+    def test_impact_preview_earliest_chains_only_sequenced_routings(
+        self, client: TestClient, auth_headers: dict, db_session, sequential
+    ):
+        work_order, op10, op20 = _make_two_center_wo(db_session, sequential=sequential)
+
+        response = client.post(
+            "/api/v1/scheduling/impact-preview",
+            headers=auth_headers,
+            json={"action": "earliest", "shift_days": 0, "work_order_ids": [work_order.id]},
+        )
+        assert response.status_code == status.HTTP_200_OK, response.text
+        job = response.json()["jobs"][0]
+        assert job["outcome"] == "changed", job
+        after = {row["operation_id"]: row for row in job["operations"]}
+        brake_start = after[op10.id]["after_start"][:10]
+        brake_end = date.fromisoformat(after[op10.id]["after_end"][:10])
+        roll_start = after[op20.id]["after_start"][:10]
+        if sequential:
+            assert roll_start == (brake_end + timedelta(days=1)).isoformat()
+        else:
+            assert roll_start == brake_start
