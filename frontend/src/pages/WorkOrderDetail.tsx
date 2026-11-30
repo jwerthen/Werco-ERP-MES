@@ -2446,7 +2446,9 @@ export default function WorkOrderDetail() {
             <p className="text-slate-400">Work Order Details</p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        {/* Actions wrap onto further rows rather than squeezing: `whitespace-nowrap`
+            is inherited, so no button label or the status pill breaks mid-label. */}
+        <div className="flex flex-wrap items-center gap-2 whitespace-nowrap sm:gap-3">
           <span className={`px-3 py-1 rounded-full text-sm font-medium capitalize ${statusColor(workOrder.status)}`}>
             {workOrder.status.replace('_', ' ')}
           </span>
@@ -2548,8 +2550,13 @@ export default function WorkOrderDetail() {
         onApplied={() => loadWorkOrder()}
       />
 
-      {/* Work Order Information — compact KPI strip */}
-      <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2">
+      {/* Work Order Information — compact KPI strip. Columns come from the strip's
+          own width, not the viewport: every tile is at least 11rem (room for a
+          "Nov 30, 2026" due date or a customer PO beside its edit pencil without a
+          mid-word break), as many fit per row as the width allows, and `auto-rows-fr`
+          keeps every row the same height, so the tiles stay one uniform size at any
+          screen width or zoom level. */}
+      <MiniStatStrip className="grid auto-rows-fr grid-cols-[repeat(auto-fit,minmax(min(11rem,100%),1fr))] gap-2">
         <MiniStat
           icon={CubeIcon}
           iconBg="bg-fd-blue/15"
@@ -2645,7 +2652,7 @@ export default function WorkOrderDetail() {
             customerEditing ? (
               <span className="flex flex-col gap-1">
                 {/* Same layout as the customer-PO editor: buttons above, the picker
-                    on its own full-width row (the tile is ~110px wide). */}
+                    on its own full-width row (a tile can be as narrow as 11rem). */}
                 <span className="flex justify-end gap-1">
                   <button
                     type="button"
@@ -2766,8 +2773,8 @@ export default function WorkOrderDetail() {
           value={
             customerPoEditing ? (
               <span className="flex flex-col gap-1">
-                {/* Buttons ABOVE the input, the input on its own full-width row: the
-                    tile is ~110px wide in the 8-up strip, too narrow for a PO beside
+                {/* Buttons ABOVE the input, the input on its own full-width row: a
+                    tile can be as narrow as 11rem, too narrow for a PO beside
                     two buttons, and the suggestion list opens BELOW the input, where
                     it would cover buttons placed there (the first click on Save would
                     only close the list). Enter saves and Escape cancels as well. */}
