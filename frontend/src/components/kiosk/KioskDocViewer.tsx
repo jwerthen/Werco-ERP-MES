@@ -46,19 +46,13 @@ const DOCUMENT_NOT_AVAILABLE = 'This document is not available.';
 
 // ---------------------------------------------------------------------------
 // pdf.js is LAZY — the kiosk bundle must not pay for it until a viewer opens.
-// The worker rides the same dynamic import via Vite's `?url` asset handling.
+// The shared renderer module sets the worker AND the decoder URLs (wasmUrl):
+// without those a scanned nest drawing (a CCITT image) renders blank.
 // ---------------------------------------------------------------------------
-let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
-function loadPdfJs(): Promise<typeof import('pdfjs-dist')> {
+let pdfjsPromise: Promise<typeof import('../ui/pdfRenderer')> | null = null;
+function loadPdfJs(): Promise<typeof import('../ui/pdfRenderer')> {
   if (!pdfjsPromise) {
-    pdfjsPromise = (async () => {
-      const [lib, worker] = await Promise.all([
-        import('pdfjs-dist'),
-        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-      ]);
-      lib.GlobalWorkerOptions.workerSrc = worker.default;
-      return lib;
-    })();
+    pdfjsPromise = import('../ui/pdfRenderer');
     // A failed load must stay retriable on the next viewer open.
     pdfjsPromise.catch(() => {
       pdfjsPromise = null;

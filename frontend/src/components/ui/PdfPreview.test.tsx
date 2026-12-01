@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import PdfPreview from './PdfPreview';
 
-jest.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument: jest.fn() }));
+jest.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument: jest.fn(), version: '9.9.9' }));
 jest.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ __esModule: true, default: 'pdf-worker-url' }), {
   virtual: true,
 });
@@ -71,7 +71,15 @@ it('renders the authorized PDF at the measured width and pages through the compl
   expect(screen.getByRole('link', { name: 'Download PDF' })).toHaveAttribute('download', 'Q-123.pdf');
   expect(screen.getByText('Loading PDF…')).toBeInTheDocument();
   const canvas = await readyPage();
-  expect(mockGetDocument).toHaveBeenCalledWith({ url: 'blob:quote' });
+  // The decoder URLs ride every load: without wasmUrl a scanned (CCITT) page renders blank.
+  expect(mockGetDocument).toHaveBeenCalledWith({
+    url: 'blob:quote',
+    wasmUrl: '/pdfjs/9.9.9/wasm/',
+    iccUrl: '/pdfjs/9.9.9/iccs/',
+    standardFontDataUrl: '/pdfjs/9.9.9/standard_fonts/',
+    cMapUrl: '/pdfjs/9.9.9/cmaps/',
+    cMapPacked: true,
+  });
   expect(GlobalWorkerOptions.workerSrc).toBe('pdf-worker-url');
   expect(canvas.width).toBe(1200);
   expect(canvas.style.width).toBe('600px');
