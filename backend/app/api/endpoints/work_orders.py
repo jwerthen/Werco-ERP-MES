@@ -75,6 +75,8 @@ from app.schemas.work_order import (
     WorkOrderOperationAddRequest,
     WorkOrderOperationResponse,
     WorkOrderOperationSkipRequest,
+    WorkOrderOperationsMoveWorkCenterRequest,
+    WorkOrderOperationsMoveWorkCenterResponse,
     WorkOrderOperationsResequenceRequest,
     WorkOrderOperationUnskipRequest,
     WorkOrderOperationUpdate,
@@ -90,6 +92,7 @@ from app.schemas.work_order import (
 from app.schemas.work_order_timeline import TimelineCategory, WorkOrderTimelineResponse
 from app.services import (
     dispatch_service,
+    operation_work_center_move,
     process_sheet_service,
     routing_change_service,
     work_order_process_sheet_service,
@@ -6564,6 +6567,143 @@ def resequence_operations(
     )
 
 
+@router.post("/{work_order_id}/operations/move-work-center", response_model=WorkOrderOperationsMoveWorkCenterResponse)
+def move_operations_to_work_center(
+    work_order_id: int,
+    body: WorkOrderOperationsMoveWorkCenterRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Move several of one work order's steps to the same work center in one action.
+
+    The bulk twin of changing ``work_center_id`` through ``PUT /work-orders/operations/{id}`` --
+    the same eligibility rule and the same move (``operation_work_center_move``), applied to every
+    listed step at once, **all or nothing**. ``operations`` lists ``{id, version}`` for each step;
+    every one must be on this work order (**404**) and at its current version (**409**). A listed
+    step that is COMPLETE, SKIPPED, IN_PROGRESS or has an open time entry refuses the whole move
+    **409**, naming the steps, before anything is written. ``work_center_id`` must be an active
+    work center of this company (**404**). A listed step already at that work center is left as it
+    is and reported in ``unchanged_operation_ids``.
+
+    Each moved step loses its machine run order (it lands at the tail of the new column, inside its
+    work order's block under the dispatch plan), gets one audit row with the old->new diff -- carrying
+    ``reason`` when one was given; like the single-step move, none is required -- and the dispatch
+    notice is recorded for every machine whose queue changed. Promotion is not re-run here: as with
+    the single-step move, the next reconciling read applies the work order's predecessor rule to
+    the new placement. Same roles as the single-step move (ADMIN / MANAGER / SUPERVISOR).
+    """
+    work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id, WorkOrder.company_id == company_id).first()
+    if not work_order or work_order.is_deleted:
+        raise HTTPException(status_code=404, detail="Work order not found")
+
+    # Dispatch-order writers take this lock FIRST, before any read the notice snapshot compares against.
+    dispatch_service.acquire_dispatch_order_lock(db, company_id)
+
+    requested_ids = [item.id for item in body.operations]
+    rows = (
+        db.query(WorkOrderOperation)
+        .filter(
+            WorkOrderOperation.id.in_(requested_ids),
+            WorkOrderOperation.work_order_id == work_order.id,
+            WorkOrderOperation.company_id == company_id,
+        )
+        .all()
+    )
+    by_id = {row.id: row for row in rows}
+    missing = [op_id for op_id in requested_ids if op_id not in by_id]
+    if missing:
+        raise HTTPException(status_code=404, detail="Operation not found on this work order")
+    stale = [item.id for item in body.operations if by_id[item.id].version != item.version]
+    if stale:
+        raise HTTPException(
+            status_code=409,
+            detail="Operation was modified by someone else. Refresh and try again.",
+        )
+
+    new_work_center = operation_work_center_move.load_target_work_center(db, body.work_center_id, company_id)
+    if not new_work_center:
+        raise HTTPException(status_code=404, detail=operation_work_center_move.MSG_WORK_CENTER_NOT_FOUND)
+
+    ordered = sorted((by_id[op_id] for op_id in requested_ids), key=lambda op: (op.sequence or 0, op.id))
+    to_move = [op for op in ordered if op.work_center_id != new_work_center.id]
+    unchanged = [op for op in ordered if op.work_center_id == new_work_center.id]
+
+    # Every refusal is decided before the first write, so a refused request changes nothing.
+    blocked = []
+    for op in to_move:
+        blocker = operation_work_center_move.operation_move_blocker(db, op, company_id)
+        if blocker:
+            blocked.append(f"{routing_change_service.operation_label(op)} ({op.name}): {blocker}")
+    if blocked:
+        raise HTTPException(
+            status_code=409,
+            detail="Nothing was moved. These steps cannot change work center: " + "; ".join(blocked),
+        )
+
+    audit = AuditService(db, current_user, request)
+    old_snapshots = {op.id: {c.key: getattr(op, c.key) for c in op.__table__.columns} for op in to_move}
+    old_work_center_ids = {op.work_center_id for op in to_move}
+    dispatch_before = None
+    dispatch_change_kind: dict = {}
+    if to_move:
+        dispatch_before = dispatch_service.snapshot_queue_orders(
+            db, company_id, [*old_work_center_ids, new_work_center.id]
+        )
+        dispatch_change_kind = {wc_id: DispatchChangeKind.MOVED_OUT for wc_id in old_work_center_ids}
+        dispatch_change_kind[new_work_center.id] = DispatchChangeKind.MOVED_IN
+        for op in to_move:
+            operation_work_center_move.apply_work_center_move(op, new_work_center)
+        db.flush()
+
+    for index, op in enumerate(to_move):
+        description = (
+            f"Moved operation {op.operation_number} to {new_work_center.name} "
+            f"with {len(to_move)} step(s) of work order {work_order.work_order_number}"
+        )
+        if body.reason:
+            description += f": {body.reason}"
+        audit.log_update(
+            resource_type="work_order_operation",
+            resource_id=op.id,
+            resource_identifier=op.operation_number,
+            old_values=old_snapshots[op.id],
+            new_values=op,
+            description=description,
+            extra_data={
+                "transition": "operations_moved_work_center",
+                "work_order_id": work_order.id,
+                "work_center_id": new_work_center.id,
+                "batch_size": len(to_move),
+                "batch_index": index,
+                "reason": body.reason,
+            },
+        )
+
+    dispatch_changed_wc_ids: list = []
+    if dispatch_before is not None:
+        dispatch_changed_wc_ids = dispatch_service.record_dispatch_change(
+            db, company_id, current_user, dispatch_before, dispatch_change_kind
+        )
+
+    db.commit()
+    dispatch_service.broadcast_dispatch_changes(company_id, dispatch_changed_wc_ids)
+    if to_move:
+        SchedulingService(db, company_id).update_availability_rates(
+            work_center_ids=sorted({*old_work_center_ids, new_work_center.id}), horizon_days=90
+        )
+
+    db.refresh(work_order)
+    operations = routing_change_service.route_operations(db, work_order)
+    _scope_operation_nests(operations, current_user)
+    return WorkOrderOperationsMoveWorkCenterResponse(
+        operations=[WorkOrderOperationResponse.model_validate(op) for op in operations],
+        moved_operation_ids=[op.id for op in to_move],
+        unchanged_operation_ids=[op.id for op in unchanged],
+    )
+
+
 # The operation fields whose change on a released work order is a reasoned routing change (owner
 # decision 2026-11-25) -- PUT /work-orders/operations/{id}. ``work_center_id`` is deliberately absent:
 # the dispatch board and scheduling move operations between machines through the same PUT, reason-free.
@@ -6928,43 +7068,14 @@ def update_operation(
         # other dispatch-order writer (the plan verbs, the column rewrite) BEFORE
         # any read the notice snapshot compares against.
         dispatch_service.acquire_dispatch_order_lock(db, company_id)
-        # Active time sessions are bound to the old work center's queue, so the op
-        # must be idle before it moves: refuse while IN_PROGRESS or while ANY open
-        # time session exists (belt and braces -- an open entry can outlive an
-        # IN_PROGRESS status through manual status edits). 409: state conflict.
-        open_session = (
-            db.query(TimeEntry.id)
-            .filter(
-                TimeEntry.operation_id == operation.id,
-                TimeEntry.company_id == company_id,
-                TimeEntry.clock_out.is_(None),
-            )
-            .first()
-        )
-        if operation.status == OperationStatus.IN_PROGRESS or open_session is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="Clock out before moving the operation to another work center",
-            )
-        # A finished run's labor history belongs to the work center it actually
-        # ran on -- rewriting it after completion would falsify utilization and
-        # traceability records (records-integrity, not just hygiene).
-        if operation.status == OperationStatus.COMPLETE:
-            raise HTTPException(
-                status_code=409,
-                detail="Completed operations cannot be moved to another work center",
-            )
-        new_work_center = (
-            db.query(WorkCenter)
-            .filter(
-                WorkCenter.id == new_work_center_id,
-                WorkCenter.company_id == company_id,
-                WorkCenter.is_active == True,  # noqa: E712
-            )
-            .first()
-        )
+        # The eligibility rule (idle, not complete) and the move itself are shared with the
+        # bulk move-work-center verb: operation_work_center_move is the one implementation.
+        move_blocker = operation_work_center_move.operation_move_blocker(db, operation, company_id)
+        if move_blocker:
+            raise HTTPException(status_code=409, detail=move_blocker)
+        new_work_center = operation_work_center_move.load_target_work_center(db, new_work_center_id, company_id)
         if not new_work_center:
-            raise HTTPException(status_code=404, detail="Work center not found")
+            raise HTTPException(status_code=404, detail=operation_work_center_move.MSG_WORK_CENTER_NOT_FOUND)
         old_work_center_id = operation.work_center_id
         # Notice "before" snapshot of both machines, taken BEFORE anything mutates.
         dispatch_before = dispatch_service.snapshot_queue_orders(
@@ -6974,20 +7085,10 @@ def update_operation(
             old_work_center_id: DispatchChangeKind.MOVED_OUT,
             new_work_center.id: DispatchChangeKind.MOVED_IN,
         }
-        # The manual dispatch rank is scoped to the work center it was ranked IN,
-        # so it is meaningless at the destination: the shared helper clears it and
-        # the op lands unranked at the tail of the new column (a manager re-ranks
-        # it there) -- under the work-order plan, at the bottom of its own work
-        # order's block there. Called BEFORE the reassignment -- it compares against
-        # the operation's current work center. run_order is in the full-row audit
-        # snapshot above, so the clear shows up in this endpoint's old->new diff.
-        dispatch_service.clear_run_order_on_move(operation, new_work_center.id)
-        operation.work_center_id = new_work_center.id
-        # Keep the derived grouping in step with the new work center (mirrors how
-        # ops are grouped at creation) so queue/grouping views stay consistent.
-        # Both fields are in the full-row audit snapshot, so the old->new diff
-        # records the move on the tamper-evident chain.
-        operation.operation_group = get_work_center_group(new_work_center)
+        # Clears the column-scoped run_order, re-points the operation and re-derives its
+        # operation_group. All three are in the full-row audit snapshot above, so the
+        # old->new diff records the move on the tamper-evident chain.
+        operation_work_center_move.apply_work_center_move(operation, new_work_center)
         # Reserved load followed the op to the new work center: refresh BOTH
         # centers' persisted availability (matches the scheduling endpoint's
         # post-move refresh) so capacity views don't show stale load. Runs after

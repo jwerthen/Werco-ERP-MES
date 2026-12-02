@@ -1,6 +1,6 @@
 export interface User {
   id: number;
-  version: number;  // For optimistic locking
+  version: number; // For optimistic locking
   employee_id: string;
   email: string;
   first_name: string;
@@ -48,7 +48,15 @@ export interface User {
   export_authorized_by?: number | null;
 }
 
-export type UserRole = 'platform_admin' | 'admin' | 'manager' | 'supervisor' | 'operator' | 'quality' | 'shipping' | 'viewer';
+export type UserRole =
+  | 'platform_admin'
+  | 'admin'
+  | 'manager'
+  | 'supervisor'
+  | 'operator'
+  | 'quality'
+  | 'shipping'
+  | 'viewer';
 
 export interface Company {
   id: number;
@@ -101,7 +109,7 @@ export interface FloorPinPolicyResponse extends Partial<Company> {
 
 export interface WorkCenter {
   id: number;
-  version: number;  // For optimistic locking
+  version: number; // For optimistic locking
   code: string;
   name: string;
   work_center_type: WorkCenterType;
@@ -122,7 +130,7 @@ export type WorkCenterType = string;
 
 export interface Part {
   id: number;
-  version: number;  // For optimistic locking
+  version: number; // For optimistic locking
   part_number: string;
   revision: string;
   name: string;
@@ -175,7 +183,7 @@ export type PartType = 'manufactured' | 'purchased' | 'assembly' | 'raw_material
 
 export interface WorkOrder {
   id: number;
-  version: number;  // For optimistic locking
+  version: number; // For optimistic locking
   work_order_number: string;
   /** NULL only for standalone laser-cutting (nest package) work orders. */
   part_id: number | null;
@@ -384,6 +392,20 @@ export interface RoutingChangeResponse {
   work_order_status: WorkOrderStatus;
 }
 
+/** Body of `POST /work-orders/{id}/operations/move-work-center`. */
+export interface OperationsMoveWorkCenterPayload {
+  work_center_id: number;
+  operations: Array<{ id: number; version: number }>;
+  reason?: string;
+}
+
+/** Result of the bulk work-center move (`WorkOrderOperationsMoveWorkCenterResponse`). */
+export interface OperationsMoveWorkCenterResponse {
+  operations: WorkOrderOperation[];
+  moved_operation_ids: number[];
+  unchanged_operation_ids: number[];
+}
+
 /** Result of resequence (`WorkOrderResequenceResponse`): every operation, by sequence. */
 export interface OperationsResequenceResponse {
   operations: WorkOrderOperation[];
@@ -421,7 +443,7 @@ export interface WorkOrderOperation extends OperationShortCountFields {
   recorded_run_hours?: number | null;
   hours_include_backfill?: boolean | null;
   id: number;
-  version: number;  // For optimistic locking
+  version: number; // For optimistic locking
   work_order_id: number;
   work_center_id: number;
   sequence: number;
@@ -2176,10 +2198,7 @@ export interface DispatchBoardResponse {
  * that work center. Accepts the bare row array or a wrapped column/queue object
  * so the client survives either envelope; `extractDispatchQueue` normalizes it.
  */
-export type RunOrderUpdateResponse =
-  | DispatchBoardRow[]
-  | { queue: DispatchBoardRow[] }
-  | DispatchBoardColumn;
+export type RunOrderUpdateResponse = DispatchBoardRow[] | { queue: DispatchBoardRow[] } | DispatchBoardColumn;
 
 /**
  * Body of PUT /shop-floor/work-centers/{id}/run-order (the machine-column
@@ -2223,12 +2242,7 @@ export type DispatchLaneMode = 'routing' | 'pool' | 'laser';
  * `DispatchChangeKind`). A machine move is `moved_out` at the old machine and
  * `moved_in` at the new one.
  */
-export type DispatchChangeKind =
-  | 'work_order_order'
-  | 'operation_order'
-  | 'machine_order'
-  | 'moved_in'
-  | 'moved_out';
+export type DispatchChangeKind = 'work_order_order' | 'operation_order' | 'machine_order' | 'moved_in' | 'moved_out';
 
 /** One person clocked into an operation right now (an open LABOR time entry). */
 export interface DispatchCrewMember {

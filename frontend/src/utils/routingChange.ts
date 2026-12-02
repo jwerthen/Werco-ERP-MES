@@ -67,6 +67,18 @@ export function operationHasRecordedWork(
   return Number(op.quantity_complete || 0) > 0 || Number(op.quantity_scrapped || 0) > 0;
 }
 
+/**
+ * Why a step cannot change work center, or `null` when it can. Mirrors the server's
+ * `operation_move_blocker` as far as the page can see: an open time entry is only known to the
+ * server, which refuses it with its own text.
+ */
+export function operationMoveBlocker(op: Pick<WorkOrderOperation, 'status'>): string | null {
+  if (op.status === 'complete') return 'Finished: its labor history stays with the machine it ran on';
+  if (op.status === 'skipped') return 'Skipped: restore it first';
+  if (op.status === 'in_progress') return 'Running: clock out first';
+  return null;
+}
+
 /** Not started (PENDING / READY) and nothing recorded: the steps skip and reorder accept. */
 export function operationNotStarted(op: WorkOrderOperation): boolean {
   return (op.status === 'pending' || op.status === 'ready') && !operationHasRecordedWork(op);
