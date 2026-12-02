@@ -4,16 +4,20 @@ Tenant APIs never grant platform authority, even when called by a platform user.
 The empty-install bootstrap is a separate, server-selected provisioning flow.
 """
 
+import secrets
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
 from fastapi import HTTPException
+from sqlalchemy import func
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.core.security import get_password_hash
 from app.models.user import User, UserRole
+from app.schemas.user import validate_password_strength
 from app.services.audit_service import AuditService, AuditWriteError
+from app.services.user_identity import IdentifierDerivationExhausted, synthetic_email_for_employee_id
 
 TENANT_ROLES = frozenset(role for role in UserRole if role != UserRole.PLATFORM_ADMIN)
 
@@ -128,11 +132,53 @@ def atomic_security_write(db: Session) -> Iterator[None]:
         raise
 
 
+# Roles that may be created with NO password of their own (badge sign-in only). Same rule the
+# CSV importer has always applied: an operator's real credential is the badge, so a blank
+# password gets a random, policy-compliant one nobody knows. Every other role signs judgments
+# or works off the floor, and must be given a password they can use at ``POST /auth/login``.
+BADGE_ONLY_ROLES = frozenset({UserRole.OPERATOR})
+
+BADGE_ONLY_PASSWORD_REQUIRED_DETAIL = "A password is required for every role except Operator"
+PLACEHOLDER_EMAIL_EXHAUSTED_DETAIL = (
+    "Could not create a placeholder email for this employee ID; enter an email address instead"
+)
+
+
+def generate_system_password() -> str:
+    """Generate a strong password for a user who authenticates by employee ID only.
+
+    Validated rather than assumed compliant: the strength policy is length plus a
+    substring blocklist, and a random token can incidentally contain a blocklisted
+    substring. Regenerate until the value actually passes.
+    """
+    for _ in range(10):
+        candidate = f"Auto!{secrets.token_urlsafe(18)}1aA"
+        try:
+            return validate_password_strength(candidate)
+        except ValueError:
+            continue
+    # Unreachable in practice (each attempt fails with probability ~1e-5).
+    raise RuntimeError("Could not generate a policy-compliant system password")
+
+
+def resolve_admin_create_password(role: UserRole, password: Optional[str]) -> str:
+    """The password an admin-created account gets: the one supplied, or a generated one.
+
+    A blank password is allowed for :data:`BADGE_ONLY_ROLES` only (400 otherwise). A supplied
+    password has already passed ``validate_password_strength`` in the request schema.
+    """
+    if password:
+        return password
+    if role not in BADGE_ONLY_ROLES:
+        raise HTTPException(status_code=400, detail=BADGE_ONLY_PASSWORD_REQUIRED_DETAIL)
+    return generate_system_password()
+
+
 def create_tenant_user(
     db: Session,
     *,
     company_id: int,
-    email: str,
+    email: Optional[str],
     employee_id: str,
     first_name: str,
     last_name: str,
@@ -143,12 +189,30 @@ def create_tenant_user(
     is_active: bool = True,
     created_by: Optional[int] = None,
 ) -> User:
-    """Stage a non-platform account; the caller owns audit evidence and commit."""
+    """Stage a non-platform account; the caller owns audit evidence and commit.
+
+    ``email`` may be blank for a shop-floor employee who has only an employee ID. The
+    NOT NULL column then gets the minted ``emp-<badge>@users.werco.com`` placeholder
+    (``services/user_identity``), which every sender already recognises as undeliverable
+    and skips. The placeholder is deduplicated INSTALL-WIDE, like public registration's,
+    because email sign-in resolves install-wide and refuses an address held in two
+    companies. The employee-ID check runs first so a taken badge answers with its own
+    error rather than a placeholder that happens to collide.
+    """
     require_tenant_role(role)
-    if db.query(User).filter_by(company_id=company_id, email=email).first():
-        raise HTTPException(status_code=400, detail="Email already registered")
     if db.query(User).filter_by(company_id=company_id, employee_id=employee_id).first():
         raise HTTPException(status_code=400, detail="Employee ID already exists")
+    if not email:
+        try:
+            email = synthetic_email_for_employee_id(
+                employee_id,
+                lambda candidate: db.query(User.id).filter(func.lower(User.email) == candidate.lower()).first()
+                is not None,
+            )
+        except IdentifierDerivationExhausted as exc:
+            raise HTTPException(status_code=409, detail=PLACEHOLDER_EMAIL_EXHAUSTED_DETAIL) from exc
+    if db.query(User).filter_by(company_id=company_id, email=email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
     user = User(
         company_id=company_id,
         email=email,
@@ -168,7 +232,21 @@ def create_tenant_user(
     return user
 
 
-def audit_user_created(audit: AuditService, user: User, *, source: str, authentication: bool = False) -> None:
+def audit_user_created(
+    audit: AuditService,
+    user: User,
+    *,
+    source: str,
+    authentication: bool = False,
+    password_generated: bool = False,
+) -> None:
+    """``password_generated`` marks a badge-only account whose password nobody was given.
+
+    The key is added only when True, so every other creation row keeps its exact shape.
+    """
+    extra_data: dict[str, Any] = {"source": source, "role": user.role.value, "email": user.email}
+    if password_generated:
+        extra_data["password_generated"] = True
     audit.log_required(
         action="USER_REGISTERED" if authentication else "CREATE",
         resource_type="authentication" if authentication else "user",
@@ -176,7 +254,7 @@ def audit_user_created(audit: AuditService, user: User, *, source: str, authenti
         resource_identifier=user.email if authentication else user.employee_id,
         company_id=user.company_id,
         description=f"Created user {user.employee_id}",
-        extra_data={"source": source, "role": user.role.value, "email": user.email},
+        extra_data=extra_data,
     )
 
 

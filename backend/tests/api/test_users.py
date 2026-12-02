@@ -1311,3 +1311,169 @@ class TestUserUnlock:
         assert len(rows) == 1
         assert rows[0].old_values["failed_login_attempts"] == 5
         assert rows[0].old_values["locked_until"] is not None
+
+
+@pytest.mark.api
+class TestBadgeOnlyEmployeeCreate:
+    """An admin can create a production employee from a name and an employee ID alone.
+
+    Asserts on the CREATED ROW, not just the response: the email column is NOT NULL, so a
+    badge-only account must land with the minted placeholder, and that placeholder must be
+    one every sender already refuses to deliver to.
+    """
+
+    def _create(self, client: TestClient, headers: dict, **overrides):
+        payload = {"employee_id": "4417", "first_name": "Floor", "last_name": "Worker", "role": "operator"}
+        payload.update(overrides)
+        return client.post("/api/v1/users/", headers=headers, json=payload)
+
+    def test_operator_with_only_employee_id(self, client: TestClient, admin_headers, db_session):
+        from app.services.user_identity import is_synthetic_email
+
+        response = self._create(client, admin_headers)
+        assert response.status_code == status.HTTP_200_OK, response.text
+        data = response.json()
+        assert data["employee_id"] == "4417"
+        assert data["email"] == f"emp-4417@{SYNTHETIC_EMAIL_DOMAIN}"
+
+        db_session.rollback()
+        row = db_session.query(User).filter(User.id == data["id"]).one()
+        assert row.company_id == 1
+        assert row.is_active is True
+        assert row.role == UserRole.OPERATOR
+        assert is_synthetic_email(row.email)
+        # A real (unknown) password hash, never blank.
+        assert row.hashed_password and row.hashed_password.startswith("$2")
+
+        rows = _committed_user_audit_rows(db_session, resource_id=data["id"], action="CREATE")
+        assert len(rows) == 1
+        assert rows[0].extra_data["password_generated"] is True
+        assert rows[0].extra_data["email"] == row.email
+
+    def test_blank_strings_are_treated_as_absent(self, client: TestClient, admin_headers):
+        response = self._create(client, admin_headers, employee_id="4418", email="", password="  ")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["email"] == f"emp-4418@{SYNTHETIC_EMAIL_DOMAIN}"
+
+    def test_badge_only_employee_can_sign_in_by_badge(self, client: TestClient, admin_headers):
+        created = self._create(client, admin_headers, employee_id="4419")
+        assert created.status_code == status.HTTP_200_OK, created.text
+
+        login = client.post("/api/v1/auth/employee-login", json={"employee_id": "4419"})
+        assert login.status_code == status.HTTP_200_OK, login.text
+        assert login.json()["user"]["employee_id"] == "4419"
+
+    def test_no_email_with_password_signs_in_by_employee_id(self, client: TestClient, admin_headers):
+        created = self._create(client, admin_headers, employee_id="4420", password="SecureP@ss123!")
+        assert created.status_code == status.HTTP_200_OK, created.text
+
+        login = client.post("/api/v1/auth/login", data={"username": "4420", "password": "SecureP@ss123!"})
+        assert login.status_code == status.HTTP_200_OK, login.text
+
+    def test_explicit_password_is_not_marked_generated(self, client: TestClient, admin_headers, db_session):
+        created = self._create(client, admin_headers, employee_id="4421", password="SecureP@ss123!")
+        assert created.status_code == status.HTTP_200_OK, created.text
+        rows = _committed_user_audit_rows(db_session, resource_id=created.json()["id"], action="CREATE")
+        assert len(rows) == 1
+        assert "password_generated" not in rows[0].extra_data
+
+    @pytest.mark.parametrize("role", ["supervisor", "manager", "quality", "shipping", "viewer", "admin"])
+    def test_non_operator_still_needs_a_password(self, client: TestClient, admin_headers, db_session, role):
+        response = self._create(client, admin_headers, employee_id=f"NP-{role}", role=role)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "password is required" in response.json()["detail"].lower()
+        db_session.rollback()
+        assert db_session.query(User).filter(User.employee_id == f"NP-{role}").first() is None
+
+    def test_non_operator_without_email_but_with_password(self, client: TestClient, admin_headers):
+        response = self._create(
+            client, admin_headers, employee_id="SUP-77", role="supervisor", password="SecureP@ss123!"
+        )
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["email"] == f"emp-sup-77@{SYNTHETIC_EMAIL_DOMAIN}"
+
+    def test_second_placeholder_walks_past_a_taken_one(self, client: TestClient, admin_headers, db_session):
+        # Someone already holds the address the mint would pick first (a different badge).
+        db_session.add(
+            User(
+                email=f"emp-4422@{SYNTHETIC_EMAIL_DOMAIN}",
+                employee_id="OTHER-1",
+                first_name="Address",
+                last_name="Holder",
+                hashed_password="$2b$12$abcdefghijklmnopqrstuv",
+                role=UserRole.OPERATOR,
+                is_active=True,
+                is_superuser=False,
+                company_id=1,
+                failed_login_attempts=0,
+            )
+        )
+        db_session.commit()
+        response = self._create(client, admin_headers, employee_id="4422")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["email"] == f"emp-4422-2@{SYNTHETIC_EMAIL_DOMAIN}"
+
+    def test_exhausted_placeholder_walk_is_409_and_creates_nothing(self, client: TestClient, admin_headers, db_session):
+        _seed_every_minted_spelling(db_session, "4423")
+        response = self._create(client, admin_headers, employee_id="4423")
+        assert response.status_code == status.HTTP_409_CONFLICT
+        db_session.rollback()
+        assert db_session.query(User).filter(User.employee_id == "4423").first() is None
+
+    def test_duplicate_employee_id_still_refused(self, client: TestClient, admin_headers):
+        assert self._create(client, admin_headers, employee_id="4424").status_code == status.HTTP_200_OK
+        again = self._create(client, admin_headers, employee_id="4424")
+        assert again.status_code == status.HTTP_400_BAD_REQUEST
+        assert again.json()["detail"] == "Employee ID already exists"
+
+    @pytest.mark.parametrize("bad", ["", "   ", "a@b", "has space"])
+    def test_employee_id_must_be_a_usable_sign_in(self, client: TestClient, admin_headers, bad):
+        response = self._create(client, admin_headers, employee_id=bad)
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    def test_weak_supplied_password_still_rejected(self, client: TestClient, admin_headers):
+        response = self._create(client, admin_headers, employee_id="4425", password="short")
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    def test_auth_register_also_accepts_a_blank_email(self, client: TestClient, admin_headers):
+        response = client.post(
+            "/api/v1/auth/register",
+            headers=admin_headers,
+            json={
+                "employee_id": "4426",
+                "first_name": "Floor",
+                "last_name": "Worker",
+                "password": "SecureP@ss123!",
+                "role": "operator",
+            },
+        )
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["email"] == f"emp-4426@{SYNTHETIC_EMAIL_DOMAIN}"
+
+
+class TestLegacyEmployeeTabPlaceholder:
+    """``employee-<4 digits>@werco.com`` (the old Admin Settings Employees tab invention) is a placeholder."""
+
+    @pytest.mark.parametrize(
+        "address", ["employee-0042@werco.com", "Employee-1234@WERCO.COM", " employee-9999@werco.com "]
+    )
+    def test_recognised(self, address):
+        from app.services.user_identity import is_synthetic_email
+
+        assert is_synthetic_email(address)
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "jon@werco.com",
+            "employee-12345@werco.com",
+            "employee-123@werco.com",
+            "employee-1234@werco.com.example.org",
+            "xemployee-1234@werco.com",
+            "employee-1234@other.com",
+        ],
+    )
+    def test_real_addresses_stay_deliverable(self, address):
+        from app.services.user_identity import is_synthetic_email
+
+        assert not is_synthetic_email(address)

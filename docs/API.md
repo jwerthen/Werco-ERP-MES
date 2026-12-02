@@ -461,8 +461,9 @@ email (see [Excel migration runbook](EXCEL_MIGRATION_RUNBOOK.md) → Step 2).
 
 That **422 is a request-shape refusal, not an oracle**: it is raised by the `PublicRegister` schema
 before the handler runs, so it depends only on the submitted body and never on whether an account
-exists. The admin paths (`POST /auth/register`, `POST /users/`) still require both identifiers;
-their tenant-role and audit requirements are documented under [Users](#users-admin).
+exists. The admin paths (`POST /auth/register`, `POST /users/`) always require the employee ID;
+since 2026-12-02 their email is optional too (see "Production employees without an email" under
+[Users](#users-admin), which also documents their tenant-role and audit requirements).
 
 It used to answer `400 Email already registered` or, distinctly, `400 Employee ID already
 exists` — two account-existence oracles over every tenant's user list and badge numbers, on a
@@ -14385,6 +14386,28 @@ There is no delete endpoint.
 
 ### Users (Admin)
 
+> **Production employees without an email (2026-12-02).** `POST /users/` (the Users page's Add
+> User) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
+> the placeholder `emp-<employee id>@users.werco.com` (`users.email` is NOT NULL; deduplicated
+> install-wide with a `-2`, `-3`… suffix, **409** if no free spelling remains) — the same shape the
+> CSV importer and public registration mint, which every notification sender recognises and never
+> delivers to. A blank or absent `password` is allowed for `role: operator` only: the account gets
+> a random password nobody is told and signs in with the employee ID at the kiosk or the Login
+> page's Badge tab (behind a floor PIN when the company requires one); its `CREATE` audit row
+> carries `extra_data.password_generated: true`. Any other role without a password is **400**
+> `A password is required for every role except Operator`. A supplied password still meets the
+> strength policy, and with one the employee can also sign in at `POST /auth/login` with the
+> employee ID as `username`. `employee_id` must match `^[A-Za-z0-9\-_]+$` (1–50 characters,
+> **422** otherwise) — the pattern every other write path already enforced, which keeps the login
+> route's "@ means email" split sound. `POST /auth/register` accepts a blank email the same way
+> but still requires a password. An admin can add a real email later through `PUT /users/{id}`;
+> the Users page shows a placeholder as "No email" and never sends it back on edit (a real email
+> can be changed there but not blanked). The Admin Settings → Employees tab now creates its
+> operators the same way; before 2026-12-02 it invented `employee-<4 digits>@werco.com`, and that
+> exact whole-address shape is now also treated as a placeholder (`is_synthetic_email`), so those
+> existing accounts stop being mailed and stop being shown as real addresses. Every other
+> `@werco.com` address is unaffected.
+
 > **Department is a pick list (2026-11-23).** `department` on `POST /users/`, `PUT /users/{id}`,
 > `POST /users/{id}/approve`, `POST /auth/register` and the user import must be one of Purchasing,
 > Inventory, Sales, Quality, Maintenance, Shipping, Production, Other (any case or spacing; the
@@ -14396,8 +14419,8 @@ There is no delete endpoint.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/users/` | List all users | Admin / Manager |
-| POST | `/users/` | Create user | Admin |
-| POST | `/auth/register` | Alternate tenant-user creation path with the same role policy | Admin |
+| POST | `/users/` | Create user. `email` optional; `password` optional for the Operator role only (see "Production employees without an email" below) | Admin |
+| POST | `/auth/register` | Alternate tenant-user creation path with the same role policy. `email` optional; `password` always required | Admin |
 | POST | `/users/import-csv` | Import CSV/XLSX users; existing dry-run and per-row error contracts apply. A `department` not on the pick list is that row's error | Admin |
 | GET | `/users/departments` | The fixed Department pick list and every user whose stored Department is not on it: `{"departments": ["Purchasing", "Inventory", "Sales", "Quality", "Maintenance", "Shipping", "Production", "Other"], "unlisted": [{"id", "name", "employee_id", "is_active", "department"}]}`. Writes nothing | Admin |
 | PUT | `/users/{id}` | Update user. `is_active: false` also revokes every live API token the user holds (reason `user deactivated`, audited) — see [API tokens](#api-tokens-bots-and-mcp-clients) — and the user's export authorization (one `EXPORT_AUTHORIZATION_REVOKE` row). A role change into Admin, Manager or Quality from any other role clears the user's floor PIN and, if they had one, requires a new one from an Admin (see the floor PIN note below) | Admin |
