@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **798 tools** — 16 hand-written *convenience* tools plus
-**782 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **799 tools** — 16 hand-written *convenience* tools plus
+**783 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -202,6 +202,14 @@ dropped). `add_operation` refuses **409** a work order that is not a DRAFT and s
 `work_orders_update_operation` no longer takes `change_reason` (`catalog.WITHHELD_BODY_FIELDS`), so
 its content edits on a released job are refused by the route (**422**) while a work-center move stays
 open. The read-only catalog is unchanged at 8 convenience + **310** generated.
+
+**Re-checked on 2026-12-02 after the bulk work-center move**: one Work Orders tool,
+`move_operations_to_work_center` (`POST /work-orders/{work_order_id}/operations/move-work-center`,
+Admin / Manager / Supervisor; moves several of one work order's steps to one work center, all or
+nothing), was added. No existing name shifted: 16 convenience + **783** generated. It is a write, so
+the read-only catalog is unchanged, and it is not on the AI-external allowlist. Like the single-step
+`work_center_id` move on `work_orders_update_operation`, it needs no reason and stays open to a full
+API token.
 
 **Re-checked again on 2026-11-30 after work order templates began storing their own plan**: one
 Work Order Templates tool, `refresh_work_order_template` (`POST /work-order-templates/{id}/refresh`,
@@ -1089,7 +1097,8 @@ then Labor Review added one read and moved the two labor-approval tools into the
 new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exclusions
 (thirty-two) and the ship route was shadowed by `mark_shipped` (17 shadowed): **781**; on 2026-11-25
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
-on 2026-11-30 the work order template refresh route made it **782 generated tools**.
+on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
+the bulk work-center move made it **783**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

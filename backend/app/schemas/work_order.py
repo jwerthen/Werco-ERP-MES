@@ -576,6 +576,36 @@ class WorkOrderOperationsResequenceRequest(_RoutingReasonBody):
         return self
 
 
+class WorkOrderOperationVersionRef(BaseModel):
+    id: int = Field(..., gt=0, description="Operation id (must belong to the work order)")
+    version: int = Field(..., ge=0, description="Operation version for optimistic locking")
+
+
+class WorkOrderOperationsMoveWorkCenterRequest(BaseModel):
+    """Body of ``POST /work-orders/{id}/operations/move-work-center``: move listed steps to one machine."""
+
+    work_center_id: int = Field(..., gt=0, description="The active work center every listed step moves to")
+    operations: List[WorkOrderOperationVersionRef] = Field(..., min_length=1, max_length=99)
+    reason: Optional[str] = Field(
+        None,
+        max_length=2000,
+        description="Optional note (up to 500 characters after trimming) recorded on each step's audit row. "
+        "A work-center move needs no reason, as on the single-step PUT.",
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason(cls, value: Optional[str]) -> Optional[str]:
+        return _clean_reason(value, required=False)
+
+    @model_validator(mode="after")
+    def _distinct_operations(self) -> "WorkOrderOperationsMoveWorkCenterRequest":
+        ids = [item.id for item in self.operations]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Each operation may be listed once")
+        return self
+
+
 class WorkOrderCreateOperation(WorkOrderOperationCreate):
     """One operation SUPPLIED on ``POST /work-orders`` (``operations`` non-empty).
 
@@ -885,6 +915,16 @@ class WorkOrderResequenceResponse(UTCModel):
     changed_operation_ids: List[int] = Field(default_factory=list)
     promoted_operation_ids: List[int] = Field(default_factory=list)
     demoted_operation_ids: List[int] = Field(default_factory=list)
+
+
+class WorkOrderOperationsMoveWorkCenterResponse(UTCModel):
+    """Result of ``POST /work-orders/{id}/operations/move-work-center``: every operation, by sequence."""
+
+    operations: List[WorkOrderOperationResponse]
+    moved_operation_ids: List[int] = Field(default_factory=list)
+    unchanged_operation_ids: List[int] = Field(
+        default_factory=list, description="Listed steps that were already at the target work center"
+    )
 
 
 class WorkOrderBase(UTCModel):

@@ -3,6 +3,7 @@ import {
   ArrowDownIcon,
   ArrowUturnLeftIcon,
   ArrowUpIcon,
+  ArrowsRightLeftIcon,
   ForwardIcon,
   PencilSquareIcon,
   PlusIcon,
@@ -19,12 +20,14 @@ import {
   canRestoreOperation,
   canSkipOperation,
   operationHasRecordedWork,
+  operationMoveBlocker,
   isOperationVersionConflict,
   operationsBySequence,
   swapWithNeighbour,
 } from '../../utils/routingChange';
 import type { OperationSequenceChange, WorkOrder, WorkOrderOperation } from '../../types';
 import RoutingOperationModal, { RoutingOperationModalMode } from './RoutingOperationModal';
+import MoveStepsToWorkCenterModal from './MoveStepsToWorkCenterModal';
 
 interface RoutingEditorProps {
   workOrder: WorkOrder;
@@ -87,7 +90,8 @@ function rebuildAction(action: ReasonAction, operations: WorkOrderOperation[]): 
 
 /**
  * The routing editor for a work order (owner decision 2026-11-25): add a step, skip / restore
- * one, reorder steps that have not started, edit one that is not finished.
+ * one, reorder steps that have not started, edit one that is not finished, or move several steps
+ * to one work center at once.
  *
  * Offered only to ADMIN / MANAGER / SUPERVISOR on a work order whose routing can still change
  * (the page decides; see `routingEditableWorkOrder`). Every action is SERVER-GATED and
@@ -100,6 +104,7 @@ export default function RoutingEditor({ workOrder, onChanged, onClose }: Routing
   const [reasonAction, setReasonAction] = useState<ReasonAction | null>(null);
   const [pending, setPending] = useState(false);
   const [formMode, setFormMode] = useState<RoutingOperationModalMode | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
 
   const operations = useMemo(() => operationsBySequence(workOrder.operations || []), [workOrder.operations]);
 
@@ -181,7 +186,16 @@ export default function RoutingEditor({ workOrder, onChanged, onClose }: Routing
               : 'This work order has been released: every change is recorded with your reason.'}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setMoveOpen(true)}
+            disabled={!operations.some(op => operationMoveBlocker(op) === null)}
+            title="Send several steps to one work center at once"
+          >
+            <ArrowsRightLeftIcon className="mr-1 h-4 w-4" aria-hidden="true" /> Move steps to work center
+          </Button>
           <Button size="sm" onClick={() => setFormMode({ kind: 'add' })}>
             <PlusIcon className="mr-1 h-4 w-4" aria-hidden="true" /> Add step
           </Button>
@@ -315,6 +329,14 @@ export default function RoutingEditor({ workOrder, onChanged, onClose }: Routing
           onCancel={() => setReasonAction(null)}
         />
       )}
+
+      <MoveStepsToWorkCenterModal
+        open={moveOpen}
+        workOrder={workOrder}
+        operations={operations}
+        onClose={() => setMoveOpen(false)}
+        onChanged={onChanged}
+      />
 
       {formMode && (
         <RoutingOperationModal

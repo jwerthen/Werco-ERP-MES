@@ -1,5 +1,10 @@
 import type { BOMExploded } from '../types/engineering';
-import type { MaterialPriceHistoryParams, MaterialPriceHistoryResponse, MaterialPriceHistoryDetailParams, MaterialPriceHistoryDetail } from '../types/materialPriceHistory';
+import type {
+  MaterialPriceHistoryParams,
+  MaterialPriceHistoryResponse,
+  MaterialPriceHistoryDetailParams,
+  MaterialPriceHistoryDetail,
+} from '../types/materialPriceHistory';
 import type { EmailRecipientsSettings } from '../types/emailRecipients';
 import type { LowStockAlert } from '../types/lowStock';
 import type { UserDepartments } from '../types/userDepartments';
@@ -121,6 +126,8 @@ import {
   WorkOrderOperationAddPayload,
   WorkOrderOperation,
   OperationRoutingReasonPayload,
+  OperationsMoveWorkCenterPayload,
+  OperationsMoveWorkCenterResponse,
   OperationsResequencePayload,
   OperationsResequenceResponse,
   RoutingChangeResponse,
@@ -203,12 +210,7 @@ import {
   ShipOtdReportResponse,
   WipAgingResponse,
 } from '../types/leanAnalytics';
-import {
-  CopilotChatRequest,
-  CopilotChatResponse,
-  CopilotStreamEvent,
-  CopilotStreamHandlers,
-} from '../types/copilot';
+import { CopilotChatRequest, CopilotChatResponse, CopilotStreamEvent, CopilotStreamHandlers } from '../types/copilot';
 import type { HankBriefing } from '../types/hank';
 import type {
   LaborReviewListParams,
@@ -222,8 +224,27 @@ import type { HankWatchCreate } from '../types/hankWatches';
 import type { HankPreferencesCommand, HankPreferencesResponse, HankPreferencesUpdate } from '../types/hankPreferences';
 import type { DashboardLayoutCommand, DashboardLayoutResponse, DashboardLayoutSave } from '../types/dashboardLayout';
 import type { ChangeOwnPasswordRequest, ChangeOwnPasswordResponse } from '../types/password';
-import type { HankEvidence, HankHandoff, HankHandoffCreate, HankHandoffList, HankRoutine, HankRoutineValues, HankRoutineRun, HankRoutineAdvance, HankWorkQueue, HankWorkState } from '../types/hankWork';
-import type { HankIntakeBatch, HankIntakeBatchList, HankIntakeFile, HankIntakePlan, HankIntakeReceivingDraft, HankIntakePurchaseOrderDraft, HankSourcePreview } from '../types/hankIntake';
+import type {
+  HankEvidence,
+  HankHandoff,
+  HankHandoffCreate,
+  HankHandoffList,
+  HankRoutine,
+  HankRoutineValues,
+  HankRoutineRun,
+  HankRoutineAdvance,
+  HankWorkQueue,
+  HankWorkState,
+} from '../types/hankWork';
+import type {
+  HankIntakeBatch,
+  HankIntakeBatchList,
+  HankIntakeFile,
+  HankIntakePlan,
+  HankIntakeReceivingDraft,
+  HankIntakePurchaseOrderDraft,
+  HankSourcePreview,
+} from '../types/hankIntake';
 import {
   EntityImportResponse,
   ImportTemplateIndexResponse,
@@ -269,11 +290,7 @@ import {
   ShipmentTracking,
   VoidRefundResult,
 } from '../types/shipping';
-import {
-  PrintLabelResponse,
-  PrintProfile,
-  PrintProfileUpdate,
-} from '../types/print';
+import { PrintLabelResponse, PrintProfile, PrintProfileUpdate } from '../types/print';
 import {
   SigninStationCreate,
   SigninStationListResponse,
@@ -283,11 +300,7 @@ import {
   VisitorManualEntryRequest,
 } from '../types/visitor';
 import type { WorkOrderOperationsPreview, WorkOrderProcessSheetGapResponse } from '../types/workOrderProcessSheet';
-import {
-  KioskStationCreate,
-  KioskStationListResponse,
-  KioskStationResponse,
-} from '../types/kioskStation';
+import { KioskStationCreate, KioskStationListResponse, KioskStationResponse } from '../types/kioskStation';
 import {
   FAIPrefillResult,
   OperationStepRecord,
@@ -358,7 +371,13 @@ class ApiService {
     return (await this.api.get('/admin/system-health')).data;
   }
 
-  async getRuntimeMetricSummary(params: { days?: number; page?: number; device?: string; release?: string; route?: string }): Promise<import('../types/runtimeMetrics').RuntimeMetricSummary> {
+  async getRuntimeMetricSummary(params: {
+    days?: number;
+    page?: number;
+    device?: string;
+    release?: string;
+    route?: string;
+  }): Promise<import('../types/runtimeMetrics').RuntimeMetricSummary> {
     return (await this.api.get('/runtime-metrics/summary', { params })).data;
   }
 
@@ -390,15 +409,32 @@ class ApiService {
     return response;
   }
 
-  async previewDocumentDelivery(entityType: import('../types/documentDelivery').DeliveryEntity, entityId: number, newAttempt = false): Promise<import('../types/documentDelivery').DocumentDelivery> {
-    return (await this.api.post('/document-deliveries/preview', { entity_type: entityType, entity_id: entityId, new_attempt: newAttempt })).data;
+  async previewDocumentDelivery(
+    entityType: import('../types/documentDelivery').DeliveryEntity,
+    entityId: number,
+    newAttempt = false
+  ): Promise<import('../types/documentDelivery').DocumentDelivery> {
+    return (
+      await this.api.post('/document-deliveries/preview', {
+        entity_type: entityType,
+        entity_id: entityId,
+        new_attempt: newAttempt,
+      })
+    ).data;
   }
 
-  async listDocumentDeliveries(entityType: import('../types/documentDelivery').DeliveryEntity, entityId: number): Promise<import('../types/documentDelivery').DocumentDelivery[]> {
-    return (await this.api.get('/document-deliveries', { params: { entity_type: entityType, entity_id: entityId } })).data;
+  async listDocumentDeliveries(
+    entityType: import('../types/documentDelivery').DeliveryEntity,
+    entityId: number
+  ): Promise<import('../types/documentDelivery').DocumentDelivery[]> {
+    return (await this.api.get('/document-deliveries', { params: { entity_type: entityType, entity_id: entityId } }))
+      .data;
   }
 
-  async sendDocumentDelivery(id: number, data: import('../types/documentDelivery').DocumentDeliverySend): Promise<import('../types/documentDelivery').DocumentDelivery> {
+  async sendDocumentDelivery(
+    id: number,
+    data: import('../types/documentDelivery').DocumentDeliverySend
+  ): Promise<import('../types/documentDelivery').DocumentDelivery> {
     return (await this.api.post(`/document-deliveries/${id}/send`, data)).data;
   }
 
@@ -406,14 +442,20 @@ class ApiService {
     return (await this.api.get(`/document-deliveries/${id}/attachment`, { responseType: 'blob' })).data;
   }
 
-  async reconcileDocumentDelivery(id: number, data: { expected_version: number; outcome: 'accepted' | 'failed'; verification_note: string }): Promise<import('../types/documentDelivery').DocumentDelivery> {
+  async reconcileDocumentDelivery(
+    id: number,
+    data: { expected_version: number; outcome: 'accepted' | 'failed'; verification_note: string }
+  ): Promise<import('../types/documentDelivery').DocumentDelivery> {
     return (await this.api.post(`/document-deliveries/${id}/reconcile`, data)).data;
   }
   async getWorkingCalendar(workCenterId: number): Promise<import('../types/workingCalendar').WorkingCalendar> {
     return (await this.api.get(`/scheduling/work-centers/${workCenterId}/calendar`)).data;
   }
 
-  async updateWorkingCalendar(workCenterId: number, data: import('../types/workingCalendar').WorkingCalendarUpdate): Promise<import('../types/workingCalendar').WorkingCalendar> {
+  async updateWorkingCalendar(
+    workCenterId: number,
+    data: import('../types/workingCalendar').WorkingCalendarUpdate
+  ): Promise<import('../types/workingCalendar').WorkingCalendar> {
     return (await this.api.put(`/scheduling/work-centers/${workCenterId}/calendar`, data)).data;
   }
 
@@ -427,12 +469,17 @@ class ApiService {
   }
 
   /** Replace the WHOLE production calendar (Admin). A stale `expected_version` is 409. */
-  async updateProductionCalendar(data: import('../types/productionCalendar').ProductionCalendarUpdate): Promise<import('../types/productionCalendar').ProductionCalendar> {
+  async updateProductionCalendar(
+    data: import('../types/productionCalendar').ProductionCalendarUpdate
+  ): Promise<import('../types/productionCalendar').ProductionCalendar> {
     return (await this.api.put('/production-calendar', data)).data;
   }
 
   /** Which production day and shift an instant (default now) belongs to at a work center. */
-  async resolveProductionMoment(params?: { at?: string; work_center_id?: number }): Promise<import('../types/productionCalendar').ProductionMoment> {
+  async resolveProductionMoment(params?: {
+    at?: string;
+    work_center_id?: number;
+  }): Promise<import('../types/productionCalendar').ProductionMoment> {
     return (await this.api.get('/production-calendar/resolve', { params })).data;
   }
 
@@ -440,55 +487,92 @@ class ApiService {
    * Set work centers' weekly working hours from their shifts. `dry_run: true` writes
    * nothing; a commit (`dry_run: false`) must pass the dry run's calendar version.
    */
-  async syncWorkingCalendarsFromShifts(params: { dry_run: boolean; expected_version?: number }): Promise<import('../types/productionCalendar').WorkingCalendarSyncResult> {
+  async syncWorkingCalendarsFromShifts(params: {
+    dry_run: boolean;
+    expected_version?: number;
+  }): Promise<import('../types/productionCalendar').WorkingCalendarSyncResult> {
     return (await this.api.post('/production-calendar/working-calendars/sync', null, { params })).data;
   }
 
-  async previewSchedulingImpact(data: import('../types/schedulingImpact').SchedulingImpactRequest): Promise<import('../types/schedulingImpact').SchedulingImpactResponse> {
+  async previewSchedulingImpact(
+    data: import('../types/schedulingImpact').SchedulingImpactRequest
+  ): Promise<import('../types/schedulingImpact').SchedulingImpactResponse> {
     return (await this.api.post('/scheduling/impact-preview', data)).data;
   }
 
-  async applySchedulingImpact(planToken: string): Promise<import('../types/schedulingImpact').SchedulingImpactApplyResponse> {
+  async applySchedulingImpact(
+    planToken: string
+  ): Promise<import('../types/schedulingImpact').SchedulingImpactApplyResponse> {
     return (await this.api.post('/scheduling/impact-apply', { plan_token: planToken })).data;
   }
   async getOperationalInbox(): Promise<import('../types/operationsInbox').OperationalInboxResponse> {
     return (await this.api.get('/operations-inbox/')).data;
   }
 
-  async updateOperationalInbox(source: import('../types/operationsInbox').OperationalSource, id: number, data: import('../types/operationsInbox').OperationalInboxUpdate): Promise<import('../types/operationsInbox').OperationalInboxItem> {
+  async updateOperationalInbox(
+    source: import('../types/operationsInbox').OperationalSource,
+    id: number,
+    data: import('../types/operationsInbox').OperationalInboxUpdate
+  ): Promise<import('../types/operationsInbox').OperationalInboxItem> {
     return (await this.api.patch(`/operations-inbox/${source}/${id}`, data)).data;
   }
-  async listWorkspaceRecords<T = Record<string, unknown>>(namespace: string, kind: 'view' | 'draft' = 'view'): Promise<import('../types/workspace').WorkspaceRecord<T>[]> {
+  async listWorkspaceRecords<T = Record<string, unknown>>(
+    namespace: string,
+    kind: 'view' | 'draft' = 'view'
+  ): Promise<import('../types/workspace').WorkspaceRecord<T>[]> {
     const response = await this.api.get(`/user-workspaces/${encodeURIComponent(namespace)}`, { params: { kind } });
     return response.data;
   }
 
-  async saveWorkspaceRecord<T>(namespace: string, key: string, value: import('../types/workspace').WorkspaceWrite<T>): Promise<import('../types/workspace').WorkspaceRecord<T>> {
-    const response = await this.api.put(`/user-workspaces/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`, value);
+  async saveWorkspaceRecord<T>(
+    namespace: string,
+    key: string,
+    value: import('../types/workspace').WorkspaceWrite<T>
+  ): Promise<import('../types/workspace').WorkspaceRecord<T>> {
+    const response = await this.api.put(
+      `/user-workspaces/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`,
+      value
+    );
     return response.data;
   }
 
   async deleteWorkspaceRecord(namespace: string, key: string, kind: 'view' | 'draft', version: number): Promise<void> {
-    await this.api.delete(`/user-workspaces/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`, { params: { kind, version } });
+    await this.api.delete(`/user-workspaces/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`, {
+      params: { kind, version },
+    });
   }
 
-  async listTeamWorkspaceRecords<T>(namespace: string): Promise<{ items: import('../types/workspace').WorkspaceRecord<T>[]; can_manage: boolean }> {
+  async listTeamWorkspaceRecords<T>(
+    namespace: string
+  ): Promise<{ items: import('../types/workspace').WorkspaceRecord<T>[]; can_manage: boolean }> {
     return (await this.api.get(`/user-workspaces/team/${encodeURIComponent(namespace)}`)).data;
   }
-  async saveTeamWorkspaceRecord<T>(namespace: string, key: string, value: import('../types/workspace').WorkspaceWrite<T>): Promise<import('../types/workspace').WorkspaceRecord<T>> {
-    return (await this.api.put(`/user-workspaces/team/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`, value)).data;
+  async saveTeamWorkspaceRecord<T>(
+    namespace: string,
+    key: string,
+    value: import('../types/workspace').WorkspaceWrite<T>
+  ): Promise<import('../types/workspace').WorkspaceRecord<T>> {
+    return (
+      await this.api.put(`/user-workspaces/team/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`, value)
+    ).data;
   }
   async deleteTeamWorkspaceRecord(namespace: string, key: string, version: number): Promise<void> {
-    await this.api.delete(`/user-workspaces/team/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`, { params: { version } });
+    await this.api.delete(`/user-workspaces/team/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`, {
+      params: { version },
+    });
   }
 
-  async reviewMRPPurchaseBatch(actionIds: number[]): Promise<{ lines: import('../types/mrpBatch').MRPPurchaseReviewLine[]; max_lines: number }> {
+  async reviewMRPPurchaseBatch(
+    actionIds: number[]
+  ): Promise<{ lines: import('../types/mrpBatch').MRPPurchaseReviewLine[]; max_lines: number }> {
     const params = new URLSearchParams();
     actionIds.forEach(id => params.append('action_ids', String(id)));
     return (await this.api.get('/mrp/purchase-batch/review', { params })).data;
   }
 
-  async createMRPPurchaseBatch(payload: import('../types/mrpBatch').MRPPurchaseBatchPayload): Promise<import('../types/mrpBatch').MRPPurchaseBatchResult> {
+  async createMRPPurchaseBatch(
+    payload: import('../types/mrpBatch').MRPPurchaseBatchPayload
+  ): Promise<import('../types/mrpBatch').MRPPurchaseBatchResult> {
     return (await this.api.post('/mrp/purchase-batch/drafts', payload)).data;
   }
 
@@ -521,19 +605,19 @@ class ApiService {
     this.refreshToken = sessionStorage.getItem('refreshToken');
     const expiresAt = sessionStorage.getItem('tokenExpiresAt');
     this.tokenExpiresAt = expiresAt ? parseInt(expiresAt, 10) : null;
-    
+
     if (this.token) {
       this.api.defaults.headers.common['Authorization'] = `Bearer ${this.token}`;
     }
 
     // Request interceptor - check token expiration before requests
     this.api.interceptors.request.use(
-      async (config) => {
+      async config => {
         // Skip token refresh for auth endpoints
         if (config.url?.includes('/auth/login') || config.url?.includes('/auth/refresh')) {
           return config;
         }
-        
+
         // Check if token is about to expire (within 60 seconds)
         if (this.tokenExpiresAt && Date.now() >= this.tokenExpiresAt - 60000) {
           if (this.refreshToken) {
@@ -553,12 +637,12 @@ class ApiService {
         }
         return config;
       },
-      (error) => Promise.reject(error)
+      error => Promise.reject(error)
     );
 
     // Response interceptor for error handling and token refresh
     this.api.interceptors.response.use(
-      (response) => response,
+      response => response,
       async (error: AxiosError) => {
         // Collapse FastAPI 422 `detail` arrays into a readable string up front, so
         // every consumer that displays `error.response.data.detail` gets a string —
@@ -593,12 +677,7 @@ class ApiService {
         }
 
         // If 401 and we haven't already retried and have a refresh token
-        if (
-          error.response?.status === 401 &&
-          !originalRequest._retry &&
-          this.refreshToken &&
-          !isAuthEndpoint
-        ) {
+        if (error.response?.status === 401 && !originalRequest._retry && this.refreshToken && !isAuthEndpoint) {
           if (this.isRefreshing) {
             // Wait for the ongoing refresh to complete
             return new Promise((resolve, reject) => {
@@ -614,7 +693,7 @@ class ApiService {
           }
 
           originalRequest._retry = true;
-          
+
           try {
             await this.refreshAccessToken();
             originalRequest.headers = originalRequest.headers || {};
@@ -679,21 +758,25 @@ class ApiService {
     }
 
     this.isRefreshing = true;
-    
+
     try {
-      const response = await axios.post(`${API_BASE_URL}/auth/refresh`, {
-        refresh_token: this.refreshToken
-      }, {
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
+      const response = await axios.post(
+        `${API_BASE_URL}/auth/refresh`,
+        {
+          refresh_token: this.refreshToken,
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
         }
-      });
-      
+      );
+
       const { access_token, refresh_token, expires_in } = response.data;
-      
+
       this.setTokens(access_token, refresh_token, expires_in);
-      
+
       // Notify all waiting requests
       this.refreshSubscribers.forEach(subscriber => subscriber.resolve(access_token));
       this.refreshSubscribers = [];
@@ -709,37 +792,37 @@ class ApiService {
   /**
    * Fetch with ETag-based conditional request support.
    * Returns cached data on 304 Not Modified, reducing bandwidth.
-   * 
+   *
    * @param url - API endpoint path
    * @param config - Optional axios config
    * @returns Promise with response data and metadata
    */
   private async fetchWithCache(
-    url: string, 
+    url: string,
     config?: AxiosRequestConfig
   ): Promise<{ data: any; fromCache: boolean; changed: boolean; stale?: boolean }> {
     const cacheKey = url + (config?.params ? JSON.stringify(config.params) : '');
     const cached = etagCache.get(cacheKey);
-    
+
     // Build headers with If-None-Match if we have a cached ETag
     const headers: Record<string, string> = {};
     if (cached?.etag) {
       headers['If-None-Match'] = cached.etag;
     }
-    
+
     try {
       const response = await this.api.get(url, {
         ...config,
         headers: { ...config?.headers, ...headers },
-        validateStatus: (status) => status === 200 || status === 304,
+        validateStatus: status => status === 200 || status === 304,
       });
-      
+
       // 304 Not Modified - return cached data
       if (response.status === 304 && cached) {
         cached.timestamp = Date.now(); // A successful validation refreshes the cache's age.
         return { data: cached.data, fromCache: true, changed: false };
       }
-      
+
       // 200 OK - update cache with new ETag
       const etag = response.headers['etag'];
       if (etag) {
@@ -750,14 +833,14 @@ class ApiService {
         });
         pruneEtagCache();
       }
-      
+
       // Check if data actually changed (for UI optimization)
       const changed = !cached || JSON.stringify(cached.data) !== JSON.stringify(response.data);
-      
+
       return { data: response.data, fromCache: false, changed };
     } catch (error) {
       // On error, return stale cache if available and not too old
-      if (cached && (Date.now() - cached.timestamp) < CACHE_TTL) {
+      if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
         console.warn('API error, returning stale cache:', error);
         return { data: cached.data, fromCache: true, changed: false, stale: true };
       }
@@ -837,7 +920,7 @@ class ApiService {
   setTokens(accessToken: string, refreshToken: string, expiresIn: number) {
     this.token = accessToken;
     this.refreshToken = refreshToken;
-    this.tokenExpiresAt = Date.now() + (expiresIn * 1000);
+    this.tokenExpiresAt = Date.now() + expiresIn * 1000;
 
     sessionStorage.setItem('token', accessToken);
     sessionStorage.setItem('refreshToken', refreshToken);
@@ -868,7 +951,7 @@ class ApiService {
     const formData = new URLSearchParams();
     formData.append('username', identifier);
     formData.append('password', password);
-    
+
     const response = await this.api.post<LoginResponse>('/auth/login', formData, {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
@@ -906,10 +989,7 @@ class ApiService {
     employee_id?: string;
     password: string;
   }): Promise<{ message: string; is_first_user: boolean }> {
-    const response = await this.api.post<{ message: string; is_first_user: boolean }>(
-      '/auth/register-public',
-      data,
-    );
+    const response = await this.api.post<{ message: string; is_first_user: boolean }>('/auth/register-public', data);
     return response.data;
   }
 
@@ -945,7 +1025,7 @@ class ApiService {
     const response = await this.api.post('/work-centers/import-csv', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
@@ -1022,14 +1102,17 @@ class ApiService {
     const response = await this.api.post('/parts/import-csv', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
 
-  async getSuggestedPartNumber(description: string, partType: string): Promise<{ suggested_part_number: string | null; existing: boolean }> {
+  async getSuggestedPartNumber(
+    description: string,
+    partType: string
+  ): Promise<{ suggested_part_number: string | null; existing: boolean }> {
     const response = await this.api.get('/parts/generate-number', {
-      params: { description, part_type: partType }
+      params: { description, part_type: partType },
     });
     return response.data;
   }
@@ -1182,7 +1265,7 @@ class ApiService {
     const response = await this.api.post('/materials/import-csv', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
@@ -1262,14 +1345,14 @@ class ApiService {
 
   async importBOMDocument(formData: FormData) {
     const response = await this.api.post('/bom/import', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' }
+      headers: { 'Content-Type': 'multipart/form-data' },
     });
     return response.data;
   }
 
   async previewBOMImport(formData: FormData) {
     const response = await this.api.post('/bom/import/preview', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' }
+      headers: { 'Content-Type': 'multipart/form-data' },
     });
     return response.data;
   }
@@ -1352,27 +1435,29 @@ class ApiService {
     return allWorkOrders;
   }
 
-  async browseWorkOrders(params: import('../types/workOrderBrowse').WorkOrderBrowseParams = {}): Promise<import('../types/workOrderBrowse').WorkOrderBrowseResponse> {
+  async browseWorkOrders(
+    params: import('../types/workOrderBrowse').WorkOrderBrowseParams = {}
+  ): Promise<import('../types/workOrderBrowse').WorkOrderBrowseResponse> {
     return (await this.api.get('/work-orders/browse', { params })).data;
   }
 
   async getCustomerPurchaseOrders(
     params: import('../types/customerPurchaseOrders').CustomerPOListParams = {},
-    signal?: AbortSignal,
+    signal?: AbortSignal
   ): Promise<import('../types/customerPurchaseOrders').CustomerPOListResponse> {
     return (await this.api.get('/work-orders/customer-pos', { params, signal })).data;
   }
 
   async getCustomerPODashboard(
     params: import('../types/customerPurchaseOrders').CustomerPODashboardParams,
-    signal?: AbortSignal,
+    signal?: AbortSignal
   ): Promise<import('../types/customerPurchaseOrders').CustomerPODashboardResponse> {
     return (await this.api.get('/work-orders/customer-po-dashboard', { params, signal })).data;
   }
 
   async getCustomerPOSuggestions(
     params: import('../types/customerPurchaseOrders').CustomerPOSuggestionParams,
-    signal?: AbortSignal,
+    signal?: AbortSignal
   ): Promise<import('../types/customerPurchaseOrders').CustomerPOSuggestionsResponse> {
     return (await this.api.get('/work-orders/customer-po-suggestions', { params, signal })).data;
   }
@@ -1493,10 +1578,7 @@ class ApiService {
    * is the compare-and-swap guard (409 when someone refreshed it since). 404 for a
    * deleted or foreign work order; 503 when the required audit row cannot be saved.
    */
-  async refreshWorkOrderTemplate(
-    id: number,
-    data: WorkOrderTemplateRefreshPayload = {}
-  ): Promise<WorkOrderTemplate> {
+  async refreshWorkOrderTemplate(id: number, data: WorkOrderTemplateRefreshPayload = {}): Promise<WorkOrderTemplate> {
     const body: WorkOrderTemplateRefreshPayload = {};
     if (data.work_order_id !== undefined) body.work_order_id = data.work_order_id;
     if (data.reason !== undefined && data.reason.trim() !== '') body.reason = data.reason.trim();
@@ -1535,10 +1617,7 @@ class ApiService {
    *    existing test and every deployed client already exercises: it should not
    *    start carrying new keys because a batch feature exists beside it.
    */
-  async useWorkOrderTemplate(
-    id: number,
-    data: WorkOrderTemplateUsePayload = {}
-  ): Promise<WorkOrderTemplateUseResult> {
+  async useWorkOrderTemplate(id: number, data: WorkOrderTemplateUsePayload = {}): Promise<WorkOrderTemplateUseResult> {
     const body: WorkOrderTemplateUsePayload = { due_date: data.due_date ?? null };
     if (data.quantity_ordered !== undefined) body.quantity_ordered = data.quantity_ordered;
     if (data.count !== undefined && data.count !== 1) body.count = data.count;
@@ -1758,10 +1837,7 @@ class ApiService {
   // Manual create is scoped under the parent work order; the per-nest routes
   // are addressed by nest id under the /laser-nests mount.
 
-  async createManualLaserNest(
-    workOrderId: number,
-    data: LaserNestManualInput
-  ): Promise<LaserNestManualResponse> {
+  async createManualLaserNest(workOrderId: number, data: LaserNestManualInput): Promise<LaserNestManualResponse> {
     const response = await this.api.post<LaserNestManualResponse>(
       `/work-orders/${workOrderId}/laser-nests/manual`,
       data
@@ -1838,9 +1914,7 @@ class ApiService {
 
   /** 'N of M nests have no sheet tied' for one job (its own nests plus its laser child jobs'). */
   async getWorkOrderNestTieSummary(workOrderId: number): Promise<WorkOrderNestTieSummary> {
-    const response = await this.api.get<WorkOrderNestTieSummary>(
-      `/laser-nests/work-orders/${workOrderId}/tie-summary`
-    );
+    const response = await this.api.get<WorkOrderNestTieSummary>(`/laser-nests/work-orders/${workOrderId}/tie-summary`);
     return response.data;
   }
 
@@ -1880,10 +1954,9 @@ class ApiService {
    * written), so derive "fully consumed" from `qty_consumed >= qty_planned`.
    */
   async getMaterialAllocations(workOrderId: number, includeInactive = true): Promise<MaterialAllocation[]> {
-    const response = await this.api.get<MaterialAllocation[]>(
-      `/work-orders/${workOrderId}/material-allocations`,
-      { params: { include_inactive: includeInactive } }
-    );
+    const response = await this.api.get<MaterialAllocation[]>(`/work-orders/${workOrderId}/material-allocations`, {
+      params: { include_inactive: includeInactive },
+    });
     return response.data;
   }
 
@@ -2224,6 +2297,22 @@ class ApiService {
   }
 
   /**
+   * Move several of one work order's steps to the same work center, all or nothing. A step that
+   * is complete, skipped, running or has someone clocked in refuses the whole move (409).
+   */
+  async moveOperationsToWorkCenter(
+    workOrderId: number,
+    data: OperationsMoveWorkCenterPayload
+  ): Promise<OperationsMoveWorkCenterResponse> {
+    const response = await this.api.post<OperationsMoveWorkCenterResponse>(
+      `/work-orders/${workOrderId}/operations/move-work-center`,
+      data
+    );
+    this.invalidateDashboardCache();
+    return response.data;
+  }
+
+  /**
    * Reorder not-started steps by giving them new sequences (10-990, multiples of 10, unique
    * across the steps that are not skipped). `operation_number` is never rewritten.
    */
@@ -2318,13 +2407,30 @@ class ApiService {
     return response.data;
   }
 
-  async clockIn(data: { work_order_id: number; operation_id: number; work_center_id: number; entry_type?: string; notes?: string; source?: string }) {
+  async clockIn(data: {
+    work_order_id: number;
+    operation_id: number;
+    work_center_id: number;
+    entry_type?: string;
+    notes?: string;
+    source?: string;
+  }) {
     const response = await this.api.post('/shop-floor/clock-in', data);
     this.invalidateDashboardCache();
     return response.data;
   }
 
-  async clockOut(timeEntryId: number, data: { quantity_produced: number; quantity_scrapped?: number; scrap_reason?: string; scrap_reason_code_id?: number; notes?: string; source?: string }) {
+  async clockOut(
+    timeEntryId: number,
+    data: {
+      quantity_produced: number;
+      quantity_scrapped?: number;
+      scrap_reason?: string;
+      scrap_reason_code_id?: number;
+      notes?: string;
+      source?: string;
+    }
+  ) {
     const response = await this.api.post(`/shop-floor/clock-out/${timeEntryId}`, data);
     this.invalidateDashboardCache();
     return response.data;
@@ -2392,9 +2498,7 @@ class ApiService {
    * discovery for the kiosk doc viewer (read-only, no state change).
    */
   async getOperationDocuments(operationId: number): Promise<OperationDocumentsResponse> {
-    const response = await this.api.get<OperationDocumentsResponse>(
-      `/shop-floor/operations/${operationId}/documents`
-    );
+    const response = await this.api.get<OperationDocumentsResponse>(`/shop-floor/operations/${operationId}/documents`);
     return response.data;
   }
 
@@ -2528,7 +2632,13 @@ class ApiService {
     return response.data;
   }
 
-  async getNotificationLogs(params?: { limit?: number; status?: string; mine_only?: boolean; channel?: 'email' | 'sms'; delivery_id?: number }) {
+  async getNotificationLogs(params?: {
+    limit?: number;
+    status?: string;
+    mine_only?: boolean;
+    channel?: 'email' | 'sms';
+    delivery_id?: number;
+  }) {
     const response = await this.api.get('/notifications/logs', { params });
     return response.data;
   }
@@ -2590,13 +2700,8 @@ class ApiService {
    * you intend to change — the server merges per event/channel, so a partial save
    * (e.g. the SMS column alone) never clobbers email/digest choices.
    */
-  async updateMyNotificationPreferences(
-    payload: NotificationPreferencesUpdate,
-  ): Promise<NotificationPreferences> {
-    const response = await this.api.put<NotificationPreferences>(
-      '/users/me/notification-preferences',
-      payload,
-    );
+  async updateMyNotificationPreferences(payload: NotificationPreferencesUpdate): Promise<NotificationPreferences> {
+    const response = await this.api.put<NotificationPreferences>('/users/me/notification-preferences', payload);
     return response.data;
   }
 
@@ -2637,7 +2742,10 @@ class ApiService {
     return (await this.api.get<HankTask>(`/hank/tasks/${id}`, { signal })).data;
   }
 
-  async getHankTasks(params?: { before_id?: number; limit?: number; status?: HankTask['status'] }, signal?: AbortSignal): Promise<HankTaskList> {
+  async getHankTasks(
+    params?: { before_id?: number; limit?: number; status?: HankTask['status'] },
+    signal?: AbortSignal
+  ): Promise<HankTaskList> {
     return (await this.api.get<HankTaskList>('/hank/tasks', { params, signal })).data;
   }
 
@@ -2718,49 +2826,102 @@ class ApiService {
   async getHankWorkQueue(state?: HankWorkState, signal?: AbortSignal): Promise<HankWorkQueue> {
     return (await this.api.get<HankWorkQueue>('/hank/work-queue', { params: { state }, signal })).data;
   }
-  async getHankHandoffs(params?: { direction?: 'all' | 'sent' | 'received'; status?: HankHandoff['status']; limit?: number; before_id?: number }, signal?: AbortSignal): Promise<HankHandoffList> {
+  async getHankHandoffs(
+    params?: {
+      direction?: 'all' | 'sent' | 'received';
+      status?: HankHandoff['status'];
+      limit?: number;
+      before_id?: number;
+    },
+    signal?: AbortSignal
+  ): Promise<HankHandoffList> {
     return (await this.api.get<HankHandoffList>('/hank/handoffs', { params, signal })).data;
   }
   async getHankHandoff(id: number, signal?: AbortSignal): Promise<HankHandoff> {
     return (await this.api.get<HankHandoff>(`/hank/handoffs/${id}`, { signal })).data;
   }
-  async getHankHandoffPeople(q?: string, signal?: AbortSignal): Promise<{ people: Array<{ id: number; name: string; role: string }> }> {
+  async getHankHandoffPeople(
+    q?: string,
+    signal?: AbortSignal
+  ): Promise<{ people: Array<{ id: number; name: string; role: string }> }> {
     return (await this.api.get('/hank/handoff-people', { params: { q }, signal })).data;
   }
   async createHankHandoff(body: HankHandoffCreate, signal?: AbortSignal): Promise<HankHandoff> {
     return (await this.api.post<HankHandoff>('/hank/handoffs', body, { signal })).data;
   }
-  async commandHankHandoff(id: number, action: 'acknowledge' | 'complete' | 'cancel', body: HankTaskCommand, signal?: AbortSignal): Promise<HankHandoff> {
+  async commandHankHandoff(
+    id: number,
+    action: 'acknowledge' | 'complete' | 'cancel',
+    body: HankTaskCommand,
+    signal?: AbortSignal
+  ): Promise<HankHandoff> {
     return (await this.api.post<HankHandoff>(`/hank/handoffs/${id}/${action}`, body, { signal })).data;
   }
   async attachHankHandoffPhoto(id: number, body: FormData, signal?: AbortSignal): Promise<HankHandoff> {
-    return (await this.api.post<HankHandoff>(`/hank/handoffs/${id}/attachments`, body, { signal, headers: { 'Content-Type': 'multipart/form-data' } })).data;
+    return (
+      await this.api.post<HankHandoff>(`/hank/handoffs/${id}/attachments`, body, {
+        signal,
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+    ).data;
   }
   async getHankHandoffPhoto(id: number, attachmentId: string, signal?: AbortSignal): Promise<Blob> {
-    return (await this.api.get<Blob>(`/hank/handoffs/${id}/attachments/${encodeURIComponent(attachmentId)}`, { signal, responseType: 'blob' })).data;
+    return (
+      await this.api.get<Blob>(`/hank/handoffs/${id}/attachments/${encodeURIComponent(attachmentId)}`, {
+        signal,
+        responseType: 'blob',
+      })
+    ).data;
   }
-  async getHankRoutines(signal?: AbortSignal): Promise<{ routines: HankRoutine[]; templates: HankRoutineValues[]; can_manage: boolean; can_approve: boolean; truncated?: boolean }> {
+  async getHankRoutines(
+    signal?: AbortSignal
+  ): Promise<{
+    routines: HankRoutine[];
+    templates: HankRoutineValues[];
+    can_manage: boolean;
+    can_approve: boolean;
+    truncated?: boolean;
+  }> {
     return (await this.api.get('/hank/routines', { signal })).data;
   }
   async getHankRoutine(id: number, signal?: AbortSignal): Promise<HankRoutine> {
     return (await this.api.get<HankRoutine>(`/hank/routines/${id}`, { signal })).data;
   }
-  async createHankRoutine(body: HankRoutineValues & { expected_company_id: number; request_key: string }, signal?: AbortSignal): Promise<HankRoutine> {
+  async createHankRoutine(
+    body: HankRoutineValues & { expected_company_id: number; request_key: string },
+    signal?: AbortSignal
+  ): Promise<HankRoutine> {
     return (await this.api.post<HankRoutine>('/hank/routines', body, { signal })).data;
   }
-  async updateHankRoutine(id: number, body: HankRoutineValues & HankTaskCommand, signal?: AbortSignal): Promise<HankRoutine> {
+  async updateHankRoutine(
+    id: number,
+    body: HankRoutineValues & HankTaskCommand,
+    signal?: AbortSignal
+  ): Promise<HankRoutine> {
     return (await this.api.put<HankRoutine>(`/hank/routines/${id}`, body, { signal })).data;
   }
-  async commandHankRoutine(id: number, action: 'approve' | 'archive', body: HankTaskCommand, signal?: AbortSignal): Promise<HankRoutine> {
+  async commandHankRoutine(
+    id: number,
+    action: 'approve' | 'archive',
+    body: HankTaskCommand,
+    signal?: AbortSignal
+  ): Promise<HankRoutine> {
     return (await this.api.post<HankRoutine>(`/hank/routines/${id}/${action}`, body, { signal })).data;
   }
-  async getHankRoutineRuns(params?: { limit?: number; before_id?: number }, signal?: AbortSignal): Promise<{ runs: HankRoutineRun[]; has_more: boolean; next_before_id: number | null }> {
+  async getHankRoutineRuns(
+    params?: { limit?: number; before_id?: number },
+    signal?: AbortSignal
+  ): Promise<{ runs: HankRoutineRun[]; has_more: boolean; next_before_id: number | null }> {
     return (await this.api.get('/hank/routine-runs', { params, signal })).data;
   }
   async getHankRoutineRun(id: number, signal?: AbortSignal): Promise<HankRoutineRun> {
     return (await this.api.get<HankRoutineRun>(`/hank/routine-runs/${id}`, { signal })).data;
   }
-  async startHankRoutine(id: number, body: HankTaskCommand & { request_key: string; work_order_id?: number; purchase_order_id?: number }, signal?: AbortSignal): Promise<HankRoutineRun> {
+  async startHankRoutine(
+    id: number,
+    body: HankTaskCommand & { request_key: string; work_order_id?: number; purchase_order_id?: number },
+    signal?: AbortSignal
+  ): Promise<HankRoutineRun> {
     return (await this.api.post<HankRoutineRun>(`/hank/routines/${id}/start`, body, { signal })).data;
   }
   async advanceHankRoutine(id: number, body: HankRoutineAdvance, signal?: AbortSignal): Promise<HankRoutineRun> {
@@ -2770,9 +2931,17 @@ class ApiService {
     return (await this.api.post<HankRoutineRun>(`/hank/routine-runs/${id}/cancel`, body, { signal })).data;
   }
   async createHankIntake(body: FormData, signal?: AbortSignal): Promise<HankIntakeBatch> {
-    return (await this.api.post<HankIntakeBatch>('/hank/intake', body, { signal, headers: { 'Content-Type': 'multipart/form-data' } })).data;
+    return (
+      await this.api.post<HankIntakeBatch>('/hank/intake', body, {
+        signal,
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+    ).data;
   }
-  async getHankIntakes(params?: { limit?: number; before_id?: number }, signal?: AbortSignal): Promise<HankIntakeBatchList> {
+  async getHankIntakes(
+    params?: { limit?: number; before_id?: number },
+    signal?: AbortSignal
+  ): Promise<HankIntakeBatchList> {
     return (await this.api.get<HankIntakeBatchList>('/hank/intake', { params, signal })).data;
   }
   async getHankIntake(id: number, signal?: AbortSignal): Promise<HankIntakeBatch> {
@@ -2782,23 +2951,43 @@ class ApiService {
     return (await this.api.get<HankIntakeFile>(`/hank/intake/files/${id}`, { signal })).data;
   }
   async getHankIntakePurchaseOrderDraft(id: number, signal?: AbortSignal): Promise<HankIntakePurchaseOrderDraft> {
-    return (await this.api.get<HankIntakePurchaseOrderDraft>(`/hank/intake/files/${id}/purchase-order-draft`, { signal })).data;
+    return (
+      await this.api.get<HankIntakePurchaseOrderDraft>(`/hank/intake/files/${id}/purchase-order-draft`, { signal })
+    ).data;
   }
 
   async getHankIntakeSourcePreview(id: number, signal?: AbortSignal): Promise<HankSourcePreview> {
     return (await this.api.get<HankSourcePreview>(`/hank/intake/files/${id}/source-preview`, { signal })).data;
   }
 
-  async getHankIntakeReceivingDraft(id: number, purchaseOrderId?: number, signal?: AbortSignal): Promise<HankIntakeReceivingDraft> {
-    return (await this.api.get<HankIntakeReceivingDraft>(`/hank/intake/files/${id}/receiving-draft`, { params: { purchase_order_id: purchaseOrderId }, signal })).data;
+  async getHankIntakeReceivingDraft(
+    id: number,
+    purchaseOrderId?: number,
+    signal?: AbortSignal
+  ): Promise<HankIntakeReceivingDraft> {
+    return (
+      await this.api.get<HankIntakeReceivingDraft>(`/hank/intake/files/${id}/receiving-draft`, {
+        params: { purchase_order_id: purchaseOrderId },
+        signal,
+      })
+    ).data;
   }
   async getHankIntakeSource(id: number, signal?: AbortSignal): Promise<Blob> {
     return (await this.api.get<Blob>(`/hank/intake/files/${id}/source`, { signal, responseType: 'blob' })).data;
   }
-  async planHankIntake(id: number, body: HankTaskCommand & { plan: HankIntakePlan }, signal?: AbortSignal): Promise<HankIntakeFile> {
+  async planHankIntake(
+    id: number,
+    body: HankTaskCommand & { plan: HankIntakePlan },
+    signal?: AbortSignal
+  ): Promise<HankIntakeFile> {
     return (await this.api.post<HankIntakeFile>(`/hank/intake/files/${id}/plan`, body, { signal })).data;
   }
-  async commandHankIntake(id: number, action: 'execute' | 'retry' | 'cancel', body: HankTaskCommand, signal?: AbortSignal): Promise<HankIntakeFile> {
+  async commandHankIntake(
+    id: number,
+    action: 'execute' | 'retry' | 'cancel',
+    body: HankTaskCommand,
+    signal?: AbortSignal
+  ): Promise<HankIntakeFile> {
     return (await this.api.post<HankIntakeFile>(`/hank/intake/files/${id}/${action}`, body, { signal })).data;
   }
 
@@ -3025,7 +3214,12 @@ class ApiService {
   }
 
   // Simplified Shop Floor Operations
-  async getShopFloorOperations(params?: { work_center_id?: number; status?: string; search?: string; due_today?: boolean }) {
+  async getShopFloorOperations(params?: {
+    work_center_id?: number;
+    status?: string;
+    search?: string;
+    due_today?: boolean;
+  }) {
     const response = await this.api.get('/shop-floor/operations', { params });
     return response.data;
   }
@@ -3045,7 +3239,18 @@ class ApiService {
     return response.data;
   }
 
-  async reportOperationProduction(operationId: number, data: { request_id?: string; quantity_complete_delta?: number; quantity_scrapped_delta?: number; notes?: string; scrap_reason?: string; scrap_reason_code_id?: number; source?: string }) {
+  async reportOperationProduction(
+    operationId: number,
+    data: {
+      request_id?: string;
+      quantity_complete_delta?: number;
+      quantity_scrapped_delta?: number;
+      notes?: string;
+      scrap_reason?: string;
+      scrap_reason_code_id?: number;
+      source?: string;
+    }
+  ) {
     // A connection that stops responding must leave Saving. The caller keeps
     // this exact request_id/body and treats timeout as unconfirmed, so an
     // explicit receipt retry can safely discover whether the save committed.
@@ -3059,8 +3264,13 @@ class ApiService {
   // complete. Inverse of reportOperationProduction — a miscount fix, NOT a scrap move.
   // The server enforces every safety rule (must be clocked in, delta ≤ own recorded
   // qty, op/WO not complete); the UI stays non-optimistic and surfaces `detail` verbatim.
-  async reduceOperationProduction(operationId: number, data: { quantity_delta: number; reason: string; notes?: string; source?: string }) {
-    const response = await this.api.post(`/shop-floor/operations/${operationId}/reduce-production`, data, { timeout: 20000 });
+  async reduceOperationProduction(
+    operationId: number,
+    data: { quantity_delta: number; reason: string; notes?: string; source?: string }
+  ) {
+    const response = await this.api.post(`/shop-floor/operations/${operationId}/reduce-production`, data, {
+      timeout: 20000,
+    });
     this.invalidateDashboardCache();
     return response.data;
   }
@@ -3089,7 +3299,10 @@ class ApiService {
     return response.data;
   }
 
-  async holdOperation(operationId: number, data?: { category?: string; severity?: string; note?: string; source?: string }) {
+  async holdOperation(
+    operationId: number,
+    data?: { category?: string; severity?: string; note?: string; source?: string }
+  ) {
     // Body is optional and backward-compatible: when present the backend also
     // records a WorkOrderBlocker (category/severity/note) alongside the hold.
     const response = await this.api.put(`/shop-floor/operations/${operationId}/hold`, data);
@@ -3175,7 +3388,7 @@ class ApiService {
   async setCustomFieldValue(entityType: string, entityId: number, fieldKey: string, value: any) {
     const response = await this.api.post(`/custom-fields/values/${entityType}/${entityId}`, {
       field_key: fieldKey,
-      value
+      value,
     });
     return response.data;
   }
@@ -3184,13 +3397,20 @@ class ApiService {
     const response = await this.api.post('/custom-fields/values/bulk', {
       entity_type: entityType,
       entity_id: entityId,
-      values
+      values,
     });
     return response.data;
   }
 
   // Routing
-  async getRoutings(params?: { part_id?: number; status?: string; active_only?: boolean; include_bom_components?: boolean; skip?: number; limit?: number }) {
+  async getRoutings(params?: {
+    part_id?: number;
+    status?: string;
+    active_only?: boolean;
+    include_bom_components?: boolean;
+    skip?: number;
+    limit?: number;
+  }) {
     if (params?.limit) {
       const response = await this.api.get('/routing/', { params });
       return response.data;
@@ -3229,7 +3449,7 @@ class ApiService {
    */
   async previewWorkOrderOperations(partId: number, quantity: number = 1): Promise<WorkOrderOperationsPreview> {
     const response = await this.api.get<WorkOrderOperationsPreview>(`/work-orders/preview-operations/${partId}`, {
-      params: { quantity }
+      params: { quantity },
     });
     return response.data;
   }
@@ -3424,10 +3644,7 @@ class ApiService {
    * step record. Server-gated and non-optimistic by design.
    */
   async raiseStepQualityHold(operationId: number, stepId: number, data: QualityHoldInput): Promise<QualityHoldResult> {
-    const response = await this.api.post(
-      `/shop-floor/operations/${operationId}/steps/${stepId}/quality-hold`,
-      data
-    );
+    const response = await this.api.post(`/shop-floor/operations/${operationId}/steps/${stepId}/quality-hold`, data);
     return response.data;
   }
 
@@ -3441,7 +3658,9 @@ class ApiService {
     }
   }
 
-  async getNCR(id: number) { return (await this.api.get(`/quality/ncr/${id}`)).data; }
+  async getNCR(id: number) {
+    return (await this.api.get(`/quality/ncr/${id}`)).data;
+  }
 
   async createNCR(data: any) {
     const response = await this.api.post('/quality/ncr', data);
@@ -3489,7 +3708,9 @@ class ApiService {
     }
   }
 
-  async getCAR(id: number) { return (await this.api.get(`/quality/car/${id}`)).data; }
+  async getCAR(id: number) {
+    return (await this.api.get(`/quality/car/${id}`)).data;
+  }
 
   async createCAR(data: any) {
     const response = await this.api.post('/quality/car', data);
@@ -3635,27 +3856,50 @@ class ApiService {
     return response.data;
   }
 
-  async getStockPieceSources(params: { page?: number; per_page?: number; q?: string; inventory_item_id?: number }, signal?: AbortSignal): Promise<import('../types/stockPiece').StockPiecePage<import('../types/stockPiece').StockPieceSource>> {
+  async getStockPieceSources(
+    params: { page?: number; per_page?: number; q?: string; inventory_item_id?: number },
+    signal?: AbortSignal
+  ): Promise<import('../types/stockPiece').StockPiecePage<import('../types/stockPiece').StockPieceSource>> {
     return (await this.api.get('/inventory/stock-piece-sources', { params, signal })).data;
   }
 
-  async getStockPieces(page = 1, signal?: AbortSignal): Promise<import('../types/stockPiece').StockPiecePage<import('../types/stockPiece').StockPieceSummary>> {
+  async getStockPieces(
+    page = 1,
+    signal?: AbortSignal
+  ): Promise<import('../types/stockPiece').StockPiecePage<import('../types/stockPiece').StockPieceSummary>> {
     return (await this.api.get('/inventory/stock-pieces', { params: { page, per_page: 20 }, signal })).data;
   }
 
-  async getStockPieceHistory(pieceId: number, page = 1, signal?: AbortSignal): Promise<import('../types/stockPiece').StockPiecePage<import('../types/stockPiece').StockPieceSummary>> {
-    return (await this.api.get(`/inventory/stock-pieces/${pieceId}/observations`, { params: { page, per_page: 20 }, signal })).data;
+  async getStockPieceHistory(
+    pieceId: number,
+    page = 1,
+    signal?: AbortSignal
+  ): Promise<import('../types/stockPiece').StockPiecePage<import('../types/stockPiece').StockPieceSummary>> {
+    return (
+      await this.api.get(`/inventory/stock-pieces/${pieceId}/observations`, { params: { page, per_page: 20 }, signal })
+    ).data;
   }
 
-  async getStockPieceObservation(pieceId: number, observation: number, signal?: AbortSignal): Promise<import('../types/stockPiece').StockPieceDetail> {
+  async getStockPieceObservation(
+    pieceId: number,
+    observation: number,
+    signal?: AbortSignal
+  ): Promise<import('../types/stockPiece').StockPieceDetail> {
     return (await this.api.get(`/inventory/stock-pieces/${pieceId}/observations/${observation}`, { signal })).data;
   }
 
-  async createStockPiece(request: import('../types/stockPiece').CreateStockPiece, signal?: AbortSignal): Promise<import('../types/stockPiece').StockPieceDetail> {
+  async createStockPiece(
+    request: import('../types/stockPiece').CreateStockPiece,
+    signal?: AbortSignal
+  ): Promise<import('../types/stockPiece').StockPieceDetail> {
     return (await this.api.post('/inventory/stock-pieces', request, { signal })).data;
   }
 
-  async appendStockPieceObservation(pieceId: number, request: import('../types/stockPiece').AppendStockPieceObservation, signal?: AbortSignal): Promise<import('../types/stockPiece').StockPieceDetail> {
+  async appendStockPieceObservation(
+    pieceId: number,
+    request: import('../types/stockPiece').AppendStockPieceObservation,
+    signal?: AbortSignal
+  ): Promise<import('../types/stockPiece').StockPieceDetail> {
     return (await this.api.post(`/inventory/stock-pieces/${pieceId}/observations`, request, { signal })).data;
   }
 
@@ -3830,13 +4074,17 @@ class ApiService {
 
   async getCycleCountWorkspace(params: { status?: string; assigned_to?: number; offset?: number; limit?: number }) {
     const response = await this.api.get<{
-      items: import('../types/cycleCount').CycleCountSummary[]; total: number; has_more: boolean;
+      items: import('../types/cycleCount').CycleCountSummary[];
+      total: number;
+      has_more: boolean;
     }>('/inventory/cycle-counts/workspace', { params });
     return response.data;
   }
 
   async getCycleCount(id: number) {
-    const response = await this.api.get<import('../types/cycleCount').CycleCountDetail>(`/inventory/cycle-counts/${id}`);
+    const response = await this.api.get<import('../types/cycleCount').CycleCountDetail>(
+      `/inventory/cycle-counts/${id}`
+    );
     return response.data;
   }
 
@@ -3846,7 +4094,10 @@ class ApiService {
   }
 
   async assignCycleCount(id: number, assigned_to: number | null) {
-    const response = await this.api.put<import('../types/cycleCount').CycleCountDetail>(`/inventory/cycle-counts/${id}/assignment`, { assigned_to });
+    const response = await this.api.put<import('../types/cycleCount').CycleCountDetail>(
+      `/inventory/cycle-counts/${id}/assignment`,
+      { assigned_to }
+    );
     this.invalidateCache('/inventory/cycle-counts');
     return response.data;
   }
@@ -3857,19 +4108,28 @@ class ApiService {
     return response.data;
   }
 
-  async recordCycleCount(id: number, itemId: number, data: { counted_quantity: number; notes: string; expected_counted_at: string | null }) {
+  async recordCycleCount(
+    id: number,
+    itemId: number,
+    data: { counted_quantity: number; notes: string; expected_counted_at: string | null }
+  ) {
     const response = await this.api.post(`/inventory/cycle-counts/${id}/items/${itemId}/count`, data);
     this.invalidateCache('/inventory/cycle-counts');
     return response.data;
   }
 
   async reviewCycleCount(id: number) {
-    const response = await this.api.post<import('../types/cycleCount').CycleCountReview>(`/inventory/cycle-counts/${id}/review`);
+    const response = await this.api.post<import('../types/cycleCount').CycleCountReview>(
+      `/inventory/cycle-counts/${id}/review`
+    );
     return response.data;
   }
 
   async postReviewedCycleCount(id: number, review_token: string) {
-    const response = await this.api.post<{ message: string; items_adjusted: number; total_variance_value: number }>(`/inventory/cycle-counts/${id}/post-reviewed`, { review_token });
+    const response = await this.api.post<{ message: string; items_adjusted: number; total_variance_value: number }>(
+      `/inventory/cycle-counts/${id}/post-reviewed`,
+      { review_token }
+    );
     this.invalidateCache('/inventory');
     return response.data;
   }
@@ -3912,7 +4172,7 @@ class ApiService {
     const response = await this.api.post('/purchasing/vendors/import-csv', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
@@ -4003,7 +4263,10 @@ class ApiService {
   // which is the ONLY way to see one — every other read hard-filters them out, so nothing
   // can be restored without it. Leave the key off for the normal list: axios omits
   // `undefined` params, so a no-argument call sends the exact query string it always has.
-  async getPurchaseOrders(params?: { status?: string; vendor_id?: number; deleted_only?: boolean }, signal?: AbortSignal) {
+  async getPurchaseOrders(
+    params?: { status?: string; vendor_id?: number; deleted_only?: boolean },
+    signal?: AbortSignal
+  ) {
     const response = await this.api.get('/purchasing/purchase-orders', { params, ...(signal ? { signal } : {}) });
     return response.data;
   }
@@ -4018,9 +4281,14 @@ class ApiService {
     return response.data;
   }
 
-  async updateSupplierConfirmation(id: number, data: import('../types/receivingDelivery').SupplierConfirmationSubmission) {
+  async updateSupplierConfirmation(
+    id: number,
+    data: import('../types/receivingDelivery').SupplierConfirmationSubmission
+  ) {
     const response = await this.api.put(`/purchasing/purchase-orders/${id}/supplier-confirmation`, data);
-    this.invalidateCache('/purchasing'); this.invalidateCache('/receiving'); this.invalidateCache('/operations-inbox');
+    this.invalidateCache('/purchasing');
+    this.invalidateCache('/receiving');
+    this.invalidateCache('/operations-inbox');
     return response.data;
   }
 
@@ -4108,7 +4376,10 @@ class ApiService {
     return response.data;
   }
 
-  async scheduleWorkOrder(workOrderId: number, data: { scheduled_start: string; work_center_id?: number; forward_schedule?: boolean }) {
+  async scheduleWorkOrder(
+    workOrderId: number,
+    data: { scheduled_start: string; work_center_id?: number; forward_schedule?: boolean }
+  ) {
     const response = await this.api.put(`/scheduling/work-orders/${workOrderId}/schedule`, data);
     return response.data;
   }
@@ -4127,12 +4398,16 @@ class ApiService {
   }
 
   async updateOperationWorkCenter(operationId: number, workCenterId: number) {
-    const response = await this.api.put(`/scheduling/operations/${operationId}/work-center`, { work_center_id: workCenterId });
+    const response = await this.api.put(`/scheduling/operations/${operationId}/work-center`, {
+      work_center_id: workCenterId,
+    });
     return response.data;
   }
 
   async getCapacitySummary(startDate: string, endDate: string) {
-    const response = await this.api.get('/scheduling/capacity', { params: { start_date: startDate, end_date: endDate } });
+    const response = await this.api.get('/scheduling/capacity', {
+      params: { start_date: startDate, end_date: endDate },
+    });
     return response.data;
   }
 
@@ -4144,7 +4419,9 @@ class ApiService {
   }
 
   async autoScheduleOperations(workCenterId?: number) {
-    const response = await this.api.post('/scheduling/auto-schedule', null, { params: { work_center_id: workCenterId } });
+    const response = await this.api.post('/scheduling/auto-schedule', null, {
+      params: { work_center_id: workCenterId },
+    });
     return response.data;
   }
 
@@ -4153,7 +4430,11 @@ class ApiService {
     return response.data;
   }
 
-  async getCapacityForDate(workCenterId: number, targetDate: string, options?: { work_order_id?: number; forward_schedule?: boolean }) {
+  async getCapacityForDate(
+    workCenterId: number,
+    targetDate: string,
+    options?: { work_order_id?: number; forward_schedule?: boolean }
+  ) {
     const response = await this.api.post('/scheduling/capacity-for-date', {
       work_center_id: workCenterId,
       target_date: targetDate,
@@ -4178,7 +4459,19 @@ class ApiService {
   }
 
   // Documents
-  async getDocuments(params?: { part_id?: number; work_order_id?: number; vendor_id?: number; document_type?: string; access_level?: DocumentAccessLevel; search?: string; skip?: number; limit?: number }, signal?: AbortSignal) {
+  async getDocuments(
+    params?: {
+      part_id?: number;
+      work_order_id?: number;
+      vendor_id?: number;
+      document_type?: string;
+      access_level?: DocumentAccessLevel;
+      search?: string;
+      skip?: number;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ) {
     if (params?.limit) {
       const response = await this.api.get('/documents/', { params, ...(signal ? { signal } : {}) });
       return response.data;
@@ -4201,9 +4494,13 @@ class ApiService {
     return allDocuments;
   }
 
-  async getDocument(id: number) { return (await this.api.get(`/documents/${id}`)).data; }
+  async getDocument(id: number) {
+    return (await this.api.get(`/documents/${id}`)).data;
+  }
 
-  async getDocumentRevisions(id: number) { return (await this.api.get(`/documents/${id}/revisions`)).data; }
+  async getDocumentRevisions(id: number) {
+    return (await this.api.get(`/documents/${id}/revisions`)).data;
+  }
 
   async getDocumentTypes() {
     const response = await this.api.get('/documents/types/list');
@@ -4337,7 +4634,7 @@ class ApiService {
     acknowledgment?: ReleaseExceptionAcknowledgment
   ): Promise<MarkShippedResult> {
     const response = await this.api.post<MarkShippedResult>(`/shipping/${shipmentId}/ship`, acknowledgment ?? null, {
-      params: { tracking_number: trackingNumber }
+      params: { tracking_number: trackingNumber },
     });
     return response.data;
   }
@@ -4379,7 +4676,7 @@ class ApiService {
   // surfaces that as a prompt to enable carrier egress in Admin > Carriers).
   async validateAddress(
     payload: AddressValidationRequest,
-    carrierAccountId?: number,
+    carrierAccountId?: number
   ): Promise<AddressValidationResult> {
     const response = await this.api.post('/shipping/validate-address', payload, {
       params: carrierAccountId != null ? { carrier_account_id: carrierAccountId } : undefined,
@@ -4652,13 +4949,15 @@ class ApiService {
 
   async generateCustomerQuotePdf(quoteId: number): Promise<Blob> {
     const response = await this.api.post(`/quotes/${quoteId}/generate-pdf`, null, {
-      responseType: 'blob'
+      responseType: 'blob',
     });
     return response.data;
   }
 
   // Users
-  async getAssignmentPeople() { return (await this.api.get('/certifications/people')).data; }
+  async getAssignmentPeople() {
+    return (await this.api.get('/certifications/people')).data;
+  }
 
   async getUsers(includeInactive = false) {
     const response = await this.api.get('/users/', { params: { include_inactive: includeInactive } });
@@ -4696,7 +4995,7 @@ class ApiService {
     const response = await this.api.post('/users/import-csv', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
@@ -4790,7 +5089,7 @@ class ApiService {
     const response = await this.api.post('/customers/import-csv', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
@@ -4872,13 +5171,16 @@ class ApiService {
     if (workCenterId !== undefined) {
       payload.work_center_id = workCenterId;
     }
-    const response = await this.api.post<ScanResolveResult>('/scanner/resolve-action', payload, { signal, timeout: 20000 });
+    const response = await this.api.post<ScanResolveResult>('/scanner/resolve-action', payload, {
+      signal,
+      timeout: 20000,
+    });
     return response.data;
   }
 
   async getSupplierMappings(search?: string, partId?: number, vendorId?: number) {
-    const response = await this.api.get('/scanner/mappings', { 
-      params: { search, part_id: partId, vendor_id: vendorId } 
+    const response = await this.api.get('/scanner/mappings', {
+      params: { search, part_id: partId, vendor_id: vendorId },
     });
     return response.data;
   }
@@ -4913,21 +5215,28 @@ class ApiService {
 
   // Costing & Time Reports
   async getWorkOrderCosting(workOrderId?: number, days = 90) {
-    const response = await this.api.get('/reports/work-order-costing', { 
-      params: { work_order_id: workOrderId, days } 
+    const response = await this.api.get('/reports/work-order-costing', {
+      params: { work_order_id: workOrderId, days },
     });
     return response.data;
   }
 
   async getEmployeeTimeReport(startDate?: string, endDate?: string, userId?: number) {
-    const response = await this.api.get('/reports/employee-time', { 
-      params: { start_date: startDate, end_date: endDate, user_id: userId } 
+    const response = await this.api.get('/reports/employee-time', {
+      params: { start_date: startDate, end_date: endDate, user_id: userId },
     });
     return response.data;
   }
 
   // Audit Logs
-  async getAuditLogs(params?: { action?: string; resource_type?: string; user_id?: number; search?: string; limit?: number; offset?: number }) {
+  async getAuditLogs(params?: {
+    action?: string;
+    resource_type?: string;
+    user_id?: number;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) {
     const response = await this.api.get('/audit/', { params });
     return response.data;
   }
@@ -4949,8 +5258,8 @@ class ApiService {
 
   // Admin Settings - Work Center Rates
   async getAdminWorkCenterRates(includeInactive = false) {
-    const response = await this.api.get('/admin/settings/work-center-rates', { 
-      params: { include_inactive: includeInactive } 
+    const response = await this.api.get('/admin/settings/work-center-rates', {
+      params: { include_inactive: includeInactive },
     });
     return response.data;
   }
@@ -4962,8 +5271,8 @@ class ApiService {
 
   // Admin Settings - Audit Log
   async getSettingsAuditLog(entityType?: string, days = 30, limit = 100) {
-    const response = await this.api.get('/admin/settings/audit-log', { 
-      params: { entity_type: entityType, days, limit } 
+    const response = await this.api.get('/admin/settings/audit-log', {
+      params: { entity_type: entityType, days, limit },
     });
     return response.data;
   }
@@ -4995,7 +5304,9 @@ class ApiService {
     return response.data;
   }
 
-  async receiveDelivery(data: import('../types/receivingDelivery').DeliverySubmission): Promise<import('../types/receivingDelivery').DeliveryOutcome> {
+  async receiveDelivery(
+    data: import('../types/receivingDelivery').DeliverySubmission
+  ): Promise<import('../types/receivingDelivery').DeliveryOutcome> {
     const response = await this.api.post('/receiving/deliveries', data);
     this.invalidateCache('/receiving');
     this.invalidateCache('/inventory');
@@ -5003,9 +5314,18 @@ class ApiService {
     return response.data;
   }
 
-  async uploadReceivingCertificate(lineId: number, file: File, receiptId?: number): Promise<import('../types/receivingDelivery').ReceivingCertificate> {
-    const form = new FormData(); form.append('po_line_id', String(lineId)); form.append('file', file); if (receiptId) form.append('receipt_id', String(receiptId));
-    return (await this.api.post('/receiving/certificates', form, { headers: { 'Content-Type': 'multipart/form-data' } })).data;
+  async uploadReceivingCertificate(
+    lineId: number,
+    file: File,
+    receiptId?: number
+  ): Promise<import('../types/receivingDelivery').ReceivingCertificate> {
+    const form = new FormData();
+    form.append('po_line_id', String(lineId));
+    form.append('file', file);
+    if (receiptId) form.append('receipt_id', String(receiptId));
+    return (
+      await this.api.post('/receiving/certificates', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+    ).data;
   }
 
   async receiveNewMaterial(data: {
@@ -5100,13 +5420,16 @@ class ApiService {
     return response.data;
   }
 
-  async inspectReceiptNew(receiptId: number, data: {
-    quantity_accepted: number;
-    quantity_rejected: number;
-    inspection_method: string;
-    defect_type?: string;
-    inspection_notes?: string;
-  }) {
+  async inspectReceiptNew(
+    receiptId: number,
+    data: {
+      quantity_accepted: number;
+      quantity_rejected: number;
+      inspection_method: string;
+      defect_type?: string;
+      inspection_notes?: string;
+    }
+  ) {
     const response = await this.api.post(`/receiving/inspect/${receiptId}`, data);
     return response.data;
   }
@@ -5157,7 +5480,7 @@ class ApiService {
     formData.append('file', file);
     const response = await this.api.post('/po-upload/upload-po', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 60000 // 60 second timeout for extraction
+      timeout: 60000, // 60 second timeout for extraction
     });
     return response.data;
   }
@@ -5167,7 +5490,7 @@ class ApiService {
     formData.append('file', file);
     const response = await this.api.post('/po-upload/upload-quote', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 60000
+      timeout: 60000,
     });
     return response.data;
   }
@@ -5177,7 +5500,7 @@ class ApiService {
     formData.append('file', file);
     const response = await this.api.post('/po-upload/upload-invoice', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 60000
+      timeout: 60000,
     });
     return response.data;
   }
@@ -5240,12 +5563,24 @@ class ApiService {
     return response.data;
   }
 
-  async getOEEDetails(params?: { period?: string; start_date?: string; end_date?: string; work_center_id?: number; granularity?: string }) {
+  async getOEEDetails(params?: {
+    period?: string;
+    start_date?: string;
+    end_date?: string;
+    work_center_id?: number;
+    granularity?: string;
+  }) {
     const response = await this.api.get('/analytics/oee', { params });
     return response.data;
   }
 
-  async getProductionTrends(params?: { period?: string; start_date?: string; end_date?: string; group_by?: string; granularity?: string }) {
+  async getProductionTrends(params?: {
+    period?: string;
+    start_date?: string;
+    end_date?: string;
+    group_by?: string;
+    granularity?: string;
+  }) {
     const response = await this.api.get('/analytics/production-trends', { params });
     return response.data;
   }
@@ -5255,7 +5590,12 @@ class ApiService {
     return response.data;
   }
 
-  async getAnalyticsQualityMetrics(params?: { period?: string; start_date?: string; end_date?: string; metric_type?: string }) {
+  async getAnalyticsQualityMetrics(params?: {
+    period?: string;
+    start_date?: string;
+    end_date?: string;
+    metric_type?: string;
+  }) {
     const response = await this.api.get('/analytics/quality-metrics', { params });
     return response.data;
   }
@@ -5265,7 +5605,17 @@ class ApiService {
     return response.data;
   }
 
-  async getWorkOrderTimeline(workOrderId: number, params: { category?: import('../types/jobPlanning').TimelineCategory; actor_id?: number; start_at?: string; end_at?: string; cursor?: string; limit?: number } = {}): Promise<import('../types/jobPlanning').JobTimelineResponse> {
+  async getWorkOrderTimeline(
+    workOrderId: number,
+    params: {
+      category?: import('../types/jobPlanning').TimelineCategory;
+      actor_id?: number;
+      start_at?: string;
+      end_at?: string;
+      cursor?: string;
+      limit?: number;
+    } = {}
+  ): Promise<import('../types/jobPlanning').JobTimelineResponse> {
     return (await this.api.get(`/work-orders/${workOrderId}/timeline`, { params })).data;
   }
 
@@ -5313,10 +5663,7 @@ class ApiService {
 
   /** Change a template's name / description / sharing / definition (the author or an Admin). */
   async updateReportTemplate(templateId: number, changes: ReportTemplateUpdate): Promise<ReportTemplate> {
-    const response = await this.api.patch<ReportTemplate>(
-      `/analytics/custom-report/templates/${templateId}`,
-      changes
-    );
+    const response = await this.api.patch<ReportTemplate>(`/analytics/custom-report/templates/${templateId}`, changes);
     return response.data;
   }
 
@@ -5382,7 +5729,11 @@ class ApiService {
     return response.data;
   }
 
-  async getScrapPareto(params?: { period?: string; work_center_id?: number; part_id?: number }): Promise<ScrapParetoResponse> {
+  async getScrapPareto(params?: {
+    period?: string;
+    work_center_id?: number;
+    part_id?: number;
+  }): Promise<ScrapParetoResponse> {
     const response = await this.api.get<ScrapParetoResponse>('/analytics/scrap-pareto', { params });
     return response.data;
   }
@@ -5392,7 +5743,11 @@ class ApiService {
     return response.data;
   }
 
-  async getShipOtdReport(params?: { period?: string; start_date?: string; end_date?: string }): Promise<ShipOtdReportResponse> {
+  async getShipOtdReport(params?: {
+    period?: string;
+    start_date?: string;
+    end_date?: string;
+  }): Promise<ShipOtdReportResponse> {
     const response = await this.api.get<ShipOtdReportResponse>('/reports/ship-otd', { params });
     return response.data;
   }
@@ -5450,11 +5805,15 @@ class ApiService {
     const token = this.token;
     if (!token) throw new Error('Sign in before changing an import batch.');
     const response = await fetch(`${API_BASE_URL.replace(/\/$/, '')}/import/batches${path}`, {
-      method: 'POST', credentials: 'omit', body: data,
+      method: 'POST',
+      credentials: 'omit',
+      body: data,
       headers: { Authorization: `Bearer ${token}`, 'X-Requested-With': 'XMLHttpRequest' },
     });
     if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Import request failed. Refresh its receipt before continuing.' }));
+      const error = await response
+        .json()
+        .catch(() => ({ detail: 'Import request failed. Refresh its receipt before continuing.' }));
       throw Object.assign(new Error(typeof error.detail === 'string' ? error.detail : 'Import request failed'), {
         response: { status: response.status, data: error },
       });
@@ -5464,26 +5823,35 @@ class ApiService {
 
   async prepareImportBatch(entity: string, file: File, requestKey: string, defaultPassword = '') {
     const data = new FormData();
-    data.append('entity', entity); data.append('file', file); data.append('request_key', requestKey);
+    data.append('entity', entity);
+    data.append('file', file);
+    data.append('request_key', requestKey);
     if (defaultPassword) data.append('default_password', defaultPassword);
     return this.mutateImportBatch('/prepare', data);
   }
 
   async commitImportBatch(id: number, version: number, credentialsFile?: File | null, defaultPassword = '') {
-    const data = new FormData(); data.append('expected_version', String(version));
+    const data = new FormData();
+    data.append('expected_version', String(version));
     if (credentialsFile) data.append('credentials_file', credentialsFile);
     if (defaultPassword) data.append('default_password', defaultPassword);
     return this.mutateImportBatch(`/${id}/commit`, data);
   }
 
   async correctImportBatch(id: number, version: number, file: File, defaultPassword = '') {
-    const data = new FormData(); data.append('expected_version', String(version)); data.append('file', file);
+    const data = new FormData();
+    data.append('expected_version', String(version));
+    data.append('file', file);
     if (defaultPassword) data.append('default_password', defaultPassword);
     return this.mutateImportBatch(`/${id}/corrections`, data);
   }
 
   // Search
-  async search(query: string, type?: string, page?: { offset?: number; limit?: number }): Promise<import('../types/search').EntitySearchResponse> {
+  async search(
+    query: string,
+    type?: string,
+    page?: { offset?: number; limit?: number }
+  ): Promise<import('../types/search').EntitySearchResponse> {
     const response = await this.api.get('/search/', { params: { q: query, types: type, ...page } });
     return response.data;
   }
@@ -5494,7 +5862,15 @@ class ApiService {
   }
 
   // OEE Tracking
-  async getOEERecords(params?: { work_center_id?: number; date_from?: string; date_to?: string; shift?: string; shift_id?: number; skip?: number; limit?: number }) {
+  async getOEERecords(params?: {
+    work_center_id?: number;
+    date_from?: string;
+    date_to?: string;
+    shift?: string;
+    shift_id?: number;
+    skip?: number;
+    limit?: number;
+  }) {
     const response = await this.api.get('/oee/records', { params });
     return response.data;
   }
@@ -5560,7 +5936,14 @@ class ApiService {
   }
 
   // Downtime Tracking
-  async getDowntimeEvents(params?: { work_center_id?: number; category?: string; planned_type?: string; date_from?: string; date_to?: string; active_only?: boolean }) {
+  async getDowntimeEvents(params?: {
+    work_center_id?: number;
+    category?: string;
+    planned_type?: string;
+    date_from?: string;
+    date_to?: string;
+    active_only?: boolean;
+  }) {
     const response = await this.api.get('/downtime/', { params });
     return response.data;
   }
@@ -5765,7 +6148,14 @@ class ApiService {
     return response.data;
   }
 
-  async getMaintenanceWorkOrders(params?: { status?: string; work_center_id?: number; asset_id?: number; maintenance_type?: string; start_date?: string; end_date?: string }) {
+  async getMaintenanceWorkOrders(params?: {
+    status?: string;
+    work_center_id?: number;
+    asset_id?: number;
+    maintenance_type?: string;
+    start_date?: string;
+    end_date?: string;
+  }) {
     const response = await this.api.get('/maintenance/work-orders', { params });
     return response.data;
   }
@@ -5777,7 +6167,9 @@ class ApiService {
 
   /** The log entries filed against one maintenance work order, newest first. */
   async getMaintenanceWorkOrderLogs(id: number, limit?: number): Promise<MaintenanceWorkOrderLogs> {
-    const response = await this.api.get<MaintenanceWorkOrderLogs>(`/maintenance/work-orders/${id}/logs`, { params: { limit } });
+    const response = await this.api.get<MaintenanceWorkOrderLogs>(`/maintenance/work-orders/${id}/logs`, {
+      params: { limit },
+    });
     return response.data;
   }
 
@@ -5798,7 +6190,10 @@ class ApiService {
 
   /** Completing a work order with a `schedule_id` advances that PM schedule (`schedule_next_due_date`). */
   async completeMaintenanceWorkOrder(id: number, data: any): Promise<MaintenanceWorkOrderCompleted> {
-    const response = await this.api.post<MaintenanceWorkOrderCompleted>(`/maintenance/work-orders/${id}/complete`, data);
+    const response = await this.api.post<MaintenanceWorkOrderCompleted>(
+      `/maintenance/work-orders/${id}/complete`,
+      data
+    );
     return response.data;
   }
 
@@ -5819,7 +6214,9 @@ class ApiService {
 
   /** A work center's maintenance log entries, newest first. */
   async getMaintenanceHistory(work_center_id: number, limit?: number): Promise<MaintenanceWorkCenterHistory> {
-    const response = await this.api.get<MaintenanceWorkCenterHistory>(`/maintenance/history/${work_center_id}`, { params: { limit } });
+    const response = await this.api.get<MaintenanceWorkCenterHistory>(`/maintenance/history/${work_center_id}`, {
+      params: { limit },
+    });
     return response.data;
   }
 
@@ -5855,7 +6252,9 @@ class ApiService {
 
   /** An equipment asset's maintenance log entries, newest first. */
   async getMaintenanceAssetHistory(id: number, limit?: number): Promise<MaintenanceAssetHistory> {
-    const response = await this.api.get<MaintenanceAssetHistory>(`/maintenance/assets/${id}/history`, { params: { limit } });
+    const response = await this.api.get<MaintenanceAssetHistory>(`/maintenance/assets/${id}/history`, {
+      params: { limit },
+    });
     return response.data;
   }
 
@@ -5889,7 +6288,13 @@ class ApiService {
     return response.data;
   }
 
-  async getCertifications(params?: { user_id?: number; status?: string; expiring_within_days?: number; skip?: number; limit?: number }) {
+  async getCertifications(params?: {
+    user_id?: number;
+    status?: string;
+    expiring_within_days?: number;
+    skip?: number;
+    limit?: number;
+  }) {
     const response = await this.api.get('/certifications/certifications/', { params });
     return response.data;
   }
@@ -5960,7 +6365,14 @@ class ApiService {
     return response.data;
   }
 
-  async getECOs(params?: { status?: string; priority?: string; eco_type?: string; requestor_id?: number; skip?: number; limit?: number }) {
+  async getECOs(params?: {
+    status?: string;
+    priority?: string;
+    eco_type?: string;
+    requestor_id?: number;
+    skip?: number;
+    limit?: number;
+  }) {
     const response = await this.api.get('/eco/eco/', { params });
     return response.data;
   }
@@ -6114,7 +6526,7 @@ class ApiService {
    */
   async getSPCMeasurements(
     characteristicId: number,
-    params?: { start_date?: string; end_date?: string; limit?: number },
+    params?: { start_date?: string; end_date?: string; limit?: number }
   ): Promise<SPCMeasurement[]> {
     const response = await this.api.get<SPCMeasurement[]>(`/spc/measurements/${characteristicId}`, { params });
     return response.data;
@@ -6134,12 +6546,12 @@ class ApiService {
    */
   async calculateSPCControlLimits(
     characteristicId: number,
-    params?: { last_n_subgroups?: number },
+    params?: { last_n_subgroups?: number }
   ): Promise<SPCControlLimit> {
     const response = await this.api.post<SPCControlLimit>(
       `/spc/control-limits/${characteristicId}/calculate`,
       undefined,
-      { params },
+      { params }
     );
     return response.data;
   }
@@ -6153,7 +6565,7 @@ class ApiService {
   // 400 "USL and LSL must be defined to run capability study" unless BOTH spec limits are set.
   async runSPCCapabilityStudy(
     characteristicId: number,
-    params?: { last_n_subgroups?: number },
+    params?: { last_n_subgroups?: number }
   ): Promise<SPCCapability> {
     const response = await this.api.post<SPCCapability>(`/spc/capability-study/${characteristicId}`, undefined, {
       params,
@@ -6185,7 +6597,13 @@ class ApiService {
     return response.data;
   }
 
-  async getComplaints(params?: { status?: string; severity?: string; customer_id?: number; skip?: number; limit?: number }) {
+  async getComplaints(params?: {
+    status?: string;
+    severity?: string;
+    customer_id?: number;
+    skip?: number;
+    limit?: number;
+  }) {
     const response = await this.api.get('/complaints/complaints/', { params });
     return response.data;
   }
@@ -6577,7 +6995,7 @@ class ApiService {
     const response = await this.api.post<WorkOrderImportResponse>('/work-orders/import', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
@@ -6588,7 +7006,7 @@ class ApiService {
     const response = await this.api.post<PurchaseOrderImportResponse>('/purchasing/purchase-orders/import', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { dry_run: dryRun },
-      timeout: importTimeout(dryRun)
+      timeout: importTimeout(dryRun),
     });
     return response.data;
   }
