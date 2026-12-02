@@ -102,6 +102,14 @@ LEGACY_RESERVED_EMAIL_DOMAIN = "werco.local"
 # ENDS with one of these words (``bob@users.werco.com.example.org``) is deliverable.
 _UNDELIVERABLE_EMAIL_DOMAINS = frozenset({SYNTHETIC_EMAIL_DOMAIN, LEGACY_RESERVED_EMAIL_DOMAIN})
 
+# The one placeholder spelled on a REAL domain. Until 2026-12-02 the Admin Settings ->
+# Employees tab invented ``employee-<4-digit badge>@werco.com`` for every operator it created
+# (frontend ``AdminSettings.tsx``), so those rows look deliverable while no such mailbox was
+# ever made. Matched as the WHOLE address, never the domain: ``werco.com`` is the company's own
+# mail domain and every other address on it is real. Kept in step with
+# ``frontend/src/utils/placeholderEmail.ts``.
+LEGACY_EMPLOYEE_TAB_EMAIL_PATTERN = re.compile(r"employee-\d{4}@werco\.com")
+
 # ``users.employee_id`` is ``String(50)``. An email local part may legally be 64
 # characters (RFC 5321), so a derived badge can overrun the column: Postgres raises
 # StringDataRightTruncation -> SQLAlchemy DataError, which is NOT the IntegrityError
@@ -202,10 +210,16 @@ def is_synthetic_email(email: Optional[str]) -> bool:
     substring test: ``bob@users.werco.com.example.org`` is an ordinary address at a real
     domain and must stay deliverable. None/empty (and any value with no ``@``) is not a
     synthetic address -- it is no address at all, which callers judge separately.
+
+    One whole-address pattern qualifies as well: ``employee-<4 digits>@werco.com``
+    (:data:`LEGACY_EMPLOYEE_TAB_EMAIL_PATTERN`), the address the Admin Settings Employees tab
+    invented before 2026-12-02. Every other ``@werco.com`` address stays deliverable.
     """
     value = (email or "").strip().lower()
     if "@" not in value:
         return False
+    if LEGACY_EMPLOYEE_TAB_EMAIL_PATTERN.fullmatch(value):
+        return True
     return value.rsplit("@", 1)[1] in _UNDELIVERABLE_EMAIL_DOMAINS
 
 

@@ -63,29 +63,6 @@ const tabs: { key: TabKey; label: string; icon: React.ComponentType<any> }[] = [
 
 const EMPLOYEE_ID_PATTERN = /^\d{4}$/;
 
-const generateEmployeePassword = () => {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghijkmnpqrstuvwxyz';
-  const numbers = '23456789';
-  const specials = '!@#$%^&*-_+=';
-  const all = `${upper}${lower}${numbers}${specials}`;
-  const pick = (chars: string) => chars[Math.floor(Math.random() * chars.length)];
-  const base = [
-    pick(upper),
-    pick(lower),
-    pick(numbers),
-    pick(specials),
-  ];
-  while (base.length < 14) {
-    base.push(pick(all));
-  }
-  for (let i = base.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [base[i], base[j]] = [base[j], base[i]];
-  }
-  return base.join('');
-};
-
 const normalizeEmployeeId = (value: string) => value.replace(/\D/g, '').slice(0, 4);
 
 const padEmployeeId = (value: string) => {
@@ -93,8 +70,6 @@ const padEmployeeId = (value: string) => {
   if (digits.length === 0) return '';
   return digits.padStart(4, '0');
 };
-
-const buildEmployeeEmail = (employeeId: string) => `employee-${employeeId}@werco.com`;
 
 export default function AdminSettings() {
   const [searchParams] = useSearchParams();
@@ -234,13 +209,13 @@ export default function AdminSettings() {
         });
       } else {
         const employeeId = normalizeEmployeeId(form.employee_id);
-        const password = generateEmployeePassword();
+        // No email and no password: the server stores its undeliverable placeholder address
+        // and a random password nobody is told, and the operator signs in with the badge.
+        // (This used to invent employee-<id>@werco.com -- a real domain mail would be sent to.)
         await api.createUser({
-          email: buildEmployeeEmail(employeeId),
           employee_id: employeeId,
           first_name: form.first_name,
           last_name: form.last_name,
-          password,
           role: 'operator',
           department: form.department || null,
         });

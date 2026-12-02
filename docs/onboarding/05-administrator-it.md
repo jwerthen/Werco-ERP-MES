@@ -17,8 +17,8 @@ Go to **Users** (under **Administration**) to see everyone in your company.
 
 ### Create a user
 1. Click **Add User** (top right).
-2. Fill in **First Name**, **Last Name**, **Employee ID**, and **Email**. On **this form** all four are required — the two bulk/self-service paths below (spreadsheet import, and someone registering their own account) each accept a person who has only one of the two identifiers.
-3. Enter a **Password**. It must meet the rules shown under the field: at least 12 characters, and no common word or pattern like "password", "admin", "welcome", or "werco". There is **no** upper/lower/number/symbol requirement — a passphrase of a few plain words is the easiest way to meet the rule.
+2. Fill in **First Name**, **Last Name** and **Employee ID**. **Email is optional** — leave it blank for production employees who don't have one. The system stores a placeholder address (`emp-<employee id>@users.werco.com`) that nothing is ever sent to, and the Users list shows "No email". You can add a real email later with the pencil icon.
+3. Enter a **Password**, or — for the **Operator** role only — leave it blank. A blank-password operator signs in with their employee ID at the kiosk or the **Badge** tab on the login page (plus a floor PIN if your company requires one). Every other role needs a password. A password must meet the rules shown under the field: at least 12 characters, and no common word or pattern like "password", "admin", "welcome", or "werco". There is **no** upper/lower/number/symbol requirement — a passphrase of a few plain words is the easiest way to meet the rule.
 4. Pick a **Role** (see [Roles & permissions](#roles--permissions) below) and optionally a **Department**.
 5. Click **Create**.
 

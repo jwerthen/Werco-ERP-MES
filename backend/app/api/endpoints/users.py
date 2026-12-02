@@ -1,4 +1,3 @@
-import secrets
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -92,10 +91,12 @@ from app.services.user_provisioning import (
     audit_user_update,
     clear_floor_pin_on_promotion,
     create_tenant_user,
+    generate_system_password,
     promotion_pin_markers,
     require_manageable_user,
     require_tenant_role,
     required_security_audit,
+    resolve_admin_create_password,
     revoke_export_authorization_for_deactivation,
 )
 
@@ -103,21 +104,45 @@ router = APIRouter()
 
 
 class UserCreate(BaseModel):
-    email: EmailStr
-    employee_id: str
+    """Admin create. Only names and the employee ID are always required.
+
+    ``email`` may be left blank for a shop-floor employee: the account gets the minted
+    ``emp-<badge>@users.werco.com`` placeholder (``create_tenant_user``). ``password`` may be
+    left blank for an Operator only, who then signs in by badge; any other role is 400 without
+    one (``resolve_admin_create_password``). Both rules are the CSV importer's.
+    """
+
+    email: Optional[EmailStr] = None
+    # The same pattern every other write path enforces (schemas/user.py). ``POST /auth/login``
+    # tells a badge from an address by "@", so an employee ID must never contain one -- and
+    # for an account with no email of its own, the employee ID is the only way to sign in.
+    employee_id: str = Field(..., min_length=1, max_length=50, pattern=r"^[A-Za-z0-9\-_]+$")
     first_name: str
     last_name: str
-    password: str
+    password: Optional[str] = None
     role: UserRole = UserRole.OPERATOR
     department: Optional[str] = None
     phone: Optional[str] = None
 
+    @field_validator("email", "password", mode="before")
+    @classmethod
+    def _blank_is_absent(cls, v):
+        # The form sends "" for an untouched field; treat it as "not provided".
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
+    @field_validator("employee_id", mode="before")
+    @classmethod
+    def _strip_employee_id(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
     @field_validator("password")
     @classmethod
-    def _validate_password(cls, v: str) -> str:
+    def _validate_password(cls, v: Optional[str]) -> Optional[str]:
         # Reuse the canonical AS9100D/CMMC strength policy (schemas.user) so the
         # admin create path can't accept a weaker password than /auth/register.
-        return validate_password_strength(v)
+        return validate_password_strength(v) if v is not None else None
 
 
 class UserUpdate(BaseModel):
@@ -258,23 +283,6 @@ def _generated_email(employee_id: str, existing_emails: set[str]) -> str:
     one would abort a bulk import halfway through.
     """
     return synthetic_email_for_employee_id(employee_id, lambda candidate: candidate in existing_emails)
-
-
-def _generate_system_password() -> str:
-    """Generate a strong password for users authenticating by employee ID.
-
-    Validated rather than assumed compliant: the strength policy is length plus a
-    substring blocklist, and a random token can incidentally contain a blocklisted
-    substring. Regenerate until the value actually passes.
-    """
-    for _ in range(10):
-        candidate = f"Auto!{secrets.token_urlsafe(18)}1aA"
-        try:
-            return validate_password_strength(candidate)
-        except ValueError:
-            continue
-    # Unreachable in practice (each attempt fails with probability ~1e-5).
-    raise RuntimeError("Could not generate a policy-compliant system password")
 
 
 def _normalized_phone_or_400(raw: Optional[str]) -> Optional[str]:
@@ -757,7 +765,14 @@ def create_user(
     assigned from this tenant-scoped path. A company admin assigning ``admin``
     stays allowed per the RBAC matrix. The creation is recorded in the
     tamper-evident audit log.
+
+    A production employee needs only a name and an employee ID: leave ``email`` blank and
+    the account gets a placeholder address nothing is ever sent to; leave ``password`` blank
+    (Operators only) and they sign in with their badge -- at the kiosk, or the Login page's
+    Badge tab, behind a floor PIN when the company requires one.
     """
+    password = resolve_admin_create_password(user_in.role, user_in.password)
+    password_generated = user_in.password is None
     with atomic_security_write(db):
         user = create_tenant_user(
             db,
@@ -766,13 +781,13 @@ def create_user(
             employee_id=user_in.employee_id,
             first_name=user_in.first_name,
             last_name=user_in.last_name,
-            password=user_in.password,
+            password=password,
             role=user_in.role,
             department=_department_or_422(user_in.department),
             phone=_normalized_phone_or_400(user_in.phone),
             created_by=current_user.id,
         )
-        audit_user_created(audit, user, source="admin")
+        audit_user_created(audit, user, source="admin", password_generated=password_generated)
     db.refresh(user)
 
     return user
@@ -898,7 +913,7 @@ async def import_users_csv(
 
             if not password:
                 if role == UserRole.OPERATOR:
-                    password = _generate_system_password()
+                    password = generate_system_password()
                 else:
                     errors.append(
                         UserCsvImportError(

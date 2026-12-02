@@ -111,7 +111,20 @@ class UserBase(UTCModel):
 
 
 class UserCreate(UserBase):
+    # Optional here (still required on UserBase / UserResponse): an admin creating a
+    # shop-floor employee may have only the badge. ``create_tenant_user`` mints the
+    # placeholder address the NOT NULL column needs.
+    email: Optional[EmailStr] = Field(
+        None, max_length=255, description="Email address. Leave blank for an employee who has only an employee ID."
+    )
     password: str = Field(..., min_length=12, max_length=128, description="Password")
+
+    @field_validator('email', mode='before')
+    @classmethod
+    def blank_email_is_absent(cls, v):
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
     @field_validator('password')
     @classmethod
@@ -129,10 +142,10 @@ class UserCreate(UserBase):
 class PublicRegister(BaseModel):
     """Self-service signup. EITHER identifier alone is enough, plus a password.
 
-    Deliberately looser than ``UserCreate`` / the admin ``POST /auth/register``, which
-    still require both: an admin creating an account knows both values, while a
-    shop-floor registrant may only ever have a badge. The endpoint mints the missing
-    one (see ``services/user_identity.py``); neither column is nullable.
+    Looser than ``UserCreate`` / the admin ``POST /auth/register``, which always require
+    the employee ID (only the email may be blank there): a self-registrant may have only
+    an email. The endpoint mints the missing one (see ``services/user_identity.py``);
+    neither column is nullable.
     """
 
     email: Optional[EmailStr] = Field(

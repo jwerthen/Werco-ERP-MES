@@ -607,7 +607,9 @@ is skipped — the `notified_at` marker still bounds duplicates).
     valid and non-empty, so every truthiness check passes and the mail used to be handed to
     `send_email_job` for a mailbox that does not exist. `user_identity.is_synthetic_email` now gates
     the leg (exact match on the domain after the **final** `@`, case-insensitive — never a substring
-    test, so `bob@users.werco.com.example.org` stays deliverable). Nothing is enqueued, and the
+    test, so `bob@users.werco.com.example.org` stays deliverable; plus, since 2026-12-02, the one
+    whole-address shape `employee-<4 digits>@werco.com` the old Admin Settings Employees tab
+    invented — every other `@werco.com` address stays deliverable). Nothing is enqueued, and the
     `NotificationLog` row is **still written**, with `sent=False` and the cause in `error`. **Two
     undeliverable shapes exist and they record two different sentences** — a row claiming a
     placeholder was minted would send an operator hunting a badge-only account that does not exist,

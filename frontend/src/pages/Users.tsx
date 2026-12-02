@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { formatCentralDate, toDate } from '../utils/centralTime';
+import { displayEmail, isPlaceholderEmail } from '../utils/placeholderEmail';
 import {
   PlusIcon,
   PencilIcon,
@@ -255,7 +256,9 @@ export default function Users() {
         key: 'email',
         header: 'Email',
         sortable: true,
-        accessor: (u) => u.email,
+        accessor: (u) => (isPlaceholderEmail(u.email) ? '' : u.email),
+        render: (u) =>
+          isPlaceholderEmail(u.email) ? <span className="text-slate-500">No email</span> : u.email,
       },
       {
         key: 'role',
@@ -451,18 +454,31 @@ export default function Users() {
     });
   }, [pendingUsers]);
 
+  // Mirrors BADGE_ONLY_ROLES in backend/app/services/user_provisioning.py.
+  const passwordOptional = formData.role === 'operator';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       if (editingUser) {
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const { password: _password, employee_id: _employee_id, ...updateData } = formData;
+        const { password: _password, employee_id: _employee_id, email, ...updateData } = formData;
         await api.updateUser(editingUser.id, {
           ...updateData,
+          // Blank means "leave it as it is" -- a badge-only employee keeps their placeholder.
+          ...(email.trim() ? { email: email.trim() } : {}),
           version: editingUser.version ?? 0,
         });
       } else {
-        await api.createUser(formData);
+        // Email and (for Operators) password are optional: a production employee can be
+        // created from a name and an employee ID alone and signs in with their badge.
+        const { email, password, ...createData } = formData;
+        await api.createUser({
+          ...createData,
+          employee_id: createData.employee_id.trim(),
+          ...(email.trim() ? { email: email.trim() } : {}),
+          ...(password ? { password } : {}),
+        });
       }
       setShowModal(false);
       resetForm();
@@ -536,7 +552,7 @@ export default function Users() {
   const handleEdit = (user: UserData) => {
     setEditingUser(user);
     const editValues: UserFormData = {
-      email: user.email,
+      email: isPlaceholderEmail(user.email) ? '' : user.email,
       employee_id: user.employee_id,
       first_name: user.first_name,
       last_name: user.last_name,
@@ -744,7 +760,7 @@ export default function Users() {
                 <div className="min-w-0">
                   <div className="font-medium text-white">{user.first_name} {user.last_name}</div>
                   <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-400">
-                    <span>{user.email}</span>
+                    <span>{displayEmail(user.email)}</span>
                     <span>ID: {user.employee_id}</span>
                     <span>Requested {formatCentralDate(user.created_at)}</span>
                     {user.department && !departmentOptions.includes(user.department) && (
@@ -924,7 +940,7 @@ export default function Users() {
               </span>
             }
             fields={[
-              { label: 'Email', value: user.email, fullWidth: true },
+              { label: 'Email', value: displayEmail(user.email), fullWidth: true },
               { label: 'Department', value: user.department || '-' },
               {
                 label: 'Status',
@@ -1096,7 +1112,16 @@ export default function Users() {
                     />
                   )}
                 </FormField>
-                <FormField label="Email" required>
+                <FormField
+                  label="Email"
+                  help={
+                    editingUser
+                      ? isPlaceholderEmail(editingUser.email)
+                        ? 'No email on file. Add one to send this person notifications.'
+                        : undefined
+                      : 'Optional. Leave blank for production employees who sign in with their employee ID.'
+                  }
+                >
                   {(field) => (
                     <input
                       {...field}
@@ -1104,15 +1129,24 @@ export default function Users() {
                       value={formData.email}
                       onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                       className="input"
-                      required
+                      autoComplete="off"
+                      // A real address can be changed but not blanked: a blank edit is sent as
+                      // "no change", so clearing it here would look saved and do nothing.
+                      required={!!editingUser && !isPlaceholderEmail(editingUser.email)}
                     />
                   )}
                 </FormField>
               </div>
 
               {!editingUser && (
-                <FormField label="Password" required help={
+                <FormField label="Password" required={!passwordOptional} help={
                   <ul className="space-y-1">
+                    {passwordOptional && (
+                      <li>
+                        Optional for Operators. Leave blank and they sign in with their employee ID at the kiosk or
+                        the Badge tab on the login page.
+                      </li>
+                    )}
                     {passwordRequirements.map((requirement) => (
                       <li key={requirement}>{requirement}</li>
                     ))}
@@ -1125,7 +1159,7 @@ export default function Users() {
                       value={formData.password}
                       onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                       className="input"
-                      required
+                      required={!passwordOptional}
                       minLength={12}
                       autoComplete="new-password"
                     />
