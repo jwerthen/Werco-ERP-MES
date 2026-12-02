@@ -2305,7 +2305,10 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                     aria-expanded={expandedOperationId === op.id} aria-controls={`operation-content-${op.id}`}
                     onClick={() => setExpandedOperationId(current => current === op.id ? null : op.id)}>
                     <span className="min-w-0 space-y-1">
-                      <span className="block break-words font-bold text-white">{op.work_order_number}</span>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="break-words font-bold text-white">{op.work_order_number}</span>
+                        <UnitBadge unitNumber={op.unit_number} size="md" />
+                      </span>
                       <span className="block text-sm text-slate-300">{formatOperationLabel(op.operation_number)} — {op.operation_name}</span>
                       <span className="block text-xs text-slate-400">{op.part_number} · {op.quantity_complete}/{op.quantity_ordered} complete</span>
                       <span className="block text-xs capitalize text-slate-300">{op.status.replace('_', ' ')}</span>

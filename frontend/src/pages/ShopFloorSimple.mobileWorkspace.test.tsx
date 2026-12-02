@@ -274,6 +274,22 @@ describe('ShopFloorSimple phone workspace', () => {
     expect(visibleIds()).toEqual(queue.map(op => `shop-floor-op-${op.id}`));
   });
 
+  it('shows the unit number on the collapsed phone row so an operator can pick the right unit before opening it', async () => {
+    mockedApi.getShopFloorOperations.mockResolvedValue({
+      operations: [
+        operation(205, { status: 'ready', unit_number: ' 2 ' }),
+        operation(206, { status: 'ready', unit_number: null }),
+      ],
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'All operations' }));
+    const unitCard = await screen.findByTestId('shop-floor-op-205');
+    const row = within(unitCard).getByRole('button', { expanded: false });
+    expect(within(row).getByTestId('unit-badge')).toHaveTextContent(/Unit\s*2/);
+    const plainRow = within(screen.getByTestId('shop-floor-op-206')).getByRole('button', { expanded: false });
+    expect(within(plainRow).queryByTestId('unit-badge')).not.toBeInTheDocument();
+  });
+
   it('opens the selected operation drawing with the authenticated shop-floor transport', async () => {
     renderPage();
     fireEvent.change(await screen.findByLabelText('Switch active job (2)'), { target: { value: '5102' } });
