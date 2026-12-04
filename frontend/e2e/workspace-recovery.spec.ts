@@ -6,7 +6,7 @@ test('saved work-order views restore filters and layout across a reload', async 
   await page.getByLabel('Status filter', { exact: true }).selectOption('released');
   await page.getByRole('button', { name: 'Table options', exact: true }).click();
   await page.getByLabel('Compact rows', { exact: true }).check();
-  await page.getByLabel('Customer', { exact: true }).uncheck();
+  await page.getByLabel('Customer / PO', { exact: true }).uncheck();
   await page.getByRole('button', { name: 'Save layout', exact: true }).click();
   await expect(page.getByText('Layout saved for your next visit.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Save current view', exact: true }).click();
@@ -22,7 +22,7 @@ test('saved work-order views restore filters and layout across a reload', async 
   await expect(page.getByLabel('Status filter', { exact: true })).toHaveValue('released');
   await page.getByRole('button', { name: 'Table options', exact: true }).click();
   await expect(page.getByLabel('Compact rows', { exact: true })).toBeChecked();
-  await expect(page.getByLabel('Customer', { exact: true })).not.toBeChecked();
+  await expect(page.getByLabel('Customer / PO', { exact: true })).not.toBeChecked();
   await page.getByRole('button', { name: 'Remove view', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm removal', exact: true }).click();
   await expect(page.getByText('Saved view removed.', { exact: true })).toBeVisible();
