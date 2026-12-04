@@ -178,7 +178,10 @@ export function OverflowMenu({ items, label, className = '' }: OverflowMenuProps
                   role="menuitem"
                   disabled={item.disabled}
                   onClick={() => {
-                    close(false);
+                    // Focus the trigger BEFORE the action runs: a dialog it opens
+                    // records document.activeElement to restore on close, and the
+                    // menu item is about to unmount.
+                    close(true);
                     item.onSelect();
                   }}
                   className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none ${

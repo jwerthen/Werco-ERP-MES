@@ -212,6 +212,21 @@ describe('WorkOrders stacked columns', () => {
     expect(within(table).queryByText(/overdue/i)).not.toBeInTheDocument();
   });
 
+  it('keeps the customer PO a tracking link in the Part cell, where it folds below xl', async () => {
+    renderWorkOrders();
+    const table = await getDesktopTable();
+    const row = rowFor(table, 'WO-1001');
+
+    // Two copies of the link: one in the Customer / PO column (shown from xl) and
+    // one leading the Part cell's second line (shown below xl, when that column is
+    // hidden). Below xl the second is the ONLY way to open the PO dashboard.
+    const poLinks = within(row).getAllByRole('link', { name: 'Track customer PO PO-55' });
+    expect(poLinks).toHaveLength(2);
+    const folded = poLinks.find(link => link.closest('.xl\\:hidden'));
+    expect(folded).toBeDefined();
+    expect(folded).toHaveAttribute('href', poLinks[0].getAttribute('href'));
+  });
+
   it('keeps a priority-descending sort chosen from "Sort by" instead of resetting it to ascending', async () => {
     renderWorkOrders();
     await getDesktopTable();

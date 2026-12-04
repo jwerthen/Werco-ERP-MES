@@ -516,10 +516,10 @@ function buildWorkOrderColumns({
       render: (wo) => {
         // Below xl the Customer / PO column is hidden (see below) and its fields
         // lead this cell's second line instead, so a laptop still shows them.
-        const folded = [hideColumn === 'customer' ? '' : wo.customer_name, wo.customer_po?.trim() ? `PO ${wo.customer_po}` : '']
-          .filter(Boolean)
-          .join(' · ');
+        const customer = hideColumn === 'customer' ? '' : wo.customer_name || '';
+        const hasPo = Boolean(wo.customer_po?.trim());
         const description = partDescription(wo);
+        const folded = [customer, hasPo ? `PO ${wo.customer_po}` : ''].filter(Boolean).join(' · ');
         return (
           <div title={[partLabel(wo), description, folded].filter(Boolean).join(' — ')}>
             <StackedCell
@@ -527,8 +527,12 @@ function buildWorkOrderColumns({
               secondary={
                 <>
                   {folded && (
+                    // The PO stays the same tracking link the hidden column renders,
+                    // so a laptop can still open the customer PO dashboard.
                     <span className="xl:hidden">
-                      {folded}
+                      {customer}
+                      {customer && hasPo ? ' · ' : ''}
+                      {hasPo && <CustomerPoLink wo={wo} />}
                       {description ? ' · ' : ''}
                     </span>
                   )}

@@ -121,6 +121,23 @@ describe('OverflowMenu', () => {
     expect(del).toHaveFocus();
   });
 
+  it('choosing an item returns focus to the trigger BEFORE the action runs, so a dialog it opens can restore focus there', () => {
+    let focusedDuringAction: Element | null = null;
+    const { items } = makeItems({
+      duplicate: { onSelect: () => { focusedDuringAction = document.activeElement; } },
+    });
+    render(<OverflowMenu items={items} label={LABEL} />);
+
+    const menu = openMenu();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Duplicate' }));
+
+    // <Modal> captures document.activeElement on open and restores it on close; a
+    // menu item about to unmount would leave it nowhere to return to.
+    expect(focusedDuringAction).toBe(trigger());
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger()).toHaveFocus();
+  });
+
   it('Tab closes the menu without trapping focus', () => {
     const { items } = makeItems();
     render(<OverflowMenu items={items} label={LABEL} />);
