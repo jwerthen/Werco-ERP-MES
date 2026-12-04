@@ -35,6 +35,10 @@ export type { Crumb } from './Breadcrumbs';
 export { ComboBox } from './ComboBox';
 export type { ComboBoxProps, ComboBoxOption } from './ComboBox';
 
+// "⋯" row action menu, portaled so a table's overflow wrapper cannot clip it.
+export { OverflowMenu } from './OverflowMenu';
+export type { OverflowMenuProps, OverflowMenuItem } from './OverflowMenu';
+
 // Generic data table (sort / paginate / select / CSV / responsive / grouped)
 export { DataTable, buildCsv, partitionGroups } from './DataTable';
 export type {

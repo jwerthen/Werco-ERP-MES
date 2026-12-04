@@ -55,6 +55,60 @@ test('normalizes obsolete/duplicate columns and protects identity and actions', 
   ).toEqual({ order: ['status', 'id', 'actions'], hidden: ['status'], dense: false, sort: null });
 });
 
+const priorityOnly = [
+  {
+    key: 'priority',
+    header: 'Priority',
+    accessor: (row: { id: number; priority?: number }) => row.priority ?? 0,
+    sortable: true,
+  },
+];
+
+test('a sort-only key is a valid sort but never joins the column order', () => {
+  const normalized = normalizeLayout(
+    { order: ['priority', 'status', 'id', 'actions'], hidden: ['priority'], sort: { key: 'priority', dir: 'desc' } },
+    columns,
+    { key: 'id', dir: 'asc' },
+    priorityOnly
+  );
+  expect(normalized.sort).toEqual({ key: 'priority', dir: 'desc' });
+  expect(normalized.order).toEqual(['status', 'id', 'actions']);
+  expect(normalized.hidden).toEqual([]);
+});
+
+test('without the sort-only list that key falls back to the default sort, and unknown keys still do', () => {
+  const sort = { key: 'priority', dir: 'desc' as const };
+  expect(normalizeLayout({ sort }, columns, { key: 'id', dir: 'asc' }).sort).toEqual({ key: 'id', dir: 'asc' });
+  expect(
+    normalizeLayout({ sort: { key: 'bogus', dir: 'desc' } }, columns, { key: 'id', dir: 'asc' }, priorityOnly).sort
+  ).toEqual({ key: 'id', dir: 'asc' });
+  // A valid sort-only key with an invalid direction is rejected too.
+  expect(
+    normalizeLayout(
+      { sort: { key: 'priority', dir: 'sideways' as unknown as 'asc' } },
+      columns,
+      { key: 'id', dir: 'asc' },
+      priorityOnly
+    ).sort
+  ).toEqual({ key: 'id', dir: 'asc' });
+});
+
+test('the hook sorts rows by a sort-only key and offers it as a sort column', async () => {
+  list.mockResolvedValue([]);
+  const { result } = renderHook(() =>
+    useTableWorkspace('work-orders', 'orders', columns, {}, jest.fn(), { key: 'priority', dir: 'desc' }, priorityOnly)
+  );
+  await waitFor(() => expect(result.current.layout.sort).toEqual({ key: 'priority', dir: 'desc' }));
+  expect(result.current.tableProps.sortColumns.map(column => column.key)).toContain('priority');
+  expect(result.current.layout.order).not.toContain('priority');
+  const rows = [
+    { id: 1, priority: 2 },
+    { id: 2, priority: 5 },
+    { id: 3, priority: 1 },
+  ];
+  expect(result.current.sortRows(rows).map(row => row.id)).toEqual([2, 1, 3]);
+});
+
 test('saved layout loads without overwriting filters from the current deep link', async () => {
   list.mockResolvedValue([{ ...view, key: 'orders-layout' }]);
   const apply = jest.fn();

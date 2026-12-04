@@ -19,6 +19,7 @@ import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrders from './WorkOrders';
 import type { UserRole } from '../types';
+import { chooseRowAction, openRowActionMenu } from '../test-utils/rowActionMenu';
 
 // Only `useNavigate` is stubbed; MemoryRouter and the rest stay real.
 const mockNavigate = jest.fn();
@@ -185,12 +186,17 @@ describe('FEPERF-5: WorkOrders list renders rows correctly after memo refactor',
     renderWorkOrders();
     const table = await getDesktopTable();
 
-    const deleteButtons = within(table).getAllByTitle('Delete');
-    expect(deleteButtons).toHaveLength(2);
+    // Delete lives in each row's "⋯" menu, labelled per row.
+    for (const number of ['WO-1001', 'WO-1002']) {
+      const menu = openRowActionMenu(table, number);
+      expect(within(menu).getByRole('menuitem', { name: 'Delete' })).toBeEnabled();
+      fireEvent.keyDown(menu, { key: 'Escape' });
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    }
 
-    // The row control opens the shared ConfirmDialog (no native window.confirm);
+    // The menu item opens the shared ConfirmDialog (no native window.confirm);
     // the API fires only from the dialog's Delete button.
-    fireEvent.click(deleteButtons[1]);
+    chooseRowAction(table, 'WO-1002', 'Delete');
     expect(mockedApi.deleteWorkOrder).not.toHaveBeenCalled();
 
     const dialog = await screen.findByRole('dialog');
@@ -238,7 +244,16 @@ describe('WorkOrders row actions: Duplicate is gated on work_orders:edit', () =>
     renderWorkOrders();
     const table = await getDesktopTable();
 
-    expect(within(table).getAllByTitle('Duplicate')).toHaveLength(2);
+    for (const number of ['WO-1001', 'WO-1002']) {
+      const menu = openRowActionMenu(table, number);
+      expect(within(menu).getByRole('menuitem', { name: 'Duplicate' })).toBeEnabled();
+      // Delete is a separate, narrower gate (admin/manager): a supervisor's menu
+      // carries Duplicate without it.
+      if (role === 'supervisor') {
+        expect(within(menu).queryByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
+      }
+      fireEvent.keyDown(menu, { key: 'Escape' });
+    }
   });
 
   it.each([
@@ -253,7 +268,10 @@ describe('WorkOrders row actions: Duplicate is gated on work_orders:edit', () =>
 
     // Gone, not disabled — and the row itself still renders, so the absence is
     // the gate rather than a blank page.
-    expect(within(table).queryAllByTitle('Duplicate')).toHaveLength(0);
+    // These roles can neither duplicate, save a template nor delete, so the row
+    // gets no "⋯" menu at all — the only place Duplicate lives.
+    expect(within(table).queryAllByRole('button', { name: /^More actions for/ })).toHaveLength(0);
+    expect(screen.queryAllByRole('menuitem', { name: 'Duplicate' })).toHaveLength(0);
     expect(within(table).getByRole('link', { name: 'WO-1001' })).toBeInTheDocument();
   });
 
@@ -262,11 +280,16 @@ describe('WorkOrders row actions: Duplicate is gated on work_orders:edit', () =>
     renderWorkOrders();
     const table = await getDesktopTable();
 
-    // Icon-only control, so the accessible name has to carry the row identity —
-    // otherwise a screen-reader user hears "Duplicate" twice with no way to tell
-    // which job they are about to copy.
-    expect(within(table).getByLabelText('Duplicate WO-1001')).toBeInTheDocument();
-    expect(within(table).getByLabelText('Duplicate WO-1002')).toBeInTheDocument();
+    // Icon-only "⋯" trigger, so its accessible name has to carry the row identity —
+    // otherwise a screen-reader user hears "More actions" twice with no way to tell
+    // which job they are about to copy. The menu it opens is named the same way.
+    const trigger1001 = within(table).getByRole('button', { name: 'More actions for WO-1001' });
+    expect(within(table).getByRole('button', { name: 'More actions for WO-1002' })).toBeInTheDocument();
+    expect(trigger1001).toHaveAttribute('aria-haspopup', 'menu');
+    expect(trigger1001).toHaveAttribute('aria-expanded', 'false');
+    const menu = openRowActionMenu(table, 'WO-1001');
+    expect(trigger1001).toHaveAttribute('aria-expanded', 'true');
+    expect(within(menu).getByRole('menuitem', { name: 'Duplicate' })).toBeInTheDocument();
   });
 
   it('opens the duplicate dialog for the clicked row and copies nothing until confirmed', async () => {
@@ -274,7 +297,7 @@ describe('WorkOrders row actions: Duplicate is gated on work_orders:edit', () =>
     renderWorkOrders();
     const table = await getDesktopTable();
 
-    fireEvent.click(within(table).getByLabelText('Duplicate WO-1002'));
+    chooseRowAction(table, 'WO-1002', 'Duplicate');
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/Duplicate work order — WO-1002/)).toBeInTheDocument();
@@ -320,7 +343,7 @@ describe('WorkOrders row actions: Duplicate is gated on work_orders:edit', () =>
     renderWorkOrders();
     const table = await getDesktopTable();
 
-    fireEvent.click(within(table).getByLabelText('Duplicate WO-1001'));
+    chooseRowAction(table, 'WO-1001', 'Duplicate');
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(within(dialog).getByLabelText(/Quantity/i)).toBeEnabled());
 

@@ -30,6 +30,7 @@ import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrders from './WorkOrders';
 import { ToastProvider } from '../components/ui/Toast';
+import { chooseRowAction } from '../test-utils/rowActionMenu';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -146,7 +147,9 @@ describe('WorkOrders optimistic delete (Batch 10)', () => {
    * (no native window.confirm anymore), and return its Delete button.
    */
   async function openDeleteDialog(table: HTMLElement, rowIndex = 0): Promise<HTMLElement> {
-    fireEvent.click(within(table).getAllByTitle('Delete')[rowIndex]);
+    // Delete lives in the row's "⋯" menu, labelled by work order number.
+    const number = [firstWorkOrder, secondWorkOrder][rowIndex].work_order_number;
+    chooseRowAction(table, number, 'Delete');
     const dialog = await screen.findByRole('dialog');
     return within(dialog).getByRole('button', { name: 'Delete' });
   }

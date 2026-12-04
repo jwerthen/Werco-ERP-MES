@@ -17,9 +17,11 @@ export interface TableView {
 export function normalizeLayout<T>(
   value: Partial<TableLayout> | undefined,
   columns: DataTableColumn<T>[],
-  defaultSort: TableLayout['sort']
+  defaultSort: TableLayout['sort'],
+  sortOnlyColumns: DataTableColumn<T>[] = []
 ): TableLayout {
   const keys = columns.map(column => column.key);
+  const sortable = [...columns, ...sortOnlyColumns];
   const required = new Set([keys[0], ...keys.filter(key => /action/i.test(key))]);
   const order = Array.isArray(value?.order) ? value.order.filter(key => keys.includes(key)) : [];
   const hidden = Array.isArray(value?.hidden)
@@ -29,7 +31,7 @@ export function normalizeLayout<T>(
     value?.sort === null
       ? null
       : value?.sort &&
-          columns.some(column => column.key === value.sort?.key && column.sortable) &&
+          sortable.some(column => column.key === value.sort?.key && column.sortable) &&
           ['asc', 'desc'].includes(value.sort.dir)
         ? value.sort
         : defaultSort;
@@ -42,7 +44,12 @@ export function useTableWorkspace<T>(
   columns: DataTableColumn<T>[],
   filters: Record<string, string>,
   applyFilters: (filters: Record<string, string>) => void,
-  defaultSort: TableLayout['sort'] = null
+  defaultSort: TableLayout['sort'] = null,
+  /**
+   * Sort keys with no column of their own — a field shown INSIDE another column's
+   * cell (priority under status). Valid as a sort, never listed in Table options.
+   */
+  sortOnlyColumns: DataTableColumn<T>[] = []
 ) {
   const records = useWorkspaceRecords<TableView>(namespace, 'view');
   const team = useWorkspaceRecords<TableView>(namespace, 'view', true);
@@ -52,7 +59,9 @@ export function useTableWorkspace<T>(
   ];
   const findView = (key: string) => allViews.find(row => row.key === key && row.data.table === table);
   const canEditView = (key: string) => findView(key)?.visibility === 'private' || team.canManage;
-  const [layout, setLayout] = useState<TableLayout>(() => normalizeLayout(undefined, columns, defaultSort));
+  const [layout, setLayout] = useState<TableLayout>(() =>
+    normalizeLayout(undefined, columns, defaultSort, sortOnlyColumns)
+  );
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [message, setMessage] = useState('');
@@ -71,11 +80,13 @@ export function useTableWorkspace<T>(
   }, [identity]);
   const currentKey = `${table}-layout`;
   const current = records.rows.find(row => row.key === currentKey);
-  const values = useRef({ columns, defaultSort });
-  values.current = { columns, defaultSort };
+  const values = useRef({ columns, defaultSort, sortOnlyColumns });
+  values.current = { columns, defaultSort, sortOnlyColumns };
   useEffect(() => {
     if (loaded.current && !loaded.current.startsWith(`${identity}:`)) {
-      setLayout(normalizeLayout(undefined, values.current.columns, values.current.defaultSort));
+      setLayout(
+        normalizeLayout(undefined, values.current.columns, values.current.defaultSort, values.current.sortOnlyColumns)
+      );
       edited.current = false;
       loaded.current = '';
       setMessage('');
@@ -83,7 +94,14 @@ export function useTableWorkspace<T>(
     }
     if (!records.loading && !records.error && loaded.current !== `${identity}:loaded`) {
       if (!edited.current)
-        setLayout(normalizeLayout(current?.data.layout, values.current.columns, values.current.defaultSort));
+        setLayout(
+          normalizeLayout(
+            current?.data.layout,
+            values.current.columns,
+            values.current.defaultSort,
+            values.current.sortOnlyColumns
+          )
+        );
       loaded.current = `${identity}:loaded`;
     }
   }, [identity, records.loading, records.error, current]);
@@ -92,7 +110,8 @@ export function useTableWorkspace<T>(
     setLayout(next);
     setMessage('');
   };
-  const normalized = normalizeLayout(layout, columns, defaultSort);
+  const normalized = normalizeLayout(layout, columns, defaultSort, sortOnlyColumns);
+  const sortColumns = [...columns, ...sortOnlyColumns];
   const displayColumns = (source: DataTableColumn<T>[]) =>
     normalized.order
       .filter(key => !normalized.hidden.includes(key))
@@ -132,12 +151,12 @@ export function useTableWorkspace<T>(
     tableProps: {
       dense: normalized.dense,
       sort: normalized.sort,
-      sortColumns: columns,
+      sortColumns,
       onSortChange: (sort: TableLayout['sort']) => change({ ...normalized, sort }),
     },
     sortRows: (rows: T[]) => {
       const sort = normalized.sort;
-      const column = sort && columns.find(item => item.key === sort.key);
+      const column = sort && sortColumns.find(item => item.key === sort.key);
       if (!sort || !column?.accessor) return rows;
       return [...rows].sort((a, b) => {
         const left = column.accessor!(a),
@@ -158,7 +177,7 @@ export function useTableWorkspace<T>(
     apply: (key: string) => {
       const row = findView(key);
       if (!row || row.data?.table !== table) return;
-      change(normalizeLayout(row.data.layout, columns, defaultSort));
+      change(normalizeLayout(row.data.layout, columns, defaultSort, sortOnlyColumns));
       applyFilters(row.data.filters || {});
       safeMessage(`Applied “${row.name}”.`);
     },
@@ -219,7 +238,7 @@ export function useTableWorkspace<T>(
         await Promise.all([records.reload(), team.reload()]);
         safeMessage('Saved views reloaded. Your current layout is unchanged.');
       }),
-    reset: () => change(normalizeLayout(undefined, columns, defaultSort)),
+    reset: () => change(normalizeLayout(undefined, columns, defaultSort, sortOnlyColumns)),
   };
 }
 

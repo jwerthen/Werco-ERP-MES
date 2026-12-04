@@ -31,7 +31,7 @@ import { workOrderBrowseFixture } from '../testUtils/workOrderBrowseFixture';
  */
 
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
@@ -235,10 +235,13 @@ describe('WorkOrders: the row action that fills the catalog', () => {
     renderAt('/work-orders');
     await findWorkOrderRow();
 
-    // Desktop table and mobile cards BOTH mount in jsdom, so the control is
-    // legitimately present more than once — click the first.
-    const [saveButton] = screen.getAllByRole('button', { name: /Save WO-1001 as a template/i });
-    await userEvent.click(saveButton);
+    // Desktop table and mobile cards BOTH mount in jsdom — use the desktop row's
+    // "⋯" menu, where Save as template lives.
+    const table = screen.getAllByText('WO-1001').map((el) => el.closest('table')).find(Boolean) as HTMLElement;
+    await userEvent.click(within(table).getByRole('button', { name: 'More actions for WO-1001' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Save as template' }));
+    // Choosing the item closes the menu before the dialog opens.
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
 
     expect(await screen.findByText('Save as template — WO-1001')).toBeInTheDocument();
     // It writes ONE row holding a captured copy of the plan — the work order is untouched.
