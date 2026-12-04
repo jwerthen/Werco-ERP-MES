@@ -48,6 +48,12 @@ export interface DataTableColumn<T> {
   headerClassName?: string;
   /** Value for the CSV cell. Overrides `accessor`/`render` for export. */
   csv?: (row: T) => string | number;
+  /**
+   * Export this one on-screen column as SEVERAL CSV columns. For a cell that stacks
+   * two fields (a part number over its customer, a due date over progress), so the
+   * spreadsheet keeps one field per column. Overrides `csv` / `accessor` for export.
+   */
+  csvColumns?: Array<{ header: string; value: (row: T) => string | number }>;
 }
 
 export interface DataTableEmpty {
@@ -125,6 +131,13 @@ export interface DataTableProps<T> {
   csvExport?: { filename: string; label?: string };
   stickyHeader?: boolean;
   dense?: boolean;
+  /**
+   * `table-layout: fixed`: column widths come from each column's `headerClassName`
+   * (e.g. `w-40`) and never from cell content, so a long value truncates inside its
+   * cell instead of widening the table past the screen. Columns without a width
+   * share what is left.
+   */
+  fixedLayout?: boolean;
   className?: string;
   /** Render a row as a mobile card below the md breakpoint instead of scrolling the table. */
   mobileCards?: (row: T) => React.ReactNode;
@@ -212,12 +225,16 @@ function defaultGroupHeader(groupKey: string, rows: unknown[]): React.ReactNode 
  * RFC 4180 quoting — tenant-supplied text lands in these cells.
  */
 export function buildCsv<T>(columns: Array<DataTableColumn<T>>, rows: T[]): string {
-  const exportable = columns.filter((c) => c.csv || c.accessor);
-  const headerLine = exportable
-    .map((c) => escapeCsvField(typeof c.header === 'string' ? c.header : c.key))
-    .join(',');
+  const exportable = columns.flatMap((c) =>
+    c.csvColumns
+      ? c.csvColumns
+      : c.csv || c.accessor
+      ? [{ header: typeof c.header === 'string' ? c.header : c.key, value: (row: T) => csvCellValue(c, row) }]
+      : []
+  );
+  const headerLine = exportable.map((c) => escapeCsvField(c.header)).join(',');
   const dataLines = rows.map((row) =>
-    exportable.map((c) => escapeCsvField(csvCellValue(c, row))).join(',')
+    exportable.map((c) => escapeCsvField(c.value(row))).join(',')
   );
   return [headerLine, ...dataLines].join('\n');
 }
@@ -248,6 +265,7 @@ export function DataTable<T>({
   csvExport,
   stickyHeader = false,
   dense = false,
+  fixedLayout = false,
   className = '',
   mobileCards,
   rowClassName,
@@ -749,7 +767,7 @@ export function DataTable<T>({
         ) : (
           <div className="table-container border-fd-line">
             <div className={stickyHeader ? 'max-h-[70vh] overflow-y-auto' : 'overflow-x-auto'}>
-              <table className="table w-full" data-testid="data-table">
+              <table className={`table w-full ${fixedLayout ? 'table-fixed' : ''}`} data-testid="data-table">
                 {renderHeader()}
                 {loading ? renderLoadingRows() : renderBody()}
               </table>

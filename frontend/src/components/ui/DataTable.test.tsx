@@ -1072,3 +1072,46 @@ describe('DataTable — isRowSelectable with paging', () => {
     expect(onChange).toHaveBeenLastCalledWith(new Set([1, 3]));
   });
 });
+
+describe('DataTable — fixedLayout', () => {
+  it('adds table-fixed only when fixedLayout is set', () => {
+    const { unmount } = render(<DataTable columns={columns} data={rows} rowKey={(r) => r.id} />);
+    expect(screen.getByTestId('data-table')).not.toHaveClass('table-fixed');
+    unmount();
+
+    render(<DataTable columns={columns} data={rows} rowKey={(r) => r.id} fixedLayout />);
+    expect(screen.getByTestId('data-table')).toHaveClass('table-fixed');
+  });
+});
+
+describe('buildCsv — csvColumns', () => {
+  it('splits one on-screen column into several CSV columns, in place, and escapes each cell', () => {
+    const cols: Array<DataTableColumn<Row>> = [
+      { key: 'id', header: 'ID', accessor: (r) => r.id },
+      {
+        // A stacked cell: shows name over qty, exports them as two columns.
+        key: 'stacked',
+        header: 'Name / Qty',
+        accessor: (r) => r.name,
+        csv: () => 'never used',
+        csvColumns: [
+          { header: 'Name', value: (r) => r.name },
+          { header: 'Qty', value: (r) => r.qty },
+        ],
+      },
+      // A render-only column (no accessor / csv / csvColumns) still exports nothing.
+      { key: 'actions', header: 'Actions', render: () => 'x' },
+      { key: 'tail', header: 'Tail', csv: (r) => `T${r.id}` },
+    ];
+    const csv = buildCsv(cols, [
+      { id: 1, name: 'Bravo, Inc', qty: 20 },
+      { id: 2, name: '=SUM(A1)', qty: 5 },
+    ]);
+    expect(csv).toBe(
+      'ID,Name,Qty,Tail\n' +
+        '1,"Bravo, Inc",20,T1\n' +
+        // csvColumns values go through the same formula neutralizer as every cell.
+        "2,'=SUM(A1),5,T2"
+    );
+  });
+});

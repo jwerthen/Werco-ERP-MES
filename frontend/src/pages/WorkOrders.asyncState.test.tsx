@@ -29,6 +29,7 @@ import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrders from './WorkOrders';
 import { ToastProvider } from '../components/ui/Toast';
+import { chooseRowAction } from '../test-utils/rowActionMenu';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -169,8 +170,7 @@ describe('WorkOrders async-state (Batch 3)', () => {
     // confirm through the shared ConfirmDialog.
     const woLinks = await screen.findAllByRole('link', { name: 'WO-1001' });
     const table = woLinks.find((el) => el.closest('table'))?.closest('table') as HTMLElement;
-    const deleteButton = within(table).getByTitle('Delete');
-    fireEvent.click(deleteButton);
+    chooseRowAction(table, 'WO-1001', 'Delete');
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 

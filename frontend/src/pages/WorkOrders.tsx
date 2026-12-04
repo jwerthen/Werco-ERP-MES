@@ -3,7 +3,7 @@ import { useWorkOrderBrowse } from '../hooks/useWorkOrderBrowse';
 import { WorkOrderBrowseParams, WorkOrderTypeFilter } from '../types/workOrderBrowse';
 import { useTableWorkspace } from '../hooks/useTableWorkspace';
 import { TableWorkspaceControls } from '../components/ui/TableWorkspaceControls';
-import { getPriorityClasses, getPriorityLabel } from '../utils/priority';
+import { getPriorityClasses, getPriorityLabel, getPriorityTone, PRIORITY_HELP_TEXT } from '../utils/priority';
 import { customerPoDashboardUrl } from '../utils/customerPurchaseOrders';
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -50,7 +50,9 @@ import {
   StatusBadge,
   Button,
   UnitBadge,
+  OverflowMenu,
 } from '../components/ui';
+import type { OverflowMenuItem } from '../components/ui';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { useOptimisticMutation } from '../hooks/useOptimisticMutation';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -161,21 +163,51 @@ function StatusCell({ status }: { status: WorkOrderStatus }) {
   return <StatusBadge status={status} />;
 }
 
-function PriorityCell({ priority }: { priority: number }) {
-  return <span className={`badge ${getPriorityClasses(priority)}`} title={getPriorityLabel(priority)}>{getPriorityLabel(priority)}</span>;
+function PriorityText({ priority }: { priority: number }) {
+  const tone = getPriorityTone(priority);
+  const color = tone === 'critical' ? 'text-red-400' : tone === 'high' ? 'text-amber-400' : 'text-surface-500';
+  return (
+    <span className={`font-mono uppercase tracking-wider ${color}`} title={PRIORITY_HELP_TEXT}>
+      {/* "P5 · Normal" from 1400px up; just "P5" on a laptop, where the column is narrow. */}
+      {getPriorityLabel(priority).split(' · ')[0]}
+      {getPriorityLabel(priority).includes(' · ') && (
+        <span className="hidden min-[1400px]:inline"> · {getPriorityLabel(priority).split(' · ')[1]}</span>
+      )}
+    </span>
+  );
 }
 
 function ProgressCell({ wo }: { wo: WorkOrderSummary }) {
   const progress = getWorkOrderProgress(wo);
   return (
-    <div className="flex items-center gap-2">
-      <div className="flex-1 h-2 bg-surface-200 rounded-full overflow-hidden w-20">
-        <div
-          className="h-full bg-werco-500 rounded-full transition-all"
+    <span className="flex items-center gap-2 whitespace-nowrap" title={`${progress.title}: ${progress.label}`}>
+      <span className="h-1.5 w-8 min-[1400px]:w-12 shrink-0 bg-surface-200 rounded-full overflow-hidden">
+        <span
+          className="block h-full bg-werco-500 rounded-full transition-all"
           style={{ width: `${progress.percent}%` }}
         />
+      </span>
+      <span className="text-xs font-medium text-surface-500 tabular-nums truncate">
+        {/* "1/4 ops" reads as "1/4" on a laptop; the title keeps the word. */}
+        {progress.label.replace(/ ops$/, '')}
+        {progress.label.endsWith(' ops') && <span className="hidden min-[1400px]:inline"> ops</span>}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The two-line cell every Work Orders column uses: a primary line over a secondary
+ * one, each cut off with an ellipsis rather than wrapped, so every row is the same
+ * height and no column grows past the screen. Paired with `DataTable fixedLayout`.
+ */
+function StackedCell({ primary, secondary }: { primary: React.ReactNode; secondary?: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <div className="truncate whitespace-nowrap leading-5">{primary}</div>
+      <div className="truncate whitespace-nowrap leading-5 text-xs text-surface-500 min-h-[1.25rem]">
+        {secondary ?? ''}
       </div>
-      <span className="text-sm font-medium text-surface-700 tabular-nums">{progress.label}</span>
     </div>
   );
 }
@@ -198,13 +230,35 @@ interface DueDateCellOptions {
   onCancelEdit?: () => void;
 }
 
+/**
+ * The due-date pencil. It sits at the end of the cell's second (progress) line so
+ * the first line has room for the full date and its Late tag. It appears only for
+ * a caller that passed the handlers (i.e. a user who holds work_orders:edit) and
+ * only on a job that has not finished.
+ */
+function DueDateEditButton({ wo, options }: { wo: WorkOrderSummary; options?: DueDateCellOptions }) {
+  const onStartEdit = options?.onStartEdit;
+  if (!onStartEdit || TERMINAL_WO_STATUSES.includes(wo.status)) return null;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onStartEdit(wo);
+      }}
+      aria-label={`Edit due date for ${wo.work_order_number}`}
+      title="Edit due date"
+      className="shrink-0 p-0.5 rounded text-surface-400 hover:text-werco-600 hover:bg-werco-50"
+    >
+      <PencilSquareIcon className="h-4 w-4" aria-hidden="true" />
+    </button>
+  );
+}
+
 function DueDateCell({ wo, options }: { wo: WorkOrderSummary; options?: DueDateCellOptions }) {
   const overdue = isWorkOrderOverdue(wo);
-  const { edit, saving, onStartEdit, onChangeDraft, onSave, onCancelEdit } = options ?? {};
+  const { edit, saving, onChangeDraft, onSave, onCancelEdit } = options ?? {};
   const editing = Boolean(edit && edit.id === wo.id);
-  // The pencil appears only for a caller that passed the handlers (i.e. a user
-  // who holds work_orders:edit) and only on a job that has not finished.
-  const editable = Boolean(onStartEdit) && !TERMINAL_WO_STATUSES.includes(wo.status);
 
   if (editing && edit) {
     return (
@@ -259,23 +313,19 @@ function DueDateCell({ wo, options }: { wo: WorkOrderSummary; options?: DueDateC
   }
 
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span className={`text-sm font-medium ${overdue ? 'text-red-600' : 'text-surface-700'}`}>
+    <span className="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap">
+      <span className={`text-sm font-medium truncate ${overdue ? 'text-red-500' : 'text-surface-700'}`}>
         {wo.due_date ? formatCentralDate(wo.due_date) : '—'}
       </span>
-      {overdue && <span className="badge badge-danger text-[10px] py-0.5">OVERDUE</span>}
-      {editable && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onStartEdit?.(wo);
-          }}
-          aria-label={`Edit due date for ${wo.work_order_number}`}
-          className="p-1 rounded text-surface-400 hover:text-werco-600 hover:bg-werco-50"
-        >
-          <PencilSquareIcon className="h-4 w-4" aria-hidden="true" />
-        </button>
+      {overdue && (
+        // Below 1400px the cell is too narrow for the tag next to a full date; the red
+        // date carries it there, and screen readers still hear "late".
+        <>
+          <span className="sr-only min-[1400px]:hidden">(late)</span>
+          <span className="hidden min-[1400px]:inline-block shrink-0 border border-red-500/40 bg-red-500/10 px-1 font-mono text-[10px] uppercase leading-4 tracking-wider text-red-400">
+            Late
+          </span>
+        </>
       )}
     </span>
   );
@@ -300,10 +350,23 @@ function RowActionsCell({
   isReleasing: boolean;
   isDeleting: boolean;
 }) {
+  // The one action a row is most often opened for stays a button; the rest
+  // (Duplicate, Save as template, Delete) live behind "⋯" so the column fits.
+  const menuItems: OverflowMenuItem[] = [
+    ...(onDuplicate
+      ? [{ key: 'duplicate', label: 'Duplicate', icon: DocumentDuplicateIcon, onSelect: () => onDuplicate(wo) }]
+      : []),
+    ...(onSaveTemplate
+      ? [{ key: 'template', label: 'Save as template', icon: BookmarkSquareIcon, onSelect: () => onSaveTemplate(wo) }]
+      : []),
+    ...(onDelete
+      ? [{ key: 'delete', label: 'Delete', icon: TrashIcon, danger: true, disabled: isDeleting, onSelect: () => onDelete(wo) }]
+      : []),
+  ];
   // Stop propagation so action clicks don't trigger the row click-through.
   return (
     <div
-      className="flex items-center gap-1"
+      className="flex items-center justify-end gap-0.5"
       role="presentation"
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
@@ -312,57 +375,27 @@ function RowActionsCell({
         <button
           onClick={() => onRelease(wo)}
           disabled={isReleasing}
-          className="p-2 rounded-lg text-emerald-600 hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="p-1 rounded text-emerald-600 hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           title="Release"
           aria-label={`Release ${wo.work_order_number}`}
         >
-          <CheckCircleIcon className="h-4 w-4" aria-hidden="true" />
+          <CheckCircleIcon className="h-5 w-5" aria-hidden="true" />
         </button>
       )}
       {onComplete && wo.status === 'in_progress' && (
         <button
           onClick={() => onComplete(wo)}
-          className="p-2 rounded-lg text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors"
+          className="p-1 rounded text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors"
           title="Quick complete"
           aria-label={`Quick complete ${wo.work_order_number}`}
         >
-          <CheckCircleIcon className="h-4 w-4" aria-hidden="true" />
+          <CheckCircleIcon className="h-5 w-5" aria-hidden="true" />
         </button>
       )}
-      {onDuplicate && (
-        <button
-          onClick={() => onDuplicate(wo)}
-          className="p-2 rounded-lg text-surface-400 hover:text-werco-600 hover:bg-werco-50 transition-colors"
-          title="Duplicate"
-          aria-label={`Duplicate ${wo.work_order_number}`}
-        >
-          <DocumentDuplicateIcon className="h-4 w-4" aria-hidden="true" />
-        </button>
-      )}
-      {onSaveTemplate && (
-        <button
-          onClick={() => onSaveTemplate(wo)}
-          className="p-2 rounded-lg text-surface-400 hover:text-werco-600 hover:bg-werco-50 transition-colors"
-          title="Save as template"
-          aria-label={`Save ${wo.work_order_number} as a template`}
-        >
-          <BookmarkSquareIcon className="h-4 w-4" aria-hidden="true" />
-        </button>
-      )}
-      {onDelete && (
-        <button
-          onClick={() => onDelete(wo)}
-          disabled={isDeleting}
-          className="p-2 rounded-lg text-surface-400 hover:text-red-600 hover:bg-red-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          title="Delete"
-          aria-label={`Delete ${wo.work_order_number}`}
-        >
-          <TrashIcon className="h-4 w-4" aria-hidden="true" />
-        </button>
-      )}
+      <OverflowMenu items={menuItems} label={`More actions for ${wo.work_order_number}`} />
       <Link
         to={`/work-orders/${wo.id}`}
-        className="p-2 rounded-lg text-surface-400 hover:text-werco-600 hover:bg-werco-50 transition-colors"
+        className="p-1 rounded text-surface-400 hover:text-werco-600 hover:bg-werco-50 transition-colors"
         aria-label={`View ${wo.work_order_number}`}
       >
         <ChevronRightIcon className="h-5 w-5" aria-hidden="true" />
@@ -385,6 +418,43 @@ interface WorkOrderColumnOptions {
   dueDateEdit?: DueDateCellOptions;
 }
 
+const partLabel = (wo: WorkOrderSummary) =>
+  // Standalone laser nest WOs carry no part — label them instead of rendering a blank.
+  wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—');
+const partDescription = (wo: WorkOrderSummary) =>
+  wo.part_name || (!wo.part_number && wo.work_order_type === 'laser_cutting' ? 'Laser sheet runs' : '');
+
+function CustomerPoLink({ wo }: { wo: WorkOrderSummary }) {
+  return wo.customer_po?.trim() ? (
+    <Link
+      to={customerPoDashboardUrl(wo.customer_name, wo.customer_po)}
+      onClick={(event) => event.stopPropagation()}
+      className="font-mono text-fd-link hover:underline"
+      aria-label={`Track customer PO ${wo.customer_po}`}
+      title={`PO ${wo.customer_po}`}
+    >
+      PO {wo.customer_po}
+    </Link>
+  ) : null;
+}
+
+/**
+ * Priority has no column of its own — it is the second line of the Status cell —
+ * but it is the page's default sort and the Sort by menu offers it, so it stays a
+ * valid sort key through `useTableWorkspace`'s `sortOnlyColumns`.
+ */
+const WORK_ORDER_SORT_ONLY_COLUMNS: Array<DataTableColumn<WorkOrderSummary>> = [
+  { key: 'priority', header: 'Priority', sortable: true, accessor: (wo) => wo.priority },
+];
+
+/**
+ * The Work Orders list: five two-line columns plus actions, laid out with
+ * `DataTable fixedLayout` so nothing wraps and nothing pushes the table past the
+ * screen. Each data column pairs two fields (work order / unit, part / description,
+ * customer / PO, due date / progress, status / priority); CSV export still writes
+ * every field to its own column through `csvColumns`. Column keys are the sort keys
+ * the server and saved layouts already use, so a saved sort keeps working.
+ */
 function buildWorkOrderColumns({
   onOpen,
   hideColumn,
@@ -402,35 +472,33 @@ function buildWorkOrderColumns({
       key: 'work_order_number',
       header: 'Work Order',
       sortable: true,
-      className: 'min-w-[12rem] whitespace-normal',
+      headerClassName: 'w-[10rem]',
       accessor: (wo) => wo.work_order_number,
+      csvColumns: [
+        { header: 'Work Order', value: (wo) => wo.work_order_number },
+        { header: 'Unit', value: (wo) => wo.unit_number ?? '' },
+      ],
       render: (wo) => (
-        <div className="min-w-0">
-          <Link
-            to={`/work-orders/${wo.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                onOpen(wo);
-              }
-            }}
-            aria-haspopup="dialog"
-            title={`${wo.work_order_number} — View operations`}
-            className="font-mono font-semibold whitespace-normal break-words text-fd-link hover:text-sky-200 hover:underline"
-          >
-            {wo.work_order_number}
-          </Link>
-          {/* Renders nothing when the work order tracks no unit, so every other
-              row keeps its pre-083 single-line height. The wrapper is what puts the
-              badge on its own line — a caller `flex` cannot override the badge's
-              own `inline-flex`. */}
-          {wo.unit_number ? (
-            <div className="mt-1">
-              <UnitBadge unitNumber={wo.unit_number} size="sm" />
-            </div>
-          ) : null}
-        </div>
+        <StackedCell
+          primary={
+            <Link
+              to={`/work-orders/${wo.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  onOpen(wo);
+                }
+              }}
+              aria-haspopup="dialog"
+              title={`${wo.work_order_number} — View operations`}
+              className="font-mono text-[13px] font-semibold text-fd-link hover:text-sky-200 hover:underline"
+            >
+              {wo.work_order_number}
+            </Link>
+          }
+          secondary={wo.unit_number ? <UnitBadge unitNumber={wo.unit_number} size="sm" /> : null}
+        />
       ),
     },
   ];
@@ -441,84 +509,126 @@ function buildWorkOrderColumns({
       header: 'Part',
       sortable: true,
       accessor: (wo) => wo.part_number ?? '',
-      csv: (wo) => wo.part_number ?? '',
-      render: (wo) => (
-        <div>
-          {/* Standalone laser nest WOs carry no part — label them instead of
-              rendering blank cells. */}
-          <p className="font-medium text-surface-900">
-            {wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—')}
-          </p>
-          <p className="text-sm text-surface-500 line-clamp-1">
-            {wo.part_name || (!wo.part_number && wo.work_order_type === 'laser_cutting' ? 'Laser sheet runs' : '')}
-          </p>
-        </div>
-      ),
+      csvColumns: [
+        { header: 'Part', value: (wo) => wo.part_number ?? '' },
+        { header: 'Part Name', value: (wo) => wo.part_name ?? '' },
+      ],
+      render: (wo) => {
+        // Below xl the Customer / PO column is hidden (see below) and its fields
+        // lead this cell's second line instead, so a laptop still shows them.
+        const customer = hideColumn === 'customer' ? '' : wo.customer_name || '';
+        const hasPo = Boolean(wo.customer_po?.trim());
+        const description = partDescription(wo);
+        const folded = [customer, hasPo ? `PO ${wo.customer_po}` : ''].filter(Boolean).join(' · ');
+        return (
+          <div title={[partLabel(wo), description, folded].filter(Boolean).join(' — ')}>
+            <StackedCell
+              primary={<span className="font-mono text-[13px] font-medium text-surface-900">{partLabel(wo)}</span>}
+              secondary={
+                <>
+                  {folded && (
+                    // The PO stays the same tracking link the hidden column renders,
+                    // so a laptop can still open the customer PO dashboard.
+                    <span className="xl:hidden">
+                      {customer}
+                      {customer && hasPo ? ' · ' : ''}
+                      {hasPo && <CustomerPoLink wo={wo} />}
+                      {description ? ' · ' : ''}
+                    </span>
+                  )}
+                  {description}
+                </>
+              }
+            />
+          </div>
+        );
+      },
     });
   }
 
-  if (hideColumn !== 'customer') {
-    cols.push({
-      key: 'customer',
-      header: 'Customer',
-      sortable: true,
-      accessor: (wo) => wo.customer_name ?? '',
-      className: 'text-surface-600',
-      render: (wo) => wo.customer_name || '—',
-    });
-  }
+  // Grouped by customer, the group header already names the customer: the column
+  // keeps only the PO, on its first line.
+  const groupedByCustomer = hideColumn === 'customer';
+  // Below xl this column folds into the Part cell's second line — unless the Part
+  // column is itself gone (grouped by part), when it stays put.
+  const foldBelowXl = hideColumn !== 'part';
+  cols.push({
+    key: 'customer',
+    header: groupedByCustomer ? 'Customer PO' : 'Customer / PO',
+    sortable: !groupedByCustomer,
+    headerClassName: `w-[9rem] min-[1400px]:w-[12rem] 2xl:w-[13rem] ${foldBelowXl ? 'hidden xl:table-cell' : ''}`,
+    className: foldBelowXl ? 'hidden xl:table-cell' : undefined,
+    accessor: (wo) => (groupedByCustomer ? wo.customer_po ?? '' : wo.customer_name ?? ''),
+    csvColumns: groupedByCustomer
+      ? [{ header: 'Customer PO', value: (wo) => wo.customer_po ?? '' }]
+      : [
+          { header: 'Customer', value: (wo) => wo.customer_name ?? '' },
+          { header: 'Customer PO', value: (wo) => wo.customer_po ?? '' },
+        ],
+    render: (wo) =>
+      groupedByCustomer ? (
+        <StackedCell primary={wo.customer_po?.trim() ? <CustomerPoLink wo={wo} /> : '—'} />
+      ) : (
+        <StackedCell
+          primary={<span className="text-surface-700" title={wo.customer_name || undefined}>{wo.customer_name || '—'}</span>}
+          secondary={<CustomerPoLink wo={wo} />}
+        />
+      ),
+  });
 
   cols.push(
     {
-      key: 'customer_po',
-      header: 'Customer PO',
-      accessor: (wo) => wo.customer_po ?? '',
-      render: (wo) => wo.customer_po?.trim() ? (
-        <Link
-          to={customerPoDashboardUrl(wo.customer_name, wo.customer_po)}
-          onClick={(event) => event.stopPropagation()}
-          className="font-mono text-fd-link hover:underline break-words"
-          aria-label={`Track customer PO ${wo.customer_po}`}
-        >
-          {wo.customer_po}
-        </Link>
-      ) : '—',
-    },
-    {
-      key: 'progress',
-      header: 'Progress',
-      accessor: (wo) => getWorkOrderProgress(wo).percent,
-      csv: (wo) => getWorkOrderProgress(wo).label,
-      render: (wo) => <ProgressCell wo={wo} />,
-    },
-    {
       key: 'due_date',
-      header: 'Due Date',
+      header: 'Due / Progress',
       sortable: true,
+      headerClassName: 'w-[8.5rem] min-[1400px]:w-[10rem]',
       accessor: (wo) => wo.due_date ?? '',
-      csv: (wo) => (wo.due_date ? formatCentralDate(wo.due_date) : ''),
-      render: (wo) => <DueDateCell wo={wo} options={dueDateEdit} />,
-    },
-    {
-      key: 'priority',
-      header: 'Priority',
-      sortable: true,
-      accessor: (wo) => wo.priority,
-      render: (wo) => <PriorityCell priority={wo.priority} />,
+      csvColumns: [
+        { header: 'Due Date', value: (wo) => (wo.due_date ? formatCentralDate(wo.due_date) : '') },
+        { header: 'Progress', value: (wo) => getWorkOrderProgress(wo).label },
+      ],
+      render: (wo) =>
+        dueDateEdit?.edit?.id === wo.id ? (
+          // The date editor is wider than the cell: it renders unclipped, over the
+          // next column, for as long as the edit is open.
+          <div className="relative z-10 w-max bg-fd-panel">
+            <DueDateCell wo={wo} options={dueDateEdit} />
+          </div>
+        ) : (
+          <StackedCell
+            primary={<DueDateCell wo={wo} options={dueDateEdit} />}
+            secondary={
+              <span className="flex items-center justify-between gap-1">
+                <ProgressCell wo={wo} />
+                <DueDateEditButton wo={wo} options={dueDateEdit} />
+              </span>
+            }
+          />
+        ),
     },
     {
       key: 'status',
       header: 'Status',
       sortable: true,
+      headerClassName: 'w-[7.5rem] min-[1400px]:w-[9rem]',
       accessor: (wo) => wo.status,
-      render: (wo) => <StatusCell status={wo.status} />,
+      csvColumns: [
+        { header: 'Status', value: (wo) => wo.status },
+        { header: 'Priority', value: (wo) => getPriorityLabel(wo.priority) },
+      ],
+      render: (wo) => (
+        <StackedCell
+          primary={<StatusCell status={wo.status} />}
+          secondary={<PriorityText priority={wo.priority} />}
+        />
+      ),
     },
     {
       key: 'actions',
-      header: '',
-      // Fits the widest row: Release or Quick complete + Duplicate + Save as
-      // template + Delete + View.
-      className: 'w-44',
+      header: <span className="sr-only">Actions</span>,
+      // Release or Quick complete + "⋯" + View.
+      headerClassName: 'w-[7rem]',
+      className: '!px-2',
       render: (wo) => (
         <RowActionsCell
           wo={wo}
@@ -1563,7 +1673,7 @@ export default function WorkOrders() {
         if (typeof value === 'string' && value) next.set(key, value); else next.delete(key);
       }
       setSearchParams(next);
-    }, { key: 'priority', dir: 'asc' });
+    }, { key: 'priority', dir: 'asc' }, WORK_ORDER_SORT_ONLY_COLUMNS);
 
   useEffect(() => { setBrowseSort(workspace.layout.sort); }, [workspace.layout.sort]);
   const customers = browse.customers;
@@ -2109,6 +2219,7 @@ export default function WorkOrders() {
                     dueDateEdit: dueDateCellOptions,
                   }))}
                   {...workspace.tableProps}
+                  fixedLayout
                   data={orders}
                   manualSorting
                   rowKey={(wo) => wo.id}
@@ -2159,6 +2270,7 @@ export default function WorkOrders() {
                 <DataTable
                   columns={workspace.displayColumns(workOrderColumns)}
                   {...workspace.tableProps}
+                  fixedLayout
                   data={filteredWorkOrders}
                   rowKey={(wo) => wo.id}
                   onRowClick={setOperationsTarget}

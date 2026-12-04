@@ -150,7 +150,13 @@ it.each([1440, 390])('opens the exact customer PO dashboard without opening oper
   window.innerWidth = width;
   rows = [{ ...summary, customer_name: 'A&B Aerospace', customer_po: 'PO/24 #7+%' }];
   renderList();
-  const link = await screen.findByRole('link', { name: 'Track customer PO PO/24 #7+%' });
+  // On desktop the row carries the link twice: in the Customer / PO column (shown
+  // from xl) and folded into the Part cell (shown below xl, when that column is
+  // hidden). jsdom applies no CSS, so both are present; every copy must lead to the
+  // same dashboard, and the folded one is clicked because it is the laptop path.
+  const links = await screen.findAllByRole('link', { name: 'Track customer PO PO/24 #7+%' });
+  expect(new Set(links.map(link => link.getAttribute('href'))).size).toBe(1);
+  const link = links[links.length - 1];
   expect(screen.getByRole('link', { name: 'Customer POs' })).toHaveAttribute('href', '/work-orders/customer-pos');
   fireEvent.click(link);
   const location = screen.getByLabelText('Current location').textContent!;
