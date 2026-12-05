@@ -1,0 +1,1054 @@
+"""Labor AI sample selection: which completed operations the learner may learn from, and how long they took.
+
+Pure reads (tenant-scoped Core selects of column tuples) plus pure Python. Nothing here
+writes. The rules are spec section 2.2-2.3:
+
+* an operation is learned from only when EVERY one of its labor entries is trustworthy;
+  one bad entry drops the whole operation (dropping only the entry would leave the
+  remaining labor covering all units, biasing the rate low);
+* concurrency is split per person (``person_run_hours``) and unioned per machine
+  (``machine_run_hours``); laser kinds use machine hours, part kinds person hours;
+* on a single-job work center the same operator's next clock-in ends the previous job
+  (handoff truncation), unless they kept working on it;
+* a batch (one person clocking into several jobs within minutes) is never attributed to
+  individual operations; a laser batch of one sheet spec is one sheet-level sample.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session
+
+from app.models.audit_log import AuditLog
+from app.models.labor_ai import LaborAiDecision
+from app.models.laser_nest import LaserNest
+from app.models.time_entry import BASELINE_EXCLUDED_SOURCES, TimeEntry, TimeEntryType
+from app.models.work_center import WorkCenter
+from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
+from app.services.labor_ai_types import OperationContext, StandardKey
+from app.services.labor_review_service import LONG_ENTRY_HOURS
+from app.services.labor_shift import entry_shift_end, is_laser_work_center
+from app.services.labor_stats import interval_union_hours, median, quantile, split_concurrent, subtract_windows
+from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
+from app.services.production_calendar import ProductionCalendar
+
+# ---------------------------------------------------------------------------------------------
+# Constants (spec section 2.1). The standards service re-exports them.
+# ---------------------------------------------------------------------------------------------
+LEARNING_WINDOW_DAYS = 365
+MIN_RUN_MINUTES = 1.0
+BATCH_GAP_MINUTES = 5
+SPLIT_WC_MAX_MINORITY = 0.20
+PARTIAL_COVERAGE_MIN = 0.5
+SUSPECT_ENTRY_HOURS = LONG_ENTRY_HOURS
+# A close at most this far from the operation's completion is "closed by the completion".
+COMPLETION_CLOSE_TOLERANCE = timedelta(seconds=5)
+# A supervisor correction "equals" the next clock-in within this tolerance.
+HANDOFF_EQUAL_TOLERANCE = timedelta(seconds=1)
+# Rule 5 without a learned work-center p90: someone else's action closing > 4 h is untrusted.
+OTHER_CLOSE_FALLBACK_HOURS = 4.0
+WORK_CENTER_P90_MIN_ENTRIES = 10
+# Rule 6: a close more than 2 h past the entry's shift end is suspect.
+PAST_SHIFT_SUSPECT = timedelta(hours=2)
+# IN-list chunk size for id lookups.
+CHUNK = 500
+
+LABOR_TYPE_VALUES = (
+    TimeEntryType.SETUP.value,
+    TimeEntryType.RUN.value,
+    TimeEntryType.REWORK.value,
+    TimeEntryType.INSPECTION.value,
+)
+SET_CLOCK_OUT_ACTIONS = ("time_entry_set_clock_out", "TIME_ENTRY_SET_CLOCK_OUT")
+OPERATION_RESOURCE_TYPES = ("work_order_operation",)
+SYNTHETIC_NEST_FILE = re.compile(r"nest-p\d{3,}(-p\d{3,})?(\.pdf)?", re.IGNORECASE)
+NEXT_CLOCK_IN_ANCHOR = "next_clock_in_same_wc"
+
+Interval = Tuple[datetime, datetime]
+
+
+# ---------------------------------------------------------------------------------------------
+# Rows
+# ---------------------------------------------------------------------------------------------
+@dataclass
+class OpRow:
+    id: int
+    work_order_id: int
+    work_center_id: Optional[int]
+    operation_number: Optional[str]
+    sequence: Optional[int]
+    name: Optional[str]
+    component_part_id: Optional[int]
+    operation_group: Optional[str]
+    quantity_complete: float
+    quantity_scrapped: float
+    actual_end: Optional[datetime]
+    completed_by: Optional[int]
+    wo_part_id: Optional[int]
+    has_nest: bool = False
+    cnc_number: Optional[str] = None
+    cnc_file_name: Optional[str] = None
+    material: Optional[str] = None
+    thickness: Optional[str] = None
+    sheet_size: Optional[str] = None
+
+    @property
+    def cycled(self) -> float:
+        return float(self.quantity_complete or 0) + float(self.quantity_scrapped or 0)
+
+
+@dataclass
+class EntryRow:
+    id: int
+    user_id: int
+    operation_id: Optional[int]
+    work_center_id: Optional[int]
+    entry_type: str
+    clock_in: datetime
+    clock_out: Optional[datetime]
+    source: Optional[str]
+    clock_out_source: Optional[str]
+    quantity_produced: float = 0.0
+    quantity_scrapped: float = 0.0
+    still_working_confirmed_at: Optional[datetime] = None
+
+    def end(self, now: datetime) -> datetime:
+        return self.clock_out or now
+
+
+@dataclass
+class LearningRows:
+    """Everything one learn pass reads, loaded once."""
+
+    company_id: int
+    now: datetime
+    window_start: datetime
+    ops: Dict[int, OpRow]
+    no_actual_end: int
+    entries: List[EntryRow]
+    supervisor_entry_ids: Set[int]
+    handoff_anchor_entry_ids: Set[int]
+    activity: Dict[Tuple[int, int], datetime]
+    sibling_numbers: Dict[int, List[Tuple[int, Optional[str]]]]
+    work_centers: Dict[int, WorkCenter]
+    laser_wc_ids: Set[int]
+
+
+@dataclass
+class Sample:
+    """One learnable instance: an operation (or a laser sheet batch) and how long it took."""
+
+    op_ids: Tuple[int, ...]
+    ctx: OperationContext
+    units: float
+    machine_hours: float
+    person_hours: float
+    setup_hours: Optional[float]
+    actual_end: datetime
+    n_entries: int
+    batch: bool = False
+
+
+@dataclass
+class SampleBuild:
+    samples: List[Sample] = field(default_factory=list)
+    rejected_by_reason: Counter = field(default_factory=Counter)
+    operations_considered: int = 0
+    entries_considered: int = 0
+    # work_center_id -> trusted entry durations (hours), for the ``work_center`` kind.
+    wc_entry_hours: Dict[int, List[float]] = field(default_factory=dict)
+    wc_entry_ops: Dict[int, Set[int]] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------------------------
+# Keys
+# ---------------------------------------------------------------------------------------------
+def _collapse(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    collapsed = " ".join(str(value).split())
+    return collapsed or None
+
+
+def normalize_cnc(value: Optional[str]) -> Optional[str]:
+    collapsed = _collapse(value)
+    return collapsed.upper() if collapsed else None
+
+
+def cnc_file_key(name: Optional[str]) -> Optional[str]:
+    """The nest file's stem, lower-cased and collapsed; None for the synthetic split names."""
+    collapsed = _collapse(name)
+    if not collapsed:
+        return None
+    base = collapsed.replace("\\", "/").rsplit("/", 1)[-1]
+    if SYNTHETIC_NEST_FILE.fullmatch(base):
+        return None
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    stem = " ".join(stem.split()).lower()
+    return stem[:255] or None
+
+
+def canonical_thickness(value: Optional[str]) -> Optional[str]:
+    """``normalize_thickness``, then numerically canonical (``0.250`` -> ``0.25``) in key text only."""
+    normalized = normalize_thickness(value)
+    if normalized is None:
+        return None
+    try:
+        number = Decimal(normalized)
+    except (InvalidOperation, ValueError):
+        return normalized
+    if not number.is_finite():
+        return normalized
+    text = format(number.normalize(), "f")
+    return text
+
+
+def operation_key(
+    operation_id: int,
+    operation_number: Optional[str],
+    sequence: Optional[int],
+    name: Optional[str],
+    siblings: Sequence[Tuple[int, Optional[str]]] = (),
+) -> Optional[str]:
+    """Digits of ``operation_number``; ``seq:<sequence>:<name>`` with none, or when a sibling shares them."""
+    digits = re.sub(r"\D", "", operation_number or "")
+    if digits:
+        canonical = str(int(digits))
+        shared = any(
+            other_id != operation_id
+            and re.sub(r"\D", "", other or "")
+            and str(int(re.sub(r"\D", "", other or ""))) == canonical
+            for other_id, other in siblings
+        )
+        if not shared:
+            return canonical
+    if sequence is None:
+        return None
+    lowered = (" ".join((name or "").split()).lower()).replace("|", "/")
+    return f"seq:{sequence}:{lowered}"[:60]
+
+
+def _v(value: Optional[Any]) -> str:
+    return "" if value is None else str(value).replace("|", "/")
+
+
+def _join(**parts: Optional[Any]) -> str:
+    return "|".join(f"{name}={_v(value)}" for name, value in parts.items())
+
+
+def _label(*parts: Optional[str]) -> str:
+    return " · ".join(p for p in parts if p)[:300]
+
+
+def sheet_wc_key(ctx: OperationContext, wc_id: Optional[int]) -> Optional[StandardKey]:
+    mat = normalize_material(ctx.material)
+    th = canonical_thickness(ctx.thickness)
+    sheet = normalize_sheet_size(ctx.sheet_size)
+    if not ctx.is_laser or wc_id is None or not (mat or th):
+        return None
+    return StandardKey(
+        kind="laser_sheet_wc",
+        key_text=_join(wc=wc_id, mat=mat, th=th, sheet=sheet),
+        label=_label(ctx.work_center_name or f"Work center {wc_id}", mat, th, sheet),
+        parent_key_text=_join(wc=wc_id),
+        parent_kind="laser_wc",
+        work_center_id=wc_id,
+        material=mat,
+        thickness=th,
+        sheet_size=sheet,
+    )
+
+
+def laser_wc_key(ctx: OperationContext, wc_id: Optional[int]) -> Optional[StandardKey]:
+    if not ctx.is_laser or wc_id is None:
+        return None
+    return StandardKey(
+        kind="laser_wc",
+        key_text=_join(wc=wc_id),
+        label=_label(ctx.work_center_name or f"Work center {wc_id}", "any sheet"),
+        work_center_id=wc_id,
+    )
+
+
+def program_key(ctx: OperationContext) -> Optional[StandardKey]:
+    """The exact laser key (program, else file); its parent is filled in by the learner."""
+    if not ctx.is_laser:
+        return None
+    mat = normalize_material(ctx.material)
+    th = canonical_thickness(ctx.thickness)
+    sheet = normalize_sheet_size(ctx.sheet_size)
+    cnc = normalize_cnc(ctx.cnc_number)
+    if cnc:
+        return StandardKey(
+            kind="laser_program",
+            key_text=_join(cnc=cnc, mat=mat, th=th, sheet=sheet),
+            label=_label(f"CNC {cnc}", mat, th, sheet),
+            cnc_number=cnc,
+            material=mat,
+            thickness=th,
+            sheet_size=sheet,
+        )
+    file_key = ctx.cnc_file_key
+    if file_key:
+        return StandardKey(
+            kind="laser_file",
+            key_text=_join(file=file_key, mat=mat, th=th, sheet=sheet),
+            label=_label(f"File {file_key}", mat, th, sheet),
+            cnc_file_key=file_key,
+            material=mat,
+            thickness=th,
+            sheet_size=sheet,
+        )
+    return None
+
+
+def part_keys(ctx: OperationContext) -> List[StandardKey]:
+    if ctx.is_laser or ctx.part_id is None or not ctx.operation_key:
+        return []
+    op_label = ctx.operation_key if not ctx.operation_key.startswith("seq:") else ctx.operation_key.split(":", 2)[-1]
+    parent_text = _join(part=ctx.part_id, op=ctx.operation_key)
+    keys = []
+    if ctx.work_center_id is not None:
+        keys.append(
+            StandardKey(
+                kind="part_op_wc",
+                key_text=_join(part=ctx.part_id, op=ctx.operation_key, wc=ctx.work_center_id),
+                label=_label(
+                    f"Part {ctx.part_id}", f"Op {op_label}", ctx.work_center_name or f"WC {ctx.work_center_id}"
+                ),
+                parent_key_text=parent_text,
+                parent_kind="part_op",
+                work_center_id=ctx.work_center_id,
+                part_id=ctx.part_id,
+                operation_key=ctx.operation_key,
+            )
+        )
+    keys.append(
+        StandardKey(
+            kind="part_op",
+            key_text=parent_text,
+            label=_label(f"Part {ctx.part_id}", f"Op {op_label}"),
+            part_id=ctx.part_id,
+            operation_key=ctx.operation_key,
+        )
+    )
+    return keys
+
+
+def operation_keys(ctx: OperationContext) -> List[StandardKey]:
+    """The resolution chain for a context, exact key first.
+
+    laser: program | file -> sheet_wc -> laser_wc (at ``ctx.work_center_id``);
+    part: part_op_wc -> part_op. The exact laser key's ``parent_key_text`` here is the
+    sheet key at the context's work center; the learner stores the parent at the work
+    center holding most of the key's samples.
+    """
+    if ctx.is_laser:
+        chain: List[StandardKey] = []
+        exact = program_key(ctx)
+        sheet = sheet_wc_key(ctx, ctx.work_center_id)
+        wc = laser_wc_key(ctx, ctx.work_center_id)
+        if exact is not None:
+            parent = sheet or wc
+            chain.append(
+                StandardKey(
+                    **{
+                        **exact.__dict__,
+                        "parent_key_text": parent.key_text if parent else None,
+                        "parent_kind": parent.kind if parent else None,
+                        "work_center_id": ctx.work_center_id,
+                    }
+                )
+            )
+        if sheet is not None:
+            chain.append(sheet)
+        if wc is not None:
+            chain.append(wc)
+        return chain
+    return part_keys(ctx)
+
+
+def work_center_key(wc_id: int, name: Optional[str]) -> StandardKey:
+    return StandardKey(
+        kind="work_center", key_text=_join(wc=wc_id), label=name or f"Work center {wc_id}", work_center_id=wc_id
+    )
+
+
+def context_from_row(op: OpRow, work_center_id: Optional[int], wc_name: Optional[str], siblings) -> OperationContext:
+    return OperationContext(
+        work_center_id=work_center_id,
+        part_id=op.component_part_id or op.wo_part_id,
+        operation_key=operation_key(op.id, op.operation_number, op.sequence, op.name, siblings),
+        is_laser=op.has_nest,
+        cnc_number=normalize_cnc(op.cnc_number),
+        cnc_file_key=cnc_file_key(op.cnc_file_name),
+        material=normalize_material(op.material),
+        thickness=normalize_thickness(op.thickness),
+        sheet_size=normalize_sheet_size(op.sheet_size),
+        operation_id=op.id,
+        work_center_name=wc_name,
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------------------------
+def _chunks(values: Iterable[int], size: int = CHUNK) -> Iterable[List[int]]:
+    ordered = sorted(set(v for v in values if v is not None))
+    for i in range(0, len(ordered), size):
+        yield ordered[i : i + size]
+
+
+def _enum_value(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    return getattr(value, "value", value)
+
+
+def _op_columns():
+    op = WorkOrderOperation
+    ln = LaserNest
+    return (
+        op.id,
+        op.work_order_id,
+        op.work_center_id,
+        op.operation_number,
+        op.sequence,
+        op.name,
+        op.component_part_id,
+        op.operation_group,
+        op.quantity_complete,
+        op.quantity_scrapped,
+        op.actual_end,
+        op.completed_by,
+        WorkOrder.part_id,
+        ln.id,
+        ln.cnc_number,
+        ln.cnc_file_name,
+        ln.material,
+        ln.thickness,
+        ln.sheet_size,
+    )
+
+
+def _op_from_tuple(row: Sequence[Any]) -> OpRow:
+    return OpRow(
+        id=row[0],
+        work_order_id=row[1],
+        work_center_id=row[2],
+        operation_number=row[3],
+        sequence=row[4],
+        name=row[5],
+        component_part_id=row[6],
+        operation_group=row[7],
+        quantity_complete=float(row[8] or 0),
+        quantity_scrapped=float(row[9] or 0),
+        actual_end=row[10],
+        completed_by=row[11],
+        wo_part_id=row[12],
+        has_nest=row[13] is not None,
+        cnc_number=row[14],
+        cnc_file_name=row[15],
+        material=row[16],
+        thickness=row[17],
+        sheet_size=row[18],
+    )
+
+
+def _op_join(company_id: int):
+    op = WorkOrderOperation
+    ln = LaserNest
+    return (
+        select(*_op_columns())
+        .select_from(op)
+        .join(WorkOrder, WorkOrder.id == op.work_order_id)
+        .outerjoin(
+            ln,
+            and_(ln.work_order_operation_id == op.id, ln.company_id == company_id, ln.is_deleted.is_(False)),
+        )
+        .where(op.company_id == company_id, WorkOrder.company_id == company_id)
+    )
+
+
+def _dedupe_ops(rows: Iterable[Sequence[Any]]) -> Dict[int, OpRow]:
+    """One row per operation (a stray second live nest on one op keeps the lowest nest id)."""
+    result: Dict[int, OpRow] = {}
+    for row in sorted(rows, key=lambda r: (r[0], r[13] if r[13] is not None else 0)):
+        if row[0] not in result:
+            result[row[0]] = _op_from_tuple(row)
+    return result
+
+
+def load_sibling_numbers(
+    db: Session, company_id: int, work_order_ids: Iterable[int]
+) -> Dict[int, List[Tuple[int, Optional[str]]]]:
+    """``work_order_id -> [(operation_id, operation_number)]`` for every operation of those work orders."""
+    result: Dict[int, List[Tuple[int, Optional[str]]]] = defaultdict(list)
+    op = WorkOrderOperation
+    for chunk in _chunks(work_order_ids):
+        rows = db.execute(
+            select(op.work_order_id, op.id, op.operation_number).where(
+                op.company_id == company_id, op.work_order_id.in_(chunk)
+            )
+        ).all()
+        for wo_id, op_id, number in rows:
+            result[wo_id].append((op_id, number))
+    return dict(result)
+
+
+def _load_work_centers(db: Session, company_id: int) -> Dict[int, WorkCenter]:
+    return {wc.id: wc for wc in db.query(WorkCenter).filter(WorkCenter.company_id == company_id).all()}
+
+
+def load_learning_rows(db: Session, company_id: int, *, now: datetime) -> LearningRows:
+    """Every read one learn pass needs (spec section 2.2 (a)-(c), plus own audit activity)."""
+    window_start = now - timedelta(days=LEARNING_WINDOW_DAYS)
+    op = WorkOrderOperation
+
+    base = _op_join(company_id).where(
+        WorkOrder.is_deleted.is_(False),
+        WorkOrder.status != WorkOrderStatus.CANCELLED,
+        op.status == OperationStatus.COMPLETE,
+    )
+    ops = _dedupe_ops(db.execute(base.where(op.actual_end >= window_start)).all())
+    no_actual_end = int(
+        db.execute(
+            select(func.count(op.id))
+            .select_from(op)
+            .join(WorkOrder, WorkOrder.id == op.work_order_id)
+            .where(
+                op.company_id == company_id,
+                WorkOrder.company_id == company_id,
+                WorkOrder.is_deleted.is_(False),
+                WorkOrder.status != WorkOrderStatus.CANCELLED,
+                op.status == OperationStatus.COMPLETE,
+                op.actual_end.is_(None),
+            )
+        ).scalar()
+        or 0
+    )
+
+    te = TimeEntry
+    columns = (
+        te.id,
+        te.user_id,
+        te.operation_id,
+        te.work_center_id,
+        te.entry_type,
+        te.clock_in,
+        te.clock_out,
+        te.source,
+        te.clock_out_source,
+        te.quantity_produced,
+        te.quantity_scrapped,
+        te.still_working_confirmed_at,
+    )
+    labor_types = [TimeEntryType(v) for v in LABOR_TYPE_VALUES]
+    entry_rows: Dict[int, Sequence[Any]] = {}
+    recent = db.execute(
+        select(*columns).where(
+            te.company_id == company_id,
+            te.entry_type.in_(labor_types),
+            te.clock_in >= window_start - timedelta(days=1),
+        )
+    ).all()
+    for row in recent:
+        entry_rows[row[0]] = row
+    for chunk in _chunks(ops.keys()):
+        for row in db.execute(
+            select(*columns).where(
+                te.company_id == company_id, te.entry_type.in_(labor_types), te.operation_id.in_(chunk)
+            )
+        ).all():
+            entry_rows[row[0]] = row
+    entries = [
+        EntryRow(
+            id=r[0],
+            user_id=r[1],
+            operation_id=r[2],
+            work_center_id=r[3],
+            entry_type=_enum_value(r[4]) or TimeEntryType.RUN.value,
+            clock_in=r[5],
+            clock_out=r[6],
+            source=r[7],
+            clock_out_source=r[8],
+            quantity_produced=float(r[9] or 0),
+            quantity_scrapped=float(r[10] or 0),
+            still_working_confirmed_at=r[11],
+        )
+        for r in entry_rows.values()
+    ]
+    entries.sort(key=lambda e: (e.clock_in, e.id))
+
+    # (c) pre-137 close evidence: a person's set-clock-out audit row on a NULL-source entry.
+    null_source_closed = [e.id for e in entries if e.clock_out is not None and e.clock_out_source is None]
+    supervisor_ids: Set[int] = set()
+    for chunk in _chunks(null_source_closed):
+        rows = db.execute(
+            select(AuditLog.resource_id).where(
+                AuditLog.company_id == company_id,
+                AuditLog.resource_type == "time_entry",
+                AuditLog.action.in_(SET_CLOCK_OUT_ACTIONS),
+                AuditLog.resource_id.in_(chunk),
+            )
+        ).all()
+        supervisor_ids.update(r[0] for r in rows if r[0] is not None)
+
+    # Labor AI closes whose anchor was the operator's own next clock-in at the work center.
+    ai_closed = [e.id for e in entries if e.clock_out_source == "labor_ai"]
+    anchor_ids: Set[int] = set()
+    for chunk in _chunks(ai_closed):
+        rows = db.execute(
+            select(LaborAiDecision.time_entry_id).where(
+                LaborAiDecision.company_id == company_id,
+                LaborAiDecision.time_entry_id.in_(chunk),
+                LaborAiDecision.action == "close",
+                LaborAiDecision.anchor == NEXT_CLOCK_IN_ANCHOR,
+                LaborAiDecision.status != "reverted",
+            )
+        ).all()
+        anchor_ids.update(r[0] for r in rows)
+
+    # (d) each user's latest own audit activity on each operation they hold entries on.
+    activity: Dict[Tuple[int, int], datetime] = {}
+    users = {e.user_id for e in entries}
+    op_ids = {e.operation_id for e in entries if e.operation_id is not None}
+    if users and op_ids:
+        user_list = sorted(users)
+        for chunk in _chunks(op_ids):
+            for u_chunk in _chunks(user_list):
+                rows = db.execute(
+                    select(AuditLog.user_id, AuditLog.resource_id, func.max(AuditLog.timestamp))
+                    .where(
+                        AuditLog.company_id == company_id,
+                        AuditLog.resource_type.in_(OPERATION_RESOURCE_TYPES),
+                        AuditLog.resource_id.in_(chunk),
+                        AuditLog.user_id.in_(u_chunk),
+                    )
+                    .group_by(AuditLog.user_id, AuditLog.resource_id)
+                ).all()
+                for user_id, resource_id, latest in rows:
+                    if user_id is not None and resource_id is not None and latest is not None:
+                        activity[(user_id, resource_id)] = latest
+
+    work_centers = _load_work_centers(db, company_id)
+    return LearningRows(
+        company_id=company_id,
+        now=now,
+        window_start=window_start,
+        ops=ops,
+        no_actual_end=no_actual_end,
+        entries=entries,
+        supervisor_entry_ids=supervisor_ids,
+        handoff_anchor_entry_ids=anchor_ids,
+        activity=activity,
+        sibling_numbers=load_sibling_numbers(db, company_id, {o.work_order_id for o in ops.values()}),
+        work_centers=work_centers,
+        laser_wc_ids={wc_id for wc_id, wc in work_centers.items() if is_laser_work_center(wc)},
+    )
+
+
+def operation_contexts_for(
+    db: Session, company_id: int, operations: Sequence[WorkOrderOperation]
+) -> Dict[int, OperationContext]:
+    """Contexts for live operations (fill / assessment): the operation's own work center, one read each."""
+    if not operations:
+        return {}
+    ids = [o.id for o in operations]
+    rows: List[Sequence[Any]] = []
+    for chunk in _chunks(ids):
+        rows.extend(db.execute(_op_join(company_id).where(WorkOrderOperation.id.in_(chunk))).all())
+    op_rows = _dedupe_ops(rows)
+    siblings = load_sibling_numbers(db, company_id, {o.work_order_id for o in op_rows.values()})
+    wc_names = {
+        wc_id: name
+        for wc_id, name in db.execute(
+            select(WorkCenter.id, WorkCenter.name).where(
+                WorkCenter.company_id == company_id,
+                WorkCenter.id.in_({o.work_center_id for o in op_rows.values() if o.work_center_id is not None} or {-1}),
+            )
+        ).all()
+    }
+    return {
+        op_id: context_from_row(
+            row, row.work_center_id, wc_names.get(row.work_center_id), siblings.get(row.work_order_id, ())
+        )
+        for op_id, row in op_rows.items()
+    }
+
+
+def operation_context_for(db: Session, company_id: int, operation: WorkOrderOperation) -> Optional[OperationContext]:
+    return operation_contexts_for(db, company_id, [operation]).get(operation.id)
+
+
+# ---------------------------------------------------------------------------------------------
+# Close source, intervals, batches
+# ---------------------------------------------------------------------------------------------
+def classify_close_source(entry: EntryRow, op: Optional[OpRow], *, supervisor_hit: bool = False) -> Optional[str]:
+    """The effective close source (spec 2.2): stored value, else evidence-derived. None while open."""
+    if entry.clock_out is None:
+        return None
+    stored = entry.clock_out_source
+    if stored:
+        if stored == "operation_complete" and op is not None and op.completed_by == entry.user_id:
+            return "own_completion"
+        return stored
+    if supervisor_hit:
+        return "supervisor"
+    if (
+        op is not None
+        and op.actual_end is not None
+        and abs(entry.clock_out - op.actual_end) <= COMPLETION_CLOSE_TOLERANCE
+    ):
+        return "own_completion" if entry.user_id == op.completed_by else "operation_complete"
+    return "operator"
+
+
+def _next_same_wc(entry: EntryRow, user_entries: Sequence[EntryRow]) -> Optional[EntryRow]:
+    wc = entry.work_center_id
+    for other in user_entries:
+        if other.id == entry.id or other.work_center_id != wc:
+            continue
+        if (other.clock_in, other.id) > (entry.clock_in, entry.id):
+            return other
+    return None
+
+
+def effective_intervals(
+    entries: Sequence[EntryRow],
+    *,
+    now: datetime,
+    single_job_wc_ids: Iterable[int],
+    activity: Dict[Tuple[int, int], datetime],
+    break_windows: Sequence[Any] = (),
+    tz: Any = None,
+) -> Dict[int, List[Interval]]:
+    """Entry id -> its effective pieces (handoff-truncated on single-job work centers, minus breaks)."""
+    single = set(single_job_wc_ids)
+    by_user: Dict[int, List[EntryRow]] = defaultdict(list)
+    for entry in entries:
+        by_user[entry.user_id].append(entry)
+    gap = timedelta(minutes=BATCH_GAP_MINUTES)
+    result: Dict[int, List[Interval]] = {}
+    for user_entries in by_user.values():
+        user_entries.sort(key=lambda e: (e.clock_in, e.id))
+        for entry in user_entries:
+            end = entry.end(now)
+            if entry.work_center_id in single:
+                successor = _next_same_wc(entry, user_entries)
+                if (
+                    successor is not None
+                    and successor.operation_id != entry.operation_id
+                    and successor.clock_in - entry.clock_in >= gap
+                    and successor.clock_in < end
+                ):
+                    latest = activity.get((entry.user_id, entry.operation_id)) if entry.operation_id else None
+                    kept_working = latest is not None and latest > successor.clock_in
+                    confirmed = (
+                        entry.still_working_confirmed_at is not None
+                        and entry.still_working_confirmed_at > successor.clock_in
+                    )
+                    if not kept_working and not confirmed:
+                        end = min(end, successor.clock_in)
+            if break_windows and tz is not None:
+                result[entry.id] = subtract_windows((entry.clock_in, end), break_windows, tz)
+            else:
+                result[entry.id] = [(entry.clock_in, end)] if end > entry.clock_in else []
+    return result
+
+
+def detect_batches(entries: Sequence[EntryRow]) -> List[List[EntryRow]]:
+    """Clusters of one user's entries at one work center whose clock-ins chain within 5 minutes
+    AND whose intervals actually overlap (each joining entry starts while an earlier member is
+    still open), touching two or more operations. Clock-ins alone are not enough: a 07:00-07:01
+    clock on the wrong job followed by the right one at 07:02 is a correction, not a batch."""
+    groups: Dict[Tuple[int, Optional[int]], List[EntryRow]] = defaultdict(list)
+    for entry in entries:
+        if entry.operation_id is not None:
+            groups[(entry.user_id, entry.work_center_id)].append(entry)
+    gap = timedelta(minutes=BATCH_GAP_MINUTES)
+    batches: List[List[EntryRow]] = []
+    for group in groups.values():
+        group.sort(key=lambda e: (e.clock_in, e.id))
+        cluster: List[EntryRow] = []
+        for entry in group:
+            if cluster and (
+                entry.clock_in - cluster[-1].clock_in > gap
+                or not any(member.clock_out is None or member.clock_out > entry.clock_in for member in cluster)
+            ):
+                if len({e.operation_id for e in cluster}) >= 2:
+                    batches.append(cluster)
+                cluster = []
+            cluster.append(entry)
+        if len({e.operation_id for e in cluster}) >= 2:
+            batches.append(cluster)
+    return batches
+
+
+# ---------------------------------------------------------------------------------------------
+# Building samples
+# ---------------------------------------------------------------------------------------------
+def _op_wc(entry: EntryRow, op: OpRow) -> Optional[int]:
+    return entry.work_center_id if entry.work_center_id is not None else op.work_center_id
+
+
+def _wc_p90(stats: Dict[int, List[float]], wc_id: Optional[int]) -> Optional[float]:
+    hours = stats.get(wc_id or -1)
+    if not hours or len(hours) < WORK_CENTER_P90_MIN_ENTRIES:
+        return None
+    return quantile(hours, 0.9)
+
+
+def build_samples(
+    rows: LearningRows,
+    *,
+    single_job_wc_ids: Iterable[int],
+    calendar: Optional[ProductionCalendar] = None,
+    break_windows: Sequence[Any] = (),
+) -> SampleBuild:
+    """Apply every rejection rule and return the learnable samples plus the rejection tally."""
+    now = rows.now
+    single = frozenset(single_job_wc_ids)
+    build = SampleBuild()
+    build.operations_considered = len(rows.ops) + rows.no_actual_end
+    build.entries_considered = len(rows.entries)
+    if rows.no_actual_end:
+        build.rejected_by_reason["no_actual_end"] += rows.no_actual_end
+
+    tz = calendar.tz if calendar is not None else None
+    pieces = effective_intervals(
+        rows.entries,
+        now=now,
+        single_job_wc_ids=single,
+        activity=rows.activity,
+        break_windows=break_windows,
+        tz=tz,
+    )
+    by_user: Dict[int, List[EntryRow]] = defaultdict(list)
+    by_op: Dict[int, List[EntryRow]] = defaultdict(list)
+    for entry in rows.entries:
+        by_user[entry.user_id].append(entry)
+        if entry.operation_id is not None:
+            by_op[entry.operation_id].append(entry)
+    for user_entries in by_user.values():
+        user_entries.sort(key=lambda e: (e.clock_in, e.id))
+
+    # Person-split hours per entry: each person's labor timeline cut at every boundary.
+    person_share: Dict[int, float] = {}
+    for user_entries in by_user.values():
+        intervals = [(e.id, piece) for e in user_entries for piece in pieces.get(e.id, [])]
+        person_share.update(split_concurrent(intervals))
+
+    sources: Dict[int, Optional[str]] = {}
+    for entry in rows.entries:
+        op = rows.ops.get(entry.operation_id) if entry.operation_id is not None else None
+        sources[entry.id] = classify_close_source(entry, op, supervisor_hit=entry.id in rows.supervisor_entry_ids)
+
+    # Work-center entry-length stats from trusted entries (rule 5 and the ``work_center`` kind).
+    for entry in rows.entries:
+        if entry.clock_out is None or entry.source in BASELINE_EXCLUDED_SOURCES:
+            continue
+        if sources[entry.id] not in ("operator", "own_completion"):
+            continue
+        hours = (entry.clock_out - entry.clock_in).total_seconds() / 3600.0
+        if hours <= 0 or hours > SUSPECT_ENTRY_HOURS or entry.work_center_id is None:
+            continue
+        build.wc_entry_hours.setdefault(entry.work_center_id, []).append(hours)
+        if entry.operation_id is not None:
+            build.wc_entry_ops.setdefault(entry.work_center_id, set()).add(entry.operation_id)
+
+    def entry_reason(entry: EntryRow, op: OpRow) -> Optional[str]:
+        if entry.source in BASELINE_EXCLUDED_SOURCES:
+            return "backfill_source"
+        if entry.clock_out is None:
+            return "open_entry"
+        source = sources[entry.id]
+        user_entries = by_user[entry.user_id]
+        if source == "labor_ai" and entry.id not in rows.handoff_anchor_entry_ids:
+            return "estimated_close"
+        if source == "supervisor":
+            nxt = _next_same_wc(entry, user_entries)
+            handoff = (
+                entry.work_center_id in single
+                and nxt is not None
+                and abs(nxt.clock_in - entry.clock_out) <= HANDOFF_EQUAL_TOLERANCE
+            )
+            if not handoff:
+                return "estimated_close_person"
+        if source in ("operation_complete", "operation_hold"):
+            latest = rows.activity.get((entry.user_id, op.id))
+            last_own = entry.clock_in if latest is None else max(entry.clock_in, min(latest, entry.clock_out))
+            elsewhere = any(
+                other.id != entry.id and last_own < other.clock_in < entry.clock_out for other in user_entries
+            )
+            duration = (entry.clock_out - entry.clock_in).total_seconds() / 3600.0
+            p90 = _wc_p90(build.wc_entry_hours, _op_wc(entry, op))
+            too_long = duration > p90 if p90 is not None else duration > OTHER_CLOSE_FALLBACK_HOURS
+            if elsewhere or too_long:
+                return "closed_by_other_action"
+        if source in ("operator", "own_completion"):
+            duration = (entry.clock_out - entry.clock_in).total_seconds() / 3600.0
+            if duration > SUSPECT_ENTRY_HOURS:
+                return "suspect_long"
+            if calendar is not None:
+                shift_end = entry_shift_end(entry.clock_in, entry.clock_out, calendar, entry.work_center_id)
+                if shift_end is not None and entry.clock_out > shift_end + PAST_SHIFT_SUSPECT:
+                    return "suspect_long"
+        return None
+
+    def op_reason(op: OpRow, entries: Sequence[EntryRow]) -> Optional[str]:
+        for entry in entries:
+            reason = entry_reason(entry, op)
+            if reason:
+                return reason
+        return None
+
+    def op_level_reason(op: OpRow, entries: Sequence[EntryRow]) -> Optional[str]:
+        if op.cycled <= 0:
+            return "no_quantity"
+        run_entries = [e for e in entries if e.entry_type == TimeEntryType.RUN.value]
+        if not run_entries:
+            return "no_run"
+        run_pieces = [p for e in run_entries for p in pieces.get(e.id, [])]
+        if interval_union_hours(run_pieces) * 60.0 < MIN_RUN_MINUTES:
+            return "too_short"
+        completer_has_entry = op.completed_by is not None and any(e.user_id == op.completed_by for e in entries)
+        if not completer_has_entry:
+            reported = sum(e.quantity_produced + e.quantity_scrapped for e in entries)
+            if reported < PARTIAL_COVERAGE_MIN * op.cycled:
+                return "partial_coverage"
+        per_wc: Dict[Optional[int], List[Interval]] = defaultdict(list)
+        for e in run_entries:
+            per_wc[_op_wc(e, op)].extend(pieces.get(e.id, []))
+        if len(per_wc) > 1:
+            shares = {wc: interval_union_hours(p) for wc, p in per_wc.items()}
+            total = sum(shares.values())
+            if total > 0 and 1.0 - max(shares.values()) / total > SPLIT_WC_MAX_MINORITY:
+                return "split_work_centers"
+        return None
+
+    def dominant_wc(op: OpRow, entries: Sequence[EntryRow]) -> Optional[int]:
+        shares: Dict[Optional[int], float] = defaultdict(float)
+        for e in entries:
+            if e.entry_type == TimeEntryType.RUN.value:
+                shares[_op_wc(e, op)] += interval_union_hours(pieces.get(e.id, []))
+        if not shares:
+            return op.work_center_id
+        return max(shares.items(), key=lambda kv: (kv[1], -(kv[0] or 0)))[0]
+
+    def hours_for(op_entries: Sequence[EntryRow]) -> Tuple[float, float, Optional[float]]:
+        run = [e for e in op_entries if e.entry_type == TimeEntryType.RUN.value]
+        setup = [e for e in op_entries if e.entry_type == TimeEntryType.SETUP.value]
+        machine = interval_union_hours(p for e in run for p in pieces.get(e.id, []))
+        person = sum(person_share.get(e.id, 0.0) for e in run)
+        setup_hours = interval_union_hours(p for e in setup for p in pieces.get(e.id, [])) if setup else None
+        return machine, person, setup_hours
+
+    # Batches.
+    batch_of_op: Dict[int, int] = {}
+    batches = detect_batches(rows.entries)
+    for index, batch in enumerate(batches):
+        for entry in batch:
+            if entry.operation_id is not None:
+                batch_of_op.setdefault(entry.operation_id, index)
+    batch_members: Dict[int, Set[int]] = defaultdict(set)
+    for op_id, index in batch_of_op.items():
+        batch_members[index].add(op_id)
+
+    individual_ok: Dict[int, bool] = {}
+    for op_id, op in rows.ops.items():
+        entries = by_op.get(op_id, [])
+        reason = op_reason(op, entries) or op_level_reason(op, entries)
+        if reason:
+            build.rejected_by_reason[reason] += 1
+            individual_ok[op_id] = False
+            continue
+        individual_ok[op_id] = True
+        if op_id in batch_of_op:
+            continue  # decided below, with its batch
+        wc_id = dominant_wc(op, entries)
+        wc = rows.work_centers.get(wc_id) if wc_id is not None else None
+        machine, person, setup_hours = hours_for(entries)
+        build.samples.append(
+            Sample(
+                op_ids=(op_id,),
+                ctx=context_from_row(
+                    op, wc_id, wc.name if wc else None, rows.sibling_numbers.get(op.work_order_id, ())
+                ),
+                units=op.cycled,
+                machine_hours=machine,
+                person_hours=person,
+                setup_hours=setup_hours,
+                actual_end=op.actual_end or now,
+                n_entries=len(entries),
+            )
+        )
+
+    for index, member_ids in batch_members.items():
+        sample_ids = [op_id for op_id in member_ids if op_id in rows.ops]
+        passing = [op_id for op_id in sample_ids if individual_ok.get(op_id)]
+        batch_wc = batches[index][0].work_center_id
+        members = [rows.ops[op_id] for op_id in passing]
+        same_spec = (
+            batch_wc in rows.laser_wc_ids
+            and len(passing) == len(member_ids)
+            and len(members) >= 2
+            and all(m.has_nest for m in members)
+            and len(
+                {
+                    (
+                        normalize_material(m.material),
+                        canonical_thickness(m.thickness),
+                        normalize_sheet_size(m.sheet_size),
+                    )
+                    for m in members
+                }
+            )
+            == 1
+            and (normalize_material(members[0].material) or canonical_thickness(members[0].thickness))
+        )
+        if not same_spec:
+            for op_id in passing:
+                build.rejected_by_reason["concurrent_batch"] += 1
+            continue
+        member_entries = [e for op_id in passing for e in by_op.get(op_id, [])]
+        machine, person, setup_hours = hours_for(member_entries)
+        first = members[0]
+        wc = rows.work_centers.get(batch_wc) if batch_wc is not None else None
+        ctx = OperationContext(
+            work_center_id=batch_wc,
+            is_laser=True,
+            material=normalize_material(first.material),
+            thickness=normalize_thickness(first.thickness),
+            sheet_size=normalize_sheet_size(first.sheet_size),
+            operation_id=None,
+            work_center_name=wc.name if wc else None,
+        )
+        build.samples.append(
+            Sample(
+                op_ids=tuple(sorted(passing)),
+                ctx=ctx,
+                units=sum(m.cycled for m in members),
+                machine_hours=machine,
+                person_hours=person,
+                setup_hours=setup_hours,
+                actual_end=max((m.actual_end or now) for m in members),
+                n_entries=len(member_entries),
+                batch=True,
+            )
+        )
+    return build
+
+
+def entry_stats(hours: Sequence[float]) -> Tuple[Optional[float], Optional[float]]:
+    """``(median, p90)`` of entry lengths, or ``(None, None)``."""
+    if not hours:
+        return None, None
+    return median(hours), quantile(hours, 0.9)

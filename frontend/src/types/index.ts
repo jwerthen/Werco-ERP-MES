@@ -1,3 +1,5 @@
+import type { ClockPrompt } from './laborAi';
+
 export interface User {
   id: number;
   version: number; // For optimistic locking
@@ -455,6 +457,13 @@ export interface WorkOrderOperation extends OperationShortCountFields {
   setup_time_hours: number;
   run_time_hours: number;
   run_time_per_piece: number;
+  /**
+   * Labor AI (migration 137): `learned` = Labor AI filled the setup/run estimate from
+   * learned history (`estimate_basis` names the standard and its job count); `manual`
+   * = a person edited it after 137; null = routing / person / legacy.
+   */
+  estimate_source?: 'learned' | 'manual' | null;
+  estimate_basis?: string | null;
   actual_setup_hours: number;
   actual_run_hours: number;
   estimated_hours?: number;
@@ -2865,6 +2874,13 @@ export interface ActiveJob extends KioskJobInstructions, OperationShortCountFiel
    * and would otherwise lose the notice silently.
    */
   material_ties?: KioskMaterialTie[] | null;
+  /**
+   * Labor AI (migration 137): this entry's work center is a SINGLE-JOB machine (one job
+   * at a time — clocking in to the next job there ends this one). Lets the floor offer
+   * "clock out first" before a second clock-in at the same machine. Optional so a
+   * pre-137 payload still typechecks.
+   */
+  single_job_work_center?: boolean;
 }
 
 /**
@@ -2885,6 +2901,13 @@ export interface MyActiveJobResponse {
    * changed. Optional so a pre-v2 backend payload still typechecks.
    */
   dispatch_notices?: DispatchNotice[];
+  /**
+   * Labor AI clock prompts for the CALLER (most urgent first): forgotten / superseded /
+   * long-open clocks and, on the desk screens, "not clocked in". Server-computed; the
+   * floor only renders them (`ClockPromptBanner`). Optional so a pre-137 payload still
+   * typechecks.
+   */
+  clock_prompts?: ClockPrompt[];
 }
 
 // ---------------------------------------------------------------------------

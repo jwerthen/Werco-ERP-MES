@@ -123,6 +123,7 @@ from app.services.completion_signal_service import (
 from app.services.document_access import can_view_document
 from app.services.import_service import ImportFileError, parse_import_file
 from app.services.labor_cost_service import is_labor_cost_rollup_enabled
+from app.services.labor_estimate_fill_service import fill_after_route_write
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf, segment_nest_pdf
 from app.services.laser_nest_pdf_split_service import (
     get_pdf_page_count,
@@ -3917,6 +3918,17 @@ async def _run_laser_nest_import(
                         },
                     )
 
+                # Labor AI (spec 6.6): fill the new nest operations' blank estimates from learned
+                # history, AFTER their CREATE audit rows. Contained in its own savepoint: it never
+                # fails the import, and with no learned standard it writes nothing.
+                fill_after_route_write(
+                    db,
+                    company_id,
+                    [nest.work_order_operation_id for nest in created_nests],
+                    trigger="laser_import",
+                    triggered_by=current_user.id,
+                )
+
                 _emit_work_order_event(
                     db,
                     company_id=company_id,
@@ -4266,6 +4278,16 @@ def create_manual_laser_nest_endpoint(
                 "source": "manual",
                 "parent_work_order_id": parent_work_order.id if parent_work_order is not None else None,
             },
+        )
+
+        # Labor AI (spec 6.6): fill the new nest operation's blank estimate from learned history,
+        # AFTER this route's audit rows. Contained in its own savepoint: it never fails the add.
+        fill_after_route_write(
+            db,
+            company_id,
+            [nest.work_order_operation_id],
+            trigger="manual_nest",
+            triggered_by=current_user.id,
         )
 
     db.refresh(nest)
@@ -6707,6 +6729,11 @@ def move_operations_to_work_center(
 # The operation fields whose change on a released work order is a reasoned routing change (owner
 # decision 2026-11-25) -- PUT /work-orders/operations/{id}. ``work_center_id`` is deliberately absent:
 # the dispatch board and scheduling move operations between machines through the same PUT, reason-free.
+# Named exception (owner ruling 2026-12-05 #3): Labor AI's system actor fills a blank (all-zero)
+# ``setup_time_hours`` / ``run_time_hours`` from learned history, and refreshes a value it learned,
+# on any non-complete operation, released work orders included -- only zero -> learned or
+# learned -> learned, each with a required audit row carrying its reason and basis
+# (``services/labor_estimate_fill_service.py``). No API token, agent or badge reaches that path.
 ROUTING_CONTENT_FIELDS = (
     "name",
     "description",
@@ -7096,6 +7123,15 @@ def update_operation(
         availability_refresh_wc_ids = {old_work_center_id, new_work_center.id}
     else:
         availability_refresh_wc_ids = None
+
+    # Labor AI (migration 137): a person changing an estimate makes it theirs -- it is never
+    # refreshed again. Unchanged values do not flip. ``estimate_source`` is in no request schema;
+    # the flip lands in this route's full-row audit snapshot below.
+    if any(
+        field in update_data and _differs_from_stored(update_data[field], getattr(operation, field))
+        for field in ("setup_time_hours", "run_time_hours", "run_time_per_piece")
+    ):
+        operation.estimate_source = "manual"
 
     for field, value in update_data.items():
         setattr(operation, field, value)
@@ -7953,6 +7989,7 @@ def complete_operation(
         closed_at = datetime.utcnow()
         for entry in open_entries:
             entry.clock_out = closed_at
+            entry.clock_out_source = "operation_complete"  # TimeEntryClockOutSource (provenance)
             if entry.clock_in:
                 entry.duration_hours = (closed_at - entry.clock_in).total_seconds() / 3600.0
         closed_time_entries = [

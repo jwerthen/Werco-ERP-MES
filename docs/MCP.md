@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **799 tools** — 16 hand-written *convenience* tools plus
-**783 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **803 tools** — 16 hand-written *convenience* tools plus
+**787 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -219,6 +219,18 @@ shadowed, one more than the 781 above. It is a write, so the read-only catalog i
 convenience + **310** generated, and it is not on the AI-external allowlist. See
 [API.md → Work order templates](API.md#work-orders) and
 [WORK_ORDER_TEMPLATES.md](WORK_ORDER_TEMPLATES.md).
+
+**Re-checked again on 2026-12-05 after Labor AI** ([LABOR_AI.md](LABOR_AI.md), migration 137): four
+Labor AI reads were added as tools — `get_labor_ai_settings`, `get_labor_ai_preview`,
+`get_labor_ai_summary` and `list_labor_time_standards` — and four writes joined
+`EXCLUDED_OPERATIONS` (§6.1): the settings write and Run now (`PUT /labor-ai/settings`,
+`POST /labor-ai/run`, `catalog.LABOR_AI_OPERATIONS`), the operator's clock-prompt answer
+(`POST /shop-floor/clock-prompts/{time_entry_id}/answer`, `catalog.CLOCK_PROMPT_OPERATIONS`) and bulk
+approve (`POST /shop-floor/time-entries/bulk-approve`, added to `catalog.LABOR_JUDGMENT_OPERATIONS`).
+No existing name shifted: 16 convenience + **787** generated, 17 shadowed, four more than the 783
+above. The four new tools are reads, so the read-only catalog is 8 convenience + **314** generated.
+None is on the AI-external allowlist. `list_time_entries` keeps its name and gains the Labor AI
+filters. See [API.md → Labor AI](API.md#labor-ai).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -949,7 +961,7 @@ minus two further, named sets:
   They are listed **by name** rather than skipped silently, so a new route that forgets its
   `security` dependency — even under a tag that already has tools — fails the coverage guard
   (`catalog.unaccounted_operations`, §14) until it is either secured or named there.
-- **`EXCLUDED_OPERATIONS`** — thirty-two operations, none with a convenience twin:
+- **`EXCLUDED_OPERATIONS`** — thirty-nine operations, none with a convenience twin:
   - The two Excel-cutover loaders, `POST /work-orders/import` and
     `POST /purchasing/purchase-orders/import` (`migration_import_service`). They record a *past*
     system's state rather than perform a user action: the work-order loader mints work orders
@@ -1044,14 +1056,32 @@ minus two further, named sets:
     the door a person's own JWT would leave open: an agent signing an inspection nobody did. The
     operation reads that carry `requires_inspection` / `inspection_complete` stay tools. See
     [API.md → Inspection Schema](API.md#inspection-schema).
-  - The three **labor judgments** (`catalog.LABOR_JUDGMENT_OPERATIONS`; Labor Review, 2026-11-23):
-    `POST /shop-floor/time-entries/{time_entry_id}/approve`, `…/unapprove` and `…/set-clock-out`.
+  - The four **labor judgments** (`catalog.LABOR_JUDGMENT_OPERATIONS`; Labor Review, 2026-11-23,
+    and Labor AI, 2026-12-05): `POST /shop-floor/time-entries/{time_entry_id}/approve`, `…/unapprove`,
+    `…/set-clock-out` and `POST /shop-floor/time-entries/bulk-approve` (the same approval, up to 200
+    entries per call).
     Approving a time entry, clearing its approval and setting another person's clock-out are a
     person's judgment at the desk. The routes refuse every API token **403**
     (`app.services.labor_review_service.LABOR_JUDGMENT_API_TOKEN_DETAIL`) and every kiosk badge, and
     the exclusion closes the door a person's own JWT would leave open. Approve and unapprove were
     tools before this change and are not any more. The read stays a tool: `list_time_entries`. See
     [API.md → Labor Review](API.md#labor-review).
+  - The two **Labor AI settings writes** (`catalog.LABOR_AI_OPERATIONS`; owner rulings 2026-12-05):
+    `PUT /labor-ai/settings` and `POST /labor-ai/run`. The settings decide what the Labor AI system
+    actor may do to everyone's labor on its own (automatic approve and close), and Run now makes it
+    act immediately: an Admin's decision, signed in. The routes refuse every API token and
+    non-interactive credential **403** (`app.core.credentials.API_TOKEN_LABOR_AI_SETTINGS`), and the
+    exclusion closes the door a person's own JWT would leave open. The reads stay tools:
+    `get_labor_ai_settings`, `get_labor_ai_preview`, `get_labor_ai_summary` and
+    `list_labor_time_standards`. See [API.md → Labor AI](API.md#labor-ai).
+  - The **clock-prompt answer** (`catalog.CLOCK_PROMPT_OPERATIONS`; Labor AI, 2026-12-05):
+    `POST /shop-floor/clock-prompts/{time_entry_id}/answer`. "Still working" / "I already stopped" is
+    the operator's own word about their own clock, and "I already stopped" is evidence Labor AI may
+    close the clock on. The route refuses every API token **403**
+    (`app.core.credentials.API_TOKEN_CLOCK_PROMPT`) — a crew-station badge, which is the operator at
+    the station, may answer — and the exclusion closes the door a person's own JWT would leave open:
+    an agent telling Labor AI a person already left. The prompts themselves are read through
+    `my-active-job`, which stays a tool.
   - **Issuing a Certificate of Conformance**, `POST /shipping/{shipment_id}/coc` (shipping/2,
     2026-11-23). The certificate states that the shipped parts conform, and over open quality
     items it accepts them with a reason: a named person's quality judgment. The route refuses every
@@ -1098,7 +1128,8 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 (thirty-two) and the ship route was shadowed by `mark_shipped` (17 shadowed): **781**; on 2026-11-25
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
-the bulk work-center move made it **783**.
+the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
+writes (thirty-nine): **787**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

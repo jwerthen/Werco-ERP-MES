@@ -401,6 +401,27 @@ class TestClosedVocabularyStrings:
         out = redact_payload({"work_order_id": 1, "hours_source": "ITAR drawing 7781-A"}, _index()).payload
         assert out["hours_source"] == R
 
+    def test_estimate_source_kept_values_are_exactly_the_schemas_literal(self):
+        """Labor AI (migration 137): ``estimate_source`` is pinned to its schema ``Literal`` too."""
+        import typing
+
+        from app.schemas.work_order import WorkOrderOperationResponse
+
+        annotation = WorkOrderOperationResponse.model_fields["estimate_source"].annotation
+        (literal,) = [arg for arg in typing.get_args(annotation) if typing.get_origin(arg) is typing.Literal]
+        assert KEPT_ENUM_VALUES["estimate_source"] == frozenset(typing.get_args(literal))
+
+    @pytest.mark.parametrize("value", sorted(KEPT_ENUM_VALUES["estimate_source"]))
+    def test_estimate_source_value_stays_and_basis_is_withheld(self, value):
+        record = {"work_order_id": 1, "estimate_source": value, "estimate_basis": "CNC 1234 (3 jobs)", "name": "x"}
+        out = redact_payload(record, _index()).payload
+        assert out["estimate_source"] == value
+        assert out["estimate_basis"] == R
+
+    def test_any_other_estimate_source_value_is_withheld(self):
+        out = redact_payload({"work_order_id": 1, "estimate_source": "ITAR part 7781-A"}, _index()).payload
+        assert out["estimate_source"] == R
+
     @pytest.mark.parametrize("key", ["start_minute", "end_minute", "production_day_start_minute"])
     def test_a_production_calendar_wall_time_in_minutes_is_kept(self, key):
         assert kept_numeric_key(key) is True

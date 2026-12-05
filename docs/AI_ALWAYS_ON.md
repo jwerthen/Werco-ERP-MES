@@ -36,7 +36,7 @@ automation. The combined work queue reports their actual saved states.
 
 | Principle | Meaning |
 |---|---|
-| Suggest-first | Sensors create `AIRecommendation` rows only. **Nothing AI-driven executes on its own** (owner ruling 3, 2026-11-05): an allowlisted action runs only when a named person clicks **Accept & apply** (Phase 2). Plain Accept records a decision and changes nothing else. |
+| Suggest-first | Sensors create `AIRecommendation` rows only. **Nothing AI-driven executes on its own** (owner ruling 3, 2026-11-05): an allowlisted action runs only when a named person clicks **Accept & apply** (Phase 2). Plain Accept records a decision and changes nothing else. **One amendment, labor only** (owner ruling 2026-12-05 #1): Labor AI may approve plausible labor entries and close forgotten clocks on its own once an Admin turns that on — see [Labor AI is the labor-only exception](#labor-ai-is-the-labor-only-exception). |
 | Deterministic first | Phase-1 sensors use SQL/rules on live MES data — **no LLM calls**, so they work even when `allow_ai_egress` is off. |
 | Tenant-scoped | Every query and write is filtered by `company_id`. |
 | Best-effort signals | Outcome capture never fails a WO complete or quote update. |
@@ -173,6 +173,20 @@ Accept.** Two verbs, deliberately separate:
 Nothing else applies a recommendation: not the nightly job, not `POST /ai/aggregate`, not an
 agent. `tests/test_ai_apply_single_door.py` holds that structurally (the applier is constructed
 only by the `/apply` route, and it has no role bypass).
+
+### Labor AI is the labor-only exception
+
+Owner ruling 2026-12-05 #1 amends ruling 3 **for labor only**: Labor AI
+([LABOR_AI.md](LABOR_AI.md)), a deterministic statistical learner that makes no Anthropic call,
+may **approve** plausible closed labor entries and **close** forgotten clocks without a person's
+click, once an Admin turns automatic approve or close on (both default off, in shadow). It is not
+an AI recommendation and does not go through this door: it creates no `AIRecommendation`, never
+constructs the `AIActionApplier`, and writes only through the labor service's own single writers
+(`labor_review_service.apply_clock_out` / `apply_time_entry_approval`) as a **named system actor**
+— audit rows with `user_id` null and `extra_data.actor = "labor_ai"`, never a borrowed account. The
+applier, the `/apply` route and `tests/test_ai_apply_single_door.py` are unchanged; everything
+above in this section still holds for every recommendation, and no other domain gains an automatic
+verb.
 
 **What the person sees is what runs.** For each pending **action card** (an allowlisted type
 with `apply_on_accept` autonomy), `GET /ai/recommendations` attaches `apply_action`:
@@ -321,6 +335,11 @@ Nightly aggregation also runs learners (draft proposals only, never silent maste
 
 Preferences feed `AIContextService` (Copilot / NL context) via `learned_preferences`.
 
+The cycle-time learner (and `prediction_service`) skip operations whose estimate Labor AI filled
+(`estimate_source = 'learned'`), so a learned estimate is never compared against the actuals it was
+learned from. Per-operation labor standards themselves are Labor AI's, not a Phase-4 learner: see
+[LABOR_AI.md](LABOR_AI.md).
+
 Code: `backend/app/services/ai_learners/`
 
 ## Phase 5 — Claude auto-execute (retired 2026-11-05)
@@ -363,6 +382,11 @@ records a person's decision.** Any "who accepted" or "who approved" report must 
 - Nothing AI-driven changes a controlled record without a named person's Accept & apply, which
   runs as that person, behind their role gate and company AI egress, and is audit-logged with
   the recommendation it came from. Plain Accept changes nothing.  
+- **Labor-only exception (owner ruling 2026-12-05 #1):** Labor AI may approve labor entries and
+  close forgotten clocks on its own once an Admin turns it on. It is a named system actor
+  (`extra_data.actor = "labor_ai"`, `user_id` null), every action has a required audit row and a
+  ledger row, and people undo it with the ordinary verbs. It is deterministic and works with AI
+  egress off. See [LABOR_AI.md](LABOR_AI.md).  
 - Learning payloads are redacted via `redact_learning_payload`.  
 - Multi-tenant isolation is enforced on every sensor query and on every id the plan resolver reads.
 

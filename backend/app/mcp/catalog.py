@@ -157,8 +157,37 @@ LABOR_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
         ("POST", "/api/v1/shop-floor/time-entries/{time_entry_id}/approve"),
         ("POST", "/api/v1/shop-floor/time-entries/{time_entry_id}/unapprove"),
         ("POST", "/api/v1/shop-floor/time-entries/{time_entry_id}/set-clock-out"),
+        # Bulk approve (Labor AI, 2026-12-05): the same judgment, up to 200 entries per call.
+        ("POST", "/api/v1/shop-floor/time-entries/bulk-approve"),
     }
 )
+
+# --- labor AI / labor judgments (P2 region) ---
+# And Labor AI's controls (owner ruling 2026-12-05): the settings write decides what a system
+# actor may do to everyone's labor on its own, and Run now makes it act immediately. Both are an
+# Admin's judgment in the app; both routes refuse every API token
+# (``app.core.credentials.API_TOKEN_LABOR_AI_SETTINGS``). The reads (settings, preview, summary,
+# learned standards) stay tools.
+LABOR_AI_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("PUT", "/api/v1/labor-ai/settings"),
+        ("POST", "/api/v1/labor-ai/run"),
+    }
+)
+# --- end labor AI region ---
+
+# --- clock prompts (P3 region) ---
+# And the clock-prompt answer (Labor AI spec 5.2): "still working" / "I already stopped" is the
+# operator's own statement about their own clock. The route refuses every API token
+# (``app.core.credentials.API_TOKEN_CLOCK_PROMPT``), and a person's own JWT would still reach it
+# through a tool call -- an agent telling Labor AI a person already went home -- so it is not a
+# tool. The prompts themselves ride ``GET /shop-floor/my-active-job``, which stays a tool.
+CLOCK_PROMPT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/shop-floor/clock-prompts/{time_entry_id}/answer"),
+    }
+)
+# --- end clock prompts region ---
 
 # And the routing changes on a released work order (owner decision 2026-11-25): skipping a
 # step, restoring a skipped one and resequencing steps. Each is a person's judgment about a job
@@ -231,6 +260,8 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | COMMENT_WRITE_OPERATIONS
     | INSPECTION_SIGN_OFF_OPERATIONS
     | LABOR_JUDGMENT_OPERATIONS
+    | LABOR_AI_OPERATIONS
+    | CLOCK_PROMPT_OPERATIONS
     | ROUTING_CHANGE_OPERATIONS
 )
 

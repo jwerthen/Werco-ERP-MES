@@ -402,6 +402,7 @@ def hold_operation_command(db, current_user, company_id, operation_id, hold_data
     now = datetime.utcnow()
     for entry in open_entries:
         entry.clock_out = now
+        entry.clock_out_source = "operation_hold"  # TimeEntryClockOutSource (provenance)
         if entry.clock_in:
             entry.duration_hours = (now - entry.clock_in).total_seconds() / 3600.0
         # A0.1 adoption telemetry: a hold auto-closes OTHER operators' open entries

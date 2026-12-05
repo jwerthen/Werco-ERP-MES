@@ -6,7 +6,7 @@ import os
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timezone
-from typing import Literal, Optional, Sequence, Union
+from typing import List, Literal, Optional, Sequence, Union
 
 from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -46,6 +46,8 @@ from app.core.websocket import (
     manager,
 )
 from app.db.database import get_db
+from app.db.locks import is_lost_lock_race
+from app.db.session import reset_session_after_failure
 from app.db.tenant_filter import tenant_query
 from app.models.audit_log import AuditLog
 from app.models.document import Document, DocumentType
@@ -61,6 +63,7 @@ from app.models.work_order_blocker import (
     WorkOrderBlocker,
     WorkOrderBlockerStatus,
 )
+from app.schemas.clock_prompt import ClockPromptAnswer, ClockPromptAnswerResponse
 from app.schemas.dispatch import (
     DispatchBoardColumn,
     DispatchBoardResponse,
@@ -83,8 +86,14 @@ from app.schemas.kiosk_station import (
     KioskWorkCenterSelection,
 )
 from app.schemas.labor_review import (
+    BulkApproveRequest,
+    BulkApproveResponse,
+    BulkApproveResult,
+    LaborAiActivityFilter,
+    LaborAiVerdictLiteral,
     LaborReviewFlag,
     LaborReviewListResponse,
+    LaborReviewView,
     SetClockOutRequest,
     SetClockOutResponse,
     TimeEntryApprovalRequest,
@@ -108,6 +117,7 @@ from app.schemas.shop_floor_commands import (
 from app.schemas.time_entry import ClockIn, ClockOut, ProductionReductionRequest, TimeEntryResponse
 from app.schemas.wallboard import WallboardResponse
 from app.services import (
+    clock_prompt_service,
     dispatch_plan_service,
     dispatch_service,
     kiosk_station_service,
@@ -147,9 +157,7 @@ from app.services.labor_review_service import (
     LABOR_JUDGMENT_API_TOKEN_DETAIL,
     LABOR_REVIEW_KIOSK_DETAIL,
     LABOR_REVIEW_ROLES,
-    OPEN_ENTRY_APPROVAL_DETAIL,
     SET_CLOCK_OUT_ROLES,
-    STALE_TIME_ENTRY_DETAIL,
 )
 from app.services.laser_nest_service import active_laser_nest, sync_laser_nest_from_operation
 from app.services.material_tie_view import MaterialTieView, tie_views_for_operations
@@ -1323,6 +1331,13 @@ def _operation_downtime_minutes(db: Session, operation_id: int, company_id: int)
 
 @router.get("/my-active-job")
 def get_my_active_job(
+    surface: Optional[Literal["desk", "kiosk", "crew"]] = Query(
+        None,
+        description=(
+            "Which floor screen is polling (clock prompts only): desk, kiosk or crew. "
+            "Omitted, it is derived from the credential."
+        ),
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -1367,6 +1382,18 @@ def get_my_active_job(
     SHORT COUNT (owner ruling 1). Each job carries ``upstream_quantity_short`` /
     ``quantity_good_ceiling`` / ``quantity_unaccounted`` for its operation (one batched read
     for all running jobs), so the kiosk's finish prefill is the server's figure.
+
+    CLOCK PROMPTS (Labor AI spec 5.1). ``clock_prompts`` lists the reminders about the
+    CALLER's own open labor clocks, most urgent first (``schemas.clock_prompt.ClockPrompt``:
+    ``open_on_closed_work`` / ``superseded_same_machine`` / ``past_shift_end`` /
+    ``longer_than_usual``), plus ``not_clocked_in`` on a desk screen (``surface``) for an
+    operator with labor in the last 14 days, no open clock and a shift running now. ``[]``
+    when there is nothing to say or the company turned operator prompts off. Each job also
+    carries ``single_job_work_center`` (its work center runs one job at a time, so the floor
+    can offer "clock out first"). Built by ``services/clock_prompt_service.py`` from the same
+    assessment Labor Review uses, in prompt mode: three queries per poll with a warm
+    60-second company cache (one more for ``not_clocked_in``). Pure read. Answering a prompt
+    is ``POST /shop-floor/clock-prompts/{time_entry_id}/answer``.
     """
     # Eager-load operation, work_order, and work_order.part in a single
     # query so we don't issue 2*N extra SELECTs iterating active entries.
@@ -1393,6 +1420,8 @@ def get_my_active_job(
         .all()
     )
 
+    prompt_surface = clock_prompt_service.surface_for(current_user, surface)
+
     if not active_entries:
         # server_time rides the empty payload too -- the kiosk clock keeps its
         # skew correction between jobs (same pattern as work-center-queue).
@@ -1402,7 +1431,14 @@ def get_my_active_job(
             "server_time": to_utc_iso(datetime.utcnow()),
             # Not clocked in anywhere -> no machine of "yours" to notify about.
             "dispatch_notices": [],
+            # Only ``not_clocked_in`` can apply here (desk screens; see the docstring).
+            "clock_prompts": clock_prompt_service.prompts_for_user(
+                db, company_id, current_user, [], surface=prompt_surface
+            ),
         }
+
+    # The company's single-job work centers, from the clock-prompt cache (no query while warm).
+    single_job_wcs = clock_prompt_service.company_context(db, company_id).single_job
 
     # Material ties for the jobs this operator is clocked into, in ONE batched
     # read (an operator can hold several open entries). Company-scoped to the
@@ -1493,6 +1529,8 @@ def get_my_active_job(
                 # Costs no query: TimeEntry.operation and TimeEntry.work_order are
                 # both joinedload-ed above and every field is a plain column.
                 **_job_guidance_fields(work_order, operation),
+                # Labor AI 5.1: this job's work center runs one job at a time.
+                "single_job_work_center": clock_prompt_service.is_single_job_entry(entry, single_job_wcs),
             }
         )
 
@@ -1525,6 +1563,11 @@ def get_my_active_job(
         "server_time": to_utc_iso(datetime.utcnow()),
         # Newest dispatch notice per clocked-in machine (see the docstring).
         "dispatch_notices": dispatch_notices,
+        # Labor AI 5.1: reminders about the caller's own open clocks (see the docstring).
+        # Computed last, after every other read, so a reminder can never cost the job list.
+        "clock_prompts": clock_prompt_service.prompts_for_user(
+            db, company_id, current_user, active_entries, surface=prompt_surface
+        ),
     }
 
 
@@ -2014,6 +2057,11 @@ def clock_out(
         raise HTTPException(status_code=404, detail="Time entry not found")
 
     if time_entry.clock_out:
+        if time_entry.clock_out_source == "labor_ai":
+            # Labor AI closed this forgotten clock: say so, and say what to do next.
+            raise HTTPException(
+                status_code=400, detail=labor_review_service.labor_ai_closed_detail(db, company_id, time_entry)
+            )
         raise HTTPException(status_code=400, detail="Already clocked out")
 
     if not time_entry.clock_in:
@@ -2154,6 +2202,7 @@ def clock_out(
 
     # Update time entry
     time_entry.clock_out = datetime.utcnow()
+    time_entry.clock_out_source = "operator"  # TimeEntryClockOutSource.OPERATOR (provenance)
     time_entry.duration_hours = (time_entry.clock_out - time_entry.clock_in).total_seconds() / 3600
     time_entry.quantity_produced = float(time_entry.quantity_produced or 0) + float(
         clock_out_data.quantity_produced or 0
@@ -2523,6 +2572,17 @@ def clock_out(
         # between our locked read and this commit (version_id_col mismatch).
         # Surface a clean 409 instead of a 500.
         db.rollback()
+        # Labor AI may have closed this very clock in the meantime: tell the operator that.
+        raced = (
+            db.query(TimeEntry)
+            .filter(TimeEntry.id == time_entry_id, TimeEntry.company_id == company_id)
+            .populate_existing()
+            .first()
+        )
+        if raced is not None and raced.clock_out_source == "labor_ai":
+            raise HTTPException(
+                status_code=409, detail=labor_review_service.labor_ai_closed_detail(db, company_id, raced)
+            ) from exc
         raise HTTPException(
             status_code=409,
             detail="This operation was modified concurrently. Refresh and retry the clock-out.",
@@ -2606,84 +2666,17 @@ def _set_time_entry_approval(
     audit: AuditService,
     expected_version: Optional[int] = None,
 ) -> TimeEntry:
-    """Shared approve/unapprove body (G5-A).
-
-    Tenant-scoped lookup (``company_id``). Forbids self-approval (a user cannot approve
-    their OWN TimeEntry -> 403; segregation of duties for the labor-cost gate). Sets/clears
-    ``approved`` (timestamp) + ``approved_by`` and writes ONE tamper-evident
-    ``AuditService.log_update`` row. Respects the model's optimistic-lock ``version`` column
-    -- a concurrent stale write raises ``StaleDataError`` on flush, surfaced as HTTP 409.
-    Joins the request's unit of work; commits at the end (this IS the unit of work).
-    """
-    time_entry = db.query(TimeEntry).filter(TimeEntry.id == time_entry_id, TimeEntry.company_id == company_id).first()
-    if not time_entry:
-        raise HTTPException(status_code=404, detail="Time entry not found")
-
-    # Segregation of duties: you cannot approve your own labor (even if you hold an
-    # approver role). Unapprove is gated the same way for symmetry.
-    if time_entry.user_id == current_user.id:
-        raise HTTPException(status_code=403, detail="You cannot approve or unapprove your own time entry")
-
-    # The approver's read: when the caller says which version it saw, an entry changed since
-    # (a supervisor's clock-out correction, say) is refused 409 rather than approved on hours
-    # the approver never saw. version_id_col only catches a write concurrent with the flush.
-    if expected_version is not None and int(time_entry.version or 1) != int(expected_version):
-        raise HTTPException(status_code=409, detail=STALE_TIME_ENTRY_DETAIL)
-
-    old_approved = time_entry.approved
-    old_approved_by = time_entry.approved_by
-
-    if approve:
-        if time_entry.approved is not None:
-            # Idempotent: already approved -> return current state (no second audit row).
-            return time_entry
-        # labor_review/2 step 1: an entry that is still clocked in cannot be signed off --
-        # its owner's later clock-out would rewrite approved labor. Unapprove stays open
-        # for an open entry approved before this rule, so it can be cleaned up.
-        if time_entry.clock_out is None:
-            raise HTTPException(status_code=409, detail=OPEN_ENTRY_APPROVAL_DETAIL)
-        time_entry.approved = datetime.utcnow()
-        time_entry.approved_by = current_user.id
-        action = "time_entry_approve"
-        description = f"Approved time entry {time_entry.id} (user {time_entry.user_id})"
-    else:
-        if time_entry.approved is None:
-            # Idempotent: already un-approved -> no-op.
-            return time_entry
-        time_entry.approved = None
-        time_entry.approved_by = None
-        action = "time_entry_unapprove"
-        description = f"Unapproved time entry {time_entry.id} (user {time_entry.user_id})"
-
-    # Tamper-evident audit (hash chain), flushed inside this unit of work so it commits
-    # atomically with the approval flip. log_update computes the field-level diff.
-    audit.log_update(
-        resource_type="time_entry",
-        resource_id=time_entry.id,
-        resource_identifier=str(time_entry.id),
-        old_values={
-            "approved": to_utc_iso(old_approved),
-            "approved_by": old_approved_by,
-        },
-        new_values={
-            "approved": to_utc_iso(time_entry.approved),
-            "approved_by": time_entry.approved_by,
-        },
-        description=description,
-        action=action,
-        extra_data={"work_order_id": time_entry.work_order_id, "operation_id": time_entry.operation_id},
+    """Shared approve/unapprove body (G5-A): a person's door onto THE approval writer
+    (``labor_review_service.apply_time_entry_approval``), which Labor AI shares."""
+    return labor_review_service.apply_time_entry_approval(
+        db,
+        company_id,
+        labor_review_service.LaborActor.person(current_user),
+        audit,
+        time_entry_id,
+        approve=approve,
+        expected_version=expected_version,
     )
-
-    try:
-        db.commit()
-    except StaleDataError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail=STALE_TIME_ENTRY_DETAIL,
-        ) from exc
-    db.refresh(time_entry)
-    return time_entry
 
 
 def _refuse_labor_judgment_credential(current_user: User) -> None:
@@ -2707,6 +2700,36 @@ def _refuse_kiosk_badge(current_user: User) -> None:
         raise HTTPException(status_code=403, detail=LABOR_REVIEW_KIOSK_DETAIL)
 
 
+@router.post("/clock-prompts/{time_entry_id}/answer", response_model=ClockPromptAnswerResponse)
+def answer_clock_prompt(
+    time_entry_id: int,
+    body: ClockPromptAnswer,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Answer a clock prompt on your OWN open job clock: ``still_working`` or ``stopped``.
+
+    The operator's own answer to the reminder on their screen (Labor AI spec 5.2). It records
+    WHEN they answered and never sets a clock-out time, so nobody can backdate through it.
+    ``still_working`` quiets the prompts for the company's still-working hold
+    (``prompts_resume_at``) and keeps Labor AI from closing the clock meanwhile; ``stopped``
+    tells Labor AI the operator already left, so a supervisor or Labor AI sets the time.
+
+    Any role; a crew-station badge may answer (the path sits outside the kiosk-denied
+    ``/shop-floor/time-entries`` subtree). Refused before any write: an API token **403**
+    (only the operator can give the answer); not your entry in the active company **404**;
+    a closed clock **409**; a break or downtime clock **409**. The same answer again within
+    five minutes changes nothing. A concurrent change is retried once, then **409**. Writes
+    a ``time_entry_clock_prompt_answer`` audit row and bumps the entry's version; for
+    ``stopped`` that row is required evidence (**503**, nothing saved, when it cannot be
+    written), for ``still_working`` it is best-effort.
+    """
+    with required_audit(db, clock_prompt_service.STOPPED_ANSWER_AUDIT_DETAIL):
+        return clock_prompt_service.answer_clock_prompt(db, company_id, current_user, audit, time_entry_id, body.answer)
+
+
 @router.get("/time-entries", response_model=LaborReviewListResponse)
 def list_time_entries(
     start_date: Optional[date] = Query(None, description="First production day (inclusive)."),
@@ -2718,6 +2741,18 @@ def list_time_entries(
     approved: Optional[bool] = Query(None),
     flag: Optional[LaborReviewFlag] = Query(None, description="Only entries carrying this review flag."),
     flagged_only: bool = Query(False, description="Only entries carrying at least one review flag."),
+    view: Optional[LaborReviewView] = Query(
+        None,
+        description=(
+            "all (default) / needs_you (Labor AI's effective verdict needs_review) / ready (effective"
+            " auto_approvable). With no dates, needs_you reads the last 14 production days plus every"
+            " open entry, and ready the last 14 production days."
+        ),
+    ),
+    ai_verdict: Optional[LaborAiVerdictLiteral] = Query(None, description="Only this effective Labor AI verdict."),
+    labor_ai: Optional[LaborAiActivityFilter] = Query(
+        None, description="closed = Labor AI closed the clock; approved = Labor AI approved the entry."
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -2734,7 +2769,10 @@ def list_time_entries(
     ``overlap`` (the same person has another labor entry at the same time), ``open_on_closed_work``
     (still clocked in on a completed operation or a finished work order), ``long_zero_pieces``
     (a run or rework entry of 4 hours or more that booked no pieces and no scrap) and
-    ``backfill`` (a paper back-entry or import). Admin, Manager, Supervisor and Quality.
+    ``backfill`` (a paper back-entry or import). Each unapproved row also carries Labor AI's read
+    (``labor_ai``: verdict, reasons, explanation, a suggested clock-out with its evidence), and
+    the response counts the effective verdicts before any narrowing (``ai_counts``); both are
+    null / empty when Labor AI is switched off. Admin, Manager, Supervisor and Quality.
     Read-only: writes nothing.
     """
     _refuse_kiosk_badge(current_user)
@@ -2753,6 +2791,9 @@ def list_time_entries(
         flagged_only=flagged_only,
         page=page,
         page_size=page_size,
+        view=view,
+        ai_verdict=ai_verdict,
+        labor_ai=labor_ai,
     )
 
 
@@ -2828,6 +2869,7 @@ def unapprove_time_entry(
     Clears ``approved`` + ``approved_by``. Same role gate / self-approval ban /
     tenant scope / optimistic-lock handling / audit and credential refusals as approve. An
     entry still clocked in may be unapproved (an approval made before that was refused).
+    Unapproving records that a person revoked it, so Labor AI never approves that entry again.
     """
     _refuse_labor_judgment_credential(current_user)
     return _set_time_entry_approval(
@@ -2839,6 +2881,89 @@ def unapprove_time_entry(
         audit=audit,
         expected_version=payload.version if payload is not None else None,
     )
+
+
+BULK_APPROVE_RETRY_DETAIL = "Another change to this entry was saved at the same moment; nothing was changed. Retry."
+BULK_APPROVE_DB_ERROR_DETAIL = "This entry could not be approved; nothing was changed. Retry."
+
+
+@router.post("/time-entries/bulk-approve", response_model=BulkApproveResponse)
+def bulk_approve_time_entries(
+    payload: BulkApproveRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(_TIME_ENTRY_APPROVAL_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Approve up to 200 time entries at once, each at the version the approver saw.
+
+    Each item is a separate approval in its own transaction, through the same writer and the
+    same refusals as ``POST /time-entries/{id}/approve``: one refused item (403 the caller's own
+    entry, 404 not found, 409 a stale ``version`` or an entry still clocked in) never stops the
+    others, and neither does a database error on one item (refused **409** on a lost lock race,
+    else **503**; that item changed nothing). Always 200: ``results`` says, per item,
+    ``approved`` / ``already_approved`` / ``refused`` with the refusal's status code and text. 1 to 200 items with unique ids (422
+    otherwise). Admin, Manager, Supervisor and Quality, signed in to the app as themselves: a
+    standing API token and a kiosk badge are refused 403 (approval is a person's judgment). One
+    audit row per approved item. Not an MCP tool.
+    """
+    _refuse_labor_judgment_credential(current_user)
+    results: List[BulkApproveResult] = []
+    approved_count = 0
+    refused_count = 0
+    for item in payload.items:
+        try:
+            already = (
+                db.query(TimeEntry.approved)
+                .filter(TimeEntry.id == item.id, TimeEntry.company_id == company_id)
+                .scalar()
+                is not None
+            )
+            entry = _set_time_entry_approval(
+                item.id,
+                approve=True,
+                db=db,
+                current_user=current_user,
+                company_id=company_id,
+                audit=audit,
+                expected_version=item.version,
+            )
+            results.append(
+                BulkApproveResult(
+                    id=item.id,
+                    outcome="already_approved" if already else "approved",
+                    status_code=200,
+                    entry=TimeEntryResponse.model_validate(entry).model_dump(mode="json"),
+                )
+            )
+            if not already:
+                approved_count += 1
+        except HTTPException as exc:
+            db.rollback()
+            refused_count += 1
+            results.append(
+                BulkApproveResult(
+                    id=item.id,
+                    outcome="refused",
+                    status_code=exc.status_code,
+                    detail=exc.detail if isinstance(exc.detail, str) else str(exc.detail),
+                )
+            )
+        except SQLAlchemyError as exc:
+            # A database error on one item (a lost lock race, an aborted commit) must not lose the
+            # per-item results of the ones already committed: that item is refused, the rest go on.
+            reset_session_after_failure(db, f"bulk approve of time entry {item.id}")
+            refused_count += 1
+            lost_race = is_lost_lock_race(exc)
+            results.append(
+                BulkApproveResult(
+                    id=item.id,
+                    outcome="refused",
+                    status_code=409 if lost_race else 503,
+                    detail=BULK_APPROVE_RETRY_DETAIL if lost_race else BULK_APPROVE_DB_ERROR_DETAIL,
+                )
+            )
+    return BulkApproveResponse(results=results, approved=approved_count, refused=refused_count)
 
 
 @router.get("/work-center-queue/{work_center_id}")
@@ -2942,6 +3067,17 @@ def get_work_center_queue(
 
     The operator name and the material-tie fields above remain a genuine (small)
     widening of the station's disclosure surface, in the sense that note records.
+
+    CLOCK PROMPTS (roster ``prompt_kind``, Labor AI spec 5.1). Each roster row carries
+    ``prompt_kind``: ``past_shift_end``, ``longer_than_usual``, ``superseded_same_machine``
+    or null -- a CLOSED vocabulary, never text, so the crew station can put a chip on the
+    person's row. DISCLOSURE: a station reads it too. What it adds is that a named
+    (First L.) operator's clock looks forgotten, overdue against the learned time, or
+    superseded by a later clock-in at this machine -- derived from timestamps the roster
+    already shows, with no explanation, expected time, part or operation text. It clears once
+    the operator answers the prompt. Computed by ``clock_prompt_service.roster_prompt_kinds``
+    (prompt-mode assessment, three queries per poll with open entries and a warm 60-second
+    company cache; none without open entries); pure read.
 
     DISPATCH NOTICE (``dispatch_notice``, Dispatch v2). The newest
     ``dispatch_order_changed`` notice for THIS work center from the last 12 hours, or
@@ -3051,6 +3187,11 @@ def get_work_center_queue(
             .order_by(TimeEntry.clock_in.asc())
             .all()
         )
+        # Labor AI 5.1: each roster row's prompt_kind (closed vocabulary, no text), from the
+        # prompt-mode assessment over these open entries. The queued operations, their work
+        # orders and this work center are already in the session, so the entries' many-to-one
+        # links resolve from the identity map; no open entry -> no query at all.
+        roster_prompt_kinds = clock_prompt_service.roster_prompt_kinds(db, company_id, open_entries)
         for entry in open_entries:
             roster_by_operation[entry.operation_id].append(
                 {
@@ -3062,6 +3203,7 @@ def get_work_center_queue(
                     "employee_id": entry.user.employee_id if entry.user else None,
                     "entry_type": entry.entry_type.value if hasattr(entry.entry_type, "value") else entry.entry_type,
                     "clock_in": to_utc_iso(entry.clock_in),
+                    "prompt_kind": roster_prompt_kinds.get(entry.id),
                 }
             )
 
@@ -5262,6 +5404,7 @@ def complete_operation(
     now = datetime.utcnow()
     for entry in open_entries:
         entry.clock_out = now
+        entry.clock_out_source = "operation_complete"  # TimeEntryClockOutSource (provenance)
         if entry.clock_in:
             entry.duration_hours = (now - entry.clock_in).total_seconds() / 3600.0
         # A0.1 adoption telemetry: this completion auto-closes OTHER operators' open

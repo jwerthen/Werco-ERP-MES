@@ -157,7 +157,7 @@ allowlist enables only the new five-minute check and preserves suppression of ev
 unrelated schedule. Do not use `all` or restore a retired nesting relay.
 
 Verify the active worker release and fresh generic heartbeat, then verify its startup
-log lists `cron:check_hank_watches_job` and reports **14 of 15** crons suppressed (13 of 15 once
+log lists `cron:check_hank_watches_job` and reports **17 of 18** crons suppressed (16 of 18 once
 `check_maintenance_due_job` is added; see [PM due and overdue alerts](#pm-due-and-overdue-alerts)).
 For an explicitly created test follow-up with alerts enabled, verify `last_checked_at`
 advances and a matched condition creates one owner-only in-app notification linked to its receipt.
@@ -334,7 +334,7 @@ worker and frontend as usual.
   If the overdue counts are large, close out or reschedule stale PM first.
 - **Verify** after the worker redeploy: its startup log lists
   `ARQ worker cron:   cron:check_maintenance_due_job -> next run …` (and, for the two-job allowlist,
-  `13 of 15 cron jobs SUPPRESSED`). After the first 06:15 run (shop time) the log reads `Checked preventive
+  `16 of 18 cron jobs SUPPRESSED` since the Labor AI crons; `13 of 15` before). After the first 06:15 run (shop time) the log reads `Checked preventive
   maintenance: N overdue and M due alert(s) across K company(ies)`, and a Maintenance-department user
   or an Admin sees the alerts in the bell, each opening the Maintenance page's Schedules or Work
   Orders tab. A heartbeat alone does not prove the cron ran.

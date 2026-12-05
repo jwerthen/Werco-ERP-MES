@@ -1127,6 +1127,60 @@ _ENTRIES: List[CatalogEntry] = [
         source_event_types=("floor_pin_lockout",),
         roles=(UserRole.ADMIN,),
     ),
+    # --- Labor AI (2026-12-05, spec 5.4). Cron-direct via dispatch_direct from
+    # app.jobs.labor_ai_jobs; no SMS (owner ruling 2). Bodies carry counts, times and work
+    # center names only -- no person names, part numbers or operation names (NOTIFICATIONS.md
+    # section 11.1). Links land on Labor Review (app.services.notification_links).
+    CatalogEntry(
+        event_key="labor.clocks_open_after_shift",
+        label="Clocks still open after shift end",
+        description=(
+            "Once per shift that ends with labor clocks still open: how many, when they started and "
+            "at which work centers, so a supervisor can close them."
+        ),
+        category=Category.PRODUCTION,
+        severity="warning",
+        default_channels=frozenset({CHANNEL_IN_APP}),
+        sms_eligible=False,
+        # One digest per shift occurrence: keyed on the shift's end (related_type
+        # "LaborOpenClockDigest", related_id = its UTC minute), or on the production day
+        # without shifts ("LaborOpenClockDigestDay", YYYYMMDD).
+        recurring=True,
+        source_event_types=(),  # cron-driven via dispatch_direct (labor_ai_sweep_job)
+        roles=(UserRole.SUPERVISOR, UserRole.MANAGER),
+    ),
+    CatalogEntry(
+        event_key="labor_ai.daily_summary",
+        label="Labor AI daily summary",
+        description=(
+            "Once a day: what Labor AI closed and approved on the last production day, what people "
+            "reverted, and how many entries still need a person."
+        ),
+        category=Category.PRODUCTION,
+        severity="info",
+        default_channels=frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL}),
+        sms_eligible=False,
+        # One summary per company production day ("LaborAiDailySummary", YYYYMMDD).
+        recurring=True,
+        source_event_types=(),  # cron-driven via dispatch_direct (labor_ai_daily_summary_job)
+        roles=(UserRole.SUPERVISOR, UserRole.MANAGER),
+    ),
+    CatalogEntry(
+        event_key="labor_ai.paused",
+        label="Labor AI paused automatic closes",
+        description=(
+            "Labor AI stopped closing forgotten clocks on its own because too many were due at once; "
+            "they wait for a person in Labor Review."
+        ),
+        category=Category.SYSTEM,
+        severity="warning",
+        default_channels=frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL}),
+        sms_eligible=False,
+        # At most once per production day ("LaborAiPaused", YYYYMMDD).
+        recurring=True,
+        source_event_types=(),  # cron-driven via dispatch_direct (labor_ai_sweep_job)
+        roles=(UserRole.ADMIN, UserRole.MANAGER),
+    ),
 ]
 
 

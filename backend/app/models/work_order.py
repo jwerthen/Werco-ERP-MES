@@ -316,6 +316,14 @@ class WorkOrderOperation(Base, TenantMixin):
     setup_time_hours = Column(Float, default=0.0)
     run_time_hours = Column(Float, default=0.0)
     run_time_per_piece = Column(Float, default=0.0)
+    # Labor AI estimate provenance (migration 137; nullable, no default, no backfill). NULL =
+    # person / routing / legacy; ``learned`` = Labor AI filled a blank setup/run estimate (owner
+    # ruling 2026-12-05 #3); ``manual`` = a person changed setup/run after 137 -- manual for good,
+    # never refreshed. ``estimate_basis`` is the standard's label + job count. Server-written only:
+    # keep all three off every request schema.
+    estimate_source = Column(String(20), nullable=True)
+    estimate_filled_at = Column(DateTime, nullable=True)
+    estimate_basis = Column(String(300), nullable=True)
 
     # Actual time tracking
     actual_setup_hours = Column(Float, default=0.0)

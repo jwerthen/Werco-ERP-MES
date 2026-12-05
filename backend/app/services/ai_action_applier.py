@@ -6,6 +6,10 @@ app that constructs :class:`AIActionApplier` is ``POST /api/v1/ai/recommendation
 (``app/api/endpoints/ai_learning.py``), running AS the person who clicked, inside that
 request's transaction, after the route's gates (:func:`apply_refusal`) and the atomic claim
 of the recommendation. ``tests/test_ai_apply_single_door.py`` holds that structurally.
+The owner's 2026-12-05 amendment of ruling 3 covers LABOR ONLY: Labor AI
+(``app/services/labor_ai_sweep_service.py``) is a separate, narrowly scoped system actor that
+closes forgotten clocks and approves labor through the labor writers, shares no code with this
+module and never constructs an applier -- "no system actor" stays true of the applier.
 
 WHAT THE PERSON SEES IS WHAT RUNS. :func:`resolve_plan` is ONE read-only, tenant-scoped
 resolver behind both the list's ``apply_action.summary`` and the applier's execution. It

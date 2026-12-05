@@ -37,6 +37,7 @@ import DuplicateWorkOrderModal from '../components/workorders/DuplicateWorkOrder
 import SaveAsTemplateModal from '../components/workorders/SaveAsTemplateModal';
 import BackflushPreviewPanel from '../components/workorders/BackflushPreviewPanel';
 import OperationHoursSource from '../components/workorders/OperationHoursSource';
+import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
 import OperationStepsPanel from '../components/processSheets/OperationStepsPanel';
@@ -3180,6 +3181,7 @@ export default function WorkOrderDetail() {
                           </td>
                           <td className="px-4 py-3 text-sm">
                             {(Number(op.setup_time_hours || 0) + Number(op.run_time_hours || 0)).toFixed(2)}
+                            <LearnedEstimateChip operation={op} />
                             <OperationHoursSource operation={op} />
                           </td>
                           {isAdminView && (

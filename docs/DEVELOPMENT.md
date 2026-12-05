@@ -945,6 +945,20 @@ After bootstrap, normal incremental `alembic upgrade head` is the standard path.
 >   with the work order). It covers both `AuditService.log`'s re-raise and the COMMIT guard in
 >   `app/db/database.py`, neither of which SQLite can reproduce. It refuses to run when
 >   `AUDIT_HASH_CHAIN_ENABLED` is off.
+> - **`verify_labor_ai_lock_order_postgres`** runs last, also before the seed, in its own scratch
+>   database built by `create_all`. It runs no migration. Labor AI closes a forgotten clock through
+>   the same writer as a supervisor's set-clock-out (`labor_review_service.apply_clock_out`), in the
+>   same lock order, but takes its row locks `SKIP LOCKED`. SQLite has no row locks, so this is the
+>   only place the rule executes. It checks three races on one open time entry each:
+>   - A supervisor's set-clock-out holds the operation / work order / entry rows. Labor AI's close
+>     must raise `LaborAiLockBusy` within 5 seconds rather than wait, write no decision row, and the
+>     supervisor's close must land with its `supervisor` stamp and audit row.
+>   - Labor AI holds the rows. The supervisor's write waits, then gets the clean stale-version 409,
+>     never a 40P01, and exactly one decision row is recorded.
+>   - Labor AI holds the settings row `FOR SHARE` while it acts. An Admin's settings `PUT`
+>     (`FOR UPDATE`) waits for that action, then saves, and the in-flight close is kept.
+>
+>   It is kept last among the verifiers so a failure here cannot skip the older proofs.
 >
 > *2026-11-02:* `089`–`098`, `106` and `107` shipped unguarded, so this path failed at `089`
 > (`python -m scripts.reset_dev_db` included) until guards were retrofitted to those twelve
@@ -1123,8 +1137,8 @@ After bootstrap, normal incremental `alembic upgrade head` is the standard path.
 
 The verifiers create and drop scratch schemas and databases (`DROP DATABASE … WITH (FORCE)`), so
 `verify_operations_postgres`, `verify_fabrication_quoting_postgres`,
-`verify_fresh_bootstrap_postgres` and `verify_audit_deadlock_postgres` all refuse anything but a
-local, disposable test Postgres.
+`verify_fresh_bootstrap_postgres`, `verify_audit_deadlock_postgres` and
+`verify_labor_ai_lock_order_postgres` all refuse anything but a local, disposable test Postgres.
 They share one guard, `scripts/_pg_verify.py::require_local_test_postgres`, unit-tested by
 `tests/test_pg_verify_guard.py`. The guard requires all of these:
 
@@ -1165,6 +1179,7 @@ python -m scripts.verify_operations_postgres
 python scripts/verify_fabrication_quoting_postgres.py --database-url "$DATABASE_URL"
 python -m scripts.verify_fresh_bootstrap_postgres
 python -m scripts.verify_audit_deadlock_postgres
+python -m scripts.verify_labor_ai_lock_order_postgres
 
 docker rm -f werco-pg-verify
 ```
