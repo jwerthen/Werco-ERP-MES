@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session, contains_eager
 
 from app.models.bom import BOM, BOMItem
@@ -190,8 +190,13 @@ class PredictionService:
                 forecast_unknown = True
                 warnings.append(f"{op.name} has no remaining time estimate; completion is unknown.")
 
-            # Apply historical efficiency factor
-            if wc_id in cycle_times and cycle_times[wc_id]["count"] > 0:
+            # Apply historical efficiency factor -- not to a Labor AI learned estimate, which is
+            # already the shop's actual pace (applying the ratio would count it twice).
+            if (
+                getattr(op, "estimate_source", None) != "learned"
+                and wc_id in cycle_times
+                and cycle_times[wc_id]["count"] > 0
+            ):
                 efficiency = cycle_times[wc_id]["avg_ratio"]
                 est_hours *= efficiency
 
@@ -383,6 +388,9 @@ class PredictionService:
                 WorkOrder.is_deleted.is_(False),
                 WorkOrderOperation.status == OperationStatus.COMPLETE,
                 WorkOrderOperation.actual_end >= cutoff,
+                # Labor AI (migration 137): a learned estimate is derived from actuals, so its
+                # actual/estimate ratio is not an efficiency signal. Excluded.
+                or_(WorkOrderOperation.estimate_source.is_(None), WorkOrderOperation.estimate_source != "learned"),
             )
             .group_by(WorkOrderOperation.work_center_id)
             .all()

@@ -444,6 +444,8 @@ NUMERIC_STRING_KEEP_KEYS = frozenset({"cost_material", "material_cost"})
 # ``Literal`` so the two cannot drift.
 KEPT_ENUM_VALUES: Mapping[str, FrozenSet[str]] = {
     "hours_source": frozenset({"time_entries", "manual", "standard", "none"}),
+    # Labor AI (migration 137): whether an operation's estimate was learned or person-entered.
+    "estimate_source": frozenset({"learned", "manual"}),
 }
 # A key naming a dimension or measurement of the article: its number is technical data and is
 # withheld even when the key ALSO names a count / total (``total_length``,

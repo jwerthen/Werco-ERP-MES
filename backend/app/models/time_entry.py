@@ -48,6 +48,33 @@ BASELINE_EXCLUDED_SOURCES = [TimeEntrySource.IMPORT.value, TimeEntrySource.BACKF
 LIVE_CAPTURE_SOURCES = [TimeEntrySource.KIOSK.value, TimeEntrySource.DESKTOP.value, TimeEntrySource.SCANNER.value]
 
 
+class TimeEntryClockOutSource(str, enum.Enum):
+    """Who or what closed a labor entry (``TimeEntry.clock_out_source``, migration 137).
+
+    Stored as a plain nullable string. NULL = closed before 137 (or still open): the learner
+    and Labor AI classify such a row from evidence (``labor_samples.classify_close_source``),
+    never by guessing a stored value.
+    """
+
+    OPERATOR = "operator"
+    OPERATION_COMPLETE = "operation_complete"
+    OPERATION_HOLD = "operation_hold"
+    SUPERVISOR = "supervisor"
+    LABOR_AI = "labor_ai"
+
+
+class TimeEntryApprovalSource(str, enum.Enum):
+    """Who last set or cleared ``TimeEntry.approved`` (``TimeEntry.approval_source``, migration 137).
+
+    ``revoked`` = a person cleared an approval: Labor AI never re-approves such an entry.
+    NULL = never approved, or approved before 137.
+    """
+
+    PERSON = "person"
+    LABOR_AI = "labor_ai"
+    REVOKED = "revoked"
+
+
 class TimeEntry(Base, TenantMixin):
     """Time tracking for shop floor labor"""
 
@@ -130,6 +157,16 @@ class TimeEntry(Base, TenantMixin):
     approved_by = Column(
         Integer, ForeignKey("users.id", ondelete="SET NULL", name="fk_time_entries_approved_by"), nullable=True
     )
+
+    # Labor AI provenance (migration 137): plain nullable strings, no default, never backfilled.
+    # ``clock_out_source`` -- ``TimeEntryClockOutSource``, written by every clock-out writer;
+    # ``approval_source`` -- ``TimeEntryApprovalSource``, written by the one approval writer;
+    # the two prompt answers -- written ONLY by the operator's clock-prompt answer route (an
+    # answer never sets a clock-out time). Server-written only: keep them off request schemas.
+    clock_out_source = Column(String(20), nullable=True)
+    approval_source = Column(String(20), nullable=True)
+    still_working_confirmed_at = Column(DateTime, nullable=True)
+    operator_stopped_confirmed_at = Column(DateTime, nullable=True)
 
     # Audit fields
     created_at = Column(DateTime, default=datetime.utcnow)
