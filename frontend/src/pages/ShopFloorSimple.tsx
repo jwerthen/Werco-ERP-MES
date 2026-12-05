@@ -77,6 +77,10 @@ import ShopFloorCameraScanner from '../components/shopfloor/ShopFloorCameraScann
 import KioskDocViewer, { KioskDocTab, KioskDocTransport } from '../components/kiosk/KioskDocViewer';
 import KioskJobNotes from '../components/kiosk/KioskJobNotes';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
+import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
+import { useClockPrompts } from '../hooks/useClockPrompts';
+import type { ClockPrompt } from '../types/laborAi';
+import { findSingleJobConflict, singleJobConflictDialog } from '../utils/singleJobConflict';
 import { useDispatchNotice } from '../hooks/useDispatchNotice';
 import type { DispatchNoticeSource } from '../hooks/useDispatchNotice';
 
@@ -266,6 +270,10 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
   // machines the operator is clocked in at; the operations list carries the one
   // machine it is filtered to (and nothing when showing All).
   const [activeJobNotices, setActiveJobNotices] = useState<DispatchNoticeSource>({});
+  // Labor AI clock prompts — ride the my-active-job poll. Absent on an older backend → no banner.
+  const [clockPrompts, setClockPrompts] = useState<ClockPrompt[]>([]);
+  // Check In pre-check on a single-job machine: the operation tapped and the open clock it would share the machine with.
+  const [singleJobConflict, setSingleJobConflict] = useState<{ operation: Operation; job: ActiveJob } | null>(null);
   const [stationNotices, setStationNotices] = useState<DispatchNoticeSource>({});
   const dispatchNotice = useDispatchNotice({
     sources: [activeJobNotices, stationNotices],
@@ -404,6 +412,13 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     [showToast]
   );
 
+  const clockPromptState = useClockPrompts({
+    prompts: clockPrompts,
+    answer: (timeEntryId, answer) => api.answerClockPrompt(timeEntryId, answer),
+    onError: (detail) => showToast('error', detail),
+    onAnswered: () => { void loadActiveJobs(); },
+  });
+
   // Load data
   const loadOperations = useCallback(async () => {
     const requestId = ++operationsRequestRef.current;
@@ -526,6 +541,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       const response: MyActiveJobResponse = await api.getMyActiveJob();
       setActiveJobs(response.active_jobs || (response.active_job ? [response.active_job] : []));
       setActiveJobNotices({ notices: response.dispatch_notices, serverTime: response.server_time ?? null });
+      setClockPrompts(response.clock_prompts ?? []);
       setActiveJobsStale(false);
       lastLoadFailedRef.current.activeJobs = false;
       return response.active_jobs || (response.active_job ? [response.active_job] : []);
@@ -950,6 +966,17 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       return;
     }
 
+    // A single-job machine asks before a second clock runs on it; elsewhere nothing changes.
+    const conflict = findSingleJobConflict(activeJobs, operation.work_center_id, operation.id);
+    if (conflict) {
+      setSingleJobConflict({ operation, job: conflict });
+      return;
+    }
+    await performCheckIn(operation);
+  };
+
+  const performCheckIn = async (operation: Operation) => {
+    if (actionLoading !== null || productionSave.mutationsBlocked) return;
     setActionLoading(operation.id);
     try {
       if (operation.status === 'in_progress') {
@@ -988,6 +1015,13 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     setCheckOutModal({ operation, job });
     setCheckOutData({ quantity_produced: 0, quantity_scrapped: 0, scrap: EMPTY_SCRAP_SELECTION, notes: '' });
     setCheckOutCompleteAfter(false);
+  };
+
+  /** The page's own Check Out for an open clock: its card's modal, else scroll to the card. */
+  const openCheckOutForJob = (job: ActiveJob) => {
+    const operation = operations.find((op) => isActiveJobOperation(job, op));
+    if (operation) handleOpenCheckOut(operation, job);
+    else handleGoToActiveJob(job);
   };
 
   const handleOpenProductionModal = (operation: Operation, job: ActiveJob) => {
@@ -1596,6 +1630,30 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       <ProductionSaveNotice phase={productionSave.phase} message={productionSave.message} online={productionSave.online}
         unconfirmed={productionSave.unconfirmed} onRetry={() => void retryOriginalProduction()}
         unconfirmedCorrection={productionSave.unconfirmedCorrection} onReviewCorrection={() => void openCorrectionReview()} />
+
+      {/* Labor AI clock prompts — below the unsaved-production notice, above the
+          dispatch notice. [Clock out] / [Report pieces] open this page's own flows;
+          a stale clock is never offered [Clock out] (the banner's rule). */}
+      <ClockPromptBanner
+        variant="desktop"
+        prompts={clockPromptState.prompts}
+        onAnswer={(timeEntryId, answer) => { void clockPromptState.answer(timeEntryId, answer); }}
+        isPending={clockPromptState.isPending}
+        canClockOut={(prompt) => activeJobs.some((job) => job.time_entry_id === prompt.time_entry_id)}
+        onClockOut={(prompt) => {
+          const job = activeJobs.find((j) => j.time_entry_id === prompt.time_entry_id);
+          if (job) openCheckOutForJob(job);
+        }}
+        canReportPieces={(prompt) => {
+          const job = activeJobs.find((j) => j.time_entry_id === prompt.time_entry_id);
+          return !!job && operations.some((op) => isActiveJobOperation(job, op));
+        }}
+        onReportPieces={(prompt) => {
+          const job = activeJobs.find((j) => j.time_entry_id === prompt.time_entry_id);
+          const operation = job ? operations.find((op) => isActiveJobOperation(job, op)) : undefined;
+          if (job && operation) handleOpenProductionModal(operation, job);
+        }}
+      />
 
       {/* Dispatch notice — below the unsaved-production notice, never in its place. */}
       <DispatchNoticeBanner
@@ -3385,6 +3443,25 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
           <Button disabled={!correctionReviewed || !correctionReview?.details || !productionSave.online} onClick={() => void finishCorrectionReview()}>Finish review</Button>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={singleJobConflict !== null}
+        title={singleJobConflict ? singleJobConflictDialog(singleJobConflict.job).title : ''}
+        message={singleJobConflict ? singleJobConflictDialog(singleJobConflict.job).message : ''}
+        confirmLabel="Clock out first"
+        cancelLabel="Keep both"
+        variant="warning"
+        onConfirm={() => {
+          const conflict = singleJobConflict;
+          setSingleJobConflict(null);
+          if (conflict) openCheckOutForJob(conflict.job);
+        }}
+        onCancel={() => {
+          const conflict = singleJobConflict;
+          setSingleJobConflict(null);
+          if (conflict) void performCheckIn(conflict.operation);
+        }}
+      />
 
       <style>{`
         @keyframes slide-in {

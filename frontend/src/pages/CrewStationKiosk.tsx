@@ -69,6 +69,11 @@ import { addStranded, clearStranded, clearStrandedByKey, readStranded } from '..
 import type { StrandedOneTapRecord } from '../components/kiosk/oneTapStrandedStore';
 import KioskJobNotes from '../components/kiosk/KioskJobNotes';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
+import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
+import KioskChoiceDialog from '../components/kiosk/KioskChoiceDialog';
+import { useClockPrompts } from '../hooks/useClockPrompts';
+import type { ClockPrompt } from '../types/laborAi';
+import { findSingleJobConflict, singleJobConflictDialog } from '../utils/singleJobConflict';
 import { useDispatchNotice } from '../hooks/useDispatchNotice';
 import type { DispatchNoticeSource } from '../hooks/useDispatchNotice';
 import LaserNestOperatorPanel from '../components/laser/LaserNestOperatorPanel';
@@ -131,7 +136,12 @@ interface OperatorOpenJob {
   operation_id?: number;
   work_order_number?: string;
   operation_name?: string;
+  operation_number?: string;
+  work_center_id?: number;
   work_center_name?: string;
+  entry_type?: string;
+  /** The server's flag: this job's work center runs one job at a time (Labor AI). */
+  single_job_work_center?: boolean;
   clock_in?: string;
 }
 
@@ -192,7 +202,7 @@ type CrewView =
       startBlockedReason?: string | null;
       workOrderStatus?: string | null;
     }
-  | { name: 'operatorSheet'; operator: OperatorSession; openJobs: OperatorOpenJob[] }
+  | { name: 'operatorSheet'; operator: OperatorSession; openJobs: OperatorOpenJob[]; clockPrompts: ClockPrompt[] }
   // Process steps: a badge scan gates entry so every record is attributed to
   // the badge-identified operator (5-minute token; a 401 mid-flow re-scans).
   | { name: 'stepsSign'; operationId: number; missing?: MissingStepInfo[] | null }
@@ -301,6 +311,13 @@ export default function CrewStationKiosk() {
   const [holdReason, setHoldReason] = useState<string | null>(null);
   const [joinEntryType, setJoinEntryType] = useState<'run' | 'setup'>('run');
   const [badgeError, setBadgeError] = useState<string | null>(null);
+  // JOIN on a single-job machine where the badge's operator still has a clock open: the question is up.
+  const [joinConflict, setJoinConflict] = useState<{
+    operator: OperatorSession;
+    item: KioskCrewQueueItem;
+    entryType: 'run' | 'setup';
+    job: OperatorOpenJob;
+  } | null>(null);
   // Floor-PIN challenge for the scan in flight (one at a time — every scan path is busy-gated).
   const {
     prompt: floorPinPrompt,
@@ -449,6 +466,7 @@ export default function CrewStationKiosk() {
     setHoldReason(null);
     setJoinEntryType('run');
     setBoardBadgeBuffer('');
+    setJoinConflict(null);
   }, [cancelFloorPin]);
 
   useKioskIdleLogout({
@@ -480,6 +498,35 @@ export default function CrewStationKiosk() {
   }, [queue, held, view, busy, initialLoadDone, resetToBoard]);
 
   const mutationsBlocked = busy || !online;
+
+  // Labor AI clock prompts for the badge-identified operator (operator sheet only).
+  // Answers post under that operator's badge token — never the station token.
+  const sheetOperatorToken = view.name === 'operatorSheet' ? view.operator.token : null;
+  const clockPromptState = useClockPrompts({
+    prompts: view.name === 'operatorSheet' ? view.clockPrompts : null,
+    answer: (timeEntryId, answer) => {
+      if (!sheetOperatorToken) return Promise.reject(new Error('Scan your badge again to answer.'));
+      return kioskClient.answerClockPrompt(sheetOperatorToken, timeEntryId, answer);
+    },
+    onError: (detail) => showToast('error', detail),
+  });
+
+  /** The LEAVE flow for one of the badge operator's open clocks (the sheet's "Tap to clock out"). */
+  const openLeaveFor = useCallback(
+    (operator: OperatorSession, job: OperatorOpenJob) => {
+      setView({
+        name: 'leaveQty',
+        jobLabel: `${job.work_order_number || '—'} · ${job.operation_name || 'Operation'}${
+          job.work_center_name ? ` @ ${job.work_center_name}` : ''
+        }`,
+        timeEntryId: job.time_entry_id,
+        operationId:
+          job.operation_id != null && queue.some((q) => q.operation_id === job.operation_id) ? job.operation_id : null,
+        operator,
+      });
+    },
+    [queue]
+  );
 
   // "The planner changed this machine's order." Acknowledged per DEVICE per work
   // center. Deliberately NOT a view: a view carries an operationId the ghost-guard
@@ -762,25 +809,9 @@ export default function CrewStationKiosk() {
     [queue, held]
   );
 
-  /** JOIN as the freshly badge-identified operator (informational elsewhere-check first). */
-  const joinJob = useCallback(
+  /** The JOIN itself: clock the badge-identified operator in, no questions asked. */
+  const performJoin = useCallback(
     async (operator: OperatorSession, item: KioskCrewQueueItem, entryType: 'run' | 'setup') => {
-      // Informational only, never blocking: multi-job clock-in is allowed.
-      try {
-        const active = await kioskClient.getMyActiveJob(operator.token);
-        const elsewhere = (active.active_jobs || []).filter((j) => j.operation_id !== item.operation_id);
-        if (elsewhere.length > 0) {
-          const first = elsewhere[0];
-          showToast(
-            'info',
-            `${operator.user.full_name} is also clocked in at ${first.work_order_number || 'another job'}${
-              first.work_center_name ? ` (${first.work_center_name})` : ''
-            } — that job keeps running.`
-          );
-        }
-      } catch {
-        // best effort — the banner is informational
-      }
       try {
         await kioskClient.clockIn(operator.token, {
           work_order_id: item.work_order_id,
@@ -810,6 +841,38 @@ export default function CrewStationKiosk() {
       }
     },
     [bumpAndRefresh, showToast]
+  );
+
+  /**
+   * JOIN as the freshly badge-identified operator. On a SINGLE-JOB machine where this
+   * operator already has a clock open, ask first ("Clock out of … first?"); elsewhere the
+   * elsewhere-check stays informational, never blocking: multi-job clock-in is allowed.
+   */
+  const joinJob = useCallback(
+    async (operator: OperatorSession, item: KioskCrewQueueItem, entryType: 'run' | 'setup') => {
+      try {
+        const active = await kioskClient.getMyActiveJob(operator.token);
+        const conflict = findSingleJobConflict(active.active_jobs || [], item.work_center_id, item.operation_id);
+        if (conflict) {
+          setJoinConflict({ operator, item, entryType, job: conflict });
+          return;
+        }
+        const elsewhere = (active.active_jobs || []).filter((j) => j.operation_id !== item.operation_id);
+        if (elsewhere.length > 0) {
+          const first = elsewhere[0];
+          showToast(
+            'info',
+            `${operator.user.full_name} is also clocked in at ${first.work_order_number || 'another job'}${
+              first.work_center_name ? ` (${first.work_center_name})` : ''
+            } — that job keeps running.`
+          );
+        }
+      } catch {
+        // best effort — the banner is informational
+      }
+      await performJoin(operator, item, entryType);
+    },
+    [performJoin, showToast]
   );
 
   /** Job-first badge scan: roster match decides JOIN vs LEAVE. */
@@ -858,13 +921,15 @@ export default function CrewStationKiosk() {
         const minted = await mintBadge(id);
         const operator: OperatorSession = { token: minted.access_token, user: minted.user };
         let openJobs: OperatorOpenJob[] = [];
+        let clockPrompts: ClockPrompt[] = [];
         try {
           const active = await kioskClient.getMyActiveJob(operator.token);
           openJobs = active.active_jobs || [];
+          clockPrompts = active.clock_prompts ?? [];
         } catch {
           // sheet still works for joining; open entries just won't list
         }
-        setView({ name: 'operatorSheet', operator, openJobs });
+        setView({ name: 'operatorSheet', operator, openJobs, clockPrompts });
       } catch (err) {
         // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
         if (isBadgeSignOnCancelled(err)) return;
@@ -1567,6 +1632,41 @@ export default function CrewStationKiosk() {
         onCancel={cancelFloorPin}
         badgeLabel={floorPinBadge}
       />
+      {/* JOIN pre-check on a single-job machine (answers under the badge's operator). */}
+      {joinConflict && (
+        <KioskChoiceDialog
+          id="crew-single-job-confirm"
+          title={singleJobConflictDialog(joinConflict.job).title}
+          message={`${joinConflict.operator.user.full_name}: ${singleJobConflictDialog(joinConflict.job).message}`}
+          disabled={mutationsBlocked}
+          first={{
+            label: 'Clock out first',
+            testId: 'crew-single-job-clock-out-first',
+            onSelect: () => {
+              const { operator, job } = joinConflict;
+              setJoinConflict(null);
+              openLeaveFor(operator, job);
+            },
+          }}
+          second={{
+            label: 'Keep both',
+            testId: 'crew-single-job-keep-both',
+            onSelect: async () => {
+              const { operator, item, entryType } = joinConflict;
+              setJoinConflict(null);
+              setBusy(true);
+              try {
+                await performJoin(operator, item, entryType);
+              } catch (err) {
+                showToast('error', kioskErrorMessage(err, 'Could not clock in. Try again.'));
+              } finally {
+                setBusy(false);
+              }
+            },
+          }}
+          onClose={() => setJoinConflict(null)}
+        />
+      )}
       {/* Station header — always visible */}
       <header className="sticky top-0 z-30 border-b border-fd-line bg-fd-panel px-5 py-3">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4">
@@ -2540,6 +2640,24 @@ export default function CrewStationKiosk() {
               Badge {view.operator.user.employee_id || '—'} · actions below are recorded in your name
             </p>
 
+            {clockPromptState.prompts.length > 0 && (
+              <div className="mt-4 overflow-hidden rounded border border-fd-line" data-testid="crew-clock-prompts">
+                <ClockPromptBanner
+                  variant="kiosk"
+                  prompts={clockPromptState.prompts}
+                  onAnswer={(timeEntryId, answer) => {
+                    void clockPromptState.answer(timeEntryId, answer);
+                  }}
+                  isPending={clockPromptState.isPending}
+                  canClockOut={(prompt) => view.openJobs.some((job) => job.time_entry_id === prompt.time_entry_id)}
+                  onClockOut={(prompt) => {
+                    const job = view.openJobs.find((j) => j.time_entry_id === prompt.time_entry_id);
+                    if (job) openLeaveFor(view.operator, job);
+                  }}
+                />
+              </div>
+            )}
+
             <div className="mt-5">
               <p className="mb-2 font-mono text-xs font-bold uppercase tracking-[0.25em] text-fd-mute">
                 Your open jobs · {view.openJobs.length}
@@ -2556,20 +2674,7 @@ export default function CrewStationKiosk() {
                         type="button"
                         disabled={mutationsBlocked}
                         aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
-                        onClick={() =>
-                          setView({
-                            name: 'leaveQty',
-                            jobLabel: `${job.work_order_number || '—'} · ${job.operation_name || 'Operation'}${
-                              job.work_center_name ? ` @ ${job.work_center_name}` : ''
-                            }`,
-                            timeEntryId: job.time_entry_id,
-                            operationId:
-                              job.operation_id != null && queue.some((q) => q.operation_id === job.operation_id)
-                                ? job.operation_id
-                                : null,
-                            operator: view.operator,
-                          })
-                        }
+                        onClick={() => openLeaveFor(view.operator, job)}
                         className="flex w-full items-center justify-between gap-4 rounded border border-fd-green/50 bg-fd-green/10 px-5 py-4 text-left transition-colors hover:bg-fd-green/20 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <span className="min-w-0">

@@ -244,6 +244,8 @@ describe('OperatorKiosk — banking a pending delta', () => {
     tapAdd();
 
     fireEvent.click(screen.getByRole('button', { name: /log out/i }));
+    // A clock is still open at this station, so Log out asks first (Labor AI §8.5).
+    fireEvent.click(await screen.findByTestId('kiosk-logout-stay-clocked-in'));
 
     await waitFor(() =>
       expect(mockedApi.reportOperationProduction).toHaveBeenCalledWith(31, {
@@ -268,6 +270,7 @@ describe('OperatorKiosk — banking a pending delta', () => {
     await openReportModal();
 
     fireEvent.click(screen.getByRole('button', { name: /log out/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-logout-stay-clocked-in'));
 
     await waitFor(() => expect(logout).toHaveBeenCalled());
     expect(mockedApi.reportOperationProduction).not.toHaveBeenCalled();

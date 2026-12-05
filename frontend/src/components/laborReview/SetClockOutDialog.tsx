@@ -12,6 +12,12 @@
  * as UTC through `centralWallClockToUtcISO`.
  *
  * Mount it with `key={`${id}:${version}`}` so each entry starts from its own default time.
+ *
+ * Labor AI: `suggestedClockOut` / `suggestedReason` pre-fill the dialog with Labor AI's
+ * suggestion (its estimate and its templated explanation). The suggestion is only a
+ * DEFAULT — the person reviews it, can change either field, and submits as themselves;
+ * this path never labels the save as an "Accept" (that is Labor Review's one-click button).
+ * A suggestion that is not a valid time (before the clock-in, or in the future) is ignored.
  */
 import React, { useId, useMemo, useState } from 'react';
 import { Modal } from '../ui/Modal';
@@ -54,17 +60,32 @@ export interface SetClockOutDialogProps {
    * caller re-reads its list so the next open of the dialog carries the current `version`.
    */
   onRefused?: () => void;
+  /** Labor AI's suggested clock-out (UTC ISO): the default ahead of the shift end / current clock-out. */
+  suggestedClockOut?: string | null;
+  /** Labor AI's suggestion as reason text: pre-fills the reason field. */
+  suggestedReason?: string | null;
 }
 
 function errorStatus(err: unknown): number | undefined {
   return (err as { response?: { status?: number } } | null)?.response?.status;
 }
 
-/** The dialog's default time: the current clock-out, else the shift end (if past), else now. */
-export function defaultClockOutValue(target: SetClockOutTarget, now: Date = new Date()): string {
+/**
+ * The dialog's default time: a valid Labor AI suggestion (after the clock-in, not in the
+ * future), else the current clock-out, else the shift end (if past), else now.
+ */
+export function defaultClockOutValue(
+  target: SetClockOutTarget,
+  now: Date = new Date(),
+  suggestedClockOut?: string | null
+): string {
+  const clockIn = toDate(target.clockIn);
+  const suggested = toDate(suggestedClockOut ?? null);
+  if (suggested && suggested.getTime() <= now.getTime() && (!clockIn || suggested.getTime() > clockIn.getTime())) {
+    return getCentralNowDateTimeLocal(suggested);
+  }
   if (target.clockOut) return getCentralNowDateTimeLocal(target.clockOut);
   const shiftEnd = toDate(target.shiftEnd ?? null);
-  const clockIn = toDate(target.clockIn);
   if (shiftEnd && shiftEnd.getTime() <= now.getTime() && (!clockIn || shiftEnd.getTime() > clockIn.getTime())) {
     return getCentralNowDateTimeLocal(shiftEnd);
   }
@@ -94,13 +115,28 @@ export function describeHoursResult(hours: HoursRederivation | null): { text: st
   return { text: `Clock-out saved, but ${reason}.`, warn: true };
 }
 
-export function SetClockOutDialog({ open, target, onClose, onSaved, onRefused }: SetClockOutDialogProps) {
+export function SetClockOutDialog({
+  open,
+  target,
+  onClose,
+  onSaved,
+  onRefused,
+  suggestedClockOut = null,
+  suggestedReason = null,
+}: SetClockOutDialogProps) {
   const titleId = useId();
   // Seeded once per mount: callers mount the dialog with `key={entry id:version}`, so a
   // dialog opened on another entry never carries the previous entry's time or reason.
-  const [initialValue] = useState(() => (target ? defaultClockOutValue(target) : ''));
+  const [initialValue] = useState(() => (target ? defaultClockOutValue(target, new Date(), suggestedClockOut) : ''));
+  const [storedValue] = useState(() => (target?.clockOut ? getCentralNowDateTimeLocal(target.clockOut) : null));
+  // Whether the default came from Labor AI (a valid suggestion), for the pre-fill notice.
+  const [prefilledFromSuggestion] = useState(() => {
+    if (!target || !suggestedClockOut) return false;
+    const suggested = toDate(suggestedClockOut);
+    return !!suggested && initialValue === getCentralNowDateTimeLocal(suggested);
+  });
   const [value, setValue] = useState(initialValue);
-  const [reason, setReason] = useState('');
+  const [reason, setReason] = useState(() => (suggestedReason ?? '').slice(0, SET_CLOCK_OUT_REASON_MAX));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
@@ -125,7 +161,9 @@ export function SetClockOutDialog({ open, target, onClose, onSaved, onRefused }:
   // The field has minute precision while a stored clock-out has seconds: submitting an
   // untouched correction would silently move the clock-out by the dropped seconds (and write
   // an audit row nobody intended), so a correction must change the time before it can save.
-  const unchangedCorrection = !!target?.clockOut && value === initialValue;
+  // Compared against the STORED clock-out, so a pre-filled Labor AI suggestion (a different
+  // time) can be saved as shown.
+  const unchangedCorrection = storedValue !== null && value === storedValue;
 
   const canSubmit = !!target && !timeError && !unchangedCorrection && trimmedReason.length > 0 && !pending;
 
@@ -185,6 +223,11 @@ export function SetClockOutDialog({ open, target, onClose, onSaved, onRefused }:
               </>
             )}
           </dl>
+          {prefilledFromSuggestion && (
+            <p className="mt-2 rounded-sm border border-fd-blue/40 bg-fd-blue/10 px-3 py-2 text-xs text-sky-200">
+              Pre-filled with Labor AI's suggestion. Check the time and reason before you save.
+            </p>
+          )}
           <p className="mt-2 text-xs text-slate-400">
             Changes hours only. Pieces and scrap on this entry are not touched. The change and your reason are recorded
             in the audit log.

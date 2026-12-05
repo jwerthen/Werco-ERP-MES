@@ -1,3 +1,12 @@
+import type {
+  LaborAiActivityFilter,
+  LaborAiAssessment,
+  LaborAiVerdict,
+  LaborReviewView,
+  TimeEntryApprovalSource,
+  TimeEntryClockOutSource,
+} from './laborAi';
+
 /**
  * Labor Review wire shapes — mirror `backend/app/schemas/labor_review.py`.
  *
@@ -65,6 +74,17 @@ export interface LaborReviewEntry {
   can_approve: boolean;
   can_unapprove: boolean;
   can_set_clock_out: boolean;
+  /**
+   * Labor AI (migration 137) — all additive and optional so a pre-137 server still reads.
+   * `clock_out_source` / `approval_source` are null before 137 (typed open: a newer value
+   * still reads). `approved_by_name` is "Labor AI" for a Labor AI approval.
+   */
+  clock_out_source?: TimeEntryClockOutSource | string | null;
+  approval_source?: TimeEntryApprovalSource | string | null;
+  still_working_confirmed_at?: string | null;
+  operator_stopped_confirmed_at?: string | null;
+  /** Labor AI's read of this entry; null when approved, disabled, or Labor AI has no opinion block. */
+  labor_ai?: LaborAiAssessment | null;
 }
 
 export interface LaborReviewListResponse {
@@ -80,6 +100,13 @@ export interface LaborReviewListResponse {
   flag_counts: Partial<Record<LaborReviewFlag, number>>;
   long_entry_hours: number;
   long_zero_pieces_hours: number;
+  /** Labor AI — effective-verdict counts across the filtered result, before view/verdict narrowing. */
+  ai_counts?: Partial<Record<LaborAiVerdict, number>>;
+  labor_ai_enabled?: boolean;
+  labor_ai_auto_approve?: boolean;
+  labor_ai_auto_close?: boolean;
+  /** The background sweep has not run in the last hour (or never). */
+  labor_ai_sweep_stale?: boolean;
 }
 
 export interface LaborReviewListParams {
@@ -92,6 +119,12 @@ export interface LaborReviewListParams {
   approved?: boolean;
   flag?: LaborReviewFlag;
   flagged_only?: boolean;
+  /** Labor AI: `needs_you` (effective needs_review) / `ready` (effective auto_approvable) / `all`. */
+  view?: LaborReviewView;
+  /** Labor AI: narrow to one effective verdict. */
+  ai_verdict?: LaborAiVerdict;
+  /** Labor AI: entries it closed / approved. */
+  labor_ai?: LaborAiActivityFilter;
   page?: number;
   page_size?: number;
 }
@@ -102,6 +135,11 @@ export interface SetClockOutRequest {
   reason: string;
   /** The entry's version as last read; a stale one is refused 409. */
   version: number;
+  /**
+   * True when the person used Labor AI's "Accept suggestion". It only labels the
+   * Labor AI ledger row; the time and reason are what the server records.
+   */
+  accepted_labor_ai_suggestion?: boolean;
 }
 
 export type HoursSkippedReason =

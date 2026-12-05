@@ -5,6 +5,10 @@ import api from '../services/api';
 import { WorkCenter, QueueItem, HeldQueueItem, WorkCenterQueueResponse, ActiveJob, MyActiveJobResponse } from '../types';
 import { useAuth } from '../context/AuthContext';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
+import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
+import { useClockPrompts } from '../hooks/useClockPrompts';
+import type { ClockPrompt } from '../types/laborAi';
+import { findSingleJobConflict, singleJobConflictDialog } from '../utils/singleJobConflict';
 import { useDispatchNotice } from '../hooks/useDispatchNotice';
 import type { DispatchNoticeSource } from '../hooks/useDispatchNotice';
 import { usePermissions } from '../hooks/usePermissions';
@@ -102,6 +106,11 @@ export default function ShopFloor() {
   // clocked in at — rides the 10s my-active-job poll. Acknowledged per (user,
   // work center). Absent on an older backend → no banner.
   const [activeJobNotices, setActiveJobNotices] = useState<DispatchNoticeSource>({});
+  // Labor AI "you may have forgotten to clock out" prompts — ride the same poll.
+  // Absent on an older backend → no banner.
+  const [clockPrompts, setClockPrompts] = useState<ClockPrompt[]>([]);
+  // Clock-in pre-check on a single-job machine: the job tapped and the open clock it would share the machine with.
+  const [singleJobConflict, setSingleJobConflict] = useState<{ item: QueueItem; job: ActiveJob } | null>(null);
   const dispatchNotice = useDispatchNotice({
     sources: [activeJobNotices],
     scope: user?.id != null ? { kind: 'user', userId: user.id } : null,
@@ -168,6 +177,13 @@ export default function ShopFloor() {
     showToast(type, message);
   }, [showToast]);
 
+  const clockPromptState = useClockPrompts({
+    prompts: clockPrompts,
+    answer: (timeEntryId, answer) => api.answerClockPrompt(timeEntryId, answer),
+    onError: (detail) => notify('error', detail),
+    onAnswered: () => { void checkActiveJob(); },
+  });
+
   useEffect(() => {
     if (!isKiosk) return;
     navigate(`/shop-floor/operations${location.search || '?kiosk=1'}`, { replace: true });
@@ -183,6 +199,7 @@ export default function ShopFloor() {
       setWorkCenters(wcResponse);
       setActiveJobs(activeResponse.active_jobs || (activeResponse.active_job ? [activeResponse.active_job] : []));
       setActiveJobNotices({ notices: activeResponse.dispatch_notices, serverTime: activeResponse.server_time ?? null });
+      setClockPrompts(activeResponse.clock_prompts ?? []);
       if (wcResponse.length > 0) {
         const deptMatch = kioskParams.dept?.toLowerCase() || null;
         const matched = wcResponse.find((wc) => {
@@ -215,6 +232,7 @@ export default function ShopFloor() {
       const response: MyActiveJobResponse = await api.getMyActiveJob();
       setActiveJobs(response.active_jobs || (response.active_job ? [response.active_job] : []));
       setActiveJobNotices({ notices: response.dispatch_notices, serverTime: response.server_time ?? null });
+      setClockPrompts(response.clock_prompts ?? []);
     } catch (err) {
       console.error('Failed to check active job:', err);
     }
@@ -339,6 +357,17 @@ export default function ShopFloor() {
 
   const handleClockIn = async (item: QueueItem) => {
     if (!selectedWorkCenter || clockingInOperationId) return;
+    // A single-job machine asks before a second clock runs on it; elsewhere nothing changes.
+    const conflict = findSingleJobConflict(activeJobs, selectedWorkCenter, item.operation_id);
+    if (conflict) {
+      setSingleJobConflict({ item, job: conflict });
+      return;
+    }
+    await performClockIn(item);
+  };
+
+  const performClockIn = async (item: QueueItem) => {
+    if (!selectedWorkCenter || clockingInOperationId) return;
 
     setClockingInOperationId(item.operation_id);
     try {
@@ -397,6 +426,18 @@ export default function ShopFloor() {
     } finally {
       setClearingHoldOperationId(null);
     }
+  };
+
+  const openClockOut = (job: ActiveJob) => {
+    setClockOutJob(job);
+    // Starts at 0 — the operator enters what they made this session, as
+    // KEEP OPEN on the kiosk and Check Out on the desk do. Pre-filling
+    // "ordered − complete" keyed a guaranteed 400 whenever an upstream
+    // close had lowered the good ceiling (owner ruling 1), and on every
+    // other job made the default submit a full count that completes the
+    // operation — phantom good from a walk-away.
+    setClockOutData({ quantity_produced: 0, quantity_scrapped: 0, notes: '' });
+    setClockOutModal(true);
   };
 
   const handleClockOut = async () => {
@@ -597,6 +638,21 @@ export default function ShopFloor() {
         />
       )}
 
+      {/* Labor AI clock prompts — above the dispatch notice. [Clock out] opens this
+          page's own clock-out modal, only for a clock this page lists; a stale clock
+          is never offered [Clock out] (the banner's rule). */}
+      <ClockPromptBanner
+        variant="desktop"
+        prompts={clockPromptState.prompts}
+        onAnswer={(timeEntryId, answer) => { void clockPromptState.answer(timeEntryId, answer); }}
+        isPending={clockPromptState.isPending}
+        canClockOut={(prompt) => activeJobs.some((job) => job.time_entry_id === prompt.time_entry_id)}
+        onClockOut={(prompt) => {
+          const job = activeJobs.find((j) => j.time_entry_id === prompt.time_entry_id);
+          if (job) openClockOut(job);
+        }}
+      />
+
       {/* Dispatch notice — the machines this user is clocked in at. */}
       <DispatchNoticeBanner
         showWorkCenter
@@ -636,15 +692,7 @@ export default function ShopFloor() {
                   variant="secondary"
                   size="sm"
                   onClick={() => {
-                    setClockOutJob(job);
-                    // Starts at 0 — the operator enters what they made this session, as
-                    // KEEP OPEN on the kiosk and Check Out on the desk do. Pre-filling
-                    // "ordered − complete" keyed a guaranteed 400 whenever an upstream
-                    // close had lowered the good ceiling (owner ruling 1), and on every
-                    // other job made the default submit a full count that completes the
-                    // operation — phantom good from a walk-away.
-                    setClockOutData({ quantity_produced: 0, quantity_scrapped: 0, notes: '' });
-                    setClockOutModal(true);
+                    openClockOut(job);
                   }}
                 >
                   <StopIcon className="h-4 w-4 mr-1.5" />
@@ -698,6 +746,24 @@ export default function ShopFloor() {
             </label>
         </section>
       )}
+      <ConfirmDialog
+        open={singleJobConflict !== null}
+        title={singleJobConflict ? singleJobConflictDialog(singleJobConflict.job).title : ''}
+        message={singleJobConflict ? singleJobConflictDialog(singleJobConflict.job).message : ''}
+        confirmLabel="Clock out first"
+        cancelLabel="Keep both"
+        variant="warning"
+        onConfirm={() => {
+          const conflict = singleJobConflict;
+          setSingleJobConflict(null);
+          if (conflict) openClockOut(conflict.job);
+        }}
+        onCancel={() => {
+          const conflict = singleJobConflict;
+          setSingleJobConflict(null);
+          if (conflict) void performClockIn(conflict.item);
+        }}
+      />
       <ConfirmDialog
         open={confirmBackEntry}
         title="Enter offline catch-up mode?"

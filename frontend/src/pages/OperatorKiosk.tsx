@@ -49,6 +49,11 @@ import {
 import type { StrandedOneTapRecord } from '../components/kiosk/oneTapStrandedStore';
 import KioskJobNotes from '../components/kiosk/KioskJobNotes';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
+import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
+import KioskChoiceDialog from '../components/kiosk/KioskChoiceDialog';
+import { useClockPrompts } from '../hooks/useClockPrompts';
+import type { ClockPrompt } from '../types/laborAi';
+import { findSingleJobConflict, openJobLabel, singleJobConflictDialog } from '../utils/singleJobConflict';
 import { useDispatchNotice } from '../hooks/useDispatchNotice';
 import type { DispatchNoticeSource } from '../hooks/useDispatchNotice';
 import LaserNestOperatorPanel from '../components/laser/LaserNestOperatorPanel';
@@ -275,6 +280,15 @@ export default function OperatorKiosk() {
   const [held, setHeld] = useState<KioskQueueItem[]>([]);
   const [heldTruncated, setHeldTruncated] = useState(false);
   const [activeJob, setActiveJob] = useState<ActiveJob | null>(null);
+  // Every open clock the operator holds (`activeJob` is only the first): the logout
+  // confirm, the countdown text and the single-job clock-in pre-check read them.
+  const [openJobs, setOpenJobs] = useState<ActiveJob[]>([]);
+  // Labor AI clock prompts — ride the my-active-job poll. Absent on an older backend → none.
+  const [clockPrompts, setClockPrompts] = useState<ClockPrompt[]>([]);
+  // Log out tapped while still clocked in here: the question is up.
+  const [logoutConfirm, setLogoutConfirm] = useState(false);
+  // Clock in tapped on a single-job machine that already runs one of this operator's clocks.
+  const [clockInConflict, setClockInConflict] = useState<{ item: KioskQueueItem; job: ActiveJob } | null>(null);
   const [workCenter, setWorkCenter] = useState<KioskQueueWorkCenter | null>(null);
   const [noticeSources, setNoticeSources] = useState<KioskNoticeSources>(NO_NOTICE_SOURCES);
   const [online, setOnline] = useState(true);
@@ -371,8 +385,12 @@ export default function OperatorKiosk() {
     setChoosingWorkstation(false);
     setCorrectError(null);
     setCompleteError(null);
+    setLogoutConfirm(false);
+    setClockInConflict(null);
     if (previousSession.current !== sessionKey) {
       setActiveJob(null);
+      setOpenJobs([]);
+      setClockPrompts([]);
       setSessionNcr(null);
       previousSession.current = sessionKey;
     }
@@ -395,6 +413,8 @@ export default function OperatorKiosk() {
       if (queueRes.work_center) setWorkCenter(queueRes.work_center);
       const jobs: ActiveJob[] = activeRes.active_jobs || (activeRes.active_job ? [activeRes.active_job] : []);
       setActiveJob(jobs[0] || null);
+      setOpenJobs(jobs);
+      setClockPrompts(activeRes.clock_prompts ?? []);
       // Dispatch notices: absent on an older backend → no banner, never a crash.
       setNoticeSources({
         queue: { notices: [queueRes.dispatch_notice], serverTime: queueRes.server_time ?? null },
@@ -671,6 +691,10 @@ export default function OperatorKiosk() {
     setHeld([]);
     setHeldTruncated(false);
     setActiveJob(null);
+    setOpenJobs([]);
+    setClockPrompts([]);
+    setLogoutConfirm(false);
+    setClockInConflict(null);
     setSessionNcr(null);
     void Promise.race([
       flushOneTap(),
@@ -686,6 +710,58 @@ export default function OperatorKiosk() {
     onTimeout: handleIdleLogout,
   });
 
+  // --- Labor AI: open clocks at this station + clock prompts ---------------
+  // Job clocks (never break / downtime) the operator still holds at THIS station's
+  // work center — what a logout would leave running.
+  const stationOpenJobs = useMemo(
+    () =>
+      openJobs.filter(
+        (job) => job.work_center_id === workCenterId && job.entry_type !== 'break' && job.entry_type !== 'downtime'
+      ),
+    [openJobs, workCenterId]
+  );
+  /** "WO-1234 · Op 20 Bend · +1 more" for the logout confirm and the countdown. */
+  const stationOpenJobsLabel = stationOpenJobs.length
+    ? `${openJobLabel(stationOpenJobs[0])}${stationOpenJobs.length > 1 ? ` · +${stationOpenJobs.length - 1} more` : ''}`
+    : '';
+
+  const clockPromptState = useClockPrompts({
+    prompts: clockPrompts,
+    answer: (timeEntryId, answer) => api.answerClockPrompt(timeEntryId, answer),
+    onError: (detail) => showToast('error', detail),
+    onAnswered: () => {
+      void refresh();
+    },
+  });
+  /** The station's own running job: the only clock this screen's [Clock out] / [Report pieces] may act on. */
+  const isStationActiveJob = useCallback(
+    (prompt: ClockPrompt) =>
+      activeJob != null &&
+      prompt.time_entry_id === activeJob.time_entry_id &&
+      activeJob.work_center_id === workCenterId,
+    [activeJob, workCenterId]
+  );
+  // A stale running job is not presented as the hero: its prompt takes the action bar's place.
+  const staleHeroPrompt = useMemo(
+    () =>
+      activeJob
+        ? clockPromptState.prompts.find((p) => p.stale && p.time_entry_id === activeJob.time_entry_id) ?? null
+        : null,
+    [activeJob, clockPromptState.prompts]
+  );
+  const bannerPrompts = useMemo(
+    () => (staleHeroPrompt ? clockPromptState.prompts.filter((p) => p !== staleHeroPrompt) : clockPromptState.prompts),
+    [clockPromptState.prompts, staleHeroPrompt]
+  );
+
+  const handleLogoutTap = useCallback(() => {
+    if (stationOpenJobs.length > 0) {
+      setLogoutConfirm(true);
+      return;
+    }
+    handleIdleLogout();
+  }, [stationOpenJobs.length, handleIdleLogout]);
+
   // A sign-out can also arrive from OUTSIDE the two explicit paths above (the
   // axios interceptor clears dead tokens without navigating on /kiosk). The
   // next operator must never inherit the previous operator's half-open flow,
@@ -697,6 +773,10 @@ export default function OperatorKiosk() {
     setHeld([]);
     setHeldTruncated(false);
     setActiveJob(null);
+    setOpenJobs([]);
+    setClockPrompts([]);
+    setLogoutConfirm(false);
+    setClockInConflict(null);
     setSessionNcr(null);
     setCorrectError(null);
     setCompleteError(null);
@@ -745,6 +825,19 @@ export default function OperatorKiosk() {
       }
     },
     [workCenterId, refresh, showToast]
+  );
+
+  /** Clock in, after asking first when it would share a single-job machine with an open clock. */
+  const requestClockIn = useCallback(
+    (item: KioskQueueItem) => {
+      const conflict = findSingleJobConflict(openJobs, workCenterId, item.operation_id);
+      if (conflict) {
+        setClockInConflict({ item, job: conflict });
+        return;
+      }
+      void handleClockIn(item);
+    },
+    [openJobs, workCenterId, handleClockIn]
   );
 
   /** GOOD-tab entry: additive good delta only. */
@@ -1334,7 +1427,7 @@ export default function OperatorKiosk() {
           </div>
           <button
             type="button"
-            onClick={handleIdleLogout}
+            onClick={handleLogoutTap}
             // Disabled mid-mutation: logging out while a clock-in/out is in flight
             // 401s the retry path and bounces the tablet off /kiosk.
             disabled={busy}
@@ -1414,7 +1507,9 @@ export default function OperatorKiosk() {
           data-testid="kiosk-idle-countdown"
           className="border-b border-fd-amber bg-fd-amber/15 px-5 py-3.5 text-center font-mono text-base font-bold uppercase tracking-[0.06em] text-fd-amber"
         >
-          Logging out in {countdownSeconds}s — tap anywhere to stay logged in
+          {stationOpenJobs.length > 0
+            ? `Logging out in ${countdownSeconds}s. You are still clocked in to ${stationOpenJobsLabel}. Tap anywhere to stay logged in.`
+            : `Logging out in ${countdownSeconds}s — tap anywhere to stay logged in`}
         </div>
       )}
 
@@ -1424,6 +1519,30 @@ export default function OperatorKiosk() {
           EVERY machine the operator holds open labor at, so a strip that is not
           for this station's own machine is always named — an untagged RUN NEXT
           reads as this station's next job. */}
+      {/* Labor AI clock prompts — below the offline / unsaved-pieces / idle strips,
+          above the dispatch notice. [Clock out] / [Report pieces] act only on this
+          station's own running job; any other clock reads "Clock out at …". */}
+      {view.name !== 'viewer' && (
+        <ClockPromptBanner
+          variant="kiosk"
+          prompts={bannerPrompts}
+          onAnswer={(timeEntryId, answer) => {
+            void clockPromptState.answer(timeEntryId, answer);
+          }}
+          isPending={clockPromptState.isPending}
+          canClockOut={isStationActiveJob}
+          onClockOut={() => {
+            if (!activeJob) return;
+            setCompleteError(null);
+            setView({ name: 'complete', job: activeJob, mode: 'leave_open' });
+          }}
+          canReportPieces={isStationActiveJob}
+          onReportPieces={() => {
+            if (activeJob) setView({ name: 'production', job: activeJob, tab: 'good' });
+          }}
+        />
+      )}
+
       {view.name !== 'viewer' && (
         <DispatchNoticeBanner
           variant="kiosk"
@@ -1746,73 +1865,90 @@ export default function OperatorKiosk() {
                       </div>
                     </div>
 
-                    {/* Action bar */}
-                    <div className="flex flex-col gap-2.5 border-t border-fd-line px-4 py-3.5 min-[1100px]:px-[18px]">
-                      <button
-                        type="button"
-                        disabled={mutationsBlocked}
-                        aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
-                        onClick={() => setView({ name: 'production', job: activeJob, tab: 'good' })}
-                        className="flex h-[60px] items-center justify-center gap-2.5 rounded-[4px] bg-fd-blue font-mono text-[15px] font-bold uppercase tracking-[0.1em] text-[#04101f] shadow-[0_0_24px_rgba(47,129,247,0.25)] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-[68px] min-[1100px]:text-[17px]"
-                      >
-                        <PlusIcon className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
-                        Report production
-                      </button>
-                      <div className="flex gap-2.5">
+                    {/* Action bar — or, when this clock is stale (open well past its
+                        shift), the stale prompt in its place: a clock-out now would
+                        stamp the wrong time, so Complete / Clock out are not offered. */}
+                    {staleHeroPrompt ? (
+                      <div className="border-t border-fd-line" data-testid="kiosk-active-stale">
+                        <ClockPromptBanner
+                          variant="kiosk"
+                          prompts={[staleHeroPrompt]}
+                          onAnswer={(timeEntryId, answer) => {
+                            void clockPromptState.answer(timeEntryId, answer);
+                          }}
+                          isPending={clockPromptState.isPending}
+                          canReportPieces={isStationActiveJob}
+                          onReportPieces={() => setView({ name: 'production', job: activeJob, tab: 'good' })}
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-2.5 border-t border-fd-line px-4 py-3.5 min-[1100px]:px-[18px]">
                         <button
                           type="button"
+                          disabled={mutationsBlocked}
+                          aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                          onClick={() => setView({ name: 'production', job: activeJob, tab: 'good' })}
+                          className="flex h-[60px] items-center justify-center gap-2.5 rounded-[4px] bg-fd-blue font-mono text-[15px] font-bold uppercase tracking-[0.1em] text-[#04101f] shadow-[0_0_24px_rgba(47,129,247,0.25)] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-[68px] min-[1100px]:text-[17px]"
+                        >
+                          <PlusIcon className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
+                          Report production
+                        </button>
+                        <div className="flex gap-2.5">
+                          <button
+                            type="button"
+                            disabled={mutationsBlocked}
+                            aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                            onClick={() => {
+                              setCompleteError(null);
+                              setView({ name: 'complete', job: activeJob, mode: 'finish' });
+                            }}
+                            className="h-[50px] flex-1 rounded-[4px] border border-fd-green/45 bg-fd-green/10 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-green transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
+                          >
+                            Complete op
+                          </button>
+                          <button
+                            type="button"
+                            disabled={mutationsBlocked}
+                            aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                            onClick={() => setView({ name: 'hold', job: activeJob })}
+                            className="h-[50px] flex-1 rounded-[4px] border border-fd-amber/45 bg-fd-amber/8 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-amber transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
+                          >
+                            Hold
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="kiosk-active-correct"
+                            disabled={mutationsBlocked}
+                            aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                            onClick={() => {
+                              setCorrectError(null);
+                              setView({ name: 'correct', job: activeJob });
+                            }}
+                            className="h-[50px] flex-1 rounded-[4px] border border-fd-line font-mono text-[13px] font-semibold uppercase tracking-[0.1em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
+                          >
+                            Correct count
+                          </button>
+                        </div>
+                        {/* CLOCK OUT · KEEP OPEN (owner ruling 1): end this session with
+                            the pieces finished so far and leave the operation open for
+                            the next shift. Lower emphasis than COMPLETE on purpose, but
+                            always here — walking away must never require claiming the
+                            operation is finished. GOOD starts at 0 in this mode. */}
+                        <button
+                          type="button"
+                          data-testid="kiosk-active-keep-open"
                           disabled={mutationsBlocked}
                           aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
                           onClick={() => {
                             setCompleteError(null);
-                            setView({ name: 'complete', job: activeJob, mode: 'finish' });
+                            setView({ name: 'complete', job: activeJob, mode: 'leave_open' });
                           }}
-                          className="h-[50px] flex-1 rounded-[4px] border border-fd-green/45 bg-fd-green/10 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-green transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
+                          className="h-12 rounded-[4px] border border-fd-line font-mono text-[12px] font-semibold uppercase tracking-[0.1em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
                         >
-                          Complete op
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mutationsBlocked}
-                          aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
-                          onClick={() => setView({ name: 'hold', job: activeJob })}
-                          className="h-[50px] flex-1 rounded-[4px] border border-fd-amber/45 bg-fd-amber/8 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-amber transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
-                        >
-                          Hold
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="kiosk-active-correct"
-                          disabled={mutationsBlocked}
-                          aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
-                          onClick={() => {
-                            setCorrectError(null);
-                            setView({ name: 'correct', job: activeJob });
-                          }}
-                          className="h-[50px] flex-1 rounded-[4px] border border-fd-line font-mono text-[13px] font-semibold uppercase tracking-[0.1em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
-                        >
-                          Correct count
+                          Clock out · keep open
                         </button>
                       </div>
-                      {/* CLOCK OUT · KEEP OPEN (owner ruling 1): end this session with
-                          the pieces finished so far and leave the operation open for
-                          the next shift. Lower emphasis than COMPLETE on purpose, but
-                          always here — walking away must never require claiming the
-                          operation is finished. GOOD starts at 0 in this mode. */}
-                      <button
-                        type="button"
-                        data-testid="kiosk-active-keep-open"
-                        disabled={mutationsBlocked}
-                        aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
-                        onClick={() => {
-                          setCompleteError(null);
-                          setView({ name: 'complete', job: activeJob, mode: 'leave_open' });
-                        }}
-                        className="h-12 rounded-[4px] border border-fd-line font-mono text-[12px] font-semibold uppercase tracking-[0.1em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Clock out · keep open
-                      </button>
-                    </div>
+                    )}
                   </>
                 ) : (
                   <div className="flex min-h-32 flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
@@ -2003,7 +2139,7 @@ export default function OperatorKiosk() {
                         ? confirmStartBlock.reason
                         : undefined
                   }
-                  onClick={() => void handleClockIn(view.item)}
+                  onClick={() => requestClockIn(view.item)}
                   className="min-h-16 rounded-[4px] bg-fd-green font-mono text-xl font-bold uppercase tracking-[0.08em] text-[#04140b] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {!online
@@ -2298,6 +2434,63 @@ export default function OperatorKiosk() {
             </div>
           </div>
         </KioskModal>
+      )}
+
+      {logoutConfirm && (
+        <KioskChoiceDialog
+          id="kiosk-logout-confirm"
+          title="Still clocked in"
+          message={`You are still clocked in to ${stationOpenJobsLabel}.\n\nLogging out does not clock you out.`}
+          first={{
+            label: 'Clock out first',
+            testId: 'kiosk-logout-clock-out-first',
+            onSelect: () => {
+              const job = stationOpenJobs[0];
+              setLogoutConfirm(false);
+              if (!job) return;
+              setCompleteError(null);
+              setView({ name: 'complete', job, mode: 'leave_open' });
+            },
+          }}
+          second={{
+            label: 'Stay clocked in & log out',
+            testId: 'kiosk-logout-stay-clocked-in',
+            onSelect: () => {
+              setLogoutConfirm(false);
+              handleIdleLogout();
+            },
+          }}
+          onClose={() => setLogoutConfirm(false)}
+        />
+      )}
+
+      {clockInConflict && (
+        <KioskChoiceDialog
+          id="kiosk-single-job-confirm"
+          title={singleJobConflictDialog(clockInConflict.job).title}
+          message={singleJobConflictDialog(clockInConflict.job).message}
+          disabled={mutationsBlocked}
+          first={{
+            label: 'Clock out first',
+            testId: 'kiosk-single-job-clock-out-first',
+            onSelect: () => {
+              const { job } = clockInConflict;
+              setClockInConflict(null);
+              setCompleteError(null);
+              setView({ name: 'complete', job, mode: 'leave_open' });
+            },
+          }}
+          second={{
+            label: 'Keep both',
+            testId: 'kiosk-single-job-keep-both',
+            onSelect: () => {
+              const { item } = clockInConflict;
+              setClockInConflict(null);
+              void handleClockIn(item);
+            },
+          }}
+          onClose={() => setClockInConflict(null)}
+        />
       )}
 
       {dismissing && (

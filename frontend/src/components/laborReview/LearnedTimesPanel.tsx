@@ -1,0 +1,346 @@
+/**
+ * LearnedTimesPanel — Labor Review's "Learned times" tab: the standards Labor AI has
+ * learned from completed operations with clean clock-ins (`GET /labor-ai/standards`,
+ * labor-review roles, pure read, server-paged, newest sample first).
+ *
+ * Every number here is a learned statistic with its sample count beside it: "Typical"
+ * is the shrunk centre per unit, "Usual range" the predictive band, "Confidence" a
+ * display-only figure (no gate reads it). Filters live in URL params (prefixed `std_`
+ * so they never collide with the Review tab's) and the search box is debounced.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { AcademicCapIcon } from '@heroicons/react/24/outline';
+import api from '../../services/api';
+import { DataTable, type DataTableColumn } from '../ui';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { apiErrorDetail } from '../../utils/apiError';
+import { formatCentralDateTime } from '../../utils/centralTime';
+import type { WorkCenter } from '../../types';
+import {
+  LABOR_STANDARD_KEY_KINDS,
+  type LaborStandardKeyKind,
+  type LaborStandardsListParams,
+  type LaborStandardsListResponse,
+  type LaborTimeStandard,
+} from '../../types/laborAi';
+
+export const LEARNED_TIMES_PAGE_SIZE = 50;
+const SEARCH_MAX = 100;
+
+export const KEY_KIND_LABELS: Record<LaborStandardKeyKind, string> = {
+  laser_program: 'Laser program',
+  laser_file: 'Laser file',
+  laser_sheet_wc: 'Laser sheet',
+  laser_wc: 'Laser machine',
+  part_op_wc: 'Part · operation · machine',
+  part_op: 'Part · operation',
+  work_center: 'Work center entries',
+};
+
+const isKeyKind = (value: string | null): value is LaborStandardKeyKind =>
+  !!value && (LABOR_STANDARD_KEY_KINDS as readonly string[]).includes(value);
+
+const positiveInt = (value: string | null): number | undefined => {
+  if (!value) return undefined;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+};
+
+/** Read the standards query from the URL (the `std_` params). Malformed values are dropped. */
+export function standardsParamsFromSearch(search: URLSearchParams): LaborStandardsListParams {
+  const params: LaborStandardsListParams = { page_size: LEARNED_TIMES_PAGE_SIZE };
+  const kind = search.get('std_kind');
+  if (isKeyKind(kind)) params.key_kind = kind;
+  const wc = positiveInt(search.get('std_wc'));
+  if (wc) params.work_center_id = wc;
+  const q = (search.get('std_q') ?? '').trim().slice(0, SEARCH_MAX);
+  if (q) params.q = q;
+  const minJobs = positiveInt(search.get('std_min'));
+  if (minJobs) params.min_jobs = minJobs;
+  params.page = positiveInt(search.get('std_page')) ?? 1;
+  return params;
+}
+
+/**
+ * Hours per unit as a reader expects it: minutes under an hour ("2.6 min/sheet"),
+ * hours otherwise ("1.25 h/unit"). `unit` is the standard's own unit word.
+ */
+export function formatPerUnit(hours: number | null | undefined, unit: string): string {
+  if (hours == null || !Number.isFinite(hours)) return '—';
+  const minutes = hours * 60;
+  if (minutes < 60) return `${minutes.toFixed(minutes < 10 ? 1 : 0)} min/${unit}`;
+  return `${hours.toFixed(2)} h/${unit}`;
+}
+
+const hoursText = (hours: number | null | undefined) =>
+  hours == null || !Number.isFinite(hours)
+    ? '—'
+    : hours < 1
+      ? `${Math.round(hours * 60)} min`
+      : `${hours.toFixed(2)} h`;
+
+/** "Typical" for a row: per-unit rate, or entry length for the work-center kind. */
+function typicalText(row: LaborTimeStandard): string {
+  if (row.key_kind === 'work_center')
+    return row.entry_hours_median != null ? `${hoursText(row.entry_hours_median)}/entry` : '—';
+  return formatPerUnit(row.hours_per_unit, row.unit);
+}
+
+function rangeText(row: LaborTimeStandard): string {
+  if (row.key_kind === 'work_center') {
+    return row.entry_hours_p90 != null ? `up to ${hoursText(row.entry_hours_p90)} (p90)` : '—';
+  }
+  if (row.band_low_per_unit == null || row.band_high_per_unit == null) return '—';
+  return `${formatPerUnit(row.band_low_per_unit, row.unit)} – ${formatPerUnit(row.band_high_per_unit, row.unit)}`;
+}
+
+function setupText(row: LaborTimeStandard): string {
+  // Setup is only used once at least two jobs carried a setup entry.
+  if (row.setup_hours_median == null || row.n_setup_jobs < 2) return '—';
+  return `${hoursText(row.setup_hours_median)} (${row.n_setup_jobs} jobs)`;
+}
+
+export interface LearnedTimesPanelProps {
+  workCenters: WorkCenter[];
+}
+
+export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const query = useMemo(() => standardsParamsFromSearch(searchParams), [searchParams]);
+  const queryKey = JSON.stringify(query);
+
+  const [data, setData] = useState<LaborStandardsListResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const requestSeq = useRef(0);
+
+  // The search box is local state; only its debounced value reaches the URL (and the server).
+  const [search, setSearch] = useState(query.q ?? '');
+  const debouncedSearch = useDebouncedValue(search, 300);
+
+  const updateParams = useCallback(
+    (changes: Record<string, string | null>) => {
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          Object.entries(changes).forEach(([key, value]) => {
+            if (value === null || value === '') next.delete(key);
+            else next.set(key, value);
+          });
+          if (!('std_page' in changes)) next.delete('std_page');
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
+  // The URL's search is read through a ref: re-running this effect when the URL
+  // changes (a page turn, another filter) would fight the box the person is typing in.
+  const urlSearchRef = useRef(query.q ?? '');
+  urlSearchRef.current = query.q ?? '';
+  useEffect(() => {
+    const trimmed = debouncedSearch.trim().slice(0, SEARCH_MAX);
+    if (trimmed === urlSearchRef.current) return;
+    updateParams({ std_q: trimmed || null });
+  }, [debouncedSearch, updateParams]);
+
+  const load = useCallback(async (params: LaborStandardsListParams) => {
+    const seq = ++requestSeq.current;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const response = await api.listLaborStandards(params);
+      if (seq !== requestSeq.current) return;
+      setData(response);
+    } catch (err) {
+      if (seq !== requestSeq.current) return;
+      setLoadError(apiErrorDetail(err, 'Could not load learned times.'));
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(JSON.parse(queryKey) as LaborStandardsListParams);
+  }, [load, queryKey]);
+
+  const workCenterName = useCallback(
+    (row: LaborTimeStandard) =>
+      row.work_center_name ?? workCenters.find(wc => wc.id === row.work_center_id)?.name ?? null,
+    [workCenters]
+  );
+
+  const columns = useMemo<Array<DataTableColumn<LaborTimeStandard>>>(
+    () => [
+      {
+        key: 'kind',
+        header: 'Kind',
+        sortable: false,
+        accessor: row => (isKeyKind(row.key_kind) ? KEY_KIND_LABELS[row.key_kind] : row.key_kind),
+      },
+      {
+        key: 'label',
+        header: 'What',
+        sortable: false,
+        accessor: row => row.label,
+        render: row => <span className="font-medium text-slate-200">{row.label}</span>,
+      },
+      {
+        key: 'work_center',
+        header: 'Work center',
+        sortable: false,
+        accessor: row => workCenterName(row) ?? '',
+        render: row => workCenterName(row) ?? <span className="text-slate-500">—</span>,
+      },
+      {
+        key: 'jobs',
+        header: 'Jobs',
+        align: 'right',
+        sortable: false,
+        accessor: row => row.n_jobs,
+        render: row => (
+          <span className="tabular-nums">
+            {row.key_kind === 'work_center' ? row.n_entries : row.n_jobs}
+            {row.inconsistent && (
+              <span
+                className="ml-1 rounded-sm border border-fd-amber/50 px-1 text-[10px] text-amber-200"
+                title="Few samples that disagree by more than 2×; Labor AI uses the smaller ones."
+              >
+                mixed
+              </span>
+            )}
+          </span>
+        ),
+      },
+      { key: 'typical', header: 'Typical', sortable: false, accessor: row => typicalText(row) },
+      { key: 'range', header: 'Usual range', sortable: false, accessor: row => rangeText(row) },
+      { key: 'setup', header: 'Setup', sortable: false, accessor: row => setupText(row) },
+      {
+        key: 'confidence',
+        header: 'Confidence',
+        align: 'right',
+        sortable: false,
+        accessor: row => (Number.isFinite(row.confidence) ? `${Math.round(row.confidence * 100)}%` : '—'),
+      },
+      {
+        key: 'last_seen',
+        header: 'Last seen',
+        sortable: false,
+        className: 'whitespace-nowrap',
+        accessor: row => (row.last_sample_at ? formatCentralDateTime(row.last_sample_at) : '—'),
+      },
+    ],
+    [workCenterName]
+  );
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-slate-400">
+        What Labor AI has learned from completed operations with clean clock-ins. Every figure shows how many jobs it
+        came from; Labor AI fills blank estimates and checks entries only once a time has enough history.
+      </p>
+      <div className="rounded-sm border border-fd-line bg-fd-panel p-3">
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="std-search" className="label">
+              Search
+            </label>
+            <input
+              id="std-search"
+              type="search"
+              className="input"
+              maxLength={SEARCH_MAX}
+              placeholder="CNC number, part, material…"
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+            />
+          </div>
+          <div>
+            <label htmlFor="std-kind" className="label">
+              Kind
+            </label>
+            <select
+              id="std-kind"
+              className="input"
+              value={query.key_kind ?? ''}
+              onChange={event => updateParams({ std_kind: event.target.value || null })}
+            >
+              <option value="">All kinds</option>
+              {LABOR_STANDARD_KEY_KINDS.map(kind => (
+                <option key={kind} value={kind}>
+                  {KEY_KIND_LABELS[kind]}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="std-wc" className="label">
+              Work center
+            </label>
+            <select
+              id="std-wc"
+              className="input"
+              value={query.work_center_id ?? ''}
+              onChange={event => updateParams({ std_wc: event.target.value || null })}
+            >
+              <option value="">All work centers</option>
+              {workCenters.map(wc => (
+                <option key={wc.id} value={wc.id}>
+                  {wc.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="std-min" className="label">
+              At least (jobs)
+            </label>
+            <select
+              id="std-min"
+              className="input"
+              value={query.min_jobs ?? ''}
+              onChange={event => updateParams({ std_min: event.target.value || null })}
+            >
+              <option value="">Any</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="5">5</option>
+              <option value="10">10</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <DataTable<LaborTimeStandard>
+        columns={columns}
+        data={data?.items ?? []}
+        rowKey={row => row.id}
+        loading={loading && !data}
+        error={loadError ?? false}
+        onRetry={() => void load(query)}
+        dense
+        serverPagination={{
+          loading,
+          page: query.page ?? 1,
+          pageSize: LEARNED_TIMES_PAGE_SIZE,
+          hasNext: data?.has_next ?? false,
+          onPageChange: page => updateParams({ std_page: page > 1 ? String(page) : null }),
+        }}
+        toolbarStart={
+          <span className="text-xs tabular-nums text-slate-400">
+            {data ? `${data.total} learned ${data.total === 1 ? 'time' : 'times'}` : ''}
+          </span>
+        }
+        empty={{
+          icon: AcademicCapIcon,
+          title: 'Nothing learned yet — Labor AI needs completed operations with clean clock-ins.',
+          description: 'Learned times appear after the nightly learn (or an Admin’s Run now in Admin → Labor AI).',
+        }}
+      />
+    </div>
+  );
+}
+
+export default LearnedTimesPanel;

@@ -219,6 +219,19 @@ import type {
   SetClockOutResponse,
   TimeEntryApprovalResult,
 } from '../types/laborReview';
+import type {
+  BulkApproveItem,
+  BulkApproveResponse,
+  ClockPromptAnswerResponse,
+  ClockPromptAnswerValue,
+  LaborAiPreview,
+  LaborAiRunResponse,
+  LaborAiSettingsResponse,
+  LaborAiSettingsUpdate,
+  LaborAiSummary,
+  LaborStandardsListParams,
+  LaborStandardsListResponse,
+} from '../types/laborAi';
 import type { HankCapabilities, HankTask, HankTaskCreate, HankTaskCommand, HankTaskList } from '../types/hankTasks';
 import type { HankWatchCreate } from '../types/hankWatches';
 import type { HankPreferencesCommand, HankPreferencesResponse, HankPreferencesUpdate } from '../types/hankPreferences';
@@ -2458,6 +2471,7 @@ class ApiService {
       version === undefined ? undefined : { version }
     );
     this.invalidateCache('/shop-floor/time-entries');
+    this.invalidateCache('/labor-ai');
     return response.data;
   }
 
@@ -2468,6 +2482,7 @@ class ApiService {
       version === undefined ? undefined : { version }
     );
     this.invalidateCache('/shop-floor/time-entries');
+    this.invalidateCache('/labor-ai');
     return response.data;
   }
 
@@ -2482,7 +2497,78 @@ class ApiService {
       data
     );
     this.invalidateCache('/shop-floor/time-entries');
+    this.invalidateCache('/labor-ai');
     this.invalidateDashboardCache();
+    return response.data;
+  }
+
+  /**
+   * POST /shop-floor/time-entries/bulk-approve — approve up to 200 CLOSED entries as the
+   * signed-in person, each item in its own transaction with its own version check. Always
+   * 200: read each result's `outcome` (own entries, stale versions and open clocks come
+   * back `refused` with the server's `detail`). Admin / Manager / Supervisor / Quality.
+   */
+  async bulkApproveTimeEntries(items: BulkApproveItem[]): Promise<BulkApproveResponse> {
+    const response = await this.api.post<BulkApproveResponse>('/shop-floor/time-entries/bulk-approve', { items });
+    this.invalidateCache('/shop-floor/time-entries');
+    this.invalidateCache('/labor-ai');
+    return response.data;
+  }
+
+  /**
+   * POST /shop-floor/clock-prompts/{time_entry_id}/answer — the operator's own answer to a
+   * clock prompt ("still working" / "I already stopped"). Never sets a clock-out time.
+   */
+  async answerClockPrompt(timeEntryId: number, answer: ClockPromptAnswerValue): Promise<ClockPromptAnswerResponse> {
+    const response = await this.api.post<ClockPromptAnswerResponse>(
+      `/shop-floor/clock-prompts/${timeEntryId}/answer`,
+      { answer }
+    );
+    this.invalidateCache('/shop-floor/my-active-job');
+    this.invalidateCache('/shop-floor/time-entries');
+    return response.data;
+  }
+
+  // --- Labor AI (/labor-ai) ---------------------------------------------------
+
+  /** GET /labor-ai/settings — settings (version 0 = defaults), state and cron names. Labor-review roles. */
+  async getLaborAiSettings(): Promise<LaborAiSettingsResponse> {
+    const response = await this.api.get<LaborAiSettingsResponse>('/labor-ai/settings');
+    return response.data;
+  }
+
+  /** PUT /labor-ai/settings — Admin, signed in. CAS on `version` (409 stale), 422 range, 503 audit. */
+  async updateLaborAiSettings(data: LaborAiSettingsUpdate): Promise<LaborAiSettingsResponse> {
+    const response = await this.api.put<LaborAiSettingsResponse>('/labor-ai/settings', data);
+    this.invalidateCache('/labor-ai');
+    this.invalidateCache('/shop-floor/time-entries');
+    return response.data;
+  }
+
+  /** GET /labor-ai/preview — what Labor AI would do right now (pure read). Admin / Manager. */
+  async getLaborAiPreview(): Promise<LaborAiPreview> {
+    const response = await this.api.get<LaborAiPreview>('/labor-ai/preview');
+    return response.data;
+  }
+
+  /** POST /labor-ai/run — Admin: learn, fill, sweep now (alerts skipped). 409 while a run holds the lease. */
+  async runLaborAi(): Promise<LaborAiRunResponse> {
+    const response = await this.api.post<LaborAiRunResponse>('/labor-ai/run');
+    this.invalidateCache('/labor-ai');
+    this.invalidateCache('/shop-floor/time-entries');
+    this.invalidateCache('/work-orders');
+    return response.data;
+  }
+
+  /** GET /labor-ai/summary — the Labor Review header counts. Labor-review roles. */
+  async getLaborAiSummary(): Promise<LaborAiSummary> {
+    const response = await this.api.get<LaborAiSummary>('/labor-ai/summary');
+    return response.data;
+  }
+
+  /** GET /labor-ai/standards — learned times, server-paged (newest sample first). */
+  async listLaborStandards(params: LaborStandardsListParams = {}): Promise<LaborStandardsListResponse> {
+    const response = await this.api.get<LaborStandardsListResponse>('/labor-ai/standards', { params });
     return response.data;
   }
 
