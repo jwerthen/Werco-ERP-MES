@@ -12,10 +12,11 @@ CI/CD worker upload path is active (verified 2026-09-08). The original cutover a
 below is historical; it does not establish current cron settings. Each worker release
 requires the identity gate in [§6](#shared-worker-release-verification).
 
-**Hank follow-up rollout:** the current worker declares **15** crons. Production
+**Hank follow-up rollout:** the current worker declares **18** crons (15 before the three Labor AI
+crons of 2026-12-05). Production
 previously selected `none` after quote-nesting retirement. Enable Hank with the exact
 allowlist **`WORKER_CRON_JOBS=check_hank_watches_job`**; it keeps every unrelated
-schedule disabled (14 of 15 suppressed). Deploy matching API/worker/frontend releases and verify the
+schedule disabled (17 of 18 suppressed; 14 of 15 before Labor AI). Deploy matching API/worker/frontend releases and verify the
 selected cron plus active release/heartbeat. See [the current rollout procedure](
 WORKER_DEPLOYMENT_RUNBOOK.md#current-hank-follow-up-release-procedure).
 
@@ -23,7 +24,8 @@ WORKER_DEPLOYMENT_RUNBOOK.md#current-hank-follow-up-release-procedure).
 (daily at 06:15 shop time, America/Chicago), sends `maintenance.due` /
 `maintenance.overdue`, in-app only. An allowlist does not pick up a
 new cron, so a worker on the Hank-only allowlist above never runs it: the owner adds it,
-**`WORKER_CRON_JOBS=check_hank_watches_job,check_maintenance_due_job`** (13 of 15 suppressed). The
+**`WORKER_CRON_JOBS=check_hank_watches_job,check_maintenance_due_job`** (16 of 18 suppressed; 13 of
+15 before Labor AI). The
 current production value is **not verified** here; read it on `werco-worker` → Variables first and
 add the job to whatever it holds (a `none` value means no cron runs at all; an `all` or `-` exclusion
 value already includes it). See [the release procedure](
@@ -208,6 +210,9 @@ table, this table wins.
 | `aggregate_ai_learning_job` | 05:30 daily | Writes recommend-only `AIRecommendation` rows (incl. low-stock ones, now on the one low-stock rule) and `work_order_blocker_escalated` events; never applies anything, no LLM call. | **Not reviewed in this change** | Review the recommendation volume before arming. |
 | `cleanup_old_logs_job` | Mon 02:00 (`weekday=0` is Monday in arq) | Physically deletes completed jobs, notification logs and read notifications older than 90 days. Never audit logs. | **After an owner decision** | Confirm the 90-day windows. |
 | `archive_aged_audit_logs_job` | 1st of month 03:00 | Exports aged audit rows to NDJSON in `AUDIT_ARCHIVE_DIR`; never deletes. | **No** | A durable volume or object storage for `AUDIT_ARCHIVE_DIR` (see §8). |
+| `learn_labor_standards_job` | 01:45 daily | Labor AI ([`LABOR_AI.md`](LABOR_AI.md)): replaces each company's learned `labor_time_standards` cache, then fills BLANK operation estimates (never a person's), each fill with a required audit row. No message to anyone, no LLM call. | **Yes** | Migration 137. |
+| `labor_ai_sweep_job` | :02 / :17 / :32 / :47 | Labor AI: assesses open labor clocks (any age) and recent unapproved entries. In shadow (the default) it records shadow decisions and changes no entry; with automatic approve / close turned on by an Admin it approves and closes as the Labor AI system actor (required audit). Sends the in-app `labor.clocks_open_after_shift` digest to Supervisors / Managers (one per past shift still holding open clocks — old ones included on the first pass) and, while auto-close is on and the breaker trips, the `labor_ai.paused` email to Admins / Managers. | **Yes** (automation stays off until an Admin turns it on) | Migration 137. Count today's open labor clocks: each past shift still holding one gets a digest on the first pass. |
+| `labor_ai_daily_summary_job` | 06:20 daily | Labor AI: one `labor_ai.daily_summary` per Supervisor / Manager per company (in-app + email) for the previous production day; skipped when every count is zero. | **Yes** | Migration 137. |
 | `run_mrp_review_job` | 06:00 daily | MRP in **REVIEW mode only**: a new `MRPRun` per company and `mrp.review_needed` to Managers when it has actions. **Creates no purchase order and no work order** -- a guard test fails if any cron path constructs either. Replaced `run_mrp_auto_draft_job` (2026-11-23); a `WORKER_CRON_JOBS` value naming the old job now refuses to boot. | **Not yet** | Review state carrying over between runs (plan mrp/6 step 2) -- today "reviewed" marks and inbox items reset with each morning's run -- and the MRP demand / netting fixes, or the morning list is wrong. (06:00 is shop time: the zone is pinned in code, so `TZ` does not move it.) |
 
 Hank checks run through `asyncio.to_thread`; their database sessions are created and
@@ -276,7 +281,7 @@ case/whitespace rules: `docs/ENVIRONMENT_VARIABLES.md` → Background worker (AR
 > **The `SUPPRESSED` log line reads correctly for either shape.** It diffs the registered
 > crons against `ALL_CRON_JOBS` by object identity, and the denylist path filters that same
 > list rather than rebuilding it, so what it prints is exact:
-> `ARQ worker cron: 1 of 15 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job`
+> `ARQ worker cron: 1 of 18 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job`
 
 ---
 
@@ -469,7 +474,7 @@ With `WORKER_CRON_JOBS=none`, enable the deploy and watch the log. You should se
 ```
 ARQ worker starting up (environment=production, release=<sha>)
 ARQ worker Redis: redis://<host>:6379/0 [source=REDIS_URL, auth=password] | queue=arq:queue
-ARQ worker cron: 15 of 15 cron jobs SUPPRESSED by WORKER_CRON_JOBS='none': ...
+ARQ worker cron: 18 of 18 cron jobs SUPPRESSED by WORKER_CRON_JOBS='none': ...
 ARQ worker cron: none armed; draining enqueue-driven jobs only
 ARQ worker ready (27 job functions registered)
 ```

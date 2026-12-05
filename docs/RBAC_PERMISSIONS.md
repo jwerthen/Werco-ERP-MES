@@ -156,7 +156,7 @@ the routes refuse API tokens too, and reading a user's PIN state or the policy s
 [Users](#users). So are the two document-access writes
 (`POST /documents/{id}/access-level` and `PUT /users/{id}/export-authorization`, migration `131`):
 an agent on a person's JWT must not lower an export-controlled drawing or grant export access. The
-access review stays a tool; see [Documents](#documents). Bulk release (`POST /work-orders/bulk-release`) is excluded as well, so an
+access review stays a tool; see [Documents](#documents). The Labor AI writes are excluded too (Labor AI, 2026-12-05): the settings write and Run now (`PUT /labor-ai/settings`, `POST /labor-ai/run`, `catalog.LABOR_AI_OPERATIONS`), the clock-prompt answer (`catalog.CLOCK_PROMPT_OPERATIONS`) and bulk approve (added to `catalog.LABOR_JUDGMENT_OPERATIONS` beside approve, unapprove and set-clock-out); every route refuses API tokens too, and the Labor AI reads stay tools — see [Labor AI](#labor-ai). Bulk release (`POST /work-orders/bulk-release`) is excluded as well, so an
 agent releases one job per call; unlike those, the route itself has no API-token refusal — see
 [Work Orders](#work-orders). An agent on an API token
 also gets a 403 the same person would not get in the UI when it tries to mark an AI action card
@@ -202,7 +202,9 @@ rulings), the self-service password change of 2026-11-23 (a person changes their
 their own session; its design, not an owner ruling), and the shipping/2 change of 2026-11-23
 (accepting open quality items at ship and issuing a Certificate of Conformance are a named person's
 conformance judgment), and the owner's decision of 2026-11-25 (changing a released work order's routing
-needs a person's typed reason).
+needs a person's typed reason), and the Labor AI build of 2026-12-05 (owner rulings 2026-12-05: bulk
+approve is the same labor judgment, the Labor AI settings and Run now are an Admin's decision, and a
+clock-prompt answer is the operator's own word).
 This section is the **one list** of those credential rules — what refuses a credential,
 what is deliberately left open (and who decided each), and what is deliberately not refused —
 across the AI governance (ruling 3), floor-gates (ruling 2) and short-count (ruling 1) changes;
@@ -264,8 +266,10 @@ Recommendations):
 | **Granting or revoking a user's export authorization** — `PUT /users/{id}/export-authorization`, the only thing that opens an `export_controlled` document. Refused before anything is read. Not an MCP tool (`catalog.DOCUMENT_ACCESS_OPERATIONS`): an agent on a person's JWT must not grant export access, its own user's included. Reading a user's authorization (the user record) stays open | `is_api_token_credential`, inline at the top of the route (after the Admin role gate) | **403** `API_TOKEN_EXPORT_AUTHORIZATION` (`Export authorization is granted or revoked by an Admin signed in to the app, not an API token: deciding who may open export-controlled documents is a person's judgment.`) — any token, whatever its role or scope | The same 2026-11-19 design decision; not an owner ruling |
 | **Changing your own password** — `POST /users/change-password` (any signed-in person, My Settings → Password). Refused before the body's passwords are read. Not an MCP tool (`catalog.PASSWORD_OPERATIONS`, part of `EXCLUDED_OPERATIONS`): an agent on a person's own JWT must not change that person's password. The change, its `password_changed_at` stamp and the `PASSWORD_CHANGE` audit row are one transaction — the audit row is **required** evidence (**503**, nothing saved). It does not end the person's other signed-in sessions (refresh does not read `password_changed_at`; they last until sign-out or the 7-day idle window) | `is_interactive_person`, inline at the top of the route | **403** `PASSWORD_CHANGE_PEOPLE_ONLY` (`Your password is changed by you, signed in to the app: an API token or a shop-floor badge or station token cannot change a password.`) — every API token whatever its role or scope, and every crew-station badge or station token | The self-service password change's design (2026-11-23); not an owner ruling |
 | **Signing off an in-process inspection** — `POST /shop-floor/operations/{operation_id}/inspection`, the only writer of `WorkOrderOperation.inspection_complete` (the generic `PUT /work-orders/operations/{id}` refuses the field **422**). It records that an inspection was performed, under the signer's name, as a **required** `MARK_OPERATION_INSPECTED` audit row (**503**, nothing signed, when it cannot be written). Refused after the role gate and before the operation is read, so a token cannot probe whether an id exists. Not an MCP tool (`catalog.INSPECTION_SIGN_OFF_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so a person's own JWT cannot reach it through an agent either. A crew-station badge token, which passes `is_api_token_credential`, is refused **403** by the kiosk path fence instead (`deps._is_kiosk_scope_allowed_path`), as labor approval is, whatever badge was scanned. The operation reads carrying `requires_inspection` / `inspection_complete` / `inspection_type` stay open | `is_api_token_credential`, inline at the top of the route (after the role gate) | **403** `API_TOKEN_INSPECTION_SIGN_OFF` (`An inspection is signed off by a person signed in to the app, not an API token: recording that an inspection was performed is a person's judgment.`) — any token, whatever its role or scope (a read-only or AI-external token meets its own gate's 403 first) | The inspection sign-off change (2026-11-23): the improvement plan's recommended default, matching the FAI final disposition; not an owner ruling. Fencing the badge token off is the same change's review follow-up |
-| **Approving labor, clearing an approval, and setting another person's clock-out** — `POST /shop-floor/time-entries/{id}/approve`, `POST /shop-floor/time-entries/{id}/unapprove` and `POST /shop-floor/time-entries/{id}/set-clock-out` (Labor Review). Refused before the entry is read. None of the three is an MCP tool (`catalog.LABOR_JUDGMENT_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so a person's own JWT cannot reach them through an agent either; the list read `GET /shop-floor/time-entries` stays a tool. A **crew-station badge token is refused too** — the kiosk path fence denies the whole `/shop-floor/time-entries` subtree (`deps.KIOSK_TOKEN_DENIED_PREFIXES`), and each route re-checks the token scope | `is_api_token_credential`, then the kiosk scope, in `shop_floor._refuse_labor_judgment_credential` | **403** `LABOR_JUDGMENT_API_TOKEN_DETAIL` (`Approving labor, clearing an approval and setting a clock-out are a person's judgment: an API token cannot do them. Sign in to the app.`) — any token, whatever its role or scope; a badge token gets the path fence's 403 | Labor Review build (2026-11-23), applying the plan's recommended answer to the open owner question (labor_review/2: an API token may not approve or unapprove labor) and the recommended default for the unanswered decision D5 (the clock-out verb is for Admin / Manager / Supervisor signed in as themselves); not an owner ruling |
-| **Changing a released work order's routing** — `POST /work-orders/operations/{id}/skip`, `POST /work-orders/operations/{id}/unskip` and `POST /work-orders/{id}/operations/resequence` on any work order, and — on a work order that is no longer a DRAFT — `POST /work-orders/{id}/operations` (add a step) and a `PUT /work-orders/operations/{id}` that changes a step's content (`name`, `description`, `setup_instructions`, `run_instructions`, `setup_time_hours`, `run_time_hours`, `run_time_per_piece`, `requires_inspection`, `inspection_type`). Refused before any write. Each person's change carries a typed reason as required audit evidence (**503**, nothing saved, when it cannot be written). None of them is an agent action, even on a person's own JWT: skip, unskip and resequence are not MCP tools (`catalog.ROUTING_CHANGE_OPERATIONS` in `EXCLUDED_OPERATIONS`), the `add_operation` tool refuses **409** a work order that is not a DRAFT, and `work_orders_update_operation` takes no `change_reason` (`catalog.WITHHELD_BODY_FIELDS`), so its content edits on a released job get the route's **422**. A crew-station badge token never reaches these routes (its path fence keeps it on the shop floor) | `is_api_token_credential` (`routing_change_service.refuse_api_token`; inline in `update_operation` for the content fields, `ROUTING_CONTENT_FIELDS`) | **403** `API_TOKEN_ROUTING_CHANGE` (`Changing a released work order's routing (skipping, restoring, adding, reordering or editing a step) is a person's judgment and needs their reason: do it signed in to the app, not with an API token.`) | Owner decision 2026-11-25: every routing change on a non-DRAFT work order needs a person's typed reason |
+| **Approving labor, clearing an approval, and setting another person's clock-out** — `POST /shop-floor/time-entries/{id}/approve`, `POST /shop-floor/time-entries/{id}/unapprove`, `POST /shop-floor/time-entries/{id}/set-clock-out` (Labor Review) and, since Labor AI (2026-12-05), `POST /shop-floor/time-entries/bulk-approve` (the same approval, up to 200 entries per call). Refused before the entry is read. None of the four is an MCP tool (`catalog.LABOR_JUDGMENT_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so a person's own JWT cannot reach them through an agent either; the list read `GET /shop-floor/time-entries` stays a tool. A **crew-station badge token is refused too** — the kiosk path fence denies the whole `/shop-floor/time-entries` subtree (`deps.KIOSK_TOKEN_DENIED_PREFIXES`), and each route re-checks the token scope | `is_api_token_credential`, then the kiosk scope, in `shop_floor._refuse_labor_judgment_credential` | **403** `LABOR_JUDGMENT_API_TOKEN_DETAIL` (`Approving labor, clearing an approval and setting a clock-out are a person's judgment: an API token cannot do them. Sign in to the app.`) — any token, whatever its role or scope; a badge token gets the path fence's 403 | Labor Review build (2026-11-23), applying the plan's recommended answer to the open owner question (labor_review/2: an API token may not approve or unapprove labor) and the recommended default for the unanswered decision D5 (the clock-out verb is for Admin / Manager / Supervisor signed in as themselves); not an owner ruling |
+| **Changing a released work order's routing** — `POST /work-orders/operations/{id}/skip`, `POST /work-orders/operations/{id}/unskip` and `POST /work-orders/{id}/operations/resequence` on any work order, and — on a work order that is no longer a DRAFT — `POST /work-orders/{id}/operations` (add a step) and a `PUT /work-orders/operations/{id}` that changes a step's content (`name`, `description`, `setup_instructions`, `run_instructions`, `setup_time_hours`, `run_time_hours`, `run_time_per_piece`, `requires_inspection`, `inspection_type`). Refused before any write. Each person's change carries a typed reason as required audit evidence (**503**, nothing saved, when it cannot be written). None of them is an agent action, even on a person's own JWT: skip, unskip and resequence are not MCP tools (`catalog.ROUTING_CHANGE_OPERATIONS` in `EXCLUDED_OPERATIONS`), the `add_operation` tool refuses **409** a work order that is not a DRAFT, and `work_orders_update_operation` takes no `change_reason` (`catalog.WITHHELD_BODY_FIELDS`), so its content edits on a released job get the route's **422**. A crew-station badge token never reaches these routes (its path fence keeps it on the shop floor) | `is_api_token_credential` (`routing_change_service.refuse_api_token`; inline in `update_operation` for the content fields, `ROUTING_CONTENT_FIELDS`) | **403** `API_TOKEN_ROUTING_CHANGE` (`Changing a released work order's routing (skipping, restoring, adding, reordering or editing a step) is a person's judgment and needs their reason: do it signed in to the app, not with an API token.`) | Owner decision 2026-11-25: every routing change on a non-DRAFT work order needs a person's typed reason. Named exception: Labor AI's fill of a blank estimate (owner ruling 2026-12-05 #3, see "Named routing-change exception" below) |
+| **Changing the Labor AI settings, and Labor AI Run now** — `PUT /labor-ai/settings` (what the Labor AI system actor may do to everyone's labor on its own: automatic approve / close, the single-job work centers, the grace and hold times) and `POST /labor-ai/run` (makes it learn, fill estimates and sweep immediately). Refused before anything is read or written. Neither is an MCP tool (`catalog.LABOR_AI_OPERATIONS`, part of `EXCLUDED_OPERATIONS`); the reads (`GET /labor-ai/settings`, `/preview`, `/summary`, `/standards`) stay tools. A kiosk badge never reaches `/labor-ai` (outside its path fence) | `is_api_token_credential` or not `is_interactive_person` (`labor_ai._refuse_non_person`) | **403** `API_TOKEN_LABOR_AI_SETTINGS` (`Changing the Labor AI settings is an Admin's decision: do it signed in to the app, not with an API token.`) — for Run now too | Owner rulings 2026-12-05 (Labor AI); the credential rule is the Labor AI build's design |
+| **Answering a clock prompt** — `POST /shop-floor/clock-prompts/{time_entry_id}/answer` ("still working" / "I already stopped" on the caller's **own** open clock; it tells Labor AI whether it may close the clock). Refused before any read of the entry. Not an MCP tool (`catalog.CLOCK_PROMPT_OPERATIONS`), so an agent on a person's own JWT cannot tell Labor AI that person already left. A **crew-station badge token is allowed**: the path is deliberately outside the kiosk-denied `/shop-floor/time-entries` subtree, and a badge is the operator standing at the station | `is_api_token_credential` (`clock_prompt_service.answer_clock_prompt`) | **403** `API_TOKEN_CLOCK_PROMPT` (`Answering a clock prompt is the operator's own answer: an API token cannot give it.`) | Labor AI build (2026-12-05), applying owner ruling 2 (reminders go to the operator's screens) |
 
 Deliberately **not** refused:
 
@@ -295,6 +299,36 @@ Deliberately **not** refused:
   planning allowance. Neither is refused. `tests/api/test_api_token_scrap_refusal.py` lists both as
   exempt with their reasons, and fails CI on any new scrap writer that is neither guarded nor
   listed.
+
+**Labor AI is a system actor, not a credential (owner ruling 2026-12-05 #1).** Labor AI — the
+deterministic learner in [LABOR_AI.md](LABOR_AI.md) — may **approve** closed labor and **close** a
+forgotten open clock on its own, once an Admin has turned automatic approve / close on in Admin →
+Labor AI (both default off, in shadow). This amends owner ruling 3 for **labor only**; the AI
+recommendation rows above are unchanged. It writes through the same single writers as the people's
+verbs (`labor_review_service.apply_time_entry_approval` / `apply_clock_out`), with required audit rows
+whose `user_id` is null and whose `extra_data.actor` is `"labor_ai"`. It **never** approves its own
+closes, the labor of anyone holding a labor-review role (Admin, Manager, Supervisor, Quality) or a
+platform admin / superuser, an entry a person unapproved, or an entry on a deleted work order; it
+never corrects a closed entry's times and never touches pieces, scrap, notes, type or source. No API
+token, badge or agent can invoke it: it runs only from the worker's sweep and an Admin's **Run now**
+(signed in, row above). Every automatic action is undone with the people's verbs (unapprove, set
+clock-out), and an unapproved entry is never re-approved by Labor AI (`approval_source = "revoked"`).
+
+**Named routing-change exception: learned estimates (owner ruling 2026-12-05 #3).** Changing
+`setup_time_hours` / `run_time_hours` on a non-DRAFT work order is a routing change that needs a
+person's typed reason and refuses API tokens (row above). Labor AI's estimate fill is the one named
+exception: the system actor fills a **blank** (all-zero) setup / run estimate from learned history,
+and refreshes an estimate **it** learned, on any operation that is not complete — released work
+orders included (laser nests are born released). It writes only zero → learned or learned → learned
+(never over a person's value; a person's later edit marks the operation `estimate_source = "manual"`
+for good), and every write carries a required `labor_ai_estimate_fill` / `labor_ai_estimate_refresh`
+audit row with its reason, basis and `routing_change_exception: "labor_ai_estimate_fill"`. It is not
+a credential path: no request field asks for it or chooses its values. It runs from the worker sweep,
+the nightly pass and Run now, and from two route hooks — after a laser nest package import and a
+manual nest add have written their own rows — as the system actor, filling only that request's new
+nest operations from learned history. Those two routes are open to whoever may import a nest, a full
+API token included (the MCP tools `import_laser_nest_package` / `add_laser_nest`), so such a token
+can **cause** a fill of its own new, blank nest operations, but cannot direct or edit one.
 
 The role gate still applies after the credential check: the person must hold a role that could
 apply the action. `hank_task_service.py` and its siblings carry older inline copies of the stricter
@@ -364,6 +398,8 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | Resolve / dismiss the blocker behind a hold | ✓ | ✓ | ✓ | | | | |
 | Approve labor (TimeEntry) | ✓ | ✓ | ✓ | | ✓ | | |
 | Labor Review list (`GET /shop-floor/time-entries`) | ✓ | ✓ | ✓ | | ✓ | | |
+| Bulk approve labor (`POST /shop-floor/time-entries/bulk-approve`, up to 200 entries; each item gets the single approve's refusals) | ✓ | ✓ | ✓ | | ✓ | | |
+| Answer a clock prompt on your **own** open job clock (`POST /shop-floor/clock-prompts/{time_entry_id}/answer`; a kiosk badge may, an API token may not) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Set another person's clock-out (`POST /shop-floor/time-entries/{id}/set-clock-out`) | ✓ | ✓ | ✓ | | | | |
 | View material ties | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Tie / edit / untie material | ✓ | ✓ | ✓ | | | | |
@@ -3672,6 +3708,37 @@ and writes an `EXPORT` audit row through `AuditService`:
 > Existing Superuser/Platform Admin role bypass behavior is unchanged. Submission creates a
 > released document, optionally linked to the current verified job when the user checks the
 > attachment box. Chat cannot invoke this write. No new role or permission is granted.
+
+### Labor AI
+
+| Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
+|------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
+| View the Labor AI settings, summary and learned standards (`GET /labor-ai/settings`, `/summary`, `/standards`) | ✓ | ✓ | ✓ | | ✓ | | |
+| Preview what automatic approve / close would do (`GET /labor-ai/preview`) | ✓ | ✓ | | | | | |
+| Change the Labor AI settings (`PUT /labor-ai/settings`) | ✓ | | | | | | |
+| Run now (`POST /labor-ai/run`) | ✓ | | | | | | |
+| Receive the open-clocks digest and the daily summary (in-app; the summary also by email) | | ✓ | ✓ | | | | |
+| Receive the "Labor AI paused" alert (in-app + email) | ✓ | ✓ | | | | | |
+
+> **Per-endpoint mapping (`/api/v1/labor-ai`, `app/api/endpoints/labor_ai.py`).** The three reads
+> are `require_role(LABOR_REVIEW_ROLES)` — the Labor Review set (Admin / Manager / Supervisor /
+> Quality); `GET /preview` is `require_role([ADMIN, MANAGER])`; `PUT /settings` and `POST /run` are
+> `require_role([ADMIN])` **and** refuse any API token or non-interactive credential **403**
+> `API_TOKEN_LABOR_AI_SETTINGS` (`labor_ai._refuse_non_person`). The settings write needs the
+> settings `version` (**409** on a stale one) and writes a **required** audit row (**503**, nothing
+> saved); Run now answers **409** while another run holds the company's lease. A kiosk badge never
+> reaches `/labor-ai` (outside its path fence). Superuser / Platform Admin bypass, as elsewhere.
+> Every read is tenant-scoped through `get_current_company_id`.
+>
+> **The two automatic verbs are not a role.** Approving and closing labor on its own is done by the
+> Labor AI system actor through the same single writers the people's verbs use — see
+> [Labor AI is a system actor](#credential-policy-for-judgment-writes) above (owner ruling
+> 2026-12-05 #1, amending ruling 3 for labor only) and [LABOR_AI.md](LABOR_AI.md). Bulk approve and
+> the clock-prompt answer are in the [Work Orders](#work-orders) table; the credential rules for
+> all four Labor AI-related writes are rows in
+> [Credential policy for judgment writes](#credential-policy-for-judgment-writes). Supervisor
+> alerts go to the roles in the last two rows through the notification catalog (no SMS) — see
+> [NOTIFICATIONS.md → Labor AI alerts](NOTIFICATIONS.md#labor-ai-alerts).
 
 ### Visitor Logs
 

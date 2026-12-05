@@ -172,7 +172,8 @@ the emitted `OperationalEvent.event_type` strings that map to this key.
   related_id, user_id)` exists** — the digest still accrues. Recurring in PR 1: `wo.late`, `stock.low`,
   `calibration.due`, `quote.expiring`, `cert.expiring`, `maintenance.overdue`. Added since:
   `dispatch.changed` (Dispatch v2), keyed per machine, `floor_pin.lockout` (migration `130`), keyed
-  per locked user, and `calibration.overdue` (2026-11-23), keyed per gauge. **`wo.late` is no longer
+  per locked user, `calibration.overdue` (2026-11-23), keyed per gauge, and the three Labor AI
+  events (2026-12-05), keyed per shift or production day (see [Labor AI alerts](#labor-ai-alerts)). **`wo.late` is no longer
   per work order** (2026-11-23): it is one daily summary per recipient, keyed on the company DAY
   (`related_type` `LateWorkOrderSummary`, `related_id` `YYYYMMDD`), so each day is a new row and the
   suppression only stops a second run the same day from stacking one.
@@ -195,6 +196,38 @@ the [Hank-only worker allowlist](DEPLOYMENT.md#hank-follow-up-worker); manual ch
 without it. A PDF match reports attachment metadata, not content verification or approval.
 The existing notification-preferences read map reports `hank.follow_up` from the saved
 Hank choice and keeps its email/SMS/digest channels false; the SMS editor cannot alter it.
+
+### Labor AI alerts
+
+Three supervisor-facing events (2026-12-05, owner ruling 2: reminders go to the operators' screens
+and to supervisors in-app / by email — **no SMS**). All three are sent by the Labor AI worker crons
+through `dispatch_direct` (`services/labor_ai_alerts.py`, called from `jobs/labor_ai_jobs.py`), never
+from an operational event, so `source_event_types` is empty. Each goes to its catalog audience
+(`catalog_audience_for`), and each is sent at most once per dedupe key: the job checks for an existing
+in-app or log row with the same `(event_key, related_type, related_id)` before sending.
+
+| | `labor.clocks_open_after_shift` | `labor_ai.daily_summary` | `labor_ai.paused` |
+|---|---|---|---|
+| Category / severity | Production / warning | Production / info | System / warning |
+| Sent by | `labor_ai_sweep_job` (:02 / :17 / :32 / :47 shop time), when the company's `supervisor_alerts` setting is on | `labor_ai_daily_summary_job` (06:20), when `enabled` and `supervisor_alerts` are on; skipped when every count is zero | `labor_ai_sweep_job`, when the sweep's circuit breaker paused automatic closes (only while `auto_close` is on) |
+| Fires for | One digest per shift that ended with clocks still open, or per production day when no shifts are configured | The previous production day: automatic closes and approvals, what people reverted or corrected, shadow would-dos, and how many entries need a person now | Too many forgotten clocks due at once |
+| Dedupe key (`related_type` / `related_id`) | `LaborOpenClockDigest` / the shift end's UTC minute, or `LaborOpenClockDigestDay` / `YYYYMMDD` | `LaborAiDailySummary` / `YYYYMMDD` | `LaborAiPaused` / `YYYYMMDD` |
+| `recurring` | `true` | `true` | `true` |
+| Recipients (catalog `roles`) | Supervisor, Manager | Supervisor, Manager | Admin, Manager |
+| Default channels | in-app | in-app + email | in-app + email |
+| `sms_eligible` | `false` | `false` | `false` |
+| Link | `/labor-review?view=needs_you&status=open` (`links.LABOR_REVIEW_OPEN`) | `/labor-review?view=needs_you` (`links.LABOR_REVIEW_NEEDS_YOU`) | Same as the summary |
+
+**Content.** Titles and bodies are composed by the job and carry counts, company-local times, shift
+names and work-center names only — never a person's name, a part number, an operation name or an
+explanation. The digest reads, e.g., *"3 clocks still open after First shift ended"* / *"Started
+between 2:41 PM and 3:05 PM at Brake 2, Laser 1. Labor AI will not close these itself."*
+(work-center names sorted, the rest summarized as "and N more") The
+summary is titled *"Labor AI: closed {n}, approved {n}, {n} need you"*. Operators get no
+notification for their own clocks; the prompts on their screens are the reminder (see
+[KIOSK.md → Clock prompts](KIOSK.md#clock-prompts-labor-ai)). The crons fire only when the worker's
+`WORKER_CRON_JOBS` selects them (see `docs/DEPLOYMENT_RUNBOOK.md` → Labor AI). Behavior:
+[LABOR_AI.md](LABOR_AI.md).
 
 ### What actually fires in PR 1
 
@@ -331,7 +364,9 @@ but **only entries whose source is wired today actually fire**; the rest are **d
 `calibration.due`, `calibration.overdue`, `wo.late`, `stock.low`, `quote.expiring` (the recurring crons
 in `notification_jobs.py`); `maintenance.due`, `maintenance.overdue` (`check_maintenance_due_job`, also
 in `notification_jobs.py`, since 2026-11-20); `mrp.completed`, `mrp.review_needed` (`mrp_jobs.py`),
-`mrp.expedite_required` (`mrp_auto_service.py`), `capacity.overload` (`scheduling_jobs.py`).
+`mrp.expedite_required` (`mrp_auto_service.py`), `capacity.overload` (`scheduling_jobs.py`);
+`labor.clocks_open_after_shift`, `labor_ai.daily_summary`, `labor_ai.paused` (`labor_ai_jobs.py`, since
+2026-12-05 — see [Labor AI alerts](#labor-ai-alerts)).
 
 > **`maintenance.due` / `maintenance.overdue` — wired 2026-11-20 (owner decisions).** Both are sent by
 > the daily worker cron `check_maintenance_due_job` (`check_maintenance_due_task` in
@@ -737,6 +772,7 @@ pattern is an existing list page plus a param that page already reads (`pages/Pu
 | `maintenance.due` / `maintenance.overdue` (`check_maintenance_due_job`, 2026-11-20) | `/maintenance?tab=schedules` for a PM schedule, `/maintenance?tab=work_orders` for a maintenance work order — record-less (`MAINTENANCE_SCHEDULES` / `MAINTENANCE_WORK_ORDERS`) | `Maintenance.tsx` follows `?tab=`, also when the page is already open (a notification clicked from the bell while on it). The Schedules list is ordered by next due date, so a due schedule sits near the top; the Work Orders list is ordered by scheduled date, so a due work order is among the open ones, not necessarily first. `/maintenance` needs `work_orders:view`, which every role holds, so every recipient (Maintenance department, Admins) can open it (rule 4). |
 | `quote.expiring` (cron) | `/quotes?id={id}` | `Quotes.tsx` selects the quote with a `GET /quotes/{id}` fallback — needed because the list excludes `CONVERTED`/`EXPIRED`, i.e. exactly the quote you were warned about. |
 | `mrp.completed` / `mrp.review_needed`, `capacity.overload`, `mrp.expedite_required`, `visitor.check_in` (all `dispatch_direct`) | `/mrp`, `/scheduling`, `/parts/{id}`, `/visitor-log` — **values unchanged** | Already resolved; moved into the registry so the guard test covers them and the no-inline-literal grep can be total. |
+| `labor.clocks_open_after_shift` / `labor_ai.daily_summary` / `labor_ai.paused` (Labor AI crons, 2026-12-05) | `/labor-review?view=needs_you&status=open` for the open-clock digest (`LABOR_REVIEW_OPEN`), `/labor-review?view=needs_you` for the summary and the paused alert (`LABOR_REVIEW_NEEDS_YOU`) — record-less | The Labor Review page reads `view` and `status` from the URL. Its route needs `quality:inspect`, which the default role map grants to Admin / Manager / Supervisor / Quality, so every recipient (Supervisor, Manager, Admin) can open it (rule 4). |
 | `wo.late` (the daily summary, 2026-11-23) | `/work-orders?scope=late&cots=1` (`links.WORK_ORDERS_LATE`) — record-less | The summary covers many work orders, so it lands on the list filtered by the summary's own predicate; `cots=1` keeps the list from hiding purchased / hardware jobs the summary counted. |
 | `stock.low` (2026-11-23) | `/warehouse?tab=inventory&filter=low_stock` (`links.INVENTORY_LOW_STOCK`) — record-less | The Inventory tab's low-stock view, served by the same rule the alert counts. |
 | `calibration.overdue` (2026-11-23) | `/calibration` — record-less, unfiltered, for the same reason as `calibration.due` | |

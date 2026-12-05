@@ -1335,7 +1335,7 @@ company-scoped.
 | POST | `/work-orders/operations/{id}/unskip` | **Restore a skipped step** to `pending`. Body `{version, reason}`. Returns `WorkOrderRoutingChangeResponse` | Admin / Manager / Supervisor |
 | POST | `/work-orders/{id}/operations/resequence` | **Reorder steps that have not started.** Body `{reason, operations: [{id, version, sequence}]}`; `operation_number` is never rewritten. Returns `WorkOrderResequenceResponse` | Admin / Manager / Supervisor |
 | POST | `/work-orders/{id}/operations/move-work-center` | **Move several steps to one work center at once** — the bulk twin of the `work_center_id` move on `PUT /work-orders/operations/{id}`, same rule and same move (`services/operation_work_center_move.py`). Body `{work_center_id, operations: [{id, version}], reason?}`. **All or nothing:** a listed step that is COMPLETE, SKIPPED, IN_PROGRESS or has an open time entry refuses the whole move **409** (`Nothing was moved. These steps cannot change work center: …`, naming each step) before any write; a step not on this work order **404**; a stale `version` **409**; an inactive or other company's work center **404**; a step listed twice **422**. A listed step already at the target is left alone and returned in `unchanged_operation_ids`. Each moved step loses its machine run order, gets one audit row (`extra_data.transition = operations_moved_work_center`, with `reason` when given — none is required, as on the single-step move), and the dispatch notice is recorded for every machine whose queue changed. Promotion is not re-run; the next reconciling read applies the work order's predecessor rule. Returns `WorkOrderOperationsMoveWorkCenterResponse` (`operations` by sequence, `moved_operation_ids`, `unchanged_operation_ids`). Open to a full API token like the single-step move (MCP `move_operations_to_work_center`) | Admin / Manager / Supervisor |
-| PUT | `/work-orders/operations/{id}` | Update an operation (body now also accepts `work_center_id` — move the operation to another work center; see note below). **409** if it sets `status` to COMPLETE on a not-yet-complete operation — completion goes through the completion endpoints (see "Terminal-state lock"). **409** with the start gate's text if it sets `status` to IN_PROGRESS on an operation of a draft, on-hold or complete / closed / cancelled work order, and **409** "release first" if it sets `status` to READY on a draft — both before any field is written; re-sending the operation's current status is not a transition. **409** with the same text when it **raises** `quantity_complete` on an operation that is (or this write leaves) PENDING / READY of a draft or on-hold work order. These start-gate refusals answer **before** the open-operation count 409s below, so a not-started operation of a draft or held job always gets "release first" / "Resume Work Order", never a count text naming doors that job keeps shut. **404** `Work order not found` when the operation's work order is soft-deleted (see "Draft and on-hold work orders refuse every start"). **On a COMPLETE operation, changing `quantity_complete` or `status`, or lowering `quantity_scrapped`, returns 409** — those are the completion record; correct the good count with `…/reduce-production`, which can reopen the operation (re-sending the stored values, and every other field, is still accepted; scrap found after the close may be **added** with a reason, as required audit evidence, but only into units still unaccounted — a rise past that is 409). On an open operation, raising `quantity_complete` above the good ceiling or the floor's labor record returns 409; an API token may not change the counts or the scrap reason (403 — a `quantity_scrapped` rise or a reason change gets the scrap text, owner decision 2026-11-07). See "Short count at completion". **`inspection_complete` is not an updatable field:** a body that contains the key, with any value (`true`, `false`, `null`), is refused **422** (`inspection_complete cannot be set by an operation update. Sign off the inspection with POST /api/v1/shop-floor/operations/{operation_id}/inspection, which records who signed and when.`) rather than silently ignored — the sign-off verb is the flag's only writer (Shop Floor → "Inspection Schema"). `requires_inspection` is still accepted, and setting it signs nothing. **Routing content on a released job:** changing `name`, `description`, `setup_instructions`, `run_instructions`, `setup_time_hours`, `run_time_hours`, `run_time_per_piece`, `requires_inspection` or `inspection_type` (new on this schema) on a work order that is not DRAFT needs `change_reason` (**422** without it), is written as a required audit row (**503**), and is refused **403** `API_TOKEN_ROUTING_CHANGE` to any API token; on a COMPLETE operation those fields are **409**. A work-center move alone and every DRAFT edit stay reason-free and token-open. A `skipped` operation refuses **every** edit **409** (restore it first), and `status: skipped` is **409** (use `/skip`) | Admin / Manager / Supervisor |
+| PUT | `/work-orders/operations/{id}` | Update an operation (body now also accepts `work_center_id` — move the operation to another work center; see note below). **409** if it sets `status` to COMPLETE on a not-yet-complete operation — completion goes through the completion endpoints (see "Terminal-state lock"). **409** with the start gate's text if it sets `status` to IN_PROGRESS on an operation of a draft, on-hold or complete / closed / cancelled work order, and **409** "release first" if it sets `status` to READY on a draft — both before any field is written; re-sending the operation's current status is not a transition. **409** with the same text when it **raises** `quantity_complete` on an operation that is (or this write leaves) PENDING / READY of a draft or on-hold work order. These start-gate refusals answer **before** the open-operation count 409s below, so a not-started operation of a draft or held job always gets "release first" / "Resume Work Order", never a count text naming doors that job keeps shut. **404** `Work order not found` when the operation's work order is soft-deleted (see "Draft and on-hold work orders refuse every start"). **On a COMPLETE operation, changing `quantity_complete` or `status`, or lowering `quantity_scrapped`, returns 409** — those are the completion record; correct the good count with `…/reduce-production`, which can reopen the operation (re-sending the stored values, and every other field, is still accepted; scrap found after the close may be **added** with a reason, as required audit evidence, but only into units still unaccounted — a rise past that is 409). On an open operation, raising `quantity_complete` above the good ceiling or the floor's labor record returns 409; an API token may not change the counts or the scrap reason (403 — a `quantity_scrapped` rise or a reason change gets the scrap text, owner decision 2026-11-07). See "Short count at completion". **`inspection_complete` is not an updatable field:** a body that contains the key, with any value (`true`, `false`, `null`), is refused **422** (`inspection_complete cannot be set by an operation update. Sign off the inspection with POST /api/v1/shop-floor/operations/{operation_id}/inspection, which records who signed and when.`) rather than silently ignored — the sign-off verb is the flag's only writer (Shop Floor → "Inspection Schema"). `requires_inspection` is still accepted, and setting it signs nothing. **Routing content on a released job:** changing `name`, `description`, `setup_instructions`, `run_instructions`, `setup_time_hours`, `run_time_hours`, `run_time_per_piece`, `requires_inspection` or `inspection_type` (new on this schema) on a work order that is not DRAFT needs `change_reason` (**422** without it), is written as a required audit row (**503**), and is refused **403** `API_TOKEN_ROUTING_CHANGE` to any API token; on a COMPLETE operation those fields are **409**. A work-center move alone and every DRAFT edit stay reason-free and token-open. A `skipped` operation refuses **every** edit **409** (restore it first), and `status: skipped` is **409** (use `/skip`). **Learned estimates (Labor AI):** a change to `setup_time_hours`, `run_time_hours` or `run_time_per_piece` that differs from the stored value sets the operation's `estimate_source` to `manual` for good, so Labor AI never refreshes it; re-sending the same values does not flip it, and `estimate_source` is in no request schema (see "Labor AI" below) | Admin / Manager / Supervisor |
 | POST | `/work-orders/operations/{id}/start` | Start an operation (**office** verb — operators start work through `PUT /shop-floor/operations/{id}/start` and the kiosk, which stay operator-open). Refused before any write, in the shop-floor twin's order: **400** already complete / already in progress (it never re-opens or re-stamps one), **404** work order missing or soft-deleted, **409** draft / on-hold / terminal work order, **409** operation on hold (starting does not lift a hold), **400** predecessors | Admin / Manager / Supervisor / Quality |
 | POST | `/work-orders/operations/{id}/complete` | Record an operation's good and scrap **totals** from the office. It **closes only when good + scrap cover every unit that reached the operation**; otherwise it saves progress and stays open (a submit that changes nothing is a **200** "No change" that writes nothing). 409 if the parent WO is terminal; **409 for a READY operation on a draft or on-hold WO** — completing it would start it. Query params `quantity_scrapped` (a total that never lowers), `scrap_reason` / `scrap_reason_code_id`, `quantity_override_reason`, `acknowledge_open_entries` — see "Short count at completion" below. **403** for an API token raising the scrap total (owner decision 2026-11-07: only a person declares scrap). **Office** verb — the shop-floor twin is the operator path | Admin / Manager / Supervisor / Quality |
 | POST | `/work-orders/operations/{id}/reduce-production` | Supervisor/office over-count correction — walk back good-count across **any** operator's **unapproved** labor on the operation (an operation nobody ever clocked in to has its desk-entered good lowered directly, up to that count); **a COMPLETE operation is correctable here** (unlike the operator's twin), a terminal WO is not; no clock-in required. A correction that would leave a COMPLETE operation short is **409** unless the body sends `reopen_operation: true`, which returns it to in progress (see note below). A standing API token is **403** on every correction | Admin / Manager / Supervisor |
@@ -2467,6 +2467,15 @@ company-scoped.
 >
 > All four are `null` on responses not built through `_enrich_work_order_operations`. A foreign
 > company's entry on a colliding operation id never counts.
+>
+> **Learned estimates (Labor AI, migration `137`).** `WorkOrderOperationResponse` also carries
+> `estimate_source` — `learned` (Labor AI filled the blank setup / run estimate from learned
+> history, and may refresh it nightly), `manual` (a person changed the estimate after that) or `null`
+> (never touched by Labor AI) — and `estimate_basis`, the learned standard's label and job count
+> (e.g. `CNC 1234 · 304 SS · 0.25 · 144x60 (7 jobs)`). Both are read-only (in no request schema) and
+> are not on the shop-floor payloads. For an AI-external token `estimate_source` is a kept enum value
+> and `estimate_basis` is withheld like every string. See "Labor AI" below and
+> [LABOR_AI.md → Estimate fill](LABOR_AI.md#estimate-fill).
 >
 > **Read models.** `WorkOrderOperationResponse` (every response built through
 > `_enrich_work_order_operations` — `GET /work-orders/{id}`, by-number, create, duplicate, both
@@ -7104,12 +7113,12 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/shop-floor/dashboard` | Shop floor dashboard | Yes |
-| GET | `/shop-floor/my-active-job` | Get current user's active job, incl. the job's written guidance (WO notes/special instructions + the operation's description/setup/run text). Top-level **`dispatch_notices`** (always present, `[]` when not clocked in): the newest planner dispatch notice per work center where the caller holds an open **labor** entry — see "Floor dispatch notices" below | Yes |
+| GET | `/shop-floor/my-active-job` | Get current user's active job, incl. the job's written guidance (WO notes/special instructions + the operation's description/setup/run text). Top-level **`dispatch_notices`** (always present, `[]` when not clocked in): the newest planner dispatch notice per work center where the caller holds an open **labor** entry — see "Floor dispatch notices" below. Top-level **`clock_prompts`** (always present, `[]` when there is nothing to say) and, on each running job, **`single_job_work_center`**; optional query `surface` (`desk` / `kiosk` / `crew`, derived from the credential when omitted) — see "Labor AI → Clock prompts" below | Yes |
 | GET | `/shop-floor/operations` | List not-complete/cancelled operations for the desktop shop-floor pages (paginated, max 200/page; filters `work_center_id` / `status` / `search` / `due_today` — work orders due on the **company's calendar date**, not the server's UTC date, since 2026-11-13) — rows in the **canonical dispatch order**, each carrying the advisory `run_order` display rank (see "Desktop parity" under the Dispatch run order note below). An **`ON_HOLD` row additionally carries `hold`** — `{ held_at, held_by_user_id, held_by_name, blocker }`, from the same batched pure-read `operation_hold_view` the kiosk `held` list uses, so the desk page and the floor cannot tell two stories about one hold. The key is **absent on every other row** (unheld payloads stay byte-identical), every field inside is nullable, and `blocker: null` covers ordinary nest holds (including a category or note saved on the hold event) and bare holds, which still carries `held_by_name` / `held_at`: reason and attribution are INDEPENDENT. **Free text (`title` / `note`) rides this response** — every caller is an identified `get_current_user` session, never a crew-station principal, so the station withholding rule does not apply and `free_text_withheld` is `false`. **Only when filtered to one `work_center_id`**, the envelope also carries `dispatch_notices` (0- or 1-item list, that machine's newest dispatch notice) and `server_time` (UTC `Z`); an unfiltered list carries neither key — see "Floor dispatch notices" below. Every row also carries **`start_blocked_reason`** (the work-order start refusal text for a draft / on-hold / terminal work order, else `null`) and **`work_order_status`**; `can_check_in` is `false` whenever `start_blocked_reason` is set, and `blocked_by_previous_operations` is unchanged. `null` is not a "startable" claim — the write verb decides at the moment of the action. `GET /shop-floor/operations/{id}` carries the same two keys on `operation` and on each `all_operations[]` entry (see Work Orders → "Draft and on-hold work orders refuse every start"). Every row also carries the in-process inspection state: `requires_inspection`, **`inspection_complete`** (whether the sign-off below has been recorded) and **`inspection_type`** (the planned kind, e.g. `final` from a routing inspection point, or `null`) — the desk row reads them to show "Inspection required" / "Inspected" without a per-row detail read | Yes |
 | GET | `/shop-floor/operations/{id}/documents` | Kiosk doc-viewer discovery: the operation's controlled part drawing, live nest reference PDF, nest material, and critical SPC characteristics (see note below) | Yes |
 | GET | `/shop-floor/documents/{id}/inline` | Serve a kiosk-viewable document PDF inline — DRAWING-type or live-nest-referenced only, tenant-scoped, uniform **404** on any miss (see note below) | Yes |
 | POST | `/shop-floor/clock-in` | Clock in to operation (starts a PENDING / READY one). Refusal order, all before any write: **400** already clocked in, **404** operation, **400** operation not on that work order, **400** wrong work center, **404** work order missing or soft-deleted, **409** draft / on-hold / terminal work order, **400** `Operation is not ready to start` (incl. an operation-level hold), **400** predecessors. A back-entry (`source = "backfill"`) is refused exactly like a live clock-in | Yes |
-| POST | `/shop-floor/clock-out/{id}` | Clock out with production data. Completes the operation on its own only on a **full good count** of the units that can reach it (the hard good ceiling; scrap never counts); the response's `operation_status` says whether it did. **400** when the good it adds goes above the good ceiling (a 0-piece clock-out always closes the entry); on an operation someone already completed it is labor-only — **409** when it carries pieces, the entry staying open (see "Short-count figures on floor reads" and the Clock Out Schema below). **400** `Quantity must be a valid number` for a NaN / infinite quantity (everyone). **403** for an API token reporting `quantity_scrapped > 0` (owner decision 2026-11-07: only a person declares scrap) or sending a scrap reason / code that would change its entry's — the entry stays open; its zero-scrap clock-out is unchanged | Yes |
+| POST | `/shop-floor/clock-out/{id}` | Clock out with production data. Completes the operation on its own only on a **full good count** of the units that can reach it (the hard good ceiling; scrap never counts); the response's `operation_status` says whether it did. **400** when the good it adds goes above the good ceiling (a 0-piece clock-out always closes the entry); on an operation someone already completed it is labor-only — **409** when it carries pieces, the entry staying open (see "Short-count figures on floor reads" and the Clock Out Schema below). **400** `Quantity must be a valid number` for a NaN / infinite quantity (everyone). **403** for an API token reporting `quantity_scrapped > 0` (owner decision 2026-11-07: only a person declares scrap) or sending a scrap reason / code that would change its entry's — the entry stays open; its zero-scrap clock-out is unchanged. Stamps `clock_out_source: "operator"`. On a clock **Labor AI already closed**, the "Already clocked out" **400** reads `Labor AI closed this clock at {h:mm AM}. Clock in again to report the rest, and ask a supervisor to correct the earlier time.` (company-local time), and when Labor AI closed it concurrently with this clock-out the **409** carries the same text instead of the generic concurrency text | Yes |
 | PUT | `/shop-floor/operations/{id}/start` | Start an operation (**operator** verb; the office twin `POST /work-orders/operations/{id}/start` is Admin / Manager / Supervisor / Quality). Refusal order: **403** `Insufficient permissions` for Viewer / Shipping (owner decision P0.4, 2026-11-13 — before anything is read), **404** operation, **400** already complete / already in progress, **404** work order missing or soft-deleted, **409** draft / on-hold / terminal work order, **409** operation on hold (starting no longer lifts a hold), **400** predecessors. Lifts a RELEASED work order to IN_PROGRESS — never a draft one | Admin / Manager / Supervisor / Operator / Quality |
 | POST | `/shop-floor/operations/{id}/production` | Add produced/scrapped quantity while staying clocked in (**400** above the operation's good ceiling — see Work Orders → "Short count at completion"). **403** for an API token reporting `quantity_scrapped_delta > 0`, with or without `open_ncr` — nothing written, no NCR (owner decision 2026-11-07: only a person declares scrap); a good-only report is unchanged | Yes |
 | POST | `/shop-floor/operations/{id}/reduce-production` | Correct (walk back) good-count an operator OVER-reported on their **own unapproved** labor (open clock-in first, then their own earlier unapproved sessions), **before** the operation/WO is complete — a miscount fix, **not** scrap (see note + schema below). A standing API token is **403** (a crew badge is a person and may) | Yes |
@@ -7117,11 +7126,13 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 | PUT | `/shop-floor/operations/{id}/hold` | Put an operation on hold and close open time entries. For a live laser nest, optional category/severity/note are saved on the hold event and **do not create a blocker**; Resume/Clear Hold is sufficient. Non-nest categorized holds retain their structured blocker behavior. Cancelled nests return **409** and must be restored first | Yes |
 | PUT | `/shop-floor/operations/{id}/resume` | Take an operation **off** hold. **Restores, never promotes**: `IN_PROGRESS` if it ever started, else `PENDING` — lifted to `READY` only where the shared promotion rule would grant it (parent WO released and non-terminal, no incomplete predecessor — which predecessors count is the work order's `sequential_operations` setting: none on a parallel work order, any unfinished earlier-sequence operation on a routing), so `pending` is a normal success status. **409** if the operation backs a **cancelled (soft-deleted) laser nest** — that is a tombstone, not a hold; **400** if it is not `ON_HOLD`; cross-tenant id → **404**. Deliberately does **not** resolve the blocker that caused the hold (that stays with the blocker resolve/dismiss flow); the response carries `open_blockers` so the caller can warn (BLK-4) — each `{ id, category, severity, status, has_note, free_text_withheld }`, plus the caller-supplied `title` **only** for a non-station caller (withheld from a badge-minted crew-station token, same rule as `held`). Each `PENDING → READY` flip it does cause emits `operation_ready` (`user_id: null`). Audited **`STATUS_CHANGE`** (old→new status; `extra_data.transition = "resume_operation"`). Reachable by a badge-minted kiosk token — see "Held work" below | Yes |
 | POST | `/shop-floor/operations/{id}/inspection` | Sign off an operation's in-process inspection — the **only** writer of `inspection_complete`. A person only: any standing API token is **403** before anything is read, and a crew-station badge token is **403** by the kiosk path fence. **404** for a missing or other-company operation, or one whose work order is soft-deleted. **409** (`MSG_OPERATION_SKIPPED`) for a skipped step — it never ran, so there is nothing to sign; restoring it reopens sign-off. The `MARK_OPERATION_INSPECTED` audit row is required evidence (**503**, nothing signed, when it cannot be written). Not an MCP tool. See "Inspection Schema" below | Admin / Manager / Supervisor / Quality |
-| GET | `/shop-floor/time-entries` | Labor Review list: time entries by production day with review flags, server-paged (see "Labor Review" below). Pure read. A kiosk badge is **403** | Admin / Manager / Supervisor / Quality |
+| GET | `/shop-floor/time-entries` | Labor Review list: time entries by production day with review flags and Labor AI's read of each unapproved entry (`view` / `ai_verdict` / `labor_ai` filters, `ai_counts`), server-paged (see "Labor Review" below). Pure read. A kiosk badge is **403** | Admin / Manager / Supervisor / Quality |
+| POST | `/shop-floor/time-entries/bulk-approve` | Approve 1–200 closed entries, each at the version the approver saw, each in its own transaction through the single approval writer; always **200** with a per-item outcome (see "Labor AI → Bulk approve" below). An API token and a kiosk badge are **403**; not an MCP tool | Admin / Manager / Supervisor / Quality |
+| POST | `/shop-floor/clock-prompts/{time_entry_id}/answer` | The operator's own answer to a clock prompt on their **own** open job clock: `{"answer": "still_working" \| "stopped"}`. Records when, never a clock-out time. An API token is **403**; a crew-station badge may call it (see "Labor AI → Clock-prompt answer" below); not an MCP tool | Any authenticated user (own entry only) |
 | POST | `/shop-floor/time-entries/{id}/set-clock-out` | Close or correct another person's **unapproved** entry at a stated time with a reason (hours only; see "Labor Review" below). An API token and a kiosk badge are **403**; not an MCP tool | Admin / Manager / Supervisor |
 | POST | `/shop-floor/time-entries/{id}/approve` | Approve a **closed** TimeEntry (sets `approved` / `approved_by`); **409** while still clocked in; optional body `{"version": n}` → **409** when stale. An API token and a kiosk badge are **403** | Admin / Manager / Supervisor / Quality |
-| POST | `/shop-floor/time-entries/{id}/unapprove` | Clear approval on a TimeEntry; optional body `{"version": n}` as approve. An API token and a kiosk badge are **403** | Admin / Manager / Supervisor / Quality |
-| GET | `/shop-floor/work-center-queue/{id}` | Get work center queue, each row carrying the live crew `roster` and the manager-set `run_order`, **plus a separate `held` list** of the work center's `ON_HOLD` operations (`held_truncated` when capped). Every row also carries the job's written guidance — see "Written job guidance on operator reads" for the five keys and the station-disclosure decision (see notes below). Top-level **`dispatch_notice`**: this machine's newest planner dispatch notice (12 h window) or `null` — see "Floor dispatch notices" below. Rows in **both** `queue` and `held` carry **`work_order_status`** and **`start_blocked_reason`** (static server text, so a crew-station token gets it too). A READY operation of an on-hold work order stays in `queue` with the reason — a work-order hold does not move rows onto `held` | User **or** kiosk station token |
+| POST | `/shop-floor/time-entries/{id}/unapprove` | Clear approval on a TimeEntry; optional body `{"version": n}` as approve. Records `approval_source: "revoked"`, so Labor AI never approves that entry again. An API token and a kiosk badge are **403** | Admin / Manager / Supervisor / Quality |
+| GET | `/shop-floor/work-center-queue/{id}` | Get work center queue, each row carrying the live crew `roster` and the manager-set `run_order`, **plus a separate `held` list** of the work center's `ON_HOLD` operations (`held_truncated` when capped). Every row also carries the job's written guidance — see "Written job guidance on operator reads" for the five keys and the station-disclosure decision (see notes below). Top-level **`dispatch_notice`**: this machine's newest planner dispatch notice (12 h window) or `null` — see "Floor dispatch notices" below. Rows in **both** `queue` and `held` carry **`work_order_status`** and **`start_blocked_reason`** (static server text, so a crew-station token gets it too). A READY operation of an on-hold work order stays in `queue` with the reason — a work-order hold does not move rows onto `held`. Each `roster` row carries **`prompt_kind`** (`past_shift_end` / `longer_than_usual` / `superseded_same_machine` / `null`; a closed vocabulary, no text — see "Labor AI → Clock prompts" below) | User **or** kiosk station token |
 | GET | `/shop-floor/dispatch-board` | Manager dispatch board, **machine view** — every **active** work center with its live queue, including work centers with an **empty** queue, plus any **deactivated** work center still holding queued work, flagged `is_active: false`. Rows carry the work order's plan position (`dispatch_position`) for the work-order bands; columns carry `queued_hours` (see note below) | Admin / Manager / Supervisor |
 | GET | `/shop-floor/dispatch-board/work-orders` | Manager dispatch board, **work-order view** — every live work order (DRAFT included) as a lane with all its operations, the planned lanes first in plan order. Pure read (see "Work-order dispatch plan" below) | Admin / Manager / Supervisor |
 | PUT | `/shop-floor/dispatch-board/work-order-order` | Set the shop-wide work-order **plan** (whole-list authority, compare-and-swap) → the whole work-order board (see "Work-order dispatch plan" below) | Admin / Manager / Supervisor |
@@ -7730,8 +7741,9 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > row now carries `quantity_scrapped` (feeding the kiosk's crew tally, "37 of 50 · 2 scrap") and a
 > `roster` array of the operation's **open labor** TimeEntries (labor entry types only — an open
 > BREAK/DOWNTIME row never renders as a crew member), each
-> `{time_entry_id, user_id, operator_name, employee_id, entry_type, clock_in}` with
-> `operator_name` in the public-screen-safe "First L." form. The response adds top-level
+> `{time_entry_id, user_id, operator_name, employee_id, entry_type, clock_in, prompt_kind}` with
+> `operator_name` in the public-screen-safe "First L." form (`prompt_kind`: Labor AI's clock-prompt
+> chip, see "Labor AI → Clock prompts"). The response adds top-level
 > `server_time` (UTC ISO — the kiosk anchors its per-person timers to the server clock) and
 > `station` (`{id, label}` for a station caller, `null` for users). The response also carries a
 > top-level **`scrap_reason_codes`** array — the tenant's **active** scrap reason codes
@@ -8683,6 +8695,36 @@ run / rework entry ≥ 4 h with no pieces or scrap — and `backfill`) and the v
 result **before** `flag` / `flagged_only` narrow it, so the chips stay stable when one is selected.
 Pure read: no audit row, no event, no write.
 
+**Labor AI on the list (migration `137`, additive).** Three more query parameters:
+
+| Param | Values |
+|---|---|
+| `view` | `all` (the default when omitted) / `needs_you` (Labor AI's **effective** verdict is `needs_review`) / `ready` (effective `auto_approvable`). With no dates, `needs_you` reads the last 14 production days **plus every open entry**, whenever it started; `ready` reads the last 14 production days |
+| `ai_verdict` | `auto_approvable` / `auto_closable` / `needs_review` / `no_opinion` — narrow to one effective verdict |
+| `labor_ai` | `closed` (Labor AI closed the clock, `clock_out_source = labor_ai`) / `approved` (Labor AI approved it, `approval_source = labor_ai`) |
+
+Each item also carries the provenance columns `clock_out_source` (`operator`, `operation_complete`,
+`operation_hold`, `supervisor`, `labor_ai`; `null` before 137), `approval_source` (`person`,
+`labor_ai`, `revoked`; `null` = never approved or before 137), `still_working_confirmed_at` and
+`operator_stopped_confirmed_at`; `approved_by_name` reads `"Labor AI"` for a Labor AI approval. And
+`labor_ai` — Labor AI's read of an **unapproved** entry, computed on read and never stored (`null`
+when approved, a break / downtime entry, or Labor AI is off):
+
+```
+verdict, effective_verdict, reasons, explanation, confidence,
+suggested_clock_out, suggestion_action ("close" | "correct"), one_click, anchor,
+lower_bound, upper_bound, expected_hours,
+standard: {key_kind, label, unit, n_jobs, hours_per_unit, band_low_per_unit, band_high_per_unit} | null,
+action_due_at, will_act_automatically, closed_by_labor_ai, approved_by_labor_ai
+```
+
+`verdict` is the raw verdict; `effective_verdict` applies the company's switches (an
+`auto_closable` clock is `needs_review` while automatic close is off — it keeps its suggestion). The
+response adds `ai_counts` (entries per **effective** verdict, before `view` / `ai_verdict` narrow
+it), `labor_ai_enabled`, `labor_ai_auto_approve`, `labor_ai_auto_close` and `labor_ai_sweep_stale`
+(the background sweep has never run or last ran over an hour ago). The rules behind each verdict are
+[LABOR_AI.md](LABOR_AI.md).
+
 `POST /shop-floor/time-entries/{id}/set-clock-out` (Admin / Manager / Supervisor, signed in to the app
 as themselves; an API token and a kiosk badge are **403**; not an MCP tool) closes another person's
 forgotten clock, or corrects a closed entry's clock-out, on an **unapproved** entry. Body
@@ -8697,6 +8739,14 @@ job cost is not touched (`job_cost_skipped_reason: "work_order_deleted"` on the 
 The required `time_entry_set_clock_out` audit row carries the old and new clock-out, duration, hours
 and the reason; **503** and nothing saved when it cannot be written. Re-sending the stored clock-out
 is a no-op (`changed: false`, no audit row).
+
+Since Labor AI (migration `137`) the body takes one more optional field,
+`"accepted_labor_ai_suggestion": true`, sent by Labor Review's **Accept suggestion** — it only labels
+Labor AI's ledger row (accuracy is measured over the times people set themselves) and changes nothing
+about the write. The verb is the **one clock-out writer** Labor AI shares
+(`labor_review_service.apply_clock_out`): a person's close stamps `clock_out_source: "supervisor"`.
+Correcting an entry **Labor AI approved** is refused **409** `Labor AI approved this entry at {h:mm AM}.
+Clear the approval to correct it.`
 
 `GET /shop-floor/dashboard`'s `active_assignments[]` carry `time_entry_version`, which the dashboard's
 Live Shop Activity **Close clock** link sends as `version`.
@@ -8848,6 +8898,153 @@ the caller's most recent closed unapproved session.)
 > On a COMPLETE operation it requires `reopen_operation: true` whenever the lowered count would leave
 > the operation short; `operation.status` then reads `in_progress` (see Work Orders → "Correcting a
 > completed operation").
+
+### Labor AI
+
+Labor AI (migration `137_labor_ai`, owner rulings 2026-12-05) is a deterministic statistical learner —
+no language model, no AI-egress dependency — that learns how long work takes from completed
+operations and their labor (every operation type), prompts operators about forgotten clocks, alerts
+supervisors, suggests clock-outs in Labor Review, fills blank estimates and, once an Admin turns it
+on, approves plausible labor and closes forgotten clocks through the same single writers a person
+uses. Rules, statistics, undo and settings: [LABOR_AI.md](LABOR_AI.md). Roles and credentials:
+[RBAC → Labor AI](RBAC_PERMISSIONS.md#labor-ai).
+
+The router is mounted at `/labor-ai` (tag `Labor AI`), outside the kiosk path prefixes, so no
+badge-minted kiosk token reaches it. Every route depends on `get_current_company_id`; responses are
+`UTCModel`.
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/labor-ai/settings` | The company's settings (`version: 0` and the defaults when never saved), plus `updated_by_name`, `effective_single_job_work_centers` (`[{id, name}]`: the Admin's list, or every active laser work center when it is `null`), `state` (`last_learned_at`, `last_learn_summary`, `last_sweep_at`, `last_sweep_summary`, `sweep_stale`) and `cron_job_names` (the three worker crons to allowlist). Pure read. MCP tool `get_labor_ai_settings` | Admin / Manager / Supervisor / Quality |
+| PUT | `/labor-ai/settings` | Change the settings at the `version` read (`0` creates the row). Body `LaborAiSettingsUpdate`, every field optional except `version`, `extra="forbid"`. See "Settings write" below. Not an MCP tool | Admin (signed in as themselves) |
+| GET | `/labor-ai/preview` | What Labor AI would do right now if its automation were on: `would_close_now`, `would_close_hard` (of those, on hard evidence), `would_approve_now`, `backlog_open_due` (already due before automation, stays with people), `needs_review`, `shadow_last_7_days {close, approve}`, `close_accuracy {n_edited_or_independent, median_abs_minutes, p90_abs_minutes}` (`null` below 20 comparisons) and `acceptance_rate`. Pure read. MCP tool `get_labor_ai_preview` | Admin / Manager |
+| POST | `/labor-ai/run` | **Run now**: learn → nightly estimate fill + refresh → sweep, synchronously, with **no notifications sent**. **409** `Labor AI is already running for this company. Try again in a few minutes.` while the per-company lease is held (a cron or another Run now). → `{learned, fill, sweep, disabled}` (`disabled: true` after learning when Labor AI is switched off). Writes a best-effort `labor_ai_run_now` audit row as the Admin; the system rows it causes carry `trigger: "run_now"` and `triggered_by_user_id`. Not an MCP tool | Admin (signed in as themselves) |
+| GET | `/labor-ai/summary` | `enabled`, `auto_approve`, `auto_close`, `state`; `needs_review_open`, `needs_review_closed`, `ready_to_approve`; `last_7_days {auto_closed, auto_approved, reverted, overridden, shadow_would_close, shadow_would_approve, accepted, edited}`; `standards {total, laser_programs, part_operations, newest_sample_at}`. Pure read. MCP tool `get_labor_ai_summary` | Admin / Manager / Supervisor / Quality |
+| GET | `/labor-ai/standards` | The learned time standards, most recently fed first. Query `key_kind` (`laser_program` / `laser_file` / `laser_sheet_wc` / `laser_wc` / `part_op_wc` / `part_op` / `work_center`), `work_center_id`, `q` (≤ 100 chars, label or CNC program), `min_jobs`, `page`, `page_size` (≤ 200) → `{items, total, page, page_size, has_next}`; each item carries the key, label, unit, basis, job / entry counts, typical rate and usual range per unit, setup percentiles, entry-length percentiles (`work_center` kind), display `confidence` and sample dates (the raw samples are not exposed). Pure read. MCP tool `list_labor_time_standards` | Admin / Manager / Supervisor / Quality |
+
+The Labor Review list additions, bulk approve, the clock-prompt answer and the `clock_prompts` on
+`GET /shop-floor/my-active-job` are Shop Floor routes; they are listed in the Shop Floor table above
+and detailed here.
+
+> **Settings write (`PUT /labor-ai/settings`).** Refused before anything is saved: **403**
+> `Changing the Labor AI settings is an Admin's decision: do it signed in to the app, not with an API
+> token.` for any API token or station / badge token (`API_TOKEN_LABOR_AI_SETTINGS`); **409** `The
+> Labor AI settings were changed by someone else. Reload them and try again.` on a stale `version`
+> (the row is taken `FOR UPDATE`; a `version: 0` create that loses the race is the same 409); **422**
+> on a value out of range — `auto_close_grace_minutes` 60–720, `still_working_hold_minutes` 15–480,
+> `auto_approve_after_hours` 0–168, `learning_break_windows` at most 6 of
+> `{start_minute: 0–1439, minutes: 1–120}`, `single_job_work_center_ids` unique and naming **active
+> work centers of the company** (an explicit `null` restores the derived default). One **required**
+> `labor_ai_settings_update` audit row with the old and new values, written as the Admin (**503**
+> `The audit record for the Labor AI settings could not be saved; nothing was changed. Retry.` and
+> nothing saved). Turning `auto_close` on stamps `auto_close_enabled_at` (clocks already due stay with
+> people); turning either automation on records `extra_data.enabled_automation`. Approval thresholds,
+> confidence cut-offs and the circuit breaker are code constants and not settings.
+
+> **Bulk approve (`POST /shop-floor/time-entries/bulk-approve`).** Body
+> `{"items": [{"id": 812, "version": 3}, …]}`, 1–200 items with unique ids (**422** otherwise),
+> `extra="forbid"`. Each item is a separate approval in its own transaction through the same writer
+> and refusals as `POST /shop-floor/time-entries/{id}/approve` (**403** your own entry, **404** not
+> found in the company, **409** a stale `version` or a clock still open); one refusal never stops the
+> others. Always **200**:
+>
+> ```json
+> {
+>   "results": [
+>     {"id": 812, "outcome": "approved", "status_code": 200, "detail": null, "entry": { "...": "TimeEntryResponse" }},
+>     {"id": 813, "outcome": "refused", "status_code": 403, "detail": "You cannot approve or unapprove your own time entry", "entry": null}
+>   ],
+>   "approved": 1,
+>   "refused": 1
+> }
+> ```
+>
+> `outcome` is `approved`, `already_approved` (idempotent, no audit row) or `refused`. One
+> `time_entry_approve` audit row per approved item. Refused **403** for any API token and any kiosk
+> badge (`_refuse_labor_judgment_credential`; the kiosk path fence also denies the
+> `/shop-floor/time-entries` subtree). Not an MCP tool (`catalog.LABOR_JUDGMENT_OPERATIONS`). This is
+> how a person approves the entries Labor AI never approves itself (its own estimated closes,
+> reviewers' labor).
+
+> **Clock prompts (`GET /shop-floor/my-active-job`, `GET /shop-floor/work-center-queue/{id}`).**
+> `my-active-job` gains top-level `clock_prompts`: reminders about the **caller's own** open labor
+> clocks, most urgent first, each a `ClockPrompt`:
+>
+> ```jsonc
+> {
+>   "kind": "past_shift_end", "severity": "warning",
+>   "time_entry_id": 812,                 // null for not_clocked_in
+>   "operation_id": 455, "clock_in": "2026-12-05T12:02:00Z",
+>   "work_order_number": "WO-1042", "unit_number": null,
+>   "operation_number": "10", "operation_name": "Laser Cut - 1234",
+>   "work_center_id": 3, "work_center_name": "Laser 1",
+>   "elapsed_minutes": 512,
+>   "shift_end": "2026-12-05T21:30:00Z",  // null without shifts
+>   "expected_minutes": null,             // longer_than_usual only
+>   "superseded_by": null,                // {time_entry_id, operation_name, clock_in} for superseded_same_machine
+>   "stale": true,                        // past the shift end by over an hour, or superseded
+>   "still_working_confirmed_at": null,
+>   "operator_stopped_confirmed_at": null,
+>   "auto_close_at": "2026-12-06T01:30:00Z", // only when automatic close is on and Labor AI would close it
+>   "can_answer": true                    // false for open_on_closed_work and not_clocked_in
+> }
+> ```
+>
+> | `kind` | When | `severity` |
+> |---|---|---|
+> | `open_on_closed_work` | Still clocked in to a COMPLETE operation or a terminal work order, past the shift end | warning |
+> | `superseded_same_machine` | Clocked in to another job on the same **single-job** work center | warning |
+> | `past_shift_end` | Past the shift end (or 4 idle hours with no shift) | warning |
+> | `longer_than_usual` | Open longer than the learned upper range for this job | info |
+> | `not_clocked_in` | Desk screens only (`surface=desk`): an Operator with labor in the last 14 days, no open labor clock, while a shift is running | info |
+>
+> A prompt is suppressed while a **Still working** answer is within the company's hold (not
+> `open_on_closed_work`), and once the operator answered **I already stopped**. `[]` when the company
+> turned `operator_prompts` off; with Labor AI off only the plain past-shift-end calendar rule
+> applies. Each running job in `active_jobs` also carries `single_job_work_center` (its work center
+> runs one job at a time), which the floor screens use to offer "clock out first" before a second
+> clock-in there. The optional query `surface` (`desk` / `kiosk` / `crew`) says which screen is
+> polling; omitted, a crew-station badge token is `crew`, a badge / employee-ID session `kiosk`, and
+> anything else `desk`. Pure read: three queries per poll on a warm 60-second company cache (one more
+> for `not_clocked_in`).
+>
+> On the work-center queue each `roster` row gains `prompt_kind`: `past_shift_end`,
+> `longer_than_usual`, `superseded_same_machine` or `null` — a closed vocabulary with no text, so a
+> crew station can chip the person's row. **Disclosure:** a station token reads it too; what it adds
+> is that a named ("First L.") operator's clock looks forgotten, overdue against the learned time, or
+> superseded at this machine, derived from timestamps the roster already shows, with no
+> explanation, expected time, part or operation text. It clears once the operator answers.
+
+> **Clock-prompt answer (`POST /shop-floor/clock-prompts/{time_entry_id}/answer`).** Body
+> `{"answer": "still_working" | "stopped"}`, `extra="forbid"` — deliberately **no time field**, so
+> an operator cannot backdate a clock-out through it. Any authenticated user on their **own** open
+> job clock; a crew-station badge token may call it (the path sits outside the kiosk-denied
+> `/shop-floor/time-entries` subtree). Refused before any write, in order: **403** `Answering a clock
+> prompt is the operator's own answer: an API token cannot give it.` (`API_TOKEN_CLOCK_PROMPT`);
+> **404** `Time entry not found` (not yours, or not in the active company); **409** on a closed clock
+> (`This clock is already closed.`, or the Labor AI text `Labor AI closed this clock at {h:mm AM}.
+> Clock in again to report the rest, and ask a supervisor to correct the earlier time.` when Labor AI
+> closed it); **409** `Only a job clock can be answered.` for a break or downtime clock.
+> `still_working` sets `still_working_confirmed_at` — prompts and Labor AI's automatic close hold off
+> for `still_working_hold_minutes` (default 120) — and `stopped` sets `operator_stopped_confirmed_at`,
+> hard evidence that lets Labor AI or a supervisor set the time. The same answer again within 5
+> minutes is a no-op (no audit row, no version bump). A concurrent change is retried once on a fresh
+> read, then **409** `This time entry was modified concurrently. Refresh and retry.` Bumps the entry's
+> `version` and writes a best-effort `time_entry_clock_prompt_answer` audit row as the operator. →
+> `{time_entry_id, answer, answered_at, prompts_resume_at}` (`prompts_resume_at` null for `stopped`).
+> Not an MCP tool (`catalog.CLOCK_PROMPT_OPERATIONS`): an agent on a person's own JWT must not tell
+> Labor AI that person already left.
+
+> **What Labor AI writes, and as whom.** Its two automatic verbs go through the people's single
+> writers — `labor_review_service.apply_clock_out` (stamps `clock_out_source: "labor_ai"`) and
+> `apply_time_entry_approval` (stamps `approval_source: "labor_ai"`, `approved_by: null`) — with
+> **required** audit rows (`time_entry_set_clock_out` + the job-cost `RECALCULATE`, or
+> `time_entry_approve`) whose `user_id` is null and whose `extra_data` carries
+> `actor: "labor_ai"`, `labor_ai_version`, `trigger`, `triggered_by_user_id` and `decision_id`.
+> Estimate fills write a required `labor_ai_estimate_fill` / `labor_ai_estimate_refresh` row per
+> operation and the learner a best-effort `labor_ai_learn` row (`resource_type: "system"`). `TimeEntryResponse` gains
+> the four optional provenance fields (`clock_out_source`, `approval_source`,
+> `still_working_confirmed_at`, `operator_stopped_confirmed_at`).
 
 ### Scanner (QR / barcode)
 

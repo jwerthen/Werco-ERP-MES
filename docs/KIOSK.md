@@ -179,7 +179,10 @@ URL is all the station setup there is.
   `?idle_logout_s=N` (clamped 30–600). The ceiling is intentionally below the global
   15-minute app idle redirect so the kiosk's badge screen — not a hard `/login` redirect —
   always wins.
-- A countdown banner appears for the final 30 s; any touch resets the timer.
+- A countdown banner appears for the final 30 s; any touch resets the timer. While the operator still
+  holds a job clock at this station it names it: *"Logging out in {n}s. You are still clocked in to
+  {job}. Tap anywhere to stay logged in."* (Labor AI, 2026-12-05 — see
+  [Clock prompts](#clock-prompts-labor-ai)). The idle logout itself still does not clock anyone out.
 - The **floor-PIN pad** is not a session, so this timer does not apply to it: an open pad on the
   badge screen has its own **60 s** idle cancel (see [Badge login](#badge-login)).
 - Logout is a **client-side token clear** (same as tapping LOG OUT). A server-side audit
@@ -192,6 +195,68 @@ URL is all the station setup there is.
   request costs nothing the logout was protecting — and the wait is **explicitly bounded** by a short
   timeout in the page, because the shared axios client sets no default one and an unanswered request
   would otherwise hold the session open indefinitely on an unattended tablet.
+
+## Clock prompts (Labor AI)
+
+Labor AI (2026-12-05, [LABOR_AI.md](LABOR_AI.md)) reminds operators about their **own** forgotten
+labor clocks on the screens they already use (owner ruling 2: reminders go on screens — no SMS, no
+notification to the operator). The prompts come from the `clock_prompts` list on
+`GET /shop-floor/my-active-job` (contract: `docs/API.md` → Shop Floor → Labor AI → "Clock prompts"),
+and the company's `operator_prompts` setting turns them off. Every word is server data rendered by one
+component, `components/kiosk/ClockPromptBanner.tsx` (`kiosk` variant on the single-operator kiosk and
+the crew station, `desktop` on Time Clock `/shop-floor` and Operations `/shop-floor/operations`); the
+answer state is `hooks/useClockPrompts.ts`.
+
+| `kind` | What the strip says (shape) | Buttons |
+|---|---|---|
+| `past_shift_end` | *"Still clocked in to {job} since {time} — your shift ends / ended {time}."* plus, when automatic close is on and Labor AI would close it, *"Labor AI will close it at {time}."* | Clock out · Report pieces · I already stopped · Still working |
+| `longer_than_usual` | *"{operation} has been open {elapsed} — it usually takes about {expected}."* (information, not a warning) | Clock out · Still working |
+| `superseded_same_machine` | *"You clocked in to {other job} at {time} but are still clocked in to {operation} on the same machine."* (single-job work centers only) | I already stopped · Still working on both |
+| `open_on_closed_work` | *"{operation} is finished, but you are still clocked in to it."* | I already stopped |
+| `not_clocked_in` | *"You're not clocked in to anything. Pick a job to start your clock."* — desk screens only | — |
+
+- **Clock out** opens the screen's own clock-out flow (it stamps *now*). It is offered only while
+  the clock is not stale (not more than an hour past the shift end, not superseded) and, on `/kiosk`,
+  only for this station's own job; otherwise the strip says *"Clock out at {work center} or ask a
+  supervisor."* — clocking out hours late at a different screen would book the wrong time.
+  **Report pieces** appears only where the screen has a production-report flow.
+- **Still working** answers `still_working`: the prompt, and Labor AI's automatic close of that
+  clock, hold off for the company's `still_working_hold_minutes` (default 120). The screen hides the
+  prompt locally for that hold (the answer response's `prompts_resume_at`, capped at 8 hours; 2
+  minutes if the response carries none) until the next poll agrees.
+- **I already stopped** answers `stopped` — the operator's word that the job ended, which lets Labor AI
+  or a supervisor set the clock-out time. The strip stays, replaced by *"You told us you stopped. A
+  supervisor or Labor AI will set the time."*, and offers no clock-out from then on. There is
+  deliberately no time field: an operator cannot backdate a clock-out through a prompt.
+- Answers are **non-optimistic** (nothing changes until the server accepts) and refusals show the
+  server's text verbatim. The crew station posts the answer under the **badge** token of the operator
+  whose sheet is open, never the station token; a standing API token is refused **403**.
+
+**Kiosk logout confirm.** Tapping **LOG OUT** on the single-operator kiosk while the operator still
+holds a job clock at this station's work center (break and downtime clocks do not count) opens
+*"Still clocked in"* — *"You are still clocked in to {job}. Logging out does not clock you out."* —
+with **Clock out first** (opens the clock-out flow for that job) and **Stay clocked in & log out**.
+The idle timeout does not ask; its countdown names the open job instead (see
+[Idle auto-logout](#idle-auto-logout)).
+
+**Single-job pre-check.** Before a clock-in (or a crew **JOIN**) at a work center that runs one job at
+a time, every floor screen — the kiosk, the crew station, Time Clock and Operations — checks the
+operator's open jobs (`single_job_work_center` on each `active_jobs` row of `my-active-job`; the
+screen never guesses) and, when one is open on the same work center, asks *"Clock out of {job}
+first?"* — *"You are still clocked in to {job} on this machine, which runs one job at a time. Clock
+out first, or keep both clocks running."* — with **Clock out first** and **Keep both**. It never
+refuses: **Keep both** clocks in as before. Single-job work centers are the company's Labor AI
+setting (`single_job_work_center_ids`; unset = every active laser work center). Copy:
+`utils/singleJobConflict.ts`.
+
+**Crew roster chips.** On the crew station, each person on a job card's roster can carry a chip from
+the queue read's `prompt_kind`: **Past shift** (`past_shift_end`), **Long** (`longer_than_usual`) or
+**Other job** (`superseded_same_machine`). The chip is a closed vocabulary with no text.
+**Disclosure:** the station token reads it, so a public floor screen shows that a named ("First L.")
+operator's clock looks forgotten, overdue against the learned time, or superseded at this machine —
+derived from timestamps the roster already shows, with no expected time, part or operation text. It
+clears once the operator answers. The operator's own prompts (with buttons) appear on their badge
+sheet.
 
 ## What operators can do
 
