@@ -28,6 +28,7 @@ import pytest
 
 from app.main import app
 from app.mcp.catalog import (
+    CLOCK_PROMPT_OPERATIONS,
     COMMENT_WRITE_OPERATIONS,
     DOCUMENT_ACCESS_OPERATIONS,
     EGRESS_SWITCH_OPERATIONS,
@@ -209,6 +210,10 @@ class TestMembership:
             ("PUT", "/api/v1/labor-ai/settings"),
             ("POST", "/api/v1/labor-ai/run"),
             # --- end labor AI region ---
+            # --- clock prompts (P3 region) ---
+            # The operator's own clock-prompt answer ("still working" / "I already stopped").
+            ("POST", "/api/v1/shop-floor/clock-prompts/{time_entry_id}/answer"),
+            # --- end clock prompts region ---
             # Issuing a Certificate of Conformance (shipping/2): a person's conformance judgment.
             ("POST", "/api/v1/shipping/{shipment_id}/coc"),
             # Routing changes on a released work order (2026-11-25): skip, restore, resequence.
@@ -220,6 +225,7 @@ class TestMembership:
         assert INSPECTION_SIGN_OFF_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert LABOR_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert LABOR_AI_OPERATIONS <= set(EXCLUDED_OPERATIONS)
+        assert CLOCK_PROMPT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert DOCUMENT_ACCESS_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert COMMENT_WRITE_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert FLOOR_PIN_OPERATIONS <= set(EXCLUDED_OPERATIONS)

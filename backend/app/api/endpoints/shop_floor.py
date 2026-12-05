@@ -61,6 +61,7 @@ from app.models.work_order_blocker import (
     WorkOrderBlocker,
     WorkOrderBlockerStatus,
 )
+from app.schemas.clock_prompt import ClockPromptAnswer, ClockPromptAnswerResponse
 from app.schemas.dispatch import (
     DispatchBoardColumn,
     DispatchBoardResponse,
@@ -114,6 +115,7 @@ from app.schemas.shop_floor_commands import (
 from app.schemas.time_entry import ClockIn, ClockOut, ProductionReductionRequest, TimeEntryResponse
 from app.schemas.wallboard import WallboardResponse
 from app.services import (
+    clock_prompt_service,
     dispatch_plan_service,
     dispatch_service,
     kiosk_station_service,
@@ -1327,6 +1329,13 @@ def _operation_downtime_minutes(db: Session, operation_id: int, company_id: int)
 
 @router.get("/my-active-job")
 def get_my_active_job(
+    surface: Optional[Literal["desk", "kiosk", "crew"]] = Query(
+        None,
+        description=(
+            "Which floor screen is polling (clock prompts only): desk, kiosk or crew. "
+            "Omitted, it is derived from the credential."
+        ),
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -1371,6 +1380,18 @@ def get_my_active_job(
     SHORT COUNT (owner ruling 1). Each job carries ``upstream_quantity_short`` /
     ``quantity_good_ceiling`` / ``quantity_unaccounted`` for its operation (one batched read
     for all running jobs), so the kiosk's finish prefill is the server's figure.
+
+    CLOCK PROMPTS (Labor AI spec 5.1). ``clock_prompts`` lists the reminders about the
+    CALLER's own open labor clocks, most urgent first (``schemas.clock_prompt.ClockPrompt``:
+    ``open_on_closed_work`` / ``superseded_same_machine`` / ``past_shift_end`` /
+    ``longer_than_usual``), plus ``not_clocked_in`` on a desk screen (``surface``) for an
+    operator with labor in the last 14 days, no open clock and a shift running now. ``[]``
+    when there is nothing to say or the company turned operator prompts off. Each job also
+    carries ``single_job_work_center`` (its work center runs one job at a time, so the floor
+    can offer "clock out first"). Built by ``services/clock_prompt_service.py`` from the same
+    assessment Labor Review uses, in prompt mode: three queries per poll with a warm
+    60-second company cache (one more for ``not_clocked_in``). Pure read. Answering a prompt
+    is ``POST /shop-floor/clock-prompts/{time_entry_id}/answer``.
     """
     # Eager-load operation, work_order, and work_order.part in a single
     # query so we don't issue 2*N extra SELECTs iterating active entries.
@@ -1397,6 +1418,8 @@ def get_my_active_job(
         .all()
     )
 
+    prompt_surface = clock_prompt_service.surface_for(current_user, surface)
+
     if not active_entries:
         # server_time rides the empty payload too -- the kiosk clock keeps its
         # skew correction between jobs (same pattern as work-center-queue).
@@ -1406,7 +1429,14 @@ def get_my_active_job(
             "server_time": to_utc_iso(datetime.utcnow()),
             # Not clocked in anywhere -> no machine of "yours" to notify about.
             "dispatch_notices": [],
+            # Only ``not_clocked_in`` can apply here (desk screens; see the docstring).
+            "clock_prompts": clock_prompt_service.prompts_for_user(
+                db, company_id, current_user, [], surface=prompt_surface
+            ),
         }
+
+    # The company's single-job work centers, from the clock-prompt cache (no query while warm).
+    single_job_wcs = clock_prompt_service.company_context(db, company_id).single_job
 
     # Material ties for the jobs this operator is clocked into, in ONE batched
     # read (an operator can hold several open entries). Company-scoped to the
@@ -1497,6 +1527,8 @@ def get_my_active_job(
                 # Costs no query: TimeEntry.operation and TimeEntry.work_order are
                 # both joinedload-ed above and every field is a plain column.
                 **_job_guidance_fields(work_order, operation),
+                # Labor AI 5.1: this job's work center runs one job at a time.
+                "single_job_work_center": clock_prompt_service.is_single_job_entry(entry, single_job_wcs),
             }
         )
 
@@ -1529,6 +1561,11 @@ def get_my_active_job(
         "server_time": to_utc_iso(datetime.utcnow()),
         # Newest dispatch notice per clocked-in machine (see the docstring).
         "dispatch_notices": dispatch_notices,
+        # Labor AI 5.1: reminders about the caller's own open clocks (see the docstring).
+        # Computed last, after every other read, so a reminder can never cost the job list.
+        "clock_prompts": clock_prompt_service.prompts_for_user(
+            db, company_id, current_user, active_entries, surface=prompt_surface
+        ),
     }
 
 
@@ -2661,6 +2698,33 @@ def _refuse_kiosk_badge(current_user: User) -> None:
         raise HTTPException(status_code=403, detail=LABOR_REVIEW_KIOSK_DETAIL)
 
 
+@router.post("/clock-prompts/{time_entry_id}/answer", response_model=ClockPromptAnswerResponse)
+def answer_clock_prompt(
+    time_entry_id: int,
+    body: ClockPromptAnswer,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Answer a clock prompt on your OWN open job clock: ``still_working`` or ``stopped``.
+
+    The operator's own answer to the reminder on their screen (Labor AI spec 5.2). It records
+    WHEN they answered and never sets a clock-out time, so nobody can backdate through it.
+    ``still_working`` quiets the prompts for the company's still-working hold
+    (``prompts_resume_at``) and keeps Labor AI from closing the clock meanwhile; ``stopped``
+    tells Labor AI the operator already left, so a supervisor or Labor AI sets the time.
+
+    Any role; a crew-station badge may answer (the path sits outside the kiosk-denied
+    ``/shop-floor/time-entries`` subtree). Refused before any write: an API token **403**
+    (only the operator can give the answer); not your entry in the active company **404**;
+    a closed clock **409**; a break or downtime clock **409**. The same answer again within
+    five minutes changes nothing. A concurrent change is retried once, then **409**. Writes
+    a ``time_entry_clock_prompt_answer`` audit row (best-effort) and bumps the entry's version.
+    """
+    return clock_prompt_service.answer_clock_prompt(db, company_id, current_user, audit, time_entry_id, body.answer)
+
+
 @router.get("/time-entries", response_model=LaborReviewListResponse)
 def list_time_entries(
     start_date: Optional[date] = Query(None, description="First production day (inclusive)."),
@@ -2980,6 +3044,17 @@ def get_work_center_queue(
     The operator name and the material-tie fields above remain a genuine (small)
     widening of the station's disclosure surface, in the sense that note records.
 
+    CLOCK PROMPTS (roster ``prompt_kind``, Labor AI spec 5.1). Each roster row carries
+    ``prompt_kind``: ``past_shift_end``, ``longer_than_usual``, ``superseded_same_machine``
+    or null -- a CLOSED vocabulary, never text, so the crew station can put a chip on the
+    person's row. DISCLOSURE: a station reads it too. What it adds is that a named
+    (First L.) operator's clock looks forgotten, overdue against the learned time, or
+    superseded by a later clock-in at this machine -- derived from timestamps the roster
+    already shows, with no explanation, expected time, part or operation text. It clears once
+    the operator answers the prompt. Computed by ``clock_prompt_service.roster_prompt_kinds``
+    (prompt-mode assessment, three queries per poll with open entries and a warm 60-second
+    company cache; none without open entries); pure read.
+
     DISPATCH NOTICE (``dispatch_notice``, Dispatch v2). The newest
     ``dispatch_order_changed`` notice for THIS work center from the last 12 hours, or
     null: who changed the order (``actor_display``), what kind of change, the job that
@@ -3088,6 +3163,11 @@ def get_work_center_queue(
             .order_by(TimeEntry.clock_in.asc())
             .all()
         )
+        # Labor AI 5.1: each roster row's prompt_kind (closed vocabulary, no text), from the
+        # prompt-mode assessment over these open entries. The queued operations, their work
+        # orders and this work center are already in the session, so the entries' many-to-one
+        # links resolve from the identity map; no open entry -> no query at all.
+        roster_prompt_kinds = clock_prompt_service.roster_prompt_kinds(db, company_id, open_entries)
         for entry in open_entries:
             roster_by_operation[entry.operation_id].append(
                 {
@@ -3099,6 +3179,7 @@ def get_work_center_queue(
                     "employee_id": entry.user.employee_id if entry.user else None,
                     "entry_type": entry.entry_type.value if hasattr(entry.entry_type, "value") else entry.entry_type,
                     "clock_in": to_utc_iso(entry.clock_in),
+                    "prompt_kind": roster_prompt_kinds.get(entry.id),
                 }
             )
 

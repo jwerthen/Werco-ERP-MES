@@ -176,6 +176,19 @@ LABOR_AI_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
 )
 # --- end labor AI region ---
 
+# --- clock prompts (P3 region) ---
+# And the clock-prompt answer (Labor AI spec 5.2): "still working" / "I already stopped" is the
+# operator's own statement about their own clock. The route refuses every API token
+# (``app.core.credentials.API_TOKEN_CLOCK_PROMPT``), and a person's own JWT would still reach it
+# through a tool call -- an agent telling Labor AI a person already went home -- so it is not a
+# tool. The prompts themselves ride ``GET /shop-floor/my-active-job``, which stays a tool.
+CLOCK_PROMPT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/shop-floor/clock-prompts/{time_entry_id}/answer"),
+    }
+)
+# --- end clock prompts region ---
+
 # And the routing changes on a released work order (owner decision 2026-11-25): skipping a
 # step, restoring a skipped one and resequencing steps. Each is a person's judgment about a job
 # already on the floor, and each stores the person's typed reason as REQUIRED audit evidence.
@@ -248,6 +261,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | INSPECTION_SIGN_OFF_OPERATIONS
     | LABOR_JUDGMENT_OPERATIONS
     | LABOR_AI_OPERATIONS
+    | CLOCK_PROMPT_OPERATIONS
     | ROUTING_CHANGE_OPERATIONS
 )
 

@@ -106,6 +106,14 @@ VISITOR_LOG = "/visitor-log"
 # Record-less: the Users admin page, where an Admin sees a floor-PIN lock and unlocks it
 # (``floor_pin.lockout`` is delivered to Admins only, who all reach ``/users``).
 USERS_ADMIN = "/users"
+# Record-less: Labor Review's "Needs you" view (``LaborReview.tsx`` reads ``?view=`` and
+# ``?status=``), where Labor AI's alerts land -- the open-clock digest on the still-open clocks,
+# the daily summary and the paused alert on everything waiting for a person. ``/labor-review``
+# requires ``quality:inspect``, which every role these entries reach (Admin, Manager,
+# Supervisor) holds, so rule 4 holds. Deliberately not Admin -> Labor AI: a Manager receives
+# ``labor_ai.paused`` and lacks ``admin:settings``.
+LABOR_REVIEW_NEEDS_YOU = "/labor-review?view=needs_you"
+LABOR_REVIEW_OPEN = "/labor-review?view=needs_you&status=open"
 
 ALL_LINK_TEMPLATES: tuple[str, ...] = (
     HANK_HANDOFF,
@@ -129,6 +137,8 @@ ALL_LINK_TEMPLATES: tuple[str, ...] = (
     SHOP_FLOOR_OPERATIONS,
     VISITOR_LOG,
     USERS_ADMIN,
+    LABOR_REVIEW_NEEDS_YOU,
+    LABOR_REVIEW_OPEN,
 )
 
 # Shapes written to notifications.link (and DigestQueue.event_data["link"], and mailed as

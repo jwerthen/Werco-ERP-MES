@@ -367,6 +367,28 @@ async def relay_pending_notifications_job(ctx):
     return await relay_pending_notifications_task()
 
 
+async def labor_ai_sweep_job(ctx):
+    """Labor AI sweep every 15 minutes: close / approve per each company's settings, then the
+    open-clock digest and the paused alert (spec 5.5). No PO or WO is created."""
+    from app.jobs.labor_ai_jobs import labor_ai_sweep_task
+
+    return await labor_ai_sweep_task()
+
+
+async def learn_labor_standards_job(ctx):
+    """Nightly: rebuild each company's learned labor standards, then fill blank estimates."""
+    from app.jobs.labor_ai_jobs import learn_labor_standards_task
+
+    return await learn_labor_standards_task()
+
+
+async def labor_ai_daily_summary_job(ctx):
+    """Morning: the previous production day's Labor AI summary to supervisors and managers."""
+    from app.jobs.labor_ai_jobs import labor_ai_daily_summary_task
+
+    return await labor_ai_daily_summary_task()
+
+
 async def dispatch_notification_direct_job(
     ctx,
     *,
@@ -427,6 +449,12 @@ ALL_CRON_JOBS: List[CronJob] = [
     # after_commit enqueue was lost (e.g. Redis outage). See notification_jobs.
     cron(relay_pending_notifications_job, minute=set(range(0, 60, 5))),
     cron(check_hank_watches_job, minute=set(range(0, 60, 5))),
+    # Labor AI (spec 5.5). The sweep WRITES (automatic closes / approvals per each company's
+    # settings, shadow rows, estimate fill) and sends in-app alerts; the learner rewrites the
+    # derived standards cache; the summary sends in-app + email. None creates supply.
+    cron(labor_ai_sweep_job, minute={2, 17, 32, 47}),  # every 15 min at :02/:17/:32/:47
+    cron(learn_labor_standards_job, hour=1, minute=45),  # 1:45 AM daily -- WRITES standards + estimates
+    cron(labor_ai_daily_summary_job, hour=6, minute=20),  # 6:20 AM daily -- sends in-app + email
 ]
 keep_cron_results(ALL_CRON_JOBS)  # arq.cron() keeps no result; record_cron_run reads it back
 
@@ -795,6 +823,9 @@ class WorkerSettings:
         check_hank_watches_job,
         process_hank_intake_file_job,
         dispatch_notification_direct_job,
+        labor_ai_sweep_job,
+        learn_labor_standards_job,
+        labor_ai_daily_summary_job,
     ]
 
     # Cron jobs (scheduled tasks). Defined in ALL_CRON_JOBS above; WORKER_CRON_JOBS narrows
