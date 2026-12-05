@@ -197,6 +197,17 @@ entries, often days later), and a work order's `updated_at` is never evidence. A
 always clamped between the person's last activity and the earliest upper bound, and never later than
 now.
 
+**Contradictory evidence always goes to a person.** When a lower bound (the person's own activity,
+a production booking, or a **Still working** answer) is later than an upper bound or than the
+chosen close, the clock is `needs_review` with reason `conflicting_activity`, confidence at most
+0.5, and is never closed automatically. **I already stopped** does not override this: it is hard
+evidence of an upper bound only, so a stopped answer over conflicting evidence keeps the reason
+`operator_stopped` without its hard anchor or its 0.8 confidence, and the circuit breaker and
+preview do not count it as a hard close. The one-click suggested fix that a person can Accept is
+never earlier than the latest moment the person was known to be working. The sweep re-checks this
+under the row lock: it refuses a close that carries `conflicting_activity`, or that is earlier
+than the entry's `still_working_confirmed_at` as read under the lock.
+
 **When it acts.** A hard handoff is due 30 minutes after the next clock-in. A soft close is due at
 the shift end plus `auto_close_grace_minutes` (default 240), so overtime workers who cannot see the
 kiosk warning are not cut off; with no shift, after 4 idle hours plus the grace. The close is

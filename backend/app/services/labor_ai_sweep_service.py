@@ -270,6 +270,13 @@ def _close(
             and (stopped is None or working > stopped)
         ):
             raise _NoLongerEligible(f"time entry {entry.id}")
+        # Contradictory evidence always waits for a person, whatever anchors the close (the
+        # operator's "stopped" answer included): never close before a moment the operator
+        # confirmed they were still working, read here under the lock so a race cannot slip one in.
+        if "conflicting_activity" in assessment.reasons or (
+            working is not None and assessment.suggested_clock_out < working
+        ):
+            raise _NoLongerEligible(f"time entry {entry.id}")
         decision = decisions.record_automatic(
             db,
             company_id,

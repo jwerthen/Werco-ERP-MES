@@ -16,7 +16,7 @@ from app.models.work_order import OperationStatus, WorkOrderStatus
 from app.services.audit_service import AuditService
 from app.services.labor_ai_assessment_service import assess_entries, effective_verdict
 from app.services.labor_ai_settings_service import default_settings
-from app.services.labor_ai_types import Assessment
+from app.services.labor_ai_types import HARD_ANCHORS, Assessment
 from app.services.labor_standards_service import learn_company
 from app.services.production_calendar import ProductionCalendar, ShiftDef
 from tests.services.labor_ai_helpers import History
@@ -249,6 +249,52 @@ def test_o1_operator_stopped_closes_now(db_session, h):
     assert a.anchor == "operator_stopped" and a.confidence >= 0.8
     assert a.action_due_at == now
     assert a.suggested_clock_out == SHIFT_END
+
+
+def test_o1_stopped_answer_never_overrides_conflicting_evidence(db_session, h):
+    """Review fix (PR #402): successor clock-in 16:00, "Still working" 17:00, "I already stopped" 22:00.
+
+    The still-working answer outranks the successor, so the bounds conflict; the stopped answer must
+    not lift that to an automatic close at the successor's 16:00 -- a person decides, with a fix that
+    is never earlier than the operator's own still-working confirmation.
+    """
+    laser = h.work_center(kind="laser")
+    entry, op, user, _ = _open_job(h, wc=laser, start=datetime(2026, 12, 1, 14, 0))
+    _open_job(h, wc=laser, user=user, start=datetime(2026, 12, 1, 16, 0))
+    still_working = datetime(2026, 12, 1, 17, 0)
+    stopped = datetime(2026, 12, 1, 22, 0)
+    entry.still_working_confirmed_at = still_working
+    entry.operator_stopped_confirmed_at = stopped
+    db_session.flush()
+    now = stopped + timedelta(minutes=5)
+    for settings in (SETTINGS, replace(SETTINGS, auto_close=True, auto_close_enabled_at=SHIFT_START)):
+        a = _assess(db_session, [entry], now=now, settings=settings)[entry.id]
+        assert a.verdict == "needs_review"
+        assert effective_verdict(a, settings) == "needs_review"
+        assert "conflicting_activity" in a.reasons and "operator_stopped" in a.reasons
+        assert a.anchor not in HARD_ANCHORS  # neither the breaker nor the preview counts it as hard
+        assert a.confidence <= 0.5
+        # The suggested fix stays for a person's one-click Accept, inside what the operator said.
+        assert a.one_click and a.suggestion_action == "close"
+        assert a.suggested_clock_out is not None
+        assert still_working <= a.suggested_clock_out <= stopped
+        assert "conflicts" in (a.explanation or "")
+
+
+def test_o1_clean_stopped_answer_after_still_working_still_auto_closes(db_session, h):
+    """Control: a still-working tap then "I already stopped", with nothing contradicting them."""
+    laser = h.work_center(kind="laser")
+    entry, op, user, _ = _open_job(h, wc=laser, start=datetime(2026, 12, 1, 14, 0))
+    still_working = datetime(2026, 12, 1, 17, 0)
+    stopped = datetime(2026, 12, 1, 22, 0)
+    entry.still_working_confirmed_at = still_working
+    entry.operator_stopped_confirmed_at = stopped
+    db_session.flush()
+    a = _assess(db_session, [entry], now=stopped + timedelta(minutes=5))[entry.id]
+    assert a.verdict == "auto_closable"
+    assert a.anchor == "operator_stopped" and a.confidence >= 0.8
+    assert "conflicting_activity" not in a.reasons
+    assert a.suggested_clock_out is not None and still_working <= a.suggested_clock_out <= stopped
 
 
 def test_still_working_answer_holds_the_close(db_session, h):

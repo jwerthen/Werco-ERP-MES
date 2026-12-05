@@ -92,6 +92,8 @@ VETO_FACTOR = 3.0
 OPERATOR_STOPPED_MIN_ESTIMATE = 0.5
 OPERATOR_STOPPED_CONFIDENCE = 0.8
 MAX_CONFIDENCE = 0.95
+# Reasons that keep an open clock from an automatic close on every path (a person decides).
+BLOCKING_REASONS = frozenset({"activity_after_shift_end", "operator_stopped", "conflicting_activity"})
 
 LABOR_TYPES = (TimeEntryType.SETUP, TimeEntryType.RUN, TimeEntryType.REWORK, TimeEntryType.INSPECTION)
 LABOR_TYPE_VALUES = tuple(t.value for t in LABOR_TYPES)
@@ -608,8 +610,15 @@ def _suggest(
 
     conflicting = lower > upper
     if conflicting:
-        suggested = upper
+        # The evidence contradicts itself (the person was working after an upper bound), so this
+        # only ever goes to a person. The fix offered for their one-click Accept is never earlier
+        # than the person's own latest activity / still-working answer: closing before a moment
+        # they were known to be working would understate labor. The bounds the activity
+        # contradicts are set aside; the ones it does not (now, a later stopped answer) still cap it.
         reasons.append("conflicting_activity")
+        uncontradicted = [bound for bound, _ in bounds if bound >= lower]
+        ceiling = min(uncontradicted) if uncontradicted else lower
+        suggested = min(max(estimate, lower), ceiling)
     else:
         suggested = min(max(estimate, lower), upper)
     suggested = min(suggested, now_eff)
@@ -646,6 +655,13 @@ def _suggest(
         other_wc=succ.other_wc,
         last_activity=own,
     )
+
+
+def _bounds_conflict(sug: _Suggestion) -> bool:
+    """The evidence contradicts itself: a lower bound (the person's own activity, production
+    booking or still-working answer) is later than the earliest upper bound, or than the chosen
+    close. Never auto-closable, whatever else anchors it."""
+    return "conflicting_activity" in sug.reasons or sug.lower > sug.upper or sug.suggested < sug.lower
 
 
 def _real_activity_before(b: _Bundle, entry: TimeEntry, shift_end: Optional[datetime]) -> bool:
@@ -710,7 +726,12 @@ def _explain_ctx(
         shift_end=shift_end,
         clock_in=entry.clock_in,
         clock_out=entry.clock_out,
-        last_activity=suggestion.last_activity if suggestion is not None else None,
+        last_activity=(
+            None
+            if suggestion is None
+            # A conflict names the latest moment the person was known to be working.
+            else (suggestion.lower if _bounds_conflict(suggestion) else suggestion.last_activity)
+        ),
         suggested=suggested or (suggestion.suggested if suggestion is not None else None),
         successor_clock_in=(
             suggestion.successor.clock_in if suggestion is not None and suggestion.successor is not None else None
@@ -1067,7 +1088,10 @@ def _assess_open(b: _Bundle, entry: TimeEntry) -> Assessment:
         sug = _suggest(b, entry, now_eff=now, shift_end=shift_end, succ=succ)
         due = now
         prompt = "open_on_closed_work" if _closed_work(entry) else ("past_shift_end" if stale else None)
-        if sug.confidence >= OPERATOR_STOPPED_MIN_ESTIMATE:
+        # The stopped answer is hard evidence of an UPPER bound only. It never outvotes
+        # contradictory evidence (a lower bound -- the still-working answer, the person's own
+        # activity or production booking -- later than the chosen close): that waits for a person.
+        if not _bounds_conflict(sug) and sug.confidence >= OPERATOR_STOPPED_MIN_ESTIMATE:
             anchor = "operator_stopped"
             confidence = max(sug.confidence, OPERATOR_STOPPED_CONFIDENCE)
         else:
@@ -1134,6 +1158,8 @@ def _assess_open(b: _Bundle, entry: TimeEntry) -> Assessment:
 
     assert sug is not None
     reasons.extend(r for r in sug.reasons if r not in reasons)
+    if _bounds_conflict(sug) and "conflicting_activity" not in reasons:
+        reasons.append("conflicting_activity")
     succ_ref = _successor_ref(b, succ.same_wc, succ.valid)
     common = dict(
         suggested_clock_out=sug.suggested,
@@ -1166,10 +1192,9 @@ def _assess_open(b: _Bundle, entry: TimeEntry) -> Assessment:
             one_click=True,
             **common,  # type: ignore[arg-type]
         )
-    hard_reasons = {"activity_after_shift_end", "operator_stopped", "conflicting_activity"}
-    blocked = (
-        bool(hard_reasons.intersection(reasons)) and path != "O1" or (path == "O1" and "operator_stopped" in reasons)
-    )
+    # No path is exempt: contradictory evidence always waits for a person (O1 adds the
+    # ``operator_stopped`` reason only when its answer could not carry the close on its own).
+    blocked = bool(BLOCKING_REASONS.intersection(reasons))
     if confidence >= AUTO_CLOSE_MIN_CONFIDENCE and not blocked:
         enabled_at = getattr(settings, "auto_close_enabled_at", None)
         if (
@@ -1197,10 +1222,12 @@ def _assess_open(b: _Bundle, entry: TimeEntry) -> Assessment:
         )
     if confidence < AUTO_CLOSE_MIN_CONFIDENCE and "low_confidence" not in reasons and not reasons:
         reasons.append("low_confidence")
+    # A conflict leads the explanation so the reviewer is told to check the suggested fix.
+    keys = sorted(reasons, key=lambda r: r != "conflicting_activity") + [anchor]
     return Assessment(
         verdict="needs_review",
         reasons=tuple(reasons),
-        explanation=explain(list(reasons) + [anchor], ectx),
+        explanation=explain(keys, ectx),
         confidence=confidence,
         one_click=True,
         **common,  # type: ignore[arg-type]

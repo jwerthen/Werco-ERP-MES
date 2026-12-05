@@ -1,5 +1,6 @@
 """Labor AI's sweep (spec 3.6 / 3.10): the system actor through the two labor writers (invented names only)."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -244,6 +245,71 @@ def test_still_working_blocks_and_stopped_closes_now(db_session, h):
     # The operator's answer -- the close's sole authority -- is on the close's own audit row.
     assert close_audit.extra_data["anchor"] == "operator_stopped"
     assert close_audit.extra_data["operator_stopped_confirmed_at"] == "2026-12-01T22:00:00Z"
+
+
+def test_a_stopped_answer_over_conflicting_evidence_is_never_auto_closed(db_session, h):
+    """Review fix (PR #402): successor clock-in 16:00, "Still working" 17:00, "I already stopped" 22:00.
+
+    With auto-close on, the sweep must leave it open for a person (with its suggested fix), not write
+    the successor's 16:00 -- an hour before the operator confirmed they were still working.
+    """
+    _settings(db_session, h, auto_close=True)
+    laser = h.work_center(kind="laser")
+    user = h.user()
+    entry = _forgotten(h, wc=laser, user=user, start=datetime(2026, 12, 1, 14, 0), activity=False)
+    _forgotten(h, wc=laser, user=user, start=datetime(2026, 12, 1, 16, 0), activity=False)
+    entry.still_working_confirmed_at = datetime(2026, 12, 1, 17, 0)
+    entry.operator_stopped_confirmed_at = datetime(2026, 12, 1, 22, 0)
+    db_session.commit()
+    result = sweep_service.run_sweep(db_session, 1, now=datetime(2026, 12, 1, 22, 5))
+    assert result.closed == 0
+    assert _reload(db_session, entry.id).clock_out is None
+    assert _decisions(db_session, entry.id) == []
+
+
+def test_a_still_working_answer_after_the_read_blocks_an_earlier_close_under_the_lock(db_session, h):
+    """The under-lock re-check: even a stopped-answer close never lands before a still-working answer."""
+    _settings(db_session, h, auto_close=True)
+    entry = _forgotten(h)
+    early = SHIFT_END + timedelta(minutes=40)
+    entry.operator_stopped_confirmed_at = early - timedelta(minutes=10)
+    db_session.commit()
+    real = sweep_service.assess_entries
+
+    def assess_then_answer(db, *args, **kwargs):
+        result = real(db, *args, **kwargs)
+        assert result[entry.id].verdict == "auto_closable" and result[entry.id].anchor == "operator_stopped"
+        # No version bump: the re-check reads the column itself under the lock.
+        db.query(TimeEntry).filter(TimeEntry.id == entry.id).update(
+            {"still_working_confirmed_at": result[entry.id].suggested_clock_out + timedelta(minutes=5)},
+            synchronize_session=False,
+        )
+        return result
+
+    with patch.object(sweep_service, "assess_entries", assess_then_answer):
+        result = sweep_service.run_sweep(db_session, 1, now=early)
+    assert result.closed == 0 and result.skipped_races == 1
+    assert _reload(db_session, entry.id).clock_out is None
+    assert _decisions(db_session, entry.id) == []
+
+
+def test_a_conflicting_assessment_is_refused_under_the_lock(db_session, h):
+    """Belt and braces: an auto_closable verdict carrying conflicting_activity is never applied."""
+    _settings(db_session, h, auto_close=True)
+    entry = _forgotten(h)
+    real = sweep_service.assess_entries
+
+    def assess_with_conflict(db, *args, **kwargs):
+        result = real(db, *args, **kwargs)
+        a = result[entry.id]
+        assert a.verdict == "auto_closable"
+        result[entry.id] = replace(a, reasons=tuple(a.reasons) + ("conflicting_activity",))
+        return result
+
+    with patch.object(sweep_service, "assess_entries", assess_with_conflict):
+        result = sweep_service.run_sweep(db_session, 1, now=SWEEP_AT)
+    assert result.closed == 0 and result.skipped_races == 1
+    assert _reload(db_session, entry.id).clock_out is None
 
 
 def test_never_twice(db_session, h):
