@@ -31,70 +31,90 @@ LASER_GROUP = "LASER"
 
 def entry_shift(
     clock_in: datetime,
-    end_or_now: datetime,
+    clock_out: Optional[datetime],
     calendar: ProductionCalendar,
     work_center_id: Optional[int],
 ) -> Optional[ShiftOccurrence]:
     """The shift occurrence a labor entry belongs to, or None. Anchored on the CLOCK-IN.
 
-    1. a shift running at ``clock_in`` -> that shift; when two overlap there, the one
-       ``[clock_in, end_or_now)`` overlaps more (ties to the outgoing shift). Only shifts
-       running at the clock-in are candidates, so an open entry can never drift onto the
-       ADJACENT shift as ``now`` grows (a 14:00 clock-in on a 07:00-15:30 day shift stays on
-       the day shift at 17:00, when a "most overlap" rule over the whole growing window had
-       already moved it to the 15:30-24:00 second shift and hidden the forgotten clock);
-    2. else the first shift at that work center starting within 60 minutes AFTER ``clock_in``
-       (an early arrival);
-    3. else None -- the caller applies the idle rule (``NO_SHIFT_IDLE_HOURS``), which covers
-       overtime and weekend clock-ins even when shifts are configured.
+    ``clock_out`` is None for an OPEN entry. The answer for an open entry never depends on
+    ``now``, so its shift end cannot move while it stays open.
+
+    1. no shift running at ``clock_in`` -> the first shift at that work center starting
+       within 60 minutes AFTER it (an early arrival), else None -- the caller applies the
+       idle rule (``NO_SHIFT_IDLE_HOURS``), which covers overtime and weekend clock-ins;
+    2. one shift running and no hand-off -> that shift. Only shifts running at the clock-in,
+       or starting within 60 minutes after it AND before a running shift ends (a configured
+       hand-off overlap), are candidates, so an entry never drifts onto an ADJACENT shift (a
+       14:00 or 15:00 clock-in on a 07:00-15:30 day shift stays on it however long it stays
+       open, even with a 15:30-24:00 second shift);
+    3. in a hand-off (several candidates) -> the candidate the entry overlaps most, ties to
+       the earlier start (the outgoing shift). A closed entry is measured over
+       ``[clock_in, clock_out)``, the calendar's interval rule; an open one over
+       ``[clock_in, latest candidate end)``, i.e. the shift with the most time left after
+       the clock-in. So a 15:20 clock-in, ten minutes before a 15:30-24:00 shift starts and
+       inside a 06:00-16:00 shift, belongs to the incoming shift from the moment it is made
+       (an early arrival into the hand-off), and so does one made during the overlap.
 
     The one rule behind ``entry_shift_end`` / ``entry_shift_name``, used by the assessment,
-    the floor prompts and the learner alike.
+    the floor prompts, the sweep and the learner alike.
     """
     if not calendar.has_shifts:
         return None
-    running = shifts_at(clock_in, calendar, work_center_id)
-    if running:
-        hi = max(end_or_now, clock_in)
-        best = running[0]  # earliest start first: the outgoing shift wins a tie
-        best_overlap = min(hi, best.end_utc) - clock_in
-        for occ in running[1:]:
-            overlap = min(hi, occ.end_utc) - clock_in
-            if overlap > best_overlap:
-                best, best_overlap = occ, overlap
-        return best
     horizon = clock_in + timedelta(minutes=EARLY_ARRIVAL_MINUTES)
     day = production_day(clock_in, calendar)
-    upcoming = [
-        occ
-        for d in (day - timedelta(days=1), day, day + timedelta(days=1))
-        for occ in shifts_for_day(d, calendar, work_center_id)
-        if clock_in <= occ.start_utc <= horizon
-    ]
-    if not upcoming:
-        return None
-    return min(upcoming, key=lambda occ: occ.start_utc)
+    upcoming = sorted(
+        (
+            occ
+            for d in (day - timedelta(days=1), day, day + timedelta(days=1))
+            for occ in shifts_for_day(d, calendar, work_center_id)
+            if clock_in < occ.start_utc <= horizon
+        ),
+        key=lambda occ: (occ.start_utc, occ.end_utc),
+    )
+    running = shifts_at(clock_in, calendar, work_center_id)
+    if not running:
+        return upcoming[0] if upcoming else None
+    latest_running_end = max(occ.end_utc for occ in running)
+    candidates = list(running) + [occ for occ in upcoming if occ.start_utc < latest_running_end]
+    if len(candidates) == 1:
+        return candidates[0]
+    if clock_out is not None:
+        hi = max(clock_out, clock_in)
+    else:
+        hi = max(occ.end_utc for occ in candidates)
+    best = candidates[0]  # earliest start first: the outgoing shift wins a tie
+    best_overlap = _overlap(best, clock_in, hi)
+    for occ in candidates[1:]:
+        overlap = _overlap(occ, clock_in, hi)
+        if overlap > best_overlap:
+            best, best_overlap = occ, overlap
+    return best
+
+
+def _overlap(occ: ShiftOccurrence, lo: datetime, hi: datetime) -> timedelta:
+    return max(timedelta(0), min(hi, occ.end_utc) - max(lo, occ.start_utc))
 
 
 def entry_shift_end(
     clock_in: datetime,
-    end_or_now: datetime,
+    clock_out: Optional[datetime],
     calendar: ProductionCalendar,
     work_center_id: Optional[int],
 ) -> Optional[datetime]:
     """The end (naive UTC) of the shift a labor entry belongs to (:func:`entry_shift`), or None."""
-    occurrence = entry_shift(clock_in, end_or_now, calendar, work_center_id)
+    occurrence = entry_shift(clock_in, clock_out, calendar, work_center_id)
     return occurrence.end_utc if occurrence is not None else None
 
 
 def entry_shift_name(
     clock_in: datetime,
-    end_or_now: datetime,
+    clock_out: Optional[datetime],
     calendar: ProductionCalendar,
     work_center_id: Optional[int],
 ) -> Optional[str]:
     """The name of the shift ``entry_shift_end`` used (for explanations), or None."""
-    occurrence = entry_shift(clock_in, end_or_now, calendar, work_center_id)
+    occurrence = entry_shift(clock_in, clock_out, calendar, work_center_id)
     return occurrence.shift.name if occurrence is not None else None
 
 

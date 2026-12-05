@@ -605,6 +605,74 @@ def test_entry_shift_is_anchored_on_the_clock_in():
     assert entry_shift_end(clock_in, SHIFT_END + timedelta(hours=2), TWO_SHIFTS, None) == SHIFT_END
 
 
+def _central(hour: int, minute: int = 0) -> datetime:
+    """Naive UTC for ``hour:minute`` Central on 2026-12-01 (CST = UTC-6)."""
+    return datetime(2026, 12, 1, 6, 0) + timedelta(hours=hour, minutes=minute)
+
+
+def _shift(sid: int, name: str, start: int, end: int) -> ShiftDef:
+    return ShiftDef(id=sid, code=name[0], name=name, pattern_id=1, start_minute=start, end_minute=end,
+                    days_mask=0b1111111, planned_minutes=end - start)  # fmt: skip
+
+
+# A configured 30-minute hand-off: Day 06:00-16:00, Second 15:30-24:00 Central.
+HANDOFF = ProductionCalendar(
+    company_id=1,
+    tz=CENTRAL,
+    default_shifts=(_shift(1, "Day", 360, 960), _shift(2, "Second", 930, 1440)),
+    version=1,
+    configured=True,
+)
+# Day 06:00-15:30, Swing 15:00-23:30 Central.
+SWING = ProductionCalendar(
+    company_id=1,
+    tz=CENTRAL,
+    default_shifts=(_shift(1, "Day", 360, 930), _shift(3, "Swing", 900, 1410)),
+    version=1,
+    configured=True,
+)
+
+
+def test_an_early_arrival_into_a_hand_off_belongs_to_the_incoming_shift():
+    """15:20, inside Day (to 16:00) and ten minutes before Second starts: Second, whatever ``now`` is."""
+    from app.services.labor_shift import entry_shift, entry_shift_end
+
+    clock_in = _central(15, 20)
+    assert entry_shift(clock_in, None, HANDOFF, None).shift.name == "Second"
+    assert entry_shift_end(clock_in, None, HANDOFF, None) == _central(24)
+    # Closed: the real interval decides (the calendar's "overlaps most" rule).
+    assert entry_shift_end(clock_in, _central(23, 50), HANDOFF, None) == _central(24)
+    assert entry_shift_end(clock_in, _central(15, 50), HANDOFF, None) == _central(16)  # 30 min Day, 20 Second
+
+
+def test_an_open_clock_in_a_hand_off_overlap_never_changes_shift():
+    """15:10, after Swing started and before Day ends: Swing from the start (the old rule flipped at 15:31)."""
+    from app.services.labor_shift import entry_shift_end
+
+    clock_in = _central(15, 10)
+    assert entry_shift_end(clock_in, None, SWING, None) == _central(23, 30)
+    # A closed 15:10-15:25 tie goes to the outgoing shift.
+    assert entry_shift_end(clock_in, _central(15, 25), SWING, None) == _central(15, 30)
+
+
+def test_a_clock_in_before_an_adjacent_shift_stays_on_the_running_shift():
+    """No hand-off configured (Day ends as Second starts): 15:00 is a Day clock, open or closed late."""
+    from app.services.labor_shift import entry_shift_end
+
+    clock_in = SHIFT_END - timedelta(minutes=30)  # 15:00 Central, 30 min before Second starts
+    assert entry_shift_end(clock_in, None, TWO_SHIFTS, None) == SHIFT_END
+    assert entry_shift_end(clock_in, SHIFT_END + timedelta(hours=3), TWO_SHIFTS, None) == SHIFT_END
+
+
+def test_an_early_arrival_into_a_hand_off_is_not_prompted_at_the_outgoing_shift_end(db_session, h):
+    """A Second-shift worker in at 15:20 is judged against 24:00 at every ``now``, never Day's 16:00."""
+    entry, op, user, _ = _open_job(h, start=_central(15, 20))
+    for now in (_central(16), _central(16, 30), _central(17, 20), _central(20, 20)):
+        a = _assess(db_session, [entry], now=now, calendar=HANDOFF)[entry.id]
+        assert a.entry_shift_end == _central(24), now
+        assert a.prompt_kind is None and a.verdict == "no_opinion", now
+
+
 def test_one_old_open_clock_does_not_widen_every_users_read(db_session, h):
     """Neighbours are read per user back to that user's own earliest entry, not to the set's oldest."""
     from app.services.labor_ai_assessment_service import _load_neighbours

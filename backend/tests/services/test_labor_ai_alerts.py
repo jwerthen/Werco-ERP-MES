@@ -216,6 +216,16 @@ def test_a_clock_that_stops_and_becomes_a_candidate_again_is_announced_again(db_
     assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items, calendar=CAL)) == 1
 
 
+def test_the_only_candidate_is_announced_again_after_an_empty_sweep(db_session, h):
+    """An empty sweep prunes the announced set too, so a lone clock whose hold expires is re-announced."""
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, [_item(1)], calendar=CAL)) == 1
+    # Answered "still working": no candidates at all this sweep. Nothing is sent; the map is cleared.
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, [], calendar=CAL)) == 0
+    assert alerts.alerted_entries(db_session, 1) == {}
+    # The hold expires: the same clock is announced again (a follow-up of the same shift).
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, [_item(1)], calendar=CAL)) == 1
+
+
 def test_digest_without_shifts_groups_by_production_day(db_session, h):
     items = [_item(1, shift_end=None, shift_name=None), _item(2, shift_end=None, shift_name=None)]
     assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items, calendar=UNCONFIGURED)) == 1

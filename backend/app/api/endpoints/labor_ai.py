@@ -25,6 +25,7 @@ from app.models.labor_ai import LaborTimeStandard
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.schemas.labor_ai import (
+    LaborAiFillSummary,
     LaborAiPreviewResponse,
     LaborAiRunResponse,
     LaborAiSettingsResponse,
@@ -158,8 +159,10 @@ def run_labor_ai(
     """Run Labor AI now for this company: learn, fill estimates, then sweep (no notifications sent).
 
     Admin only, signed in to the app as themselves: an API token is refused 403. 409 when Labor
-    AI is already running for the company. Everything it writes carries the usual Labor AI
-    audit rows, marked as run by this Admin. Not an MCP tool.
+    AI is already running for the company, or when another run takes over mid-pass: then what
+    already ran (the learn, and maybe the estimates) is saved and audited, and the 409's detail
+    says so. Everything it writes carries the usual Labor AI audit rows, marked as run by this
+    Admin. Not an MCP tool.
     """
     _refuse_non_person(current_user)
     from app.services.labor_estimate_fill_service import nightly_pass
@@ -170,37 +173,37 @@ def run_labor_ai(
     token = acquire_lease(db, company_id, "run_now", now=now)
     if token is None:
         raise HTTPException(status_code=409, detail=LABOR_AI_BUSY_DETAIL)
+    # The phase after which the lease was lost (a long pass let a cron take it): what ran up to
+    # there is committed, so the answer says so and the audit row is still written.
+    stopped_after: Optional[str] = None
     try:
         learned = learn_company(
             db, company_id, now=now, trigger="run_now", triggered_by=current_user.id, lease_token=token
         )
-        if not settings.enabled:
-            response = LaborAiRunResponse(learned=learned.as_summary(), disabled=True)
-        else:
-            # Renew between phases: a long learn must not let a cron take the lease and run
-            # alongside the rest of this pass (409, like a lease held at the start).
-            if not renew_lease(db, company_id, token):
-                raise HTTPException(status_code=409, detail=LABOR_AI_BUSY_DETAIL)
+        response = LaborAiRunResponse(learned=learned.as_summary(), disabled=not settings.enabled)
+        # Renew between phases: a long learn must not let a cron take the lease and run
+        # alongside the rest of this pass.
+        if settings.enabled and not renew_lease(db, company_id, token):
+            stopped_after = "learn"
+        elif settings.enabled:
             fill = nightly_pass(db, company_id, now=now)
+            response.fill = LaborAiFillSummary(
+                filled=fill.filled,
+                refreshed=fill.refreshed,
+                skipped_no_standard=fill.skipped_no_standard,
+                skipped_stale=fill.skipped_stale,
+                skipped_audit=fill.skipped_audit,
+                skipped_ineligible=fill.skipped_ineligible,
+                disabled=fill.disabled,
+            )
             if not renew_lease(db, company_id, token):
-                raise HTTPException(status_code=409, detail=LABOR_AI_BUSY_DETAIL)
-            sweep = labor_ai_sweep_service.run_sweep(
-                db, company_id, now=now, trigger="run_now", triggered_by=current_user.id, lease_token=token
-            )
-            response = LaborAiRunResponse(
-                learned=learned.as_summary(),
-                fill={
-                    "filled": fill.filled,
-                    "refreshed": fill.refreshed,
-                    "skipped_no_standard": fill.skipped_no_standard,
-                    "skipped_stale": fill.skipped_stale,
-                    "skipped_audit": fill.skipped_audit,
-                    "skipped_ineligible": fill.skipped_ineligible,
-                    "disabled": fill.disabled,
-                },
-                sweep=sweep.as_summary(),
-                disabled=sweep.disabled,
-            )
+                stopped_after = "estimates"
+            else:
+                sweep = labor_ai_sweep_service.run_sweep(
+                    db, company_id, now=now, trigger="run_now", triggered_by=current_user.id, lease_token=token
+                )
+                response.sweep = sweep.as_summary()
+                response.disabled = sweep.disabled
     finally:
         release_lease(db, company_id, token)
     try:
@@ -213,13 +216,22 @@ def run_labor_ai(
                 "learned": response.learned.model_dump() if response.learned is not None else None,
                 "sweep": response.sweep,
                 "disabled": response.disabled,
+                "stopped_after": stopped_after,
             },
             company_id=company_id,
         )
         db.commit()
     except Exception:  # noqa: BLE001 - the person's Run now row is best-effort
         db.rollback()
+    if stopped_after is not None:
+        raise HTTPException(status_code=409, detail=labor_ai_run_stopped_detail(stopped_after))
     return response
+
+
+def labor_ai_run_stopped_detail(stopped_after: str) -> str:
+    """The 409 for a Run now whose lease was taken mid-pass: what ran is saved, the rest did not run."""
+    done = "Labor AI learned the standards" if stopped_after == "learn" else "Labor AI learned and filled estimates"
+    return f"{done} (saved), then stopped: another Labor AI run took over. Try again in a few minutes to sweep."
 
 
 @router.get("/summary", response_model=LaborAiSummaryResponse)

@@ -180,11 +180,16 @@ async def dispatch_open_clock_digest(
     become candidates after it go out in a follow-up digest of only those clocks. The announced
     set (``labor_ai_state.alerted_entries``) is written in the same transaction as each
     dispatch's notification rows, and pruned to the current candidates, so a clock that stops
-    being one (answered, closed) and later becomes one again is announced again.
+    being one (answered, closed) and later becomes one again is announced again. Call it on EVERY
+    sweep while supervisor alerts are on, even with no candidates: an empty list is what prunes
+    the last announced clock, so its next candidacy is announced again.
     """
-    if not candidates:
-        return 0
     now = now or datetime.utcnow()
+    if not candidates:
+        if alerted_entries(db, company_id):
+            record_alerted_entries(db, company_id, {}, now=now)  # prune only
+            db.commit()
+        return 0
     calendar = calendar or load_production_calendar(db, company_id)
     tz = company_zone(db, company_id)
     previous = alerted_entries(db, company_id)

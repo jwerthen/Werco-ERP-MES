@@ -163,14 +163,21 @@ Every "shift end" on this page — the assessment, the floor prompts, the open-c
 learner's "more than 2 h past its shift end" rule — comes from one helper,
 `labor_shift.entry_shift`, and it is anchored on the **clock-in**:
 
-1. a shift running at the clock-in (at that work center) → that shift. When two overlap at the
-   clock-in, the one the entry overlaps more wins, ties to the outgoing shift. Only shifts running at
-   the clock-in are candidates, so an open clock never drifts onto the next shift as time passes (a
-   14:00 clock-in on a 07:00–15:30 shift is still that shift's forgotten clock at 17:00);
-2. else **early arrival**: the first shift at that work center starting within 60 minutes after the
-   clock-in;
-3. else no shift — the idle rule applies (4 hours with no activity), which also covers overtime and
-   weekend clock-ins when shifts are configured.
+1. no shift running at the clock-in (at that work center) → **early arrival**: the first shift
+   starting within 60 minutes after the clock-in; else no shift — the idle rule applies (4 hours
+   with no activity), which also covers overtime and weekend clock-ins when shifts are configured;
+2. one shift running and no hand-off → that shift. The only candidates are the shifts running at the
+   clock-in and a shift starting within 60 minutes after it **that begins before a running shift
+   ends** (a configured hand-off overlap). So a clock never drifts onto an adjacent shift as time
+   passes: a 14:00 or 15:00 clock-in on a 07:00–15:30 shift is still that shift's forgotten clock at
+   17:00, even with a 15:30–24:00 second shift;
+3. in a hand-off (two or more candidates) → the one the clock overlaps most, ties to the outgoing
+   shift. A closed clock is measured over its real clock-in to clock-out; an open clock over its
+   clock-in to the latest candidate's end — the shift with the most time left — so its shift **never
+   changes while it stays open**. With a 06:00–16:00 day shift and a 15:30–24:00 second shift, a
+   15:20 clock-in (an early arrival into the hand-off) or a 15:40 one belongs to the second shift from
+   the moment it is made. The cost: a day-shift worker who clocks onto a job in that window and walks
+   out is flagged after the second shift ends, not the day shift.
 
 With no shifts configured, every clock takes the idle rule.
 
@@ -393,7 +400,8 @@ Run now: a held lease makes the cron skip that company and Run now answer **409*
 already running for this company. Try again in a few minutes."). The first sweep for a company with
 no standards learns first, inside the same lease. A long pass renews its lease between phases (after
 the learn, after the estimate pass) and every 25 sweep actions; a pass that finds its lease taken
-stops writing (Run now answers the same **409**). GETs never learn.
+stops writing (Run now then answers **409** with a detail saying what already ran and was saved,
+and still writes its audit row with `stopped_after`). GETs never learn.
 
 ## Data model (migration `137_labor_ai`)
 

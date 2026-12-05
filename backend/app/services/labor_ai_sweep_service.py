@@ -42,7 +42,6 @@ from app.services.labor_ai_assessment_service import (
     LABOR_TYPES,
     assess_entries,
     effective_verdict,
-    shift_window_end,
 )
 from app.services.labor_ai_audit import LaborAiAudit
 from app.services.labor_ai_explain import auto_close_reason
@@ -613,11 +612,7 @@ def _sweep(
                 work_center_name=wc_name,
                 clock_in=clock_in,
                 entry_shift_end=shift_end,
-                shift_name=(
-                    entry_shift_name(clock_in, shift_window_end(clock_in, now), calendar, wc_id)
-                    if shift_end is not None
-                    else None
-                ),
+                shift_name=(entry_shift_name(clock_in, None, calendar, wc_id) if shift_end is not None else None),
                 reasons=tuple(assessment.reasons),
             )
         )

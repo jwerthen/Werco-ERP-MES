@@ -64,7 +64,9 @@ async def labor_ai_sweep_task() -> dict:
                 # Re-read: the sweep commits, and an Admin may have changed the settings meanwhile.
                 settings = get_settings(db, cid)
                 calendar = load_production_calendar(db, cid)
-                if settings.supervisor_alerts and result.alert_candidates:
+                # Called with an empty list too: that prunes the announced set (a clock whose
+                # still-working hold later expires is announced again).
+                if settings.supervisor_alerts:
                     totals["digests"] += await labor_ai_alerts.dispatch_open_clock_digest(
                         db, cid, result.alert_candidates, calendar=calendar
                     )

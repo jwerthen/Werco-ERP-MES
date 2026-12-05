@@ -80,11 +80,6 @@ RULES_MAX_HOURS_NO_HISTORY = 4.0
 RULES_MIN_HOURS_CAP = 2.0
 RULES_P90_FACTOR = 1.25
 PROMPT_STALE_MINUTES = 60
-# The interval whose best-overlapping shift is the entry's shift is capped at this many hours
-# after the clock-in. Without the cap an entry left open for a day re-homes onto the NEXT
-# day's shift (which it overlaps more), so its shift end -- and the suggested clock-out --
-# drift forward a day; same rule for a closed entry spanning more than one shift.
-SHIFT_WINDOW_HOURS = 12.0
 # A handoff counts only when the successor clocked in within the entry's shift (+60 min), or
 # within 10 h of the clock-in when there is no shift.
 HANDOFF_SHIFT_SLACK = timedelta(minutes=60)
@@ -708,7 +703,7 @@ def _explain_ctx(
         band_low_hours=band[0] if band else None,
         band_high_hours=band[1] if band else None,
         shift_name=(
-            entry_shift_name(entry.clock_in, shift_window_end(entry.clock_in, end), b.calendar, entry.work_center_id)
+            entry_shift_name(entry.clock_in, entry.clock_out, b.calendar, entry.work_center_id)
             if shift_end is not None
             else None
         ),
@@ -758,16 +753,11 @@ def _no_opinion(reasons: Sequence[str] = (), **extra: Any) -> Assessment:
     return Assessment(verdict="no_opinion", reasons=tuple(reasons), **extra)
 
 
-def shift_window_end(clock_in: datetime, end_or_now: datetime) -> datetime:
-    """The end of the interval ``entry_shift_end`` / ``entry_shift_name`` are asked about."""
-    return min(end_or_now, clock_in + timedelta(hours=SHIFT_WINDOW_HOURS))
-
-
 def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
     end = entry.clock_out
     assert end is not None
     duration = max(0.0, (end - entry.clock_in).total_seconds() / 3600.0)
-    shift_end = entry_shift_end(entry.clock_in, shift_window_end(entry.clock_in, end), b.calendar, entry.work_center_id)
+    shift_end = entry_shift_end(entry.clock_in, end, b.calendar, entry.work_center_id)
 
     def review(reasons: Sequence[str], **extra: Any) -> Assessment:
         ctx_kwargs = extra.pop("explain", {})
@@ -1028,7 +1018,7 @@ def _successor_ref(b: _Bundle, row: Optional[EntryRow], valid: bool) -> Optional
 
 def _assess_open(b: _Bundle, entry: TimeEntry) -> Assessment:
     now = b.now
-    shift_end = entry_shift_end(entry.clock_in, shift_window_end(entry.clock_in, now), b.calendar, entry.work_center_id)
+    shift_end = entry_shift_end(entry.clock_in, None, b.calendar, entry.work_center_id)
     succ = _successors(b, entry, shift_end)
     own = _own_activity(b, entry)
     lower = max(x for x in (entry.clock_in, own, entry.still_working_confirmed_at) if x is not None)

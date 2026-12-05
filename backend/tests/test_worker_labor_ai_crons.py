@@ -183,6 +183,27 @@ def test_sweep_task_respects_alerts_off_and_a_busy_lease(monkeypatch, three_comp
     paused.assert_not_awaited()
 
 
+def test_sweep_task_calls_the_digest_with_no_candidates_so_it_can_prune(monkeypatch, three_companies):
+    """With alerts on, an empty sweep still reaches the digest (it prunes the announced set)."""
+
+    def fake_run_sweep(db, cid, *, now, trigger):
+        return SimpleNamespace(
+            busy=False, disabled=False, closed=0, approved=0, alert_candidates=[], paused=False, paused_count=0
+        )
+
+    digest = AsyncMock(return_value=0)
+    monkeypatch.setattr(labor_ai_settings_service, "get_settings", _flags({}))
+    monkeypatch.setattr(labor_ai_sweep_service, "run_sweep", fake_run_sweep)
+    monkeypatch.setattr(labor_ai_alerts, "dispatch_open_clock_digest", digest)
+    monkeypatch.setattr(labor_ai_alerts, "dispatch_paused", AsyncMock(return_value=False))
+
+    totals = asyncio.run(labor_ai_jobs.labor_ai_sweep_task())
+
+    assert totals["digests"] == 0 and totals["errors"] == 0
+    assert {call.args[1] for call in digest.await_args_list} == set(three_companies)
+    assert all(call.args[2] == [] for call in digest.await_args_list)
+
+
 def test_learn_task_runs_under_the_lease_and_releases_it(monkeypatch, three_companies):
     released = []
 

@@ -57,7 +57,6 @@ from app.services.labor_ai_assessment_service import (
     PROMPT_STALE_MINUTES,
     assess_entries,
     effective_verdict,
-    shift_window_end,
 )
 from app.services.labor_ai_settings_service import LaborAiSettingsSnapshot, get_settings
 from app.services.labor_ai_types import Assessment
@@ -183,9 +182,7 @@ def _held_by_still_working(entry: TimeEntry, kind: str, now: datetime, hold_minu
 
 def _calendar_kind(entry: TimeEntry, ctx: CompanyPromptContext, now: datetime) -> tuple:
     """The plain calendar rule (Labor AI off): past_shift_end once the entry's shift has ended."""
-    shift_end = entry_shift_end(
-        entry.clock_in, shift_window_end(entry.clock_in, now), ctx.calendar, entry_work_center_id(entry)
-    )
+    shift_end = entry_shift_end(entry.clock_in, None, ctx.calendar, entry_work_center_id(entry))
     if shift_end is None or now < shift_end:
         return None, shift_end, False
     return "past_shift_end", shift_end, now > shift_end + timedelta(minutes=PROMPT_STALE_MINUTES)

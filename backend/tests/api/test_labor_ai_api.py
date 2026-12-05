@@ -235,6 +235,39 @@ def test_run_now_is_409_while_the_lease_is_held(client: TestClient, db_session: 
     assert resp.status_code == 409 and resp.json()["detail"] == LABOR_AI_BUSY_DETAIL
 
 
+@pytest.mark.parametrize("lost_at, stopped_after", [(1, "learn"), (2, "estimates")])
+def test_run_now_that_loses_its_lease_mid_pass_says_what_ran_and_audits_it(
+    client: TestClient, db_session: Session, lost_at: int, stopped_after: str
+):
+    """A lease lost after the learn (or the estimates) is a 409 that says what ran and was saved,
+    and the person's Run now audit row is still written; the sweep never runs."""
+    from app.api.endpoints.labor_ai import labor_ai_run_stopped_detail
+
+    admin = make_user(db_session, role=UserRole.ADMIN)
+    calls = {"n": 0}
+
+    def renew(*_args, **_kwargs):
+        calls["n"] += 1
+        return calls["n"] < lost_at
+
+    with (
+        patch("app.api.endpoints.labor_ai.renew_lease", side_effect=renew),
+        patch("app.services.labor_ai_sweep_service.run_sweep") as sweep,
+    ):
+        resp = client.post(f"{BASE}/run", headers=headers_for(admin))
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail == labor_ai_run_stopped_detail(stopped_after) and detail != LABOR_AI_BUSY_DETAIL
+    assert "saved" in detail
+    sweep.assert_not_called()
+    db_session.expire_all()
+    rows = db_session.query(AuditLog).filter(AuditLog.action == "labor_ai_run_now").all()
+    assert len(rows) == 1 and rows[0].user_id == admin.id
+    assert rows[0].extra_data["stopped_after"] == stopped_after and rows[0].extra_data["learned"] is not None
+    # The lease is released.
+    assert acquire_lease(db_session, COMPANY_A, "learn", now=datetime.utcnow()) is not None
+
+
 # --------------------------------------------------------------------------------------
 # Pure, tenant-scoped reads
 # --------------------------------------------------------------------------------------
