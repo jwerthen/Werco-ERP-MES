@@ -1534,6 +1534,7 @@ def create_quality_hold(
     )
     for entry in open_entries:
         entry.clock_out = now
+        entry.clock_out_source = "operation_hold"  # TimeEntryClockOutSource (provenance)
         if entry.clock_in:
             entry.duration_hours = (now - entry.clock_in).total_seconds() / 3600.0
         if source and entry.source is None:

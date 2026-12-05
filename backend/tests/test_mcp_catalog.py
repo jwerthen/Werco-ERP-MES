@@ -36,6 +36,7 @@ from app.mcp.catalog import (
     FLOOR_PIN_OPERATIONS,
     INSPECTION_SIGN_OFF_OPERATIONS,
     JSON_CONTENT_TYPE,
+    LABOR_AI_OPERATIONS,
     LABOR_JUDGMENT_OPERATIONS,
     MAX_DESCRIPTION_CHARS,
     MULTIPART_CONTENT_TYPE,
@@ -161,8 +162,9 @@ class TestMembership:
         # authorization and changing a document's access level are a person's judgment), the
         # self-service password change (a person's act in their own session), the in-process
         # inspection sign-off (AS9100D 8.6: signing that an inspection was performed is a person's
-        # judgment, like an FAI final disposition), the three labor judgments (approve / unapprove
-        # a time entry, set another person's clock-out), issuing a Certificate of Conformance
+        # judgment, like an FAI final disposition), the four labor judgments (approve / unapprove
+        # a time entry, set another person's clock-out, bulk approve), Labor AI's two controls
+        # (its settings write and Run now: an Admin's judgment), issuing a Certificate of Conformance
         # (a person's conformance judgment) and the three routing changes on a released work order
         # (skip, restore, resequence: a person's judgment, with their reason) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
@@ -200,6 +202,13 @@ class TestMembership:
             ("POST", "/api/v1/shop-floor/time-entries/{time_entry_id}/approve"),
             ("POST", "/api/v1/shop-floor/time-entries/{time_entry_id}/unapprove"),
             ("POST", "/api/v1/shop-floor/time-entries/{time_entry_id}/set-clock-out"),
+            # --- labor AI / labor judgments (P2 region) ---
+            # Bulk approve: the same judgment for up to 200 entries.
+            ("POST", "/api/v1/shop-floor/time-entries/bulk-approve"),
+            # Labor AI's controls: the settings write and Run now are an Admin's judgment.
+            ("PUT", "/api/v1/labor-ai/settings"),
+            ("POST", "/api/v1/labor-ai/run"),
+            # --- end labor AI region ---
             # Issuing a Certificate of Conformance (shipping/2): a person's conformance judgment.
             ("POST", "/api/v1/shipping/{shipment_id}/coc"),
             # Routing changes on a released work order (2026-11-25): skip, restore, resequence.
@@ -210,6 +219,7 @@ class TestMembership:
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert INSPECTION_SIGN_OFF_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert LABOR_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
+        assert LABOR_AI_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert DOCUMENT_ACCESS_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert COMMENT_WRITE_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert FLOOR_PIN_OPERATIONS <= set(EXCLUDED_OPERATIONS)

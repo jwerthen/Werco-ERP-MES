@@ -7989,6 +7989,7 @@ def complete_operation(
         closed_at = datetime.utcnow()
         for entry in open_entries:
             entry.clock_out = closed_at
+            entry.clock_out_source = "operation_complete"  # TimeEntryClockOutSource (provenance)
             if entry.clock_in:
                 entry.duration_hours = (closed_at - entry.clock_in).total_seconds() / 3600.0
         closed_time_entries = [

@@ -1,0 +1,565 @@
+"""Labor AI's verdict rules (spec 3.3-3.5): pure reads over synthetic histories (invented names only)."""
+
+from dataclasses import replace
+from datetime import datetime, timedelta
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.orm import joinedload
+
+from app.models.labor_ai import LaborAiDecision
+from app.models.time_entry import TimeEntry, TimeEntryType
+from app.models.user import UserRole
+from app.models.work_order import OperationStatus, WorkOrderStatus
+from app.services.audit_service import AuditService
+from app.services.labor_ai_assessment_service import assess_entries, effective_verdict
+from app.services.labor_ai_settings_service import default_settings
+from app.services.labor_ai_types import Assessment
+from app.services.labor_standards_service import learn_company
+from app.services.production_calendar import ProductionCalendar, ShiftDef
+from tests.services.labor_ai_helpers import History
+
+pytestmark = [pytest.mark.unit]
+CENTRAL = ZoneInfo("America/Chicago")
+# Tuesday 2026-12-01. Day shift 07:00-15:30 Central = 13:00-21:30 UTC.
+DAY = ShiftDef(id=1, code="D", name="Day", pattern_id=1, start_minute=420, end_minute=930, days_mask=0b1111111,
+               planned_minutes=510)  # fmt: skip
+CAL = ProductionCalendar(company_id=1, tz=CENTRAL, default_shifts=(DAY,), version=1, configured=True)
+NO_SHIFTS = ProductionCalendar(company_id=1, tz=CENTRAL)
+SHIFT_START = datetime(2026, 12, 1, 13, 0)
+SHIFT_END = datetime(2026, 12, 1, 21, 30)
+SETTINGS = default_settings()
+
+
+@pytest.fixture
+def h(db_session):
+    return History(db_session)
+
+
+def _assess(db, entries, *, now, settings=SETTINGS, calendar=CAL, **kw):
+    return assess_entries(db, 1, entries, now=now, settings=settings, calendar=calendar, **kw)
+
+
+def _open_job(h, *, wc=None, start=SHIFT_START + timedelta(hours=1), user=None, status=OperationStatus.IN_PROGRESS):
+    wc = wc or h.work_center()
+    user = user or h.user()
+    wo = h.work_order(h.part(), status=WorkOrderStatus.IN_PROGRESS, qty=10)
+    op = h.operation(wo, wc, qty=0, end=None, status=status)
+    entry = h.entry(user, op, start, None)
+    return entry, op, user, wc
+
+
+class _Frozen(datetime):
+    at: datetime = SHIFT_START
+
+    @classmethod
+    def utcnow(cls):  # type: ignore[override]
+        return cls.at
+
+
+def _audit_at(db, user, at, **kwargs):
+    """Write an audit row THROUGH AuditService (never the table directly), stamped ``at``."""
+    _Frozen.at = at
+    with patch("app.services.audit_service.datetime", _Frozen):
+        AuditService(db, user=user, company_id=1).log(**kwargs)
+    db.flush()
+
+
+def _activity(db, user, op, at):
+    _audit_at(
+        db,
+        user,
+        at,
+        action="UPDATE",
+        resource_type="work_order_operation",
+        resource_id=op.id,
+        description="production report",
+    )
+
+
+# --------------------------------------------------------------------------------------
+# effective_verdict
+# --------------------------------------------------------------------------------------
+@pytest.mark.parametrize("auto_close", [False, True])
+@pytest.mark.parametrize("auto_approve", [False, True])
+def test_effective_verdict_matrix(auto_close, auto_approve):
+    settings = replace(SETTINGS, auto_close=auto_close, auto_approve=auto_approve)
+    closable = Assessment(verdict="auto_closable")
+    approvable = Assessment(verdict="auto_approvable")
+    assert effective_verdict(closable, settings) == ("auto_closable" if auto_close else "needs_review")
+    assert effective_verdict(approvable, settings) == "auto_approvable"
+    assert effective_verdict(Assessment(verdict="needs_review"), settings) == "needs_review"
+    assert effective_verdict(None, settings) is None
+
+
+# --------------------------------------------------------------------------------------
+# R0-R3
+# --------------------------------------------------------------------------------------
+def test_r0_break_is_no_opinion_and_r1_approved_is_omitted(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    entry.clock_out = entry.clock_in + timedelta(hours=1)
+    entry.entry_type = TimeEntryType.BREAK
+    approved, *_ = _open_job(h)
+    approved.clock_out = approved.clock_in + timedelta(hours=1)
+    approved.approved = SHIFT_END
+    db_session.flush()
+    result = _assess(db_session, [entry, approved], now=SHIFT_END)
+    assert result[entry.id].verdict == "no_opinion"
+    assert approved.id not in result
+
+
+def test_r2_deleted_work_order_and_r3_backfill_need_review(db_session, h):
+    deleted, op, _, _ = _open_job(h)
+    deleted.work_order.is_deleted = True
+    backfill, *_ = _open_job(h)
+    backfill.source = "backfill"
+    db_session.flush()
+    result = _assess(db_session, [deleted, backfill], now=SHIFT_END)
+    assert result[deleted.id].reasons == ("work_order_deleted",)
+    assert result[backfill.id].reasons == ("backfill_source",)
+    assert {result[deleted.id].verdict, result[backfill.id].verdict} == {"needs_review"}
+
+
+def test_other_company_entries_are_ignored(db_session, h):
+    other = History(db_session, company_id=2)
+    entry, *_ = _open_job(other)
+    assert _assess(db_session, [entry], now=SHIFT_END) == {}
+
+
+# --------------------------------------------------------------------------------------
+# Open entries (O0-O5) and the suggestion (3.5)
+# --------------------------------------------------------------------------------------
+def test_o5_inside_the_shift_with_no_history_is_no_opinion(db_session, h):
+    entry, *_ = _open_job(h)
+    a = _assess(db_session, [entry], now=SHIFT_START + timedelta(hours=3))[entry.id]
+    assert a.verdict == "no_opinion" and a.suggested_clock_out is None
+
+
+def test_o3_shift_end_with_real_activity_is_closable_at_075(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
+    now = SHIFT_END + timedelta(hours=5)
+    a = _assess(db_session, [entry], now=now)[entry.id]
+    assert a.verdict == "auto_closable"
+    assert a.anchor == "shift_end" and a.confidence == pytest.approx(0.75)
+    assert a.suggested_clock_out == SHIFT_END
+    assert a.action_due_at == SHIFT_END + timedelta(minutes=SETTINGS.auto_close_grace_minutes)
+    assert a.prompt_kind == "past_shift_end" and a.stale is True
+    assert a.one_click is True
+    assert "3:30 PM" in a.explanation
+
+
+def test_o3_a_bare_clock_in_caps_the_shift_end_at_055(db_session, h):
+    entry, *_ = _open_job(h)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(hours=5))[entry.id]
+    assert a.verdict == "needs_review"
+    assert a.anchor == "shift_end" and a.confidence == pytest.approx(0.55)
+    assert a.reasons == ("past_shift_end",)
+    assert a.suggested_clock_out == SHIFT_END
+
+
+def test_o3_activity_after_shift_end_suggests_last_activity_and_never_auto_closes(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    late = SHIFT_END + timedelta(hours=1)
+    _activity(db_session, user, op, late)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(hours=6))[entry.id]
+    assert a.verdict == "needs_review"
+    assert "activity_after_shift_end" in a.reasons
+    assert a.anchor == "last_activity" and a.suggested_clock_out == late + timedelta(minutes=15)
+    assert a.lower_bound == late
+
+
+def test_o3_open_on_completed_work_is_bounded_by_the_completion(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    _activity(db_session, user, op, SHIFT_START + timedelta(hours=2))
+    op.status = OperationStatus.COMPLETE
+    op.actual_end = SHIFT_START + timedelta(hours=3)
+    db_session.flush()
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(hours=5))[entry.id]
+    assert a.prompt_kind == "open_on_closed_work"
+    assert a.upper_bound == op.actual_end
+    assert a.suggested_clock_out == op.actual_end
+    assert a.anchor == "operation_completed_bound" and a.confidence == pytest.approx(0.6)
+
+
+def test_idle_rule_without_shifts(db_session, h):
+    entry, *_ = _open_job(h)
+    early = _assess(db_session, [entry], now=entry.clock_in + timedelta(hours=3), calendar=NO_SHIFTS)[entry.id]
+    assert early.verdict == "no_opinion"
+    late = _assess(db_session, [entry], now=entry.clock_in + timedelta(hours=6), calendar=NO_SHIFTS)[entry.id]
+    assert late.anchor == "idle_no_shift" and late.confidence == pytest.approx(0.45)
+    assert late.suggested_clock_out == entry.clock_in + timedelta(minutes=15)
+    assert late.entry_shift_end is None
+    assert late.action_due_at == entry.clock_in + timedelta(hours=4, minutes=SETTINGS.auto_close_grace_minutes)
+
+
+def test_o2_single_job_handoff_is_a_hard_close(db_session, h):
+    laser = h.work_center(kind="laser")
+    entry, op, user, _ = _open_job(h, wc=laser)
+    nxt, *_ = _open_job(h, wc=laser, user=user, start=entry.clock_in + timedelta(hours=1))
+    a = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45))[entry.id]
+    assert a.verdict == "auto_closable"
+    assert a.anchor == "next_clock_in_same_wc" and a.confidence == pytest.approx(0.95)
+    assert a.suggested_clock_out == nxt.clock_in
+    assert a.action_due_at == nxt.clock_in + timedelta(minutes=30)
+    assert a.prompt_kind == "superseded_same_machine"
+    assert a.successor is not None and a.successor.valid_handoff and a.successor.time_entry_id == nxt.id
+
+
+def test_o2_is_not_a_handoff_on_a_concurrent_work_center(db_session, h):
+    weld = h.work_center()
+    entry, op, user, _ = _open_job(h, wc=weld)
+    nxt, *_ = _open_job(h, wc=weld, user=user, start=entry.clock_in + timedelta(hours=1))
+    a = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45))[entry.id]
+    assert a.anchor != "next_clock_in_same_wc"
+    assert a.verdict == "no_opinion"
+
+
+def test_o2_activity_after_the_successor_drops_the_handoff(db_session, h):
+    laser = h.work_center(kind="laser")
+    entry, op, user, _ = _open_job(h, wc=laser)
+    nxt, *_ = _open_job(h, wc=laser, user=user, start=entry.clock_in + timedelta(hours=1))
+    _activity(db_session, user, op, nxt.clock_in + timedelta(minutes=10))
+    a = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45))[entry.id]
+    assert a.anchor != "next_clock_in_same_wc"
+
+
+def test_o0_batch_waits_for_a_person_after_the_shift(db_session, h):
+    weld = h.work_center()
+    user = h.user()
+    first, *_ = _open_job(h, wc=weld, user=user)
+    second, *_ = _open_job(h, wc=weld, user=user, start=first.clock_in + timedelta(minutes=2))
+    inside = _assess(db_session, [first], now=SHIFT_START + timedelta(hours=3))[first.id]
+    assert inside.verdict == "no_opinion"
+    after = _assess(db_session, [first, second], now=SHIFT_END + timedelta(hours=5))
+    assert after[first.id].verdict == "needs_review" and after[first.id].reasons == ("concurrent_batch",)
+    assert after[second.id].reasons == ("concurrent_batch",)
+
+
+def test_o1_operator_stopped_closes_now(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
+    now = SHIFT_END + timedelta(minutes=40)
+    entry.operator_stopped_confirmed_at = now - timedelta(minutes=5)
+    db_session.flush()
+    a = _assess(db_session, [entry], now=now)[entry.id]
+    assert a.verdict == "auto_closable"
+    assert a.anchor == "operator_stopped" and a.confidence >= 0.8
+    assert a.action_due_at == now
+    assert a.suggested_clock_out == SHIFT_END
+
+
+def test_still_working_answer_holds_the_close(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
+    now = SHIFT_END + timedelta(hours=5)
+    entry.still_working_confirmed_at = now - timedelta(minutes=30)
+    db_session.flush()
+    a = _assess(db_session, [entry], now=now)[entry.id]
+    assert a.verdict == "no_opinion" and a.reasons == ("still_working_confirmed",)
+    expired = _assess(db_session, [entry], now=now + timedelta(hours=3))[entry.id]
+    assert expired.verdict != "no_opinion"
+
+
+def test_backlog_guard_hands_due_clocks_to_a_person(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
+    now = SHIFT_END + timedelta(hours=6)
+    on_late = replace(SETTINGS, auto_close=True, auto_close_enabled_at=now)
+    a = _assess(db_session, [entry], now=now, settings=on_late)[entry.id]
+    assert a.verdict == "needs_review" and a.reasons == ("automation_backlog",)
+    on_early = replace(SETTINGS, auto_close=True, auto_close_enabled_at=SHIFT_START)
+    assert _assess(db_session, [entry], now=now, settings=on_early)[entry.id].verdict == "auto_closable"
+
+
+def test_learned_duration_suggests_inside_the_shift(db_session, h):
+    weld = h.work_center()
+    part = h.part()
+    for i in range(6):
+        h.job(weld, h.user(), SHIFT_START - timedelta(days=10 + i), 2.0, part=part, number="10", qty=10)
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    wo = h.work_order(part, status=WorkOrderStatus.IN_PROGRESS, qty=10)
+    op = h.operation(wo, weld, number="10", qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+    entry = h.entry(user, op, SHIFT_START + timedelta(hours=1), None)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(hours=1))[entry.id]
+    assert a.anchor == "learned_duration"
+    assert a.expected_hours == pytest.approx(2.0, rel=0.05)
+    assert a.suggested_clock_out == pytest.approx(entry.clock_in + timedelta(hours=a.expected_hours), abs=1)
+    assert a.standard is not None and a.standard.key_kind == "part_op_wc"
+
+
+def test_o4_longer_than_usual_prompt(db_session, h):
+    weld = h.work_center()
+    part = h.part()
+    for i in range(6):
+        h.job(weld, h.user(), SHIFT_START - timedelta(days=10 + i), 1.0, part=part, number="10", qty=10)
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    wo = h.work_order(part, status=WorkOrderStatus.IN_PROGRESS, qty=10)
+    op = h.operation(wo, weld, number="10", qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+    entry = h.entry(h.user(), op, SHIFT_START, None)
+    a = _assess(db_session, [entry], now=SHIFT_START + timedelta(hours=4))[entry.id]
+    assert a.verdict == "no_opinion" and a.prompt_kind == "longer_than_usual"
+    assert a.reasons == ("longer_than_usual",)
+
+
+# --------------------------------------------------------------------------------------
+# Closed entries (C1-C10)
+# --------------------------------------------------------------------------------------
+def _closed(h, *, hours=2.0, produced=5, wc=None, user=None, start=SHIFT_START + timedelta(hours=1), **kw):
+    wc = wc or h.work_center()
+    user = user or h.user()
+    wo = h.work_order(h.part(), status=WorkOrderStatus.IN_PROGRESS, qty=10)
+    op = h.operation(wo, wc, qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+    entry = h.entry(user, op, start, hours, produced=produced, clock_out_source=kw.pop("source", "operator"), **kw)
+    return entry
+
+
+def test_c9_plausible_by_rules_and_c10_delay(db_session, h):
+    entry = _closed(h)
+    a = _assess(db_session, [entry], now=SHIFT_END)[entry.id]
+    assert a.verdict == "auto_approvable" and a.reasons == ("plausible_by_rules",)
+    assert a.action_due_at == entry.clock_out + timedelta(hours=24)
+
+
+@pytest.mark.parametrize(
+    "kwargs, reason",
+    [
+        ({"produced": 0}, "no_quantity"),
+        ({"source": "supervisor"}, "not_operator_closed"),
+        ({"hours": 5.0}, "too_long_for_rules"),
+        ({"start": SHIFT_END - timedelta(hours=1), "hours": 3.0}, "crosses_shift_end"),
+    ],
+)
+def test_c9_rules_failures(db_session, h, kwargs, reason):
+    entry = _closed(h, **kwargs)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(days=1))[entry.id]
+    assert a.verdict == "needs_review" and reason in a.reasons
+
+
+def test_c1_revoked_and_pre137_unapproval(db_session, h):
+    revoked = _closed(h)
+    revoked.approval_source = "revoked"
+    pre137 = _closed(h)
+    _audit_at(
+        db_session,
+        h.user(UserRole.SUPERVISOR),
+        SHIFT_END,
+        action="TIME_ENTRY_UNAPPROVE",
+        resource_type="time_entry",
+        resource_id=pre137.id,
+        description="old unapprove",
+    )
+    result = _assess(db_session, [revoked, pre137], now=SHIFT_END + timedelta(days=1))
+    assert result[revoked.id].reasons == ("approval_revoked_by_person",)
+    assert result[pre137.id].reasons == ("approval_revoked_by_person",)
+
+
+def test_c2_reviewers_own_labor(db_session, h):
+    entry = _closed(h, user=h.user(UserRole.SUPERVISOR))
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(days=1))[entry.id]
+    assert a.verdict == "needs_review" and a.reasons == ("reviewer_own_labor",)
+
+
+def test_c3_labor_ai_never_approves_its_own_close(db_session, h):
+    estimated = _closed(h, source="labor_ai")
+    handoff = _closed(h, source="labor_ai")
+    db_session.add(
+        LaborAiDecision(
+            company_id=1,
+            time_entry_id=handoff.id,
+            action="close",
+            mode="automatic",
+            status="applied",
+            entry_version=1,
+            anchor="next_clock_in_same_wc",
+            confidence=0.95,
+            reasons=[],
+            explanation="x",
+            trigger="sweep",
+        )
+    )
+    db_session.flush()
+    result = _assess(db_session, [estimated, handoff], now=SHIFT_END + timedelta(days=1))
+    assert result[estimated.id].reasons == ("closed_by_labor_ai", "estimated_close")
+    assert result[handoff.id].reasons == ("closed_by_labor_ai",)
+
+
+def test_c4_overlap_and_same_machine_overlap(db_session, h):
+    weld = h.work_center()
+    user = h.user()
+    a1 = _closed(h, wc=weld, user=user, hours=3.0)
+    a2 = _closed(h, wc=weld, user=user, hours=1.0, start=a1.clock_in + timedelta(hours=1))
+    result = _assess(db_session, [a1, a2], now=SHIFT_END + timedelta(days=1))
+    assert result[a1.id].reasons == ("overlap",)
+    laser = h.work_center(kind="laser")
+    l1 = _closed(h, wc=laser, user=user, hours=3.0, start=SHIFT_START + timedelta(days=1))
+    l2 = _closed(h, wc=laser, user=user, hours=1.0, start=l1.clock_in + timedelta(hours=1))
+    a = _assess(db_session, [l1, l2], now=SHIFT_END + timedelta(days=2))[l1.id]
+    assert a.reasons == ("overlap_same_machine",)
+    assert a.suggestion_action == "correct" and a.suggested_clock_out == l2.clock_in and a.one_click
+
+
+def test_c5_long_entry_and_c6_long_zero_pieces(db_session, h):
+    long = _closed(h, hours=13.0)
+    zero = _closed(h, hours=4.5, produced=0)
+    result = _assess(db_session, [long, zero], now=SHIFT_END + timedelta(days=2))
+    assert result[long.id].reasons == ("long_entry",)
+    assert result[long.id].suggestion_action == "correct"
+    assert result[long.id].suggested_clock_out is not None
+    assert result[long.id].suggested_clock_out < long.clock_out
+    assert result[zero.id].reasons == ("long_zero_pieces",)
+
+
+def _learned_history(db, h, *, hours=1.0, n=6, qty=10):
+    weld = h.work_center()
+    part = h.part()
+    for i in range(n):
+        h.job(weld, h.user(), SHIFT_START - timedelta(days=10 + i), hours, part=part, number="10", qty=qty)
+    db.commit()
+    learn_company(db, 1, now=SHIFT_START, trigger="test")
+    return weld, part
+
+
+def _closed_on(h, weld, part, *, hours, produced):
+    wo = h.work_order(part, status=WorkOrderStatus.IN_PROGRESS, qty=produced)
+    op = h.operation(wo, weld, number="10", qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+    return h.entry(h.user(), op, SHIFT_START + timedelta(hours=1), hours, produced=produced,
+                   clock_out_source="operator")  # fmt: skip
+
+
+def test_c8_within_learned_band_is_approvable(db_session, h):
+    weld, part = _learned_history(db_session, h)
+    entry = _closed_on(h, weld, part, hours=1.0, produced=10)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(days=1))[entry.id]
+    assert a.verdict == "auto_approvable" and a.reasons == ("within_learned_band",)
+    assert a.standard is not None and a.standard.n_jobs == 6
+    assert "6 jobs" in a.explanation
+
+
+def test_c7_veto_far_outside_history(db_session, h):
+    weld, part = _learned_history(db_session, h)
+    entry = _closed_on(h, weld, part, hours=3.5, produced=10)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(days=1))[entry.id]
+    assert a.verdict == "needs_review" and a.reasons == ("outside_history",)
+
+
+def test_c8_above_band_suggests_a_correction(db_session, h):
+    weld, part = _learned_history(db_session, h)
+    entry = _closed_on(h, weld, part, hours=1.9, produced=10)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(days=1))[entry.id]
+    assert a.reasons in (("above_learned_band",), ("outside_history",))
+    if a.reasons == ("above_learned_band",):
+        assert a.suggestion_action == "correct" and a.suggested_clock_out < entry.clock_out
+
+
+def test_loo_a_key_built_only_from_this_operation_does_not_approve_it(db_session, h):
+    weld = h.work_center()
+    part = h.part()
+    user = h.user()
+    wo = h.work_order(part, status=WorkOrderStatus.IN_PROGRESS, qty=10)
+    op = h.operation(wo, weld, number="10", qty=10, end=SHIFT_START, completed_by=user,
+                     status=OperationStatus.COMPLETE)  # fmt: skip
+    entry = h.entry(user, op, SHIFT_START - timedelta(hours=2), 2.0, produced=10, clock_out_source="operation_complete")
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_END, trigger="test")
+    a = _assess(db_session, [entry], now=SHIFT_END)[entry.id]
+    assert "within_learned_band" not in a.reasons
+
+
+# --------------------------------------------------------------------------------------
+# Purity and prompt mode
+# --------------------------------------------------------------------------------------
+def _count_statements(db, fn):
+    seen = []
+
+    def before(conn, cursor, statement, *args):
+        seen.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    return seen
+
+
+def test_assessment_writes_nothing(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    closed = _closed(h)
+    db_session.commit()
+    statements = _count_statements(
+        db_session, lambda: _assess(db_session, [entry, closed], now=SHIFT_END + timedelta(hours=6))
+    )
+    assert statements
+    assert not any(s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for s in statements)
+    assert not db_session.new and not db_session.dirty
+
+
+def test_prompt_mode_reads_open_entries_without_the_audit_queries(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    closed = _closed(h)
+    db_session.commit()
+    entry, closed = (
+        db_session.query(TimeEntry)
+        .options(joinedload(TimeEntry.operation), joinedload(TimeEntry.work_order), joinedload(TimeEntry.work_center))
+        .filter(TimeEntry.id.in_((entry.id, closed.id)))
+        .order_by(TimeEntry.id)
+        .all()
+    )
+    holder = {}
+    statements = _count_statements(
+        db_session,
+        lambda: holder.update(
+            r=_assess(db_session, [entry, closed], now=SHIFT_END + timedelta(hours=6), mode="prompt")
+        ),
+    )
+    assert set(holder["r"]) == {entry.id}
+    assert not any("audit_logs" in s or "labor_ai_decisions" in s for s in statements)
+    assert len(statements) <= 4
+
+
+def test_prompt_mode_reads_last_report_for_activity(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    op.last_reported_at = SHIFT_END - timedelta(minutes=10)
+    entry.quantity_produced = 3
+    db_session.flush()
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(hours=5), mode="prompt")[entry.id]
+    assert a.anchor == "shift_end" and a.confidence == pytest.approx(0.75)
+
+
+def test_assessment_covers_every_operation_kind(db_session, h):
+    """Not only laser nests: a weld, a saw and an assembly clock all get an assessment."""
+    entries = []
+    for kind in ("welding", "saw", "assembly"):
+        entry, *_ = _open_job(h, wc=h.work_center(kind=kind))
+        entries.append(entry)
+    result = _assess(db_session, entries, now=SHIFT_END + timedelta(hours=6))
+    assert {e.id for e in entries} <= set(result)
+    assert all(result[e.id].suggested_clock_out is not None for e in entries)
+
+
+def test_entries_query_is_tenant_scoped(db_session, h):
+    entry, op, user, _ = _open_job(h)
+    other = History(db_session, company_id=2)
+    foreign, *_ = _open_job(other, start=entry.clock_in + timedelta(minutes=1))
+    foreign.user_id = user.id  # even a shared user id never leaks another company's rows
+    db_session.flush()
+    a = _assess(db_session, [entry], now=SHIFT_START + timedelta(hours=3))[entry.id]
+    assert "overlap" not in a.reasons and a.verdict == "no_opinion"
+    assert db_session.query(TimeEntry).filter(TimeEntry.company_id == 2).count() == 1
+
+
+def test_shift_end_does_not_drift_onto_the_next_day(db_session, h):
+    """An entry left open for days keeps the shift it started in (the 12 h window cap)."""
+    entry, op, user, _ = _open_job(h)
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
+    for now in (SHIFT_END + timedelta(hours=5), SHIFT_END + timedelta(days=2), SHIFT_END + timedelta(days=6)):
+        a = _assess(db_session, [entry], now=now)[entry.id]
+        assert a.entry_shift_end == SHIFT_END
+        assert a.suggested_clock_out == SHIFT_END
