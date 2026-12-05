@@ -403,8 +403,12 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # LOSSY -- see the module docstring before running it.
-    _drop_columns(OPERATIONS, OPERATION_COLUMN_NAMES)
-    _drop_columns(TIME_ENTRIES, TIME_ENTRY_COLUMN_NAMES)
+    # Tables FIRST, then columns: ``labor_ai_decisions.time_entry_id`` references
+    # ``time_entries``, and on SQLite the column drop is a batch table RECREATE whose
+    # ``DROP TABLE time_entries`` fails "FOREIGN KEY constraint failed" (PRAGMA foreign_keys=ON)
+    # while any ledger row still points at it. Dropping the ledger first removes the reference.
     for table in reversed(NEW_TABLES):
         if _offline() or _has_table(table):
             op.drop_table(table)
+    _drop_columns(OPERATIONS, OPERATION_COLUMN_NAMES)
+    _drop_columns(TIME_ENTRIES, TIME_ENTRY_COLUMN_NAMES)

@@ -136,6 +136,49 @@ def test_downgrade_removes_every_object_and_reupgrade_rebuilds(local_migration):
     assert set(OPERATION_COLUMNS) <= _columns(connection, "work_order_operations")
 
 
+def test_downgrade_succeeds_with_ledger_rows_pointing_at_time_entries(local_migration):
+    # The ledger FK must be gone before the SQLite batch recreate of time_entries, or its
+    # DROP TABLE fails "FOREIGN KEY constraint failed" (the fixture runs PRAGMA foreign_keys=ON).
+    connection, migration = local_migration
+    connection.execute(
+        sa.text(
+            "INSERT INTO labor_ai_decisions (company_id, time_entry_id, action, mode, status, entry_version, "
+            "confidence, reasons, explanation, trigger, learner_version, created_at, updated_at) VALUES "
+            "(1, 1, 'close', 'automatic', 'applied', 1, 0.9, '[]', 'x', 'sweep', 'v', :now, :now)"
+        ),
+        {"now": NOW},
+    )
+    connection.execute(
+        sa.text("INSERT INTO labor_ai_state (company_id, alerted_entries, updated_at) VALUES (1, :a, :now)"),
+        {"a": '{"1": "2026-12-05T12:00:00Z"}', "now": NOW},
+    )
+    migration.downgrade()
+    assert not sa.inspect(connection).has_table("labor_ai_decisions")
+    assert not set(TIME_ENTRY_COLUMNS) & _columns(connection, "time_entries")
+    assert connection.execute(sa.text("SELECT count(*) FROM time_entries")).scalar() == 1
+
+
+def test_alerted_entries_is_added_to_a_state_table_built_without_it(local_migration):
+    # A database that ran an earlier build of 137 has labor_ai_state without alerted_entries;
+    # the column's own guard adds it (JSON, nullable, like the model), and a replay is a no-op.
+    connection, migration = local_migration
+    with connection.begin_nested():
+        connection.execute(sa.text("DROP TABLE labor_ai_state"))
+        connection.execute(
+            sa.text(
+                "CREATE TABLE labor_ai_state (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL "
+                "REFERENCES companies (id), updated_at DATETIME NOT NULL)"
+            )
+        )
+    assert "alerted_entries" not in _columns(connection, "labor_ai_state")
+    migration.upgrade()
+    migration.upgrade()
+    reflected = {c["name"]: c for c in sa.inspect(connection).get_columns("labor_ai_state")}
+    model_column = LaborAiState.__table__.c.alerted_entries
+    assert reflected["alerted_entries"]["nullable"] is True
+    assert str(reflected["alerted_entries"]["type"]) == str(model_column.type) == "JSON"
+
+
 def test_constraints(local_migration):
     connection, _ = local_migration
     settings = table(connection, "labor_ai_settings")
