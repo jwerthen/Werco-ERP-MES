@@ -8946,7 +8946,8 @@ and detailed here.
 > `extra="forbid"`. Each item is a separate approval in its own transaction through the same writer
 > and refusals as `POST /shop-floor/time-entries/{id}/approve` (**403** your own entry, **404** not
 > found in the company, **409** a stale `version` or a clock still open); one refusal never stops the
-> others. Always **200**:
+> others, and neither does a database error on one item (refused **409** on a lost lock race, else
+> **503**; that item changed nothing). Always **200**:
 >
 > ```json
 > {
@@ -9030,7 +9031,11 @@ and detailed here.
 > hard evidence that lets Labor AI or a supervisor set the time. The same answer again within 5
 > minutes is a no-op (no audit row, no version bump). A concurrent change is retried once on a fresh
 > read, then **409** `This time entry was modified concurrently. Refresh and retry.` Bumps the entry's
-> `version` and writes a best-effort `time_entry_clock_prompt_answer` audit row as the operator. →
+> `version` and writes a `time_entry_clock_prompt_answer` audit row as the operator — **required** for
+> `stopped` (it alone lets Labor AI close the clock as `operator_stopped`, so it never lands without its
+> tamper-evident row: **503** `Your answer could not be recorded; nothing was changed. Try again.`,
+> nothing saved, when the row cannot be written; the close's own audit row also carries
+> `operator_stopped_confirmed_at`), best-effort for `still_working`. →
 > `{time_entry_id, answer, answered_at, prompts_resume_at}` (`prompts_resume_at` null for `stopped`).
 > Not an MCP tool (`catalog.CLOCK_PROMPT_OPERATIONS`): an agent on a person's own JWT must not tell
 > Labor AI that person already left.

@@ -463,6 +463,9 @@ TIME_ENTRY_NOT_FOUND_DETAIL = "Time entry not found"
 CLOCK_ALREADY_CLOSED_DETAIL = "This clock is already closed."
 ONLY_JOB_CLOCK_DETAIL = "Only a job clock can be answered."
 ANSWER_AUDIT_ACTION = "time_entry_clock_prompt_answer"
+# A "stopped" answer is the sole authority for a Labor AI operator_stopped close, so its audit
+# row is REQUIRED (the route answers this 503 and saves nothing when it cannot be written).
+STOPPED_ANSWER_AUDIT_DETAIL = "Your answer could not be recorded; nothing was changed. Try again."
 
 _ANSWER_FIELDS = {
     "still_working": ("still_working_confirmed_at", "operator_stopped_confirmed_at"),
@@ -496,7 +499,10 @@ def answer_clock_prompt(
     closed it); a break / downtime clock 409. A concurrent write (``StaleDataError``) is
     retried once on a fresh read, then 409 ``STALE_TIME_ENTRY_DETAIL``. The write bumps the
     entry's ``version``, so a sweep that assessed the clock before the answer cannot close it
-    on that stale read. Audit is best-effort (``time_entry_clock_prompt_answer``).
+    on that stale read. The ``time_entry_clock_prompt_answer`` audit row is REQUIRED for a
+    ``stopped`` answer (it alone lets Labor AI close the clock as ``operator_stopped``, so it must
+    be on the tamper-evident record: ``AuditWriteError`` propagates and the route rolls back with
+    503 ``STOPPED_ANSWER_AUDIT_DETAIL``) and best-effort for ``still_working``.
     """
     if is_api_token_credential(user):
         raise HTTPException(status_code=403, detail=API_TOKEN_CLOCK_PROMPT)
@@ -556,6 +562,7 @@ def answer_clock_prompt(
             ),
             action=ANSWER_AUDIT_ACTION,
             extra_data={"answer": answer, "work_order_id": entry.work_order_id, "operation_id": entry.operation_id},
+            required=answer == "stopped",
         )
         try:
             db.commit()

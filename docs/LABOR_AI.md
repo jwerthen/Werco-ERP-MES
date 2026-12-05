@@ -212,8 +212,10 @@ summary.
 many entries it would approve, how many clocks already due will stay with people, and — once there
 are 20 comparisons — how far its suggestions were from the times people set.
 
-**Backlog guard.** Turning auto-close on stamps `auto_close_enabled_at`. A clock that became due
-before that instant is never closed automatically (`automation_backlog`); people clear the backlog.
+**Backlog guard.** Turning auto-close on stamps `auto_close_enabled_at` — and so does turning the
+master switch (`enabled`) back on while auto-close is on, because nothing is swept while Labor AI is
+off. A clock that became due before that instant is never closed automatically
+(`automation_backlog`); people clear the backlog.
 
 ## Undoing an automatic action
 
@@ -310,7 +312,7 @@ follow `operator_prompts`; with Labor AI off they reduce to the plain past-shift
 
 | Event | When | Default channels | Link |
 |---|---|---|---|
-| `labor.clocks_open_after_shift` | Once per shift that ended with clocks still open 30 min later (once per production day with no shifts) | in-app | `/labor-review?view=needs_you&status=open` |
+| `labor.clocks_open_after_shift` | Once per shift that ended with clocks still open 30 min later (once per production day with no shifts); a clock that becomes due after that digest (a later no-shift clock, an expired still-working hold) goes out in a follow-up digest of only the new clocks — each clock is announced once | in-app | `/labor-review?view=needs_you&status=open` |
 | `labor_ai.daily_summary` | 6:20 AM, the previous production day; skipped when every count is 0 | in-app + email | `/labor-review?view=needs_you` |
 | `labor_ai.paused` | The breaker paused automatic closes; only while auto-close is on; once per production day | in-app + email | `/labor-review?view=needs_you` |
 
@@ -327,7 +329,7 @@ notifications (screens reach them). See [NOTIFICATIONS.md](NOTIFICATIONS.md#labo
 | `supervisor_alerts` | on | The open-clock digest and daily summary |
 | `fill_estimates` | on | Estimate fill and refresh |
 | `auto_approve` | **off (shadow)** | |
-| `auto_close` | **off (shadow)** | Turning it on stamps `auto_close_enabled_at` |
+| `auto_close` | **off (shadow)** | Turning it on (or `enabled` back on while it is on) stamps `auto_close_enabled_at` |
 | `single_job_work_center_ids` | NULL = every active laser work center | Active work centers of the company only (422 otherwise) |
 | `auto_close_grace_minutes` | 240 | 60–720 |
 | `still_working_hold_minutes` | 120 | 15–480 |
@@ -357,12 +359,14 @@ for an hour) and nothing automatic happens. Without the crons, an Admin's **Run 
 A per-company **lease** (`labor_ai_state`, 20 minutes) serializes the sweep, the nightly learn and
 Run now: a held lease makes the cron skip that company and Run now answer **409** ("Labor AI is
 already running for this company. Try again in a few minutes."). The first sweep for a company with
-no standards learns first, inside the same lease. GETs never learn.
+no standards learns first, inside the same lease. A long pass renews its lease between phases (after
+the learn, after the estimate pass) and every 25 sweep actions; a pass that finds its lease taken
+stops writing (Run now answers the same **409**). GETs never learn.
 
 ## Data model (migration `137_labor_ai`)
 
 - `labor_ai_settings` (one row per company, written only by the audited `PUT`; none seeded),
-  `labor_ai_state` (lease and last-run summaries; never audited), `labor_time_standards` (the
+  `labor_ai_state` (lease, last-run summaries and the open clocks already announced to supervisors; never audited), `labor_time_standards` (the
   derived cache — physically replaced by each learn, like `ai_usage_events`), `labor_ai_decisions`
   (the ledger; `time_entry_id` is a plain foreign key with no cascade). All four are tenant tables
   with deny-by-default RLS.

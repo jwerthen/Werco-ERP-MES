@@ -211,7 +211,7 @@ in-app or log row with the same `(event_key, related_type, related_id)` before s
 | Category / severity | Production / warning | Production / info | System / warning |
 | Sent by | `labor_ai_sweep_job` (:02 / :17 / :32 / :47 shop time), when the company's `supervisor_alerts` setting is on | `labor_ai_daily_summary_job` (06:20), when `enabled` and `supervisor_alerts` are on; skipped when every count is zero | `labor_ai_sweep_job`, when the sweep's circuit breaker paused automatic closes (only while `auto_close` is on) |
 | Fires for | One digest per shift that ended with clocks still open, or per production day when no shifts are configured | The previous production day: automatic closes and approvals, what people reverted or corrected, shadow would-dos, and how many entries need a person now | Too many forgotten clocks due at once |
-| Dedupe key (`related_type` / `related_id`) | `LaborOpenClockDigest` / the shift end's UTC minute, or `LaborOpenClockDigestDay` / `YYYYMMDD` | `LaborAiDailySummary` / `YYYYMMDD` | `LaborAiPaused` / `YYYYMMDD` |
+| Dedupe key (`related_type` / `related_id`) | `LaborOpenClockDigest` / the shift end's UTC minute, or `LaborOpenClockDigestDay` / `YYYYMMDD`; a follow-up for clocks due after that digest is `LaborOpenClockDigestMore` / `LaborOpenClockDigestDayMore` / the newest entry id (each clock announced once, tracked in `labor_ai_state.alerted_entries`) | `LaborAiDailySummary` / `YYYYMMDD` | `LaborAiPaused` / `YYYYMMDD` |
 | `recurring` | `true` | `true` | `true` |
 | Recipients (catalog `roles`) | Supervisor, Manager | Supervisor, Manager | Admin, Manager |
 | Default channels | in-app | in-app + email | in-app + email |

@@ -173,15 +173,47 @@ def test_digest_once_per_shift_occurrence(db_session, h):
         "Started between 7:30 AM and 8:00 AM at Press brake 2, Weld cell 7. Labor AI will not close these itself."
     )
 
-    # The next sweep sees the same shift's clocks (plus a new one): nothing more is sent.
-    again = asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items + [_item(3)], calendar=CAL))
-    assert again == 0
+    # The next sweep sees the same shift's clocks: nothing is sent again.
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items, calendar=CAL)) == 0
     assert len(_notes(db_session, alerts.DIGEST_EVENT)) == 2
+
+    # A clock that became a candidate after the digest (a still-working hold that expired) is
+    # announced in a follow-up of only that clock -- never silently dropped.
+    again = asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items + [_item(3)], calendar=CAL))
+    assert again == 1
+    follow_ups = [
+        row for row in _notes(db_session, alerts.DIGEST_EVENT) if row.related_type != alerts.DIGEST_RELATED_TYPE
+    ]
+    assert {(row.related_type, row.related_id) for row in follow_ups} == {("LaborOpenClockDigestMore", 1003)}
+    assert follow_ups[0].title == "1 more clock still open after Day ended"
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items + [_item(3)], calendar=CAL)) == 0
+    assert len(_notes(db_session, alerts.DIGEST_EVENT)) == 4
 
     # The next day's shift is a new occurrence.
     tomorrow = [_item(4, clock_in=SHIFT_START + timedelta(days=1, hours=1), shift_end=SHIFT_END + timedelta(days=1))]
     assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, tomorrow, calendar=CAL)) == 1
-    assert len(_notes(db_session, alerts.DIGEST_EVENT)) == 4
+    assert len(_notes(db_session, alerts.DIGEST_EVENT)) == 6
+
+
+def test_a_later_no_shift_clock_gets_its_own_follow_up(db_session, h):
+    """Without shifts each clock becomes due at its own time; the second one is not swallowed by the first."""
+    first = [_item(1, shift_end=None, shift_name=None)]
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, first, calendar=UNCONFIGURED)) == 1
+    later = first + [_item(2, clock_in=SHIFT_START + timedelta(hours=3), shift_end=None, shift_name=None)]
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, later, calendar=UNCONFIGURED)) == 1
+    keys = {(row.related_type, row.related_id) for row in _notes(db_session, alerts.DIGEST_EVENT)}
+    assert keys == {(alerts.DIGEST_DAY_RELATED_TYPE, 20261201), ("LaborOpenClockDigestDayMore", 1002)}
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, later, calendar=UNCONFIGURED)) == 0
+
+
+def test_a_clock_that_stops_and_becomes_a_candidate_again_is_announced_again(db_session, h):
+    items = [_item(1), _item(2)]
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items, calendar=CAL)) == 1
+    # Clock 2 is answered "still working" (no longer a candidate): the map is pruned.
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, [_item(1)], calendar=CAL)) == 0
+    assert set(alerts.alerted_entries(db_session, 1)) == {"1001"}
+    # Its hold expires: it is announced again, as a follow-up.
+    assert asyncio.run(alerts.dispatch_open_clock_digest(db_session, 1, items, calendar=CAL)) == 1
 
 
 def test_digest_without_shifts_groups_by_production_day(db_session, h):

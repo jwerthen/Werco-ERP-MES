@@ -6,7 +6,11 @@ catalog audience (``catalog_audience_for``), each sent at most once per its dedu
 * :func:`dispatch_open_clock_digest` -- ``labor.clocks_open_after_shift``: one digest per
   shift occurrence that ended with clocks still open (the sweep's ``alert_candidates``),
   keyed ``LaborOpenClockDigest`` / the shift end's UTC minute, or per production day without
-  shifts (``LaborOpenClockDigestDay`` / YYYYMMDD).
+  shifts (``LaborOpenClockDigestDay`` / YYYYMMDD). Each open clock is announced ONCE per
+  candidacy (``labor_ai_state.alerted_entries``): a clock that becomes a candidate after its
+  group's digest went out -- a later no-shift clock, a still-working hold that expired -- goes
+  out in a follow-up digest of only the not-yet-announced clocks (``...More`` / the newest
+  entry id), so no forgotten clock is ever left unannounced.
 * :func:`dispatch_daily_summary` -- ``labor_ai.daily_summary``: the previous production day's
   automatic closes / approvals, reverts / corrections and shadow would-dos, plus how many
   entries need a person now. Skipped when every count is zero; ``LaborAiDailySummary`` /
@@ -37,6 +41,7 @@ from app.services.company_time import company_zone
 from app.services.labor_ai_assessment_service import assess_entries, effective_verdict
 from app.services.labor_ai_explain import fmt_time
 from app.services.labor_ai_settings_service import get_settings
+from app.services.labor_ai_state_service import alerted_entries, record_alerted_entries
 from app.services.labor_ai_sweep_service import OpenClockAlertItem, sweep_entries
 from app.services.notification_dispatch import catalog_audience_for, dispatch_direct
 from app.services.production_calendar import ProductionCalendar, production_day, production_day_window_utc
@@ -50,6 +55,12 @@ PAUSED_EVENT = "labor_ai.paused"
 
 DIGEST_RELATED_TYPE = "LaborOpenClockDigest"
 DIGEST_DAY_RELATED_TYPE = "LaborOpenClockDigestDay"
+# A follow-up digest (clocks that became candidates after their group's first digest), keyed by
+# the newest entry id it announces.
+DIGEST_FOLLOW_UP_RELATED_TYPES = {
+    DIGEST_RELATED_TYPE: "LaborOpenClockDigestMore",
+    DIGEST_DAY_RELATED_TYPE: "LaborOpenClockDigestDayMore",
+}
 SUMMARY_RELATED_TYPE = "LaborAiDailySummary"
 PAUSED_RELATED_TYPE = "LaborAiPaused"
 
@@ -135,10 +146,12 @@ def _work_center_list(items: Sequence[OpenClockAlertItem]) -> str:
     return text
 
 
-def digest_text(group_label: str, is_shift: bool, items: Sequence[OpenClockAlertItem], tz) -> Tuple[str, str]:
+def digest_text(
+    group_label: str, is_shift: bool, items: Sequence[OpenClockAlertItem], tz, *, follow_up: bool = False
+) -> Tuple[str, str]:
     """(title, body) for one digest group. Counts, times and work-center names only."""
     count = len(items)
-    noun = "clock" if count == 1 else "clocks"
+    noun = ("more clock" if count == 1 else "more clocks") if follow_up else ("clock" if count == 1 else "clocks")
     if is_shift:
         title = f"{count} {noun} still open after {group_label} ended"
     else:
@@ -159,30 +172,56 @@ async def dispatch_open_clock_digest(
     candidates: Sequence[OpenClockAlertItem],
     *,
     calendar: Optional[ProductionCalendar] = None,
+    now: Optional[datetime] = None,
 ) -> int:
-    """One digest per shift occurrence (or production day) not already announced. Returns digests sent."""
+    """Announce every open-clock candidate not yet announced, one digest per group. Returns digests sent.
+
+    The first digest of a shift occurrence / production day is keyed by the group; clocks that
+    become candidates after it go out in a follow-up digest of only those clocks. The announced
+    set (``labor_ai_state.alerted_entries``) is written in the same transaction as each
+    dispatch's notification rows, and pruned to the current candidates, so a clock that stops
+    being one (answered, closed) and later becomes one again is announced again.
+    """
     if not candidates:
         return 0
+    now = now or datetime.utcnow()
     calendar = calendar or load_production_calendar(db, company_id)
     tz = company_zone(db, company_id)
+    previous = alerted_entries(db, company_id)
+    current_ids = {str(item.time_entry_id) for item in candidates}
+    announced = {key: value for key, value in previous.items() if key in current_ids}
+    fresh = [item for item in candidates if str(item.time_entry_id) not in announced]
     sent = 0
-    for group in _group_candidates(candidates, calendar):
-        if already_sent(db, company_id, DIGEST_EVENT, group.related_type, group.related_id):
-            continue
-        title, body = digest_text(group.label, group.related_type == DIGEST_RELATED_TYPE, group.items, tz)
+    stamp = now.replace(microsecond=0).isoformat() + "Z"
+    for group in _group_candidates(fresh, calendar):
+        related_type, related_id = group.related_type, group.related_id
+        follow_up = already_sent(db, company_id, DIGEST_EVENT, related_type, related_id)
+        if follow_up:
+            related_type = DIGEST_FOLLOW_UP_RELATED_TYPES[group.related_type]
+            related_id = max(item.time_entry_id for item in group.items)
+        title, body = digest_text(
+            group.label, group.related_type == DIGEST_RELATED_TYPE, group.items, tz, follow_up=follow_up
+        )
+        for item in group.items:
+            announced[str(item.time_entry_id)] = stamp
+        # Committed by dispatch_direct together with the notification rows.
+        record_alerted_entries(db, company_id, announced, now=now)
         await dispatch_direct(
             db,
             event_key=DIGEST_EVENT,
             company_id=company_id,
             recipients=catalog_audience_for(db, DIGEST_EVENT, company_id),
-            related_type=group.related_type,
-            related_id=group.related_id,
+            related_type=related_type,
+            related_id=related_id,
             title=title,
             body=body,
             link=links.LABOR_REVIEW_OPEN,
             context={"count": len(group.items), "link_path": links.LABOR_REVIEW_OPEN},
         )
         sent += 1
+    if sent == 0 and announced != previous:
+        record_alerted_entries(db, company_id, announced, now=now)  # prune only
+        db.commit()
     return sent
 
 

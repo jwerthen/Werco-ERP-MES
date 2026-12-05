@@ -145,3 +145,27 @@ class TestIntervals:
         pieces = s.subtract_windows((T0, T0 + h(8)), [{"start_minute": 720, "minutes": 30}], tz)
         assert s.intervals_hours(pieces) == pytest.approx(7.5)
         assert s.subtract_windows((T0, T0 + h(8)), [], tz) == [(T0, T0 + h(8))]
+
+
+def test_a_batch_needs_overlapping_intervals_not_just_close_clock_ins():
+    from app.services.labor_samples import EntryRow, detect_batches
+
+    t0 = datetime(2026, 12, 1, 13, 0)
+
+    def row(entry_id, op_id, start_min, end_min):
+        return EntryRow(
+            id=entry_id,
+            user_id=1,
+            operation_id=op_id,
+            work_center_id=5,
+            entry_type="run",
+            clock_in=t0 + timedelta(minutes=start_min),
+            clock_out=t0 + timedelta(minutes=end_min) if end_min is not None else None,
+            source="kiosk",
+            clock_out_source=None,
+        )
+
+    # Wrong job 07:00-07:01, then the right one at 07:02: a correction, not a batch.
+    assert detect_batches([row(1, 10, 0, 1), row(2, 11, 2, 120)]) == []
+    # Two jobs clocked within 5 minutes and both running: a batch.
+    assert [[e.id for e in b] for b in detect_batches([row(3, 10, 0, 120), row(4, 11, 2, None)])] == [[3, 4]]

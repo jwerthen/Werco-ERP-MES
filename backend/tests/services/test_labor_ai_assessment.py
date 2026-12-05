@@ -563,3 +563,57 @@ def test_shift_end_does_not_drift_onto_the_next_day(db_session, h):
         a = _assess(db_session, [entry], now=now)[entry.id]
         assert a.entry_shift_end == SHIFT_END
         assert a.suggested_clock_out == SHIFT_END
+
+
+# Second shift 15:30-24:00 Central = 21:30-06:00 UTC, adjacent to the Day shift.
+SECOND = ShiftDef(id=2, code="S", name="Second", pattern_id=1, start_minute=930, end_minute=1440, days_mask=0b1111111,
+                  planned_minutes=510)  # fmt: skip
+TWO_SHIFTS = ProductionCalendar(company_id=1, tz=CENTRAL, default_shifts=(DAY, SECOND), version=1, configured=True)
+
+
+def test_shift_end_does_not_drift_onto_the_adjacent_shift(db_session, h):
+    """A 14:00 Central clock-in on the Day shift stays on the Day shift however long it stays open."""
+    entry, op, user, _ = _open_job(h, start=SHIFT_END - timedelta(hours=1, minutes=30))  # 14:00 Central
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
+    # 16:55 / 17:00 / 19:30 Central: the "most overlap" rule had moved the entry to Second here.
+    for now in (
+        SHIFT_END + timedelta(minutes=85),
+        SHIFT_END + timedelta(hours=1, minutes=30),
+        SHIFT_END + timedelta(hours=4),
+    ):
+        a = _assess(db_session, [entry], now=now, calendar=TWO_SHIFTS)[entry.id]
+        assert a.entry_shift_end == SHIFT_END, now
+        assert a.suggested_clock_out == SHIFT_END, now
+
+
+def test_entry_shift_is_anchored_on_the_clock_in():
+    from app.services.labor_shift import entry_shift, entry_shift_end
+
+    clock_in = SHIFT_END - timedelta(hours=1, minutes=30)
+    for end in (SHIFT_END, SHIFT_END + timedelta(hours=3), SHIFT_END + timedelta(hours=9)):
+        assert entry_shift_end(clock_in, end, TWO_SHIFTS, None) == SHIFT_END
+    # A clock-in on the second shift belongs to it.
+    assert (
+        entry_shift(SHIFT_END + timedelta(minutes=10), SHIFT_END + timedelta(hours=2), TWO_SHIFTS, None).shift.id == 2
+    )
+    # Early arrival: 30 min before the Day shift starts.
+    assert (
+        entry_shift_end(SHIFT_START - timedelta(minutes=30), SHIFT_START + timedelta(hours=1), TWO_SHIFTS, None)
+        == SHIFT_END
+    )
+    # A closed 14:00-17:30 entry crosses its shift end (it no longer reads as a Second-shift entry).
+    assert entry_shift_end(clock_in, SHIFT_END + timedelta(hours=2), TWO_SHIFTS, None) == SHIFT_END
+
+
+def test_one_old_open_clock_does_not_widen_every_users_read(db_session, h):
+    """Neighbours are read per user back to that user's own earliest entry, not to the set's oldest."""
+    from app.services.labor_ai_assessment_service import _load_neighbours
+
+    old_open, *_ = _open_job(h, start=SHIFT_START - timedelta(days=90))
+    recent, op, recent_user, _ = _open_job(h)
+    stale_history = h.entry(recent_user, op, SHIFT_START - timedelta(days=60), 2)
+    yesterday = h.entry(recent_user, op, SHIFT_START - timedelta(hours=20), 2)
+    db_session.flush()
+    ids = {row[0] for row in _load_neighbours(db_session, 1, [old_open, recent])}
+    assert {old_open.id, recent.id, yesterday.id} <= ids
+    assert stale_history.id not in ids

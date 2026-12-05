@@ -103,17 +103,35 @@ def release_lease(db: Session, company_id: int, token: Optional[str]) -> None:
     db.commit()
 
 
-def lease_is_held(db: Session, company_id: int, token: Optional[str]) -> bool:
-    """True while ``token`` still holds an unexpired lease (a long pass can check before writing)."""
+def renew_lease(
+    db: Session,
+    company_id: int,
+    token: Optional[str],
+    ttl: timedelta = DEFAULT_LEASE_TTL,
+    *,
+    now: Optional[datetime] = None,
+) -> bool:
+    """Extend the lease ``token`` holds to ``now + ttl`` (wall clock by default). Commits. False when lost.
+
+    ``UPDATE ... WHERE company_id = :cid AND lease_token = :token``: a pass that outlived its TTL
+    and lost the lease to another holder matches no row and must stop writing. Long passes
+    (Run now's learn + fill + sweep, the nightly learn + fill, the sweep's lazy first learn and
+    its action loops) renew between phases. Call it on a session with no pending work.
+    """
     if not token:
         return False
-    state = get_state(db, company_id)
-    return bool(
-        state is not None
-        and state.lease_token == token
-        and state.lease_until is not None
-        and state.lease_until >= datetime.utcnow()
+    now = now or datetime.utcnow()
+    result = db.execute(
+        update(LaborAiState)
+        .where(LaborAiState.company_id == company_id, LaborAiState.lease_token == token)
+        .values(lease_until=now + ttl)
+        .execution_options(synchronize_session=False)
     )
+    db.commit()
+    if (result.rowcount or 0) == 1:
+        return True
+    logger.warning("Labor AI lease for company %s was lost; the pass stops", company_id)
+    return False
 
 
 def record_learn(
@@ -141,6 +159,24 @@ def record_sweep(db: Session, company_id: int, *, now: datetime, summary: Dict[s
         update(LaborAiState)
         .where(LaborAiState.company_id == company_id)
         .values(last_sweep_at=now, last_sweep_summary=summary, updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def alerted_entries(db: Session, company_id: int) -> Dict[str, str]:
+    """The open clocks already announced in a supervisor digest (``{"<entry id>": "<UTC ISO>"}``). Pure read."""
+    row = db.query(LaborAiState.alerted_entries).filter(LaborAiState.company_id == company_id).first()
+    value = row[0] if row is not None else None
+    return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+
+
+def record_alerted_entries(db: Session, company_id: int, entries: Dict[str, str], *, now: datetime) -> None:
+    """Replace the announced-open-clock map (a Core ``UPDATE`` of that column only). No commit."""
+    ensure_state_row(db, company_id, now)
+    db.execute(
+        update(LaborAiState)
+        .where(LaborAiState.company_id == company_id)
+        .values(alerted_entries=dict(entries) or None)
         .execution_options(synchronize_session=False)
     )
 

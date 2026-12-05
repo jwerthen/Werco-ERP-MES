@@ -46,6 +46,8 @@ from app.core.websocket import (
     manager,
 )
 from app.db.database import get_db
+from app.db.locks import is_lost_lock_race
+from app.db.session import reset_session_after_failure
 from app.db.tenant_filter import tenant_query
 from app.models.audit_log import AuditLog
 from app.models.document import Document, DocumentType
@@ -2720,9 +2722,12 @@ def answer_clock_prompt(
     (only the operator can give the answer); not your entry in the active company **404**;
     a closed clock **409**; a break or downtime clock **409**. The same answer again within
     five minutes changes nothing. A concurrent change is retried once, then **409**. Writes
-    a ``time_entry_clock_prompt_answer`` audit row (best-effort) and bumps the entry's version.
+    a ``time_entry_clock_prompt_answer`` audit row and bumps the entry's version; for
+    ``stopped`` that row is required evidence (**503**, nothing saved, when it cannot be
+    written), for ``still_working`` it is best-effort.
     """
-    return clock_prompt_service.answer_clock_prompt(db, company_id, current_user, audit, time_entry_id, body.answer)
+    with required_audit(db, clock_prompt_service.STOPPED_ANSWER_AUDIT_DETAIL):
+        return clock_prompt_service.answer_clock_prompt(db, company_id, current_user, audit, time_entry_id, body.answer)
 
 
 @router.get("/time-entries", response_model=LaborReviewListResponse)
@@ -2878,6 +2883,10 @@ def unapprove_time_entry(
     )
 
 
+BULK_APPROVE_RETRY_DETAIL = "Another change to this entry was saved at the same moment; nothing was changed. Retry."
+BULK_APPROVE_DB_ERROR_DETAIL = "This entry could not be approved; nothing was changed. Retry."
+
+
 @router.post("/time-entries/bulk-approve", response_model=BulkApproveResponse)
 def bulk_approve_time_entries(
     payload: BulkApproveRequest,
@@ -2891,8 +2900,9 @@ def bulk_approve_time_entries(
     Each item is a separate approval in its own transaction, through the same writer and the
     same refusals as ``POST /time-entries/{id}/approve``: one refused item (403 the caller's own
     entry, 404 not found, 409 a stale ``version`` or an entry still clocked in) never stops the
-    others. Always 200: ``results`` says, per item, ``approved`` / ``already_approved`` /
-    ``refused`` with the refusal's status code and text. 1 to 200 items with unique ids (422
+    others, and neither does a database error on one item (refused **409** on a lost lock race,
+    else **503**; that item changed nothing). Always 200: ``results`` says, per item,
+    ``approved`` / ``already_approved`` / ``refused`` with the refusal's status code and text. 1 to 200 items with unique ids (422
     otherwise). Admin, Manager, Supervisor and Quality, signed in to the app as themselves: a
     standing API token and a kiosk badge are refused 403 (approval is a person's judgment). One
     audit row per approved item. Not an MCP tool.
@@ -2937,6 +2947,20 @@ def bulk_approve_time_entries(
                     outcome="refused",
                     status_code=exc.status_code,
                     detail=exc.detail if isinstance(exc.detail, str) else str(exc.detail),
+                )
+            )
+        except SQLAlchemyError as exc:
+            # A database error on one item (a lost lock race, an aborted commit) must not lose the
+            # per-item results of the ones already committed: that item is refused, the rest go on.
+            reset_session_after_failure(db, f"bulk approve of time entry {item.id}")
+            refused_count += 1
+            lost_race = is_lost_lock_race(exc)
+            results.append(
+                BulkApproveResult(
+                    id=item.id,
+                    outcome="refused",
+                    status_code=409 if lost_race else 503,
+                    detail=BULK_APPROVE_RETRY_DETAIL if lost_race else BULK_APPROVE_DB_ERROR_DETAIL,
                 )
             )
     return BulkApproveResponse(results=results, approved=approved_count, refused=refused_count)

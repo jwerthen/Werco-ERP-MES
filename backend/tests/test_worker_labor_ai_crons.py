@@ -198,6 +198,10 @@ def test_learn_task_runs_under_the_lease_and_releases_it(monkeypatch, three_comp
 
     monkeypatch.setattr(labor_ai_state_service, "acquire_lease", fake_acquire)
     monkeypatch.setattr(labor_ai_state_service, "release_lease", lambda db, cid, token: released.append((cid, token)))
+    renewed = []
+    monkeypatch.setattr(
+        labor_ai_state_service, "renew_lease", lambda db, cid, token: renewed.append((cid, token)) or True
+    )
     monkeypatch.setattr(labor_standards_service, "learn_company", fake_learn)
     monkeypatch.setattr(labor_estimate_fill_service, "nightly_pass", lambda db, cid, *, now: SimpleNamespace(
         filled=4, refreshed=1))  # fmt: skip
@@ -210,6 +214,25 @@ def test_learn_task_runs_under_the_lease_and_releases_it(monkeypatch, three_comp
     assert totals["filled"] == 4 * len(others) and totals["refreshed"] == len(others)
     # Every lease taken is released, the failed company's included; the busy one took none.
     assert sorted(released) == sorted((cid, f"token-{cid}") for cid in three_companies if cid != 2)
+    # The lease is renewed between the learn and the estimate pass.
+    assert sorted(renewed) == sorted((cid, f"token-{cid}") for cid in others)
+
+
+def test_learn_task_stops_when_the_lease_was_lost(monkeypatch, three_companies):
+    filled = []
+    monkeypatch.setattr(labor_ai_state_service, "acquire_lease", lambda db, cid, holder, *, now: f"token-{cid}")
+    monkeypatch.setattr(labor_ai_state_service, "release_lease", lambda db, cid, token: None)
+    monkeypatch.setattr(labor_ai_state_service, "renew_lease", lambda db, cid, token: False)
+    monkeypatch.setattr(
+        labor_standards_service,
+        "learn_company",
+        lambda db, cid, *, now, trigger, lease_token: SimpleNamespace(keys=1),
+    )
+    monkeypatch.setattr(labor_estimate_fill_service, "nightly_pass", lambda db, cid, *, now: filled.append(cid))
+
+    totals = asyncio.run(labor_ai_jobs.learn_labor_standards_task())
+
+    assert filled == [] and totals["busy"] == len(three_companies)
 
 
 def test_daily_summary_task_sends_the_previous_production_day(monkeypatch, three_companies):

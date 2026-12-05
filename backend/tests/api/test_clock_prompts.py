@@ -29,7 +29,7 @@ from app.schemas.labor_ai import LaborAiSettingsUpdate
 from app.services import clock_prompt_service
 from app.services import labor_ai_sweep_service as sweep_service
 from app.services import labor_review_service
-from app.services.audit_service import AuditService
+from app.services.audit_service import AuditService, AuditWriteError
 from app.services.labor_ai_settings_service import update_settings
 from app.services.labor_standards_service import learn_company
 from app.services.production_calendar import ProductionCalendar, ShiftDef
@@ -566,6 +566,28 @@ def test_stopped_answer_has_no_resume_time_and_never_closes(client, h, db_sessio
     assert resp.status_code == 200 and resp.json()["prompts_resume_at"] is None
     row = reload(db_session, entry.id)
     assert row.operator_stopped_confirmed_at == SHIFT_END + timedelta(minutes=20) and row.clock_out is None
+
+
+def test_stopped_answer_audit_is_required_evidence(client, h, db_session):
+    """A "stopped" answer alone lets Labor AI close the clock, so it never lands without its audit row."""
+    entry, _, _, _, user = open_job(h)
+    at(SHIFT_END + timedelta(minutes=20))
+    with patch.object(AuditService, "log_required", side_effect=AuditWriteError("chain down")):
+        resp = answer(client, user, entry.id, "stopped")
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"] == clock_prompt_service.STOPPED_ANSWER_AUDIT_DETAIL
+    row = reload(db_session, entry.id)
+    assert row.operator_stopped_confirmed_at is None and row.version == 1
+    assert _answer_rows(db_session, entry.id) == []
+
+
+def test_still_working_answer_audit_stays_best_effort(client, h, db_session):
+    entry, _, _, _, user = open_job(h)
+    at(SHIFT_END + timedelta(minutes=20))
+    with patch.object(AuditService, "log_required", side_effect=AuditWriteError("chain down")):
+        resp = answer(client, user, entry.id, "still_working")
+    assert resp.status_code == 200, resp.text
+    assert reload(db_session, entry.id).still_working_confirmed_at == SHIFT_END + timedelta(minutes=20)
 
 
 def test_the_body_carries_no_time(client, h):

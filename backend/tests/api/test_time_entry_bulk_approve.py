@@ -133,3 +133,36 @@ def test_operator_api_token_and_kiosk_are_refused(client: TestClient, db_session
 
 def test_bulk_approve_is_not_an_mcp_tool():
     assert ("POST", "/api/v1/shop-floor/time-entries/bulk-approve") in EXCLUDED_OPERATIONS
+
+
+def test_a_database_error_on_one_item_keeps_the_others_results(client: TestClient, db_session: Session):
+    from unittest.mock import patch
+
+    from sqlalchemy.exc import OperationalError
+
+    from app.api.endpoints import shop_floor
+
+    supervisor = make_user(db_session, role=UserRole.SUPERVISOR)
+    operator, wo, op = _world(db_session)
+    first = make_closed_entry(db_session, operator, wo, op)
+    broken = make_closed_entry(db_session, operator, wo, op)
+    last = make_closed_entry(db_session, operator, wo, op)
+    db_session.commit()
+    real = shop_floor._set_time_entry_approval
+
+    def fail_on_broken(entry_id, **kwargs):
+        if entry_id == broken.id:
+            raise OperationalError("UPDATE time_entries", {}, Exception("connection reset"))
+        return real(entry_id, **kwargs)
+
+    items = [{"id": e.id, "version": e.version} for e in (first, broken, last)]
+    with patch.object(shop_floor, "_set_time_entry_approval", fail_on_broken):
+        resp = client.post(URL, json={"items": items}, headers=headers_for(supervisor))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    outcomes = {row["id"]: (row["outcome"], row["status_code"]) for row in body["results"]}
+    assert outcomes == {first.id: ("approved", 200), broken.id: ("refused", 503), last.id: ("approved", 200)}
+    assert body["approved"] == 2 and body["refused"] == 1
+    db_session.expire_all()
+    assert db_session.get(TimeEntry, broken.id).approved is None
+    assert db_session.get(TimeEntry, first.id).approved is not None

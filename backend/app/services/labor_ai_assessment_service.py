@@ -187,15 +187,42 @@ def _entry_row(te: Any) -> EntryRow:
     )
 
 
+def _floors_by(entries: Sequence[TimeEntry], key, slack: timedelta) -> Dict[int, datetime]:
+    """Per key (a user or an operation id): its earliest clock-in among ``entries``, minus ``slack``."""
+    floors: Dict[int, datetime] = {}
+    for entry in entries:
+        value = key(entry)
+        if value is None:
+            continue
+        floor = entry.clock_in - slack
+        if value not in floors or floor < floors[value]:
+            floors[value] = floor
+    return floors
+
+
+def _bounded_clause(column, timestamp, floors: Dict[int, datetime]):
+    """``OR(column IN (...) AND timestamp >= day)`` with keys bucketed by their floor's UTC day.
+
+    Each key reads back only to its OWN earliest entry, so one months-old open clock no longer
+    widens every other user's read to months; bucketing by day (rounded down, a superset) keeps
+    the predicate count to the number of distinct floor days.
+    """
+    buckets: Dict[datetime, List[int]] = defaultdict(list)
+    for value, floor in floors.items():
+        buckets[floor.replace(hour=0, minute=0, second=0, microsecond=0)].append(value)
+    return or_(*(and_(column.in_(sorted(values)), timestamp >= day) for day, values in sorted(buckets.items())))
+
+
 def _load_neighbours(db: Session, company_id: int, entries: Sequence[TimeEntry]) -> List[Any]:
-    """Same-user entries since the earliest clock-in (-1 day), plus other users' on the same operations."""
-    users = sorted({e.user_id for e in entries})
-    ops = sorted({e.operation_id for e in entries if e.operation_id is not None})
-    floor = min(e.clock_in for e in entries) - timedelta(days=1)
+    """Same-user entries since that user's earliest clock-in (-1 day), plus other users' on the same operations
+    since that operation's earliest clock-in (-1 day)."""
+    if not entries:
+        return []
     te = TimeEntry
-    clause = te.user_id.in_(users)
-    if ops:
-        clause = or_(clause, te.operation_id.in_(ops))
+    clauses = [_bounded_clause(te.user_id, te.clock_in, _floors_by(entries, lambda e: e.user_id, timedelta(days=1)))]
+    op_floors = _floors_by(entries, lambda e: e.operation_id, timedelta(days=1))
+    if op_floors:
+        clauses.append(_bounded_clause(te.operation_id, te.clock_in, op_floors))
     return list(
         db.execute(
             select(
@@ -211,7 +238,7 @@ def _load_neighbours(db: Session, company_id: int, entries: Sequence[TimeEntry])
                 te.quantity_produced,
                 te.quantity_scrapped,
                 te.still_working_confirmed_at,
-            ).where(te.company_id == company_id, te.clock_in >= floor, clause)
+            ).where(te.company_id == company_id, or_(*clauses))
         ).all()
     )
 
@@ -265,21 +292,20 @@ def _load_ops(db: Session, company_id: int, wo_ids: Iterable[int], op_ids: Itera
     return result
 
 
-def _load_activity(
-    db: Session, company_id: int, users: Iterable[int], ops: Iterable[int], since: datetime
-) -> Dict[Tuple[int, int], datetime]:
-    users = sorted(set(users))
-    ops = sorted(set(ops))
-    if not users or not ops:
+def _load_activity(db: Session, company_id: int, entries: Sequence[TimeEntry]) -> Dict[Tuple[int, int], datetime]:
+    """The newest operation activity per (user, operation) of ``entries``, each user read back only
+    to their own earliest clock-in (never one global minimum)."""
+    ops = sorted({e.operation_id for e in entries if e.operation_id is not None})
+    floors = _floors_by(entries, lambda e: e.user_id, timedelta(0))
+    if not floors or not ops:
         return {}
     rows = db.execute(
         select(AuditLog.user_id, AuditLog.resource_id, func.max(AuditLog.timestamp))
         .where(
             AuditLog.company_id == company_id,
-            AuditLog.user_id.in_(users),
             AuditLog.resource_type == "work_order_operation",
             AuditLog.resource_id.in_(ops),
-            AuditLog.timestamp >= since,
+            _bounded_clause(AuditLog.user_id, AuditLog.timestamp, floors),
         )
         .group_by(AuditLog.user_id, AuditLog.resource_id)
     ).all()
@@ -1281,9 +1307,7 @@ def assess_entries(
         siblings[info.work_order_id].append((info.id, info.operation_number))
 
     if mode == "full":
-        users = {e.user_id for e in todo}
-        op_ids = {e.operation_id for e in todo if e.operation_id is not None}
-        activity = _load_activity(db, company_id, users, op_ids, min(e.clock_in for e in todo))
+        activity = _load_activity(db, company_id, todo)
         closed = [e for e in todo if e.clock_out is not None]
         close_anchor = _load_close_anchors(db, company_id, (e.id for e in closed if e.clock_out_source == "labor_ai"))
         revoked, supervisor_hits = _load_person_evidence(

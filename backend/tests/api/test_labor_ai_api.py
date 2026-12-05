@@ -98,6 +98,26 @@ def test_turning_auto_close_on_stamps_when(client: TestClient, db_session: Sessi
     assert off["auto_close_enabled_at"] is None
 
 
+def test_turning_enabled_back_on_restamps_the_auto_close_guard(client: TestClient, db_session: Session):
+    """A master-switch off/on cycle must not let the first sweep close the off period's backlog."""
+    admin = make_user(db_session, role=UserRole.ADMIN)
+    first = _put(client, admin, version=0, auto_close=True).json()
+    stamped = first["auto_close_enabled_at"]
+    assert stamped is not None
+    paused = _put(client, admin, version=1, enabled=False).json()
+    assert paused["auto_close_enabled_at"] == stamped  # auto_close still on; nothing to re-anchor yet
+    db_session.expire_all()
+    row = db_session.query(LaborAiSettings).filter(LaborAiSettings.company_id == COMPANY_A).one()
+    row.auto_close_enabled_at = datetime.utcnow() - timedelta(days=7)  # simulate a week off
+    db_session.commit()
+    before = datetime.utcnow() - timedelta(seconds=1)
+    resumed = _put(client, admin, version=2, enabled=True).json()
+    assert resumed["auto_close"] is True
+    db_session.expire_all()
+    row = db_session.query(LaborAiSettings).filter(LaborAiSettings.company_id == COMPANY_A).one()
+    assert row.auto_close_enabled_at >= before
+
+
 @pytest.mark.parametrize(
     "body",
     [

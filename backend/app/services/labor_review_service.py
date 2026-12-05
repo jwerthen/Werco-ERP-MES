@@ -934,6 +934,12 @@ def apply_clock_out(
     if locked_entry is None and skip_locked:
         raise LaborAiLockBusy(f"time entry {time_entry_id}")
     entry = _refuse_entry_state(db, company_id, locked_entry, actor, version, require_open=require_open)
+    if actor.is_labor_ai and work_order is not None and bool(work_order.is_deleted):
+        # Rule R2 re-checked under the lock: soft-deleting a work order bumps no TimeEntry
+        # version, so a delete landing between the sweep's read and this close would otherwise
+        # slip past the version check. A person may still correct labor on a deleted job (above);
+        # Labor AI never acts on one.
+        raise HTTPException(status_code=409, detail=LABOR_AI_DELETED_WORK_ORDER_DETAIL)
 
     previous_clock_out = entry.clock_out
     previous_duration = entry.duration_hours

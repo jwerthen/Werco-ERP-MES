@@ -149,6 +149,9 @@ class LaborAiState(Base, TenantMixin):
     last_sweep_summary = Column(JSON, nullable=True)
     # Per key kind {K, sigma0} and per work-center group {beta}, from the last learn.
     learn_kind_params = Column(JSON, nullable=True)
+    # The open clocks already announced in a supervisor digest: {"<time_entry_id>": "<UTC ISO>"},
+    # pruned to the current candidates on every dispatch (labor_ai_alerts). Bookkeeping only.
+    alerted_entries = Column(JSON, nullable=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 

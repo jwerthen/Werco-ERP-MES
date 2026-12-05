@@ -207,9 +207,15 @@ def _create_state() -> None:
             sa.Column("last_sweep_at", sa.DateTime(), nullable=True),
             sa.Column("last_sweep_summary", sa.JSON(), nullable=True),
             sa.Column("learn_kind_params", sa.JSON(), nullable=True),
+            sa.Column("alerted_entries", sa.JSON(), nullable=True),
             sa.Column("updated_at", sa.DateTime(), nullable=False),
             sa.UniqueConstraint("company_id", name="uq_labor_ai_state_company"),
         )
+    # Guarded on its own: a database that ran an earlier build of this revision has the table
+    # without it (the per-entry open-clock digest bookkeeping). Online only: offline ``--sql``
+    # already emitted it in the CREATE TABLE above.
+    if not _offline():
+        _add_columns(STATE, [sa.Column("alerted_entries", sa.JSON(), nullable=True)])
     _index(STATE, "ix_labor_ai_state_company_id", ["company_id"])
 
 

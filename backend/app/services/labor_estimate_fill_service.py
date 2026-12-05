@@ -4,8 +4,12 @@ Spec section 6. A narrow, NAMED routing-change exception (owner ruling 2026-12-0
 system actor may write ``setup_time_hours`` / ``run_time_hours`` on any non-complete
 operation, released work orders included, but only zero -> learned (fill) or learned ->
 learned (refresh), and every write carries a required audit row with its reason and basis.
-No API token, agent or badge reaches it: it is called only by the import / manual-nest
-route hooks, the sweep and the nightly pass.
+No API token, agent or badge can call it or choose its values: it runs only from the sweep,
+the nightly pass and two route hooks (laser-nest package import and manual nest add). A
+caller of those two routes -- a full API token included, through the MCP tools
+``import_laser_nest_package`` / ``add_laser_nest`` -- can trigger the hook, but the values come
+from the learned standards alone and every write is audited as Labor AI (with
+``triggered_by_user_id``), never as the caller.
 
 Each operation is its own savepoint: write, ``flush()`` (so a concurrent person's edit
 surfaces as ``StaleDataError`` and is skipped), then the REQUIRED audit row (an
@@ -204,8 +208,13 @@ def fill_operations(
     now: Optional[datetime] = None,
     standards: Optional[StandardsIndex] = None,
     triggered_by: Optional[int] = None,
+    contexts: Optional[Dict[int, Any]] = None,
 ) -> FillResult:
-    """Fill each eligible operation's blank estimate (savepoint per op, NO commit)."""
+    """Fill each eligible operation's blank estimate (savepoint per op, NO commit).
+
+    ``contexts`` (operation id -> context) may be passed prebuilt by a caller that already
+    built them for a whole batch; an operation missing from it gets its context built here.
+    """
     now = now or datetime.utcnow()
     result = FillResult()
     settings = get_settings(db, company_id)
@@ -218,7 +227,8 @@ def fill_operations(
     result.skipped_ineligible += len(ops) - len(candidates)
     if not candidates:
         return result
-    contexts = _contexts(db, company_id, candidates)
+    if contexts is None or any(op.id not in contexts for op in candidates):
+        contexts = _contexts(db, company_id, candidates)
     index = standards if standards is not None else StandardsIndex.for_contexts(db, company_id, contexts.values())
     for op in candidates:
         ctx = contexts.get(op.id)
@@ -292,21 +302,26 @@ def fill_recent(
     settings = get_settings(db, company_id)
     if not (settings.enabled and settings.fill_estimates):
         return FillResult(disabled=True)
-    operations = [
+    recent = [
         op
         for op in _open_operations(db, company_id, since=since or now - RECENT_FILL_WINDOW)
         if op.estimate_source is None
     ]
+    # Ineligible operations (a routing already supplied an estimate, ...) are dropped before any
+    # context or standards read, so they cost nothing on every sweep.
+    operations = [op for op in recent if fill_eligible(op, op.work_order)]
     if not operations:
-        return FillResult()
+        return FillResult(skipped_ineligible=len(recent))
     contexts = _contexts(db, company_id, operations)
     index = StandardsIndex.for_contexts(db, company_id, contexts.values())
-    return _commit_each(
+    total = _commit_each(
         db,
         company_id,
         operations,
-        lambda ops: fill_operations(db, company_id, ops, trigger=trigger, now=now, standards=index),
+        lambda ops: fill_operations(db, company_id, ops, trigger=trigger, now=now, standards=index, contexts=contexts),
     )
+    total.skipped_ineligible += len(recent) - len(operations)
+    return total
 
 
 def _has_time_entries(db: Session, company_id: int, op_id: int) -> bool:

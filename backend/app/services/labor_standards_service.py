@@ -63,6 +63,11 @@ SIGMA0_DEFAULT = 0.35
 K_DEFAULT: Dict[str, float] = {"laser_program": 0.5, "laser_file": 0.5, "laser_sheet_wc": 1.0, "part_op_wc": 2.0}
 BETA_DEFAULT: Dict[str, float] = {"laser": 0.95, "part": 0.85}
 EB_MIN_KEYS = 5
+# The newest samples kept per key. A known approximation: the leave-one-out recompute (judging an
+# operation without its own sample) works from these stored samples, so for a key with more than
+# 50 jobs the judged band rests on n <= 49 and a spread that can differ from the stored posterior,
+# and an operation older than the newest 50 gets no leave-one-out at all. The approve gate (n >= 3)
+# is unaffected; only band width can differ between recomputed and stored keys.
 MAX_STORED_SAMPLES = 50
 # Size scaling may move an estimate at most this far from the linear (rate x units) one.
 SIZE_SCALE_MIN = 0.25

@@ -43,7 +43,7 @@ from app.services.labor_ai_settings_service import (
     get_settings,
     update_settings,
 )
-from app.services.labor_ai_state_service import LABOR_AI_BUSY_DETAIL, acquire_lease, release_lease
+from app.services.labor_ai_state_service import LABOR_AI_BUSY_DETAIL, acquire_lease, release_lease, renew_lease
 from app.services.labor_review_service import LABOR_REVIEW_ROLES
 from app.services.labor_shift import single_job_work_center_ids
 
@@ -177,7 +177,13 @@ def run_labor_ai(
         if not settings.enabled:
             response = LaborAiRunResponse(learned=learned.as_summary(), disabled=True)
         else:
+            # Renew between phases: a long learn must not let a cron take the lease and run
+            # alongside the rest of this pass (409, like a lease held at the start).
+            if not renew_lease(db, company_id, token):
+                raise HTTPException(status_code=409, detail=LABOR_AI_BUSY_DETAIL)
             fill = nightly_pass(db, company_id, now=now)
+            if not renew_lease(db, company_id, token):
+                raise HTTPException(status_code=409, detail=LABOR_AI_BUSY_DETAIL)
             sweep = labor_ai_sweep_service.run_sweep(
                 db, company_id, now=now, trigger="run_now", triggered_by=current_user.id, lease_token=token
             )

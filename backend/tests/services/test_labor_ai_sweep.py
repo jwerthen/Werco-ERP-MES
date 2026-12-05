@@ -20,7 +20,7 @@ from app.services import labor_review_service
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.labor_ai_audit import LaborAiAudit
 from app.services.labor_ai_settings_service import update_settings
-from app.services.labor_ai_state_service import acquire_lease
+from app.services.labor_ai_state_service import acquire_lease, release_lease, renew_lease
 from app.services.production_calendar import ProductionCalendar, ShiftDef
 from tests.services.labor_ai_helpers import History
 
@@ -191,6 +191,26 @@ def test_a_lost_version_race_skips(db_session, h):
     assert _decisions(db_session, entry.id) == []
 
 
+def test_a_work_order_deleted_after_the_read_is_not_closed(db_session, h):
+    """R2 re-checked under the lock: a soft delete bumps no TimeEntry version."""
+    _settings(db_session, h, auto_close=True)
+    entry = _forgotten(h)
+    real = sweep_service.assess_entries
+
+    def assess_then_delete(db, *args, **kwargs):
+        result = real(db, *args, **kwargs)
+        entry.work_order.is_deleted = True
+        db.flush()
+        return result
+
+    with patch.object(sweep_service, "assess_entries", assess_then_delete):
+        result = sweep_service.run_sweep(db_session, 1, now=SWEEP_AT)
+    assert result.closed == 0 and result.skipped_races == 1
+    row = _reload(db_session, entry.id)
+    assert row.clock_out is None and row.version == 1
+    assert _decisions(db_session, entry.id) == []
+
+
 def test_a_row_someone_holds_is_skipped_busy(db_session, h):
     _settings(db_session, h, auto_close=True)
     entry = _forgotten(h)
@@ -215,6 +235,15 @@ def test_still_working_blocks_and_stopped_closes_now(db_session, h):
     assert _reload(db_session, working.id).clock_out is None
     closed = _reload(db_session, stopped.id)
     assert closed.clock_out == SHIFT_END and closed.clock_out_source == "labor_ai"
+    close_audit = (
+        db_session.query(AuditLog)
+        .filter(AuditLog.resource_type == "time_entry", AuditLog.resource_id == stopped.id)
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    # The operator's answer -- the close's sole authority -- is on the close's own audit row.
+    assert close_audit.extra_data["anchor"] == "operator_stopped"
+    assert close_audit.extra_data["operator_stopped_confirmed_at"] == "2026-12-01T22:00:00Z"
 
 
 def test_never_twice(db_session, h):
@@ -363,6 +392,31 @@ def test_kill_switch_is_reread_between_actions(db_session, h):
     assert result.closed == 1 and result.shadow_closes == 1
     assert _reload(db_session, first.id).clock_out_source == "labor_ai"
     assert _reload(db_session, second.id).clock_out is None
+
+
+def test_renew_lease_matches_only_its_own_token(db_session, h):
+    token = acquire_lease(db_session, 1, "sweep", now=SWEEP_AT)
+    assert token is not None
+    assert renew_lease(db_session, 1, token) is True
+    assert renew_lease(db_session, 1, "someone-else") is False
+    release_lease(db_session, 1, token)
+    assert renew_lease(db_session, 1, token) is False  # released: nothing to extend
+
+
+def test_a_sweep_that_loses_its_lease_stops_acting(db_session, h):
+    _settings(db_session, h, auto_close=True)
+    first = _forgotten(h)
+    second = _forgotten(h)
+    renewals = iter([True])  # the renewal after the lazy first learn holds; the next one is lost
+
+    with (
+        patch.object(sweep_service, "LEASE_RENEW_EVERY_ACTIONS", 1),
+        patch.object(sweep_service, "renew_lease", lambda db, company_id, token: next(renewals, False)),
+    ):
+        result = sweep_service.run_sweep(db_session, 1, now=SWEEP_AT)
+    assert result.lease_lost is True and result.closed == 1
+    closed = [e for e in (first, second) if _reload(db_session, e.id).clock_out is not None]
+    assert len(closed) == 1
 
 
 def test_lease_busy(db_session, h):

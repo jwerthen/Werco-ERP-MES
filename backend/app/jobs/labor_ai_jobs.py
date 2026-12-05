@@ -84,7 +84,7 @@ async def labor_ai_sweep_task() -> dict:
 
 async def learn_labor_standards_task() -> dict:
     """Rebuild each company's learned standards, then fill blank estimates, under the learn lease."""
-    from app.services.labor_ai_state_service import acquire_lease, release_lease
+    from app.services.labor_ai_state_service import acquire_lease, release_lease, renew_lease
     from app.services.labor_estimate_fill_service import nightly_pass
     from app.services.labor_standards_service import learn_company
 
@@ -104,6 +104,9 @@ async def learn_labor_standards_task() -> dict:
                 learned = learn_company(db, cid, now=now, trigger="nightly", lease_token=token)
                 totals["learned"] += 1
                 totals["keys"] += learned.keys
+                if not renew_lease(db, cid, token):
+                    totals["busy"] += 1  # the learn outlived its lease; another holder runs now
+                    continue
                 filled = nightly_pass(db, cid, now=now)
                 totals["filled"] += filled.filled
                 totals["refreshed"] += filled.refreshed

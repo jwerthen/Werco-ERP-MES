@@ -31,6 +31,7 @@ from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.time_utils import to_utc_iso
 from app.db.session import reset_session_after_failure
 from app.db.tenant_filter import tenant_query
 from app.models.labor_ai import LaborAiDecision, LaborAiDecisionStatus, LaborTimeStandard
@@ -46,7 +47,14 @@ from app.services.labor_ai_assessment_service import (
 from app.services.labor_ai_audit import LaborAiAudit
 from app.services.labor_ai_explain import auto_close_reason
 from app.services.labor_ai_settings_service import LaborAiSettingsSnapshot, get_settings, read_settings_for_action
-from app.services.labor_ai_state_service import acquire_lease, get_state, record_sweep, release_lease, sweep_is_stale
+from app.services.labor_ai_state_service import (
+    acquire_lease,
+    get_state,
+    record_sweep,
+    release_lease,
+    renew_lease,
+    sweep_is_stale,
+)
 from app.services.labor_ai_types import HARD_ANCHORS, Assessment
 from app.services.labor_review_service import LaborActor, LaborAiLockBusy, apply_clock_out, apply_time_entry_approval
 from app.services.labor_shift import NO_SHIFT_IDLE_HOURS, entry_shift_name
@@ -102,6 +110,8 @@ class SweepResult:
     disabled: bool = False
     learned: bool = False
     shadows_compared: int = 0
+    # The pass outlived its lease and another holder took it: it stopped acting.
+    lease_lost: bool = False
 
     def as_summary(self) -> Dict[str, Any]:
         """JSON-friendly counts (``labor_ai_state.last_sweep_summary``); no person, no entry list."""
@@ -244,11 +254,16 @@ def _close(
     assert assessment.suggested_clock_out is not None
     audit = LaborAiAudit(db, company_id, trigger=trigger, triggered_by=triggered_by)
     hold = timedelta(minutes=int(settings.still_working_hold_minutes))
+    extra_audit: Dict[str, Any] = {"anchor": assessment.anchor, "confidence": round(float(assessment.confidence), 4)}
 
     def ledger(entry: TimeEntry) -> None:
         # Re-check under the lock: a still-working answer newer than the assessment wins.
         working = entry.still_working_confirmed_at
         stopped = entry.operator_stopped_confirmed_at
+        if stopped is not None:
+            # The operator's "stopped" answer (read under the lock) travels with the close's audit
+            # row, so the authority for an operator_stopped close is on the tamper-evident record.
+            extra_audit["operator_stopped_confirmed_at"] = to_utc_iso(stopped)
         if (
             assessment.anchor != "operator_stopped"
             and working is not None
@@ -282,7 +297,7 @@ def _close(
         require_open=True,
         skip_locked=True,
         ledger=ledger,
-        extra_audit={"anchor": assessment.anchor, "confidence": round(float(assessment.confidence), 4)},
+        extra_audit=extra_audit,
     )
     return "ok"
 
@@ -350,6 +365,21 @@ def _shadow(
 # --------------------------------------------------------------------------------------
 # The sweep
 # --------------------------------------------------------------------------------------
+# A long sweep renews its lease after the lazy first learn and every this-many actions.
+LEASE_RENEW_EVERY_ACTIONS = 25
+
+
+def _keep_lease(db: Session, company_id: int, token: str, result: SweepResult) -> bool:
+    """Renew the lease between actions; False (and ``result.lease_lost``) when it was lost."""
+    try:
+        if renew_lease(db, company_id, token):
+            return True
+    except SQLAlchemyError:
+        reset_session_after_failure(db, "labor_ai lease renewal")
+    result.lease_lost = True
+    return False
+
+
 def run_sweep(
     db: Session,
     company_id: int,
@@ -403,6 +433,8 @@ def _sweep(
 
         learn_company(db, company_id, now=now, trigger=trigger, triggered_by=triggered_by, lease_token=lease_token)
         result.learned = True
+        if not _keep_lease(db, company_id, lease_token, result):
+            return result
 
     calendar = load_production_calendar(db, company_id)
     entries = sweep_entries(db, company_id, now)
@@ -475,7 +507,13 @@ def _sweep(
                     )
                 closes = [c for c in closes if c.entry_id not in paused_ids]
         db.commit()
-        for spec in closes:
+        for index, spec in enumerate(closes):
+            if (
+                index
+                and index % LEASE_RENEW_EVERY_ACTIONS == 0
+                and not _keep_lease(db, company_id, lease_token, result)
+            ):
+                return result
             if not _close_one(db, company_id, spec, result, now=now, trigger=trigger, triggered_by=triggered_by):
                 if result.disabled:
                     break
@@ -487,7 +525,13 @@ def _sweep(
     # 2. approvals ---------------------------------------------------------------------------
     approvals.sort(key=lambda a: (a.assessment.action_due_at or now, a.entry_id))
     automatic_attempts = 0
-    for spec in approvals:
+    for index, spec in enumerate(approvals):
+        if (
+            (index or closes)
+            and index % LEASE_RENEW_EVERY_ACTIONS == 0
+            and not _keep_lease(db, company_id, lease_token, result)
+        ):
+            return result
         try:
             # Held (FOR SHARE on Postgres) through the action: an Admin switching automation off
             # waits for this one action and stops the next.

@@ -765,8 +765,10 @@ def effective_intervals(
 
 
 def detect_batches(entries: Sequence[EntryRow]) -> List[List[EntryRow]]:
-    """Clusters of one user's entries at one work center whose clock-ins chain within 5 minutes,
-    touching two or more operations."""
+    """Clusters of one user's entries at one work center whose clock-ins chain within 5 minutes
+    AND whose intervals actually overlap (each joining entry starts while an earlier member is
+    still open), touching two or more operations. Clock-ins alone are not enough: a 07:00-07:01
+    clock on the wrong job followed by the right one at 07:02 is a correction, not a batch."""
     groups: Dict[Tuple[int, Optional[int]], List[EntryRow]] = defaultdict(list)
     for entry in entries:
         if entry.operation_id is not None:
@@ -777,7 +779,10 @@ def detect_batches(entries: Sequence[EntryRow]) -> List[List[EntryRow]]:
         group.sort(key=lambda e: (e.clock_in, e.id))
         cluster: List[EntryRow] = []
         for entry in group:
-            if cluster and entry.clock_in - cluster[-1].clock_in > gap:
+            if cluster and (
+                entry.clock_in - cluster[-1].clock_in > gap
+                or not any(member.clock_out is None or member.clock_out > entry.clock_in for member in cluster)
+            ):
                 if len({e.operation_id for e in cluster}) >= 2:
                     batches.append(cluster)
                 cluster = []

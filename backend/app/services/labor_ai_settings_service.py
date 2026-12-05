@@ -252,8 +252,9 @@ def update_settings(
       that race is 409 ``LABOR_AI_SETTINGS_STALE_DETAIL``.
     * otherwise the row is taken ``FOR UPDATE`` and its ``version`` must equal the payload's (409).
     * ``single_job_work_center_ids`` must name active work centers of the company (422).
-    * turning ``auto_close`` on stamps ``auto_close_enabled_at = now`` (the backlog guard);
-      turning it off clears it.
+    * turning ``auto_close`` on -- or turning ``enabled`` back on while ``auto_close`` is on --
+      stamps ``auto_close_enabled_at = now`` (the backlog guard); turning ``auto_close`` off
+      clears it.
     * one REQUIRED ``labor_ai_settings_update`` audit row with old / new values (raises
       ``AuditWriteError``: the caller wraps this in ``required_audit`` -> rollback + 503).
 
@@ -296,7 +297,11 @@ def update_settings(
         setattr(row, field_name, value)
 
     enabled_automation = [name for name in AUTOMATION_FIELDS if bool(getattr(row, name)) and not getattr(old, name)]
-    if bool(row.auto_close) and not old.auto_close:
+    # The backlog guard is anchored to when automatic close became EFFECTIVE (``enabled AND
+    # auto_close``), not merely when the ``auto_close`` flag flipped: while the master switch is
+    # off the sweep does nothing, so turning it back on must re-stamp, or every clock that became
+    # due during the off period would be closed by the first sweep after it.
+    if bool(row.auto_close) and (not old.auto_close or (bool(row.enabled) and not old.enabled)):
         row.auto_close_enabled_at = now
     elif not bool(row.auto_close):
         row.auto_close_enabled_at = None
