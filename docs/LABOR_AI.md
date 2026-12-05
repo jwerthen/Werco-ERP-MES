@@ -67,6 +67,13 @@ a minute of run time, a desk completion whose labor covers under half the units,
 more than 80/20 across work centers. `GET /labor-ai/settings` → `state.last_learn_summary` reports
 every rejection by reason.
 
+A **concurrent batch** is one person's entries at one work center on two or more operations whose
+clock-ins chain within 5 minutes of each other **and** whose intervals actually overlap (each entry
+starts while an earlier one is still open). Clock-ins alone are not enough: a one-minute clock on the
+wrong job followed by the right one is a correction, not a batch. A laser batch whose nests share one
+sheet spec is learned as one sheet-level sample; any other batch is never attributed to individual
+operations.
+
 **Training labels.** A Labor AI close or a person's correction is an estimate and never trains a
 rate, so accepting a suggestion cannot teach Labor AI its own guess. The one exception is a close or
 correction to the next clock-in on the same single-job machine — the same rule the learner applies
@@ -107,8 +114,13 @@ person uses:
 
 The system actor is `LaborActor.labor_ai()`; audit rows are written by `LaborAiAudit` with `user_id`
 NULL and `extra_data = {actor: "labor_ai", labor_ai_version, trigger, triggered_by_user_id,
-decision_id}`. The close and approve audit rows are **required** (nothing is saved when they cannot
-be written). Labor AI never constructs an `AIActionApplier` and shares no code with it
+decision_id}`. A close's row also carries its `anchor` and `confidence`, and the entry's
+`operator_stopped_confirmed_at` when the operator had answered **I already stopped** (read under the
+lock), so the authority for an `operator_stopped` close is on the audit record. The close and approve
+audit rows are **required** (nothing is saved when they cannot be written). The work order's
+soft-delete flag is re-checked under the lock (a soft delete bumps no time-entry `version`): a close
+of an entry whose work order was deleted in the meantime is refused **409** and left to a person.
+Labor AI never constructs an `AIActionApplier` and shares no code with it
 (`tests/test_ai_apply_single_door.py` greps for it).
 
 Labor AI **never**:
@@ -144,6 +156,23 @@ there at once.
 
 The handoff only counts when the next clock-in is at least 5 minutes later, the person did nothing
 on the earlier job after it, and they did not tap **Still working** after it.
+
+## Which shift a clock belongs to
+
+Every "shift end" on this page — the assessment, the floor prompts, the open-clock digest and the
+learner's "more than 2 h past its shift end" rule — comes from one helper,
+`labor_shift.entry_shift`, and it is anchored on the **clock-in**:
+
+1. a shift running at the clock-in (at that work center) → that shift. When two overlap at the
+   clock-in, the one the entry overlaps more wins, ties to the outgoing shift. Only shifts running at
+   the clock-in are candidates, so an open clock never drifts onto the next shift as time passes (a
+   14:00 clock-in on a 07:00–15:30 shift is still that shift's forgotten clock at 17:00);
+2. else **early arrival**: the first shift at that work center starting within 60 minutes after the
+   clock-in;
+3. else no shift — the idle rule applies (4 hours with no activity), which also covers overtime and
+   weekend clock-ins when shifts are configured.
+
+With no shifts configured, every clock takes the idle rule.
 
 ## Closing a forgotten clock: hard and soft evidence
 
@@ -305,8 +334,11 @@ first; the crew station's queue roster carries a closed-vocabulary `prompt_kind`
 The operator answers with **Still working** (quiets prompts and the autopilot for
 `still_working_hold_minutes`, default 120) or **I already stopped** (hard evidence: Labor AI or a
 supervisor sets the time; the answer never sets a clock-out itself, so nobody can backdate through
-it). See [KIOSK.md → Clock prompts](KIOSK.md#clock-prompts-labor-ai) for the screens. Prompts
-follow `operator_prompts`; with Labor AI off they reduce to the plain past-shift-end calendar rule.
+it). The **I already stopped** answer is the sole authority for an `operator_stopped` close, so its
+`time_entry_clock_prompt_answer` audit row is **required**: when it cannot be written the route
+answers **503** and saves nothing. The still-working answer's row is best-effort. See
+[KIOSK.md → Clock prompts](KIOSK.md#clock-prompts-labor-ai) for the screens. Prompts follow
+`operator_prompts`; with Labor AI off they reduce to the plain past-shift-end calendar rule.
 
 ## Supervisor alerts
 
@@ -366,7 +398,8 @@ stops writing (Run now answers the same **409**). GETs never learn.
 ## Data model (migration `137_labor_ai`)
 
 - `labor_ai_settings` (one row per company, written only by the audited `PUT`; none seeded),
-  `labor_ai_state` (lease, last-run summaries and the open clocks already announced to supervisors; never audited), `labor_time_standards` (the
+  `labor_ai_state` (lease, last-run summaries and the open clocks already announced to supervisors;
+  never audited), `labor_time_standards` (the
   derived cache — physically replaced by each learn, like `ai_usage_events`), `labor_ai_decisions`
   (the ledger; `time_entry_id` is a plain foreign key with no cascade). All four are tenant tables
   with deny-by-default RLS.
@@ -384,9 +417,10 @@ stops writing (Run now answers the same **409**). GETs never learn.
 
 ## Known gaps
 
-- Labor Review's `open_past_shift_end` flag keeps its old definition (the shift the entry started
-  in), so an overtime or weekend clock-in with no configured shift is not flagged there even though
-  Labor AI's own idle rule judges it.
+- Labor Review's `open_past_shift_end` flag keeps its old definition (only a shift running at the
+  clock-in), so an early arrival (clock-in up to 60 minutes before a shift) and an overtime or
+  weekend clock-in with no running shift are not flagged there even though Labor AI attributes them
+  ([Which shift a clock belongs to](#which-shift-a-clock-belongs-to)).
 - A duplicated work order or a template copy carries a learned estimate as if a person entered it
   (conservative: never refreshed, never mislabeled).
 - Learned times never feed the per-piece ideal cycle OEE uses.
