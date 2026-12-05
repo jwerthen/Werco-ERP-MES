@@ -194,7 +194,7 @@ export default function ShopFloor() {
     try {
       const [wcResponse, activeResponse]: [WorkCenter[], MyActiveJobResponse] = await Promise.all([
         api.getWorkCenters(),
-        api.getMyActiveJob()
+        api.getMyActiveJob('desk')
       ]);
       setWorkCenters(wcResponse);
       setActiveJobs(activeResponse.active_jobs || (activeResponse.active_job ? [activeResponse.active_job] : []));
@@ -229,7 +229,7 @@ export default function ShopFloor() {
 
   const checkActiveJob = useCallback(async () => {
     try {
-      const response: MyActiveJobResponse = await api.getMyActiveJob();
+      const response: MyActiveJobResponse = await api.getMyActiveJob('desk');
       setActiveJobs(response.active_jobs || (response.active_job ? [response.active_job] : []));
       setActiveJobNotices({ notices: response.dispatch_notices, serverTime: response.server_time ?? null });
       setClockPrompts(response.clock_prompts ?? []);

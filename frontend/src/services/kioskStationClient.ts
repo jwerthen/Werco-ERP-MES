@@ -27,7 +27,12 @@ import type {
   ResumeOperationResult,
   ShopFloorCompleteOperationRequest,
 } from '../types';
-import type { ClockPrompt, ClockPromptAnswerResponse, ClockPromptAnswerValue } from '../types/laborAi';
+import type {
+  ClockPrompt,
+  ClockPromptAnswerResponse,
+  ClockPromptAnswerValue,
+  ClockPromptSurface,
+} from '../types/laborAi';
 import type {
   KioskBadgeTokenResponse,
   KioskClosedTimeEntry,
@@ -286,8 +291,14 @@ async function operatorFetch<T>(
   return (await response.json()) as T;
 }
 
-/** GET /shop-floor/my-active-job as the badge-identified operator. */
-export async function getMyActiveJob(operatorToken: string): Promise<{
+/**
+ * GET /shop-floor/my-active-job as the badge-identified operator. `surface` names the screen
+ * polling (the crew station's badge sheet passes `crew`); omitted, the server derives it.
+ */
+export async function getMyActiveJob(
+  operatorToken: string,
+  surface?: ClockPromptSurface
+): Promise<{
   active_jobs?: Array<{
     time_entry_id: number;
     operation_id?: number;
@@ -311,7 +322,8 @@ export async function getMyActiveJob(operatorToken: string): Promise<{
   /** Labor AI (137): this operator's clock prompts, most urgent first. Optional pre-137. */
   clock_prompts?: ClockPrompt[];
 }> {
-  return operatorFetch(operatorToken, 'GET', '/shop-floor/my-active-job');
+  const query = surface ? `?surface=${encodeURIComponent(surface)}` : '';
+  return operatorFetch(operatorToken, 'GET', `/shop-floor/my-active-job${query}`);
 }
 
 /**

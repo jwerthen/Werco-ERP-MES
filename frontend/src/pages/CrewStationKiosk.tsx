@@ -851,7 +851,7 @@ export default function CrewStationKiosk() {
   const joinJob = useCallback(
     async (operator: OperatorSession, item: KioskCrewQueueItem, entryType: 'run' | 'setup') => {
       try {
-        const active = await kioskClient.getMyActiveJob(operator.token);
+        const active = await kioskClient.getMyActiveJob(operator.token, 'crew');
         const conflict = findSingleJobConflict(active.active_jobs || [], item.work_center_id, item.operation_id);
         if (conflict) {
           setJoinConflict({ operator, item, entryType, job: conflict });
@@ -923,7 +923,7 @@ export default function CrewStationKiosk() {
         let openJobs: OperatorOpenJob[] = [];
         let clockPrompts: ClockPrompt[] = [];
         try {
-          const active = await kioskClient.getMyActiveJob(operator.token);
+          const active = await kioskClient.getMyActiveJob(operator.token, 'crew');
           openJobs = active.active_jobs || [];
           clockPrompts = active.clock_prompts ?? [];
         } catch {

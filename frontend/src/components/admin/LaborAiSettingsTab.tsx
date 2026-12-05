@@ -66,6 +66,28 @@ export function formatCounts(counts: LaborAiCounts | null | undefined): string {
     .join(' · ');
 }
 
+const countOf = (counts: Record<string, unknown>, key: string): number | null => {
+  const value = counts[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+};
+
+/**
+ * The last learn's headline (`state.last_learn_summary`): "214 learned times from 1,830
+ * samples". Empty when there is no summary or it carries neither count.
+ */
+export function learnSummaryText(summary: Record<string, unknown> | null | undefined): string {
+  if (!summary) return '';
+  const keys = countOf(summary, 'keys');
+  const samples = countOf(summary, 'samples');
+  const parts: string[] = [];
+  if (keys !== null) parts.push(`${keys.toLocaleString('en-US')} learned ${keys === 1 ? 'time' : 'times'}`);
+  if (samples !== null) {
+    const text = `${samples.toLocaleString('en-US')} ${samples === 1 ? 'sample' : 'samples'}`;
+    parts.push(parts.length ? `from ${text}` : text);
+  }
+  return parts.join(' ');
+}
+
 /** The Run now toast text. */
 export function describeRunResult(result: LaborAiRunResponse): string {
   if (result.disabled) return 'Labor AI is turned off for this company, so nothing ran.';
@@ -659,6 +681,11 @@ export default function LaborAiSettingsTab() {
           <dt className="text-slate-400">Last learned</dt>
           <dd className="tabular-nums text-slate-200">
             {state.last_learned_at ? formatCentralDateTime(state.last_learned_at) : 'Never'}
+            {learnSummaryText(state.last_learn_summary) && (
+              <span data-testid="labor-ai-last-learn-summary" className="ml-2 text-slate-400">
+                ({learnSummaryText(state.last_learn_summary)})
+              </span>
+            )}
           </dd>
           <dt className="text-slate-400">Last sweep</dt>
           <dd className="tabular-nums text-slate-200">

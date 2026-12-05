@@ -224,6 +224,7 @@ import type {
   BulkApproveResponse,
   ClockPromptAnswerResponse,
   ClockPromptAnswerValue,
+  ClockPromptSurface,
   LaborAiPreview,
   LaborAiRunResponse,
   LaborAiSettingsResponse,
@@ -2415,8 +2416,16 @@ class ApiService {
   }
 
   // Shop Floor
-  async getMyActiveJob() {
-    const response = await this.api.get('/shop-floor/my-active-job');
+  /**
+   * GET /shop-floor/my-active-job. `surface` names the floor screen polling (desk / kiosk /
+   * crew) so the server picks the right clock prompts (`not_clocked_in` is desk-only);
+   * omitted, the server derives it from the credential.
+   */
+  async getMyActiveJob(surface?: ClockPromptSurface) {
+    const response = await this.api.get(
+      '/shop-floor/my-active-job',
+      surface ? { params: { surface } } : undefined
+    );
     return response.data;
   }
 

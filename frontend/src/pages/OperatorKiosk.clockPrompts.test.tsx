@@ -132,6 +132,8 @@ describe('logout confirm', () => {
   it('logs out directly when no clock is open at this station', async () => {
     renderKiosk();
     await screen.findByRole('button', { name: /WO-2026-0150/ });
+    // The operator kiosk polls as the kiosk surface (no not_clocked_in nudge there).
+    expect(mockedApi.getMyActiveJob).toHaveBeenCalledWith('kiosk');
     fireEvent.click(screen.getByRole('button', { name: /log out/i }));
     expect(screen.queryByTestId('kiosk-logout-confirm')).not.toBeInTheDocument();
     await waitFor(() => expect(logout).toHaveBeenCalled());
@@ -264,5 +266,11 @@ describe('stale running job', () => {
     expect(screen.getAllByTestId('clock-prompt')).toHaveLength(1);
     fireEvent.click(within(stale).getByRole('button', { name: /^I already stopped/ }));
     await waitFor(() => expect(mockedApi.answerClockPrompt).toHaveBeenCalledWith(501, 'stopped'));
+    // The stale hero stays (no Clock out comes back) and acknowledges the answer.
+    expect(
+      await within(stale).findByText('You told us you stopped. A supervisor or Labor AI will set the time.')
+    ).toBeInTheDocument();
+    expect(within(stale).queryByRole('button', { name: /^I already stopped/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /report production/i })).not.toBeInTheDocument();
   });
 });

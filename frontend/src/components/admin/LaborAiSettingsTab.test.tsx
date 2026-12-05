@@ -13,7 +13,7 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import api from '../../services/api';
 import { ToastProvider } from '../ui/Toast';
-import LaborAiSettingsTab, { describePreview, describeRunResult } from './LaborAiSettingsTab';
+import LaborAiSettingsTab, { describePreview, describeRunResult, learnSummaryText } from './LaborAiSettingsTab';
 import type { LaborAiPreview, LaborAiSettingsResponse } from '../../types/laborAi';
 import type { UserRole, WorkCenter } from '../../types';
 
@@ -53,7 +53,13 @@ const settings = (overrides: Partial<LaborAiSettingsResponse> = {}): LaborAiSett
   updated_by_name: null,
   updated_at: null,
   effective_single_job_work_centers: [{ id: 4, name: 'Laser One' }],
-  state: { last_learned_at: null, last_sweep_at: null, last_sweep_summary: null, sweep_stale: false },
+  state: {
+    last_learned_at: null,
+    last_learn_summary: null,
+    last_sweep_at: null,
+    last_sweep_summary: null,
+    sweep_stale: false,
+  },
   cron_job_names: ['labor_ai_sweep_job', 'labor_ai_nightly_job'],
   ...overrides,
 });
@@ -123,9 +129,34 @@ describe('copy helpers', () => {
     ).toBe('Labor AI ran. Learned: standards upserted 12. Sweep: closed 0.');
     expect(describeRunResult({ learned: null, fill: null, sweep: null, disabled: true })).toMatch(/turned off/);
   });
+
+  it('words the last learn summary from its counts', () => {
+    expect(learnSummaryText({ keys: 214, samples: 1830, busy: false })).toBe('214 learned times from 1,830 samples');
+    expect(learnSummaryText({ keys: 1, samples: 1 })).toBe('1 learned time from 1 sample');
+    expect(learnSummaryText({ samples: 'many' })).toBe('');
+    expect(learnSummaryText(null)).toBe('');
+  });
 });
 
 describe('LaborAiSettingsTab', () => {
+  it('shows the last learn summary beside Last learned', async () => {
+    mockedApi.getLaborAiSettings.mockResolvedValue(
+      settings({
+        state: {
+          last_learned_at: '2026-11-20T08:00:00Z',
+          last_learn_summary: { keys: 214, samples: 1830, keys_by_kind: { laser_program: 40 } },
+          last_sweep_at: null,
+          last_sweep_summary: null,
+          sweep_stale: false,
+        },
+      })
+    );
+    renderTab();
+    expect(await screen.findByTestId('labor-ai-last-learn-summary')).toHaveTextContent(
+      '(214 learned times from 1,830 samples)'
+    );
+  });
+
   it('saves every field with the version', async () => {
     mockedApi.updateLaborAiSettings.mockResolvedValue(settings({ version: 4, auto_close_grace_minutes: 300 }));
     renderTab();
@@ -174,7 +205,15 @@ describe('LaborAiSettingsTab', () => {
 
   it('confirms turning automation on with the live preview, writing nothing until confirmed', async () => {
     mockedApi.getLaborAiSettings.mockResolvedValue(
-      settings({ state: { last_learned_at: null, last_sweep_at: null, last_sweep_summary: null, sweep_stale: true } })
+      settings({
+        state: {
+          last_learned_at: null,
+          last_learn_summary: null,
+          last_sweep_at: null,
+          last_sweep_summary: null,
+          sweep_stale: true,
+        },
+      })
     );
     mockedApi.updateLaborAiSettings.mockResolvedValue(settings({ version: 4, auto_close: true }));
     renderTab();

@@ -19,7 +19,13 @@ const base: LaborAiSettingsResponse = {
   updated_by_name: null,
   updated_at: null,
   effective_single_job_work_centers: [{ id: 4, name: 'Laser One' }],
-  state: { last_learned_at: null, last_sweep_at: null, last_sweep_summary: null, sweep_stale: false },
+  state: {
+    last_learned_at: null,
+    last_learn_summary: null,
+    last_sweep_at: null,
+    last_sweep_summary: null,
+    sweep_stale: false,
+  },
   cron_job_names: [],
 };
 

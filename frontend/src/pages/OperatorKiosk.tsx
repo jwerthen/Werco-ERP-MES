@@ -404,7 +404,7 @@ export default function OperatorKiosk() {
       // is the seam the backend B1–B8 payload blocks ride in on.
       const [queueRes, activeRes]: [KioskWorkCenterQueueResponse, MyActiveJobResponse] = await Promise.all([
         api.getWorkCenterQueue(workCenterId),
-        api.getMyActiveJob(),
+        api.getMyActiveJob('kiosk'),
       ]);
       if (refreshIdentityRef.current !== refreshIdentity) return;
       setQueue(queueRes.queue || []);

@@ -127,6 +127,8 @@ describe('clock-prompt banner', () => {
     await screen.findByTestId('shop-floor-op-2');
     const strip = await screen.findByTestId('clock-prompt');
     expect(strip).toHaveAttribute('data-kind', 'past_shift_end');
+    // Check In polls as the desk surface.
+    expect(mockedApi.getMyActiveJob).toHaveBeenCalledWith('desk');
     fireEvent.click(within(strip).getByRole('button', { name: /^Clock out/ }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/WO-LZR-1/)).toBeInTheDocument();

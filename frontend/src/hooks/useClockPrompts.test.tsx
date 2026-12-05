@@ -1,12 +1,21 @@
 /**
  * useClockPrompts — answer state behind the clock-prompt banner.
  *
- * Pins: non-optimistic (nothing hides until the server accepts), one request per entry at a
- * time, the server's detail on failure, and the two ways a hide ends — the server stops sending
- * the prompt (forgotten, so a later one shows), or two minutes pass while it is still sent.
+ * Pins: non-optimistic (nothing changes until the server accepts), one request per entry at a
+ * time, the server's detail on failure, and the two ways a still-working hide ends — the server
+ * stops sending the prompt (forgotten, so a later one shows), or the server's hold
+ * (`prompts_resume_at`, capped; two minutes without one) runs out while it is still sent.
+ * An "I already stopped" answer never hides the strip: it is stamped at once so the banner
+ * acknowledges it.
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { ANSWERED_PROMPT_HIDE_MS, clockPromptErrorDetail, useClockPrompts } from './useClockPrompts';
+import {
+  ANSWERED_PROMPT_HIDE_MS,
+  MAX_STILL_WORKING_HIDE_MS,
+  clockPromptErrorDetail,
+  stillWorkingHideMs,
+  useClockPrompts,
+} from './useClockPrompts';
 import type { ClockPrompt } from '../types/laborAi';
 
 const prompt = (id: number): ClockPrompt => ({
@@ -106,6 +115,84 @@ describe('useClockPrompts', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('hides a still-working entry for the server hold, not a fixed two minutes', async () => {
+    jest.useFakeTimers();
+    try {
+      let now = 5_000_000;
+      const answer = jest.fn().mockResolvedValue({
+        time_entry_id: 1,
+        answer: 'still_working',
+        answered_at: '2026-11-20T22:00:00Z',
+        prompts_resume_at: '2026-11-20T23:00:00Z',
+      });
+      const { result } = renderHook(() => useClockPrompts({ prompts: [prompt(1)], answer, now: () => now }));
+      await act(async () => {
+        await result.current.answer(1, 'still_working');
+      });
+      expect(result.current.prompts).toHaveLength(0);
+      // Past the old two-minute window: still hidden (the hold is an hour).
+      now += ANSWERED_PROMPT_HIDE_MS + 60_000;
+      await act(async () => {
+        jest.advanceTimersByTime(ANSWERED_PROMPT_HIDE_MS + 60_000);
+      });
+      expect(result.current.prompts).toHaveLength(0);
+      now = 5_000_000 + 60 * 60 * 1000 + 1;
+      await act(async () => {
+        jest.advanceTimersByTime(60 * 60 * 1000);
+      });
+      expect(result.current.prompts).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reads the hold from the response, capped, with a two-minute fallback', () => {
+    expect(stillWorkingHideMs({ answered_at: '2026-11-20T22:00:00Z', prompts_resume_at: '2026-11-20T23:30:00Z' })).toBe(
+      90 * 60 * 1000
+    );
+    // Measured answer-to-resume, so a skewed tablet clock does not matter; a wild value is capped.
+    expect(stillWorkingHideMs({ answered_at: '2026-11-20T22:00:00Z', prompts_resume_at: '2026-11-25T22:00:00Z' })).toBe(
+      MAX_STILL_WORKING_HIDE_MS
+    );
+    expect(stillWorkingHideMs({ answered_at: '2026-11-20T22:00:00Z', prompts_resume_at: null })).toBe(
+      ANSWERED_PROMPT_HIDE_MS
+    );
+    expect(stillWorkingHideMs({ answered_at: '2026-11-20T22:00:00Z', prompts_resume_at: '2026-11-20T21:00:00Z' })).toBe(
+      ANSWERED_PROMPT_HIDE_MS
+    );
+    expect(stillWorkingHideMs(undefined)).toBe(ANSWERED_PROMPT_HIDE_MS);
+  });
+
+  it('keeps a stopped entry on screen, stamped with the server answer time', async () => {
+    const answer = jest.fn().mockResolvedValue({
+      time_entry_id: 1,
+      answer: 'stopped',
+      answered_at: '2026-11-20T22:05:00Z',
+      prompts_resume_at: null,
+    });
+    let prompts: ClockPrompt[] = [{ ...prompt(1), stale: true }];
+    const { result, rerender } = renderHook(() => useClockPrompts({ prompts, answer }));
+    await act(async () => {
+      await result.current.answer(1, 'stopped');
+    });
+    expect(result.current.prompts).toHaveLength(1);
+    expect(result.current.prompts[0].operator_stopped_confirmed_at).toBe('2026-11-20T22:05:00Z');
+
+    // The next poll agrees: the server's own value is shown.
+    prompts = [{ ...prompt(1), stale: true, operator_stopped_confirmed_at: '2026-11-20T22:05:00Z' }];
+    rerender();
+    expect(result.current.prompts[0].operator_stopped_confirmed_at).toBe('2026-11-20T22:05:00Z');
+
+    // A later still-working answer hides it again and drops the local stamp.
+    answer.mockResolvedValueOnce({});
+    prompts = [{ ...prompt(1), stale: true }];
+    rerender();
+    await act(async () => {
+      await result.current.answer(1, 'still_working');
+    });
+    expect(result.current.prompts).toHaveLength(0);
   });
 
   it('reads a kiosk client error detail', () => {

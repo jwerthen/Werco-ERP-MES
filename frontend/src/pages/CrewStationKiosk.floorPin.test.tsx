@@ -141,7 +141,7 @@ describe('CrewStationKiosk floor PIN at the badge-first scan', () => {
 
     expect(await screen.findByRole('heading', { name: 'Alice W' })).toBeInTheDocument();
     expect(mocked.mintBadgeToken.mock.calls[1]).toEqual(['E013', '0912']);
-    expect(mocked.getMyActiveJob).toHaveBeenCalledWith('op-token-alice');
+    expect(mocked.getMyActiveJob).toHaveBeenCalledWith('op-token-alice', 'crew');
     expect(padIsOpen()).toBe(false);
   });
 

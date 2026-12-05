@@ -195,6 +195,29 @@ describe('operator sheet clock prompts', () => {
     expect(strip).toHaveTextContent('Op 30 Tack has been open');
     fireEvent.click(within(strip).getByRole('button', { name: /^Still working/ }));
     await waitFor(() => expect(mocked.answerClockPrompt).toHaveBeenCalledWith('op-token-alice', 700, 'still_working'));
+    // The badge sheet polls as the crew surface.
+    expect(mocked.getMyActiveJob).toHaveBeenCalledWith('op-token-alice', 'crew');
+  });
+
+  it('acknowledges "I already stopped" at once (the badge sheet never re-polls)', async () => {
+    const stale: ClockPrompt = { ...PROMPT, kind: 'past_shift_end', severity: 'warning', stale: true };
+    mocked.getMyActiveJob.mockResolvedValue({ active_jobs: [OPEN_JOB], clock_prompts: [stale] } as never);
+    mocked.answerClockPrompt.mockResolvedValue({
+      time_entry_id: 700,
+      answer: 'stopped',
+      answered_at: '2026-07-02T19:10:00Z',
+      prompts_resume_at: null,
+    });
+    renderKiosk();
+    await screen.findByRole('button', { name: /WO-2026-0142/i });
+    scanBadge('E013');
+    const strip = await screen.findByTestId('crew-clock-prompts');
+    fireEvent.click(within(strip).getByRole('button', { name: /^I already stopped/ }));
+    await waitFor(() => expect(mocked.answerClockPrompt).toHaveBeenCalledWith('op-token-alice', 700, 'stopped'));
+    expect(
+      await within(strip).findByText('You told us you stopped. A supervisor or Labor AI will set the time.')
+    ).toBeInTheDocument();
+    expect(within(strip).queryByRole('button', { name: /^I already stopped/ })).not.toBeInTheDocument();
   });
 
   it('Clock out on a prompt opens that clock’s LEAVE flow', async () => {

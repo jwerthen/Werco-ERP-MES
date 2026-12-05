@@ -80,6 +80,25 @@ const hoursText = (hours: number | null | undefined) =>
       ? `${Math.round(hours * 60)} min`
       : `${hours.toFixed(2)} h`;
 
+/**
+ * A laser key's sheet descriptors as a labelled line ("Material A36 · Thickness 0.250 ·
+ * Sheet 60x120"); null for non-laser keys and for a laser key learned with none. The label
+ * already carries the values unlabelled — this names which is which.
+ */
+export function sheetDescriptorText(
+  row: Pick<LaborTimeStandard, 'key_kind' | 'material' | 'thickness' | 'sheet_size'>
+): string | null {
+  if (!String(row.key_kind).startsWith('laser_')) return null;
+  const parts: string[] = [];
+  const material = (row.material ?? '').trim();
+  const thickness = (row.thickness ?? '').trim();
+  const sheet = (row.sheet_size ?? '').trim();
+  if (material) parts.push(`Material ${material}`);
+  if (thickness) parts.push(`Thickness ${thickness}`);
+  if (sheet) parts.push(`Sheet ${sheet}`);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 /** "Typical" for a row: per-unit rate, or entry length for the work-center kind. */
 function typicalText(row: LaborTimeStandard): string {
   if (row.key_kind === 'work_center')
@@ -186,7 +205,23 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
         header: 'What',
         sortable: false,
         accessor: row => row.label,
-        render: row => <span className="font-medium text-slate-200">{row.label}</span>,
+        csv: row => {
+          const sheet = sheetDescriptorText(row);
+          return sheet ? `${row.label} (${sheet})` : row.label;
+        },
+        render: row => {
+          const sheet = sheetDescriptorText(row);
+          return (
+            <div className="min-w-0">
+              <span className="font-medium text-slate-200">{row.label}</span>
+              {sheet && (
+                <div data-testid="learned-time-sheet" className="text-xs text-slate-400">
+                  {sheet}
+                </div>
+              )}
+            </div>
+          );
+        },
       },
       {
         key: 'work_center',

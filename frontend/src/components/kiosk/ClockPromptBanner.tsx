@@ -13,6 +13,13 @@
  *   open_on_closed_work          [I already stopped]
  *   not_clocked_in (desk only)   no buttons
  *
+ * Once the operator has answered "I already stopped" (the prompt carries
+ * `operator_stopped_confirmed_at`, newer than any still-working answer — the server keeps
+ * sending the prompt on purpose), the strip stops asking: [I already stopped] and
+ * [Clock out] go away and the note acknowledges the answer instead ("You told us you
+ * stopped. A supervisor or Labor AI will set the time."). [Still working] stays where it was
+ * offered, so a mistaken answer can be corrected.
+ *
  *   *  [Clock out] opens the SCREEN'S OWN clock-out flow (it stamps now) and appears only
  *      when the entry is not stale and the screen can clock that entry out; otherwise the
  *      strip says "Clock out at {work center} or ask a supervisor".
@@ -43,6 +50,8 @@ export interface ClockPromptButton {
 
 export interface ClockPromptDescription {
   text: string;
+  /** The operator already answered "I already stopped"; the note acknowledges it. */
+  stoppedAcknowledged: boolean;
   /** "Labor AI will close it at 6:30 PM" / "Clock out at Laser 2 or ask a supervisor". */
   note: string | null;
   buttons: ClockPromptButton[];
@@ -53,6 +62,27 @@ export interface ClockPromptCapabilities {
   canClockOut?: (prompt: ClockPrompt) => boolean;
   /** The screen has a production-report flow for this entry. */
   canReportPieces?: (prompt: ClockPrompt) => boolean;
+}
+
+/** Shown in place of the usual note once the operator has said they already stopped. */
+export const STOPPED_ACKNOWLEDGEMENT = 'You told us you stopped. A supervisor or Labor AI will set the time.';
+
+const instant = (value: string | null | undefined): number => {
+  if (!value) return Number.NaN;
+  return Date.parse(value);
+};
+
+/**
+ * The server's own rule (`clock_prompt_service._stopped_answer`): a stopped answer is in
+ * force when it exists and is newer than any still-working answer.
+ */
+export function operatorStoppedConfirmed(
+  prompt: Pick<ClockPrompt, 'operator_stopped_confirmed_at' | 'still_working_confirmed_at'>
+): boolean {
+  const stopped = instant(prompt.operator_stopped_confirmed_at);
+  if (!Number.isFinite(stopped)) return false;
+  const stillWorking = instant(prompt.still_working_confirmed_at);
+  return !Number.isFinite(stillWorking) || stopped > stillWorking;
 }
 
 const time = (value: string | null | undefined): string => {
@@ -97,6 +127,24 @@ export function describeClockPrompt(
   prompt: ClockPrompt,
   capabilities: ClockPromptCapabilities = {}
 ): ClockPromptDescription {
+  const base = describeUnanswered(prompt, capabilities);
+  if (prompt.kind === 'not_clocked_in' || !operatorStoppedConfirmed(prompt)) {
+    return { ...base, stoppedAcknowledged: false };
+  }
+  // They already told us they stopped: don't ask again, and never offer a clock-out now
+  // (it would stamp the wrong time). [Still working] stays so a mistaken answer can be undone.
+  return {
+    text: base.text,
+    note: STOPPED_ACKNOWLEDGEMENT,
+    buttons: base.buttons.filter(button => button.action !== 'stopped' && button.action !== 'clock_out'),
+    stoppedAcknowledged: true,
+  };
+}
+
+function describeUnanswered(
+  prompt: ClockPrompt,
+  capabilities: ClockPromptCapabilities
+): Omit<ClockPromptDescription, 'stoppedAcknowledged'> {
   const job = promptJobLabel(prompt);
   const op = promptOperationLabel(prompt);
   const since = time(prompt.clock_in);
@@ -210,7 +258,7 @@ export default function ClockPromptBanner({
   return (
     <div data-testid="clock-prompt-banner" className={kiosk ? undefined : 'space-y-2'}>
       {prompts.map(prompt => {
-        const { text, note, buttons } = describeClockPrompt(prompt, capabilities);
+        const { text, note, buttons, stoppedAcknowledged } = describeClockPrompt(prompt, capabilities);
         const warning = prompt.severity === 'warning';
         const Icon = warning ? ExclamationTriangleIcon : ClockIcon;
         const tone = warning
@@ -229,6 +277,7 @@ export default function ClockPromptBanner({
             data-testid="clock-prompt"
             data-kind={prompt.kind}
             data-stale={prompt.stale ? 'true' : 'false'}
+            data-stopped={stoppedAcknowledged ? 'true' : 'false'}
             className={`flex flex-wrap items-center gap-x-4 gap-y-2 ${frame}`}
           >
             <Icon aria-hidden="true" className={`shrink-0 ${kiosk ? 'h-7 w-7' : 'h-5 w-5'}`} />

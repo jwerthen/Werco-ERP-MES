@@ -135,6 +135,9 @@ it('shows the prompt; Clock out opens the clock-out modal without clocking out',
   renderPage();
   const strip = await screen.findByTestId('clock-prompt');
   expect(strip).toHaveTextContent('Op 10 Cut has been open 3h 20m — it usually takes about 45 min.');
+  // Time Clock polls as the desk surface (the only one that receives not_clocked_in).
+  expect(mockedApi.getMyActiveJob).toHaveBeenCalledWith('desk');
+  expect(mockedApi.getMyActiveJob.mock.calls.every(call => call[0] === 'desk')).toBe(true);
   fireEvent.click(within(strip).getByRole('button', { name: /^Clock out/ }));
   expect(await screen.findByRole('button', { name: /Complete Clock Out/ })).toBeInTheDocument();
   expect(mockedApi.clockOut).not.toHaveBeenCalled();

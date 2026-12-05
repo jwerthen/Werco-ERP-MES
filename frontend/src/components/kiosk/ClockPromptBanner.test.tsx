@@ -7,10 +7,17 @@
  *    screen's clock-out;
  *  - [Clock out] appears only where the screen can clock that entry out; elsewhere the strip
  *    says where to go instead.
+ * And once the operator has said "I already stopped" (operator_stopped_confirmed_at newer than
+ * any still-working answer), the strip acknowledges it instead of asking again.
  */
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import ClockPromptBanner, { describeClockPrompt, formatPromptMinutes } from './ClockPromptBanner';
+import ClockPromptBanner, {
+  STOPPED_ACKNOWLEDGEMENT,
+  describeClockPrompt,
+  formatPromptMinutes,
+  operatorStoppedConfirmed,
+} from './ClockPromptBanner';
 import type { ClockPrompt } from '../../types/laborAi';
 
 const prompt = (overrides: Partial<ClockPrompt> = {}): ClockPrompt => ({
@@ -105,6 +112,53 @@ describe('describeClockPrompt', () => {
     expect(d.note).toBe('Clock out at Press Brake or ask a supervisor.');
   });
 
+  it('acknowledges an "I already stopped" answer instead of asking again', () => {
+    const answered = { operator_stopped_confirmed_at: '2026-11-21T02:00:00Z' };
+    const stale = describeClockPrompt(prompt({ stale: true, auto_close_at: '2026-11-21T03:00:00Z', ...answered }), {
+      canClockOut: can,
+      canReportPieces: can,
+    });
+    expect(stale.stoppedAcknowledged).toBe(true);
+    expect(stale.note).toBe(STOPPED_ACKNOWLEDGEMENT);
+    expect(stale.buttons.map(b => b.action)).toEqual(['report_pieces', 'still_working']);
+
+    // Not stale: [Clock out] would stamp now, after they said they had stopped — not offered.
+    const live = describeClockPrompt(prompt(answered), { canClockOut: can });
+    expect(live.buttons.map(b => b.action)).toEqual(['still_working']);
+    expect(live.note).toBe(STOPPED_ACKNOWLEDGEMENT);
+
+    const closed = describeClockPrompt(prompt({ kind: 'open_on_closed_work', can_answer: false, ...answered }));
+    expect(closed.buttons).toEqual([]);
+    expect(closed.note).toBe(STOPPED_ACKNOWLEDGEMENT);
+  });
+
+  it('a newer still-working answer supersedes the stopped one (the server rule)', () => {
+    expect(
+      operatorStoppedConfirmed({
+        operator_stopped_confirmed_at: '2026-11-21T02:00:00Z',
+        still_working_confirmed_at: '2026-11-21T02:30:00Z',
+      })
+    ).toBe(false);
+    expect(
+      operatorStoppedConfirmed({
+        operator_stopped_confirmed_at: '2026-11-21T02:30:00Z',
+        still_working_confirmed_at: '2026-11-21T02:00:00Z',
+      })
+    ).toBe(true);
+    expect(operatorStoppedConfirmed({ operator_stopped_confirmed_at: null, still_working_confirmed_at: null })).toBe(
+      false
+    );
+    const d = describeClockPrompt(
+      prompt({
+        stale: true,
+        operator_stopped_confirmed_at: '2026-11-21T02:00:00Z',
+        still_working_confirmed_at: '2026-11-21T02:30:00Z',
+      })
+    );
+    expect(d.stoppedAcknowledged).toBe(false);
+    expect(d.buttons.map(b => b.action)).toContain('stopped');
+  });
+
   it('formats minutes', () => {
     expect(formatPromptMinutes(45)).toBe('45 min');
     expect(formatPromptMinutes(120)).toBe('2h');
@@ -164,6 +218,21 @@ describe('ClockPromptBanner', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /^Clock out/ }));
     expect(onClockOut).toHaveBeenCalledWith(expect.objectContaining({ time_entry_id: 501 }));
+  });
+
+  it('renders the stopped acknowledgement without the I-already-stopped button', () => {
+    const onAnswer = jest.fn();
+    render(
+      <ClockPromptBanner
+        prompts={[prompt({ stale: true, operator_stopped_confirmed_at: '2026-11-21T02:00:00Z' })]}
+        onAnswer={onAnswer}
+      />
+    );
+    expect(screen.getByTestId('clock-prompt')).toHaveAttribute('data-stopped', 'true');
+    expect(screen.getByTestId('clock-prompt-note')).toHaveTextContent(STOPPED_ACKNOWLEDGEMENT);
+    expect(screen.queryByRole('button', { name: /^I already stopped/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Still working/ }));
+    expect(onAnswer).toHaveBeenCalledWith(501, 'still_working');
   });
 
   it('disables the answer while it is in flight', () => {

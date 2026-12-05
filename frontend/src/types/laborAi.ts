@@ -185,6 +185,8 @@ export interface LaborAiSettingsFields {
 /** Bookkeeping Labor AI keeps for itself (`labor_ai_state`); never configuration. */
 export interface LaborAiState {
   last_learned_at: string | null;
+  /** The last learn's `LearnResult` counts (`keys`, `samples`, `keys_by_kind`, …); shape is informational. */
+  last_learn_summary: Record<string, unknown> | null;
   last_sweep_at: string | null;
   /** The last sweep's `SweepResult` counts; shape is informational. */
   last_sweep_summary: Record<string, unknown> | null;
@@ -292,6 +294,10 @@ export interface LaborTimeStandard {
   part_id: number | null;
   operation_key: string | null;
   cnc_number: string | null;
+  /** Laser keys: the canonical sheet descriptors the key was learned on (null elsewhere). */
+  material: string | null;
+  thickness: string | null;
+  sheet_size: string | null;
   n_jobs: number;
   n_entries: number;
   n_setup_jobs: number;
@@ -299,6 +305,8 @@ export interface LaborTimeStandard {
   hours_per_unit: number | null;
   band_low_per_unit: number | null;
   band_high_per_unit: number | null;
+  /** Median units (sheets / pieces) per job in the samples. */
+  units_median: number | null;
   setup_hours_median: number | null;
   setup_p10: number | null;
   setup_p90: number | null;
@@ -306,9 +314,12 @@ export interface LaborTimeStandard {
   entry_hours_p90: number | null;
   /** Display only: 2Φ(ln 1.5 / σ_pred) − 1. No gate uses it. */
   confidence: number;
+  /** The broader key this one falls back to (e.g. a sheet key's machine key); null at the top. */
+  parent_key_text: string | null;
   first_sample_at: string | null;
   last_sample_at: string | null;
   computed_at: string;
+  learner_version: string;
 }
 
 export interface LaborStandardsListParams {
@@ -428,6 +439,13 @@ export interface ClockPrompt {
 }
 
 export type ClockPromptAnswerValue = 'still_working' | 'stopped';
+
+/**
+ * `surface` on GET /shop-floor/my-active-job: which floor screen is polling. `desk` = Time
+ * Clock / Check In (the only screens that receive `not_clocked_in`), `kiosk` = the operator
+ * kiosk, `crew` = the crew station's badge sheet. Omitted, the server derives it.
+ */
+export type ClockPromptSurface = 'desk' | 'kiosk' | 'crew';
 
 /** POST /shop-floor/clock-prompts/{time_entry_id}/answer response. */
 export interface ClockPromptAnswerResponse {

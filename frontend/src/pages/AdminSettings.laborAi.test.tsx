@@ -39,7 +39,13 @@ const settings: LaborAiSettingsResponse = {
   updated_by_name: null,
   updated_at: null,
   effective_single_job_work_centers: [],
-  state: { last_learned_at: null, last_sweep_at: null, last_sweep_summary: null, sweep_stale: true },
+  state: {
+    last_learned_at: null,
+    last_learn_summary: null,
+    last_sweep_at: null,
+    last_sweep_summary: null,
+    sweep_stale: true,
+  },
   cron_job_names: ['labor_ai_sweep_job'],
 };
 
