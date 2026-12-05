@@ -329,8 +329,15 @@ def _verify(scratch_name: str) -> None:  # noqa: C901 - one linear script
     if scalar("SELECT count(*) FROM labor_ai_decisions WHERE time_entry_id = :i", i=entry_id) != 1:
         raise AssertionError("scenario 3: Labor AI's in-flight close was lost")
     with SessionLocal() as db:
-        if db.query(LaborAiDecision).filter(LaborAiDecision.company_id == company_id).count() != 2:
-            raise AssertionError("expected exactly the two Labor AI closes of scenarios 2 and 3")
+        # Automatic rows only: scenario 1's supervisor close legitimately writes a ``reviewed`` row
+        # (``on_person_clock_out`` -> ``_upsert_reviewed``), a person's ledger label, not a close.
+        automatic = (
+            db.query(LaborAiDecision)
+            .filter(LaborAiDecision.company_id == company_id, LaborAiDecision.mode == "automatic")
+            .count()
+        )
+        if automatic != 2:
+            raise AssertionError(f"expected exactly the two Labor AI closes of scenarios 2 and 3, found {automatic}")
 
 
 if __name__ == "__main__":
