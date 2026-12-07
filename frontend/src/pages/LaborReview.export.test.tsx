@@ -73,6 +73,8 @@ const makeEntry = (id: number, employee_name: string): LaborReviewEntry => ({
   can_approve: true,
   can_unapprove: false,
   can_set_clock_out: true,
+  backfill_detected: false,
+  backfill_signal: null,
 });
 
 const makeList = (
@@ -186,6 +188,31 @@ describe('LaborReview CSV export', () => {
     expect(csv).toContain('Third Person');
     expect(createUrlSpy).toHaveBeenCalledTimes(1);
     expect(revokeUrlSpy).toHaveBeenCalledWith('blob:mock');
+  });
+
+  it('exports the Backfill badge as its own column beside the flags', async () => {
+    mockedApi.listLaborReviewEntries.mockImplementation(async (params: LaborReviewListParams = {}) =>
+      makeList(
+        [
+          { ...makeEntry(1, 'Quick Person'), backfill_detected: true, backfill_signal: 'quick_chain' },
+          { ...makeEntry(2, 'Steady Person'), flags: ['overlap'] },
+        ],
+        params.page_size === EXPORT_PAGE_SIZE ? { page_size: EXPORT_PAGE_SIZE } : {}
+      )
+    );
+    renderPage();
+    const exportButton = await screen.findByRole('button', { name: /Export CSV/ });
+    await waitFor(() => expect(exportButton).toBeEnabled());
+    fireEvent.click(exportButton);
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+
+    const [header, ...rows] = csvText().trim().split('\n');
+    const columns = header.split(',');
+    const flagsAt = columns.indexOf('Flags');
+    expect(flagsAt).toBeGreaterThanOrEqual(0);
+    expect(columns[flagsAt + 1]).toBe('Backfill');
+    expect(rows.find(line => line.includes('Quick Person'))).toContain('Backfill — Quick chain of entries');
+    expect(rows.find(line => line.includes('Steady Person'))).not.toContain('Backfill —');
   });
 
   it('stops at 50 pages and warns that the file is the first 10,000 rows', async () => {

@@ -39,6 +39,8 @@ export type LaborAiReason =
   | 'long_entry'
   | 'long_zero_pieces'
   | 'backfill_source'
+  /** Owner ruling B (2026-12-07): recorded after the work; approvable by rules, never learned from. */
+  | 'backfill_detected'
   | 'past_shift_end'
   | 'idle_no_shift'
   | 'open_on_closed_work'
@@ -100,6 +102,23 @@ export const LABOR_STANDARD_KEY_KINDS: readonly LaborStandardKeyKind[] = [
 ];
 
 export type LaborStandardUnit = 'sheet' | 'unit' | 'entry';
+
+/**
+ * `key_group` on GET /labor-ai/standards (`LaborStandardGroupLiteral`): the Learned times
+ * tab's groups. `nest` = a laser program or file at one laser; `laser_sheet` = a sheet size
+ * or a whole laser; `part` = a part's operation; `work_center` = a work center's clock length.
+ */
+export type LaborStandardGroup = 'nest' | 'laser_sheet' | 'part' | 'work_center';
+
+/** The key kinds each group covers — mirrors `LABOR_STANDARD_GROUP_KINDS` in `schemas/labor_ai.py`. */
+export const LABOR_STANDARD_GROUP_KINDS: Readonly<Record<LaborStandardGroup, readonly LaborStandardKeyKind[]>> = {
+  nest: ['laser_program', 'laser_file'],
+  laser_sheet: ['laser_sheet_wc', 'laser_wc'],
+  part: ['part_op_wc', 'part_op'],
+  work_center: ['work_center'],
+};
+
+export const LABOR_STANDARD_GROUPS: readonly LaborStandardGroup[] = ['nest', 'laser_sheet', 'part', 'work_center'];
 
 // ---------------------------------------------------------------------------
 // Labor Review row block (GET /shop-floor/time-entries → items[].labor_ai)
@@ -317,13 +336,27 @@ export interface LaborTimeStandard {
   /** The broader key this one falls back to (e.g. a sheet key's machine key); null at the top. */
   parent_key_text: string | null;
   first_sample_at: string | null;
+  /** When the newest job this was learned from finished. */
   last_sample_at: string | null;
   computed_at: string;
   learner_version: string;
+  // Pooled totals over every job the standard keeps (owner ruling A, 2026-12-07): the math
+  // behind a laser nest's per-sheet time, shown beside the robust centre `hours_per_unit`.
+  // Null when the row carries no samples to total.
+  /** Total run hours over the jobs learned from. */
+  hours_total: number | null;
+  /** Total units (sheets for a laser key) over those jobs. */
+  units_total: number | null;
+  /** Jobs the totals cover. */
+  totals_jobs: number | null;
+  /** `hours_total / units_total` — the pooled per-unit (per-sheet) time. */
+  pooled_hours_per_unit: number | null;
 }
 
 export interface LaborStandardsListParams {
   key_kind?: LaborStandardKeyKind;
+  /** Only this group of kinds; an unknown value is a 422. */
+  key_group?: LaborStandardGroup;
   work_center_id?: number;
   /** ≤ 100 chars. */
   q?: string;

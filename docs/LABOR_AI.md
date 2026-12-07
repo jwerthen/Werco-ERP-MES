@@ -190,6 +190,14 @@ the rules-only check, and an open clock gets no learned duration). Its estimate 
 its sheet size at that laser ([Estimate fill](#estimate-fill)). A learn must run after deploying
 `labor-learner-3` before any nest key (now carrying the work center) exists.
 
+**Labor Review → Learned times** opens on laser nests (`key_group=nest`; the **Show** picker switches
+to laser sheets & machines, part operations, work center clock length, or everything, kept in the URL
+as `std_group`, and picking a **Kind** pins its own group). Each row shows the work center, jobs,
+**Typical** (the median per-sheet rate, e.g. 30 min/sheet), **Pooled** (Σ hours ÷ Σ sheets, with the
+division as its hover / screen-reader text), **Total** sheets, **Total hours**, the usual range and
+the **Last run** in Central time. **Export page** writes the visible page through the shared CSV
+serializer.
+
 ## Backfill detection
 
 "Backfill" here is labor recorded **after** the work — someone forgot to run the ERP and taps the
@@ -217,7 +225,9 @@ Where it is honoured:
   (`not_operator_closed`). The explanation reads "Recorded after the work (4 sheets in 0 min);
   approved, not used for learning."
 - **Labor Review:** each row carries `backfill_detected` and `backfill_signal` (the
-  **Backfill** badge). This is separate from the older `backfill` review flag, which marks a
+  **Backfill** badge — neutral, in the Flags column, with the description "Recorded after the work —
+  not used for learning" plus the signal's reason read to a screen reader; a CSV export adds a
+  **Backfill** column beside **Flags**; like the informational flags it does not tint the row). This is separate from the older `backfill` review flag, which marks a
   `source = backfill` / `import` entry; that flag is now informational like `overlap` and is not
   counted by `flagged_only`.
 - **Cycle-time learner and delivery prediction:** operations holding a backfilled entry are left out
@@ -598,9 +608,6 @@ and still writes its audit row with `stopped_after`). GETs never learn.
   built.
 - Backfill detection does not see a changed nest geometry under the same program number or file
   name; a re-cut nest keeps its old history until its samples age out.
-- The frontend does not yet show the Labor Review **Backfill** badge or a Learned-times tab (default
-  `key_group=nest`: min/sheet, jobs, total sheets, total hours, last run, work center); the API
-  fields exist.
 
 ## FAQ
 

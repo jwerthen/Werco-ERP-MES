@@ -49,6 +49,25 @@ describe('LaborAiVerdictCell', () => {
     expect(screen.getAllByText('Still open 3h after the shift ended.')).toHaveLength(1);
   });
 
+  it('shows the whole per-sheet math on Show more (owner ruling A)', () => {
+    // The server's usual-rate template: the entry's own math, then the nest's usual rate with
+    // its tally. Truncation must never be the only rendering of the figures.
+    const math =
+      '1.7 h for 4 sheets = 25 min/sheet; nest CNC 1234 on Laser North usually runs 6.5 min/sheet ' +
+      '(3 jobs, 22 sheets). Longer than usual (at most 0.9 h expected). Suggest ending it at 2:10 PM.';
+    render(
+      <LaborAiVerdictCell
+        entry={{ id: 4, labor_ai: assessment({ reasons: ['above_learned_band'], explanation: math }) }}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Show more/ }));
+    const expanded = screen.getByText(math);
+    expect(expanded.tagName).toBe('P');
+    expect(expanded).not.toHaveClass('truncate');
+    expect(expanded).toHaveTextContent('25 min/sheet');
+    expect(expanded).toHaveTextContent('(3 jobs, 22 sheets)');
+  });
+
   it('shows the suggested clock-out and when Labor AI will act', () => {
     render(
       <LaborAiVerdictCell

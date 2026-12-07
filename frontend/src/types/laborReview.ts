@@ -35,6 +35,14 @@ export const LABOR_REVIEW_FLAGS: readonly LaborReviewFlag[] = [
 
 export type LaborReviewStatus = 'open' | 'closed';
 
+/**
+ * Why an entry was detected as recorded after the work (owner ruling B, 2026-12-07):
+ * `laser_instant` (a laser nest closed in under 2 min and under 1 min per sheet),
+ * `far_below_learned` (under 10% of the learned low edge per unit), `quick_chain`
+ * (3+ quick entries by the same person on different operations, clock-ins within 10 min).
+ */
+export type LaborBackfillSignal = 'laser_instant' | 'far_below_learned' | 'quick_chain';
+
 export interface LaborReviewEntry {
   id: number;
   version: number;
@@ -85,6 +93,15 @@ export interface LaborReviewEntry {
   operator_stopped_confirmed_at?: string | null;
   /** Labor AI's read of this entry; null when approved, disabled, or Labor AI has no opinion block. */
   labor_ai?: LaborAiAssessment | null;
+  /**
+   * Owner ruling B (2026-12-07), derived on every read and never stored: the entry was
+   * recorded after the work (sheets or pieces booked in a near-zero clock). It is approvable
+   * by the basic checks, never used for learning, and never in "Needs you" on that account.
+   * Distinct from the `backfill` FLAG, which marks a `source` back-entry / import.
+   */
+  backfill_detected: boolean;
+  /** Why it was detected; null when `backfill_detected` is false. */
+  backfill_signal: LaborBackfillSignal | null;
 }
 
 export interface LaborReviewListResponse {

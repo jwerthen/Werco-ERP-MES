@@ -4,9 +4,12 @@
  * labor-review roles, pure read, server-paged, newest sample first).
  *
  * Every number here is a learned statistic with its sample count beside it: "Typical"
- * is the shrunk centre per unit, "Usual range" the predictive band, "Confidence" a
- * display-only figure (no gate reads it). Filters live in URL params (prefixed `std_`
- * so they never collide with the Review tab's) and the search box is debounced.
+ * is the key's centre per unit (for a laser nest, the median of its own jobs' per-sheet
+ * rates — never shrunk toward the sheet row, owner ruling A 2026-12-07), "Pooled" the
+ * plain total hours ÷ total units over the same jobs, "Usual range" the predictive band,
+ * "Confidence" a display-only figure (no gate reads it). Filters live in URL params
+ * (prefixed `std_` so they never collide with the Review tab's) and the search box is
+ * debounced. The tab opens on laser nests (`std_group` absent = `nest`; `all` = every key).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -18,7 +21,10 @@ import { apiErrorDetail } from '../../utils/apiError';
 import { formatCentralDateTime } from '../../utils/centralTime';
 import type { WorkCenter } from '../../types';
 import {
+  LABOR_STANDARD_GROUPS,
+  LABOR_STANDARD_GROUP_KINDS,
   LABOR_STANDARD_KEY_KINDS,
+  type LaborStandardGroup,
   type LaborStandardKeyKind,
   type LaborStandardsListParams,
   type LaborStandardsListResponse,
@@ -38,8 +44,43 @@ export const KEY_KIND_LABELS: Record<LaborStandardKeyKind, string> = {
   work_center: 'Work center entries',
 };
 
+export const GROUP_LABELS: Record<LaborStandardGroup | 'all', string> = {
+  nest: 'Laser nests',
+  laser_sheet: 'Laser sheets & machines',
+  part: 'Part operations',
+  work_center: 'Work center clock length',
+  all: 'Everything learned',
+};
+
+/** The group the tab opens on (owner ruling A: a nest is judged on its own history). */
+export const DEFAULT_STANDARD_GROUP: LaborStandardGroup = 'nest';
+
 const isKeyKind = (value: string | null): value is LaborStandardKeyKind =>
   !!value && (LABOR_STANDARD_KEY_KINDS as readonly string[]).includes(value);
+
+const isGroup = (value: string | null): value is LaborStandardGroup =>
+  !!value && (LABOR_STANDARD_GROUPS as readonly string[]).includes(value);
+
+/** The group a key kind belongs to. */
+export function groupOfKind(kind: LaborStandardKeyKind): LaborStandardGroup {
+  return LABOR_STANDARD_GROUPS.find(group => LABOR_STANDARD_GROUP_KINDS[group].includes(kind)) ?? 'part';
+}
+
+/**
+ * The group the tab is showing: a valid `std_kind` implies its own group; otherwise
+ * `std_group` (`all` = no group); absent or malformed = the default, laser nests.
+ */
+export function activeStandardGroup(search: URLSearchParams): LaborStandardGroup | 'all' {
+  const kind = search.get('std_kind');
+  if (isKeyKind(kind)) return groupOfKind(kind);
+  const group = search.get('std_group');
+  if (group === 'all') return 'all';
+  return isGroup(group) ? group : DEFAULT_STANDARD_GROUP;
+}
+
+/** The `std_group` URL value for a group: the default is the absent param. */
+const groupParam = (group: LaborStandardGroup | 'all'): string | null =>
+  group === DEFAULT_STANDARD_GROUP ? null : group;
 
 const positiveInt = (value: string | null): number | undefined => {
   if (!value) return undefined;
@@ -51,7 +92,13 @@ const positiveInt = (value: string | null): number | undefined => {
 export function standardsParamsFromSearch(search: URLSearchParams): LaborStandardsListParams {
   const params: LaborStandardsListParams = { page_size: LEARNED_TIMES_PAGE_SIZE };
   const kind = search.get('std_kind');
-  if (isKeyKind(kind)) params.key_kind = kind;
+  if (isKeyKind(kind)) {
+    // A kind is narrower than any group, and always inside its own.
+    params.key_kind = kind;
+  } else {
+    const group = activeStandardGroup(search);
+    if (group !== 'all') params.key_group = group;
+  }
   const wc = positiveInt(search.get('std_wc'));
   if (wc) params.work_center_id = wc;
   const q = (search.get('std_q') ?? '').trim().slice(0, SEARCH_MAX);
@@ -71,6 +118,16 @@ export function formatPerUnit(hours: number | null | undefined, unit: string): s
   const minutes = hours * 60;
   if (minutes < 60) return `${minutes.toFixed(minutes < 10 ? 1 : 0)} min/${unit}`;
   return `${hours.toFixed(2)} h/${unit}`;
+}
+
+const UNIT_PLURALS: Record<string, string> = { sheet: 'sheets', unit: 'units', entry: 'entries' };
+
+/** "22 sheets", "1 sheet", "7.5 units" — a pooled unit count with its own unit word. */
+export function unitCountText(count: number | null | undefined, unit: string): string {
+  if (count == null || !Number.isFinite(count)) return '—';
+  const shown = Number.isInteger(count) ? String(count) : count.toFixed(1);
+  const word = count === 1 ? unit : (UNIT_PLURALS[unit] ?? `${unit}s`);
+  return `${shown} ${word}`;
 }
 
 const hoursText = (hours: number | null | undefined) =>
@@ -106,6 +163,23 @@ function typicalText(row: LaborTimeStandard): string {
   return formatPerUnit(row.hours_per_unit, row.unit);
 }
 
+/** "Pooled": total hours ÷ total units over the jobs kept (the plain arithmetic beside the centre). */
+function pooledText(row: LaborTimeStandard): string {
+  return formatPerUnit(row.pooled_hours_per_unit, row.unit);
+}
+
+/** "3.10 h ÷ 22 sheets" — the division behind the pooled rate (tooltip / screen reader). */
+export function pooledMathText(
+  row: Pick<LaborTimeStandard, 'hours_total' | 'units_total' | 'unit' | 'pooled_hours_per_unit' | 'totals_jobs'>
+): string | null {
+  if (row.hours_total == null || !row.units_total || row.pooled_hours_per_unit == null) return null;
+  const jobs = row.totals_jobs != null ? ` over ${row.totals_jobs} ${row.totals_jobs === 1 ? 'job' : 'jobs'}` : '';
+  return `${row.hours_total.toFixed(2)} h ÷ ${unitCountText(row.units_total, row.unit)}${jobs} = ${formatPerUnit(
+    row.pooled_hours_per_unit,
+    row.unit
+  )}`;
+}
+
 function rangeText(row: LaborTimeStandard): string {
   if (row.key_kind === 'work_center') {
     return row.entry_hours_p90 != null ? `up to ${hoursText(row.entry_hours_p90)} (p90)` : '—';
@@ -127,6 +201,8 @@ export interface LearnedTimesPanelProps {
 export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const query = useMemo(() => standardsParamsFromSearch(searchParams), [searchParams]);
+  const group = useMemo(() => activeStandardGroup(searchParams), [searchParams]);
+  const kindOptions = group === 'all' ? LABOR_STANDARD_KEY_KINDS : LABOR_STANDARD_GROUP_KINDS[group];
   const queryKey = JSON.stringify(query);
 
   const [data, setData] = useState<LaborStandardsListResponse | null>(null);
@@ -251,6 +327,37 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
         ),
       },
       { key: 'typical', header: 'Typical', sortable: false, accessor: row => typicalText(row) },
+      {
+        key: 'pooled',
+        header: 'Pooled',
+        sortable: false,
+        accessor: row => pooledText(row),
+        render: row => {
+          const math = pooledMathText(row);
+          return (
+            <span className="tabular-nums" title={math ?? undefined}>
+              {pooledText(row)}
+              {math && <span className="sr-only"> ({math})</span>}
+            </span>
+          );
+        },
+      },
+      {
+        key: 'units_total',
+        header: 'Total',
+        align: 'right',
+        sortable: false,
+        accessor: row => unitCountText(row.units_total, row.unit),
+        render: row => <span className="tabular-nums">{unitCountText(row.units_total, row.unit)}</span>,
+      },
+      {
+        key: 'hours_total',
+        header: 'Total hours',
+        align: 'right',
+        sortable: false,
+        accessor: row => hoursText(row.hours_total),
+        render: row => <span className="tabular-nums">{hoursText(row.hours_total)}</span>,
+      },
       { key: 'range', header: 'Usual range', sortable: false, accessor: row => rangeText(row) },
       { key: 'setup', header: 'Setup', sortable: false, accessor: row => setupText(row) },
       {
@@ -261,8 +368,8 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
         accessor: row => (Number.isFinite(row.confidence) ? `${Math.round(row.confidence * 100)}%` : '—'),
       },
       {
-        key: 'last_seen',
-        header: 'Last seen',
+        key: 'last_run',
+        header: 'Last run',
         sortable: false,
         className: 'whitespace-nowrap',
         accessor: row => (row.last_sample_at ? formatCentralDateTime(row.last_sample_at) : '—'),
@@ -271,11 +378,29 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
     [workCenterName]
   );
 
+  const filtered = query.key_kind != null || query.work_center_id != null || query.q != null || query.min_jobs != null;
+  const emptyState =
+    group === 'all' && !filtered
+      ? {
+          icon: AcademicCapIcon,
+          title: 'Nothing learned yet — Labor AI needs completed operations with clean clock-ins.',
+          description: 'Learned times appear after the nightly learn (or an Admin’s Run now in Admin → Labor AI).',
+        }
+      : {
+          icon: AcademicCapIcon,
+          title:
+            group === 'nest' && !filtered
+              ? 'No laser nest has a learned time yet.'
+              : 'No learned times match these filters.',
+          description: `A time is learned once its jobs complete with clean clock-ins. Choose “${GROUP_LABELS.all}” to see every learned time.`,
+        };
+
   return (
     <div className="space-y-3">
       <p className="text-sm text-slate-400">
         What Labor AI has learned from completed operations with clean clock-ins. Every figure shows how many jobs it
-        came from; Labor AI fills blank estimates and checks entries only once a time has enough history.
+        came from; Labor AI fills blank estimates and checks entries only once a time has enough history. A laser nest
+        is judged only on its own runs at its own laser, per sheet.
       </p>
       <div className="rounded-sm border border-fd-line bg-fd-panel p-3">
         <div className="flex flex-wrap items-end gap-3">
@@ -294,6 +419,27 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
             />
           </div>
           <div>
+            <label htmlFor="std-group" className="label">
+              Show
+            </label>
+            <select
+              id="std-group"
+              className="input"
+              value={group}
+              onChange={event => {
+                const next = event.target.value as LaborStandardGroup | 'all';
+                updateParams({ std_group: groupParam(next), std_kind: null });
+              }}
+            >
+              {LABOR_STANDARD_GROUPS.map(value => (
+                <option key={value} value={value}>
+                  {GROUP_LABELS[value]}
+                </option>
+              ))}
+              <option value="all">{GROUP_LABELS.all}</option>
+            </select>
+          </div>
+          <div>
             <label htmlFor="std-kind" className="label">
               Kind
             </label>
@@ -301,10 +447,17 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
               id="std-kind"
               className="input"
               value={query.key_kind ?? ''}
-              onChange={event => updateParams({ std_kind: event.target.value || null })}
+              onChange={event => {
+                const kind = event.target.value;
+                // Pin the group with the kind, so clearing the kind later stays in that group.
+                updateParams({
+                  std_kind: kind || null,
+                  std_group: isKeyKind(kind) ? groupParam(groupOfKind(kind)) : groupParam(group),
+                });
+              }}
             >
               <option value="">All kinds</option>
-              {LABOR_STANDARD_KEY_KINDS.map(kind => (
+              {kindOptions.map(kind => (
                 <option key={kind} value={kind}>
                   {KEY_KIND_LABELS[kind]}
                 </option>
@@ -356,6 +509,7 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
         error={loadError ?? false}
         onRetry={() => void load(query)}
         dense
+        csvExport={{ filename: 'learned-times.csv' }}
         serverPagination={{
           loading,
           page: query.page ?? 1,
@@ -368,11 +522,7 @@ export function LearnedTimesPanel({ workCenters }: LearnedTimesPanelProps) {
             {data ? `${data.total} learned ${data.total === 1 ? 'time' : 'times'}` : ''}
           </span>
         }
-        empty={{
-          icon: AcademicCapIcon,
-          title: 'Nothing learned yet — Labor AI needs completed operations with clean clock-ins.',
-          description: 'Learned times appear after the nightly learn (or an Admin’s Run now in Admin → Labor AI).',
-        }}
+        empty={emptyState}
       />
     </div>
   );
