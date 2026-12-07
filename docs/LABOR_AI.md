@@ -407,8 +407,11 @@ the learned expectation always need a person. **An overlap does not** (owner rul
 except a closed clock that ran past a later clock-in on the same **Admin-listed single-job** machine
 (`overlap_same_machine`, one-click correction to that clock-in; never with the default empty list). An
 entry above its usual range gets a suggested correction (opened pre-filled in the **Edit** dialog,
-never one-click); on an overlapping entry the suggested clock-out converts the learned share back to
-wall-clock time.
+never one-click); on an overlapping entry the suggested clock-out is the moment its share of the
+concurrent time reached the top of that range, counted segment by segment as the overlap actually ran
+(weighted exactly as the judged hours were), so an overlap that starts or ends partway through moves
+it only for the time it covered. When that moment is not strictly inside the clock, no correction is
+offered and the entry still goes to a person.
 
 An approvable entry is approved **`auto_approve_after_hours` (default 24) after its clock-out**,
 because approval locks the entry against production corrections.

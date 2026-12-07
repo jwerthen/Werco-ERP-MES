@@ -199,6 +199,59 @@ class TestSharedMachineTime:
         assert s.share_reached_at(segments, 1.0) == T0 + h(2)
         assert s.share_reached_at([], 1.0) is None and s.share_reached_at(segments, 0) is None
 
+    # Review fix (PR #403): a band edge is integrated over the entry's own sharing segments,
+    # never the whole entry's average wall/share ratio.
+    def test_share_reached_at_codex_example_overlap_ending_partway(self):
+        """08:00-12:00 shared evenly with another job only until 10:00 = 3 h attributed. A 2 h
+        band edge is reached at 11:00 (1 h by 10:00, 1 h more alone) -- not 10:40, which the
+        average ratio (4/3 wall per share hour) gives and where only 1 h 40 min have accrued."""
+        own = [("a", (T0, T0 + h(4))), ("b", (T0, T0 + h(2)))]
+        segments = s.concurrent_segments(own, "a")
+        assert segments == [(T0, T0 + h(2), 2.0), (T0 + h(2), T0 + h(4), 1.0)]
+        assert s.share_hours(segments) == pytest.approx(3.0)
+        assert s.share_reached_at(segments, 2.0) == T0 + h(3)
+        assert s.share_reached_at(segments, 2.0) != T0 + h(2.0 * 4 / 3)
+
+    def test_share_reached_at_overlap_starting_late(self):
+        """The overlap from 11:00 does not delay an edge reached at 09:30 on the entry's own time."""
+        segments = s.concurrent_segments([("a", (T0, T0 + h(4))), ("b", (T0 + h(3), T0 + h(4)))], "a")
+        assert s.share_reached_at(segments, 1.5) == T0 + h(1.5)
+        assert s.share_reached_at(segments, 3.25) == T0 + h(3.5)
+
+    def test_share_reached_at_weighted_segments(self):
+        """A weighted overlap (k = 4: the job has a quarter of the machine) accrues a quarter."""
+        own = {"u": [(T0, T0 + h(3), 1 / 3, 0.5)]}  # 1 sheet over 3 h at 30 min/sheet
+        others = {"u": [("fast", (T0, T0 + h(1)), 10.0, 0.05)]}  # 10 sheets in 1 h at 3 min/sheet
+        segments = s.shared_segments(own, others)
+        assert segments[0][2] == pytest.approx(4.0) and segments[1][2] == pytest.approx(1.0)
+        assert s.share_hours(segments) == pytest.approx(2.25)
+        reached = s.share_reached_at(segments, 0.5)
+        assert reached is not None and abs((reached - (T0 + h(1.25))).total_seconds()) < 1e-3
+
+    def test_share_reached_at_skips_segments_that_accrue_nothing(self):
+        """A zero / infinite / non-positive divisor accrues nothing and is never divided by."""
+        segments = [
+            (T0, T0 + h(1), math.inf),
+            (T0 + h(1), T0 + h(2), 0.0),
+            (T0 + h(2), T0 + h(3), -1.0),
+            (T0 + h(3), T0 + h(4), 1.0),
+        ]
+        assert s.share_reached_at(segments, 0.5) == T0 + h(3.5)
+        assert s.share_reached_at([(T0, T0 + h(1), math.inf)], 0.5) is None
+
+    def test_share_reached_at_without_extrapolation_stops_at_the_last_segment(self):
+        segments = [(T0, T0 + h(1), 2.0)]
+        assert s.share_reached_at(segments, 0.5, extrapolate=False) == T0 + h(1)
+        assert s.share_reached_at(segments, 0.75, extrapolate=False) is None
+        assert s.share_reached_at(segments, 0.75) == T0 + h(1.5)
+
+    def test_concurrent_segments_match_split_concurrent(self):
+        intervals = [("a", (T0, T0 + h(4))), ("b", (T0 + h(1), T0 + h(3))), ("c", (T0 + h(2), T0 + h(5)))]
+        shares = s.split_concurrent(intervals)
+        for key in ("a", "b", "c"):
+            assert s.share_hours(s.concurrent_segments(intervals, key)) == pytest.approx(shares[key])
+        assert s.concurrent_segments([], "a") == []
+
     # Owner ruling A (2026-12-07): the overlap is shared IN PROPORTION TO THE SHEETS each job
     # booked (its density: sheets per hour of its own clock), evenly when that is unknown.
     def test_a_one_sheet_nest_beside_a_ten_sheet_nest_gets_one_eleventh(self):

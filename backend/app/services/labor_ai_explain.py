@@ -139,10 +139,11 @@ def explain_below_learned_band(ctx: ExplainContext) -> str:
 
 
 def explain_above_learned_band(ctx: ExplainContext) -> str:
-    return (
-        f"{_math(ctx)}; {_usual(ctx)}. Longer than usual (at most {fmt_hours(ctx.band_high_hours)} expected). "
-        f"Suggest ending it at {fmt_time(ctx.suggested, ctx.tz)}."
-    )
+    head = f"{_math(ctx)}; {_usual(ctx)}. Longer than usual (at most {fmt_hours(ctx.band_high_hours)} expected)."
+    if ctx.suggested is None:
+        # The band edge fell outside the entry's own clock: no end time to offer.
+        return f"{head} A person should check it."
+    return f"{head} Suggest ending it at {fmt_time(ctx.suggested, ctx.tz)}."
 
 
 def explain_outside_history(ctx: ExplainContext) -> str:

@@ -63,3 +63,11 @@ def test_the_sheet_total_is_quoted_with_its_own_job_count():
     text = explain(["within_learned_band"], _ctx(n_jobs=49, total_units=1200, total_jobs=60))
     assert "(60 jobs, 1200 sheets)" in text and "49 jobs" not in text
     assert "(3 jobs, 22 sheets)" in explain(["within_learned_band"], _ctx())  # no pooled job count: n_jobs
+
+
+def test_above_band_without_a_suggested_end_names_no_time():
+    """Review fix (PR #403): when the band edge falls outside the entry's own clock there is no
+    end time to offer, so the text sends it to a person instead of "an unknown time"."""
+    text = explain(["above_learned_band"], _ctx(suggested=None))
+    assert "Longer than usual" in text and "A person should check it." in text
+    assert "Suggest ending it at" not in text and "unknown time" not in text

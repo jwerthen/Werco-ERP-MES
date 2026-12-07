@@ -263,6 +263,39 @@ def split_concurrent(intervals: Iterable[Tuple[Hashable, Interval]]) -> Dict[Has
     return hours
 
 
+def concurrent_segments(
+    intervals: Iterable[Tuple[Hashable, Interval]], key: Hashable
+) -> List[Tuple[datetime, datetime, float]]:
+    """The segments of ``key``'s time with their share count -- :func:`split_concurrent` per segment.
+
+    Same timeline cut and the same even split as :func:`split_concurrent`: a segment where the
+    person holds ``k`` open keys, ``key`` among them, is ``(start, end, k)``, so
+    ``share_hours(concurrent_segments(intervals, key))`` equals ``split_concurrent(intervals)[key]``
+    (to float rounding).
+    """
+    events: List[Tuple[datetime, int, Hashable]] = []
+    for item_key, (start, end) in intervals:
+        if end > start:
+            events.append((start, 1, item_key))
+            events.append((end, -1, item_key))
+    segments: List[Tuple[datetime, datetime, float]] = []
+    if not events:
+        return segments
+    events.sort(key=lambda ev: (ev[0], ev[1]))
+    active: Dict[Hashable, int] = {}
+    previous: Optional[datetime] = None
+    for instant, delta, item_key in events:
+        if previous is not None and instant > previous and key in active:
+            segments.append((previous, instant, float(len(active))))
+        count = active.get(item_key, 0) + delta
+        if count > 0:
+            active[item_key] = count
+        else:
+            active.pop(item_key, None)
+        previous = instant
+    return segments
+
+
 def _wall_to_naive_utc(day_start_local: datetime, minute: int, tz: ZoneInfo) -> datetime:
     local = (day_start_local + timedelta(minutes=minute)).replace(tzinfo=tz)
     return local.astimezone(timezone.utc).replace(tzinfo=None)
@@ -440,19 +473,51 @@ def machine_share_hours(
     return share_hours(shared_segments(own, others))
 
 
-def share_reached_at(segments: Sequence[Tuple[datetime, datetime, float]], hours: float) -> Optional[datetime]:
-    """The wall-clock instant a job's share reaches ``hours`` over contiguous ``segments``.
+def _segment_fraction(k: float) -> float:
+    """The job's fraction of one segment, ``1 / k``; 0 for a non-finite or non-positive ``k``."""
+    try:
+        value = float(k)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return 1.0 / value
+
+
+def share_reached_at(
+    segments: Sequence[Tuple[datetime, datetime, float]],
+    hours: float,
+    *,
+    extrapolate: bool = True,
+) -> Optional[datetime]:
+    """The wall-clock instant a job's share reaches ``hours``, integrating segment by segment.
+
+    ``segments`` are ``(start, end, k)`` in time order -- as :func:`shared_segments` (weighted
+    or even) or :func:`concurrent_segments` return them -- and the job accrues ``1 / k`` of each
+    segment's wall time, so the answer is on exactly the basis the share hours were computed on
+    (never an average wall/share ratio over the whole entry). Gaps between segments (a break
+    window, a truncated hand-off) accrue nothing; a segment whose ``k`` is not a positive finite
+    number accrues nothing and is never divided by.
 
     Past the last segment the last share count holds (the jobs open then are assumed to stay
-    open). None with no segments or a non-positive ``hours``.
+    open) when ``extrapolate``; otherwise None. None with no segments, a non-positive or
+    non-finite ``hours``, or when the last segment accrues nothing.
     """
-    if not segments or hours <= 0:
+    if not segments or not math.isfinite(hours) or hours <= 0:
         return None
     remaining = hours * 3600.0
     for a, b, k in segments:
-        length = (b - a).total_seconds() / k
-        if length >= remaining:
-            return a + timedelta(seconds=remaining * k)
-        remaining -= length
+        fraction = _segment_fraction(k)
+        if fraction <= 0 or b <= a:
+            continue
+        accrued = (b - a).total_seconds() * fraction
+        if accrued >= remaining:
+            return a + timedelta(seconds=remaining / fraction)
+        remaining -= accrued
+    if not extrapolate:
+        return None
     _, end, k = segments[-1]
-    return end + timedelta(seconds=remaining * k)
+    fraction = _segment_fraction(k)
+    if fraction <= 0:
+        return None
+    return end + timedelta(seconds=remaining / fraction)

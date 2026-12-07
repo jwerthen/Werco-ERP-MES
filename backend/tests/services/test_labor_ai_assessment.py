@@ -1,5 +1,6 @@
 """Labor AI's verdict rules (spec 3.3-3.5): pure reads over synthetic histories (invented names only)."""
 
+import math
 from dataclasses import replace
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from app.models.labor_ai import LaborAiDecision
 from app.models.time_entry import TimeEntry, TimeEntryType
 from app.models.user import UserRole
 from app.models.work_order import OperationStatus, WorkOrderStatus
+from app.services import labor_stats as stats
 from app.services.audit_service import AuditService
 from app.services.labor_ai_assessment_service import assess_entries, effective_verdict
 from app.services.labor_ai_settings_service import default_settings
@@ -607,6 +609,91 @@ def test_above_band_suggestion_on_an_overlap_is_in_wall_clock_hours(db_session, 
     # The band edge (share hours) doubled back onto the wall clock: later than clock-in + edge.
     assert a.suggested_clock_out is not None
     assert start + timedelta(hours=1) < a.suggested_clock_out < pair[0].clock_out
+
+
+def _band_high(a: Assessment) -> float:
+    assert a.standard is not None and a.standard.pred_sigma is not None and a.expected_hours is not None
+    return a.expected_hours * math.exp(stats.Z_BAND * a.standard.pred_sigma)
+
+
+def _close_to(actual, expected) -> bool:
+    return actual is not None and abs((actual - expected).total_seconds()) <= 1
+
+
+def test_above_band_suggestion_integrates_an_overlap_that_ends_partway(db_session, h):
+    """Review fix (PR #403, the Codex example -- the exact 08:00-12:00 / 2 h arithmetic is pinned in
+    ``test_labor_stats``): a 3 h clock shared evenly with another job only for its first 1.5 h
+    is 2.25 h of attributed time. The band edge is reached where the SHARE reaches it -- 0.75 h
+    by the end of the overlap, the rest at full rate -- never at the whole entry's average ratio
+    (3 / 2.25 wall per share hour), which would cut legitimate labor."""
+    weld, part = _learned_history(db_session, h)
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    judged = _overlap_closed(h, weld, part, user, start, 3.0, 10)
+    _overlap_closed(h, weld, part, user, start, 1.5, 10)
+    a = _assess(db_session, [judged], now=SHIFT_END + timedelta(days=1))[judged.id]
+    assert a.reasons == ("above_learned_band",), a
+    assert a.evidence["judged_hours"] == pytest.approx(2.25, rel=1e-6)
+    high = _band_high(a)
+    assert 0.75 < high < 2.25
+    edge = start + timedelta(hours=1.5) + timedelta(hours=high - 0.75)
+    assert _close_to(a.suggested_clock_out, edge), (a.suggested_clock_out, edge)
+    assert not _close_to(a.suggested_clock_out, start + timedelta(hours=high * 3.0 / 2.25))
+    assert a.suggestion_action == "correct" and start < a.suggested_clock_out < judged.clock_out
+
+
+def test_above_band_suggestion_ignores_an_overlap_that_starts_after_the_edge(db_session, h):
+    """An overlap only in the clock's last hour does not move an edge reached before it."""
+    weld, part = _learned_history(db_session, h)
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    judged = _overlap_closed(h, weld, part, user, start, 2.8, 10)
+    _overlap_closed(h, weld, part, user, start + timedelta(hours=2.4), 0.4, 10)
+    a = _assess(db_session, [judged], now=SHIFT_END + timedelta(days=1))[judged.id]
+    assert a.reasons == ("above_learned_band",), a
+    assert a.evidence["judged_hours"] == pytest.approx(2.6, rel=1e-6)
+    high = _band_high(a)
+    assert high < 2.4
+    # The average ratio would have pushed the edge later (2.8 / 2.6 wall per share hour).
+    assert not _close_to(a.suggested_clock_out, start + timedelta(hours=high * 2.8 / 2.6))
+    assert _close_to(a.suggested_clock_out, start + timedelta(hours=high)), (a.suggested_clock_out, high)
+
+
+def test_above_band_suggestion_integrates_a_weighted_machine_share(db_session, h):
+    """Nest 7001 (30 min/sheet, 1 sheet) clocked 1.5 h; nest 7002 (3 min/sheet, 10 sheets) open
+    beside it for the first hour. By expected machine time (sheets per hour of its own clock x
+    its own nest rate: 2/3 x 0.5 beside 10 x 0.05) 7001 has 0.4 of that hour (the learner's
+    weighting, k = 2.5), then the machine alone: 0.9 h judged. The edge is integrated on that
+    same weighted basis -- not the even split, not the average ratio."""
+    laser = h.work_center(kind="laser")
+    for i in range(3):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=1, nest={"cnc": "7001"})
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=10, nest={"cnc": "7002"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    slow = _overlap_closed(h, laser, None, user, start, 1.5, 1, nest={"cnc": "7001"})
+    _overlap_closed(h, laser, None, user, start, 1.0, 10, nest={"cnc": "7002"})
+    a = _assess(db_session, [slow], now=SHIFT_END + timedelta(days=1))[slow.id]
+    assert a.reasons == ("above_learned_band",), a
+    assert a.evidence["judged_hours"] == pytest.approx(0.9, rel=1e-3)
+    high = _band_high(a)
+    assert 0.5 < high < 0.9
+    weighted = start + timedelta(hours=1) + timedelta(hours=high - 0.4)
+    assert _close_to(a.suggested_clock_out, weighted), (a.suggested_clock_out, weighted)
+    even = start + timedelta(hours=1) + timedelta(hours=high - 0.5)
+    assert not _close_to(a.suggested_clock_out, even)
+    assert not _close_to(a.suggested_clock_out, start + timedelta(hours=high * 1.5 / 0.9))
+
+
+def test_above_band_suggestion_without_an_overlap_is_clock_in_plus_the_edge(db_session, h):
+    weld, part = _learned_history(db_session, h)
+    entry = _overlap_closed(h, weld, part, h.user(), SHIFT_START + timedelta(hours=1), 2.0, 10)
+    a = _assess(db_session, [entry], now=SHIFT_END + timedelta(days=1))[entry.id]
+    assert a.reasons == ("above_learned_band",), a
+    assert _close_to(a.suggested_clock_out, entry.clock_in + timedelta(hours=_band_high(a)))
+    assert "Suggest ending it at" in a.explanation
 
 
 def test_laser_batch_member_with_no_pieces_is_never_approved(db_session, h):

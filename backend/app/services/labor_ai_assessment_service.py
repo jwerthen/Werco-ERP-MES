@@ -24,7 +24,9 @@ there it is a handoff, so an open clock closes at it and a closed clock that ran
 offered the one-click correction (``overlap_same_machine``) instead of being approved at a
 length the shop's own setting gives to the next job. Learned checks judge an overlapping clock on its SHARE of
 the concurrent time -- the same basis the learner stores (``_judgement``) -- and convert a
-learned share back to wall-clock time before suggesting a close (``_learned_end``).
+learned share back to wall-clock time before suggesting a close by integrating the entry's own
+sharing segments up to it (``_learned_end`` for an open clock, ``_band_edge_at`` for a closed
+one), never by an average wall/share ratio over the whole entry.
 
 Batched reads (full mode), regardless of row count: the operations of the entries' work orders
 with their live nests (contexts + sibling numbers), same-user / same-operation neighbours, own
@@ -518,29 +520,77 @@ def _entry_hours(b: _Bundle, entry: TimeEntry, basis: str) -> float:
     if basis != "person":
         if entry.operation_id is None:
             return stats.intervals_hours(own)
-        density = entry_density(_own_row(b, entry), own)
-        rate = _nest_rate(b, entry.operation_id, entry.work_center_id)
-        others = _machine_others(b, entry.user_id, entry.work_center_id, {entry.operation_id}, eff)
-        return stats.machine_share_hours({entry.user_id: [(s, e, density, rate) for s, e in own]}, others)
-    shares = stats.split_concurrent(
+        return stats.share_hours(_machine_segments(b, entry, eff))
+    shares = stats.split_concurrent(_person_intervals(b, entry, eff))
+    return float(shares.get(entry.id, 0.0))
+
+
+def _machine_segments(
+    b: _Bundle, entry: TimeEntry, eff: Dict[int, List[Tuple[datetime, datetime]]]
+) -> List[Tuple[datetime, datetime, float]]:
+    """The entry's machine-basis segments with the divisor the share used (weighted or even)."""
+    own = eff.get(entry.id, [])
+    density = entry_density(_own_row(b, entry), own)
+    rate = _nest_rate(b, entry.operation_id, entry.work_center_id)
+    others = _machine_others(b, entry.user_id, entry.work_center_id, {entry.operation_id}, eff)
+    return stats.shared_segments({entry.user_id: [(s, e, density, rate) for s, e in own]}, others)
+
+
+def _person_intervals(
+    b: _Bundle, entry: TimeEntry, eff: Dict[int, List[Tuple[datetime, datetime]]]
+) -> List[Tuple[int, Tuple[datetime, datetime]]]:
+    """The person's labor intervals the person-basis split shares (a backfill takes no share)."""
+    return [
         (entry_id, piece)
         for entry_id, pieces in eff.items()
         if entry_id == entry.id or entry_id not in b.backfill
         for piece in pieces
-    )
-    return float(shares.get(entry.id, 0.0))
+    ]
 
 
-def _raw_segments(b: _Bundle, entry: TimeEntry, basis: str) -> List[Tuple[datetime, datetime, int]]:
-    """The open entry's wall-clock time (clock-in to now) cut into segments with their share count.
+def _entry_segments(b: _Bundle, entry: TimeEntry, basis: str) -> List[Tuple[datetime, datetime, float]]:
+    """The closed entry's effective time cut into segments with the divisor ``k`` of each.
+
+    Exactly the basis :func:`_entry_hours` judges on -- ``share_hours`` of these segments IS the
+    judged hours -- so a share-hours instant converted back through them
+    (``labor_stats.share_reached_at``) is on the same basis as the hours it was compared with.
+    """
+    eff = _effective(b, entry.user_id)
+    own = eff.get(entry.id, [])
+    if basis != "person":
+        if entry.operation_id is None:
+            return [(s, e, 1.0) for s, e in sorted(own) if e > s]
+        return _machine_segments(b, entry, eff)
+    return stats.concurrent_segments(_person_intervals(b, entry, eff), entry.id)
+
+
+def _band_edge_at(b: _Bundle, entry: TimeEntry, basis: str, edge_hours: float) -> Optional[datetime]:
+    """The wall-clock instant a closed entry's judged share reached ``edge_hours``, or None.
+
+    Integrates the entry's own sharing segments (:func:`_entry_segments`) up to the edge, so an
+    overlap that starts or ends partway through the entry moves the instant exactly as it moved
+    the judged hours. None when the edge is not reached inside the entry, or the instant is not
+    strictly between clock-in and clock-out (nothing to correct).
+    """
+    end = entry.clock_out or b.now
+    reached = stats.share_reached_at(_entry_segments(b, entry, basis), edge_hours, extrapolate=False)
+    if reached is None or reached <= entry.clock_in or reached >= end:
+        return None
+    return reached
+
+
+def _raw_segments(b: _Bundle, entry: TimeEntry, basis: str) -> List[Tuple[datetime, datetime, float]]:
+    """The entry's wall-clock time (clock-in to its clock-out, or now) cut into segments with their share count.
 
     Raw clock intervals (no break windows, no handoff truncation), so a clock that overlaps
     nothing is one segment with share count 1 and its wall time equals the learned hours, as
     before the ruling. Person basis shares with every other labor clock of the person; machine
-    basis with the person's other jobs at the same work center.
+    basis with the person's other jobs at the same work center. A closed entry (the long-entry
+    re-run) ends at its own clock-out, so a clock opened after it never counts as sharing it.
     """
     now = b.now
-    own = {entry.user_id: [(entry.clock_in, now)]} if now > entry.clock_in else {}
+    own_end = min(entry.clock_out, now) if entry.clock_out is not None else now
+    own = {entry.user_id: [(entry.clock_in, own_end)]} if own_end > entry.clock_in else {}
     others: List[Tuple[Any, Tuple[datetime, datetime], Optional[float]]] = []
     for row in b.by_user.get(entry.user_id, []):
         if row.id == entry.id or row.entry_type not in LABOR_TYPE_VALUES or row.id in b.backfill:
@@ -589,8 +639,6 @@ class _Judgement:
     expected: float
     hours: float
     units: float
-    # Wall-clock hours of THIS entry per judged hour (turns a band edge into a clock-out).
-    wall_per_hour: float
     # The entry's own effective time before any sharing (== ``hours`` with no overlap). The LOW
     # side is judged on this (owner ruling C): a share is an attribution of concurrent time, so
     # "quicker than usual" or a low veto is raised only when even the unshared time is low --
@@ -612,8 +660,6 @@ def _judgement(b: _Bundle, entry: TimeEntry, purpose: str, pieces: float) -> Opt
     expectation only for the operation's FIRST entry (the one that carried the setup), as the
     open-clock path already does.
     """
-    end = entry.clock_out or b.now
-    duration = max(0.0, (end - entry.clock_in).total_seconds() / 3600.0)
     if pieces <= 0:
         return None
     standard = _resolve(b, entry, purpose)
@@ -624,15 +670,7 @@ def _judgement(b: _Bundle, entry: TimeEntry, purpose: str, pieces: float) -> Opt
         return None
     hours = _entry_hours(b, entry, standard.basis)
     full = stats.intervals_hours(_effective(b, entry.user_id).get(entry.id, []))
-    overlapped = bool(_overlap_partners(b, entry))
-    return _Judgement(
-        standard,
-        expected,
-        hours,
-        pieces,
-        duration / hours if (overlapped and hours > 0) else 1.0,
-        full_hours=full,
-    )
+    return _Judgement(standard, expected, hours, pieces, full_hours=full)
 
 
 def _later_entries(b: _Bundle, entry: TimeEntry) -> List[EntryRow]:
@@ -1144,8 +1182,21 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
                 evidence=evidence,
             )
         if hours > high:
-            # The band edge in this entry's wall-clock hours (an overlap shares its time).
-            suggested = entry.clock_in + timedelta(hours=high * judged.wall_per_hour)
+            # The instant the judged share reached the band edge, integrated over this entry's own
+            # sharing segments (an overlap starting or ending partway moves it exactly as it
+            # moved the hours). None -> no correction offered; the entry still goes to a person.
+            suggested = _band_edge_at(b, entry, learned.basis, high)
+            if suggested is None:
+                return review(
+                    ["above_learned_band"],
+                    standard=learned,
+                    expected_hours=expected,
+                    confidence=learned.confidence,
+                    lower_bound=entry.clock_in,
+                    upper_bound=end,
+                    explain=ectx,
+                    evidence=evidence,
+                )
             return review(
                 ["above_learned_band"],
                 standard=learned,
