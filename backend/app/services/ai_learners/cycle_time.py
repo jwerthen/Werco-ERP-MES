@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.models.work_center import WorkCenter
@@ -44,6 +44,9 @@ def run_cycle_time_learner(db: Session, company_id: int) -> int:
             WorkOrderOperation.actual_end.isnot(None),
             WorkOrderOperation.actual_end >= cutoff,
             WorkOrderOperation.work_center_id.isnot(None),
+            # Labor AI (migration 137): a learned estimate is derived from these same actuals, so
+            # an actual/estimate ratio over it measures the learner, not the routing. Excluded.
+            or_(WorkOrderOperation.estimate_source.is_(None), WorkOrderOperation.estimate_source != "learned"),
         )
         .group_by(WorkOrderOperation.work_center_id)
         .having(func.count(WorkOrderOperation.id) >= MIN_OPS)

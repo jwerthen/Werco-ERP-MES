@@ -28,6 +28,12 @@ import type {
   ShopFloorCompleteOperationRequest,
 } from '../types';
 import type {
+  ClockPrompt,
+  ClockPromptAnswerResponse,
+  ClockPromptAnswerValue,
+  ClockPromptSurface,
+} from '../types/laborAi';
+import type {
   KioskBadgeTokenResponse,
   KioskClosedTimeEntry,
   KioskCrewQueueResponse,
@@ -285,15 +291,26 @@ async function operatorFetch<T>(
   return (await response.json()) as T;
 }
 
-/** GET /shop-floor/my-active-job as the badge-identified operator. */
-export async function getMyActiveJob(operatorToken: string): Promise<{
+/**
+ * GET /shop-floor/my-active-job as the badge-identified operator. `surface` names the screen
+ * polling (the crew station's badge sheet passes `crew`); omitted, the server derives it.
+ */
+export async function getMyActiveJob(
+  operatorToken: string,
+  surface?: ClockPromptSurface
+): Promise<{
   active_jobs?: Array<{
     time_entry_id: number;
     operation_id?: number;
     work_order_number?: string;
     work_center_name?: string;
     operation_name?: string;
+    operation_number?: string;
+    work_center_id?: number;
+    entry_type?: string;
     clock_in?: string;
+    /** Labor AI (137): this entry's machine runs one job at a time. Optional pre-137. */
+    single_job_work_center?: boolean;
   }>;
   /** UTC ISO server clock at response time. */
   server_time?: string;
@@ -302,8 +319,25 @@ export async function getMyActiveJob(operatorToken: string): Promise<{
    * an open LABOR entry, newest first. `[]` when none. Optional for pre-v2 payloads.
    */
   dispatch_notices?: DispatchNotice[];
+  /** Labor AI (137): this operator's clock prompts, most urgent first. Optional pre-137. */
+  clock_prompts?: ClockPrompt[];
 }> {
-  return operatorFetch(operatorToken, 'GET', '/shop-floor/my-active-job');
+  const query = surface ? `?surface=${encodeURIComponent(surface)}` : '';
+  return operatorFetch(operatorToken, 'GET', `/shop-floor/my-active-job${query}`);
+}
+
+/**
+ * POST /shop-floor/clock-prompts/{time_entry_id}/answer as the badge-identified operator —
+ * "still working" or "I already stopped" on their OWN open clock. The path sits outside
+ * the kiosk-denied `/shop-floor/time-entries` subtree on purpose. It never sets a
+ * clock-out time: the operator's answer is evidence, not a backdated stop.
+ */
+export async function answerClockPrompt(
+  operatorToken: string,
+  timeEntryId: number,
+  answer: ClockPromptAnswerValue
+): Promise<ClockPromptAnswerResponse> {
+  return operatorFetch(operatorToken, 'POST', `/shop-floor/clock-prompts/${timeEntryId}/answer`, { answer });
 }
 
 /** POST /shop-floor/clock-in — JOIN a job as the badge-identified operator. */

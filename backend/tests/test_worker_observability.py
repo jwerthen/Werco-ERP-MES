@@ -241,6 +241,10 @@ class TestTheCronInventoryIsStable:
             "relay_pending_notifications_job",
             "check_hank_watches_job",
             "check_maintenance_due_job",
+            # Labor AI (2026-12-05): the sweep, the nightly learner and the daily summary.
+            "labor_ai_sweep_job",
+            "learn_labor_standards_job",
+            "labor_ai_daily_summary_job",
         }
 
 
@@ -687,8 +691,8 @@ class TestTheOwnersMrpCutover:
         selected = select_cron_jobs(OWNER_EXCLUSION_VALUE)
         names = {job.name.removeprefix("cron:") for job in selected}
 
-        assert len(selected) == 14
-        assert len(ALL_CRON_JOBS) == 15
+        assert len(selected) == 17
+        assert len(ALL_CRON_JOBS) == 18
         assert "run_mrp_review_job" not in names
         assert names == {
             "send_daily_digest_job",
@@ -705,6 +709,9 @@ class TestTheOwnersMrpCutover:
             "relay_pending_notifications_job",
             "check_hank_watches_job",
             "check_maintenance_due_job",
+            "labor_ai_sweep_job",
+            "learn_labor_standards_job",
+            "labor_ai_daily_summary_job",
         }
 
     def test_exclusion_follows_new_jobs_while_legacy_allowlist_stays_frozen(self):
@@ -718,6 +725,9 @@ class TestTheOwnersMrpCutover:
             "cron:cleanup_runtime_metrics_job",
             "cron:check_hank_watches_job",
             "cron:check_maintenance_due_job",
+            "cron:labor_ai_sweep_job",
+            "cron:learn_labor_standards_job",
+            "cron:labor_ai_daily_summary_job",
         }
         assert {id(job) for job in by_allowlist} < {id(job) for job in by_exclusion}
 
@@ -732,7 +742,7 @@ class TestTheOwnersMrpCutover:
 
         worker = importlib.reload(worker)
         try:
-            assert len(worker.WorkerSettings.cron_jobs) == 14
+            assert len(worker.WorkerSettings.cron_jobs) == 17
             assert MRP_CRON not in [job.name for job in worker.WorkerSettings.cron_jobs]
             assert worker.run_mrp_review_job in worker.WorkerSettings.functions
         finally:
@@ -755,9 +765,9 @@ class TestTheOwnersMrpCutover:
                 await worker.startup({})
             text = caplog.text
 
-            assert "1 of 15 cron jobs SUPPRESSED" in text
+            assert "1 of 18 cron jobs SUPPRESSED" in text
             assert repr(OWNER_EXCLUSION_VALUE) in text
-            assert "14 job(s) armed" in text
+            assert "17 job(s) armed" in text
             # Once, in the SUPPRESSED warning -- never among the armed "next run" lines.
             assert text.count(MRP_CRON) == 1
             assert "cron:poll_tracking_job -> next run" in text

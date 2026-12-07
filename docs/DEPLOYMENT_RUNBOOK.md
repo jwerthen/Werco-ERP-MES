@@ -58,8 +58,8 @@ completed ERP actions. See [Hank task storage](DEPLOYMENT.md#hank-task-storage).
 set. Scheduled checks require changing the worker's existing production
 `WORKER_CRON_JOBS=none` to **`check_hank_watches_job`**, preserving every other disabled
 cron. No new variable or secret is introduced. Verify exact active release, fresh
-generic heartbeat, the one selected five-minute cron, and **14 of 15** suppressed
-crons (13 of 15 once `check_maintenance_due_job` is added). Verify one opted-in watch's check timestamp and owner-only in-app outcome;
+generic heartbeat, the one selected five-minute cron, and **17 of 18** suppressed
+crons (16 of 18 once `check_maintenance_due_job` is added). Verify one opted-in watch's check timestamp and owner-only in-app outcome;
 heartbeat health alone does not prove checks ran. **Check now** works independently
 of scheduling. Restore `none` to suspend scheduled checks while retaining evidence.
 See [Hank follow-up worker](DEPLOYMENT.md#hank-follow-up-worker).
@@ -294,6 +294,34 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Labor AI.** Apply **137_labor_ai** after **136_wo_template_plan_snapshot** through the normal API
+boot migration path. It creates four tenant tables (`labor_ai_settings`, `labor_ai_state`,
+`labor_time_standards`, `labor_ai_decisions`; RLS enabled, Supabase roles revoked) and adds nullable
+provenance columns to `time_entries` (four) and `work_order_operations` (three), with no default and
+**no backfill**; the column adds run under `SET LOCAL lock_timeout = '5s'`, and a timeout leaves the
+database at `136`. **No settings row is seeded**: a company with none reads the defaults, which have
+automatic approve and close **off** (shadow) — operator prompts, supervisor alerts and estimate fill
+are on. No environment variable or secret is added. Deploy order:
+1. API (runs the migration), then the worker, then the frontend.
+2. The release adds three worker crons (shop time, America/Chicago): `labor_ai_sweep_job` (:02 / :17 /
+   :32 / :47), `learn_labor_standards_job` (01:45) and `labor_ai_daily_summary_job` (06:20). Production
+   runs `WORKER_CRON_JOBS` as an allowlist (last noted as `none`; **read the current value** on
+   `werco-worker` → Variables first), and an allowlist never picks up a new cron. Only **after** the new
+   worker's startup log names all three — in the `cron jobs SUPPRESSED by WORKER_CRON_JOBS=…` list or as
+   armed `cron:<name>` lines — append them to whatever allowlist is there and redeploy the worker. Until
+   then nothing learns or sweeps on a schedule; **Admin → Labor AI → Run now** works without them.
+3. After deploy, an Admin runs **Run now** once (learn, fill blank estimates, sweep — it sends no
+   notifications), then watches the shadow results on Labor Review and the preview for about a week
+   before turning automatic approve or close on. Turning automatic close on never closes a clock that
+   was already due before it was turned on (the backlog guard); people clear that backlog.
+
+Rollback: **remove the three names from `WORKER_CRON_JOBS` before redeploying an older worker** — an
+unknown name is a hard startup error. Keep the schema: from a checkout of this release run
+`railway run --service werco-api alembic stamp 136_wo_template_plan_snapshot` before redeploying a
+pre-137 API image; older code ignores the new tables and columns. The **downgrade is lossy** (drops the
+ledger, learned standards, estimate provenance and prompt answers; every automatic action's audit row
+stays on the hash chain). See [LABOR_AI.md](LABOR_AI.md).
+
 **Customer-supplied parts.** Apply **134_part_customer_supplied** after
 **133_maintenance_log_provenance** through the normal API boot migration path. It adds
 `parts.customer_supplied` (`boolean NOT NULL`, server default `false`; no backfill on PostgreSQL, so
@@ -319,8 +347,8 @@ is not verified** — read it on `werco-worker` → Variables first), and an all
 new cron, so the job never fires until it is added: set
 **`WORKER_CRON_JOBS=check_hank_watches_job,check_maintenance_due_job`** (or append the name to
 whatever allowlist is there) and redeploy the worker. Count the first run's overdue alerts first.
-Verify the worker's startup log lists `cron:check_maintenance_due_job -> next run …` (and `13 of 15
-cron jobs SUPPRESSED` for the two-job value). Before rolling the worker back to an older image,
+Verify the worker's startup log lists `cron:check_maintenance_due_job -> next run …` (and `16 of 18
+cron jobs SUPPRESSED` for the two-job value since the Labor AI crons; `13 of 15` before). Before rolling the worker back to an older image,
 remove the name: an unknown name is a hard startup error. Counts, verification and stop steps are in
 [PM due and overdue alerts](DEPLOYMENT.md#pm-due-and-overdue-alerts).
 

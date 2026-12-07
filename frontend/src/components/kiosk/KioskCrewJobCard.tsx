@@ -12,6 +12,17 @@ import {
 import { UnitBadge } from '../ui';
 import { startBlockedLabel } from '../../utils/startBlock';
 import { KioskMovedUpChip, KioskRunOrderChip, KioskStartBlockedChip, KioskStepsChip } from './KioskQueueCard';
+import type { RosterPromptKind } from '../../types/laborAi';
+
+/**
+ * Labor AI's read of a roster clock, as a label only (closed vocabulary from the server,
+ * never text): the station token is given the kind, not the reason.
+ */
+export const ROSTER_PROMPT_LABELS: Record<RosterPromptKind, string> = {
+  past_shift_end: 'Past shift',
+  longer_than_usual: 'Long',
+  superseded_same_machine: 'Other job',
+};
 
 interface KioskCrewJobCardProps {
   item: KioskCrewQueueItem;
@@ -117,6 +128,14 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
                 {entry.entry_type === 'setup' && (
                   <span className="rounded border border-fd-amber/60 px-1.5 py-0.5 font-mono text-xs font-bold uppercase tracking-widest text-fd-amber">
                     Setup
+                  </span>
+                )}
+                {entry.prompt_kind && ROSTER_PROMPT_LABELS[entry.prompt_kind] && (
+                  <span
+                    data-testid={`crew-roster-prompt-${entry.time_entry_id}`}
+                    className="rounded border border-fd-amber px-1.5 py-0.5 font-mono text-xs font-bold uppercase tracking-widest text-fd-amber"
+                  >
+                    {ROSTER_PROMPT_LABELS[entry.prompt_kind]}
                   </span>
                 )}
                 <span className="font-mono text-lg font-bold tabular-nums text-fd-green">

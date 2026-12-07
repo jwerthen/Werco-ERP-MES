@@ -854,6 +854,12 @@ class WorkOrderOperationResponse(WorkOrderOperationBase):
     recorded_setup_hours: Optional[float] = None
     recorded_run_hours: Optional[float] = None
     hours_include_backfill: Optional[bool] = None
+    # Labor AI (migration 137): ``learned`` = the estimate was filled from learned history (and
+    # may be refreshed nightly); ``manual`` = a person changed it after that. NULL: never
+    # touched by Labor AI. ``estimate_basis``: the standard's label and job count. Read-only:
+    # in no request schema.
+    estimate_source: Optional[Literal["learned", "manual"]] = None
+    estimate_basis: Optional[str] = None
 
     # WHY this operation is held, WHO held it and WHEN -- so the Work Order page can disclose the
     # reason BEFORE anyone clicks Clear Hold. NOT an ORM column: injected as an in-memory attr by

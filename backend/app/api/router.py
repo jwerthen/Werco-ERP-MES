@@ -41,6 +41,7 @@ from app.api.endpoints import (
     integrations,
     inventory,
     job_costing,
+    labor_ai,
     laser_nests,
     maintenance,
     material_price_history,
@@ -140,6 +141,7 @@ api_router.include_router(work_order_blockers.router, prefix="/work-order-blocke
 # this table, and "use template" only ever asks the duplicate service for a new DRAFT.
 api_router.include_router(work_order_templates.router, prefix="/work-order-templates", tags=["Work Order Templates"])
 api_router.include_router(shop_floor.router, prefix="/shop-floor", tags=["Shop Floor"])
+api_router.include_router(labor_ai.router, prefix="/labor-ai", tags=["Labor AI"])
 api_router.include_router(purchasing.router, prefix="/purchasing", tags=["Purchasing"])
 api_router.include_router(material_price_history.router, prefix="/purchasing", tags=["Purchasing"])
 api_router.include_router(scheduling.router, prefix="/scheduling", tags=["Scheduling"])

@@ -31,6 +31,7 @@ import PrintIntegrationsTab from '../components/admin/PrintIntegrationsTab';
 import AIUsageTab from '../components/admin/AIUsageTab';
 import RuntimeMetricsTab from '../components/admin/RuntimeMetricsTab';
 import AIEgressTab from '../components/admin/AIEgressTab';
+import LaborAiSettingsTab from '../components/admin/LaborAiSettingsTab';
 import SmsEgressTab from '../components/admin/SmsEgressTab';
 import FloorPinPolicyTab from '../components/admin/FloorPinPolicyTab';
 import EmailRecipientsTab from '../components/admin/EmailRecipientsTab';
@@ -39,7 +40,7 @@ import ProductionCalendarTab from '../components/admin/ProductionCalendarTab';
 import SystemHealthTab from '../components/admin/SystemHealthTab';
 import { ConfirmDialog, EmptyState, ErrorState, FormField, useToast } from '../components/ui';
 
-type TabKey = 'workcenters' | 'workcentertypes' | 'calendar' | 'employees' | 'roles' | 'carriers' | 'printing' | 'performance' | 'aiusage' | 'aiprivacy' | 'smsprivacy' | 'floorpin' | 'emails' | 'displays' | 'health' | 'audit';
+type TabKey = 'workcenters' | 'workcentertypes' | 'calendar' | 'employees' | 'roles' | 'carriers' | 'printing' | 'performance' | 'aiusage' | 'aiprivacy' | 'laborai' | 'smsprivacy' | 'floorpin' | 'emails' | 'displays' | 'health' | 'audit';
 
 
 const tabs: { key: TabKey; label: string; icon: React.ComponentType<any> }[] = [
@@ -54,6 +55,7 @@ const tabs: { key: TabKey; label: string; icon: React.ComponentType<any> }[] = [
   { key: 'performance', label: 'App Performance', icon: ClockIcon },
   { key: 'aiusage', label: 'AI Usage & Cost', icon: CpuChipIcon },
   { key: 'aiprivacy', label: 'AI Privacy', icon: ShieldCheckIcon },
+  { key: 'laborai', label: 'Labor AI', icon: CpuChipIcon },
   { key: 'smsprivacy', label: 'SMS Privacy', icon: ChatBubbleLeftRightIcon },
   { key: 'floorpin', label: 'Badge Sign-in', icon: IdentificationIcon },
   { key: 'displays', label: 'Wallboard Displays', icon: TvIcon },
@@ -312,7 +314,7 @@ export default function AdminSettings() {
           <div className="flex items-center justify-center py-12">
             <div className="spinner h-8 w-8"></div>
           </div>
-        ) : loadError && !['calendar', 'carriers', 'printing', 'performance', 'aiusage', 'aiprivacy', 'smsprivacy', 'floorpin', 'displays', 'health'].includes(activeTab) ? (
+        ) : loadError && !['calendar', 'carriers', 'printing', 'performance', 'aiusage', 'aiprivacy', 'laborai', 'smsprivacy', 'floorpin', 'displays', 'health'].includes(activeTab) ? (
           <ErrorState
             message="Could not load this settings tab."
             onRetry={() => loadTabData(activeTab)}
@@ -346,6 +348,7 @@ export default function AdminSettings() {
             {activeTab === 'performance' && <RuntimeMetricsTab />}
             {activeTab === 'aiusage' && <AIUsageTab />}
             {activeTab === 'aiprivacy' && <AIEgressTab />}
+            {activeTab === 'laborai' && <LaborAiSettingsTab />}
             {activeTab === 'smsprivacy' && <SmsEgressTab />}
             {activeTab === 'floorpin' && <FloorPinPolicyTab />}
             {activeTab === 'emails' && <EmailRecipientsTab />}

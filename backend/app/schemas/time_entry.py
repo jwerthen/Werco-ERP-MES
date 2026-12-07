@@ -228,6 +228,12 @@ class TimeEntryResponse(TimeEntryBase):
     # clock-out itself completed it at a full good count), so a client that clocks out and
     # then closes knows whether a close is still needed. Null on clock-in / when N/A.
     operation_status: Optional[str] = None
+    # Labor AI provenance (migration 137; additive, null before 137): who closed the clock, who
+    # last set or cleared the approval, and the operator's answers to a clock prompt.
+    clock_out_source: Optional[str] = None
+    approval_source: Optional[str] = None
+    still_working_confirmed_at: Optional[datetime] = None
+    operator_stopped_confirmed_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True

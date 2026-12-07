@@ -154,6 +154,8 @@ STATION_ADMIN_DENIED = [
 APPROVAL_DENIED = [
     ("post", "/api/v1/shop-floor/time-entries/999999/approve"),
     ("post", "/api/v1/shop-floor/time-entries/999999/unapprove"),
+    # Labor AI (2026-12-05): bulk approve is denied by the /time-entries subtree prefix.
+    ("post", "/api/v1/shop-floor/time-entries/bulk-approve"),
 ]
 
 
@@ -247,3 +249,35 @@ def test_unscoped_admin_still_reaches_station_admin(client: TestClient, db_sessi
 
     resp = client.get("/api/v1/shop-floor/kiosk-stations", headers=bearer(token))
     assert resp.status_code == status.HTTP_200_OK, resp.text
+
+
+def test_kiosk_badge_may_answer_its_own_clock_prompt(client: TestClient, db_session: Session):
+    """Labor AI 5.2: the clock-prompt answer sits OUTSIDE the denied /time-entries subtree, so
+    an operator signed in by badge at the crew station can tap "still working" on their own clock."""
+    from datetime import datetime
+
+    from app.models.time_entry import TimeEntry, TimeEntryType
+
+    operator = make_user(db_session, company_id=COMPANY_A, role=UserRole.OPERATOR)
+    wc = make_work_center(db_session, company_id=COMPANY_A)
+    wo, op = make_wo_with_operation(db_session, company_id=COMPANY_A, work_center=wc)
+    entry = TimeEntry(
+        user_id=operator.id,
+        work_order_id=wo.id,
+        operation_id=op.id,
+        work_center_id=wc.id,
+        entry_type=TimeEntryType.RUN,
+        clock_in=datetime.utcnow(),
+        source="kiosk",
+        company_id=COMPANY_A,
+    )
+    db_session.add(entry)
+    db_session.commit()
+
+    resp = client.post(
+        f"/api/v1/shop-floor/clock-prompts/{entry.id}/answer",
+        headers=bearer(_kiosk_scoped_token(operator)),
+        json={"answer": "still_working"},
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    assert resp.json()["answer"] == "still_working"

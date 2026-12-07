@@ -259,6 +259,7 @@ E2E_POSTGRES_VERIFIERS = (
     "verify_fabrication_quoting_postgres",
     "verify_fresh_bootstrap_postgres",
     "verify_audit_deadlock_postgres",
+    "verify_labor_ai_lock_order_postgres",
 )
 _POSTGRES_VERIFIER_RE = re.compile(r"\b(verify_\w+_postgres)\b")
 _NODE_TOOLCHAIN_RE = re.compile(r"\b(npm|npx|node|playwright)\b")

@@ -29,6 +29,7 @@ import {
   OperationHold,
   OperationShortCountFields,
 } from '../../types';
+import type { RosterPromptKind } from '../../types/laborAi';
 
 // Re-exported so the kiosk components keep importing their tie shape from the
 // kiosk barrel. The interface itself lives in ../../types because
@@ -257,6 +258,12 @@ export interface KioskRosterEntry {
   entry_type: string;
   /** UTC ISO clock-in — feed through formatElapsed with the skew-corrected now. */
   clock_in: string;
+  /**
+   * Labor AI (migration 137): a closed-vocabulary hint about this clock — past the
+   * shift, longer than usual, or superseded by a later clock-in at the same machine.
+   * Label only (no text rides the station token). Optional for pre-137 payloads.
+   */
+  prompt_kind?: RosterPromptKind | null;
 }
 
 /** Display fallback for a roster/closed entry whose user record is missing. */

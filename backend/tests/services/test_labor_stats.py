@@ -1,0 +1,171 @@
+"""Labor AI statistics (``app/services/labor_stats.py``): pure functions, hand-checked values."""
+
+import math
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app.services import labor_stats as s
+
+pytestmark = [pytest.mark.unit]
+T0 = datetime(2026, 12, 1, 14, 0)  # naive UTC = 08:00 Central
+
+
+def h(hours: float) -> timedelta:
+    return timedelta(hours=hours)
+
+
+class TestQuantiles:
+    def test_n1(self):
+        assert s.quantile([3.0], 0.1) == 3.0 and s.quantile([3.0], 0.9) == 3.0 and s.median([3.0]) == 3.0
+
+    def test_n2_linear_interpolation(self):
+        assert s.quantile([1.0, 3.0], 0.5) == pytest.approx(2.0)
+        assert s.quantile([1.0, 3.0], 0.9) == pytest.approx(2.8)
+
+    def test_n3(self):
+        assert s.median([5.0, 1.0, 3.0]) == 3.0
+        assert s.quantile([1.0, 3.0, 5.0], 0.25) == pytest.approx(2.0)
+
+    def test_n10(self):
+        xs = list(range(1, 11))
+        assert s.median(xs) == pytest.approx(5.5)
+        assert s.quantile(xs, 0.9) == pytest.approx(9.1)
+        assert s.quantile(xs, 0.1) == pytest.approx(1.9)
+
+
+class TestSpreadAndCentre:
+    def test_range_over_dn_for_small_n(self):
+        assert s.robust_log_spread([0.0]) == 0.0
+        assert s.robust_log_spread([0.0, 1.128]) == pytest.approx(1.0)
+        assert s.robust_log_spread([0.0, 0.5, 1.693]) == pytest.approx(1.0)
+        assert s.robust_log_spread([0.0, 0.1, 0.2, 2.059]) == pytest.approx(1.0)
+
+    def test_mad_from_n5(self):
+        xs = [0.0, 1.0, 2.0, 3.0, 4.0]
+        # median 2, absolute deviations 2,1,0,1,2 -> MAD 1
+        assert s.robust_log_spread(xs) == pytest.approx(1.4826)
+
+    def test_small_n_consistent_uses_median(self):
+        assert s.small_n_center([math.log(1.0), math.log(1.8)]) == (pytest.approx(math.log(1.8) / 2), False)
+
+    def test_small_n_inconsistent_takes_the_smaller(self):
+        center, inconsistent = s.small_n_center([math.log(1.0), math.log(3.0)])
+        assert inconsistent and center == pytest.approx(0.0)
+        center, inconsistent = s.small_n_center([math.log(1.0), math.log(1.2), math.log(5.0)])
+        assert inconsistent and center == pytest.approx((0.0 + math.log(1.2)) / 2)
+
+    def test_n4_is_always_the_median(self):
+        xs = [0.0, 0.1, 0.2, 3.0]
+        assert s.small_n_center(xs) == (pytest.approx(0.15), False)
+
+    def test_trim_only_from_n5(self):
+        assert s.trim_log_outliers([0.0, 0.0, 0.0, 9.0]) == [0, 1, 2, 3]
+        assert s.trim_log_outliers([0.0, 0.1, -0.1, 0.05, 5.0]) == [0, 1, 2, 3]
+
+
+class TestPosteriorBandConfidence:
+    def test_posterior_with_parent(self):
+        mu, sp = s.posterior(m=1.0, s=0.0, n=1, parent_mu=0.0, k=1.0, sigma0=0.35, nu0=4)
+        assert mu == pytest.approx(0.5)
+        sigma = math.sqrt(4 * 0.35**2 / 4)
+        assert sp == pytest.approx(sigma * math.sqrt(1 + 1 / 2))
+
+    def test_posterior_without_parent(self):
+        mu, sp = s.posterior(m=0.7, s=0.2, n=3, parent_mu=None, k=1.0, sigma0=0.35, nu0=4)
+        assert mu == 0.7
+        var = (4 * 0.35**2 + 2 * 0.2**2) / 6
+        assert sp == pytest.approx(math.sqrt(var) * math.sqrt(1 + 1 / 3))
+
+    @pytest.mark.parametrize(
+        "n,s_within,low,high",
+        [(1, 0.2, 0.49, 2.02), (20, 0.2, 0.68, 1.48)],
+    )
+    def test_band_table(self, n, s_within, low, high):
+        # The spec's table (section 2.6): a key with a parent at K = 1 and the default sigma0.
+        mu, sp = s.posterior(m=0.0, s=s_within, n=n, parent_mu=0.0, k=1.0, sigma0=0.35, nu0=4)
+        lo, hi = s.band(mu, sp)
+        assert lo == pytest.approx(low, abs=0.01) and hi == pytest.approx(high, abs=0.01)
+
+    def test_band_at_n3_narrows_between(self):
+        bands = []
+        for n in (1, 3, 20):
+            _, sp = s.posterior(0.0, 0.2, n, None, 1.0, 0.35, 4)
+            bands.append(s.band(0.0, sp)[1])
+        assert bands[0] > bands[1] > bands[2]
+
+    def test_display_confidence(self):
+        assert s.display_confidence(None) == 0.0
+        assert s.display_confidence(0) == 1.0
+        assert 0.0 < s.display_confidence(0.5) < s.display_confidence(0.2) < 1.0
+
+
+class TestEmpiricalBayes:
+    def test_sigma0_default_until_enough_keys_and_floor(self):
+        assert s.eb_sigma0([0.1, 0.2], default=0.35, min_keys=5) == 0.35
+        assert s.eb_sigma0([0.1, 0.2, 0.3, 0.4, 0.5], default=0.35, min_keys=5) == pytest.approx(0.3)
+        assert s.eb_sigma0([0.0] * 5, default=0.35, min_keys=5) == s.SIGMA0_FLOOR
+
+    def test_k_default_and_clamp(self):
+        assert s.eb_shrinkage_k([0.1] * 4, [0.1] * 4, default=2.0, min_keys=5) == 2.0
+        assert s.eb_shrinkage_k([0.1] * 5, [0.1] * 5, default=2.0, min_keys=5) == pytest.approx(1.0)
+        assert s.eb_shrinkage_k([10.0] * 5, [0.1] * 5, default=2.0, min_keys=5) == 5.0
+        assert s.eb_shrinkage_k([0.001] * 5, [1.0] * 5, default=2.0, min_keys=5) == 0.25
+        assert s.eb_shrinkage_k([0.1] * 5, [0.0] * 5, default=2.0, min_keys=5) == 5.0
+
+    def test_fit_beta(self):
+        linear = [[(1.0, 2.0), (4.0, 8.0)] for _ in range(5)]
+        assert s.fit_beta(linear, default=0.9) == pytest.approx(1.0)
+        sqrt = [[(1.0, 1.0), (4.0, 2.0)] for _ in range(5)]
+        assert s.fit_beta(sqrt, default=0.9) == pytest.approx(0.5)
+        assert s.fit_beta(linear[:4], default=0.9) == 0.9  # too few keys
+        narrow = [[(1.0, 1.0), (1.5, 1.5)] for _ in range(5)]  # max/min < 2
+        assert s.fit_beta(narrow, default=0.9) == 0.9
+        steep = [[(1.0, 1.0), (4.0, 64.0)] for _ in range(5)]
+        assert s.fit_beta(steep, default=0.9) == s.BETA_MAX
+
+
+class TestIntervals:
+    def test_union(self):
+        assert s.interval_union_hours([(T0, T0 + h(2)), (T0 + h(1), T0 + h(3)), (T0 + h(5), T0 + h(6))]) == 4.0
+
+    def test_split_concurrent(self):
+        shares = s.split_concurrent([("a", (T0, T0 + h(2))), ("b", (T0 + h(1), T0 + h(3)))])
+        assert shares["a"] == pytest.approx(1.5) and shares["b"] == pytest.approx(1.5)
+        assert sum(shares.values()) == pytest.approx(3.0)
+
+    def test_back_to_back_do_not_overlap(self):
+        shares = s.split_concurrent([("a", (T0, T0 + h(1))), ("b", (T0 + h(1), T0 + h(2)))])
+        assert shares == {"a": pytest.approx(1.0), "b": pytest.approx(1.0)}
+
+    def test_break_subtraction_company_local(self):
+        tz = ZoneInfo("America/Chicago")
+        # 08:00-16:00 Central with lunch 12:00-12:30 local.
+        pieces = s.subtract_windows((T0, T0 + h(8)), [{"start_minute": 720, "minutes": 30}], tz)
+        assert s.intervals_hours(pieces) == pytest.approx(7.5)
+        assert s.subtract_windows((T0, T0 + h(8)), [], tz) == [(T0, T0 + h(8))]
+
+
+def test_a_batch_needs_overlapping_intervals_not_just_close_clock_ins():
+    from app.services.labor_samples import EntryRow, detect_batches
+
+    t0 = datetime(2026, 12, 1, 13, 0)
+
+    def row(entry_id, op_id, start_min, end_min):
+        return EntryRow(
+            id=entry_id,
+            user_id=1,
+            operation_id=op_id,
+            work_center_id=5,
+            entry_type="run",
+            clock_in=t0 + timedelta(minutes=start_min),
+            clock_out=t0 + timedelta(minutes=end_min) if end_min is not None else None,
+            source="kiosk",
+            clock_out_source=None,
+        )
+
+    # Wrong job 07:00-07:01, then the right one at 07:02: a correction, not a batch.
+    assert detect_batches([row(1, 10, 0, 1), row(2, 11, 2, 120)]) == []
+    # Two jobs clocked within 5 minutes and both running: a batch.
+    assert [[e.id for e in b] for b in detect_batches([row(3, 10, 0, 120), row(4, 11, 2, None)])] == [[3, 4]]

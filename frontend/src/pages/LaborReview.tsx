@@ -8,14 +8,49 @@
  * NON-optimistic — a button shows its in-flight state and the list is re-read after the server
  * answers. Which buttons a row offers comes from the server's `can_*` fields, never a client
  * re-derivation.
+ *
+ * Labor AI (migration 137) adds, all additive to a pre-137 server:
+ *  - a Review / Learned times tab switch (URL `tab`);
+ *  - a view switch (URL `view`): Needs you (the default while Labor AI is on) / Ready to
+ *    approve / All, counted by the server's `ai_counts` (effective verdicts, every page);
+ *  - a "Labor AI" column with its verdict and templated explanation;
+ *  - "Accept suggestion" for one-click suggestions (non-optimistic: it is the same
+ *    set-clock-out verb, labelled `accepted_labor_ai_suggestion`), and the Close clock /
+ *    Correct dialog pre-filled with the suggestion otherwise;
+ *  - bulk approve over selected rows (Ready and All views), confirmed, one server
+ *    transaction per item, refusals reported;
+ *  - header strips: shadow mode, what it did lately, and a stale background sweep.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowDownTrayIcon, ClockIcon, FunnelIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import {
+  ArrowDownTrayIcon,
+  ClockIcon,
+  CpuChipIcon,
+  ExclamationTriangleIcon,
+  FunnelIcon,
+  XMarkIcon,
+} from '@heroicons/react/24/outline';
 import api from '../services/api';
-import { DataTable, DataTableColumn, LoadingButton, StatusBadge, buildCsv, useToast } from '../components/ui';
-import { SetClockOutDialog, describeHoursResult } from '../components/laborReview/SetClockOutDialog';
+import {
+  Button,
+  ConfirmDialog,
+  DataTable,
+  DataTableColumn,
+  LoadingButton,
+  StatusBadge,
+  Tabs,
+  buildCsv,
+  useToast,
+} from '../components/ui';
+import {
+  SET_CLOCK_OUT_REASON_MAX,
+  SetClockOutDialog,
+  describeHoursResult,
+} from '../components/laborReview/SetClockOutDialog';
 import type { SetClockOutTarget } from '../components/laborReview/SetClockOutDialog';
+import { LaborAiVerdictCell, verdictSummary } from '../components/laborReview/LaborAiVerdictCell';
+import { LearnedTimesPanel } from '../components/laborReview/LearnedTimesPanel';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -31,6 +66,15 @@ import {
   type LaborReviewListResponse,
   type SetClockOutResponse,
 } from '../types/laborReview';
+import {
+  LABOR_AI_VERDICTS,
+  type BulkApproveResponse,
+  type LaborAiActivityFilter,
+  type LaborAiPreview,
+  type LaborAiSummary,
+  type LaborAiVerdict,
+  type LaborReviewView,
+} from '../types/laborAi';
 
 export const LABOR_REVIEW_PAGE_SIZE = 50;
 /** Page size for the CSV export's walk over every page of the filtered result. */
@@ -100,6 +144,26 @@ const positiveInt = (value: string | null): number | undefined => {
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isoDateOrUndefined = (value: string | null) => (value && ISO_DATE.test(value) ? value : undefined);
 
+const isView = (value: string | null): value is LaborReviewView =>
+  value === 'all' || value === 'needs_you' || value === 'ready';
+
+const isVerdict = (value: string | null): value is LaborAiVerdict =>
+  !!value && (LABOR_AI_VERDICTS as readonly string[]).includes(value);
+
+const isActivityFilter = (value: string | null): value is LaborAiActivityFilter =>
+  value === 'closed' || value === 'approved';
+
+/** The view named in the URL, or null when the URL leaves it to the page's default. */
+export function viewFromSearch(search: URLSearchParams): LaborReviewView | null {
+  const view = search.get('view');
+  return isView(view) ? view : null;
+}
+
+/** "Labor AI suggestion: {explanation}", within the set-clock-out reason limit. */
+export function acceptReason(explanation: string | null | undefined): string {
+  return `Labor AI suggestion: ${(explanation ?? '').trim()}`.slice(0, SET_CLOCK_OUT_REASON_MAX).trim();
+}
+
 /** Read the list query from the URL. Unknown or malformed values are ignored, never sent. */
 export function paramsFromSearch(search: URLSearchParams): LaborReviewListParams {
   const params: LaborReviewListParams = { page_size: LABOR_REVIEW_PAGE_SIZE };
@@ -121,8 +185,47 @@ export function paramsFromSearch(search: URLSearchParams): LaborReviewListParams
   if (workCenterId) params.work_center_id = workCenterId;
   const workOrderId = positiveInt(search.get('work_order_id'));
   if (workOrderId) params.work_order_id = workOrderId;
+  // `all` is the server's default, so it is never sent (a pre-137 server never sees `view`).
+  const view = viewFromSearch(search);
+  if (view && view !== 'all') params.view = view;
+  const aiVerdict = search.get('ai_verdict');
+  if (isVerdict(aiVerdict)) params.ai_verdict = aiVerdict;
+  const laborAi = search.get('labor_ai');
+  if (isActivityFilter(laborAi)) params.labor_ai = laborAi;
   params.page = positiveInt(search.get('page')) ?? 1;
   return params;
+}
+
+const VIEW_LABELS: Record<LaborReviewView, string> = {
+  needs_you: 'Needs you',
+  ready: 'Ready to approve',
+  all: 'All',
+};
+
+/** The roles GET /labor-ai/preview admits (the shadow strip's "right now" numbers). */
+const PREVIEW_ROLES = new Set(['admin', 'manager', 'platform_admin']);
+
+/** The bulk-approve result as one toast: success, warning (any refused) or info. */
+export function describeBulkResult(response: BulkApproveResponse): {
+  kind: 'success' | 'warning' | 'info';
+  text: string;
+} {
+  const refused = response.results.filter(result => result.outcome === 'refused');
+  const approvedText = `Approved ${response.approved} ${response.approved === 1 ? 'entry' : 'entries'}.`;
+  if (refused.length === 0) {
+    return response.approved > 0
+      ? { kind: 'success', text: approvedText }
+      : { kind: 'info', text: 'Those entries were already approved. Nothing changed.' };
+  }
+  const details = refused
+    .slice(0, 3)
+    .map(result => `#${result.id}: ${result.detail || `refused (${result.status_code})`}`)
+    .join(' ');
+  const more = refused.length > 3 ? ` …and ${refused.length - 3} more.` : '';
+  return {
+    kind: 'warning',
+    text: `${approvedText} ${refused.length} refused — ${details}${more}`,
+  };
 }
 
 const hoursText = (entry: LaborReviewEntry) => {
@@ -176,37 +279,139 @@ export default function LaborReview() {
   const { can } = usePermissions();
   const { showToast } = useToast();
 
-  const query = useMemo(() => paramsFromSearch(searchParams), [searchParams]);
+  const activeTab = searchParams.get('tab') === 'learned' ? 'learned' : 'review';
+  const explicitView = viewFromSearch(searchParams);
+  /**
+   * Whether Labor AI is on, as the server last said — decides the DEFAULT view when the
+   * URL names none. Unknown (null) until the first response: the first read goes out as
+   * `all` (what a pre-137 server serves anyway); when that response says Labor AI is on,
+   * the page switches to Needs you before showing anything.
+   */
+  const [laborAiOn, setLaborAiOn] = useState<boolean | null>(null);
+  const laborAiOnRef = useRef<boolean | null>(null);
+  laborAiOnRef.current = laborAiOn;
+  const effectiveView: LaborReviewView = explicitView ?? (laborAiOn ? 'needs_you' : 'all');
+
+  const query = useMemo(() => {
+    const params = paramsFromSearch(searchParams);
+    if (!explicitView && effectiveView !== 'all') params.view = effectiveView;
+    return params;
+  }, [searchParams, explicitView, effectiveView]);
   const queryKey = JSON.stringify(query);
 
   const [data, setData] = useState<LaborReviewListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
-  const [pendingAction, setPendingAction] = useState<{ id: number; kind: 'approve' | 'unapprove' } | null>(null);
-  const [clockTarget, setClockTarget] = useState<SetClockOutTarget | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    id: number;
+    kind: 'approve' | 'unapprove' | 'accept';
+  } | null>(null);
+  const [clockTarget, setClockTarget] = useState<{
+    target: SetClockOutTarget;
+    suggestedClockOut: string | null;
+    suggestedReason: string | null;
+  } | null>(null);
   const [exporting, setExporting] = useState(false);
+  /** Bulk-approve selection: entry id → the version it was selected at. */
+  const [selected, setSelected] = useState<Map<number, number>>(() => new Map());
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkPending, setBulkPending] = useState(false);
+  const [summary, setSummary] = useState<LaborAiSummary | null>(null);
+  const [preview, setPreview] = useState<LaborAiPreview | null>(null);
+  const [stripsSeq, setStripsSeq] = useState(0);
   const requestSeq = useRef(0);
 
-  const load = useCallback(async (params: LaborReviewListParams) => {
+  const load = useCallback(async (params: LaborReviewListParams, resolveDefaultView: boolean) => {
     const seq = ++requestSeq.current;
+    let switchingView = false;
     setLoading(true);
     setLoadError(null);
     try {
       const response = await api.listLaborReviewEntries(params);
       if (seq !== requestSeq.current) return;
+      const enabled = response.labor_ai_enabled === true;
+      if (resolveDefaultView && laborAiOnRef.current !== enabled) {
+        // The default view depends on this answer: switch first, show the right list next.
+        setLaborAiOn(enabled);
+        if (enabled !== (params.view === 'needs_you')) {
+          switchingView = true;
+          return;
+        }
+      }
       setData(response);
     } catch (err) {
       if (seq !== requestSeq.current) return;
       setLoadError(apiErrorDetail(err, 'Could not load time entries.'));
     } finally {
-      if (seq === requestSeq.current) setLoading(false);
+      if (seq === requestSeq.current && !switchingView) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load(JSON.parse(queryKey) as LaborReviewListParams);
-  }, [load, queryKey]);
+    if (activeTab !== 'review') return;
+    void load(JSON.parse(queryKey) as LaborReviewListParams, explicitView === null);
+  }, [load, queryKey, explicitView, activeTab]);
+
+  // The selection never survives a page, filter or view change: it would approve rows the
+  // person can no longer see.
+  useEffect(() => {
+    setSelected(new Map());
+  }, [queryKey]);
+
+  // After a re-read, keep only rows that are still on the page and still approvable.
+  useEffect(() => {
+    if (!data) return;
+    setSelected(prev => {
+      if (prev.size === 0) return prev;
+      const next = new Map<number, number>();
+      data.items.forEach(entry => {
+        if (entry.can_approve && prev.has(entry.id)) next.set(entry.id, prev.get(entry.id) as number);
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [data]);
+
+  const laborAiEnabled = data?.labor_ai_enabled === true;
+  const laborAiAware = !!data && data.labor_ai_enabled !== undefined;
+  const autoApprove = data?.labor_ai_auto_approve === true;
+  const autoClose = data?.labor_ai_auto_close === true;
+  const canPreview = !!user && (user.is_superuser === true || PREVIEW_ROLES.has(String(user.role)));
+
+  // Header-strip numbers: the summary (every labor-review role) and, for the roles the
+  // preview admits, what Labor AI would do right now. Both are pure reads; a failure only
+  // drops the numbers from the strip.
+  useEffect(() => {
+    if (!laborAiEnabled) {
+      setSummary(null);
+      setPreview(null);
+      return undefined;
+    }
+    let cancelled = false;
+    api
+      .getLaborAiSummary()
+      .then(result => {
+        if (!cancelled) setSummary(result);
+      })
+      .catch(() => {
+        if (!cancelled) setSummary(null);
+      });
+    if (canPreview && (!autoClose || !autoApprove)) {
+      api
+        .getLaborAiPreview()
+        .then(result => {
+          if (!cancelled) setPreview(result);
+        })
+        .catch(() => {
+          if (!cancelled) setPreview(null);
+        });
+    } else {
+      setPreview(null);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [laborAiEnabled, autoClose, autoApprove, canPreview, stripsSeq]);
 
   useEffect(() => {
     let cancelled = false;
@@ -223,7 +428,10 @@ export default function LaborReview() {
     };
   }, []);
 
-  const reload = useCallback(() => load(query), [load, query]);
+  const reload = useCallback(() => {
+    setStripsSeq(value => value + 1);
+    return load(query, false);
+  }, [load, query]);
 
   /** Change URL params; any filter change returns to page 1 unless the page itself is the change. */
   const updateParams = useCallback(
@@ -235,7 +443,7 @@ export default function LaborReview() {
             if (value === null || value === '') next.delete(key);
             else next.set(key, value);
           });
-          if (!('page' in changes)) next.delete('page');
+          if (!('page' in changes) && !('tab' in changes)) next.delete('page');
           return next;
         },
         { replace: true }
@@ -288,6 +496,78 @@ export default function LaborReview() {
     },
     [reload, showToast]
   );
+
+  /**
+   * "Accept suggestion": the ordinary set-clock-out verb at Labor AI's suggested time, as
+   * the signed-in person, labelled for the ledger. Server-gated (approved, stale, own
+   * entry), so NON-optimistic: the row shows its in-flight state and the list is re-read.
+   */
+  const acceptSuggestion = useCallback(
+    async (entry: LaborReviewEntry) => {
+      const assessment = entry.labor_ai;
+      if (!assessment?.suggested_clock_out) return;
+      setPendingAction({ id: entry.id, kind: 'accept' });
+      try {
+        const response = await api.setTimeEntryClockOut(entry.id, {
+          clock_out: assessment.suggested_clock_out,
+          reason: acceptReason(assessment.explanation),
+          version: entry.version,
+          accepted_labor_ai_suggestion: true,
+        });
+        handleClockSaved(response);
+      } catch (err) {
+        // 409 (approved meanwhile — possibly by Labor AI — or stale) / 422: verbatim.
+        showToast('error', apiErrorDetail(err, 'Could not apply the suggestion.'));
+        await reload();
+      } finally {
+        setPendingAction(null);
+      }
+    },
+    [handleClockSaved, reload, showToast]
+  );
+
+  const openClockDialog = useCallback((entry: LaborReviewEntry) => {
+    const suggestion = entry.labor_ai?.suggested_clock_out ?? null;
+    setClockTarget({
+      target: toClockOutTarget(entry),
+      suggestedClockOut: suggestion,
+      suggestedReason: suggestion ? acceptReason(entry.labor_ai?.explanation) : null,
+    });
+  }, []);
+
+  const runBulkApprove = useCallback(async () => {
+    const items = Array.from(selected.entries()).map(([id, version]) => ({ id, version }));
+    if (items.length === 0) return;
+    setBulkPending(true);
+    try {
+      const response = await api.bulkApproveTimeEntries(items);
+      const { kind, text } = describeBulkResult(response);
+      showToast(kind, text);
+    } catch (err) {
+      showToast('error', apiErrorDetail(err, 'Could not approve the selected entries.'));
+    } finally {
+      setBulkPending(false);
+      setBulkConfirmOpen(false);
+      setSelected(new Map());
+      await reload();
+    }
+  }, [reload, selected, showToast]);
+
+  const selectionKeys = useMemo(() => new Set<number>(selected.keys()), [selected]);
+  const handleSelectionChange = useCallback(
+    (keys: Set<string | number>) => {
+      const versions = new Map((data?.items ?? []).map(entry => [entry.id, entry.version] as const));
+      const next = new Map<number, number>();
+      keys.forEach(key => {
+        const id = Number(key);
+        const version = selected.get(id) ?? versions.get(id);
+        if (version !== undefined) next.set(id, version);
+      });
+      setSelected(next);
+    },
+    [data?.items, selected]
+  );
+  const selectable = laborAiAware && (effectiveView === 'ready' || effectiveView === 'all');
 
   const canOpenWorkOrder = useCallback((id: number) => canAccessPath(`/work-orders/${id}`, can), [can]);
 
@@ -436,6 +716,23 @@ export default function LaborReview() {
         accessor: entry => entry.flags.map(flag => FLAG_LABELS[flag] ?? flag).join('; '),
         render: entry => <FlagChips flags={entry.flags} data={data} />,
       },
+      ...(laborAiAware
+        ? [
+            {
+              key: 'labor_ai',
+              header: 'Labor AI',
+              sortable: false,
+              accessor: (entry: LaborReviewEntry) => verdictSummary(entry.labor_ai),
+              csv: (entry: LaborReviewEntry) => {
+                const parts = [verdictSummary(entry.labor_ai)];
+                if (entry.clock_out_source === 'labor_ai') parts.push('Closed by Labor AI (estimated)');
+                if (entry.approval_source === 'labor_ai') parts.push('Approved by Labor AI');
+                return parts.filter(Boolean).join('; ');
+              },
+              render: (entry: LaborReviewEntry) => <LaborAiVerdictCell entry={entry} />,
+            } satisfies DataTableColumn<LaborReviewEntry>,
+          ]
+        : []),
       {
         key: 'approval',
         header: 'Approval',
@@ -465,8 +762,25 @@ export default function LaborReview() {
         render: entry => {
           const busy = pendingAction?.id === entry.id;
           const own = user?.id === entry.user_id;
+          const assessment = entry.labor_ai;
+          const canAccept = !!assessment?.one_click && !!assessment.suggested_clock_out && entry.can_set_clock_out;
           return (
             <div className="flex flex-wrap justify-end gap-1">
+              {canAccept && assessment?.suggested_clock_out && (
+                <LoadingButton
+                  size="sm"
+                  variant="primary"
+                  loading={busy && pendingAction?.kind === 'accept'}
+                  disabled={busy}
+                  onClick={() => void acceptSuggestion(entry)}
+                  aria-label={`Accept Labor AI suggestion for ${employeeLabel(entry)}: clock out at ${formatCentralDateTime(
+                    assessment.suggested_clock_out
+                  )}`}
+                  title={`Set the clock-out to ${formatCentralDateTime(assessment.suggested_clock_out)}`}
+                >
+                  Accept suggestion
+                </LoadingButton>
+              )}
               {entry.can_approve && (
                 <LoadingButton
                   size="sm"
@@ -496,7 +810,7 @@ export default function LaborReview() {
                   size="sm"
                   variant={entry.is_open ? 'danger' : 'ghost'}
                   disabled={busy}
-                  onClick={() => setClockTarget(toClockOutTarget(entry))}
+                  onClick={() => openClockDialog(entry)}
                   aria-label={`${entry.is_open ? 'Close clock for' : 'Correct clock-out for'} ${employeeLabel(entry)}`}
                 >
                   {entry.is_open ? 'Close clock' : 'Correct'}
@@ -511,7 +825,18 @@ export default function LaborReview() {
         },
       },
     ],
-    [canOpenWorkOrder, data, pendingAction, query.user_id, runApproval, updateParams, user?.id]
+    [
+      acceptSuggestion,
+      canOpenWorkOrder,
+      data,
+      laborAiAware,
+      openClockDialog,
+      pendingAction,
+      query.user_id,
+      runApproval,
+      updateParams,
+      user?.id,
+    ]
   );
 
   const handleExport = useCallback(async () => {
@@ -579,6 +904,21 @@ export default function LaborReview() {
       : 'Every open entry'
     : '';
 
+  const canOpenAdminSettings = canAccessPath('/admin/settings', can);
+  const automationOff = !autoClose && !autoApprove;
+  const shadowNumbers = preview
+    ? ` It would close ${preview.would_close_now} and approve ${preview.would_approve_now} right now.`
+    : summary
+      ? ` In the last 7 days it would have closed ${summary.last_7_days.shadow_would_close} and approved ${summary.last_7_days.shadow_would_approve}.`
+      : '';
+  const lastSweepText = summary?.state.last_sweep_at ? formatCentralDateTime(summary.state.last_sweep_at) : 'never';
+  const selectedCount = selected.size;
+
+  const reviewTabs = [
+    { id: 'review', label: 'Review', panelId: 'labor-review-panel-review' },
+    { id: 'learned', label: 'Learned times', panelId: 'labor-review-panel-learned' },
+  ];
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -586,221 +926,367 @@ export default function LaborReview() {
           <h1 className="text-2xl font-bold text-white">Labor Review</h1>
           <p className="text-sm text-slate-400">
             Time entries by production day. Approve closed entries, and close a clock someone forgot.
-            {rangeText && <span className="ml-1 text-slate-300">Showing {rangeText}.</span>}
+            {activeTab === 'review' && rangeText && <span className="ml-1 text-slate-300">Showing {rangeText}.</span>}
           </p>
         </div>
       </div>
 
-      {/* Flag summary — counts across every page of the filtered result; a chip filters to it. */}
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by review flag">
-        {LABOR_REVIEW_FLAGS.map(flag => {
-          const count = data?.flag_counts[flag] ?? 0;
-          const active = query.flag === flag;
-          return (
-            <button
-              key={flag}
-              type="button"
-              aria-pressed={active}
-              title={flagDescription(flag, data)}
-              onClick={() => updateParams({ flag: active ? null : flag })}
-              className={`inline-flex items-center gap-2 rounded-sm border px-2 py-1 text-xs font-medium ${
-                active ? 'border-fd-blue bg-fd-blue/20 text-white' : `${FLAG_CHIP_CLASS[flag]} hover:brightness-125`
-              }`}
-            >
-              {FLAG_LABELS[flag]}
-              <span className="tabular-nums text-slate-200">{count}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Filters */}
-      <div className="rounded-sm border border-fd-line bg-fd-panel p-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label htmlFor="labor-start" className="label">
-              From (production day)
-            </label>
-            <input
-              id="labor-start"
-              type="date"
-              className="input"
-              value={query.start_date ?? ''}
-              onChange={event => updateParams({ start_date: event.target.value || null })}
-            />
-          </div>
-          <div>
-            <label htmlFor="labor-end" className="label">
-              To
-            </label>
-            <input
-              id="labor-end"
-              type="date"
-              className="input"
-              value={query.end_date ?? ''}
-              onChange={event => updateParams({ end_date: event.target.value || null })}
-            />
-          </div>
-          <div>
-            <label htmlFor="labor-status" className="label">
-              Clock
-            </label>
-            <select
-              id="labor-status"
-              className="input"
-              value={query.status ?? ''}
-              onChange={event => updateParams({ status: event.target.value || null })}
-            >
-              <option value="">Open and closed</option>
-              <option value="open">Still clocked in</option>
-              <option value="closed">Closed</option>
-            </select>
-          </div>
-          <div>
-            <label htmlFor="labor-approved" className="label">
-              Approval
-            </label>
-            <select
-              id="labor-approved"
-              className="input"
-              value={query.approved === undefined ? '' : String(query.approved)}
-              onChange={event => updateParams({ approved: event.target.value || null })}
-            >
-              <option value="">Any</option>
-              <option value="false">Unapproved</option>
-              <option value="true">Approved</option>
-            </select>
-          </div>
-          <div>
-            <label htmlFor="labor-work-center" className="label">
-              Work center
-            </label>
-            <select
-              id="labor-work-center"
-              className="input"
-              value={query.work_center_id ?? ''}
-              onChange={event => updateParams({ work_center_id: event.target.value || null })}
-            >
-              <option value="">All work centers</option>
-              {workCenters.map(wc => (
-                <option key={wc.id} value={wc.id}>
-                  {wc.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <label htmlFor="labor-flagged-only" className="flex items-center gap-2 pb-2 text-sm text-slate-300">
-            <input
-              id="labor-flagged-only"
-              type="checkbox"
-              checked={query.flagged_only === true}
-              onChange={event => updateParams({ flagged_only: event.target.checked ? 'true' : null })}
-            />
-            Flagged only
-          </label>
-        </div>
-        {(query.user_id != null || query.work_order_id != null || query.work_center_id != null || query.flag) && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-slate-400">Filtered to:</span>
-            {query.user_id != null && (
-              <button
-                type="button"
-                onClick={() => updateParams({ user_id: null })}
-                className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
-                aria-label={`Remove the employee filter${filteredUserName ? ` (${filteredUserName})` : ''}`}
-              >
-                {filteredUserName ?? `Employee #${query.user_id}`}
-                <XMarkIcon className="h-3 w-3" aria-hidden="true" />
-              </button>
-            )}
-            {query.work_order_id != null && (
-              <button
-                type="button"
-                onClick={() => updateParams({ work_order_id: null })}
-                className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
-                aria-label="Remove the work order filter"
-              >
-                {filteredWorkOrder ?? `Work order #${query.work_order_id}`}
-                <XMarkIcon className="h-3 w-3" aria-hidden="true" />
-              </button>
-            )}
-            {query.work_center_id != null && (
-              <button
-                type="button"
-                onClick={() => updateParams({ work_center_id: null })}
-                className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
-                aria-label="Remove the work center filter"
-              >
-                {workCenterName(query.work_center_id) ?? `Work center #${query.work_center_id}`}
-                <XMarkIcon className="h-3 w-3" aria-hidden="true" />
-              </button>
-            )}
-            {query.flag && (
-              <button
-                type="button"
-                onClick={() => updateParams({ flag: null })}
-                className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
-                aria-label="Remove the flag filter"
-              >
-                {FLAG_LABELS[query.flag]}
-                <XMarkIcon className="h-3 w-3" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      <DataTable<LaborReviewEntry>
-        columns={columns}
-        data={data?.items ?? []}
-        rowKey={entry => entry.id}
-        loading={loading && !data}
-        error={loadError ?? false}
-        onRetry={() => void reload()}
-        dense
-        serverPagination={{
-          loading,
-          page: query.page ?? 1,
-          pageSize: LABOR_REVIEW_PAGE_SIZE,
-          hasNext: data?.has_next ?? false,
-          onPageChange: page => updateParams({ page: page > 1 ? String(page) : null }),
-        }}
-        toolbarStart={
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-slate-400 tabular-nums">
-              {data ? `${data.total} ${data.total === 1 ? 'entry' : 'entries'}` : ''}
-            </span>
-            <LoadingButton
-              size="sm"
-              variant="secondary"
-              loading={exporting}
-              loadingText="Exporting"
-              disabled={!data || data.total === 0}
-              onClick={() => void handleExport()}
-            >
-              <ArrowDownTrayIcon className="mr-1 h-4 w-4" aria-hidden="true" />
-              Export CSV
-            </LoadingButton>
-          </div>
-        }
-        rowClassName={entry => (entry.flags.length > 0 ? 'bg-fd-amber/[0.03]' : '')}
-        empty={{
-          icon: ClockIcon,
-          title: 'No time entries match',
-          description: 'Try a wider date range or clear a filter.',
-        }}
+      <Tabs
+        tabs={reviewTabs}
+        activeTab={activeTab}
+        onChange={tab => updateParams({ tab: tab === 'learned' ? 'learned' : null })}
       />
+
+      {activeTab === 'learned' ? (
+        <div role="tabpanel" id="labor-review-panel-learned" aria-labelledby="labor-review-panel-learned-tab">
+          <LearnedTimesPanel workCenters={workCenters} />
+        </div>
+      ) : (
+        <div
+          role="tabpanel"
+          id="labor-review-panel-review"
+          aria-labelledby="labor-review-panel-review-tab"
+          className="space-y-4"
+        >
+          {/* Labor AI strips — what the autopilot is doing, and whether it is running at all. */}
+          {laborAiEnabled && data?.labor_ai_sweep_stale && (
+            <div
+              role="status"
+              data-testid="labor-ai-sweep-stale"
+              className="flex items-start gap-2 rounded-sm border border-fd-amber/60 bg-fd-amber/10 px-3 py-2 text-sm text-amber-200"
+            >
+              <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                Labor AI&apos;s background sweep is not running (last run {lastSweepText}). Ask an Admin to enable the
+                Labor AI worker jobs.
+              </span>
+            </div>
+          )}
+          {laborAiEnabled && automationOff && (
+            <div
+              role="status"
+              data-testid="labor-ai-shadow-strip"
+              className="flex flex-wrap items-center gap-2 rounded-sm border border-fd-line bg-fd-panel px-3 py-2 text-sm text-slate-300"
+            >
+              <CpuChipIcon className="h-4 w-4 shrink-0 text-fd-blue" aria-hidden="true" />
+              <span>Labor AI is reviewing in shadow mode.{shadowNumbers}</span>
+              {canOpenAdminSettings && (
+                <Link to="/admin/settings?tab=laborai" className="font-medium text-fd-link hover:text-sky-200">
+                  Turn on in Admin → Labor AI
+                </Link>
+              )}
+            </div>
+          )}
+          {laborAiEnabled && !automationOff && (
+            <div
+              role="status"
+              data-testid="labor-ai-active-strip"
+              className="flex flex-wrap items-center gap-2 rounded-sm border border-fd-line bg-fd-panel px-3 py-2 text-sm text-slate-300"
+            >
+              <CpuChipIcon className="h-4 w-4 shrink-0 text-fd-blue" aria-hidden="true" />
+              <span>
+                {summary
+                  ? `Labor AI approved ${summary.last_7_days.auto_approved}, closed ${summary.last_7_days.auto_closed} in the last 7 days.`
+                  : 'Labor AI is acting on its own.'}
+                {!autoApprove && ' Automatic approval is off (shadow only).'}
+                {!autoClose && ' Automatic close is off (shadow only).'}
+              </span>
+            </div>
+          )}
+
+          {/* View switch — counts are effective verdicts across every page of the filtered result. */}
+          {laborAiEnabled && (
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Labor AI view">
+              {(['needs_you', 'ready', 'all'] as LaborReviewView[]).map(view => {
+                const active = effectiveView === view;
+                const count =
+                  view === 'needs_you'
+                    ? data?.ai_counts?.needs_review
+                    : view === 'ready'
+                      ? data?.ai_counts?.auto_approvable
+                      : undefined;
+                return (
+                  <button
+                    key={view}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => updateParams({ view })}
+                    className={`inline-flex items-center gap-2 rounded-sm border px-2.5 py-1 text-xs font-medium ${
+                      active
+                        ? 'border-fd-blue bg-fd-blue/20 text-white'
+                        : 'border-fd-line bg-slate-800/60 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {VIEW_LABELS[view]}
+                    {count !== undefined && <span className="tabular-nums text-slate-200">{count}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Flag summary — counts across every page of the filtered result; a chip filters to it. */}
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by review flag">
+            {LABOR_REVIEW_FLAGS.map(flag => {
+              const count = data?.flag_counts[flag] ?? 0;
+              const active = query.flag === flag;
+              return (
+                <button
+                  key={flag}
+                  type="button"
+                  aria-pressed={active}
+                  title={flagDescription(flag, data)}
+                  onClick={() => updateParams({ flag: active ? null : flag })}
+                  className={`inline-flex items-center gap-2 rounded-sm border px-2 py-1 text-xs font-medium ${
+                    active ? 'border-fd-blue bg-fd-blue/20 text-white' : `${FLAG_CHIP_CLASS[flag]} hover:brightness-125`
+                  }`}
+                >
+                  {FLAG_LABELS[flag]}
+                  <span className="tabular-nums text-slate-200">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Filters */}
+          <div className="rounded-sm border border-fd-line bg-fd-panel p-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label htmlFor="labor-start" className="label">
+                  From (production day)
+                </label>
+                <input
+                  id="labor-start"
+                  type="date"
+                  className="input"
+                  value={query.start_date ?? ''}
+                  onChange={event => updateParams({ start_date: event.target.value || null })}
+                />
+              </div>
+              <div>
+                <label htmlFor="labor-end" className="label">
+                  To
+                </label>
+                <input
+                  id="labor-end"
+                  type="date"
+                  className="input"
+                  value={query.end_date ?? ''}
+                  onChange={event => updateParams({ end_date: event.target.value || null })}
+                />
+              </div>
+              <div>
+                <label htmlFor="labor-status" className="label">
+                  Clock
+                </label>
+                <select
+                  id="labor-status"
+                  className="input"
+                  value={query.status ?? ''}
+                  onChange={event => updateParams({ status: event.target.value || null })}
+                >
+                  <option value="">Open and closed</option>
+                  <option value="open">Still clocked in</option>
+                  <option value="closed">Closed</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="labor-approved" className="label">
+                  Approval
+                </label>
+                <select
+                  id="labor-approved"
+                  className="input"
+                  value={query.approved === undefined ? '' : String(query.approved)}
+                  onChange={event => updateParams({ approved: event.target.value || null })}
+                >
+                  <option value="">Any</option>
+                  <option value="false">Unapproved</option>
+                  <option value="true">Approved</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="labor-work-center" className="label">
+                  Work center
+                </label>
+                <select
+                  id="labor-work-center"
+                  className="input"
+                  value={query.work_center_id ?? ''}
+                  onChange={event => updateParams({ work_center_id: event.target.value || null })}
+                >
+                  <option value="">All work centers</option>
+                  {workCenters.map(wc => (
+                    <option key={wc.id} value={wc.id}>
+                      {wc.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {laborAiAware && (
+                <div>
+                  <label htmlFor="labor-ai-filter" className="label">
+                    Labor AI
+                  </label>
+                  <select
+                    id="labor-ai-filter"
+                    className="input"
+                    value={query.labor_ai ?? ''}
+                    onChange={event => updateParams({ labor_ai: event.target.value || null })}
+                  >
+                    <option value="">Any</option>
+                    <option value="closed">Closed by Labor AI</option>
+                    <option value="approved">Approved by Labor AI</option>
+                  </select>
+                </div>
+              )}
+              <label htmlFor="labor-flagged-only" className="flex items-center gap-2 pb-2 text-sm text-slate-300">
+                <input
+                  id="labor-flagged-only"
+                  type="checkbox"
+                  checked={query.flagged_only === true}
+                  onChange={event => updateParams({ flagged_only: event.target.checked ? 'true' : null })}
+                />
+                Flagged only
+              </label>
+            </div>
+            {(query.user_id != null || query.work_order_id != null || query.work_center_id != null || query.flag) && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400">Filtered to:</span>
+                {query.user_id != null && (
+                  <button
+                    type="button"
+                    onClick={() => updateParams({ user_id: null })}
+                    className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+                    aria-label={`Remove the employee filter${filteredUserName ? ` (${filteredUserName})` : ''}`}
+                  >
+                    {filteredUserName ?? `Employee #${query.user_id}`}
+                    <XMarkIcon className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+                {query.work_order_id != null && (
+                  <button
+                    type="button"
+                    onClick={() => updateParams({ work_order_id: null })}
+                    className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+                    aria-label="Remove the work order filter"
+                  >
+                    {filteredWorkOrder ?? `Work order #${query.work_order_id}`}
+                    <XMarkIcon className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+                {query.work_center_id != null && (
+                  <button
+                    type="button"
+                    onClick={() => updateParams({ work_center_id: null })}
+                    className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+                    aria-label="Remove the work center filter"
+                  >
+                    {workCenterName(query.work_center_id) ?? `Work center #${query.work_center_id}`}
+                    <XMarkIcon className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+                {query.flag && (
+                  <button
+                    type="button"
+                    onClick={() => updateParams({ flag: null })}
+                    className="inline-flex items-center gap-1 rounded-sm border border-fd-line bg-slate-800/60 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+                    aria-label="Remove the flag filter"
+                  >
+                    {FLAG_LABELS[query.flag]}
+                    <XMarkIcon className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DataTable<LaborReviewEntry>
+            columns={columns}
+            data={data?.items ?? []}
+            rowKey={entry => entry.id}
+            loading={loading && !data}
+            error={loadError ?? false}
+            onRetry={() => void reload()}
+            dense
+            selection={
+              selectable
+                ? { selectedKeys: selectionKeys, onChange: keys => handleSelectionChange(keys as Set<string | number>) }
+                : undefined
+            }
+            isRowSelectable={entry => entry.can_approve}
+            rowSelectionLabel={entry => `Select ${employeeLabel(entry)}'s entry`}
+            selectAllLabel="Select every approvable entry on this page"
+            bulkActions={
+              selectable ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={selectedCount === 0}
+                  onClick={() => setBulkConfirmOpen(true)}
+                >
+                  Approve selected ({selectedCount})
+                </Button>
+              ) : undefined
+            }
+            serverPagination={{
+              loading,
+              page: query.page ?? 1,
+              pageSize: LABOR_REVIEW_PAGE_SIZE,
+              hasNext: data?.has_next ?? false,
+              onPageChange: page => updateParams({ page: page > 1 ? String(page) : null }),
+            }}
+            toolbarStart={
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-slate-400 tabular-nums">
+                  {data ? `${data.total} ${data.total === 1 ? 'entry' : 'entries'}` : ''}
+                </span>
+                <LoadingButton
+                  size="sm"
+                  variant="secondary"
+                  loading={exporting}
+                  loadingText="Exporting"
+                  disabled={!data || data.total === 0}
+                  onClick={() => void handleExport()}
+                >
+                  <ArrowDownTrayIcon className="mr-1 h-4 w-4" aria-hidden="true" />
+                  Export CSV
+                </LoadingButton>
+              </div>
+            }
+            rowClassName={entry => (entry.flags.length > 0 ? 'bg-fd-amber/[0.03]' : '')}
+            empty={{
+              icon: ClockIcon,
+              title: 'No time entries match',
+              description: 'Try a wider date range or clear a filter.',
+            }}
+          />
+        </div>
+      )}
 
       {clockTarget && (
         <SetClockOutDialog
-          key={`${clockTarget.id}:${clockTarget.version}`}
+          key={`${clockTarget.target.id}:${clockTarget.target.version}`}
           open
-          target={clockTarget}
+          target={clockTarget.target}
+          suggestedClockOut={clockTarget.suggestedClockOut}
+          suggestedReason={clockTarget.suggestedReason}
           onClose={() => setClockTarget(null)}
           onSaved={handleClockSaved}
           onRefused={() => void reload()}
         />
       )}
+
+      <ConfirmDialog
+        open={bulkConfirmOpen}
+        title={`Approve ${selectedCount} ${selectedCount === 1 ? 'entry' : 'entries'}?`}
+        message={`Approve ${selectedCount} ${selectedCount === 1 ? 'entry' : 'entries'}? Your own entries are refused. Each entry is checked against the version you see; a changed one is refused and left for you.`}
+        confirmLabel="Approve"
+        variant="info"
+        pending={bulkPending}
+        onConfirm={() => void runBulkApprove()}
+        onCancel={() => setBulkConfirmOpen(false)}
+      />
     </div>
   );
 }

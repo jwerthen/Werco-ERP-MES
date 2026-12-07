@@ -119,6 +119,16 @@ jobs:
         working-directory: ./backend
         run: python -m scripts.verify_audit_deadlock_postgres
 
+      # Labor AI closes a forgotten clock through the same writer as a supervisor's
+      # set-clock-out, taking its row locks SKIP LOCKED: a person holding the row must make
+      # Labor AI skip at once (never wait, never deadlock), a person arriving second must get
+      # a clean stale 409 (never 40P01), and the settings PUT must serialize against an
+      # action in flight. SQLite has no row locks. Runs in its own scratch database; kept
+      # last among the verifiers so a failure here cannot skip the older proofs.
+      - name: Verify Labor AI and supervisor clock-out lock order on PostgreSQL
+        working-directory: ./backend
+        run: python -m scripts.verify_labor_ai_lock_order_postgres
+
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:

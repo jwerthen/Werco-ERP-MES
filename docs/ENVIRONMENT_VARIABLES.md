@@ -525,7 +525,7 @@ variables to claim physical verification or bypass the explicit observation work
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `WORKER_CRON_JOBS` | No | all | Which scheduled jobs the worker registers. Unset or `all` → every cron (15 of them). `none` → no crons; the worker still drains enqueue-driven jobs (notifications, webhooks, labels, completion signals, Hank PDF intake). A comma-separated list of job names arms **exactly** those (allowlist). A `-` prefix **excludes** a job from the full set (denylist): `all,-run_mrp_review_job`. The two shapes may not be mixed. **An unrecognised name is a hard startup error, not a silent skip — a negated one included.** `none` is the correct value for a first-ever boot — several crons write or email in bulk on their first run. Full syntax below |
+| `WORKER_CRON_JOBS` | No | all | Which scheduled jobs the worker registers. Unset or `all` → every cron (18 of them; the three Labor AI crons were added 2026-12-05). `none` → no crons; the worker still drains enqueue-driven jobs (notifications, webhooks, labels, completion signals, Hank PDF intake). A comma-separated list of job names arms **exactly** those (allowlist). A `-` prefix **excludes** a job from the full set (denylist): `all,-run_mrp_review_job`. The two shapes may not be mixed. **An unrecognised name is a hard startup error, not a silent skip — a negated one included.** `none` is the correct value for a first-ever boot — several crons write or email in bulk on their first run. Full syntax below |
 | `TZ` | No | UTC | Container timezone. **Does not move any cron**: since 2026-11-23 `WorkerSettings.timezone` pins arq's cron zone to America/Chicago in code (`app.core.worker_schedule.SHOP_TIMEZONE`), so `hour=6` fires at 06:00 Central, daylight saving included, whatever `TZ` is. `TZ` affects only log timestamps and other local-time reads in the process |
 
 #### `WORKER_CRON_JOBS` syntax
@@ -591,6 +591,15 @@ crons fire on **shop time (America/Chicago), pinned in code**, so the 06:00 MRP 
 Central whatever `TZ` is. Admin Settings → System Health (`GET /admin/system-health`) shows which
 crons the running worker armed under the current value. See `docs/WORKER_DEPLOYMENT_RUNBOOK.md` §6.4 for the full procedure and what
 MRP does and does not still do with the cron off.
+
+**Labor AI (migration `137`, 2026-12-05) adds three crons and no environment variable.** On an
+allowlist, append `labor_ai_sweep_job` (every 15 minutes, at :02 / :17 / :32 / :47),
+`learn_labor_standards_job` (01:45) and `labor_ai_daily_summary_job` (06:20) only after the
+worker's startup log shows the new build knows them — the old build treats them as unknown names and
+refuses to start. Take them out again **before** rolling the worker back. Their behavior is governed
+by the per-company Labor AI settings in the database (Admin → Labor AI), not by configuration, and
+they make no Anthropic call, so `allow_ai_egress` does not affect them. See
+`docs/DEPLOYMENT_RUNBOOK.md` → Labor AI and `docs/LABOR_AI.md`.
 
 The worker also needs the API's `DATABASE_URL`, `SECRET_KEY`, `REFRESH_TOKEN_SECRET_KEY`,
 `REDIS_URL`, `SMTP_*`, `SENTRY_DSN`, `FRONTEND_BASE_URL` (notification email deep links),

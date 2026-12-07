@@ -74,6 +74,7 @@ from .inventory_combine import InventoryCombine
 from .job import Job, JobPriority, JobStatus
 from .job_costing import CostEntry, CostEntrySource, CostEntryType, JobCost, JobCostStatus
 from .kiosk_station import KioskStation
+from .labor_ai import LaborAiDecision, LaborAiSettings, LaborAiState, LaborTimeStandard
 from .laser_nest import LaserNest, LaserNestPackage
 from .maintenance import (
     MaintenanceAsset,
@@ -280,6 +281,10 @@ __all__ = [
     "WorkOrderStatus",
     "WorkOrderOperation",
     "OperationStatus",
+    "LaborAiDecision",
+    "LaborAiSettings",
+    "LaborAiState",
+    "LaborTimeStandard",
     "LaserNest",
     "LaserNestPackage",
     "WorkOrderBlocker",
