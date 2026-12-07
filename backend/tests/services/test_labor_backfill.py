@@ -194,7 +194,7 @@ def test_the_dec3_pattern_is_approvable_and_says_why(db_session, h):
         assert a.evidence == {"backfill_signal": "laser_instant"}
         assert a.action_due_at == entry.clock_out + timedelta(hours=24)
     first = result[entries[0].id].explanation
-    assert first == "Recorded after the work (1 sheet in 0 min); approved, not used for learning."
+    assert first == "Recorded after the work (1 sheet in 0 min); approvable by the rules, not used for learning."
     assert result[entries[3].id].explanation.startswith("Recorded after the work (3 sheets in 1 min)")
 
 
@@ -254,6 +254,51 @@ def test_deburr_and_chain_through_the_assessment(db_session, h):
     for entry in chain:
         assert result[entry.id].reasons == ("backfill_detected",)
         assert result[entry.id].evidence == {"backfill_signal": "quick_chain"}
+
+
+def _learned_part(db, h):
+    """A part learned at 0.1 h/piece over six operator-closed jobs."""
+    weld = h.work_center()
+    part = h.part()
+    for i in range(6):
+        h.job(weld, h.user(), START - timedelta(days=5 + i), 1.0, qty=10, part=part)
+    db.commit()
+    learn_company(db, 1, now=NOW, trigger="test")
+    return weld, part
+
+
+def _closed_on_part(h, weld, part, start, hours, pieces):
+    user = h.user()
+    wo = h.work_order(part, qty=pieces, status=WorkOrderStatus.IN_PROGRESS)
+    op = h.operation(wo, weld, qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+    return h.entry(user, op, start, hours, produced=pieces, clock_out_source="operator")
+
+
+def test_only_a_quick_far_below_entry_is_approvable_as_backfill(db_session, h):
+    """Review fix: the relative signal has no duration cap, so it must not let a long or
+    self-contradictory record skip the long-entry rule and the veto. Only a QUICK one (under
+    2 min of clock) is approved by the backfill rule; the rest go through the normal rules
+    and still stay out of learning."""
+    weld, part = _learned_part(db_session, h)
+    start = datetime(2026, 12, 2, 13, 0)  # inside the day shift
+    overnight = _closed_on_part(h, weld, part, start - timedelta(hours=1), 14.0, 5000)
+    miscount = _closed_on_part(h, weld, part, start, 3.0, 500)
+    tapped = _closed_on_part(h, weld, part, start, 1 / 60, 10)
+    db_session.commit()
+    result = _assess(db_session, [overnight, miscount, tapped], now=start + timedelta(days=2))
+    assert result[overnight.id].verdict == "needs_review" and result[overnight.id].reasons == ("long_entry",)
+    assert result[miscount.id].verdict == "needs_review" and result[miscount.id].reasons == ("outside_history",)
+    a = result[tapped.id]
+    assert a.verdict == "auto_approvable" and a.reasons == ("backfill_detected",)
+    assert a.evidence == {"backfill_signal": "far_below_learned"}
+    # The long one is still left out of learning once its operation completes.
+    miscount.operation.status = OperationStatus.COMPLETE
+    miscount.operation.actual_end = miscount.clock_out
+    miscount.operation.quantity_complete = 500
+    miscount.operation.completed_by = miscount.user_id
+    db_session.commit()
+    learned = learn_company(db_session, 1, now=start + timedelta(days=2), trigger="test")
+    assert learned.rejected_by_reason.get("backfill_detected") == 1
 
 
 def test_a_desk_backfill_source_goes_through_the_normal_rules(db_session, h):

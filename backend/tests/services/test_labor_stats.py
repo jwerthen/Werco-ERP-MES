@@ -227,3 +227,25 @@ class TestSharedMachineTime:
         assert s.machine_share_hours(own, others) == pytest.approx(1.0 + 0.25)
         segments = s.shared_segments(own, others)
         assert [k for _a, _b, k in segments] == [1.0, pytest.approx(4.0)]
+
+    # Review fix (2026-12-07): sharing by sheets alone forces every overlapped nest onto the SAME
+    # per-sheet rate. With each nest's OWN learned rate (hours/sheet) the overlap is shared by
+    # EXPECTED MACHINE TIME (density x rate), so nest-to-nest differences survive (ruling A).
+    def test_nests_whose_rates_differ_ten_times_keep_their_own_rates(self):
+        slow = (T0, T0 + h(1), 1.0, 0.5)  # 1 sheet; this nest runs 30 min/sheet
+        fast = (T0, T0 + h(1), 10.0, 0.05)  # 10 sheets; this nest runs 3 min/sheet
+        slow_share = s.machine_share_hours({"u": [slow]}, {"u": [("fast", (fast[0], fast[1]), 10.0, 0.05)]})
+        fast_share = s.machine_share_hours({"u": [fast]}, {"u": [("slow", (slow[0], slow[1]), 1.0, 0.5)]})
+        assert slow_share == pytest.approx(0.5) and fast_share == pytest.approx(0.5)
+        assert slow_share / 1 == pytest.approx(0.5) and fast_share / 10 == pytest.approx(0.05)
+        # By sheets alone (no rates) both would read ~5.5 min/sheet -- the defect.
+        by_sheets = s.machine_share_hours({"u": [slow[:3]]}, {"u": [("fast", (T0, T0 + h(1)), 10.0)]})
+        assert by_sheets == pytest.approx(1 / 11)
+
+    def test_one_job_with_history_beside_one_without_splits_evenly(self):
+        own = {"u": [(T0, T0 + h(1), 1.0, 0.5)]}
+        others = {"u": [("new", (T0, T0 + h(1)), 10.0, None)]}
+        assert s.machine_share_hours(own, others) == pytest.approx(0.5)
+        assert s.machine_share_hours(
+            {"u": [(T0, T0 + h(1), 10.0, None)]}, {"u": [("old", (T0, T0 + h(1)), 1.0, 0.5)]}
+        ) == (pytest.approx(0.5))

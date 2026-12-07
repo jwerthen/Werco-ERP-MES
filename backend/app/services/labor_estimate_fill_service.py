@@ -32,7 +32,7 @@ from app.services.audit_service import AuditWriteError
 from app.services.labor_ai_audit import LaborAiAudit
 from app.services.labor_ai_settings_service import get_settings
 from app.services.labor_ai_types import OperationContext, ResolvedStandard
-from app.services.labor_samples import canonical_thickness, operation_contexts_for
+from app.services.labor_samples import canonical_thickness, operation_contexts_for, program_key
 from app.services.labor_standards_service import StandardsIndex, expected_hours
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size
 from app.services.work_order_state_service import TERMINAL_WO_STATUSES, operation_target_quantity
@@ -133,12 +133,23 @@ def _jobs(n: int) -> str:
     return f"{n} {'job' if n == 1 else 'jobs'}"
 
 
-def _basis(resolved: ResolvedStandard, ctx: Optional[OperationContext] = None) -> str:
+def _nest_has_history(index: StandardsIndex, ctx: Optional[OperationContext]) -> bool:
+    """Does the nest's OWN key have a stored row (it has run, but too little or too inconsistently
+    to pass the fill gate)?"""
+    key = program_key(ctx) if ctx is not None else None
+    return key is not None and index.get(key.kind, key.key_text) is not None
+
+
+def _basis(
+    resolved: ResolvedStandard, ctx: Optional[OperationContext] = None, *, nest_has_history: bool = False
+) -> str:
     """``estimate_basis``: which history the estimate came from, said honestly.
 
-    A laser nest that has never run is estimated from its sheet size at that laser (owner
-    ruling A, 2026-12-07: scheduling only, never judging), and the basis says so:
-    ``Estimated from A36 · 0.188 · 120 x 72 on Laser 2 (5 jobs) — this nest has not run yet``.
+    A laser nest without a usable history of its own is estimated from its sheet size at that
+    laser (owner ruling A, 2026-12-07: scheduling only, never judging), and the basis says why:
+    ``Estimated from A36 · 0.188 · 120 x 72 on Laser 2 (5 jobs) — this nest has not run yet``,
+    or ``… — too little consistent history on this nest`` when its own key exists but does not
+    pass the fill gate.
     """
     if resolved.key_kind == "laser_sheet_wc" and ctx is not None:
         sheet = " · ".join(
@@ -152,7 +163,8 @@ def _basis(resolved: ResolvedStandard, ctx: Optional[OperationContext] = None) -
         )
         where = ctx.work_center_name or (f"Work center {ctx.work_center_id}" if ctx.work_center_id else None)
         text = f"Estimated from {sheet}{f' on {where}' if where else ''} ({_jobs(resolved.n_jobs)})"
-        return f"{text} — this nest has not run yet"[:300]
+        why = "too little consistent history on this nest" if nest_has_history else "this nest has not run yet"
+        return f"{text} — {why}"[:300]
     return f"{resolved.label} ({_jobs(resolved.n_jobs)})"[:300]
 
 
@@ -170,6 +182,7 @@ def _write(
     triggered_by: Optional[int],
     now: datetime,
     ctx: Optional[OperationContext] = None,
+    nest_has_history: bool = False,
 ) -> str:
     """One operation in its own savepoint: ``'ok'``, ``'stale'`` or ``'audit'``."""
     old = {
@@ -177,7 +190,7 @@ def _write(
         "run_time_hours": op.run_time_hours,
         "estimate_source": op.estimate_source,
     }
-    basis = _basis(resolved, ctx)
+    basis = _basis(resolved, ctx, nest_has_history=nest_has_history)
     savepoint = db.begin_nested()
     try:
         op.setup_time_hours = values["setup_time_hours"]
@@ -279,6 +292,7 @@ def fill_operations(
             triggered_by=triggered_by,
             now=now,
             ctx=ctx,
+            nest_has_history=_nest_has_history(index, ctx),
         )
         if outcome == "ok":
             result.filled += 1
@@ -424,6 +438,7 @@ def refresh_operations(
             triggered_by=None,
             now=now,
             ctx=ctx,
+            nest_has_history=_nest_has_history(standards, ctx),
         )
         if outcome == "ok":
             result.refreshed += 1

@@ -315,19 +315,45 @@ def intervals_hours(pieces: Iterable[Interval]) -> float:
     return sum((e - s).total_seconds() for s, e in pieces if e > s) / 3600.0
 
 
-def _own_item(item: Sequence) -> Tuple[datetime, datetime, Optional[float]]:
-    """``(start, end)`` or ``(start, end, density)`` -> ``(start, end, density or None)``."""
-    return item[0], item[1], (item[2] if len(item) > 2 else None)
+def _own_item(item: Sequence) -> Tuple[datetime, datetime, Optional[float], Optional[float]]:
+    """``(start, end[, density[, rate]])`` -> ``(start, end, density or None, rate or None)``."""
+    return item[0], item[1], (item[2] if len(item) > 2 else None), (item[3] if len(item) > 3 else None)
 
 
-def _other_item(item: Sequence) -> Tuple[Hashable, datetime, datetime, Optional[float]]:
-    """``(job, (start, end))`` or ``(job, (start, end), density)`` -> flat, density or None."""
-    return item[0], item[1][0], item[1][1], (item[2] if len(item) > 2 else None)
+def _other_item(item: Sequence) -> Tuple[Hashable, datetime, datetime, Optional[float], Optional[float]]:
+    """``(job, (start, end)[, density[, rate]])`` -> flat, density / rate or None."""
+    return (
+        item[0],
+        item[1][0],
+        item[1][1],
+        (item[2] if len(item) > 2 else None),
+        (item[3] if len(item) > 3 else None),
+    )
 
 
 def known_density(density: Optional[float]) -> bool:
-    """A sheet density the share may weight by: positive and finite."""
+    """A sheet density (or a per-sheet rate) the share may weight by: positive and finite."""
     return density is not None and math.isfinite(density) and density > 0
+
+
+def _segment_divisor(
+    own: Tuple[Optional[float], Optional[float]], others: Sequence[Tuple[Optional[float], Optional[float]]]
+) -> float:
+    """``k`` of one segment for one person: ``(own + others) / own`` by expected machine time,
+    else by sheets, else the even split (see :func:`shared_segments`)."""
+    if not others:
+        return 1.0
+    jobs = [own, *others]
+    if not all(known_density(d) for d, _r in jobs):
+        return 1.0 + len(others)
+    rates = [known_density(r) for _d, r in jobs]
+    if all(rates):
+        weights = [float(d or 0) * float(r or 0) for d, r in jobs]
+    elif not any(rates):
+        weights = [float(d or 0) for d, _r in jobs]
+    else:  # one job has a learned rate and another has none: the two weights are not comparable
+        return 1.0 + len(others)
+    return sum(weights) / weights[0]
 
 
 def shared_segments(
@@ -343,17 +369,24 @@ def shared_segments(
 
     Owner rulings 2026-12-07: several laser nests open at once on one laser is routine, so a
     machine's time is SHARED among the jobs held open on it, never credited in full to each,
-    and shared IN PROPORTION TO THE SHEETS each job booked. An interval may carry a third
-    value, its entry's ``density`` (units booked on that entry per hour of that entry). When
-    the job's own covering interval and every other job open then carry a known density,
-    ``k = (own + others) / own`` -- a 1-sheet nest open beside a 10-sheet nest gets 1/11 of the
-    overlap, not half. When any of them is unknown (no density given, or nothing booked yet)
-    the segment falls back to the EVEN split, ``k = 1 + other jobs open``. With several people
-    covering a segment the smallest ``k`` wins: a person dedicated to the job makes it the
-    machine's only job.
+    and shared IN PROPORTION TO THE MACHINE TIME EACH JOB NEEDED. An interval may carry a third
+    value, its entry's ``density`` (units booked on that entry per hour of that entry), and a
+    fourth, ``rate``, the job's OWN learned hours per unit (its nest's history). Per segment:
+
+    * every job open then has a known density AND a known rate -> weighted by expected machine
+      time, ``density x rate`` -- a 2-sheet nest that runs 30 min/sheet beside a 20-sheet nest
+      that runs 1.5 min/sheet gets 2/3 of the overlap, so neither nest's own rate is dragged
+      toward the other's (ruling A);
+    * every job has a known density and NONE has a rate (no history anywhere) -> weighted by
+      sheets booked, ``k = (own + others) / own``;
+    * anything else (a density unknown, or one job with history beside one without, whose
+      weights are not comparable) -> the EVEN split, ``k = 1 + other jobs open``.
+
+    With several people covering a segment the smallest ``k`` wins: a person dedicated to the
+    job makes it the machine's only job.
     """
     own_items = {person: [_own_item(iv) for iv in ivs] for person, ivs in own.items()}
-    spans = [(s, e) for ivs in own_items.values() for s, e, _d in ivs if e > s]
+    spans = [(s, e) for ivs in own_items.values() for s, e, _d, _r in ivs if e > s]
     if not spans:
         return []
     lo = min(s for s, _ in spans)
@@ -363,7 +396,7 @@ def shared_segments(
         points.update((s, e))
     other_items = {person: [_other_item(item) for item in items] for person, items in others.items()}
     for person_others in other_items.values():
-        for _job, s, e, _d in person_others:
+        for _job, s, e, _d, _r in person_others:
             if e > lo and s < hi:
                 points.update((max(s, lo), min(e, hi)))
     ordered = sorted(points)
@@ -371,23 +404,24 @@ def shared_segments(
     for a, b in zip(ordered, ordered[1:]):
         divisors: List[float] = []
         for person, ivs in own_items.items():
-            covering = [d for s, e, d in ivs if s <= a and e >= b]
+            covering = [(d, r) for s, e, d, r in ivs if s <= a and e >= b]
             if not covering:
                 continue
-            open_jobs: Dict[Hashable, Optional[float]] = {}
-            for job, s, e, d in other_items.get(person, ()):
+            open_jobs: Dict[Hashable, Tuple[Optional[float], Optional[float]]] = {}
+            for job, s, e, d, r in other_items.get(person, ()):
                 if s <= a and e >= b:
                     prior = open_jobs.get(job)
-                    if job not in open_jobs or (known_density(d) and (not known_density(prior) or d > prior)):
-                        open_jobs[job] = d
-            known = [float(d) for d in covering if d is not None and known_density(d)]
-            own_density: Optional[float] = max(known) if known else None
-            densities = list(open_jobs.values())
-            if densities and own_density is not None and all(known_density(d) for d in densities):
-                total = own_density + sum(float(d) for d in densities if d is not None)
-                divisors.append(total / own_density)
-            else:
-                divisors.append(1.0 + len(densities))
+                    rate = r if known_density(r) else (prior[1] if prior is not None else None)
+                    if prior is None or (
+                        known_density(d) and (not known_density(prior[0]) or float(d or 0) > float(prior[0] or 0))
+                    ):
+                        open_jobs[job] = (d, rate)
+                    else:
+                        open_jobs[job] = (prior[0], rate)
+            known = [(float(d), r) for d, r in covering if d is not None and known_density(d)]
+            own_density: Optional[float] = max(d for d, _r in known) if known else None
+            own_rate = next((r for _d, r in covering if known_density(r)), None)
+            divisors.append(_segment_divisor((own_density, own_rate), list(open_jobs.values())))
         if divisors:
             segments.append((a, b, min(divisors)))
     return segments

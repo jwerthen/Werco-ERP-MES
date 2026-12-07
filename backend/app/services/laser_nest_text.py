@@ -191,12 +191,26 @@ def normalize_nest_descriptors(
 
 # The run-count / quantity tokens a CNC-file package's file name carries ("qty 5", "runs: 3",
 # "5x", "x5"). ``laser_nest_service._parse_filename`` reads the planned runs from them and
-# strips them out of the nest name; Labor AI strips the same tokens out of a file-stem nest key
-# so re-running one nest at a different quantity keeps one history. ONE definition for both.
+# strips them out of the nest name (``strip_run_count_tokens``, its historical spelling,
+# unchanged).
 _RUN_COUNT_TOKEN_RES = (
     re.compile(r"(?:runs?|qty|quantity|sheets?)\s*[:#-]?\s*\d{1,4}", re.IGNORECASE),
     re.compile(r"(?:^|\s)\d{1,4}\s*x(?:\s|$)", re.IGNORECASE),
     re.compile(r"(?:^|\s)x\s*\d{1,4}(?:\s|$)", re.IGNORECASE),
+)
+
+# Labor AI strips the same tokens out of a file-stem NEST KEY so one nest re-run at a different
+# quantity keeps one history -- but more narrowly than the nest name, because a wrong merge puts
+# two nests' run times on one key:
+# * bounded exactly as ``laser_nest_service._infer_planned_runs`` reads a run count, so a token
+#   glued to a word ("PANELqty5") is left alone -- the parser never read it as a count either;
+# * WITHOUT "sheet N": "JOB123 Sheet 1" and "JOB123 Sheet 2" are usually two nests of one job.
+# Known merge risk kept: "BRKT RUN 2" / "BRKT RUN 3" still share a key ("run N" is how the parser
+# reads a run count).
+_KEY_RUN_COUNT_TOKEN_RES = (
+    re.compile(r"(?<!\S)(?:runs?|qty|quantity)\s*[:#-]?\s*\d{1,4}(?!\S)", re.IGNORECASE),
+    re.compile(r"(?<!\S)\d{1,4}\s*x(?!\S)", re.IGNORECASE),
+    re.compile(r"(?<!\S)x\s*\d{1,4}(?!\S)", re.IGNORECASE),
 )
 
 
@@ -205,5 +219,16 @@ def strip_run_count_tokens(text: str) -> str:
     first, *rest = _RUN_COUNT_TOKEN_RES
     text = first.sub("", text)
     for pattern in rest:
+        text = pattern.sub(" ", text)
+    return " ".join(text.split())
+
+
+def strip_run_count_tokens_for_key(text: str) -> str:
+    """``text`` (separators already spaced) without the run-count tokens a nest KEY ignores.
+
+    Narrower than :func:`strip_run_count_tokens` (see ``_KEY_RUN_COUNT_TOKEN_RES``): bounded
+    tokens only, and "sheet N" is kept.
+    """
+    for pattern in _KEY_RUN_COUNT_TOKEN_RES:
         text = pattern.sub(" ", text)
     return " ".join(text.split())

@@ -581,6 +581,22 @@ class TestNestRulings:
         assert north.hours_per_unit == pytest.approx(1.0) and south.hours_per_unit == pytest.approx(2.0)
         assert north.label == "CNC 5555 · 304 SS · 0.25 · 144 x 60 on Laser North"
 
+    def test_a_key_strips_only_whole_run_count_tokens_and_keeps_sheet_n(self):
+        """Review fix: "Sheet 1" / "Sheet 2" are usually two nests of one job, and a token glued to
+        a word ("PANELqty5") is not a run count -- the CNC-file parser never reads it as one."""
+        assert cnc_file_key("JOB123 Sheet 1.nc") == "job123 sheet 1"
+        assert cnc_file_key("JOB123 Sheet 1.nc") != cnc_file_key("JOB123 Sheet 2.nc")
+        assert cnc_file_key("PANELqty5.nc") == "panelqty5"
+        assert cnc_file_key("Panel qty 5 runs 3 x2.nc") == "panel"
+
+    def test_an_inch_mark_is_one_spelling_but_never_inferred(self):
+        assert (
+            canonical_thickness('3/16"') == canonical_thickness("3/16 in") == canonical_thickness('0.1875"') == '0.188"'
+        )
+        assert canonical_thickness('1 1/4"') == '1.25"'
+        assert canonical_thickness('3/16"') != canonical_thickness("3/16")  # a bare value is not assumed to be inches
+        assert canonical_thickness("6 mm") == "6mm"
+
     def test_qty_token_stems_and_fractional_thickness_are_one_key(self, db_session, h):
         assert cnc_file_key("Bracket_qty5.nc") == cnc_file_key("BRACKET 12x.NC") == cnc_file_key("bracket-x3.dxf")
         assert cnc_file_key("Bracket_qty5.nc") == "bracket"

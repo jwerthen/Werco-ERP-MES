@@ -35,8 +35,10 @@ class ExplainContext:
     standard_label: Optional[str] = None
     n_jobs: Optional[int] = None
     typical_hours_per_unit: Optional[float] = None
-    # Units pooled over the standard's jobs (the "22 sheets" of "(3 jobs, 22 sheets)").
+    # Units pooled over the standard's jobs (the "22 sheets" of "(3 jobs, 22 sheets)") and the
+    # number of jobs that pool counts -- quoted together so the two can never disagree.
     total_units: Optional[float] = None
+    total_jobs: Optional[int] = None
     expected_hours: Optional[float] = None
     band_low_hours: Optional[float] = None
     band_high_hours: Optional[float] = None
@@ -114,6 +116,10 @@ def _math(ctx: ExplainContext) -> str:
 def _usual(ctx: ExplainContext) -> str:
     """``nest CNC 1234 usually runs 6.5 min/sheet (3 jobs, 22 sheets)`` -- the standard's math."""
     jobs = ctx.n_jobs if ctx.n_jobs is not None else 0
+    if ctx.total_units and ctx.total_jobs:
+        # The pooled totals cover every kept job; ``n_jobs`` after leave-one-out counts only the
+        # stored newest points, so the pool's own job count goes with its sheet total.
+        jobs = ctx.total_jobs
     tally = f"{jobs} {'job' if jobs == 1 else 'jobs'}"
     if ctx.total_units:
         tally += f", {fmt_count(ctx.total_units)} {_plural(ctx.unit, ctx.total_units)}"
@@ -149,7 +155,7 @@ def explain_outside_history(ctx: ExplainContext) -> str:
 def explain_backfill_detected(ctx: ExplainContext) -> str:
     return (
         f"Recorded after the work ({fmt_count(ctx.units)} {_plural(ctx.unit, ctx.units)} in "
-        f"{fmt_hours(ctx.hours)}); approved, not used for learning."
+        f"{fmt_hours(ctx.hours)}); approvable by the rules, not used for learning."
     )
 
 

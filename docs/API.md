@@ -8737,8 +8737,11 @@ when an Admin listed that work center as single-job (none by default).
 rather than timed (e.g. "4 sheets in 0 min" on a laser nest). Derived on read, never stored, and
 independent of the entry's `source`; the rules are in
 [LABOR_AI.md → Backfill detection](LABOR_AI.md#backfill-detection). `far_below_learned` needs the
-learned standards, so it appears only on rows Labor AI assessed (unapproved, closed); the other two
-are computed for every closed row. A detected entry its own operator closed reads
+learned standards, so it appears only on rows Labor AI assessed (unapproved, closed) and only for a
+quick entry (under 2 minutes of clock); the other two are computed for every closed row. A longer
+`far_below_learned` entry (e.g. 14 h with 5,000 pieces) is left out of learning but carries no badge
+and goes through every normal rule (`long_entry`, `outside_history`). A detected quick entry its own
+operator closed reads
 `labor_ai.reasons: ["backfill_detected"]` with verdict `auto_approvable` and is never learned from;
 one closed by someone else is `needs_review` with `not_operator_closed`. The `backfill` flag (a
 `source` `backfill` / `import` entry) is now informational like `overlap` — shown, not counted by

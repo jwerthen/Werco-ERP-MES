@@ -18,7 +18,7 @@ from app.services.labor_ai_assessment_service import assess_entries, effective_v
 from app.services.labor_ai_settings_service import default_settings
 from app.services.labor_ai_types import HARD_ANCHORS, Assessment
 from app.services.labor_samples import build_samples, load_learning_rows
-from app.services.labor_standards_service import learn_company
+from app.services.labor_standards_service import _PriorLookup, learn_company
 from app.services.production_calendar import ProductionCalendar, ShiftDef
 from tests.services.labor_ai_helpers import History
 
@@ -664,6 +664,72 @@ def test_overlapping_nests_are_judged_on_the_share_the_learner_stores(db_session
         assert samples[entry.operation_id] == pytest.approx(result[entry.id].evidence["judged_hours"], abs=1e-4)
 
 
+def test_overlapping_nests_with_ten_times_different_rates_keep_their_own_rates(db_session, h):
+    """Review fix (rulings A and C): nest 7001 runs 30 min/sheet, nest 7002 runs 3 min/sheet.
+    Held open together for 1 h -- 7001 cutting 1 sheet, 7002 cutting 10 -- the hour is shared by
+    each nest's EXPECTED machine time (30 min each), never by sheets booked (which would give
+    7001 5.5 min and send it to a person as "quicker than usual"). Both are approvable, and the
+    learner stores the same shares, so neither nest's own key is contaminated by the other."""
+    laser = h.work_center(kind="laser")
+    for i in range(3):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=1, nest={"cnc": "7001"})
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=10, nest={"cnc": "7002"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    slow = _overlap_closed(h, laser, None, user, start, 1.0, 1, nest={"cnc": "7001"})
+    fast = _overlap_closed(h, laser, None, user, start, 1.0, 10, nest={"cnc": "7002"})
+    now = SHIFT_END + timedelta(days=1)
+    result = _assess(db_session, [slow, fast], now=now)
+    for entry in (slow, fast):
+        a = result[entry.id]
+        assert a.verdict == "auto_approvable" and a.reasons == ("within_learned_band",), a
+        assert a.standard is not None and a.standard.key_kind == "laser_program"
+        assert a.evidence["judged_hours"] == pytest.approx(0.5, rel=0.01)
+    # The learner, with the previous learn's nest rates, stores the SAME shares.
+    for entry, sheets in ((slow, 1), (fast, 10)):
+        entry.operation.status = OperationStatus.COMPLETE
+        entry.operation.actual_end = entry.clock_out
+        entry.operation.quantity_complete = sheets
+        entry.operation.completed_by = user.id
+    db_session.flush()
+    rows = load_learning_rows(db_session, 1, now=now)
+    prior = _PriorLookup(db_session, 1, rows)
+    samples = {
+        smp.op_ids[0]: smp.machine_hours
+        for smp in build_samples(
+            rows, single_job_wc_ids=(), lower_band_per_unit=prior.lower_band, rate_per_unit=prior.nest_rate
+        ).samples
+    }
+    for entry in (slow, fast):
+        assert samples[entry.operation_id] == pytest.approx(result[entry.id].evidence["judged_hours"], abs=1e-4)
+
+
+def test_an_overlap_alone_never_makes_a_nest_look_quick(db_session, h):
+    """Ruling C: nest 7001 (30 min/sheet) clocked 40 min beside four never-run nests is shared
+    evenly (8 min). The low side is judged on its own unshared 40 min, so it is approvable; the
+    same 8 min with no overlap is far outside its history."""
+    laser = h.work_center(kind="laser")
+    for i in range(3):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=1, nest={"cnc": "7001"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    judged = _overlap_closed(h, laser, None, user, start, 40 / 60, 1, nest={"cnc": "7001"})
+    for cnc in ("7101", "7102", "7103", "7104"):
+        _overlap_closed(h, laser, None, user, start, 40 / 60, 1, nest={"cnc": cnc})
+    now = SHIFT_END + timedelta(days=1)
+    a = _assess(db_session, [judged], now=now)[judged.id]
+    assert a.verdict == "auto_approvable" and a.reasons == ("within_learned_band",), a
+    assert a.evidence["judged_hours"] == pytest.approx(8 / 60, rel=0.01)
+    assert a.explanation.startswith("40 min for 1 sheet = 40.0 min/sheet;")
+    alone = _overlap_closed(h, laser, None, h.user(), start, 8 / 60, 1, nest={"cnc": "7001"})
+    a = _assess(db_session, [alone], now=now)[alone.id]
+    assert a.verdict == "needs_review" and a.reasons == ("outside_history",), a
+
+
 def test_open_overlap_learned_duration_is_converted_to_wall_clock(db_session, h):
     """Two clocks opened together on a learned 2 h job: the learned share is reached after 4 h on
     the wall clock, so the suggestion is clock-in + 4 h -- never clock-in + 2 h, which would cut
@@ -680,6 +746,32 @@ def test_open_overlap_learned_duration_is_converted_to_wall_clock(db_session, h)
     assert a.expected_hours == pytest.approx(2.0, rel=0.05)
     wall = entries[0].clock_in + timedelta(hours=2 * a.expected_hours)
     assert abs((a.suggested_clock_out - wall).total_seconds()) <= 1
+
+
+def test_learned_setup_is_not_added_to_a_run_after_an_older_setup(db_session, h):
+    """Review fix: an operation's SETUP clocked two days before the judged RUN lies outside the
+    neighbour window, but the RUN is still not the operation's first entry, so the learned setup
+    is not added to its expectation (which could raise a false "quicker than usual")."""
+    weld = h.work_center()
+    part = h.part()
+    for i in range(3):
+        start = SHIFT_START - timedelta(days=10 + i)
+        user = h.user()
+        op = h.operation(h.work_order(part, qty=10), weld, number="10", qty=10, end=start + timedelta(hours=1.5),
+                         completed_by=user)  # fmt: skip
+        h.entry(user, op, start, 0.5, entry_type=TimeEntryType.SETUP, clock_out_source="operator")
+        h.entry(user, op, start + timedelta(hours=0.5), 1.0, produced=10, clock_out_source="operator")
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    wo = h.work_order(part, status=WorkOrderStatus.IN_PROGRESS, qty=10)
+    op = h.operation(wo, weld, number="10", qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+    h.entry(user, op, SHIFT_START - timedelta(days=2), 0.5, entry_type=TimeEntryType.SETUP, clock_out_source="operator")
+    run = h.entry(user, op, SHIFT_START + timedelta(hours=1), 1.0, produced=10, clock_out_source="operator")
+    db_session.commit()
+    a = _assess(db_session, [run], now=SHIFT_END + timedelta(days=1))[run.id]
+    assert a.reasons == ("within_learned_band",), a
+    assert a.expected_hours == pytest.approx(1.0, rel=0.05)
 
 
 def test_c5_long_entry_and_c6_long_zero_pieces(db_session, h):

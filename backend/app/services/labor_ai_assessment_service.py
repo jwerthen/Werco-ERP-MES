@@ -61,6 +61,7 @@ from app.services.labor_review_service import (
 )
 from app.services.labor_samples import (
     BATCH_GAP_MINUTES,
+    CHUNK,
     SET_CLOCK_OUT_ACTIONS,
     WORK_CENTER_P90_MIN_ENTRIES,
     EntryRow,
@@ -71,12 +72,13 @@ from app.services.labor_samples import (
     effective_intervals,
     entry_density,
     handoff_successor,
+    is_quick_entry,
     normalize_cnc,
     operation_key,
     work_center_key,
 )
 from app.services.labor_shift import NO_SHIFT_IDLE_HOURS, entry_shift_end, entry_shift_name
-from app.services.labor_standards_service import StandardsIndex, expected_hours
+from app.services.labor_standards_service import NEST_KINDS, StandardsIndex, expected_hours
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
 from app.services.production_calendar import ProductionCalendar
 from app.services.work_order_state_service import TERMINAL_WO_STATUSES, operation_target_quantity
@@ -176,6 +178,10 @@ class _Bundle:
     contexts: Dict[int, OperationContext] = field(default_factory=dict)
     # entry id -> backfill signal (ruling B, derived on read; see ``labor_samples.backfill_signal``).
     backfill: Dict[int, str] = field(default_factory=dict)
+    # operation id -> its earliest clock-in over ALL time (full mode), so "the operation's first
+    # entry" is not decided from the neighbour window alone.
+    op_first_clock_in: Dict[int, datetime] = field(default_factory=dict)
+    rate_cache: Dict[Tuple[int, Optional[int]], Optional[float]] = field(default_factory=dict)
     eff_cache: Dict[int, Dict[int, List[Tuple[datetime, datetime]]]] = field(default_factory=dict)
 
 
@@ -250,6 +256,20 @@ def _load_neighbours(db: Session, company_id: int, entries: Sequence[TimeEntry])
             ).where(te.company_id == company_id, or_(*clauses))
         ).all()
     )
+
+
+def _load_op_first_clock_in(db: Session, company_id: int, op_ids: Iterable[Optional[int]]) -> Dict[int, datetime]:
+    """Each operation's earliest clock-in over all time (tenant-scoped; one grouped query per chunk)."""
+    ids = sorted({op_id for op_id in op_ids if op_id is not None})
+    result: Dict[int, datetime] = {}
+    for i in range(0, len(ids), CHUNK):
+        rows = db.execute(
+            select(TimeEntry.operation_id, func.min(TimeEntry.clock_in))
+            .where(TimeEntry.company_id == company_id, TimeEntry.operation_id.in_(ids[i : i + CHUNK]))
+            .group_by(TimeEntry.operation_id)
+        ).all()
+        result.update({row[0]: row[1] for row in rows if row[0] is not None and row[1] is not None})
+    return result
 
 
 def _load_ops(db: Session, company_id: int, wo_ids: Iterable[int], op_ids: Iterable[int]) -> Dict[int, _OpInfo]:
@@ -393,6 +413,20 @@ def _context(entry: TimeEntry, info: Optional[_OpInfo], siblings, wc_name: Optio
     )
 
 
+def _nest_context(info: _OpInfo, work_center_id: Optional[int]) -> OperationContext:
+    """A laser nest operation's context at ``work_center_id`` -- enough to resolve its OWN nest key."""
+    return OperationContext(
+        work_center_id=work_center_id,
+        is_laser=True,
+        cnc_number=normalize_cnc(info.cnc_number),
+        cnc_file_key=cnc_file_key(info.cnc_file_name),
+        material=normalize_material(info.material),
+        thickness=normalize_thickness(info.thickness),
+        sheet_size=normalize_sheet_size(info.sheet_size),
+        operation_id=info.id,
+    )
+
+
 # --------------------------------------------------------------------------------------
 # Small evidence helpers
 # --------------------------------------------------------------------------------------
@@ -421,16 +455,37 @@ def _job(row: EntryRow) -> Any:
     return row.operation_id if row.operation_id is not None else ("entry", row.id)
 
 
+def _nest_rate(b: _Bundle, operation_id: Optional[int], work_center_id: Optional[int]) -> Optional[float]:
+    """Hours per sheet of the operation's OWN nest at that laser (veto gate, leave-one-out), or None.
+
+    The weight a shared machine segment uses together with the sheet density, exactly as the
+    learner's ``_PriorLookup.nest_rate`` (owner ruling A): only a nest key, never a sheet row.
+    """
+    if operation_id is None:
+        return None
+    info = b.ops.get(operation_id)
+    if info is None or not info.has_nest:
+        return None
+    key = (operation_id, work_center_id)
+    if key not in b.rate_cache:
+        resolved = b.standards.resolve(_nest_context(info, work_center_id), purpose="veto")
+        b.rate_cache[key] = (
+            resolved.hours_per_unit if resolved is not None and resolved.key_kind in NEST_KINDS else None
+        )
+    return b.rate_cache[key]
+
+
 def _machine_others(
     b: _Bundle, user_id: int, work_center_id: Optional[int], members: Set[Any], eff: Dict[int, List[Any]]
-) -> Dict[int, List[Tuple[Any, Tuple[datetime, datetime], Optional[float]]]]:
-    """The person's OTHER jobs at the same work center, as ``(job, piece, density)`` (the machine share).
+) -> Dict[int, List[Tuple[Any, Tuple[datetime, datetime], Optional[float], Optional[float]]]]:
+    """The person's OTHER jobs at the same work center, as ``(job, piece, density, rate)`` (the machine share).
 
-    The density (sheets booked per hour of the entry) weights the share exactly as the learner
-    does; a backfilled entry (ruling B) takes no share of a real clock it overlaps.
+    The density (sheets booked per hour of the entry) and the job's own nest rate weight the
+    share exactly as the learner does; a backfilled entry (ruling B) takes no share of a real
+    clock it overlaps.
     """
     others = [
-        (_job(row), piece, entry_density(row, eff.get(row.id, [])))
+        (_job(row), piece, entry_density(row, eff.get(row.id, [])), _nest_rate(b, row.operation_id, work_center_id))
         for row in b.by_user.get(user_id, [])
         if row.entry_type in LABOR_TYPE_VALUES
         and row.work_center_id == work_center_id
@@ -453,9 +508,10 @@ def _entry_hours(b: _Bundle, entry: TimeEntry, basis: str) -> float:
     """The entry's hours on the basis the learner stores for ``basis`` (owner ruling 2026-12-07).
 
     Person basis: its split-concurrent share of the person's time. Machine basis (laser kinds):
-    its share of the machine's time -- its own effective time divided evenly with any other job
-    the same person held open at the same work center at once. Without an overlap both are the
-    entry's own effective time.
+    its share of the machine's time -- its own effective time shared with any other job the same
+    person held open at the same work center at once, weighted exactly as the learner weights it
+    (each nest's expected machine time, else sheets, else evenly; ``labor_stats.shared_segments``).
+    Without an overlap both are the entry's own effective time.
     """
     eff = _effective(b, entry.user_id)
     own = eff.get(entry.id, [])
@@ -463,8 +519,9 @@ def _entry_hours(b: _Bundle, entry: TimeEntry, basis: str) -> float:
         if entry.operation_id is None:
             return stats.intervals_hours(own)
         density = entry_density(_own_row(b, entry), own)
+        rate = _nest_rate(b, entry.operation_id, entry.work_center_id)
         others = _machine_others(b, entry.user_id, entry.work_center_id, {entry.operation_id}, eff)
-        return stats.machine_share_hours({entry.user_id: [(s, e, density) for s, e in own]}, others)
+        return stats.machine_share_hours({entry.user_id: [(s, e, density, rate) for s, e in own]}, others)
     shares = stats.split_concurrent(
         (entry_id, piece)
         for entry_id, pieces in eff.items()
@@ -534,6 +591,15 @@ class _Judgement:
     units: float
     # Wall-clock hours of THIS entry per judged hour (turns a band edge into a clock-out).
     wall_per_hour: float
+    # The entry's own effective time before any sharing (== ``hours`` with no overlap). The LOW
+    # side is judged on this (owner ruling C): a share is an attribution of concurrent time, so
+    # "quicker than usual" or a low veto is raised only when even the unshared time is low --
+    # an overlap can never by itself put an entry in front of a person. The high side stays on
+    # the share, which is never more than the unshared time.
+    full_hours: float = 0.0
+
+    def low_side_hours(self) -> float:
+        return max(self.hours, self.full_hours)
 
 
 def _judgement(b: _Bundle, entry: TimeEntry, purpose: str, pieces: float) -> Optional[_Judgement]:
@@ -557,8 +623,16 @@ def _judgement(b: _Bundle, entry: TimeEntry, purpose: str, pieces: float) -> Opt
     if expected is None or expected <= 0:
         return None
     hours = _entry_hours(b, entry, standard.basis)
+    full = stats.intervals_hours(_effective(b, entry.user_id).get(entry.id, []))
     overlapped = bool(_overlap_partners(b, entry))
-    return _Judgement(standard, expected, hours, pieces, duration / hours if (overlapped and hours > 0) else 1.0)
+    return _Judgement(
+        standard,
+        expected,
+        hours,
+        pieces,
+        duration / hours if (overlapped and hours > 0) else 1.0,
+        full_hours=full,
+    )
 
 
 def _later_entries(b: _Bundle, entry: TimeEntry) -> List[EntryRow]:
@@ -631,6 +705,15 @@ def _open_units(entry: TimeEntry) -> float:
 
 
 def _include_setup(b: _Bundle, entry: TimeEntry) -> bool:
+    """Is ``entry`` its operation's FIRST entry (the one that carried the setup)?
+
+    The neighbour window reaches back only a day before the judged clock-in, so the
+    operation's earliest clock-in over all time (full mode) is checked first: a SETUP entry two
+    days earlier still makes this a later entry.
+    """
+    first = b.op_first_clock_in.get(entry.operation_id or -1)
+    if first is not None and first < entry.clock_in:
+        return False
     for other in b.by_op.get(entry.operation_id or -1, []):
         if other.id != entry.id and (other.clock_in, other.id) < (entry.clock_in, entry.id):
             return False
@@ -826,6 +909,7 @@ def _explain_ctx(
         n_jobs=standard.n_jobs if standard is not None else None,
         typical_hours_per_unit=standard.hours_per_unit if standard is not None else None,
         total_units=standard.units_total if standard is not None else None,
+        total_jobs=standard.totals_jobs if standard is not None else None,
         expected_hours=expected,
         band_low_hours=band[0] if band else None,
         band_high_hours=band[1] if band else None,
@@ -936,9 +1020,13 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
     # C3b (owner ruling B, 2026-12-07): work recorded after the fact -- detected automatically,
     # never by a person. Its clock time is not real, so no learned band, veto or overlap check
     # applies; it is approved by the rules when its own operator closed it, and the learner
-    # never learns from it. Never needs_review on this account.
+    # never learns from it. Never needs_review on this account. ONLY a quick entry (under
+    # BACKFILL_QUICK_MINUTES of clock) short-circuits here: a longer clock flagged
+    # ``far_below_learned`` (e.g. 14 h for 5000 pieces) is real clock time with a suspicious
+    # count, so it stays out of learning but goes through C4-C9 below like any entry -- the
+    # long-entry rule and the veto still see it.
     signal = b.backfill.get(entry.id)
-    if signal is not None:
+    if signal is not None and is_quick_entry(entry):
         source = classify_close_source(_entry_row(entry), _op_row(entry), supervisor_hit=entry.id in b.supervisor_hits)
         if source not in ("operator", "own_completion"):
             return review(["not_operator_closed"], explain={"hours": duration})
@@ -1019,7 +1107,7 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
     veto_j = _judgement(b, entry, "veto", pieces)
     if veto_j is not None:
         veto, expected, hours = veto_j.standard, veto_j.expected, veto_j.hours
-        if hours < expected / VETO_FACTOR or hours > expected * VETO_FACTOR:
+        if veto_j.low_side_hours() < expected / VETO_FACTOR or hours > expected * VETO_FACTOR:
             return review(
                 ["outside_history"],
                 standard=veto,
@@ -1046,7 +1134,7 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
         low, high = expected / factor, expected * factor
         evidence = _evidence(entry, standard=learned, expected=expected, shift_end=shift_end, units=units, hours=hours)
         ectx = {"hours": hours, "standard": learned, "expected": expected, "units": units, "band": (low, high)}
-        if hours < low:
+        if judged.low_side_hours() < low:
             return review(
                 ["below_learned_band"],
                 standard=learned,
@@ -1072,6 +1160,10 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
                 explain={**ectx, "suggested": suggested},
                 evidence=evidence,
             )
+        if hours < low:
+            # Shared time below the band while the entry's own clock is within it: the overlap,
+            # not the work, made it look quick. The explanation quotes the unshared time.
+            ectx["hours"] = judged.low_side_hours()
         candidate = Assessment(
             verdict="auto_approvable",
             reasons=("within_learned_band",),
@@ -1486,7 +1578,15 @@ def assess_entries(
         wc_name = entry.work_center.name if getattr(entry, "work_center", None) is not None else None
         contexts[entry.id] = _context(entry, info, siblings.get(entry.work_order_id or -1, ()), wc_name)
     if standards is None:
-        standards = StandardsIndex.for_contexts(db, company_id, contexts.values())
+        # Plus every neighbouring laser nest's own key at the work center it ran on: a shared
+        # machine segment is weighted by each job's expected machine time (ruling A).
+        nest_contexts: Dict[Tuple[int, Optional[int]], OperationContext] = {}
+        for rows in by_user.values():
+            for r in rows:
+                info = ops.get(r.operation_id) if r.operation_id is not None else None
+                if info is not None and info.has_nest:
+                    nest_contexts.setdefault((info.id, r.work_center_id), _nest_context(info, r.work_center_id))
+        standards = StandardsIndex.for_contexts(db, company_id, [*contexts.values(), *nest_contexts.values()])
 
     bundle = _Bundle(
         company_id=company_id,
@@ -1510,6 +1610,7 @@ def assess_entries(
     )
     if mode == "full":
         bundle.backfill = detect_backfill(bundle)
+        bundle.op_first_clock_in = _load_op_first_clock_in(db, company_id, (e.operation_id for e in todo))
 
     for entry in todo:
         # R2 deleted work order. (R3, the forced review of a source=backfill / import entry, is

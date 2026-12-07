@@ -404,3 +404,25 @@ class TestNeverRunNest:
         # A second pass with nothing new writes nothing.
         again = fill_service.refresh_operations(db_session, 1, [op], standards=index, now=NOW)
         assert again.refreshed == 0
+
+    def test_a_nest_with_too_little_consistent_history_is_labelled_so(self, db_session, h):
+        """Review fix: the sheet-row label "this nest has not run yet" is false for a nest whose own
+        key exists but fails the fill gate (inconsistent with n < 4); it says so instead."""
+        laser = h.work_center("laser", name="Laser East")
+        self._sheet_history(h, db_session, laser)
+        h.job(laser, h.user(), PAST - timedelta(days=5), 1.0, qty=2, nest={"cnc": "8199"})
+        db_session.commit()
+        learn_company(db_session, 1, now=NOW, trigger="test")
+        op = _open_nest_op(h, laser, cnc="8199", runs=4)
+        db_session.commit()
+        index = StandardsIndex.load_all(db_session, 1)
+        ctx = operation_context_for(db_session, 1, op)
+        assert fill_service._nest_has_history(index, ctx)
+        sheet = next(r for r in index.chain(ctx) if r.key_kind == "laser_sheet_wc")
+        assert fill_service._basis(sheet, ctx, nest_has_history=True).endswith(
+            "— too little consistent history on this nest"
+        )
+        assert fill_service._basis(sheet, ctx).endswith("— this nest has not run yet")
+        never = _open_nest_op(h, laser, cnc="8188", runs=4)
+        db_session.commit()
+        assert not fill_service._nest_has_history(index, operation_context_for(db_session, 1, never))

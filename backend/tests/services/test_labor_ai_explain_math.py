@@ -54,4 +54,12 @@ def test_concurrent_batch_counts_this_job_too():
 
 def test_backfill_detected_text():
     text = explain(["backfill_detected"], _ctx(hours=0.0, units=4))
-    assert text == "Recorded after the work (4 sheets in 0 min); approved, not used for learning."
+    assert text == "Recorded after the work (4 sheets in 0 min); approvable by the rules, not used for learning."
+
+
+def test_the_sheet_total_is_quoted_with_its_own_job_count():
+    """Review fix: after leave-one-out ``n_jobs`` counts only the stored newest points while the
+    pooled total covers every kept job; the tally quotes the pool's own job count with it."""
+    text = explain(["within_learned_band"], _ctx(n_jobs=49, total_units=1200, total_jobs=60))
+    assert "(60 jobs, 1200 sheets)" in text and "49 jobs" not in text
+    assert "(3 jobs, 22 sheets)" in explain(["within_learned_band"], _ctx())  # no pooled job count: n_jobs

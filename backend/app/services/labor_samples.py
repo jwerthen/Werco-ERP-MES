@@ -57,7 +57,7 @@ from app.services.laser_nest_text import (
     normalize_material,
     normalize_sheet_size,
     normalize_thickness,
-    strip_run_count_tokens,
+    strip_run_count_tokens_for_key,
 )
 from app.services.production_calendar import ProductionCalendar
 
@@ -96,6 +96,7 @@ BACKFILL_CHAIN_MIN_OPERATIONS = 3
 BACKFILL_CHAIN_GAP = timedelta(minutes=10)
 # Thickness in a key is compared to the thousandth of an inch (3/16 = 0.1875 -> 0.188).
 THICKNESS_KEY_QUANTUM = Decimal("0.001")
+_INCH_MARK_RE = re.compile(r"^(?P<num>.+?)\s*(?:\"|″|in\.?|inch|inches)$", re.IGNORECASE)
 _FRACTION_RE = re.compile(r"^(?:(?P<whole>\d+)[ -]+)?(?P<num>\d+)\s*/\s*(?P<den>\d+)$")
 
 LABOR_TYPE_VALUES = (
@@ -225,7 +226,8 @@ def cnc_file_key(name: Optional[str]) -> Optional[str]:
 
     ``_`` / ``-`` read as spaces and the run-count tokens the CNC-file parser reads the planned
     runs from (``qty 5``, ``5x``, ``x5``, ``runs 3``) are dropped, so one nest re-run at a
-    different quantity keeps ONE history (``laser_nest_text.strip_run_count_tokens``).
+    different quantity keeps ONE history (``laser_nest_text.strip_run_count_tokens_for_key``:
+    whole tokens only, and ``sheet N`` is kept -- it usually names a different nest).
     """
     collapsed = _collapse(name)
     if not collapsed:
@@ -235,7 +237,7 @@ def cnc_file_key(name: Optional[str]) -> Optional[str]:
         return None
     stem = base.rsplit(".", 1)[0] if "." in base else base
     spaced = " ".join(re.sub(r"[_\-]+", " ", stem).split())
-    stem = (strip_run_count_tokens(spaced) or spaced).lower()
+    stem = (strip_run_count_tokens_for_key(spaced) or spaced).lower()
     return stem[:255] or None
 
 
@@ -260,15 +262,28 @@ def canonical_thickness(value: Optional[str]) -> Optional[str]:
     """``normalize_thickness``, then numerically canonical in key text only.
 
     ``0.250`` -> ``0.25``, and a fraction reads as its decimal to the thousandth, so ``3/16``,
-    ``0.1875`` and ``0.188`` are ONE key (``0.188``). A gauge or a value with a unit stays as
-    ``normalize_thickness`` spells it (no unit is inferred). The stored record is never touched.
+    ``0.1875`` and ``0.188`` are ONE key (``0.188``). An explicit inch mark is kept, spelled
+    ``"`` (``3/16"`` == ``0.1875 in`` == ``0.188"``), so it still keys apart from a bare value. A
+    gauge or any other unit stays as ``normalize_thickness`` spells it (no unit is inferred). The
+    stored record is never touched.
     """
     normalized = normalize_thickness(value)
     if normalized is None:
         return None
     number = _thickness_number(normalized)
-    if number is None:
-        return normalized
+    if number is not None:
+        return _thickness_text(number)
+    # An explicit inch mark (``3/16"``, ``0.1875 in``) is the SAME unit however it is spelled:
+    # canonical number + ``"``. It still keys apart from a bare ``0.188`` -- no unit is inferred.
+    marked = _INCH_MARK_RE.match(normalized)
+    if marked:
+        number = _thickness_number(marked.group("num").strip())
+        if number is not None:
+            return f'{_thickness_text(number)}"'
+    return normalized
+
+
+def _thickness_text(number: Decimal) -> str:
     return format(number.quantize(THICKNESS_KEY_QUANTUM, rounding=ROUND_HALF_UP).normalize(), "f")
 
 
@@ -906,6 +921,17 @@ def _entry_minutes(entry: Any) -> Optional[float]:
     return max(0.0, (entry.clock_out - entry.clock_in).total_seconds() / 60.0)
 
 
+def is_quick_entry(entry: Any) -> bool:
+    """A closed labor entry that booked pieces in under 2 minutes of clock time.
+
+    Every ``laser_instant`` and ``quick_chain`` entry is quick by construction; a
+    ``far_below_learned`` one may not be. Only a QUICK backfilled entry is approvable by the
+    backfill rule -- a longer one is real clock time with a suspicious count and goes through
+    the normal rules (``labor_ai_assessment_service`` C3b).
+    """
+    return _quick(entry)
+
+
 def _quick(entry: Any) -> bool:
     """A closed labor entry that booked pieces in under 2 minutes of clock time."""
     minutes = _entry_minutes(entry)
@@ -1041,12 +1067,16 @@ def build_samples(
     calendar: Optional[ProductionCalendar] = None,
     break_windows: Sequence[Any] = (),
     lower_band_per_unit: Optional[Callable[[EntryRow], Optional[float]]] = None,
+    rate_per_unit: Optional[Callable[[EntryRow], Optional[float]]] = None,
 ) -> SampleBuild:
     """Apply every rejection rule and return the learnable samples plus the rejection tally.
 
     ``lower_band_per_unit`` (entry -> the PREVIOUS learn's band low edge per unit for that
     entry's work) feeds the backfill detector's relative signal; without it the detector uses
-    its laser and quick-chain signals only.
+    its laser and quick-chain signals only. ``rate_per_unit`` (entry -> the PREVIOUS learn's
+    hours per sheet of that entry's OWN nest, laser nests only) weights a shared machine segment
+    by expected machine time (``labor_stats.shared_segments``); without it, or for a nest with
+    no history, the segment is shared by sheets booked or evenly.
     """
     now = rows.now
     single = frozenset(single_job_wc_ids)
@@ -1090,17 +1120,27 @@ def build_samples(
 
     # Sheets per hour booked on each entry: the weight its job carries in a shared machine segment.
     density: Dict[int, Optional[float]] = {e.id: entry_density(e, pieces.get(e.id, [])) for e in rows.entries}
+    # Hours per sheet of each laser entry's own nest (previous learn): with density, its expected
+    # machine time per hour -- what a shared segment is weighted by when every job open has one.
+    rate: Dict[int, Optional[float]] = {}
+    for entry in rows.entries:
+        op = rows.ops.get(entry.operation_id) if entry.operation_id is not None else None
+        rate[entry.id] = (
+            rate_per_unit(entry) if (rate_per_unit is not None and op is not None and op.has_nest) else None
+        )
 
     # Per person and work center: their labor pieces sorted by start (machine share, laser kinds).
-    at_machine: Dict[Tuple[int, Optional[int]], List[Tuple[datetime, datetime, Any, Optional[float]]]] = defaultdict(
-        list
-    )
+    at_machine: Dict[
+        Tuple[int, Optional[int]], List[Tuple[datetime, datetime, Any, Optional[float], Optional[float]]]
+    ] = defaultdict(list)
     for entry in rows.entries:
         if entry.id in backfilled:
             continue
         job = entry.operation_id if entry.operation_id is not None else ("entry", entry.id)
         for start, end in pieces.get(entry.id, []):
-            at_machine[(entry.user_id, entry.work_center_id)].append((start, end, job, density[entry.id]))
+            at_machine[(entry.user_id, entry.work_center_id)].append(
+                (start, end, job, density[entry.id], rate[entry.id])
+            )
     machine_starts: Dict[Tuple[int, Optional[int]], List[datetime]] = {}
     machine_longest: Dict[Tuple[int, Optional[int]], timedelta] = {}
     for key, items in at_machine.items():
@@ -1110,19 +1150,20 @@ def build_samples(
 
     def machine_hours(run_entries: Sequence[EntryRow], member_ops: Set[int]) -> float:
         """The run entries' machine time, shared with any other job the same people held open at
-        the same work center at once, in proportion to the sheets booked (``member_ops`` are the
-        job's own operations)."""
-        own: Dict[int, List[Tuple[datetime, datetime, Optional[float]]]] = defaultdict(list)
+        the same work center at once, in proportion to each job's expected machine time (or the
+        sheets booked; ``labor_stats.shared_segments``). ``member_ops`` are the job's own
+        operations."""
+        own: Dict[int, List[Tuple[datetime, datetime, Optional[float], Optional[float]]]] = defaultdict(list)
         places: Dict[int, Set[Optional[int]]] = defaultdict(set)
         for e in run_entries:
-            own[e.user_id].extend((s, t, density[e.id]) for s, t in pieces.get(e.id, []))
+            own[e.user_id].extend((s, t, density[e.id], rate[e.id]) for s, t in pieces.get(e.id, []))
             places[e.user_id].add(e.work_center_id)
         spans = [(p[0], p[1]) for ivs in own.values() for p in ivs]
         if not spans:
             return 0.0
         lo = min(s for s, _ in spans)
         hi = max(e for _, e in spans)
-        others: Dict[int, List[Tuple[Any, Interval, Optional[float]]]] = defaultdict(list)
+        others: Dict[int, List[Tuple[Any, Interval, Optional[float], Optional[float]]]] = defaultdict(list)
         for user, wcs in places.items():
             for wc in wcs:
                 key = (user, wc)
@@ -1132,9 +1173,9 @@ def build_samples(
                 floor = lo - machine_longest[key]
                 index = bisect_left(machine_starts[key], hi) - 1
                 while index >= 0 and items[index][0] >= floor:
-                    start, end, job, weight = items[index]
+                    start, end, job, weight, job_rate = items[index]
                     if end > lo and job not in member_ops:
-                        others[user].append((job, (start, end), weight))
+                        others[user].append((job, (start, end), weight, job_rate))
                     index -= 1
         return machine_share_hours(own, others)
 

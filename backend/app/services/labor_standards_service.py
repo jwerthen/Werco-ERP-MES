@@ -23,7 +23,7 @@ import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -557,32 +557,46 @@ def learn_company(
             release_lease(db, company_id, own_token)
 
 
-def _prior_band_lookup(db: Session, company_id: int, rows: LearningRows) -> Callable[[Any], Optional[float]]:
-    """``entry -> the PREVIOUS learn's band low edge per unit`` for that entry's exact work.
+class _PriorLookup:
+    """What the PREVIOUS learn says about an entry's exact work (veto gate, leave-one-out).
 
-    Feeds the backfill detector's relative signal (ruling B). It reads the standards as they
-    stood before this pass (the veto gate's key, leave-one-out), so a backfilled job that
-    slipped into the last learn cannot vouch for itself. One query; cached per operation.
+    ``lower_band`` (entry -> band low edge per unit) feeds the backfill detector's relative signal
+    (ruling B); ``nest_rate`` (entry -> its OWN nest's hours per sheet, laser nests only) weights a
+    shared machine segment by expected machine time (ruling A). It reads the standards as they
+    stood before this pass, so a job that slipped into the last learn cannot vouch for itself.
+    One query; cached per (operation, work center).
     """
-    prior = StandardsIndex.load_all(db, company_id)
-    if not len(prior):
-        return lambda entry: None
-    cache: Dict[Tuple[int, Optional[int]], Optional[float]] = {}
 
-    def lookup(entry: Any) -> Optional[float]:
-        op = rows.ops.get(entry.operation_id) if entry.operation_id is not None else None
+    def __init__(self, db: Session, company_id: int, rows: LearningRows):
+        self.rows = rows
+        self.prior = StandardsIndex.load_all(db, company_id)
+        self.cache: Dict[Tuple[int, Optional[int]], Optional[ResolvedStandard]] = {}
+
+    def _resolved(self, entry: Any) -> Optional[ResolvedStandard]:
+        if not len(self.prior):
+            return None
+        op = self.rows.ops.get(entry.operation_id) if entry.operation_id is not None else None
         if op is None:
             return None
         wc_id = entry.work_center_id if entry.work_center_id is not None else op.work_center_id
         cache_key = (op.id, wc_id)
-        if cache_key not in cache:
-            wc = rows.work_centers.get(wc_id) if wc_id is not None else None
-            ctx = context_from_row(op, wc_id, wc.name if wc else None, rows.sibling_numbers.get(op.work_order_id, ()))
-            resolved = prior.resolve(ctx, purpose="veto")
-            cache[cache_key] = resolved.band_low_per_unit if resolved is not None else None
-        return cache[cache_key]
+        if cache_key not in self.cache:
+            wc = self.rows.work_centers.get(wc_id) if wc_id is not None else None
+            ctx = context_from_row(
+                op, wc_id, wc.name if wc else None, self.rows.sibling_numbers.get(op.work_order_id, ())
+            )
+            self.cache[cache_key] = self.prior.resolve(ctx, purpose="veto")
+        return self.cache[cache_key]
 
-    return lookup
+    def lower_band(self, entry: Any) -> Optional[float]:
+        resolved = self._resolved(entry)
+        return resolved.band_low_per_unit if resolved is not None else None
+
+    def nest_rate(self, entry: Any) -> Optional[float]:
+        resolved = self._resolved(entry)
+        if resolved is None or resolved.key_kind not in NEST_KINDS:
+            return None
+        return resolved.hours_per_unit
 
 
 def _learn(db: Session, company_id: int, *, now: datetime, trigger: str, triggered_by: Optional[int]) -> LearnResult:
@@ -590,12 +604,14 @@ def _learn(db: Session, company_id: int, *, now: datetime, trigger: str, trigger
     rows = load_learning_rows(db, company_id, now=now)
     calendar = load_production_calendar(db, company_id)
     single = single_job_work_center_ids(db, company_id, settings)
+    prior = _PriorLookup(db, company_id, rows)
     build = build_samples(
         rows,
         single_job_wc_ids=single,
         calendar=calendar,
         break_windows=list(settings.learning_break_windows or ()),
-        lower_band_per_unit=_prior_band_lookup(db, company_id, rows),
+        lower_band_per_unit=prior.lower_band,
+        rate_per_unit=prior.nest_rate,
     )
     wc_names = {wc_id: wc.name for wc_id, wc in rows.work_centers.items()}
     values, params = compute_standards(build.samples, build.wc_entry_hours, build.wc_entry_ops, wc_names, now=now)
