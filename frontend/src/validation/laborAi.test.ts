@@ -18,7 +18,7 @@ const base: LaborAiSettingsResponse = {
   updated_by: null,
   updated_by_name: null,
   updated_at: null,
-  effective_single_job_work_centers: [{ id: 4, name: 'Laser One' }],
+  effective_single_job_work_centers: [],
   state: {
     last_learned_at: null,
     last_learn_summary: null,
@@ -30,9 +30,10 @@ const base: LaborAiSettingsResponse = {
 };
 
 describe('labor AI settings form', () => {
-  it('round-trips the server settings, with null = the default single-job list', () => {
+  it('round-trips the server settings, with null = the default (no single-job work center)', () => {
     const form = formFromSettings(base);
     expect(form.single_job_mode).toBe('default');
+    expect(form.single_job_work_center_ids).toEqual([]);
     expect(form.learning_break_windows).toEqual([{ start: '12:00', minutes: 30 }]);
     const body = settingsFromForm(form);
     expect(body.single_job_work_center_ids).toBeNull();

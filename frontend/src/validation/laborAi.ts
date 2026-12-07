@@ -7,7 +7,7 @@
  *
  * Form shape differs from the wire in two places, both converted by `settingsFromForm`:
  *   - single-job work centers carry a `mode`: `default` sends an explicit `null` (the server's
- *     derived default, every laser work center); `custom` sends the checked ids.
+ *     default: no single-job work center, owner ruling 2026-12-07); `custom` sends the checked ids.
  *   - break windows are edited as a local "HH:MM" start, sent as `start_minute`.
  */
 import { z } from 'zod';
@@ -53,7 +53,7 @@ export const laborAiSettingsSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['single_job_work_center_ids'],
-        message: 'Pick at least one work center, or use the default list',
+        message: 'Pick at least one work center, or use the default (none)',
       });
     }
   });

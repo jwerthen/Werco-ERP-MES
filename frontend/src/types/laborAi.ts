@@ -174,7 +174,7 @@ export interface LaborAiSettingsFields {
   fill_estimates: boolean;
   auto_approve: boolean;
   auto_close: boolean;
-  /** null = the derived default (every laser-group work center). */
+  /** null = the default: no single-job work center (owner ruling 2026-12-07). */
   single_job_work_center_ids: number[] | null;
   auto_close_grace_minutes: number;
   still_working_hold_minutes: number;
@@ -206,7 +206,7 @@ export interface LaborAiSettingsResponse extends LaborAiSettingsFields {
   updated_by: number | null;
   updated_by_name: string | null;
   updated_at: string | null;
-  /** The single-job work centers in force (the stored list, or the derived default). */
+  /** The single-job work centers in force (the stored list; empty under the default). */
   effective_single_job_work_centers: LaborAiWorkCenterRef[];
   state: LaborAiState;
   /** The worker cron names an Admin adds to WORKER_CRON_JOBS. */

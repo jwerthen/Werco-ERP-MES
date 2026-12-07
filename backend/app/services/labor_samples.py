@@ -6,17 +6,23 @@ writes. The rules are spec section 2.2-2.3:
 * an operation is learned from only when EVERY one of its labor entries is trustworthy;
   one bad entry drops the whole operation (dropping only the entry would leave the
   remaining labor covering all units, biasing the rate low);
-* concurrency is split per person (``person_run_hours``) and unioned per machine
-  (``machine_run_hours``); laser kinds use machine hours, part kinds person hours;
-* on a single-job work center the same operator's next clock-in ends the previous job
-  (handoff truncation), unless they kept working on it;
-* a batch (one person clocking into several jobs within minutes) is never attributed to
-  individual operations; a laser batch of one sheet spec is one sheet-level sample.
+* concurrency is split: per person (``person_hours``, the person's time divided evenly across
+  every job they held open at once) and per machine (``machine_hours``, laser kinds: the
+  machine's time, counted once however many people worked the job, divided evenly across the
+  jobs held open at that machine at once); laser kinds use machine hours, part kinds person hours;
+* on an Admin-listed single-job work center the same operator's next clock-in ends the previous
+  job (handoff truncation), unless they kept working on it. No work center is single-job by
+  default (owner ruling 2026-12-07);
+* overlapping clocks are LEARNED, never rejected (owner ruling 2026-12-07: several clocks open
+  at once is routine). A batch (one person clocking into several jobs within minutes) is learned
+  per operation on the split time, except a laser batch of one sheet spec, which is one
+  sheet-level sample.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -35,7 +41,14 @@ from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation
 from app.services.labor_ai_types import OperationContext, StandardKey
 from app.services.labor_review_service import LONG_ENTRY_HOURS
 from app.services.labor_shift import entry_shift_end, is_laser_work_center
-from app.services.labor_stats import interval_union_hours, median, quantile, split_concurrent, subtract_windows
+from app.services.labor_stats import (
+    interval_union_hours,
+    machine_share_hours,
+    median,
+    quantile,
+    split_concurrent,
+    subtract_windows,
+)
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
 from app.services.production_calendar import ProductionCalendar
 
@@ -846,6 +859,48 @@ def build_samples(
         intervals = [(e.id, piece) for e in user_entries for piece in pieces.get(e.id, [])]
         person_share.update(split_concurrent(intervals))
 
+    # Per person and work center: their labor pieces sorted by start (machine share, laser kinds).
+    at_machine: Dict[Tuple[int, Optional[int]], List[Tuple[datetime, datetime, Any]]] = defaultdict(list)
+    for entry in rows.entries:
+        job = entry.operation_id if entry.operation_id is not None else ("entry", entry.id)
+        for start, end in pieces.get(entry.id, []):
+            at_machine[(entry.user_id, entry.work_center_id)].append((start, end, job))
+    machine_starts: Dict[Tuple[int, Optional[int]], List[datetime]] = {}
+    machine_longest: Dict[Tuple[int, Optional[int]], timedelta] = {}
+    for key, items in at_machine.items():
+        items.sort(key=lambda item: (item[0], item[1]))
+        machine_starts[key] = [item[0] for item in items]
+        machine_longest[key] = max(item[1] - item[0] for item in items)
+
+    def machine_hours(run_entries: Sequence[EntryRow], member_ops: Set[int]) -> float:
+        """The run entries' machine time, shared evenly with any other job the same people held
+        open at the same work center at once (``member_ops`` are the job's own operations)."""
+        own: Dict[int, List[Interval]] = defaultdict(list)
+        places: Dict[int, Set[Optional[int]]] = defaultdict(set)
+        for e in run_entries:
+            own[e.user_id].extend(pieces.get(e.id, []))
+            places[e.user_id].add(e.work_center_id)
+        spans = [p for ivs in own.values() for p in ivs]
+        if not spans:
+            return 0.0
+        lo = min(s for s, _ in spans)
+        hi = max(e for _, e in spans)
+        others: Dict[int, List[Tuple[Any, Interval]]] = defaultdict(list)
+        for user, wcs in places.items():
+            for wc in wcs:
+                key = (user, wc)
+                items = at_machine.get(key)
+                if not items:
+                    continue
+                floor = lo - machine_longest[key]
+                index = bisect_left(machine_starts[key], hi) - 1
+                while index >= 0 and items[index][0] >= floor:
+                    start, end, job = items[index]
+                    if end > lo and job not in member_ops:
+                        others[user].append((job, (start, end)))
+                    index -= 1
+        return machine_share_hours(own, others)
+
     sources: Dict[int, Optional[str]] = {}
     for entry in rows.entries:
         op = rows.ops.get(entry.operation_id) if entry.operation_id is not None else None
@@ -943,10 +998,15 @@ def build_samples(
             return op.work_center_id
         return max(shares.items(), key=lambda kv: (kv[1], -(kv[0] or 0)))[0]
 
-    def hours_for(op_entries: Sequence[EntryRow]) -> Tuple[float, float, Optional[float]]:
+    def hours_for(
+        op_entries: Sequence[EntryRow], member_ops: Set[int], laser: bool
+    ) -> Tuple[float, float, Optional[float]]:
         run = [e for e in op_entries if e.entry_type == TimeEntryType.RUN.value]
         setup = [e for e in op_entries if e.entry_type == TimeEntryType.SETUP.value]
-        machine = interval_union_hours(p for e in run for p in pieces.get(e.id, []))
+        if laser:
+            machine = machine_hours(run, member_ops)
+        else:  # not read for part kinds (they learn person hours); kept as the plain union
+            machine = interval_union_hours(p for e in run for p in pieces.get(e.id, []))
         person = sum(person_share.get(e.id, 0.0) for e in run)
         setup_hours = interval_union_hours(p for e in setup for p in pieces.get(e.id, [])) if setup else None
         return machine, person, setup_hours
@@ -962,20 +1022,12 @@ def build_samples(
     for op_id, index in batch_of_op.items():
         batch_members[index].add(op_id)
 
-    individual_ok: Dict[int, bool] = {}
-    for op_id, op in rows.ops.items():
+    def add_individual(op_id: int) -> None:
+        op = rows.ops[op_id]
         entries = by_op.get(op_id, [])
-        reason = op_reason(op, entries) or op_level_reason(op, entries)
-        if reason:
-            build.rejected_by_reason[reason] += 1
-            individual_ok[op_id] = False
-            continue
-        individual_ok[op_id] = True
-        if op_id in batch_of_op:
-            continue  # decided below, with its batch
         wc_id = dominant_wc(op, entries)
         wc = rows.work_centers.get(wc_id) if wc_id is not None else None
-        machine, person, setup_hours = hours_for(entries)
+        machine, person, setup_hours = hours_for(entries, {op_id}, op.has_nest)
         build.samples.append(
             Sample(
                 op_ids=(op_id,),
@@ -990,6 +1042,19 @@ def build_samples(
                 n_entries=len(entries),
             )
         )
+
+    individual_ok: Dict[int, bool] = {}
+    for op_id, op in rows.ops.items():
+        entries = by_op.get(op_id, [])
+        reason = op_reason(op, entries) or op_level_reason(op, entries)
+        if reason:
+            build.rejected_by_reason[reason] += 1
+            individual_ok[op_id] = False
+            continue
+        individual_ok[op_id] = True
+        if op_id in batch_of_op:
+            continue  # decided below, with its batch
+        add_individual(op_id)
 
     for index, member_ids in batch_members.items():
         sample_ids = [op_id for op_id in member_ids if op_id in rows.ops]
@@ -1015,11 +1080,13 @@ def build_samples(
             and (normalize_material(members[0].material) or canonical_thickness(members[0].thickness))
         )
         if not same_spec:
-            for op_id in passing:
-                build.rejected_by_reason["concurrent_batch"] += 1
+            # Owner ruling 2026-12-07: a batch is routine, not a reason to learn nothing. Each
+            # member that passed is learned on its own share of the concurrent time.
+            for op_id in sorted(passing):
+                add_individual(op_id)
             continue
         member_entries = [e for op_id in passing for e in by_op.get(op_id, [])]
-        machine, person, setup_hours = hours_for(member_entries)
+        machine, person, setup_hours = hours_for(member_entries, set(passing), True)
         first = members[0]
         wc = rows.work_centers.get(batch_wc) if batch_wc is not None else None
         ctx = OperationContext(

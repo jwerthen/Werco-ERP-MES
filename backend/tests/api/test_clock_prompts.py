@@ -258,8 +258,9 @@ def test_open_on_closed_work(client, h):
     assert prompt["time_entry_id"] == entry.id
 
 
-def test_superseded_same_machine_on_a_single_job_work_center(client, h):
+def test_superseded_same_machine_on_a_single_job_work_center(client, h, db_session):
     laser = h.work_center(kind="laser", name="Laser 1")
+    settings(db_session, h, single_job_work_center_ids=[laser.id])  # an Admin's explicit list
     first, _, _, _, user = open_job(h, wc=laser)
     second, *_ = open_job(h, wc=laser, user=user, start=first.clock_in + timedelta(hours=1))
     at(second.clock_in + timedelta(minutes=45))
@@ -273,6 +274,21 @@ def test_superseded_same_machine_on_a_single_job_work_center(client, h):
     assert prompt["stale"] is True and prompt["severity"] == "warning"
     assert prompt["superseded_by"]["time_entry_id"] == second.id
     assert prompt["superseded_by"]["clock_in"] == "2026-12-01T15:00:00Z"
+
+
+def test_no_work_center_is_single_job_by_default(client, h):
+    """Owner ruling 2026-12-07: with no list saved, a laser is not single-job -- no flag on the job
+    (so no "clock out first?" pre-check on the floor) and no superseded prompt."""
+    laser = h.work_center(kind="laser", name="Laser 2")
+    first, _, _, _, user = open_job(h, wc=laser)
+    second, *_ = open_job(h, wc=laser, user=user, start=first.clock_in + timedelta(hours=1))
+    at(second.clock_in + timedelta(minutes=45))
+    body = client.get(MY_ACTIVE_JOB, headers=headers(user)).json()
+    assert {job["time_entry_id"]: job["single_job_work_center"] for job in body["active_jobs"]} == {
+        first.id: False,
+        second.id: False,
+    }
+    assert body["clock_prompts"] == []
 
 
 def test_longer_than_usual_carries_the_expected_minutes(client, h, db_session):

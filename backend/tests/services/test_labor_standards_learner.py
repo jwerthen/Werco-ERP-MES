@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from app.models.audit_log import AuditLog
-from app.models.labor_ai import LaborAiState, LaborTimeStandard
+from app.models.labor_ai import LaborAiSettings, LaborAiState, LaborTimeStandard
 from app.models.time_entry import TimeEntryType
 from app.models.user import UserRole
 from app.models.work_order import OperationStatus
@@ -220,7 +220,7 @@ class TestRejections:
         db_session.commit()
         assert _rejected(db_session) == {"estimated_close_person": 1}
 
-    def test_supervisor_handoff_correction_is_kept_on_a_single_job_work_center(self, db_session, h):
+    def _supervisor_handoff(self, db_session, h):
         laser = h.work_center("laser")
         user = h.user()
         wo1, wo2 = h.work_order(), h.work_order()
@@ -230,9 +230,20 @@ class TestRejections:
         h.nest(b, cnc="5678")
         h.entry(user, a, DAY, 1.0, clock_out_source="supervisor", produced=1)  # ends exactly at b's clock-in
         h.entry(user, b, DAY + timedelta(hours=1), 1.0, produced=1)
+        return laser
+
+    def test_supervisor_handoff_correction_is_kept_on_a_single_job_work_center(self, db_session, h):
+        laser = self._supervisor_handoff(db_session, h)
+        # An Admin's explicit list (owner ruling 2026-12-07: no work center is single-job by default).
+        db_session.add(LaborAiSettings(company_id=1, version=1, single_job_work_center_ids=[laser.id]))
         db_session.commit()
         result = learn_company(db_session, 1, now=NOW, trigger="test")
         assert result.rejected_by_reason == {} and result.samples == 2
+
+    def test_supervisor_correction_is_an_estimate_on_an_unlisted_laser(self, db_session, h):
+        self._supervisor_handoff(db_session, h)
+        db_session.commit()
+        assert _rejected(db_session) == {"estimated_close_person": 1}
 
     def test_completion_close_with_activity_elsewhere(self, db_session, h):
         wc = h.work_center()
@@ -373,7 +384,8 @@ class TestConcurrency:
         assert sheet.samples[0]["units"] == 4
         assert _std(db_session, "laser_program") == {}
 
-    def test_non_laser_batch_is_rejected(self, db_session, h):
+    def test_non_laser_batch_is_learned_on_split_person_time(self, db_session, h):
+        """Owner ruling 2026-12-07: a batch is routine -- each job is learned on its share."""
         wc = h.work_center()
         user = h.user()
         part = h.part()
@@ -383,7 +395,53 @@ class TestConcurrency:
             )
             h.entry(user, op, DAY + timedelta(minutes=i), 2.0, produced=1)
         db_session.commit()
-        assert _rejected(db_session) == {"concurrent_batch": 2}
+        build = build_samples(load_learning_rows(db_session, 1, now=NOW), single_job_wc_ids=())
+        assert build.rejected_by_reason == {}
+        assert len(build.samples) == 2
+        # 1 min alone + 119 min shared by two + 1 min alone: about an hour each, 2 h 1 min in all.
+        assert sum(s.person_hours for s in build.samples) == pytest.approx(2.0 + 1 / 60)
+        assert all(s.person_hours == pytest.approx(1.0 + 0.5 / 60) for s in build.samples)
+
+    def test_mixed_spec_laser_batch_is_learned_per_nest_on_shared_machine_time(self, db_session, h):
+        """Two nests of different sheet specs clocked in together and run for 2 h: no sheet-level
+        sample, but each nest is learned on half of the machine's 2 h -- never 2 h apiece."""
+        laser = h.work_center("laser")
+        user = h.user()
+        for i, (cnc, thickness) in enumerate((("3101", "0.25"), ("3102", "0.5"))):
+            op = h.operation(h.work_order(), laser, qty=1, end=DAY + timedelta(hours=2), completed_by=user)
+            h.nest(op, cnc=cnc, thickness=thickness)
+            h.entry(user, op, DAY, 2.0, produced=1)
+        db_session.commit()
+        build = build_samples(load_learning_rows(db_session, 1, now=NOW), single_job_wc_ids=())
+        assert build.rejected_by_reason == {}
+        assert sorted(s.machine_hours for s in build.samples) == pytest.approx([1.0, 1.0])
+        assert not any(s.batch for s in build.samples)
+
+    def test_overlapping_laser_nests_still_produce_standards(self, db_session, h):
+        """A shop where every laser clock overlaps another (staggered nests on one laser, no
+        single-job list) still learns: program and sheet keys exist, on shared machine time."""
+        laser = h.work_center("laser")
+        user = h.user()
+        for day in range(4):
+            start = DAY - timedelta(days=day)
+            # Nest A 0:00-2:00 and nest B 1:00-3:00 (staggered, not a batch): 1 h alone + 1 h shared.
+            for offset, cnc in ((0, "4101"), (1, "4102")):
+                op = h.operation(
+                    h.work_order(), laser, qty=1, end=start + timedelta(hours=offset + 2), completed_by=user
+                )
+                h.nest(op, cnc=cnc)
+                h.entry(user, op, start + timedelta(hours=offset), 2.0, produced=1)
+        db_session.commit()
+        result = learn_company(db_session, 1, now=NOW, trigger="test")
+        assert result.rejected_by_reason == {} and result.samples == 8
+        programs = _std(db_session, "laser_program")
+        assert {k.split("|")[0] for k in programs} == {"cnc=4101", "cnc=4102"}
+        assert all(row.n_jobs == 4 for row in programs.values())
+        # Machine time 3 h a day for two one-sheet nests: 1.5 h/sheet each, not 2 h.
+        for row in programs.values():
+            assert row.hours_per_unit == pytest.approx(1.5, rel=0.05)
+        sheet = _std(db_session, "laser_sheet_wc")[f"wc={laser.id}|mat=304 SS|th=0.25|sheet=144 x 60"]
+        assert sheet.n_jobs == 8
 
 
 # ---------------------------------------------------------------------------------------------

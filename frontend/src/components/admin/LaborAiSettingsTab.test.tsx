@@ -52,7 +52,7 @@ const settings = (overrides: Partial<LaborAiSettingsResponse> = {}): LaborAiSett
   updated_by: null,
   updated_by_name: null,
   updated_at: null,
-  effective_single_job_work_centers: [{ id: 4, name: 'Laser One' }],
+  effective_single_job_work_centers: [],
   state: {
     last_learned_at: null,
     last_learn_summary: null,
@@ -260,12 +260,26 @@ describe('LaborAiSettingsTab', () => {
     await waitFor(() => expect(beforeUnloadPrevented()).toBe(false));
   });
 
+  it('says the default is no single-job work center, lasers included', async () => {
+    renderTab();
+    const select = await screen.findByLabelText('Which machines run one job at a time');
+    expect(select).toHaveValue('default');
+    expect(screen.getByRole('option', { name: 'Default — none' })).toBeInTheDocument();
+    expect(screen.getByTestId('labor-ai-single-job-default')).toHaveTextContent(
+      'None. Operators can keep several clocks open at once on any machine, lasers included.'
+    );
+    expect(screen.queryByText(/every laser work center/)).not.toBeInTheDocument();
+  });
+
   it('chooses single-job work centers from the list', async () => {
     mockedApi.updateLaborAiSettings.mockResolvedValue(settings({ version: 4, single_job_work_center_ids: [4, 5] }));
     renderTab();
     fireEvent.change(await screen.findByLabelText('Which machines run one job at a time'), {
       target: { value: 'custom' },
     });
+    // Nothing is pre-checked: the default list is empty.
+    expect(await screen.findByLabelText('Laser One')).not.toBeChecked();
+    fireEvent.click(screen.getByLabelText('Laser One'));
     fireEvent.click(await screen.findByLabelText('Press Brake'));
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
     await waitFor(() =>

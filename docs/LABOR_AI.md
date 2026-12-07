@@ -28,6 +28,25 @@ Owner rulings of 2026-12-05 set the design:
 3. **Estimates fill blanks only.** A learned estimate never overwrites a value a person entered, and
    any later edit by a person makes the estimate theirs for good.
 
+Owner ruling of **2026-12-07**: *overlapping clocks are not an issue and are never on their own a
+reason to need a person.* Operators routinely hold several clocks open at once — several laser
+nests on one laser, a fitter on four fit-up jobs — so:
+
+- an overlap, an overlap on the same machine, or a concurrent batch no longer sends an entry to a
+  person: the closed-entry reasons `overlap`, `overlap_same_machine` and `concurrent_batch` are no
+  longer emitted (they stay in the vocabulary so older ledger rows still read), and an open clock in
+  a batch is judged like any other open clock;
+- an overlapping entry is checked against what it learned on the **same basis the learner uses** —
+  its share of the time, not its wall-clock length ([Approving labor](#approving-labor));
+- **no work center is single-job by default**; only an Admin's explicit list makes one
+  ([Single-job work centers](#single-job-work-centers));
+- the learner learns from overlapping and batched entries, laser nests included
+  ([What it learns, and from what](#what-it-learns-and-from-what)).
+
+Every other reason a person is needed is unchanged: a reviewer's own labor, Labor AI's own closes, a
+revoked approval, a deleted work order, a long entry, conflicting evidence, a **Still working**
+answer and the backlog guard.
+
 Code: `backend/app/services/labor_*.py` (`labor_ai_*`, `labor_stats`, `labor_samples`,
 `labor_shift`, `labor_standards_service`, `labor_estimate_fill_service`), `clock_prompt_service.py`,
 `jobs/labor_ai_jobs.py`, the router `api/endpoints/labor_ai.py`, migration `137_labor_ai`. API
@@ -48,7 +67,7 @@ laser nest backs it.
 
 | Operation | Key chain (first key with enough history wins) | Hours basis |
 |---|---|---|
-| Laser nest | **CNC program** (`laser_program`), or the nest **file** when there is no program number (`laser_file`; synthetic `nest-p001` split names are ignored) → **sheet + work center** (`laser_sheet_wc`: material, thickness, sheet size at one laser) → **laser work center** (`laser_wc`, per sheet, any material) | Machine time: the union of everyone's run intervals (one machine, one job) |
+| Laser nest | **CNC program** (`laser_program`), or the nest **file** when there is no program number (`laser_file`; synthetic `nest-p001` split names are ignored) → **sheet + work center** (`laser_sheet_wc`: material, thickness, sheet size at one laser) → **laser work center** (`laser_wc`, per sheet, any material) | Machine time: the job's time at the machine, counted once however many people worked it, divided evenly across the jobs held open at that machine at the same time (a covering person's other open jobs there) |
 | Every other operation | **part + operation + work center** (`part_op_wc`) → **part + operation** (`part_op`) | Person time: each person's run time, split evenly across any jobs they held open at once, so crew size and concurrency do not distort it |
 | Any work center | **work center** (`work_center`) | Not a rate. Typical **clock length** (median and 90th percentile of entry hours) — used only as a fallback for "longer than usual" and for the rules-only approval check |
 
@@ -61,8 +80,9 @@ one entry would leave the rest covering every unit and bias the rate low) when a
 a paper back-entry or import; still open; closed by Labor AI from an estimate; corrected by a
 supervisor (except a correction to the same person's next clock-in at a single-job machine); closed
 by someone else's completion or hold when the person had evidently moved on or the entry is
-unusually long; implausibly long (over the Labor Review long-entry limit, or more than 2 h past its
-shift end); or part of a concurrent batch. It is also dropped with no quantity, no run entry, under
+unusually long; or implausibly long (over the Labor Review long-entry limit, or more than 2 h past
+its shift end). Overlapping another clock is **not** a reason (owner ruling 2026-12-07). It is also
+dropped with no quantity, no run entry, under
 a minute of run time, a desk completion whose labor covers under half the units, or run time split
 more than 80/20 across work centers. `GET /labor-ai/settings` → `state.last_learn_summary` reports
 every rejection by reason.
@@ -70,9 +90,11 @@ every rejection by reason.
 A **concurrent batch** is one person's entries at one work center on two or more operations whose
 clock-ins chain within 5 minutes of each other **and** whose intervals actually overlap (each entry
 starts while an earlier one is still open). Clock-ins alone are not enough: a one-minute clock on the
-wrong job followed by the right one is a correction, not a batch. A laser batch whose nests share one
-sheet spec is learned as one sheet-level sample; any other batch is never attributed to individual
-operations.
+wrong job followed by the right one is a correction, not a batch. A batch is **learned** (owner
+ruling 2026-12-07; it used to be rejected): a laser batch whose nests share one sheet spec (material,
+thickness and sheet size) is learned as one sheet-level sample on the batch's shared machine time
+over all its sheets; any other batch — a mixed-spec laser batch or a part batch — is learned per
+operation, each on its split time.
 
 **Training labels.** A Labor AI close or a person's correction is an estimate and never trains a
 rate, so accepting a suggestion cannot teach Labor AI its own guess. The one exception is a close or
@@ -134,8 +156,8 @@ Labor AI **never**:
 - approves **its own closes** — those always wait for a person (bulk approve makes it one click);
 - approves the labor of anyone who can review labor (Admin, Manager, Supervisor, Quality, a platform
   admin or superuser) — segregation of duties;
-- acts on a soft-deleted work order, a break or downtime entry, a paper back-entry or import, a
-  concurrent batch, or a clock the operator said they are still working on;
+- acts on a soft-deleted work order, a break or downtime entry, a paper back-entry or import, or a
+  clock the operator said they are still working on;
 - acts on a clock that was already due before automatic closing was turned on (backlog guard,
   below).
 
@@ -149,10 +171,12 @@ decision → job cost → audit, the same order a person's correction takes.
 
 A **single-job** work center runs one job at a time, so clocking in to the next job there means the
 previous one ended. Only on these does Labor AI treat "the same person clocked in to another job on
-this machine" as hard evidence of when the earlier clock ended. The default list is **every active
-laser work center**; an Admin can replace it with a checkbox list in Admin → Labor AI. Assembly,
-weld and similar work centers stay off by default because people legitimately run several jobs
-there at once.
+this machine" as hard evidence of when the earlier clock ended, or as an upper bound on it. **The
+default is none** (owner ruling 2026-12-07; until then it was every active laser work center):
+operators routinely run several jobs at once on any machine, lasers included. An Admin can list
+work centers with a checkbox list in Admin → Labor AI; an empty or unset list means none. Every
+reader — the assessment, the sweep, the floor prompts, the kiosk single-job pre-check and the
+learner — takes the list from `labor_shift.single_job_work_center_ids`.
 
 The handoff only counts when the next clock-in is at least 5 minutes later, the person did nothing
 on the earlier job after it, and they did not tap **Still working** after it.
@@ -187,13 +211,15 @@ With no shifts configured, every clock takes the idle rule.
 |---|---|---|
 | The next clock-in on the same single-job machine (`next_clock_in_same_wc`) | **Hard** | 0.95 |
 | The operator's own **I already stopped** answer (`operator_stopped`) | **Hard** | at least 0.8 |
-| Learned duration from clock-in (`learned_duration`) | Soft | 0.5–0.9 |
+| Learned duration from clock-in (`learned_duration`; on an overlapping clock, converted from its learned share back to wall-clock time) | Soft | 0.5–0.9 |
 | Shift end (`shift_end`) | Soft | 0.75 only with real activity in the 45 min before shift end; 0.55 otherwise |
-| Next clock-in elsewhere, or the operation's completion (upper bounds only) | Soft | 0.6 |
+| The operation's completion (upper bound only) | Soft | 0.6 |
 | Last activity + 15 min, or idle with no shift (`last_activity`, `idle_no_shift`) | Soft | 0.45 |
 
 A completed operation is only an **upper bound** (force-complete stamps `actual_end` without closing
-entries, often days later), and a work order's `updated_at` is never evidence. A suggestion is
+entries, often days later), and a work order's `updated_at` is never evidence. A later clock-in by
+the same person is a bound **only on a listed single-job work center**; anywhere else it is an
+overlap, not an end (owner ruling 2026-12-07). A suggestion is
 always clamped between the person's last activity and the earliest upper bound, and never later than
 now.
 
@@ -225,16 +251,22 @@ they are recorded as shadow rows, the sweep reports `paused`, and Admins and Man
 A closed, unapproved entry is **ready to approve** (`auto_approvable`) when, after every refusal
 above, either:
 
-- **learned check** — its own split-concurrent hours fall inside the usual range for its key (exact
-  or one step up, three or more jobs, not `inconsistent`) at its own pieces + scrap, and no one else
-  worked the same operation at the same time; or
+- **learned check** — its hours, on the same basis the learner used, fall inside the usual range for
+  its key (exact or one step up, three or more jobs, not `inconsistent`) at its own pieces + scrap,
+  and no one else worked the same operation at the same time. Person-basis keys use its share of
+  the person's time (split evenly across the jobs held open at once); laser keys its share of the
+  machine time. A fully closed laser batch of one sheet spec is judged as the whole batch — the
+  batch's shared machine time over all its sheets against the sheet-level key — because that is how
+  it was learned; or
 - **rules-only check** (no usable history yet) — the operator closed it (or it closed by their own
   completion), it booked pieces or scrap, it is no longer than the work center's usual clock length
   (or 4 h with no history), and it ended within an hour of its shift end.
 
-Overlaps, entries over the long-entry limit, long zero-piece entries and hours outside a third to
-three times the learned expectation always need a person. An entry above its usual range gets a
-suggested correction (opened pre-filled in the **Edit** dialog, never one-click).
+Entries over the long-entry limit, long zero-piece entries and hours outside a third to three times
+the learned expectation always need a person. **An overlap does not** (owner ruling 2026-12-07). An
+entry above its usual range gets a suggested correction (opened pre-filled in the **Edit** dialog,
+never one-click); on an overlapping entry the suggested clock-out converts the learned share back to
+wall-clock time.
 
 An approvable entry is approved **`auto_approve_after_hours` (default 24) after its clock-out**,
 because approval locks the entry against production corrections.
@@ -344,7 +376,7 @@ first; the crew station's queue roster carries a closed-vocabulary `prompt_kind`
 | Prompt | When |
 |---|---|
 | `open_on_closed_work` | Still clocked in to a finished operation or a finished work order |
-| `superseded_same_machine` | Clocked in to another job on the same single-job machine |
+| `superseded_same_machine` | Clocked in to another job on the same machine, and an Admin listed it as single-job (none by default) |
 | `past_shift_end` | Past the shift end (or idle 4 h with no shift) |
 | `longer_than_usual` | Open longer than the learned upper range for this job (information only) |
 | `not_clocked_in` | Desk screens only: an operator with labor in the last 14 days, no open clock, while a shift is running |
@@ -380,7 +412,7 @@ notifications (screens reach them). See [NOTIFICATIONS.md](NOTIFICATIONS.md#labo
 | `fill_estimates` | on | Estimate fill and refresh |
 | `auto_approve` | **off (shadow)** | |
 | `auto_close` | **off (shadow)** | Turning it on (or `enabled` back on while it is on) stamps `auto_close_enabled_at` |
-| `single_job_work_center_ids` | NULL = every active laser work center | Active work centers of the company only (422 otherwise) |
+| `single_job_work_center_ids` | NULL = **none** (owner ruling 2026-12-07) | An explicit list; active work centers of the company only (422 otherwise) |
 | `auto_close_grace_minutes` | 240 | 60–720 |
 | `still_working_hold_minutes` | 120 | 15–480 |
 | `auto_approve_after_hours` | 24 | 0–168 |

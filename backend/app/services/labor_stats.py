@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Hashable, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Hashable, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 # range / d_n is an unbiased sigma estimate for a normal sample of size n (control-chart d2).
@@ -313,3 +313,72 @@ def subtract_windows(interval: Interval, windows: Iterable, tz: ZoneInfo) -> Lis
 def intervals_hours(pieces: Iterable[Interval]) -> float:
     """Plain sum of interval lengths (no union)."""
     return sum((e - s).total_seconds() for s, e in pieces if e > s) / 3600.0
+
+
+def shared_segments(
+    own: Mapping[Hashable, Sequence[Interval]],
+    others: Mapping[Hashable, Sequence[Tuple[Hashable, Interval]]],
+) -> List[Tuple[datetime, datetime, int]]:
+    """ONE job's time at one machine, cut into segments with the number of jobs sharing each.
+
+    ``own`` is ``person -> intervals`` of the job (or of one batch); ``others[person]`` is
+    ``(job key, interval)`` for every OTHER job that person held open at the same machine. A
+    segment the job covers counts once however many of its people cover it (a crew on one nest
+    does not double it), and its share count ``k`` is 1 + the fewest other jobs any covering
+    person held open then: a person dedicated to the job makes it the machine's only job.
+
+    Owner ruling 2026-12-07: several laser nests open at once on one laser is routine, so a
+    machine's time is shared among the jobs held open on it, never credited in full to each.
+    """
+    spans = [(s, e) for ivs in own.values() for s, e in ivs if e > s]
+    if not spans:
+        return []
+    lo = min(s for s, _ in spans)
+    hi = max(e for _, e in spans)
+    points = {lo, hi}
+    for s, e in spans:
+        points.update((s, e))
+    for person_others in others.values():
+        for _, (s, e) in person_others:
+            if e > lo and s < hi:
+                points.update((max(s, lo), min(e, hi)))
+    ordered = sorted(points)
+    segments: List[Tuple[datetime, datetime, int]] = []
+    for a, b in zip(ordered, ordered[1:]):
+        covering = [p for p, ivs in own.items() if any(s <= a and e >= b for s, e in ivs)]
+        if not covering:
+            continue
+        fewest = min(len({key for key, (s, e) in others.get(p, ()) if s <= a and e >= b}) for p in covering)
+        segments.append((a, b, 1 + fewest))
+    return segments
+
+
+def share_hours(segments: Iterable[Tuple[datetime, datetime, int]]) -> float:
+    """Hours of a job's share over :func:`shared_segments` (each segment divided by its ``k``)."""
+    return sum((b - a).total_seconds() / k for a, b, k in segments) / 3600.0
+
+
+def machine_share_hours(
+    own: Mapping[Hashable, Sequence[Interval]],
+    others: Mapping[Hashable, Sequence[Tuple[Hashable, Interval]]],
+) -> float:
+    """A job's machine hours with concurrent jobs at the machine sharing the time evenly."""
+    return share_hours(shared_segments(own, others))
+
+
+def share_reached_at(segments: Sequence[Tuple[datetime, datetime, int]], hours: float) -> Optional[datetime]:
+    """The wall-clock instant a job's share reaches ``hours`` over contiguous ``segments``.
+
+    Past the last segment the last share count holds (the jobs open then are assumed to stay
+    open). None with no segments or a non-positive ``hours``.
+    """
+    if not segments or hours <= 0:
+        return None
+    remaining = hours * 3600.0
+    for a, b, k in segments:
+        length = (b - a).total_seconds() / k
+        if length >= remaining:
+            return a + timedelta(seconds=remaining * k)
+        remaining -= length
+    _, end, k = segments[-1]
+    return end + timedelta(seconds=remaining * k)

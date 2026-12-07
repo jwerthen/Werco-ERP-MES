@@ -118,7 +118,7 @@ class LaborAiSettings(Base, TenantMixin):
     fill_estimates = Column(Boolean, nullable=False, default=True, server_default="true")
     auto_approve = Column(Boolean, nullable=False, default=False, server_default="false")
     auto_close = Column(Boolean, nullable=False, default=False, server_default="false")
-    # NULL = the derived default (every active laser-group work center), never an empty list.
+    # NULL = the default: no single-job work center (owner ruling 2026-12-07); a list = an Admin's.
     single_job_work_center_ids = Column(JSON, nullable=True)
     auto_close_grace_minutes = Column(Integer, nullable=False, default=240, server_default="240")
     still_working_hold_minutes = Column(Integer, nullable=False, default=120, server_default="120")

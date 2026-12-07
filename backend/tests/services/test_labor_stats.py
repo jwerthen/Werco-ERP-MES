@@ -169,3 +169,32 @@ def test_a_batch_needs_overlapping_intervals_not_just_close_clock_ins():
     assert detect_batches([row(1, 10, 0, 1), row(2, 11, 2, 120)]) == []
     # Two jobs clocked within 5 minutes and both running: a batch.
     assert [[e.id for e in b] for b in detect_batches([row(3, 10, 0, 120), row(4, 11, 2, None)])] == [[3, 4]]
+
+
+class TestSharedMachineTime:
+    """Owner ruling 2026-12-07: jobs held open at once on one machine share its time."""
+
+    def test_alone_is_the_plain_union(self):
+        assert s.machine_share_hours({"u": [(T0, T0 + h(2))]}, {}) == pytest.approx(2.0)
+
+    def test_two_jobs_at_once_split_the_overlap(self):
+        own = {"u": [(T0, T0 + h(2))]}
+        others = {"u": [("nest-b", (T0 + h(1), T0 + h(3)))]}
+        assert s.machine_share_hours(own, others) == pytest.approx(1.5)
+
+    def test_a_crew_on_one_job_is_counted_once(self):
+        own = {"u1": [(T0, T0 + h(2))], "u2": [(T0, T0 + h(2))]}
+        assert s.machine_share_hours(own, {}) == pytest.approx(2.0)
+
+    def test_a_dedicated_person_makes_it_the_only_job(self):
+        own = {"u1": [(T0, T0 + h(2))], "u2": [(T0, T0 + h(2))]}
+        others = {"u1": [("other", (T0, T0 + h(2)))]}  # u2 holds only this job
+        assert s.machine_share_hours(own, others) == pytest.approx(2.0)
+
+    def test_share_reached_at_converts_share_back_to_wall_clock(self):
+        segments = s.shared_segments({"u": [(T0, T0 + h(1))]}, {"u": [("b", (T0, T0 + h(1)))]})
+        assert segments == [(T0, T0 + h(1), 2)]
+        assert s.share_reached_at(segments, 0.25) == T0 + h(0.5)
+        # Past the last segment the last share count holds.
+        assert s.share_reached_at(segments, 1.0) == T0 + h(2)
+        assert s.share_reached_at([], 1.0) is None and s.share_reached_at(segments, 0) is None

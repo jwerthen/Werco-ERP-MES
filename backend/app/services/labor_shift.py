@@ -1,7 +1,7 @@
 """Which shift a labor entry belongs to, and which work centers run one job at a time (Labor AI).
 
 ``entry_shift_end`` is pure (a ``ProductionCalendar`` in, a naive-UTC instant out);
-``single_job_work_center_ids`` reads the company's active work centers once.
+``single_job_work_center_ids`` is the Admin's explicit list, or none at all.
 """
 
 from __future__ import annotations
@@ -125,18 +125,14 @@ def is_laser_work_center(work_center: Optional[WorkCenter]) -> bool:
 def single_job_work_center_ids(db: Session, company_id: int, settings: Any) -> FrozenSet[int]:
     """Work centers where clocking in to the next job ends the previous one.
 
-    ``settings.single_job_work_center_ids`` when it is not None (an Admin's explicit list,
-    possibly empty); otherwise every ACTIVE laser-group work center of the company. Concurrent
-    check-ins elsewhere (weld, assembly) are a supported workflow, so the derived default is
-    deliberately the laser group only.
+    ``settings.single_job_work_center_ids`` when it is not None (an Admin's explicit list);
+    otherwise NONE. Owner ruling 2026-12-07: operators routinely hold several clocks open at
+    once -- several laser nests on one laser, a fitter on four fit-up jobs -- so no work center
+    is single-job unless an Admin lists one. (Until then the derived default was every active
+    laser work center.) ``db`` and ``company_id`` stay in the signature so every reader keeps
+    this one seam; the default reads nothing.
     """
     explicit = getattr(settings, "single_job_work_center_ids", None)
     if explicit is not None:
         return frozenset(int(wc_id) for wc_id in explicit)
-    work_centers = (
-        db.query(WorkCenter)
-        .filter(WorkCenter.company_id == company_id, WorkCenter.is_active.is_(True))
-        .order_by(WorkCenter.id)
-        .all()
-    )
-    return frozenset(wc.id for wc in work_centers if is_laser_work_center(wc))
+    return frozenset()

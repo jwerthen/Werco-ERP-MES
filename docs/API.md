@@ -8723,7 +8723,10 @@ action_due_at, will_act_automatically, closed_by_labor_ai, approved_by_labor_ai
 response adds `ai_counts` (entries per **effective** verdict, before `view` / `ai_verdict` narrow
 it), `labor_ai_enabled`, `labor_ai_auto_approve`, `labor_ai_auto_close` and `labor_ai_sweep_stale`
 (the background sweep has never run or last ran over an hour ago). The rules behind each verdict are
-[LABOR_AI.md](LABOR_AI.md).
+[LABOR_AI.md](LABOR_AI.md). Since owner ruling 2026-12-07 an overlapping clock is never on its own a
+reason to need a person: `reasons` no longer carries `overlap`, `overlap_same_machine` or
+`concurrent_batch` (kept in the vocabulary for older ledger rows), and the list's separate
+`overlap` review flag is display only.
 
 `POST /shop-floor/time-entries/{id}/set-clock-out` (Admin / Manager / Supervisor, signed in to the app
 as themselves; an API token and a kiosk badge are **403**; not an MCP tool) closes another person's
@@ -8915,7 +8918,7 @@ badge-minted kiosk token reaches it. Every route depends on `get_current_company
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| GET | `/labor-ai/settings` | The company's settings (`version: 0` and the defaults when never saved), plus `updated_by_name`, `effective_single_job_work_centers` (`[{id, name}]`: the Admin's list, or every active laser work center when it is `null`), `state` (`last_learned_at`, `last_learn_summary`, `last_sweep_at`, `last_sweep_summary`, `sweep_stale`) and `cron_job_names` (the three worker crons to allowlist). Pure read. MCP tool `get_labor_ai_settings` | Admin / Manager / Supervisor / Quality |
+| GET | `/labor-ai/settings` | The company's settings (`version: 0` and the defaults when never saved), plus `updated_by_name`, `effective_single_job_work_centers` (`[{id, name}]`: the Admin's list, or `[]` when it is `null` — no work center is single-job by default, owner ruling 2026-12-07), `state` (`last_learned_at`, `last_learn_summary`, `last_sweep_at`, `last_sweep_summary`, `sweep_stale`) and `cron_job_names` (the three worker crons to allowlist). Pure read. MCP tool `get_labor_ai_settings` | Admin / Manager / Supervisor / Quality |
 | PUT | `/labor-ai/settings` | Change the settings at the `version` read (`0` creates the row). Body `LaborAiSettingsUpdate`, every field optional except `version`, `extra="forbid"`. See "Settings write" below. Not an MCP tool | Admin (signed in as themselves) |
 | GET | `/labor-ai/preview` | What Labor AI would do right now if its automation were on: `would_close_now`, `would_close_hard` (of those, on hard evidence), `would_approve_now`, `backlog_open_due` (already due before automation, stays with people), `needs_review`, `shadow_last_7_days {close, approve}`, `close_accuracy {n_edited_or_independent, median_abs_minutes, p90_abs_minutes}` (`null` below 20 comparisons) and `acceptance_rate`. Pure read. MCP tool `get_labor_ai_preview` | Admin / Manager |
 | POST | `/labor-ai/run` | **Run now**: learn → nightly estimate fill + refresh → sweep, synchronously, with **no notifications sent**. **409** `Labor AI is already running for this company. Try again in a few minutes.` while the per-company lease is held (a cron or another Run now). Also **409** when another run takes the lease over mid-pass: the detail says what already ran and was saved (`Labor AI learned the standards (saved), then stopped: …` or `Labor AI learned and filled estimates (saved), then stopped: …`), the sweep did not run, and the audit row records `stopped_after`. → `{learned, fill, sweep, disabled}` (`disabled: true` after learning when Labor AI is switched off). Writes a best-effort `labor_ai_run_now` audit row as the Admin; the system rows it causes carry `trigger: "run_now"` and `triggered_by_user_id`. Not an MCP tool | Admin (signed in as themselves) |
@@ -8934,7 +8937,7 @@ and detailed here.
 > on a value out of range — `auto_close_grace_minutes` 60–720, `still_working_hold_minutes` 15–480,
 > `auto_approve_after_hours` 0–168, `learning_break_windows` at most 6 of
 > `{start_minute: 0–1439, minutes: 1–120}`, `single_job_work_center_ids` unique and naming **active
-> work centers of the company** (an explicit `null` restores the derived default). One **required**
+> work centers of the company** (an explicit `null` restores the default: no single-job work center). One **required**
 > `labor_ai_settings_update` audit row with the old and new values, written as the Admin (**503**
 > `The audit record for the Labor AI settings could not be saved; nothing was changed. Retry.` and
 > nothing saved). Turning `auto_close` on stamps `auto_close_enabled_at` (clocks already due stay with
@@ -8994,7 +8997,7 @@ and detailed here.
 > | `kind` | When | `severity` |
 > |---|---|---|
 > | `open_on_closed_work` | Still clocked in to a COMPLETE operation or a terminal work order, past the shift end | warning |
-> | `superseded_same_machine` | Clocked in to another job on the same **single-job** work center | warning |
+> | `superseded_same_machine` | Clocked in to another job on the same **single-job** work center (only one an Admin listed; none by default) | warning |
 > | `past_shift_end` | Past the shift end (or 4 idle hours with no shift) | warning |
 > | `longer_than_usual` | Open longer than the learned upper range for this job | info |
 > | `not_clocked_in` | Desk screens only (`surface=desk`): an Operator with labor in the last 14 days, no open labor clock, while a shift is running | info |
@@ -9003,7 +9006,7 @@ and detailed here.
 > `open_on_closed_work`), and once the operator answered **I already stopped**. `[]` when the company
 > turned `operator_prompts` off; with Labor AI off only the plain past-shift-end calendar rule
 > applies. Each running job in `active_jobs` also carries `single_job_work_center` (its work center
-> runs one job at a time), which the floor screens use to offer "clock out first" before a second
+> is on the Admin's single-job list; `false` everywhere when no list is set), which the floor screens use to offer "clock out first" before a second
 > clock-in there. The optional query `surface` (`desk` / `kiosk` / `crew`) says which screen is
 > polling; omitted, a crew-station badge token is `crew`, a badge / employee-ID session `kiosk`, and
 > anything else `desk`. Pure read: three queries per poll on a warm 60-second company cache (one more

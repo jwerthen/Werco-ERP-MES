@@ -141,6 +141,22 @@ def test_settings_refuse_another_companys_work_center(client: TestClient, db_ses
     assert db_session.query(LaborAiSettings).filter(LaborAiSettings.company_id == COMPANY_A).count() == 0
 
 
+def test_single_job_default_is_none_and_an_explicit_list_is_kept(client: TestClient, db_session: Session):
+    """Owner ruling 2026-12-07: no work center is single-job unless an Admin lists it -- not even a laser."""
+    admin = make_user(db_session, role=UserRole.ADMIN)
+    laser = make_work_center(db_session)
+    laser.work_center_type = "laser"
+    db_session.commit()
+    default = client.get(f"{BASE}/settings", headers=headers_for(admin)).json()
+    assert default["single_job_work_center_ids"] is None and default["effective_single_job_work_centers"] == []
+    listed = _put(client, admin, version=0, single_job_work_center_ids=[laser.id])
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["effective_single_job_work_centers"] == [{"id": laser.id, "name": laser.name}]
+    cleared = _put(client, admin, version=1, single_job_work_center_ids=None)
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["effective_single_job_work_centers"] == []
+
+
 def test_settings_audit_failure_is_503_and_saves_nothing(client: TestClient, db_session: Session):
     admin = make_user(db_session, role=UserRole.ADMIN)
     with patch.object(AuditService, "log_update", side_effect=AuditWriteError("chain down")):

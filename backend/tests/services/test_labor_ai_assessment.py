@@ -195,11 +195,16 @@ def test_idle_rule_without_shifts(db_session, h):
     assert late.action_due_at == entry.clock_in + timedelta(hours=4, minutes=SETTINGS.auto_close_grace_minutes)
 
 
+def _single_job(*wcs):
+    """An Admin's explicit single-job list (owner ruling 2026-12-07: the default is none)."""
+    return replace(SETTINGS, single_job_work_center_ids=tuple(wc.id for wc in wcs))
+
+
 def test_o2_single_job_handoff_is_a_hard_close(db_session, h):
     laser = h.work_center(kind="laser")
     entry, op, user, _ = _open_job(h, wc=laser)
     nxt, *_ = _open_job(h, wc=laser, user=user, start=entry.clock_in + timedelta(hours=1))
-    a = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45))[entry.id]
+    a = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45), settings=_single_job(laser))[entry.id]
     assert a.verdict == "auto_closable"
     assert a.anchor == "next_clock_in_same_wc" and a.confidence == pytest.approx(0.95)
     assert a.suggested_clock_out == nxt.clock_in
@@ -222,20 +227,45 @@ def test_o2_activity_after_the_successor_drops_the_handoff(db_session, h):
     entry, op, user, _ = _open_job(h, wc=laser)
     nxt, *_ = _open_job(h, wc=laser, user=user, start=entry.clock_in + timedelta(hours=1))
     _activity(db_session, user, op, nxt.clock_in + timedelta(minutes=10))
-    a = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45))[entry.id]
+    a = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45), settings=_single_job(laser))[entry.id]
     assert a.anchor != "next_clock_in_same_wc"
 
 
-def test_o0_batch_waits_for_a_person_after_the_shift(db_session, h):
+def test_default_settings_make_no_work_center_single_job(db_session, h):
+    """Owner ruling 2026-12-07: with no list saved, a laser is NOT single-job -- the next clock-in on
+    it is an ordinary overlap: no handoff close, no superseded prompt, no bound on the first clock."""
+    laser = h.work_center(kind="laser")
+    entry, op, user, _ = _open_job(h, wc=laser)
+    nxt, *_ = _open_job(h, wc=laser, user=user, start=entry.clock_in + timedelta(hours=1))
+    inside = _assess(db_session, [entry], now=nxt.clock_in + timedelta(minutes=45))[entry.id]
+    assert inside.verdict == "no_opinion" and inside.prompt_kind is None and inside.successor is None
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
+    after = _assess(db_session, [entry], now=SHIFT_END + timedelta(hours=5))[entry.id]
+    assert after.anchor == "shift_end" and after.suggested_clock_out == SHIFT_END  # not the successor's clock-in
+    assert after.prompt_kind == "past_shift_end"
+    assert after.verdict == "auto_closable" and after.confidence == pytest.approx(0.75)
+
+
+def test_open_batch_member_past_shift_end_takes_the_normal_path(db_session, h):
+    """Owner ruling 2026-12-07: a fitter on several jobs at once is routine. Past the shift end each
+    batch member gets the ordinary past-shift-end close, never ``concurrent_batch``, and a sibling's
+    clock-in two minutes later never caps the suggestion."""
     weld = h.work_center()
     user = h.user()
-    first, *_ = _open_job(h, wc=weld, user=user)
+    first, op, *_ = _open_job(h, wc=weld, user=user)
     second, *_ = _open_job(h, wc=weld, user=user, start=first.clock_in + timedelta(minutes=2))
+    third, *_ = _open_job(h, wc=weld, user=user, start=first.clock_in + timedelta(minutes=4))
+    _activity(db_session, user, op, SHIFT_END - timedelta(minutes=20))
     inside = _assess(db_session, [first], now=SHIFT_START + timedelta(hours=3))[first.id]
     assert inside.verdict == "no_opinion"
-    after = _assess(db_session, [first, second], now=SHIFT_END + timedelta(hours=5))
-    assert after[first.id].verdict == "needs_review" and after[first.id].reasons == ("concurrent_batch",)
-    assert after[second.id].reasons == ("concurrent_batch",)
+    after = _assess(db_session, [first, second, third], now=SHIFT_END + timedelta(hours=5))
+    for entry in (first, second, third):
+        a = after[entry.id]
+        assert "concurrent_batch" not in a.reasons and "overlap" not in a.reasons
+        assert a.prompt_kind == "past_shift_end"
+        assert a.anchor == "shift_end" and a.suggested_clock_out == SHIFT_END
+    assert after[first.id].verdict == "auto_closable"  # real activity before the shift end: 0.75
+    assert after[second.id].reasons == ("past_shift_end",) and after[second.id].verdict == "needs_review"  # 0.55
 
 
 def test_o1_operator_stopped_closes_now(db_session, h):
@@ -267,7 +297,9 @@ def test_o1_stopped_answer_never_overrides_conflicting_evidence(db_session, h):
     entry.operator_stopped_confirmed_at = stopped
     db_session.flush()
     now = stopped + timedelta(minutes=5)
-    for settings in (SETTINGS, replace(SETTINGS, auto_close=True, auto_close_enabled_at=SHIFT_START)):
+    # The successor bounds the clock only on an Admin-listed single-job machine (ruling 2026-12-07).
+    listed = _single_job(laser)
+    for settings in (listed, replace(listed, auto_close=True, auto_close_enabled_at=SHIFT_START)):
         a = _assess(db_session, [entry], now=now, settings=settings)[entry.id]
         assert a.verdict == "needs_review"
         assert effective_verdict(a, settings) == "needs_review"
@@ -435,19 +467,121 @@ def test_c3_labor_ai_never_approves_its_own_close(db_session, h):
     assert result[handoff.id].reasons == ("closed_by_labor_ai",)
 
 
-def test_c4_overlap_and_same_machine_overlap(db_session, h):
+RETIRED_OVERLAP_REASONS = {"overlap", "overlap_same_machine", "concurrent_batch"}
+
+
+def test_c4_retired_an_overlapping_closed_entry_is_approvable(db_session, h):
+    """Owner ruling 2026-12-07: an overlap is routine. An otherwise-normal overlapping entry goes
+    through the remaining rules and is ready to approve -- at any work center, and even on an
+    Admin-listed single-job machine (no ``overlap_same_machine`` review)."""
     weld = h.work_center()
     user = h.user()
     a1 = _closed(h, wc=weld, user=user, hours=3.0)
     a2 = _closed(h, wc=weld, user=user, hours=1.0, start=a1.clock_in + timedelta(hours=1))
     result = _assess(db_session, [a1, a2], now=SHIFT_END + timedelta(days=1))
-    assert result[a1.id].reasons == ("overlap",)
+    for entry in (a1, a2):
+        assert result[entry.id].verdict == "auto_approvable"
+        assert result[entry.id].reasons == ("plausible_by_rules",)
     laser = h.work_center(kind="laser")
     l1 = _closed(h, wc=laser, user=user, hours=3.0, start=SHIFT_START + timedelta(days=1))
     l2 = _closed(h, wc=laser, user=user, hours=1.0, start=l1.clock_in + timedelta(hours=1))
-    a = _assess(db_session, [l1, l2], now=SHIFT_END + timedelta(days=2))[l1.id]
-    assert a.reasons == ("overlap_same_machine",)
-    assert a.suggestion_action == "correct" and a.suggested_clock_out == l2.clock_in and a.one_click
+    for settings in (SETTINGS, _single_job(laser)):
+        result = _assess(db_session, [l1, l2], now=SHIFT_END + timedelta(days=2), settings=settings)
+        for entry in (l1, l2):
+            assert result[entry.id].verdict == "auto_approvable", settings
+            assert not RETIRED_OVERLAP_REASONS.intersection(result[entry.id].reasons)
+
+
+def test_c4_retired_a_closed_concurrent_batch_is_approvable(db_session, h):
+    """A fitter clocked in to four fit-up jobs within minutes, all closed by the operator."""
+    weld = h.work_center()
+    user = h.user()
+    batch = [_closed(h, wc=weld, user=user, hours=2.0, start=SHIFT_START + timedelta(minutes=i)) for i in range(4)]
+    result = _assess(db_session, batch, now=SHIFT_END + timedelta(days=1))
+    for entry in batch:
+        assert result[entry.id].verdict == "auto_approvable"
+        assert result[entry.id].reasons == ("plausible_by_rules",)
+
+
+def _overlap_closed(h, wc, part, user, start, hours, produced, *, nest=None):
+    wo = h.work_order(part, status=WorkOrderStatus.IN_PROGRESS, qty=10)
+    op = h.operation(wo, wc, number="10", qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+    if nest is not None:
+        h.nest(op, **nest)
+    return h.entry(user, op, start, hours, produced=produced, clock_out_source="operator")
+
+
+def test_learned_check_judges_an_overlap_on_its_share_not_its_wall_time(db_session, h):
+    """The learner stores person time split across concurrent clocks, so two fully concurrent
+    2-hour clocks at 10 pieces each are judged at 1 h apiece -- inside a 1 h / 10-piece history,
+    never ``above_learned_band`` for the overlap alone."""
+    weld, part = _learned_history(db_session, h)
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    pair = [_overlap_closed(h, weld, part, user, start, 2.0, 10) for _ in range(2)]
+    result = _assess(db_session, pair, now=SHIFT_END + timedelta(days=1))
+    for entry in pair:
+        a = result[entry.id]
+        assert a.verdict == "auto_approvable" and a.reasons == ("within_learned_band",)
+        assert a.expected_hours == pytest.approx(1.0, rel=0.05)
+    # Control: one 2-hour clock alone at 10 pieces really is twice the history.
+    alone = _overlap_closed(h, weld, part, h.user(), start, 2.0, 10)
+    a = _assess(db_session, [alone], now=SHIFT_END + timedelta(days=1))[alone.id]
+    assert a.verdict == "needs_review" and a.reasons == ("above_learned_band",)
+
+
+def test_above_band_suggestion_on_an_overlap_is_in_wall_clock_hours(db_session, h):
+    weld, part = _learned_history(db_session, h)
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    pair = [_overlap_closed(h, weld, part, user, start, 4.0, 10) for _ in range(2)]  # 2 h share each
+    a = _assess(db_session, pair, now=SHIFT_END + timedelta(days=1))[pair[0].id]
+    assert a.reasons == ("above_learned_band",)
+    # The band edge (share hours) doubled back onto the wall clock: later than clock-in + edge.
+    assert a.suggested_clock_out is not None
+    assert start + timedelta(hours=1) < a.suggested_clock_out < pair[0].clock_out
+
+
+def test_laser_sheet_batch_is_judged_as_the_learner_learns_it(db_session, h):
+    """Three nests of one sheet spec clocked in within minutes and run for 3 h: the learner stores
+    one sheet-level sample (3 h / 3 sheets), so each nest is judged as that batch -- not as 3 h for
+    one sheet (which would be 3x the history and a veto)."""
+    laser = h.work_center(kind="laser")
+    for i in range(6):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 1.0, nest={"cnc": f"90{i}"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    batch = [
+        _overlap_closed(h, laser, None, user, start + timedelta(minutes=i), 3.0 - i / 60, 1, nest={"cnc": f"77{i}"})
+        for i in range(3)
+    ]
+    result = _assess(db_session, batch, now=SHIFT_END + timedelta(days=1))
+    for entry in batch:
+        a = result[entry.id]
+        assert a.verdict == "auto_approvable" and a.reasons == ("within_learned_band",), a
+        assert a.standard is not None and a.standard.key_kind == "laser_sheet_wc"
+        # 3 sheets on the 1 h/sheet key (size-scaled), not 1 sheet against 3 h of wall time.
+        assert a.expected_hours == pytest.approx(3.0, rel=0.1)
+
+
+def test_open_overlap_learned_duration_is_converted_to_wall_clock(db_session, h):
+    """Two clocks opened together on a learned 2 h job: the learned share is reached after 4 h on
+    the wall clock, so the suggestion is clock-in + 4 h -- never clock-in + 2 h, which would cut
+    concurrent work short."""
+    weld, part = _learned_history(db_session, h, hours=2.0)
+    user = h.user()
+    entries = []
+    for _ in range(2):
+        wo = h.work_order(part, status=WorkOrderStatus.IN_PROGRESS, qty=10)
+        op = h.operation(wo, weld, number="10", qty=0, end=None, status=OperationStatus.IN_PROGRESS)
+        entries.append(h.entry(user, op, SHIFT_START + timedelta(hours=1), None))
+    a = _assess(db_session, entries, now=SHIFT_END + timedelta(hours=1))[entries[0].id]
+    assert a.anchor == "learned_duration"
+    assert a.expected_hours == pytest.approx(2.0, rel=0.05)
+    wall = entries[0].clock_in + timedelta(hours=2 * a.expected_hours)
+    assert abs((a.suggested_clock_out - wall).total_seconds()) <= 1
 
 
 def test_c5_long_entry_and_c6_long_zero_pieces(db_session, h):

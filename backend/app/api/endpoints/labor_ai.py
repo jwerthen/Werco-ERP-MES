@@ -99,10 +99,10 @@ def get_labor_ai_settings(
     """Read the company's Labor AI settings (``version`` 0 = never saved; the defaults apply).
 
     Also returns the work centers where clocking in to the next job ends the previous one
-    (``effective_single_job_work_centers``: the Admin's list, or every active laser work center
-    when none is set), when Labor AI last learned and swept (``state``; ``sweep_stale`` when the
-    sweep has not run for an hour) and the background job names. Admin, Manager, Supervisor and
-    Quality. Read-only: writes nothing.
+    (``effective_single_job_work_centers``: the Admin's list, or none when no list is set), when
+    Labor AI last learned and swept (``state``; ``sweep_stale`` when the sweep has not run for an
+    hour) and the background job names. Admin, Manager, Supervisor and Quality. Read-only:
+    writes nothing.
     """
     return _settings_response(db, company_id, get_settings(db, company_id))
 

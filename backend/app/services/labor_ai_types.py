@@ -20,6 +20,8 @@ LaborAiReason = Literal[
     "below_learned_band",
     "above_learned_band",
     "outside_history",
+    # Owner ruling 2026-12-07: overlapping clocks are routine, so these three are no longer
+    # emitted. They stay in the vocabulary because stored decision rows and clients carry them.
     "overlap",
     "overlap_same_machine",
     "concurrent_batch",
@@ -82,6 +84,7 @@ RejectionReason = Literal[
     "estimated_close_person",
     "closed_by_other_action",
     "suspect_long",
+    # No longer emitted (owner ruling 2026-12-07: batches are learned); kept for stored summaries.
     "concurrent_batch",
     "no_quantity",
     "no_run",

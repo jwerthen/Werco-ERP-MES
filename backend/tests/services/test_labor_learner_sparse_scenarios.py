@@ -42,7 +42,8 @@ def _laser_ctx(wc, cnc):
 
 
 def test_i_twelve_concurrent_weld_check_ins(db_session, h):
-    """One welder clocks into 12 jobs within minutes: a batch, never attributed to any one job."""
+    """One welder clocks into 12 jobs within minutes: a batch, learned per job on the welder's split
+    time (owner ruling 2026-12-07: concurrent clocks are routine, not a reason to learn nothing)."""
     weld = h.work_center()
     welder = h.user()
     part = h.part()
@@ -56,11 +57,18 @@ def test_i_twelve_concurrent_weld_check_ins(db_session, h):
         person = h.user()
         h.job(weld, person, MORNING + timedelta(hours=1), 2.0, part=part, number="500")
     db_session.commit()
+    build = build_samples(load_learning_rows(db_session, 1, now=NOW), single_job_wc_ids=(), calendar=CALENDAR)
+    batch = [sample for sample in build.samples if sample.ctx.operation_key != "500"]
+    assert len(batch) == 12
+    # The welder's 7 h 3 min (union) is split across the twelve jobs, never 7 h to each.
+    assert sum(sample.person_hours for sample in batch) == pytest.approx(7.0 + 3 / 60)
+    assert all(0.5 < sample.person_hours < 0.7 for sample in batch)
     result = learn_company(db_session, 1, now=NOW, trigger="test")
-    assert result.rejected_by_reason == {"concurrent_batch": 12}
-    keys = {r.key_text: r for r in db_session.query(LaborTimeStandard).filter_by(key_kind="part_op_wc")}
-    (key,) = keys.values()
-    assert key.operation_key == "500" and key.n_jobs == 12 and key.hours_per_unit == pytest.approx(2.0)
+    assert result.rejected_by_reason == {}
+    keys = {r.operation_key: r for r in db_session.query(LaborTimeStandard).filter_by(key_kind="part_op_wc")}
+    assert len(keys) == 13
+    key = keys["500"]
+    assert key.n_jobs == 12 and key.hours_per_unit == pytest.approx(2.0)
 
 
 def test_ii_forgotten_clock_closed_by_anothers_completion(db_session, h):

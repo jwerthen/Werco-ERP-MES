@@ -31,8 +31,8 @@ class LaborAiBreakWindow(BaseModel):
 class LaborAiSettingsUpdate(BaseModel):
     """``PUT /labor-ai/settings``: every field optional except the CAS ``version`` (0 creates the row).
 
-    ``single_job_work_center_ids``: an explicit ``null`` restores the derived default (every
-    active laser-group work center); a list replaces it (every id must name an active work
+    ``single_job_work_center_ids``: an explicit ``null`` restores the default (no single-job
+    work center -- owner ruling 2026-12-07); a list replaces it (every id must name an active work
     center of the company -- 422 otherwise). ``learning_break_windows``: ``null`` or ``[]``
     clears them.
     """
