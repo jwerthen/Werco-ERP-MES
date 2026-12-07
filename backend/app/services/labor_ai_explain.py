@@ -253,10 +253,11 @@ def explain_concurrent_batch(ctx: ExplainContext) -> str:
 
 
 def explain_long_entry(ctx: ExplainContext) -> str:
-    return (
-        f"{fmt_hours(ctx.hours)} is longer than {fmt_hours(ctx.limit_hours)} in one clock. Suggest ending it at "
-        f"{fmt_time(ctx.suggested, ctx.tz)}."
-    )
+    head = f"{fmt_hours(ctx.hours)} is longer than {fmt_hours(ctx.limit_hours)} in one clock."
+    if ctx.suggested is None or (ctx.clock_out is not None and ctx.suggested >= ctx.clock_out):
+        # The evidence lands at or after its own clock-out: no earlier end time is offered.
+        return f"{head} A person should check it."
+    return f"{head} Suggest ending it at {fmt_time(ctx.suggested, ctx.tz)}."
 
 
 def explain_long_zero_pieces(ctx: ExplainContext) -> str:

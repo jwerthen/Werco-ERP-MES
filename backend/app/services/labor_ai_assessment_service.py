@@ -25,8 +25,10 @@ offered the one-click correction (``overlap_same_machine``) instead of being app
 length the shop's own setting gives to the next job. Learned checks judge an overlapping clock on its SHARE of
 the concurrent time -- the same basis the learner stores (``_judgement``) -- and convert a
 learned share back to wall-clock time before suggesting a close by integrating the entry's own
-sharing segments up to it (``_learned_end`` for an open clock, ``_band_edge_at`` for a closed
-one), never by an average wall/share ratio over the whole entry.
+sharing segments up to it (``_learned_end`` for an open clock over its raw clock; for a CLOSED
+one -- the band edge and the long-entry re-run -- ``_closed_share_reached_at`` on the judged
+basis, solved so the corrected record re-judges at the target even where its own weight moves
+with its length), never by an average wall/share ratio over the whole entry.
 
 Batched reads (full mode), regardless of row count: the operations of the entries' work orders
 with their live nests (contexts + sibling numbers), same-user / same-operation neighbours, own
@@ -526,10 +528,21 @@ def _entry_hours(b: _Bundle, entry: TimeEntry, basis: str) -> float:
 
 
 def _machine_segments(
-    b: _Bundle, entry: TimeEntry, eff: Dict[int, List[Tuple[datetime, datetime]]]
+    b: _Bundle,
+    entry: TimeEntry,
+    eff: Dict[int, List[Tuple[datetime, datetime]]],
+    until: Optional[datetime] = None,
 ) -> List[Tuple[datetime, datetime, float]]:
-    """The entry's machine-basis segments with the divisor the share used (weighted or even)."""
+    """The entry's machine-basis segments with the divisor the share used (weighted or even).
+
+    ``until`` re-cuts the entry as if it had been clocked out then with the SAME units booked --
+    the record a suggested correction would leave. Its own density (units per hour of its own
+    effective time, the weight of its job in a weighted segment) is recomputed over the shorter
+    time, exactly as the judgement would recompute it after the correction.
+    """
     own = eff.get(entry.id, [])
+    if until is not None:
+        own = [(s, min(e, until)) for s, e in own if min(e, until) > s]
     density = entry_density(_own_row(b, entry), own)
     rate = _nest_rate(b, entry.operation_id, entry.work_center_id)
     others = _machine_others(b, entry.user_id, entry.work_center_id, {entry.operation_id}, eff)
@@ -564,16 +577,78 @@ def _entry_segments(b: _Bundle, entry: TimeEntry, basis: str) -> List[Tuple[date
     return stats.concurrent_segments(_person_intervals(b, entry, eff), entry.id)
 
 
-def _band_edge_at(b: _Bundle, entry: TimeEntry, basis: str, edge_hours: float) -> Optional[datetime]:
-    """The wall-clock instant a closed entry's judged share reached ``edge_hours``, or None.
+# Bisection steps for the self-consistent instant: 2**-50 of the clock is far below a microsecond.
+_SOLVE_BISECTIONS = 50
+# Fixed-point steps that tighten the upper bracket before the bisection (each stays at or above the
+# LATEST self-consistent instant, so a non-monotone share cannot pull the answer earlier than it).
+_SOLVE_FIXED_POINT_STEPS = 20
 
-    Integrates the entry's own sharing segments (:func:`_entry_segments`) up to the edge, so an
-    overlap that starts or ends partway through the entry moves the instant exactly as it moved
-    the judged hours. None when the edge is not reached inside the entry, or the instant is not
+
+def _closed_share_reached_at(
+    b: _Bundle, entry: TimeEntry, basis: str, target_hours: float, *, extrapolate: bool
+) -> Optional[datetime]:
+    """The clock-out at which a CLOSED entry, re-judged with that clock-out, has a share of ``target_hours``.
+
+    The judged basis (:func:`_entry_segments`, so ``share_hours`` of them IS the judged hours),
+    integrated segment by segment (``labor_stats.share_reached_at``). On the person basis and on
+    an even or rate-free split the divisor of each segment does not depend on the entry's own
+    length, so that integration is already the answer. On a WEIGHTED machine segment it does: the
+    entry's weight is its own density (units / its own effective hours), so a shorter clock with
+    the same units weighs more and takes a larger share of every segment it still covers.
+    Integrating at the current density would then suggest a clock-out whose corrected record is
+    still above ``target_hours`` -- each Accept would produce another suggestion. So when the
+    corrected record would exceed the target, solve for the instant where the re-weighted share
+    equals it: fixed-point steps from above (never earlier than the latest such instant), then a
+    bisection whose lower end always re-judges at or below the target. That lower end is returned.
+
+    None when the target is not reached inside the entry and ``extrapolate`` is off; with
+    ``extrapolate`` the last share count holds past the clock-out (so the instant lands after it
+    and offers no correction). None with no judged segments.
+    """
+    segments = _entry_segments(b, entry, basis)
+    first = stats.share_reached_at(segments, target_hours, extrapolate=False)
+    if first is None:
+        return stats.share_reached_at(segments, target_hours) if extrapolate else None
+    if basis == "person" or entry.operation_id is None:
+        return first
+    eff = _effective(b, entry.user_id)
+
+    def corrected_share(until: datetime) -> float:
+        return stats.share_hours(_machine_segments(b, entry, eff, until=until))
+
+    if corrected_share(first) <= target_hours:
+        return first
+    hi = first
+    for _ in range(_SOLVE_FIXED_POINT_STEPS):
+        nxt = stats.share_reached_at(_machine_segments(b, entry, eff, until=hi), target_hours, extrapolate=False)
+        if nxt is None or nxt >= hi:
+            break
+        if corrected_share(nxt) <= target_hours:
+            return nxt
+        hi = nxt
+    lo = entry.clock_in
+    for _ in range(_SOLVE_BISECTIONS):
+        mid = lo + (hi - lo) / 2
+        if mid <= lo or mid >= hi:
+            break
+        if corrected_share(mid) <= target_hours:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _band_edge_at(b: _Bundle, entry: TimeEntry, basis: str, edge_hours: float) -> Optional[datetime]:
+    """The clock-out at which a closed entry's judged share is ``edge_hours`` (the band edge), or None.
+
+    :func:`_closed_share_reached_at`: integrated over the entry's own sharing segments, so an
+    overlap that starts or ends partway through moves the instant exactly as it moved the judged
+    hours, and self-consistent on a weighted machine split, so the corrected record re-judges
+    inside the band. None when the edge is not reached inside the entry, or the instant is not
     strictly between clock-in and clock-out (nothing to correct).
     """
     end = entry.clock_out or b.now
-    reached = stats.share_reached_at(_entry_segments(b, entry, basis), edge_hours, extrapolate=False)
+    reached = _closed_share_reached_at(b, entry, basis, edge_hours, extrapolate=False)
     if reached is None or reached <= entry.clock_in or reached >= end:
         return None
     return reached
@@ -607,15 +682,24 @@ def _raw_segments(b: _Bundle, entry: TimeEntry, basis: str) -> List[Tuple[dateti
 def _learned_end(
     b: _Bundle, entry: TimeEntry, expected: Optional[float], standard: Optional[ResolvedStandard]
 ) -> Optional[datetime]:
-    """When an open clock reaches its learned hours on the wall clock.
+    """When a clock reaches its learned hours on the wall clock.
 
     A learned standard is a SHARE of concurrent time, so a clock held open alongside others
-    takes longer on the wall clock to reach it; with no overlap this is clock-in + expected.
+    takes longer on the wall clock to reach it. An OPEN clock converts over its raw clock
+    (:func:`_raw_segments`; with no overlap this is clock-in + expected). A CLOSED clock (the
+    long-entry re-run, C5) converts on the basis it is judged on (:func:`_closed_share_reached_at`:
+    its effective time, weighted as the judged hours are, self-consistent after the correction),
+    so the suggested close cannot cut time the judgement itself attributes to the entry.
     """
     if expected is None:
         return None
     plain = entry.clock_in + timedelta(hours=expected)
-    if standard is None or standard.basis not in ("person", "machine") or not _overlap_partners(b, entry):
+    if standard is None or standard.basis not in ("person", "machine"):
+        return plain
+    if entry.clock_out is not None:
+        reached = _closed_share_reached_at(b, entry, standard.basis, expected, extrapolate=True)
+        return reached if reached is not None else plain
+    if not _overlap_partners(b, entry):
         return plain
     reached = stats.share_reached_at(_raw_segments(b, entry, standard.basis), expected)
     return reached if reached is not None else plain

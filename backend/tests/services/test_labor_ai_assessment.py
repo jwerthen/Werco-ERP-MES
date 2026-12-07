@@ -664,7 +664,11 @@ def test_above_band_suggestion_integrates_a_weighted_machine_share(db_session, h
     beside it for the first hour. By expected machine time (sheets per hour of its own clock x
     its own nest rate: 2/3 x 0.5 beside 10 x 0.05) 7001 has 0.4 of that hour (the learner's
     weighting, k = 2.5), then the machine alone: 0.9 h judged. The edge is integrated on that
-    same weighted basis -- not the even split, not the average ratio."""
+    same weighted basis -- not the even split, not the average ratio -- and is SELF-CONSISTENT
+    (review fix): 7001's weight is its own density, so clocked out after E hours it has
+    1 / (1 + E) of the shared hour plus E - 1 alone. The suggestion is where THAT equals the band
+    edge, E = (high + sqrt(high^2 + 4 high)) / 2, so accepting it re-judges inside the band --
+    integrating at the 1.5 h density (0.4 of the hour) left the corrected entry still above it."""
     laser = h.work_center(kind="laser")
     for i in range(3):
         h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=1, nest={"cnc": "7001"})
@@ -680,11 +684,75 @@ def test_above_band_suggestion_integrates_a_weighted_machine_share(db_session, h
     assert a.evidence["judged_hours"] == pytest.approx(0.9, rel=1e-3)
     high = _band_high(a)
     assert 0.5 < high < 0.9
-    weighted = start + timedelta(hours=1) + timedelta(hours=high - 0.4)
-    assert _close_to(a.suggested_clock_out, weighted), (a.suggested_clock_out, weighted)
+    fixed_point = start + timedelta(hours=(high + math.sqrt(high * high + 4 * high)) / 2)
+    assert _close_to(a.suggested_clock_out, fixed_point), (a.suggested_clock_out, fixed_point)
+    at_current_density = start + timedelta(hours=1) + timedelta(hours=high - 0.4)
+    assert not _close_to(a.suggested_clock_out, at_current_density)
     even = start + timedelta(hours=1) + timedelta(hours=high - 0.5)
     assert not _close_to(a.suggested_clock_out, even)
     assert not _close_to(a.suggested_clock_out, start + timedelta(hours=high * 1.5 / 0.9))
+
+    # Accept the suggestion: the corrected record is inside the band, with no new suggestion.
+    slow.clock_out = a.suggested_clock_out
+    db_session.commit()
+    again = _assess(db_session, [slow], now=SHIFT_END + timedelta(days=1))[slow.id]
+    assert "above_learned_band" not in again.reasons, again
+    assert again.evidence["judged_hours"] <= high + 1e-6
+    assert again.suggested_clock_out is None
+
+
+def test_accepting_a_fully_overlapped_weighted_suggestion_lands_inside_the_band(db_session, h):
+    """Review fix: a fully overlapped weighted clock, where integrating at the current density is
+    furthest off. 7001 (1 sheet) clocked 3 h with 7002 (10 sheets) open the whole time: its share
+    is 3 x (1/6) / (1/6 + 10/3 x 0.05) = 1.5 h. Re-weighted, clocked out after E hours its share is
+    E x (0.5/E) / (0.5/E + 1/6) = 3E / (3 + E); the suggestion is where that is the band edge."""
+    laser = h.work_center(kind="laser")
+    for i in range(3):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=1, nest={"cnc": "7001"})
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=10, nest={"cnc": "7002"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    slow = _overlap_closed(h, laser, None, user, start, 3.0, 1, nest={"cnc": "7001"})
+    _overlap_closed(h, laser, None, user, start, 3.0, 10, nest={"cnc": "7002"})
+    a = _assess(db_session, [slow], now=SHIFT_END + timedelta(days=1))[slow.id]
+    assert a.reasons == ("above_learned_band",), a
+    assert a.evidence["judged_hours"] == pytest.approx(1.5, rel=1e-3)
+    high = _band_high(a)
+    # The partner's weight stays 10/3 sheets per hour x 0.05 = 1/6 (its own record is unchanged).
+    fixed_point = start + timedelta(hours=3 * high / (3 - high))
+    assert _close_to(a.suggested_clock_out, fixed_point), (a.suggested_clock_out, fixed_point)
+    slow.clock_out = a.suggested_clock_out
+    db_session.commit()
+    again = _assess(db_session, [slow], now=SHIFT_END + timedelta(days=1))[slow.id]
+    assert "above_learned_band" not in again.reasons, again
+    assert again.suggested_clock_out is None
+
+
+def test_long_weighted_laser_entry_converts_its_learned_share_on_the_judged_basis(db_session, h):
+    """Review fix (C5 on a closed entry): 7001 (1 sheet, 30 min/sheet) clocked 13 h beside 7002
+    (40 sheets, 3 min/sheet) for the whole 13 h. Judged on the weighted machine basis its share
+    is only 13 / 5 = 2.6 h, below its 5.5 h learned expectation, so the learned close lies AFTER
+    the clock-out and nothing is cut. The even split (k = 2) would have reached 5.5 h 11 h in and
+    suggested cutting 2 h of time the judgement itself attributes to the entry."""
+    laser = h.work_center(kind="laser")
+    for i in range(3):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=1, nest={"cnc": "7001"})
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 0.5, qty=10, nest={"cnc": "7002"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    slow = _overlap_closed(h, laser, None, user, start, 13.0, 1, nest={"cnc": "7001"})
+    _overlap_closed(h, laser, None, user, start, 13.0, 40, nest={"cnc": "7002"})
+    a = _assess(db_session, [slow], now=SHIFT_END + timedelta(days=1), calendar=NO_SHIFTS)[slow.id]
+    assert a.reasons == ("long_entry",), a
+    assert a.expected_hours is not None and a.expected_hours > 2.6
+    assert a.suggested_clock_out is None, a.suggested_clock_out
+    assert "Suggest ending" not in a.explanation and "A person should check it." in a.explanation
+    even_split_cut = start + timedelta(hours=2 * a.expected_hours)
+    assert even_split_cut < slow.clock_out  # what the even split would have offered
 
 
 def test_above_band_suggestion_without_an_overlap_is_clock_in_plus_the_edge(db_session, h):
@@ -869,6 +937,7 @@ def test_c5_long_entry_and_c6_long_zero_pieces(db_session, h):
     assert result[long.id].suggestion_action == "correct"
     assert result[long.id].suggested_clock_out is not None
     assert result[long.id].suggested_clock_out < long.clock_out
+    assert "Suggest ending it at" in result[long.id].explanation
     assert result[zero.id].reasons == ("long_zero_pieces",)
 
 

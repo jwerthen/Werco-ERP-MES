@@ -348,7 +348,7 @@ With no shifts configured, every clock takes the idle rule.
 |---|---|---|
 | The next clock-in on the same single-job machine (`next_clock_in_same_wc`) | **Hard** | 0.95 |
 | The operator's own **I already stopped** answer (`operator_stopped`) | **Hard** | at least 0.8 |
-| Learned duration from clock-in (`learned_duration`; on an overlapping clock, converted from its learned share back to wall-clock time) | Soft | 0.5–0.9 |
+| Learned duration from clock-in (`learned_duration`; on an overlapping clock, converted from its learned share back to wall-clock time — an open clock over its raw clock, a closed one re-checked for being too long on the basis it is judged on, see [Approving labor](#approving-labor)) | Soft | 0.5–0.9 |
 | Shift end (`shift_end`) | Soft | 0.75 only with real activity in the 45 min before shift end; 0.55 otherwise |
 | The operation's completion (upper bound only) | Soft | 0.6 |
 | Last activity + 15 min, or idle with no shift (`last_activity`, `idle_no_shift`) | Soft | 0.45 |
@@ -410,8 +410,14 @@ entry above its usual range gets a suggested correction (opened pre-filled in th
 never one-click); on an overlapping entry the suggested clock-out is the moment its share of the
 concurrent time reached the top of that range, counted segment by segment as the overlap actually ran
 (weighted exactly as the judged hours were), so an overlap that starts or ends partway through moves
-it only for the time it covered. When that moment is not strictly inside the clock, no correction is
-offered and the entry still goes to a person.
+it only for the time it covered. On a laser nest weighted by expected machine time the nest's weight
+is its own sheets per hour of its own clock, so a shorter clock with the same sheets weighs more;
+the suggested clock-out is the one at which the **corrected** entry's share equals the top of the
+range, so accepting it re-judges inside the range instead of producing another suggestion. When that
+moment is not strictly inside the clock, no correction is offered and the entry still goes to a
+person. A closed entry over the long-entry limit converts its learned share back to a suggested end
+the same way (its own effective time, weighted as it is judged); when that end is at or after its
+clock-out, no correction is offered and the explanation names no time.
 
 An approvable entry is approved **`auto_approve_after_hours` (default 24) after its clock-out**,
 because approval locks the entry against production corrections.
