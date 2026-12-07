@@ -47,7 +47,7 @@ from sqlalchemy.orm import Session
 from app.models.audit_log import AuditLog
 from app.models.labor_ai import LaborAiDecision
 from app.models.laser_nest import LaserNest
-from app.models.time_entry import BASELINE_EXCLUDED_SOURCES, TimeEntry, TimeEntryType
+from app.models.time_entry import TimeEntry, TimeEntryType
 from app.models.user import User, UserRole
 from app.models.work_order import OperationStatus, WorkOrderOperation
 from app.services import labor_stats as stats
@@ -65,17 +65,17 @@ from app.services.labor_samples import (
     WORK_CENTER_P90_MIN_ENTRIES,
     EntryRow,
     OpRow,
-    canonical_thickness,
+    backfill_signals,
     classify_close_source,
     cnc_file_key,
-    detect_batches,
     effective_intervals,
+    entry_density,
     handoff_successor,
     normalize_cnc,
     operation_key,
     work_center_key,
 )
-from app.services.labor_shift import NO_SHIFT_IDLE_HOURS, entry_shift_end, entry_shift_name, is_laser_work_center
+from app.services.labor_shift import NO_SHIFT_IDLE_HOURS, entry_shift_end, entry_shift_name
 from app.services.labor_standards_service import StandardsIndex, expected_hours
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
 from app.services.production_calendar import ProductionCalendar
@@ -174,7 +174,8 @@ class _Bundle:
     supervisor_hits: Set[int]
     reviewers: Set[int]
     contexts: Dict[int, OperationContext] = field(default_factory=dict)
-    batch_of: Dict[int, List[EntryRow]] = field(default_factory=dict)
+    # entry id -> backfill signal (ruling B, derived on read; see ``labor_samples.backfill_signal``).
+    backfill: Dict[int, str] = field(default_factory=dict)
     eff_cache: Dict[int, Dict[int, List[Tuple[datetime, datetime]]]] = field(default_factory=dict)
 
 
@@ -422,15 +423,30 @@ def _job(row: EntryRow) -> Any:
 
 def _machine_others(
     b: _Bundle, user_id: int, work_center_id: Optional[int], members: Set[Any], eff: Dict[int, List[Any]]
-) -> Dict[int, List[Tuple[Any, Tuple[datetime, datetime]]]]:
-    """The person's OTHER jobs at the same work center, as ``(job, piece)`` (the machine share)."""
+) -> Dict[int, List[Tuple[Any, Tuple[datetime, datetime], Optional[float]]]]:
+    """The person's OTHER jobs at the same work center, as ``(job, piece, density)`` (the machine share).
+
+    The density (sheets booked per hour of the entry) weights the share exactly as the learner
+    does; a backfilled entry (ruling B) takes no share of a real clock it overlaps.
+    """
     others = [
-        (_job(row), piece)
+        (_job(row), piece, entry_density(row, eff.get(row.id, [])))
         for row in b.by_user.get(user_id, [])
-        if row.entry_type in LABOR_TYPE_VALUES and row.work_center_id == work_center_id and _job(row) not in members
+        if row.entry_type in LABOR_TYPE_VALUES
+        and row.work_center_id == work_center_id
+        and _job(row) not in members
+        and row.id not in b.backfill
         for piece in eff.get(row.id, [])
     ]
     return {user_id: others}
+
+
+def _own_row(b: _Bundle, entry: TimeEntry) -> EntryRow:
+    """The judged entry as the bundle holds it (falls back to the caller's row)."""
+    for row in b.by_user.get(entry.user_id, []):
+        if row.id == entry.id:
+            return row
+    return _entry_row(entry)
 
 
 def _entry_hours(b: _Bundle, entry: TimeEntry, basis: str) -> float:
@@ -446,9 +462,15 @@ def _entry_hours(b: _Bundle, entry: TimeEntry, basis: str) -> float:
     if basis != "person":
         if entry.operation_id is None:
             return stats.intervals_hours(own)
+        density = entry_density(_own_row(b, entry), own)
         others = _machine_others(b, entry.user_id, entry.work_center_id, {entry.operation_id}, eff)
-        return stats.machine_share_hours({entry.user_id: own}, others)
-    shares = stats.split_concurrent((entry_id, piece) for entry_id, pieces in eff.items() for piece in pieces)
+        return stats.machine_share_hours({entry.user_id: [(s, e, density) for s, e in own]}, others)
+    shares = stats.split_concurrent(
+        (entry_id, piece)
+        for entry_id, pieces in eff.items()
+        if entry_id == entry.id or entry_id not in b.backfill
+        for piece in pieces
+    )
     return float(shares.get(entry.id, 0.0))
 
 
@@ -462,15 +484,16 @@ def _raw_segments(b: _Bundle, entry: TimeEntry, basis: str) -> List[Tuple[dateti
     """
     now = b.now
     own = {entry.user_id: [(entry.clock_in, now)]} if now > entry.clock_in else {}
-    others: List[Tuple[Any, Tuple[datetime, datetime]]] = []
+    others: List[Tuple[Any, Tuple[datetime, datetime], Optional[float]]] = []
     for row in b.by_user.get(entry.user_id, []):
-        if row.id == entry.id or row.entry_type not in LABOR_TYPE_VALUES:
+        if row.id == entry.id or row.entry_type not in LABOR_TYPE_VALUES or row.id in b.backfill:
             continue
         if basis != "person" and (row.work_center_id != entry.work_center_id or row.operation_id == entry.operation_id):
             continue
         end = min(row.clock_out or now, now)
         if end > row.clock_in:
-            others.append((row.id if basis == "person" else _job(row), (row.clock_in, end)))
+            # The open clock's own sheets are unknown, so a machine segment splits evenly.
+            others.append((row.id if basis == "person" else _job(row), (row.clock_in, end), None))
     return stats.shared_segments(own, {entry.user_id: others})
 
 
@@ -503,23 +526,6 @@ def _overlap_partners(b: _Bundle, entry: TimeEntry) -> List[EntryRow]:
     return partners
 
 
-def _batch_rule_matches(b: _Bundle, batch: Sequence[EntryRow], wc: Any) -> bool:
-    """A laser-group batch whose nests all share one sheet spec -- the learner's ONE sheet-level sample."""
-    if not is_laser_work_center(wc):
-        return False
-    keys = set()
-    for member in batch:
-        info = b.ops.get(member.operation_id or -1)
-        if info is None or not info.has_nest:
-            return False
-        mat = normalize_material(info.material)
-        th = canonical_thickness(info.thickness)
-        if not (mat or th):
-            return False
-        keys.add((mat, th, normalize_sheet_size(info.sheet_size)))
-    return len(keys) == 1 and len({m.operation_id for m in batch}) >= 2
-
-
 @dataclass
 class _Judgement:
     standard: ResolvedStandard
@@ -533,44 +539,21 @@ class _Judgement:
 def _judgement(b: _Bundle, entry: TimeEntry, purpose: str, pieces: float) -> Optional[_Judgement]:
     """The learned standard a closed entry is judged against, and its hours on the SAME basis.
 
-    A member of a laser batch the learner stores as ONE sheet-level sample (every member closed)
-    is judged as that batch: the batch's machine time against the sheet key's expectation at the
-    batch's total sheets. Any other entry is judged on its own share of the concurrent time at
-    its own pieces (:func:`_entry_hours`), which is what the learner stores for it.
+    Every entry -- a member of a batch of nests too -- is judged on its own share of the
+    concurrent time at its own pieces (:func:`_entry_hours`), which is exactly what the learner
+    stores for its operation (owner rulings A and C, 2026-12-07). A laser entry resolves only
+    its own nest's key (:meth:`StandardsIndex.resolve`). Learned setup is added to the
+    expectation only for the operation's FIRST entry (the one that carried the setup), as the
+    open-clock path already does.
     """
     end = entry.clock_out or b.now
     duration = max(0.0, (end - entry.clock_in).total_seconds() / 3600.0)
-    batch = b.batch_of.get(entry.id)
-    if (
-        batch is not None
-        and all(m.clock_out is not None for m in batch)
-        # The learner stores the sheet-level sample only when EVERY member passes, and a nest
-        # that booked nothing fails (no_quantity). Such a batch is judged member by member,
-        # where a no-piece member falls to the rules (``no_quantity``) -- never approved.
-        and all(float(m.quantity_produced or 0) + float(m.quantity_scrapped or 0) > 0 for m in batch)
-        and _batch_rule_matches(b, batch, entry.work_center)
-        and entry.id in b.contexts
-    ):
-        ctx = replace(b.contexts[entry.id], cnc_number=None, cnc_file_key=None, operation_id=None)
-        standard = b.standards.resolve(ctx, purpose=purpose, exclude_op_id=entry.operation_id)
-        units = sum(float(m.quantity_produced or 0) + float(m.quantity_scrapped or 0) for m in batch)
-        if standard is None or standard.key_kind == "work_center" or units <= 0:
-            return None
-        expected = expected_hours(standard, units, include_setup=False)
-        eff = _effective(b, entry.user_id)
-        members = {_job(m) for m in batch}
-        own = {entry.user_id: [piece for m in batch for piece in eff.get(m.id, [])]}
-        others = _machine_others(b, entry.user_id, entry.work_center_id, members, eff)
-        hours = stats.machine_share_hours(own, others)
-        if expected is None or expected <= 0 or hours <= 0:
-            return None
-        return _Judgement(standard, expected, hours, units, duration / hours)
     if pieces <= 0:
         return None
     standard = _resolve(b, entry, purpose)
     if standard is None or standard.key_kind == "work_center":
         return None
-    expected = expected_hours(standard, pieces, include_setup=False)
+    expected = expected_hours(standard, pieces, include_setup=_include_setup(b, entry))
     if expected is None or expected <= 0:
         return None
     hours = _entry_hours(b, entry, standard.basis)
@@ -842,6 +825,7 @@ def _explain_ctx(
         standard_label=standard.label if standard is not None else None,
         n_jobs=standard.n_jobs if standard is not None else None,
         typical_hours_per_unit=standard.hours_per_unit if standard is not None else None,
+        total_units=standard.units_total if standard is not None else None,
         expected_hours=expected,
         band_low_hours=band[0] if band else None,
         band_high_hours=band[1] if band else None,
@@ -880,9 +864,12 @@ def _evidence(
     shift_end: Optional[datetime],
     suggestion: Optional[_Suggestion] = None,
     units: Optional[float] = None,
+    hours: Optional[float] = None,
 ) -> Dict[str, Any]:
     successor = suggestion.successor if suggestion is not None else None
     return {
+        # The hours the entry was judged on: its share of concurrent time, on the learner's basis.
+        "judged_hours": round(hours, 6) if hours is not None else None,
         "standard_key": standard.key_text if standard is not None else None,
         "standard_label": standard.label if standard is not None else None,
         "n_jobs": standard.n_jobs if standard is not None else None,
@@ -946,6 +933,30 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
         if b.close_anchor.get(entry.id) != "next_clock_in_same_wc":
             reasons.append("estimated_close")
         return review(reasons)
+    # C3b (owner ruling B, 2026-12-07): work recorded after the fact -- detected automatically,
+    # never by a person. Its clock time is not real, so no learned band, veto or overlap check
+    # applies; it is approved by the rules when its own operator closed it, and the learner
+    # never learns from it. Never needs_review on this account.
+    signal = b.backfill.get(entry.id)
+    if signal is not None:
+        source = classify_close_source(_entry_row(entry), _op_row(entry), supervisor_hit=entry.id in b.supervisor_hits)
+        if source not in ("operator", "own_completion"):
+            return review(["not_operator_closed"], explain={"hours": duration})
+        backfill_pieces = float(entry.quantity_produced or 0) + float(entry.quantity_scrapped or 0)
+        unit = "sheet" if (b.ops.get(entry.operation_id or -1) and b.ops[entry.operation_id].has_nest) else "piece"
+        delay = timedelta(hours=float(getattr(b.settings, "auto_approve_after_hours", 24.0)))
+        return Assessment(
+            verdict="auto_approvable",
+            reasons=("backfill_detected",),
+            explanation=explain(
+                ["backfill_detected"],
+                replace(_explain_ctx(b, entry, shift_end=shift_end, hours=duration, units=backfill_pieces), unit=unit),
+            ),
+            confidence=0.5,
+            entry_shift_end=shift_end,
+            evidence={"backfill_signal": signal},
+            action_due_at=end + delay,
+        )
     # C4 (owner ruling 2026-12-07): an overlap or a concurrent batch is routine and never needs a
     # person by itself; the entry goes through every rule below, judged on its share of the
     # concurrent time. The one exception is an Admin-LISTED single-job work center (none by
@@ -1014,7 +1025,9 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
                 standard=veto,
                 expected_hours=expected,
                 explain={"hours": hours, "standard": veto, "expected": expected, "units": veto_j.units},
-                evidence=_evidence(entry, standard=veto, expected=expected, shift_end=shift_end, units=veto_j.units),
+                evidence=_evidence(
+                    entry, standard=veto, expected=expected, shift_end=shift_end, units=veto_j.units, hours=hours
+                ),
             )
 
     # C8 the learned entry check
@@ -1031,7 +1044,7 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
         learned, expected, hours, units = judged.standard, judged.expected, judged.hours, judged.units
         factor = math.exp(stats.Z_BAND * learned.pred_sigma)
         low, high = expected / factor, expected * factor
-        evidence = _evidence(entry, standard=learned, expected=expected, shift_end=shift_end, units=units)
+        evidence = _evidence(entry, standard=learned, expected=expected, shift_end=shift_end, units=units, hours=hours)
         ectx = {"hours": hours, "standard": learned, "expected": expected, "units": units, "band": (low, high)}
         if hours < low:
             return review(
@@ -1344,6 +1357,30 @@ def _assess_open(b: _Bundle, entry: TimeEntry) -> Assessment:
 
 
 # --------------------------------------------------------------------------------------
+# Backfill (ruling B)
+# --------------------------------------------------------------------------------------
+def detect_backfill(b: _Bundle) -> Dict[int, str]:
+    """``entry id -> signal`` for every backfilled entry the bundle holds (ruling B; PURE).
+
+    The one rule is :func:`labor_samples.backfill_signal`; this feeds it the bundle's entries
+    (the judged ones plus every neighbour, so a quick chain and a real clock it overlaps are both
+    seen) and, for the relative signal, the learned band's low edge of each JUDGED entry's own
+    work (veto gate, leave-one-out). A neighbour is classified on the laser and chain signals.
+    """
+    rows = [r for user_rows in b.by_user.values() for r in user_rows]
+    laser_ops = {op_id for op_id, info in b.ops.items() if info.has_nest}
+
+    def lower_band(row: Any) -> Optional[float]:
+        ctx = b.contexts.get(row.id)
+        if ctx is None:
+            return None
+        resolved = b.standards.resolve(ctx, purpose="veto")
+        return resolved.band_low_per_unit if resolved is not None else None
+
+    return backfill_signals(rows, laser_op_ids=laser_ops, lower_band_per_unit=lower_band)
+
+
+# --------------------------------------------------------------------------------------
 # Entry point
 # --------------------------------------------------------------------------------------
 def assess_entries(
@@ -1471,26 +1508,19 @@ def assess_entries(
         reviewers=reviewers,
         contexts=contexts,
     )
-    for rows in bundle.by_user.values():
-        for batch in detect_batches([r for r in rows if r.entry_type in LABOR_TYPE_VALUES]):
-            for member in batch:
-                bundle.batch_of[member.id] = batch
+    if mode == "full":
+        bundle.backfill = detect_backfill(bundle)
 
     for entry in todo:
-        # R2 deleted work order; R3 backfill / import
+        # R2 deleted work order. (R3, the forced review of a source=backfill / import entry, is
+        # gone -- owner ruling B, 2026-12-07: such an entry goes through the normal rules; the
+        # learner still never learns from it.)
         wo = entry.work_order
         if wo is not None and bool(getattr(wo, "is_deleted", False)):
             result[entry.id] = Assessment(
                 verdict="needs_review",
                 reasons=("work_order_deleted",),
                 explanation=explain(["work_order_deleted"], _explain_ctx(bundle, entry)),
-            )
-            continue
-        if entry.source in BASELINE_EXCLUDED_SOURCES:
-            result[entry.id] = Assessment(
-                verdict="needs_review",
-                reasons=("backfill_source",),
-                explanation=explain(["backfill_source"], _explain_ctx(bundle, entry)),
             )
             continue
         if entry.clock_out is None:

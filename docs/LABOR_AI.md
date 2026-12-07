@@ -50,6 +50,24 @@ Every other reason a person is needed is unchanged: a reviewer's own labor, Labo
 revoked approval, a deleted work order, a long entry, conflicting evidence, a **Still working**
 answer and the backlog guard.
 
+Two further owner rulings of **2026-12-07** (learner version `labor-learner-3`):
+
+- **A. A laser nest is learned from its own history, not from its sheet size.** Two nests on the
+  same sheet can differ ten-fold in cut time, so a nest is judged (approve, "above usual", the
+  learned clock length of an open clock) **only** against its own key — the CNC program or nest file
+  at that laser — and never pulled toward a sheet average. Per-sheet time is the nest's total
+  machine time ÷ the sheets it cut, and expected time is linear in sheets
+  ([Per-nest keys and per-sheet math](#per-nest-keys-and-per-sheet-math)). A nest that has never run
+  has no learned check (it falls to the rules-only check); its sheet size at that laser is used
+  **only** to fill a blank estimate for scheduling, and the estimate says so.
+- **B. Work recorded after the fact is found automatically and never feeds an average.** When
+  someone forgot to run the ERP and taps the sheets in afterwards ("4 sheets in 0 min"), Labor AI
+  detects it on read — no person marks it — approves it by the rules when its own operator closed
+  it, and leaves its operation out of every learned rate, the cycle-time learner and the delivery
+  prediction ([Backfill detection](#backfill-detection)).
+
+The 2026-12-07 overlap ruling (C) stands: overlaps never on their own need the owner.
+
 Code: `backend/app/services/labor_*.py` (`labor_ai_*`, `labor_stats`, `labor_samples`,
 `labor_shift`, `labor_standards_service`, `labor_estimate_fill_service`), `clock_prompt_service.py`,
 `jobs/labor_ai_jobs.py`, the router `api/endpoints/labor_ai.py`, migration `137_labor_ai`. API
@@ -70,9 +88,16 @@ laser nest backs it.
 
 | Operation | Key chain (first key with enough history wins) | Hours basis |
 |---|---|---|
-| Laser nest | **CNC program** (`laser_program`), or the nest **file** when there is no program number (`laser_file`; synthetic `nest-p001` split names are ignored) → **sheet + work center** (`laser_sheet_wc`: material, thickness, sheet size at one laser) → **laser work center** (`laser_wc`, per sheet, any material) | Machine time: the job's time at the machine, counted once however many people worked it, divided evenly across the jobs held open at that machine at the same time (a covering person's other open jobs there) |
+| Laser nest | **CNC program at one laser** (`laser_program`), or the nest **file** at one laser when there is no program number (`laser_file`; synthetic `nest-p001` split names and run-count tokens such as `x4` / `qty 4` are ignored) → **sheet + work center** (`laser_sheet_wc`: material, thickness, sheet size at one laser) → **laser work center** (`laser_wc`, per sheet, any material). Only the nest's own key ever **judges** it; the sheet row may **fill a blank estimate** (n ≥ 3), `laser_wc` never does (ruling A) | Machine time: the job's time at the machine, counted once however many people worked it, shared with the other jobs held open at that machine at the same time **in proportion to the sheets each booked per hour** (evenly when any of them booked none); an entry recorded after the fact takes no share |
 | Every other operation | **part + operation + work center** (`part_op_wc`) → **part + operation** (`part_op`) | Person time: each person's run time, split evenly across any jobs they held open at once, so crew size and concurrency do not distort it |
 | Any work center | **work center** (`work_center`) | Not a rate. Typical **clock length** (median and 90th percentile of entry hours) — used only as a fallback for "longer than usual" and for the rules-only approval check |
+
+Every laser key carries the **work center**, so the same program on two lasers is two keys (their
+speeds differ). Thickness in a key is normalized to the thousandth of an inch, so `3/16`, `0.1875`
+and `0.188` are one key (gauges stay as written, `10 GA` → `10ga`); the nest file name has its
+run-count tokens stripped, so `PANEL-A x4.nc` and `PANEL-A.nc` are one nest. The key text is
+`cnc=…|mat=…|th=…|sheet=…|wc=<id>` and the label reads `CNC 1234 · 304 SS · 0.25 · 144x60 on
+Laser North`.
 
 The operation part of a key is the digits of `operation_number`; when there are none, or when two
 operations of one work order share them (`10A` / `10B`), it is `seq:<sequence>:<name>`. Part keys
@@ -87,17 +112,22 @@ unusually long; or implausibly long (over the Labor Review long-entry limit, or 
 its shift end). Overlapping another clock is **not** a reason (owner ruling 2026-12-07). It is also
 dropped with no quantity, no run entry, under
 a minute of run time, a desk completion whose labor covers under half the units, or run time split
-more than 80/20 across work centers. `GET /labor-ai/settings` → `state.last_learn_summary` reports
-every rejection by reason.
+more than 80/20 across work centers. Two rejections are new with rulings A and B:
+`backfill_detected` (any entry on the operation was recorded after the fact —
+[Backfill detection](#backfill-detection)) and, on a laser nest, `untimed_sheets` (its timed
+entries booked under 90% of the sheets it cut, so dividing the timed hours by every sheet would
+understate the per-sheet rate). A `source = backfill` / `import` entry is still never learned from.
+Backfilled entries are also left out of the work center's clock-length statistics and take no share
+of a real clock they overlap. `GET /labor-ai/settings` → `state.last_learn_summary` reports every
+rejection by reason.
 
 A **concurrent batch** is one person's entries at one work center on two or more operations whose
 clock-ins chain within 5 minutes of each other **and** whose intervals actually overlap (each entry
 starts while an earlier one is still open). Clock-ins alone are not enough: a one-minute clock on the
 wrong job followed by the right one is a correction, not a batch. A batch is **learned** (owner
-ruling 2026-12-07; it used to be rejected): a laser batch whose nests share one sheet spec (material,
-thickness and sheet size) is learned as one sheet-level sample on the batch's shared machine time
-over all its sheets; any other batch — a mixed-spec laser batch or a part batch — is learned per
-operation, each on its split time.
+ruling 2026-12-07; it used to be rejected), **per operation**: every nest in a laser batch learns
+its own nest key on its share of the machine time (ruling A — a batch is no longer pooled into one
+sheet-level sample), and every operation of a part batch learns on its split time.
 
 **Training labels.** A Labor AI close or a person's correction is an estimate and never trains a
 rate, so accepting a suggestion cannot teach Labor AI its own guess. The one exception is a close or
@@ -111,21 +141,94 @@ when it truncates a handoff itself.
 - **Small samples are pessimistic about contamination**: with two or three samples that disagree by
   more than 2×, the centre is the smaller value(s), because a forgotten clock, lunch or an
   interruption only ever adds time; the key is marked `inconsistent`.
-- **Shrinkage.** A key with few samples is pulled toward its parent key (a program toward its sheet
-  + laser, a part-op-work-center toward its part-op), by an amount learned from the shop's own
-  spread once enough keys exist. The parent is recomputed without the child's own samples.
+- **Shrinkage (part keys only).** A part key with few samples is pulled toward its parent (a
+  part-op-work-center toward its part-op), by an amount learned from the shop's own spread once
+  enough keys exist. The parent is recomputed without the child's own samples. **A nest key is
+  never shrunk** (ruling A): its centre is the robust median of its own jobs' per-sheet rates.
 - **Usual range** is a 90% predictive band around the shrunk rate. It is wide at one sample
   (about ×0.5 to ×2) and narrows with history.
-- **Size scaling.** Expected hours grow with quantity on a learned log–log slope, clamped to
-  0.25×–4× the typical job, so a run of 3 sheets is not judged by a run of 30.
+- **Size scaling (part keys only).** Expected hours grow with quantity on a learned log–log slope,
+  clamped to 0.25×–4× the typical job, so a run of 3 pieces is not judged by a run of 30. Laser keys
+  are **linear** in sheets (slope fixed at 1, never fitted) — see below.
 - **Setup** is learned separately (median, 10th and 90th percentiles) and used only once two jobs
-  had a setup entry.
+  had a setup entry. When an entry is judged, learned setup is counted only for the operation's
+  **first** entry; a later entry on the same operation is judged on run time alone.
 - When an entry being judged is itself one of a key's samples, it is left out of that key first
   (leave-one-out), so an entry never vouches for itself.
 - **Gates are sample counts, not a blended confidence.** Filling an estimate needs, for example,
   two jobs on the exact key (or one with a parent of three); a learned approval needs three jobs on
   the exact key or its parent. The `confidence` figure shown in the UI is display only; no rule
   uses it.
+
+## Per-nest keys and per-sheet math
+
+A nest key's rate is hours per sheet: for each job, the nest's machine time (its share, as above)
+÷ the sheets it cut (good + scrap), and the key's centre is the median of those per-job rates.
+Expected time for a run is that rate × sheets — linear, with no size slope and no clamp, because
+every sheet of one nest is the same cut. The usual range is the same 90% band, around the nest's
+own rate. Each key also stores **pooled totals** (every kept job's hours, sheets and job count),
+served by `GET /labor-ai/standards` as `hours_total` / `units_total` / `totals_jobs` and
+`pooled_hours_per_unit`.
+
+Worked example — CNC 1234 on Laser North has three clean jobs:
+
+| Job | Machine time | Sheets | Per sheet |
+|---|---|---|---|
+| 1 | 1.0 h | 2 | 0.50 h |
+| 2 | 1.2 h | 2 | 0.60 h |
+| 3 | 0.9 h | 2 | 0.45 h |
+
+The learned rate is the median, **0.50 h/sheet (30 min)**; the pooled figure is 3.1 h ÷ 6 sheets =
+0.517 h/sheet. A 20-sheet run of the same nest is expected to take 0.50 × 20 = **10 h**; a 4-sheet
+entry of 2.2 h (0.55 h/sheet) is inside the usual range and approvable, and the explanation reads
+"… CNC 1234 … usually runs 30 min/sheet (3 jobs, 6 sheets)". Two nests held open at once on one laser
+for the same hour, one booking 3 sheets and the other 1, split that hour 3 : 1 (45 and 15 min)
+rather than evenly.
+
+A nest that has never run has no key of its own, so it gets **no learned check** (approval falls to
+the rules-only check, and an open clock gets no learned duration). Its estimate may be filled from
+its sheet size at that laser ([Estimate fill](#estimate-fill)). A learn must run after deploying
+`labor-learner-3` before any nest key (now carrying the work center) exists.
+
+## Backfill detection
+
+"Backfill" here is labor recorded **after** the work — someone forgot to run the ERP and taps the
+sheets in afterwards. It is derived on every read, never stored, never marked by a person, and
+`TimeEntry.source` is neither read nor rewritten for it. Only a **closed** labor entry that booked
+pieces or sheets can be backfill; the first signal that matches names it:
+
+| Signal | Rule |
+|---|---|
+| `laser_instant` | A laser nest entry under **2 minutes** of clock time **and** under **1 minute per sheet** |
+| `far_below_learned` | Hours per unit under **10%** of the low edge of the learned band for that exact work (needs learned history; any operation) |
+| `quick_chain` | One of **3 or more** quick entries (each under 2 min, pieces booked) by one person on **3 or more different operations**, clock-ins at most **10 minutes** apart |
+
+A non-laser entry is **never** backfill on its duration alone — a 30-second deburr of one piece is
+real work.
+
+Where it is honoured:
+
+- **Learner:** an operation with any backfilled entry is rejected (`backfill_detected`); backfilled
+  entries are left out of clock-length statistics and of every overlap share.
+- **Approval:** a backfilled entry its own operator closed (or closed by their own completion) is
+  ready to approve by the rules with reason `backfill_detected`, confidence 0.5 and evidence
+  `backfill_signal`, after the usual approve delay — no learned band, veto or overlap check applies,
+  because its clock time is not real. One someone else closed needs a person
+  (`not_operator_closed`). The explanation reads "Recorded after the work (4 sheets in 0 min);
+  approved, not used for learning."
+- **Labor Review:** each row carries `backfill_detected` and `backfill_signal` (the
+  **Backfill** badge). This is separate from the older `backfill` review flag, which marks a
+  `source = backfill` / `import` entry; that flag is now informational like `overlap` and is not
+  counted by `flagged_only`.
+- **Cycle-time learner and delivery prediction:** operations holding a backfilled entry are left out
+  of their actual-vs-estimate ratios.
+
+What it never catches: a single quick non-laser entry; a laser entry of 2 minutes or more, or of
+1 minute per sheet or more, when the nest has no learned history; a real clock that was simply left
+running over several jobs and closed at once; and anything whose time was invented plausibly. The
+cycle-time learner, the delivery prediction and Labor Review rows for already-approved entries apply
+only the `laser_instant` and `quick_chain` signals (the relative one needs the learned standards,
+which only the learner and the assessment hold).
 
 ## The two automatic verbs, and what Labor AI never does
 
@@ -259,11 +362,9 @@ above, either:
   its key (exact or one step up, three or more jobs, not `inconsistent`) at its own pieces + scrap,
   and no one else worked the same operation at the same time. Person-basis keys use its share of
   the person's time (split evenly across the jobs held open at once); laser keys its share of the
-  machine time. A fully closed laser batch of one sheet spec is judged as the whole batch — the
-  batch's shared machine time over all its sheets against the sheet-level key — because that is how
-  it was learned. That needs every nest in the batch to have booked pieces or scrap, as the learner
-  does; otherwise each nest is judged on its own, and one that booked nothing falls to the rules
-  check (`no_quantity`); or
+  machine time (in proportion to sheets, as the learner stores it). A laser nest is judged **only**
+  on its own nest key (ruling A): with fewer than three jobs on it, it falls to the rules check
+  even when its sheet size has history; or
 - **rules-only check** (no usable history yet) — the operator closed it (or it closed by their own
   completion), it booked pieces or scrap, it is no longer than the work center's usual clock length
   (or 4 h with no history), and it ended within an hour of its shift end.
@@ -278,6 +379,12 @@ wall-clock time.
 
 An approvable entry is approved **`auto_approve_after_hours` (default 24) after its clock-out**,
 because approval locks the entry against production corrections.
+
+**Backfilled entries** (ruling B) are checked right after the reviewer / revoked / Labor-AI-close
+rules: approved by the rules when their own operator closed them, otherwise `not_operator_closed`
+([Backfill detection](#backfill-detection)). An entry with `source = backfill` or `import` is no
+longer forced to a person on that account alone; it goes through the same rules as any other entry
+(it is still never learned from).
 
 ## Shadow mode, the preview and the backlog guard
 
@@ -343,8 +450,12 @@ learned key passes the fill gate.
   hours for laser, single-person hours otherwise. `setup_time_hours` = the learned setup median once
   two jobs had setup, else 0. `run_time_per_piece` stays 0 (it is OEE's ideal cycle).
 - Stamps `estimate_source = 'learned'`, `estimate_filled_at`, and `estimate_basis` (the key's label
-  and job count, e.g. `CNC 1234 · 304 SS · 0.25 · 144x60 (7 jobs)`). Work Order Detail shows a
-  "Learned (n jobs)" chip.
+  and job count, e.g. `CNC 1234 · 304 SS · 0.25 · 144x60 on Laser North (7 jobs)`). Work Order
+  Detail shows a "Learned (n jobs)" chip.
+- **A nest that has never run** is filled from its sheet size at that laser (n ≥ 3 jobs), never from
+  the laser work center as a whole, and the basis says so: `Estimated from 304 SS · 0.25 · 144 x 60
+  on Laser North (3 jobs) — this nest has not run yet`. Once the nest's own key passes the fill
+  gate, the nightly refresh moves the estimate onto it even when the hours barely changed.
 - **Refresh** runs nightly only, on operations still `learned`, PENDING or READY, with no time
   entry: it rewrites only when run or setup moved more than 10% (and 0.01 h). A standard that
   vanished or dropped below its gate leaves the learned value in place. **Labor AI never zeroes an
@@ -485,6 +596,11 @@ and still writes its audit row with `stopped_after`). GETs never learn.
 - Learned times never feed the per-piece ideal cycle OEE uses.
 - "Usually clocked in by now" nudges for people who have not started need a shift roster and are not
   built.
+- Backfill detection does not see a changed nest geometry under the same program number or file
+  name; a re-cut nest keeps its old history until its samples age out.
+- The frontend does not yet show the Labor Review **Backfill** badge or a Learned-times tab (default
+  `key_group=nest`: min/sheet, jobs, total sheets, total hours, last run, work center); the API
+  fields exist.
 
 ## FAQ
 

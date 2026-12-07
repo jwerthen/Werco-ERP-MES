@@ -46,7 +46,7 @@ from sqlalchemy.types import JSON
 from app.db.database import Base
 from app.db.mixins import TenantMixin
 
-LEARNER_VERSION = "labor-learner-2"
+LEARNER_VERSION = "labor-learner-3"  # 3: per-nest keys at a work center, linear laser, backfill (2026-12-07)
 
 
 class LaborAiDecisionAction(str, enum.Enum):

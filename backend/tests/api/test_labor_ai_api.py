@@ -337,3 +337,42 @@ def test_reads_are_tenant_scoped_and_write_nothing(client: TestClient, db_sessio
         db_session.query(LaborAiDecision).count(),
         db_session.query(TimeEntry).filter(TimeEntry.approved.isnot(None)).count(),
     ) == counts
+
+
+def test_standards_show_pooled_totals_and_filter_by_group(client: TestClient, db_session: Session):
+    """Ruling A (2026-12-07): the Learned times tab shows a nest's per-sheet math -- total hours,
+    total sheets, the pooled per-sheet time -- beside the robust centre, and can list nests only."""
+    admin = make_user(db_session, role=UserRole.ADMIN)
+    _operator, wc, _wo, _op = _world(db_session)
+    _standard(db_session, COMPANY_A, wc, "Welding cell A")
+    db_session.add(
+        LaborTimeStandard(
+            company_id=COMPANY_A,
+            key_kind="laser_program",
+            key_text=f"cnc=1234|mat=A36|th=0.188|sheet=120 x 72|wc={wc.id}",
+            label="CNC 1234 · A36 · 0.188 · 120 x 72 on Laser North",
+            unit="sheet",
+            basis="machine",
+            work_center_id=wc.id,
+            n_jobs=3,
+            hours_per_unit=0.1,
+            samples=[
+                {"op_ids": [1], "units": 8, "hours": 0.8, "at": "2026-12-01T00:00:00"},
+                {"totals": {"hours": 2.2, "units": 22.0, "jobs": 3}},
+            ],
+        )
+    )
+    db_session.commit()
+    headers = headers_for(admin)
+    nests = client.get(f"{BASE}/standards", params={"key_group": "nest"}, headers=headers)
+    assert nests.status_code == 200, nests.text
+    (row,) = nests.json()["items"]
+    assert row["key_kind"] == "laser_program" and row["work_center_name"] == wc.name
+    assert (row["hours_total"], row["units_total"], row["totals_jobs"]) == (2.2, 22.0, 3)
+    assert row["pooled_hours_per_unit"] == pytest.approx(0.1)
+    everything = client.get(f"{BASE}/standards", headers=headers).json()["items"]
+    clock = next(r for r in everything if r["key_kind"] == "work_center")
+    assert clock["hours_total"] is None and clock["pooled_hours_per_unit"] is None
+    assert [r["key_kind"] for r in client.get(f"{BASE}/standards", params={"key_group": "work_center"},
+                                              headers=headers).json()["items"]] == ["work_center"]  # fmt: skip
+    assert client.get(f"{BASE}/standards", params={"key_group": "bogus"}, headers=headers).status_code == 422

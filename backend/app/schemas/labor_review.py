@@ -115,6 +115,22 @@ class LaborReviewEntry(UTCModel):
     labor_ai: Optional[LaborAiAssessmentOut] = Field(
         None, description="Labor AI's read of this entry; null when approved, a break, or Labor AI is off."
     )
+    # Owner ruling B (2026-12-07): derived on every read, never stored.
+    backfill_detected: bool = Field(
+        False,
+        description=(
+            "The entry was recorded after the work (sheets or pieces booked in a near-zero clock), found "
+            "automatically. It is approvable by the basic checks and never used for learning."
+        ),
+    )
+    backfill_signal: Optional[Literal["laser_instant", "far_below_learned", "quick_chain"]] = Field(
+        None,
+        description=(
+            "Why it was detected: laser_instant (a laser nest closed in under 2 min and under 1 min per sheet), "
+            "far_below_learned (under 10% of the learned low edge per unit), quick_chain (3+ quick entries by the "
+            "same person on different operations, clock-ins within 10 min)."
+        ),
+    )
 
 
 class LaborReviewListResponse(UTCModel):

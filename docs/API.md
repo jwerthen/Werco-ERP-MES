@@ -8690,7 +8690,8 @@ it or when reversed), `user_id`, `work_center_id`, `work_order_id`, `status` (`o
 `approved`, `flag`, `flagged_only`, `page`, `page_size` (≤ 200). Each item carries the entry, its
 `version`, `production_day`, `shift_name`, `shift_end` (end of the shift it started in), `flags`
 (`open_past_shift_end`, `long_entry` > 12 h, `overlap`, `open_on_closed_work`, `long_zero_pieces` — a
-run / rework entry ≥ 4 h with no pieces or scrap — and `backfill`) and the viewer's `can_approve` /
+run / rework entry ≥ 4 h with no pieces or scrap — and `backfill`, a `source` `backfill` / `import`
+entry), `backfill_detected` / `backfill_signal` (below) and the viewer's `can_approve` /
 `can_unapprove` / `can_set_clock_out`. `flag_counts` are per-flag totals over every page of the
 result **before** `flag` / `flagged_only` narrow it, so the chips stay stable when one is selected.
 Pure read: no audit row, no event, no write.
@@ -8729,6 +8730,19 @@ vocabulary for older ledger rows), and the list's separate `overlap` review flag
 neutral, and not counted by `flagged_only`. `overlap_same_machine` (one-click correction to the next
 clock-in) is emitted only for a closed clock that ran past a later clock-in on the same work center
 when an Admin listed that work center as single-job (none by default).
+
+**Work recorded after the fact (owner ruling B, 2026-12-07).** Every item carries
+`backfill_detected` (bool) and `backfill_signal` (`laser_instant` / `far_below_learned` /
+`quick_chain`, or `null`): Labor AI's automatic finding that the labor was entered after the work
+rather than timed (e.g. "4 sheets in 0 min" on a laser nest). Derived on read, never stored, and
+independent of the entry's `source`; the rules are in
+[LABOR_AI.md → Backfill detection](LABOR_AI.md#backfill-detection). `far_below_learned` needs the
+learned standards, so it appears only on rows Labor AI assessed (unapproved, closed); the other two
+are computed for every closed row. A detected entry its own operator closed reads
+`labor_ai.reasons: ["backfill_detected"]` with verdict `auto_approvable` and is never learned from;
+one closed by someone else is `needs_review` with `not_operator_closed`. The `backfill` flag (a
+`source` `backfill` / `import` entry) is now informational like `overlap` — shown, not counted by
+`flagged_only` — and such an entry is no longer sent to a person on that account alone.
 
 `POST /shop-floor/time-entries/{id}/set-clock-out` (Admin / Manager / Supervisor, signed in to the app
 as themselves; an API token and a kiosk badge are **403**; not an MCP tool) closes another person's
@@ -8925,7 +8939,7 @@ badge-minted kiosk token reaches it. Every route depends on `get_current_company
 | GET | `/labor-ai/preview` | What Labor AI would do right now if its automation were on: `would_close_now`, `would_close_hard` (of those, on hard evidence), `would_approve_now`, `backlog_open_due` (already due before automation, stays with people), `needs_review`, `shadow_last_7_days {close, approve}`, `close_accuracy {n_edited_or_independent, median_abs_minutes, p90_abs_minutes}` (`null` below 20 comparisons) and `acceptance_rate`. Pure read. MCP tool `get_labor_ai_preview` | Admin / Manager |
 | POST | `/labor-ai/run` | **Run now**: learn → nightly estimate fill + refresh → sweep, synchronously, with **no notifications sent**. **409** `Labor AI is already running for this company. Try again in a few minutes.` while the per-company lease is held (a cron or another Run now). Also **409** when another run takes the lease over mid-pass: the detail says what already ran and was saved (`Labor AI learned the standards (saved), then stopped: …` or `Labor AI learned and filled estimates (saved), then stopped: …`), the sweep did not run, and the audit row records `stopped_after`. → `{learned, fill, sweep, disabled}` (`disabled: true` after learning when Labor AI is switched off). Writes a best-effort `labor_ai_run_now` audit row as the Admin; the system rows it causes carry `trigger: "run_now"` and `triggered_by_user_id`. Not an MCP tool | Admin (signed in as themselves) |
 | GET | `/labor-ai/summary` | `enabled`, `auto_approve`, `auto_close`, `state`; `needs_review_open`, `needs_review_closed`, `ready_to_approve`; `last_7_days {auto_closed, auto_approved, reverted, overridden, shadow_would_close, shadow_would_approve, accepted, edited}`; `standards {total, laser_programs, part_operations, newest_sample_at}`. Pure read. MCP tool `get_labor_ai_summary` | Admin / Manager / Supervisor / Quality |
-| GET | `/labor-ai/standards` | The learned time standards, most recently fed first. Query `key_kind` (`laser_program` / `laser_file` / `laser_sheet_wc` / `laser_wc` / `part_op_wc` / `part_op` / `work_center`), `work_center_id`, `q` (≤ 100 chars, label or CNC program), `min_jobs`, `page`, `page_size` (≤ 200) → `{items, total, page, page_size, has_next}`; each item carries the key, label, unit, basis, job / entry counts, typical rate and usual range per unit, setup percentiles, entry-length percentiles (`work_center` kind), display `confidence` and sample dates (the raw samples are not exposed). Pure read. MCP tool `list_labor_time_standards` | Admin / Manager / Supervisor / Quality |
+| GET | `/labor-ai/standards` | The learned time standards, most recently fed first. Query `key_kind` (`laser_program` / `laser_file` / `laser_sheet_wc` / `laser_wc` / `part_op_wc` / `part_op` / `work_center`), `key_group` (`nest` = `laser_program` + `laser_file`, `laser_sheet` = `laser_sheet_wc` + `laser_wc`, `part` = `part_op_wc` + `part_op`, `work_center`; an unknown value is **422**; combined with `key_kind` both must match), `work_center_id`, `q` (≤ 100 chars, label or CNC program), `min_jobs`, `page`, `page_size` (≤ 200) → `{items, total, page, page_size, has_next}`; each item carries the key, label (a nest key names its laser: `CNC 1234 · 304 SS · 0.25 · 144x60 on Laser North`), unit, basis, `work_center_id` / `work_center_name`, job / entry counts, typical rate and usual range per unit, setup percentiles, entry-length percentiles (`work_center` kind), display `confidence`, sample dates (`last_sample_at` = last run) and the **pooled totals** `hours_total`, `units_total`, `totals_jobs` and `pooled_hours_per_unit` (= `hours_total ÷ units_total`; read from the totals the learner stores with the key since `labor-learner-3`, else summed over the stored samples — the newest 50 — and `null` when there are none). The typical rate of a nest key is the median of its own jobs' per-sheet rates, never shrunk toward its sheet size (owner ruling A, 2026-12-07); the raw samples are not exposed. Pure read. MCP tool `list_labor_time_standards` | Admin / Manager / Supervisor / Quality |
 
 The Labor Review list additions, bulk approve, the clock-prompt answer and the `clock_prompts` on
 `GET /shop-floor/my-active-job` are Shop Floor routes; they are listed in the Shop Floor table above

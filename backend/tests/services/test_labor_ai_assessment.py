@@ -17,6 +17,7 @@ from app.services.audit_service import AuditService
 from app.services.labor_ai_assessment_service import assess_entries, effective_verdict
 from app.services.labor_ai_settings_service import default_settings
 from app.services.labor_ai_types import HARD_ANCHORS, Assessment
+from app.services.labor_samples import build_samples, load_learning_rows
 from app.services.labor_standards_service import learn_company
 from app.services.production_calendar import ProductionCalendar, ShiftDef
 from tests.services.labor_ai_helpers import History
@@ -110,7 +111,9 @@ def test_r0_break_is_no_opinion_and_r1_approved_is_omitted(db_session, h):
     assert approved.id not in result
 
 
-def test_r2_deleted_work_order_and_r3_backfill_need_review(db_session, h):
+def test_r2_deleted_work_order_needs_review_but_a_backfill_source_does_not(db_session, h):
+    """Owner ruling B (2026-12-07): R3, the forced review of a source=backfill / import entry, is
+    gone -- such an entry goes through the normal rules (the learner still never learns from it)."""
     deleted, op, _, _ = _open_job(h)
     deleted.work_order.is_deleted = True
     backfill, *_ = _open_job(h)
@@ -118,8 +121,8 @@ def test_r2_deleted_work_order_and_r3_backfill_need_review(db_session, h):
     db_session.flush()
     result = _assess(db_session, [deleted, backfill], now=SHIFT_END)
     assert result[deleted.id].reasons == ("work_order_deleted",)
-    assert result[backfill.id].reasons == ("backfill_source",)
-    assert {result[deleted.id].verdict, result[backfill.id].verdict} == {"needs_review"}
+    assert result[deleted.id].verdict == "needs_review"
+    assert "backfill_source" not in result[backfill.id].reasons
 
 
 def test_other_company_entries_are_ignored(db_session, h):
@@ -515,11 +518,7 @@ def test_listed_machine_full_clock_is_never_approved_on_its_handoff_cut_hours(db
     """Compliance finding: with a 1 h/sheet laser history, a 3 h clock cut to 1 h by the next
     nest's clock-in would read ``within_learned_band`` and approve all 3 h. Listed, it is the
     handoff correction; unlisted (the default) it is judged on its own share and is above band."""
-    laser = h.work_center(kind="laser")
-    for i in range(6):
-        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 1.0, nest={"cnc": f"90{i}"})
-    db_session.commit()
-    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    laser = _nest_history(db_session, h, h.work_center(kind="laser"), ("771", "772"))
     user = h.user()
     start = SHIFT_START + timedelta(hours=1)
     l1 = _overlap_closed(h, laser, None, user, start, 3.0, 1, nest={"cnc": "771"})
@@ -559,6 +558,16 @@ def test_c4_retired_a_closed_concurrent_batch_is_approvable(db_session, h):
     for entry in batch:
         assert result[entry.id].verdict == "auto_approvable"
         assert result[entry.id].reasons == ("plausible_by_rules",)
+
+
+def _nest_history(db, h, laser, cncs, *, n=3, hours=1.0):
+    """``n`` one-sheet jobs of ``hours`` for each nest in ``cncs`` on ``laser``, learned."""
+    for cnc in cncs:
+        for i in range(n):
+            h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), hours, nest={"cnc": cnc})
+    db.commit()
+    learn_company(db, 1, now=SHIFT_START, trigger="test")
+    return laser
 
 
 def _overlap_closed(h, wc, part, user, start, hours, produced, *, nest=None):
@@ -601,14 +610,9 @@ def test_above_band_suggestion_on_an_overlap_is_in_wall_clock_hours(db_session, 
 
 
 def test_laser_batch_member_with_no_pieces_is_never_approved(db_session, h):
-    """Compliance finding: the learner stores a laser batch as one sheet-level sample only when
-    EVERY member passes, and a nest that booked nothing fails. So a batch with a zero-piece nest
-    is judged member by member, and the zero-piece nest is a ``no_quantity`` review."""
-    laser = h.work_center(kind="laser")
-    for i in range(6):
-        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 1.0, nest={"cnc": f"90{i}"})
-    db_session.commit()
-    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    """A nest that booked nothing in a batch is a ``no_quantity`` review; the others are each
+    judged on their own machine share at their OWN 1 sheet against their own nest's history."""
+    laser = _nest_history(db_session, h, h.work_center(kind="laser"), ("770", "771", "772"))
     user = h.user()
     start = SHIFT_START + timedelta(hours=1)
     produced = [1, 1, 0]
@@ -621,20 +625,17 @@ def test_laser_batch_member_with_no_pieces_is_never_approved(db_session, h):
     empty = result[batch[2].id]
     assert empty.verdict == "needs_review" and empty.reasons == ("no_quantity",)
     for entry in batch[:2]:
-        # Judged on its own machine share at its OWN 1 sheet, not as the batch's 2 sheets.
         a = result[entry.id]
         assert a.evidence is not None and a.evidence["units"] == pytest.approx(1.0), a
+        assert a.standard is not None and a.standard.key_kind == "laser_program"
 
 
-def test_laser_sheet_batch_is_judged_as_the_learner_learns_it(db_session, h):
-    """Three nests of one sheet spec clocked in within minutes and run for 3 h: the learner stores
-    one sheet-level sample (3 h / 3 sheets), so each nest is judged as that batch -- not as 3 h for
-    one sheet (which would be 3x the history and a veto)."""
-    laser = h.work_center(kind="laser")
-    for i in range(6):
-        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 1.0, nest={"cnc": f"90{i}"})
-    db_session.commit()
-    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+def test_overlapping_nests_are_judged_on_the_share_the_learner_stores(db_session, h):
+    """Rulings A and C (2026-12-07): three nests with their own 1 h/sheet history, clocked in
+    within minutes and run together for 3 h at 1 sheet each. Each is judged on its own nest key
+    at its sheet-proportional share of the machine (about 1 h) -- within band, auto-approvable --
+    and the judged hours equal the machine hours the learner stores for that operation."""
+    laser = _nest_history(db_session, h, h.work_center(kind="laser"), ("770", "771", "772"))
     user = h.user()
     start = SHIFT_START + timedelta(hours=1)
     batch = [
@@ -645,9 +646,22 @@ def test_laser_sheet_batch_is_judged_as_the_learner_learns_it(db_session, h):
     for entry in batch:
         a = result[entry.id]
         assert a.verdict == "auto_approvable" and a.reasons == ("within_learned_band",), a
-        assert a.standard is not None and a.standard.key_kind == "laser_sheet_wc"
-        # 3 sheets on the 1 h/sheet key (size-scaled), not 1 sheet against 3 h of wall time.
-        assert a.expected_hours == pytest.approx(3.0, rel=0.1)
+        assert a.standard is not None and a.standard.key_kind == "laser_program"
+        assert a.expected_hours == pytest.approx(1.0, rel=0.01)
+    # The learner, once these operations complete, stores the SAME share for each.
+    for entry in batch:
+        entry.operation.status = OperationStatus.COMPLETE
+        entry.operation.actual_end = entry.clock_out
+        entry.operation.quantity_complete = 1
+        entry.operation.completed_by = user.id
+    db_session.flush()
+    samples = {
+        s.op_ids[0]: s.machine_hours
+        for s in build_samples(load_learning_rows(db_session, 1, now=SHIFT_END + timedelta(days=1)),
+                               single_job_wc_ids=()).samples  # fmt: skip
+    }
+    for entry in batch:
+        assert samples[entry.operation_id] == pytest.approx(result[entry.id].evidence["judged_hours"], abs=1e-4)
 
 
 def test_open_overlap_learned_duration_is_converted_to_wall_clock(db_session, h):

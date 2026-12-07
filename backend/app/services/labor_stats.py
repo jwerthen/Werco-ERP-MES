@@ -315,22 +315,45 @@ def intervals_hours(pieces: Iterable[Interval]) -> float:
     return sum((e - s).total_seconds() for s, e in pieces if e > s) / 3600.0
 
 
+def _own_item(item: Sequence) -> Tuple[datetime, datetime, Optional[float]]:
+    """``(start, end)`` or ``(start, end, density)`` -> ``(start, end, density or None)``."""
+    return item[0], item[1], (item[2] if len(item) > 2 else None)
+
+
+def _other_item(item: Sequence) -> Tuple[Hashable, datetime, datetime, Optional[float]]:
+    """``(job, (start, end))`` or ``(job, (start, end), density)`` -> flat, density or None."""
+    return item[0], item[1][0], item[1][1], (item[2] if len(item) > 2 else None)
+
+
+def known_density(density: Optional[float]) -> bool:
+    """A sheet density the share may weight by: positive and finite."""
+    return density is not None and math.isfinite(density) and density > 0
+
+
 def shared_segments(
-    own: Mapping[Hashable, Sequence[Interval]],
-    others: Mapping[Hashable, Sequence[Tuple[Hashable, Interval]]],
-) -> List[Tuple[datetime, datetime, int]]:
-    """ONE job's time at one machine, cut into segments with the number of jobs sharing each.
+    own: Mapping[Hashable, Sequence[Sequence]],
+    others: Mapping[Hashable, Sequence[Sequence]],
+) -> List[Tuple[datetime, datetime, float]]:
+    """ONE job's time at one machine, cut into segments with the divisor ``k`` of each.
 
     ``own`` is ``person -> intervals`` of the job (or of one batch); ``others[person]`` is
     ``(job key, interval)`` for every OTHER job that person held open at the same machine. A
     segment the job covers counts once however many of its people cover it (a crew on one nest
-    does not double it), and its share count ``k`` is 1 + the fewest other jobs any covering
-    person held open then: a person dedicated to the job makes it the machine's only job.
+    does not double it); the job's share of a segment is ``segment / k``.
 
-    Owner ruling 2026-12-07: several laser nests open at once on one laser is routine, so a
-    machine's time is shared among the jobs held open on it, never credited in full to each.
+    Owner rulings 2026-12-07: several laser nests open at once on one laser is routine, so a
+    machine's time is SHARED among the jobs held open on it, never credited in full to each,
+    and shared IN PROPORTION TO THE SHEETS each job booked. An interval may carry a third
+    value, its entry's ``density`` (units booked on that entry per hour of that entry). When
+    the job's own covering interval and every other job open then carry a known density,
+    ``k = (own + others) / own`` -- a 1-sheet nest open beside a 10-sheet nest gets 1/11 of the
+    overlap, not half. When any of them is unknown (no density given, or nothing booked yet)
+    the segment falls back to the EVEN split, ``k = 1 + other jobs open``. With several people
+    covering a segment the smallest ``k`` wins: a person dedicated to the job makes it the
+    machine's only job.
     """
-    spans = [(s, e) for ivs in own.values() for s, e in ivs if e > s]
+    own_items = {person: [_own_item(iv) for iv in ivs] for person, ivs in own.items()}
+    spans = [(s, e) for ivs in own_items.values() for s, e, _d in ivs if e > s]
     if not spans:
         return []
     lo = min(s for s, _ in spans)
@@ -338,35 +361,52 @@ def shared_segments(
     points = {lo, hi}
     for s, e in spans:
         points.update((s, e))
-    for person_others in others.values():
-        for _, (s, e) in person_others:
+    other_items = {person: [_other_item(item) for item in items] for person, items in others.items()}
+    for person_others in other_items.values():
+        for _job, s, e, _d in person_others:
             if e > lo and s < hi:
                 points.update((max(s, lo), min(e, hi)))
     ordered = sorted(points)
-    segments: List[Tuple[datetime, datetime, int]] = []
+    segments: List[Tuple[datetime, datetime, float]] = []
     for a, b in zip(ordered, ordered[1:]):
-        covering = [p for p, ivs in own.items() if any(s <= a and e >= b for s, e in ivs)]
-        if not covering:
-            continue
-        fewest = min(len({key for key, (s, e) in others.get(p, ()) if s <= a and e >= b}) for p in covering)
-        segments.append((a, b, 1 + fewest))
+        divisors: List[float] = []
+        for person, ivs in own_items.items():
+            covering = [d for s, e, d in ivs if s <= a and e >= b]
+            if not covering:
+                continue
+            open_jobs: Dict[Hashable, Optional[float]] = {}
+            for job, s, e, d in other_items.get(person, ()):
+                if s <= a and e >= b:
+                    prior = open_jobs.get(job)
+                    if job not in open_jobs or (known_density(d) and (not known_density(prior) or d > prior)):
+                        open_jobs[job] = d
+            known = [float(d) for d in covering if d is not None and known_density(d)]
+            own_density: Optional[float] = max(known) if known else None
+            densities = list(open_jobs.values())
+            if densities and own_density is not None and all(known_density(d) for d in densities):
+                total = own_density + sum(float(d) for d in densities if d is not None)
+                divisors.append(total / own_density)
+            else:
+                divisors.append(1.0 + len(densities))
+        if divisors:
+            segments.append((a, b, min(divisors)))
     return segments
 
 
-def share_hours(segments: Iterable[Tuple[datetime, datetime, int]]) -> float:
+def share_hours(segments: Iterable[Tuple[datetime, datetime, float]]) -> float:
     """Hours of a job's share over :func:`shared_segments` (each segment divided by its ``k``)."""
     return sum((b - a).total_seconds() / k for a, b, k in segments) / 3600.0
 
 
 def machine_share_hours(
-    own: Mapping[Hashable, Sequence[Interval]],
-    others: Mapping[Hashable, Sequence[Tuple[Hashable, Interval]]],
+    own: Mapping[Hashable, Sequence[Sequence]],
+    others: Mapping[Hashable, Sequence[Sequence]],
 ) -> float:
-    """A job's machine hours with concurrent jobs at the machine sharing the time evenly."""
+    """A job's machine hours with concurrent jobs at the machine sharing the time (:func:`shared_segments`)."""
     return share_hours(shared_segments(own, others))
 
 
-def share_reached_at(segments: Sequence[Tuple[datetime, datetime, int]], hours: float) -> Optional[datetime]:
+def share_reached_at(segments: Sequence[Tuple[datetime, datetime, float]], hours: float) -> Optional[datetime]:
     """The wall-clock instant a job's share reaches ``hours`` over contiguous ``segments``.
 
     Past the last segment the last share count holds (the jobs open then are assumed to stay

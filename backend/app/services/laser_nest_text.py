@@ -187,3 +187,23 @@ def normalize_nest_descriptors(
         normalize_thickness(thickness),
         normalize_sheet_size(sheet_size),
     )
+
+
+# The run-count / quantity tokens a CNC-file package's file name carries ("qty 5", "runs: 3",
+# "5x", "x5"). ``laser_nest_service._parse_filename`` reads the planned runs from them and
+# strips them out of the nest name; Labor AI strips the same tokens out of a file-stem nest key
+# so re-running one nest at a different quantity keeps one history. ONE definition for both.
+_RUN_COUNT_TOKEN_RES = (
+    re.compile(r"(?:runs?|qty|quantity|sheets?)\s*[:#-]?\s*\d{1,4}", re.IGNORECASE),
+    re.compile(r"(?:^|\s)\d{1,4}\s*x(?:\s|$)", re.IGNORECASE),
+    re.compile(r"(?:^|\s)x\s*\d{1,4}(?:\s|$)", re.IGNORECASE),
+)
+
+
+def strip_run_count_tokens(text: str) -> str:
+    """``text`` (separators already spaced) without its run-count tokens, whitespace collapsed."""
+    first, *rest = _RUN_COUNT_TOKEN_RES
+    text = first.sub("", text)
+    for pattern in rest:
+        text = pattern.sub(" ", text)
+    return " ".join(text.split())

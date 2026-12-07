@@ -107,7 +107,12 @@ def test_iii_lunch_spanning_nest_with_and_without_break_windows(db_session, h):
 
 @pytest.mark.parametrize("n", [1, 2, 5, 20])
 def test_iv_one_program_against_a_3x_prior(db_session, h, n):
-    """Program 4242 really takes 1 h/sheet; its sheet's other programs take 3 h/sheet."""
+    """Program 4242 really takes 1 h/sheet; its sheet's other programs take 3 h/sheet.
+
+    Owner ruling A (2026-12-07): a nest is its OWN history. Before the ruling its centre was
+    shrunk toward the sheet's 3 h/sheet (so one job read about 2 h); now even one job reads
+    exactly its own 1 h/sheet, and the sheet's other nests say nothing about it.
+    """
     laser = h.work_center("laser")
     user = h.user()
     for i, cnc in enumerate(("9001", "9002", "9003", "9004", "9005")):
@@ -120,13 +125,10 @@ def test_iv_one_program_against_a_3x_prior(db_session, h, n):
     index = StandardsIndex.for_contexts(db_session, 1, [ctx])
     veto = index.resolve(ctx, purpose="veto")
     assert veto.key_kind == "laser_program" and veto.n_jobs == n
+    assert veto.parent_mu is None  # never shrunk toward the sheet row
     estimate = expected_hours(veto, 1, include_setup=False)
-    # Shrinkage: always between the program's own 1 h and the 3 h prior, closing in as n grows.
-    assert 1.0 <= estimate < 3.0
-    expected_mu = (n * 0.0 + veto.shrinkage_k * math.log(3.0)) / (n + veto.shrinkage_k)
-    assert math.log(estimate) == pytest.approx(expected_mu, abs=1e-6)
-    if n >= 20:
-        assert estimate < 1.1
+    assert estimate == pytest.approx(1.0)
+    assert math.log(estimate) == pytest.approx(0.0, abs=1e-9)
     fill = index.resolve(ctx, purpose="fill")
     assert fill is not None
     # n >= 2 passes on its own; n = 1 passes because its parent sheet key holds >= 3 jobs.

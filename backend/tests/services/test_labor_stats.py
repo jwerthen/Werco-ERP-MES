@@ -198,3 +198,32 @@ class TestSharedMachineTime:
         # Past the last segment the last share count holds.
         assert s.share_reached_at(segments, 1.0) == T0 + h(2)
         assert s.share_reached_at([], 1.0) is None and s.share_reached_at(segments, 0) is None
+
+    # Owner ruling A (2026-12-07): the overlap is shared IN PROPORTION TO THE SHEETS each job
+    # booked (its density: sheets per hour of its own clock), evenly when that is unknown.
+    def test_a_one_sheet_nest_beside_a_ten_sheet_nest_gets_one_eleventh(self):
+        own = {"u": [(T0, T0 + h(1), 1.0)]}  # 1 sheet in 1 h
+        others = {"u": [("big", (T0, T0 + h(1)), 10.0)]}  # 10 sheets in 1 h
+        assert s.machine_share_hours(own, others) == pytest.approx(1 / 11)
+        big = s.machine_share_hours({"u": [(T0, T0 + h(1), 10.0)]}, {"u": [("small", (T0, T0 + h(1)), 1.0)]})
+        assert big == pytest.approx(10 / 11)
+        # Same per-sheet time for both: the machine hour is one hour of eleven sheets.
+        assert big / 10 == pytest.approx((1 / 11) / 1)
+
+    def test_an_unknown_density_falls_back_to_the_even_split(self):
+        own = {"u": [(T0, T0 + h(1), 1.0)]}
+        assert s.machine_share_hours(own, {"u": [("open", (T0, T0 + h(1)), None)]}) == pytest.approx(0.5)
+        assert s.machine_share_hours({"u": [(T0, T0 + h(1))]}, {"u": [("b", (T0, T0 + h(1)), 10.0)]}) == (
+            pytest.approx(0.5)
+        )
+        # A zero / negative / infinite density is unknown too.
+        for bad in (0.0, -1.0, float("inf")):
+            assert s.machine_share_hours(own, {"u": [("b", (T0, T0 + h(1)), bad)]}) == pytest.approx(0.5)
+
+    def test_weighted_share_only_where_the_jobs_overlap(self):
+        own = {"u": [(T0, T0 + h(2), 2.0)]}  # 4 sheets in 2 h
+        others = {"u": [("b", (T0 + h(1), T0 + h(3)), 6.0)]}  # 12 sheets in 2 h, overlapping 1 h
+        # 1 h alone + 1 h x 2/(2+6).
+        assert s.machine_share_hours(own, others) == pytest.approx(1.0 + 0.25)
+        segments = s.shared_segments(own, others)
+        assert [k for _a, _b, k in segments] == [1.0, pytest.approx(4.0)]

@@ -340,3 +340,67 @@ class TestRouteHooks:
         )
         assert any(r.resource_type == "laser_nest" and r.resource_id == nest.id for r in route_rows)
         assert fill_row.extra_data["trigger"] == "manual_nest"
+
+
+class TestNeverRunNest:
+    """Owner ruling A (2026-12-07): a nest that has never run may be ESTIMATED from its sheet size
+    at that laser (scheduling only, never judging), labelled honestly, never from the whole laser."""
+
+    def _sheet_history(self, h, db, laser):
+        user = h.user()
+        for i, cnc in enumerate(("8101", "8102", "8103")):
+            h.job(laser, user, PAST - timedelta(days=i), 1.0, qty=2, nest={"cnc": cnc})
+        db.commit()
+        learn_company(db, 1, now=NOW, trigger="test")
+
+    def test_fill_uses_the_sheet_row_with_an_honest_label(self, db_session, h):
+        laser = h.work_center("laser", name="Laser North")
+        self._sheet_history(h, db_session, laser)
+        op = _open_nest_op(h, laser, cnc="8199", runs=4)
+        db_session.commit()
+        result = fill_service.fill_operations(db_session, 1, [op], trigger="test", now=NOW)
+        db_session.commit()
+        assert result.filled == 1
+        assert op.estimate_basis == (
+            "Estimated from 304 SS · 0.25 · 144 x 60 on Laser North (3 jobs) — this nest has not run yet"
+        )
+        assert op.run_time_hours == pytest.approx(0.5 * operation_target_quantity(op, op.work_order), rel=0.01)
+        (row,) = _fill_rows(db_session)
+        assert row.extra_data["standard_kind"] == "laser_sheet_wc"
+
+    def test_fill_never_uses_the_whole_laser_row(self, db_session, h):
+        laser = h.work_center("laser")
+        user = h.user()
+        for i in range(6):  # six jobs: the laser_wc row clears its old fill gate (5)
+            h.job(laser, user, PAST - timedelta(days=i), 1.0, nest={"cnc": f"82{i}"})
+        db_session.commit()
+        learn_company(db_session, 1, now=NOW, trigger="test")
+        op = _open_nest_op(h, laser, cnc="8299", nest={"material": "A36", "thickness": "0.5"})
+        db_session.commit()
+        result = fill_service.fill_operations(db_session, 1, [op], trigger="test", now=NOW)
+        assert result.filled == 0 and result.skipped_no_standard == 1
+        assert op.estimate_source is None
+
+    def test_refresh_moves_the_estimate_to_the_nest_once_it_has_run(self, db_session, h):
+        laser = h.work_center("laser", name="Laser South")
+        self._sheet_history(h, db_session, laser)
+        op = _open_nest_op(h, laser, cnc="8199", runs=4)
+        db_session.commit()
+        fill_service.fill_operations(db_session, 1, [op], trigger="test", now=NOW)
+        db_session.commit()
+        assert op.estimate_basis.startswith("Estimated from")
+        # The nest itself now runs twice, at the same pace as its sheet: the numbers barely move,
+        # but the basis does -- refresh moves it onto the nest's own history.
+        user = h.user()
+        for i in range(2):
+            h.job(laser, user, PAST - timedelta(days=4 + i), 1.0, qty=2, nest={"cnc": "8199"})
+        db_session.commit()
+        learn_company(db_session, 1, now=NOW, trigger="test")
+        index = StandardsIndex.load_all(db_session, 1)
+        result = fill_service.refresh_operations(db_session, 1, [op], standards=index, now=NOW)
+        db_session.commit()
+        assert result.refreshed == 1
+        assert op.estimate_basis == "CNC 8199 · 304 SS · 0.25 · 144 x 60 on Laser South (2 jobs)"
+        # A second pass with nothing new writes nothing.
+        again = fill_service.refresh_operations(db_session, 1, [op], standards=index, now=NOW)
+        assert again.refreshed == 0
