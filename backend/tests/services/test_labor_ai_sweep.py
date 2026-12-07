@@ -253,8 +253,9 @@ def test_a_stopped_answer_over_conflicting_evidence_is_never_auto_closed(db_sess
     With auto-close on, the sweep must leave it open for a person (with its suggested fix), not write
     the successor's 16:00 -- an hour before the operator confirmed they were still working.
     """
-    _settings(db_session, h, auto_close=True)
     laser = h.work_center(kind="laser")
+    # The successor bounds the clock only on an Admin-listed single-job machine (ruling 2026-12-07).
+    _settings(db_session, h, auto_close=True, single_job_work_center_ids=[laser.id])
     user = h.user()
     entry = _forgotten(h, wc=laser, user=user, start=datetime(2026, 12, 1, 14, 0), activity=False)
     _forgotten(h, wc=laser, user=user, start=datetime(2026, 12, 1, 16, 0), activity=False)
@@ -265,6 +266,26 @@ def test_a_stopped_answer_over_conflicting_evidence_is_never_auto_closed(db_sess
     assert result.closed == 0
     assert _reload(db_session, entry.id).clock_out is None
     assert _decisions(db_session, entry.id) == []
+
+
+def test_with_default_settings_a_later_clock_in_is_an_overlap_not_an_end(db_session, h):
+    """Owner ruling 2026-12-07: no work center is single-job by default, so the same scenario on an
+    unlisted laser is just two overlapping clocks. The operator's own "I already stopped" (after the
+    still-working answer) carries the close; nothing waits for a person because of the overlap."""
+    _settings(db_session, h, auto_close=True)
+    laser = h.work_center(kind="laser")
+    user = h.user()
+    entry = _forgotten(h, wc=laser, user=user, start=datetime(2026, 12, 1, 14, 0), activity=False)
+    later = _forgotten(h, wc=laser, user=user, start=datetime(2026, 12, 1, 16, 0), activity=False)
+    entry.still_working_confirmed_at = datetime(2026, 12, 1, 17, 0)
+    entry.operator_stopped_confirmed_at = datetime(2026, 12, 1, 22, 0)
+    db_session.commit()
+    result = sweep_service.run_sweep(db_session, 1, now=datetime(2026, 12, 1, 22, 5))
+    assert result.closed == 1
+    # Closed at the shift end: after "still working" (17:00), before "I already stopped" (22:00),
+    # and not capped at the later clock-in (16:00).
+    assert _reload(db_session, entry.id).clock_out == datetime(2026, 12, 1, 21, 30)
+    assert _reload(db_session, later.id).clock_out is None  # a bare clock-in past the shift: a person's call
 
 
 def test_a_still_working_answer_after_the_read_blocks_an_earlier_close_under_the_lock(db_session, h):

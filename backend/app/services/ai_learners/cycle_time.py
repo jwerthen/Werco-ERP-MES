@@ -11,6 +11,7 @@ from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrderOperation
 from app.services.ai_learning_service import AILearningService
 from app.services.ai_sensors.common import mint_recommendation, recommendation_open
+from app.services.labor_backfill import backfilled_operation_ids
 
 WINDOW_DAYS = 90
 MIN_OPS = 5
@@ -23,35 +24,35 @@ MAX_RECS = 10
 def run_cycle_time_learner(db: Session, company_id: int) -> int:
     learning = AILearningService(db)
     cutoff = datetime.utcnow() - timedelta(days=WINDOW_DAYS)
+    # Owner ruling B (2026-12-07): an operation whose sheets / pieces were booked after the work
+    # (a near-zero clock) has an actual that reads as impossibly fast. Left out of the ratio.
+    backfilled = sorted(backfilled_operation_ids(db, company_id, since=cutoff))
 
-    rows = (
-        db.query(
-            WorkOrderOperation.work_center_id,
-            func.count(WorkOrderOperation.id).label("op_count"),
-            func.avg(
-                (WorkOrderOperation.actual_run_hours + WorkOrderOperation.actual_setup_hours)
-                / func.nullif(
-                    WorkOrderOperation.setup_time_hours + WorkOrderOperation.run_time_hours,
-                    0,
-                )
-            ).label("avg_ratio"),
-            func.avg(WorkOrderOperation.actual_run_hours + WorkOrderOperation.actual_setup_hours).label("avg_actual"),
-            func.avg(WorkOrderOperation.setup_time_hours + WorkOrderOperation.run_time_hours).label("avg_standard"),
-        )
-        .filter(
-            WorkOrderOperation.company_id == company_id,
-            WorkOrderOperation.status == OperationStatus.COMPLETE,
-            WorkOrderOperation.actual_end.isnot(None),
-            WorkOrderOperation.actual_end >= cutoff,
-            WorkOrderOperation.work_center_id.isnot(None),
-            # Labor AI (migration 137): a learned estimate is derived from these same actuals, so
-            # an actual/estimate ratio over it measures the learner, not the routing. Excluded.
-            or_(WorkOrderOperation.estimate_source.is_(None), WorkOrderOperation.estimate_source != "learned"),
-        )
-        .group_by(WorkOrderOperation.work_center_id)
-        .having(func.count(WorkOrderOperation.id) >= MIN_OPS)
-        .all()
+    query = db.query(
+        WorkOrderOperation.work_center_id,
+        func.count(WorkOrderOperation.id).label("op_count"),
+        func.avg(
+            (WorkOrderOperation.actual_run_hours + WorkOrderOperation.actual_setup_hours)
+            / func.nullif(
+                WorkOrderOperation.setup_time_hours + WorkOrderOperation.run_time_hours,
+                0,
+            )
+        ).label("avg_ratio"),
+        func.avg(WorkOrderOperation.actual_run_hours + WorkOrderOperation.actual_setup_hours).label("avg_actual"),
+        func.avg(WorkOrderOperation.setup_time_hours + WorkOrderOperation.run_time_hours).label("avg_standard"),
+    ).filter(
+        WorkOrderOperation.company_id == company_id,
+        WorkOrderOperation.status == OperationStatus.COMPLETE,
+        WorkOrderOperation.actual_end.isnot(None),
+        WorkOrderOperation.actual_end >= cutoff,
+        WorkOrderOperation.work_center_id.isnot(None),
+        # Labor AI (migration 137): a learned estimate is derived from these same actuals, so
+        # an actual/estimate ratio over it measures the learner, not the routing. Excluded.
+        or_(WorkOrderOperation.estimate_source.is_(None), WorkOrderOperation.estimate_source != "learned"),
     )
+    if backfilled:
+        query = query.filter(WorkOrderOperation.id.notin_(backfilled))
+    rows = query.group_by(WorkOrderOperation.work_center_id).having(func.count(WorkOrderOperation.id) >= MIN_OPS).all()
 
     created = 0
     for wc_id, op_count, avg_ratio, avg_actual, avg_standard in rows:

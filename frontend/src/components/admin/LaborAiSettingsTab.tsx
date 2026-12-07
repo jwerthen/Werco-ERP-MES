@@ -470,17 +470,16 @@ export default function LaborAiSettingsTab() {
           >
             {field => (
               <select className="input max-w-md" disabled={inputsDisabled} {...field} {...register('single_job_mode')}>
-                <option value="default">Default — every laser work center</option>
+                <option value="default">Default — none</option>
                 <option value="custom">Choose work centers</option>
               </select>
             )}
           </FormField>
           {values.single_job_mode === 'default' ? (
             <p className="text-xs text-slate-400" data-testid="labor-ai-single-job-default">
-              In force now:{' '}
               {settings.effective_single_job_work_centers.length
-                ? settings.effective_single_job_work_centers.map(wc => wc.name).join(', ')
-                : 'none'}
+                ? `In force now: ${settings.effective_single_job_work_centers.map(wc => wc.name).join(', ')}`
+                : 'None. Operators can keep several clocks open at once on any machine, lasers included.'}
             </p>
           ) : (
             <fieldset

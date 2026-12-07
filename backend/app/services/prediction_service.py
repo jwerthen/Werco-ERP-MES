@@ -353,8 +353,13 @@ class PredictionService:
         """Get average cycle times per work center from historical data."""
         # Last 90 days of completed operations
         cutoff = datetime.utcnow() - timedelta(days=90)
+        # Owner ruling B (2026-12-07): an operation whose sheets / pieces were booked after the
+        # work has a near-zero actual -- its ratio is not an efficiency signal. Left out.
+        from app.services.labor_backfill import backfilled_operation_ids
 
-        results = (
+        backfilled = sorted(backfilled_operation_ids(self.db, self.company_id, since=cutoff))
+
+        query = (
             self.db.query(
                 WorkOrderOperation.work_center_id,
                 func.avg(WorkOrderOperation.actual_run_hours + WorkOrderOperation.actual_setup_hours).label(
@@ -392,9 +397,10 @@ class PredictionService:
                 # actual/estimate ratio is not an efficiency signal. Excluded.
                 or_(WorkOrderOperation.estimate_source.is_(None), WorkOrderOperation.estimate_source != "learned"),
             )
-            .group_by(WorkOrderOperation.work_center_id)
-            .all()
         )
+        if backfilled:
+            query = query.filter(WorkOrderOperation.id.notin_(backfilled))
+        results = query.group_by(WorkOrderOperation.work_center_id).all()
 
         return {
             r.work_center_id: {

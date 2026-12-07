@@ -41,7 +41,7 @@ LABOR_AI_DEFAULTS: Dict[str, Any] = {
 
 SETTING_FIELDS: Tuple[str, ...] = tuple(LABOR_AI_DEFAULTS)
 AUTOMATION_FIELDS: Tuple[str, ...] = ("auto_close", "auto_approve")
-# The two settings where an explicit null MEANS something (the derived default / no windows).
+# The two settings where an explicit null MEANS something (no single-job work center / no windows).
 NULLABLE_FIELDS: Tuple[str, ...] = ("single_job_work_center_ids", "learning_break_windows")
 
 # The ARQ cron names an operator must allowlist in WORKER_CRON_JOBS (P3 registers them).

@@ -110,6 +110,8 @@ const makeEntry = (id: number, employee_name: string, overrides: Partial<LaborRe
   can_approve: false,
   can_unapprove: false,
   can_set_clock_out: true,
+  backfill_detected: false,
+  backfill_signal: null,
   labor_ai: null,
   ...overrides,
 });
@@ -475,7 +477,8 @@ describe('Learned times tab', () => {
     await waitFor(() => expect(mockedApi.listLaborReviewEntries).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('tab', { name: 'Learned times' }));
     await waitFor(() => expect(currentSearch).toContain('tab=learned'));
-    expect(await screen.findByText(/Nothing learned yet/)).toBeInTheDocument();
-    expect(mockedApi.listLaborStandards).toHaveBeenCalled();
+    // The tab opens on laser nests (owner ruling A, 2026-12-07).
+    expect(await screen.findByText('No laser nest has a learned time yet.')).toBeInTheDocument();
+    expect(mockedApi.listLaborStandards).toHaveBeenCalledWith(expect.objectContaining({ key_group: 'nest' }));
   });
 });

@@ -25,12 +25,14 @@ from app.models.labor_ai import LaborTimeStandard
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.schemas.labor_ai import (
+    LABOR_STANDARD_GROUP_KINDS,
     LaborAiFillSummary,
     LaborAiPreviewResponse,
     LaborAiRunResponse,
     LaborAiSettingsResponse,
     LaborAiSettingsUpdate,
     LaborAiSummaryResponse,
+    LaborStandardGroupLiteral,
     LaborStandardKindLiteral,
     LaborTimeStandardListResponse,
     LaborTimeStandardOut,
@@ -47,6 +49,7 @@ from app.services.labor_ai_settings_service import (
 from app.services.labor_ai_state_service import LABOR_AI_BUSY_DETAIL, acquire_lease, release_lease, renew_lease
 from app.services.labor_review_service import LABOR_REVIEW_ROLES
 from app.services.labor_shift import single_job_work_center_ids
+from app.services.labor_standards_service import totals_from_samples
 
 router = APIRouter()
 
@@ -99,10 +102,10 @@ def get_labor_ai_settings(
     """Read the company's Labor AI settings (``version`` 0 = never saved; the defaults apply).
 
     Also returns the work centers where clocking in to the next job ends the previous one
-    (``effective_single_job_work_centers``: the Admin's list, or every active laser work center
-    when none is set), when Labor AI last learned and swept (``state``; ``sweep_stale`` when the
-    sweep has not run for an hour) and the background job names. Admin, Manager, Supervisor and
-    Quality. Read-only: writes nothing.
+    (``effective_single_job_work_centers``: the Admin's list, or none when no list is set), when
+    Labor AI last learned and swept (``state``; ``sweep_stale`` when the sweep has not run for an
+    hour) and the background job names. Admin, Manager, Supervisor and Quality. Read-only:
+    writes nothing.
     """
     return _settings_response(db, company_id, get_settings(db, company_id))
 
@@ -254,6 +257,13 @@ def get_labor_ai_summary(
 @router.get("/standards", response_model=LaborTimeStandardListResponse)
 def list_labor_time_standards(
     key_kind: Optional[LaborStandardKindLiteral] = Query(None, description="Only this kind of standard."),
+    key_group: Optional[LaborStandardGroupLiteral] = Query(
+        None,
+        description=(
+            "Only this group: nest (a laser program or file at one laser), laser_sheet (a sheet size or whole "
+            "laser), part (a part's operation), work_center (clock length)."
+        ),
+    ),
     work_center_id: Optional[int] = Query(None),
     q: Optional[str] = Query(None, max_length=100, description="Text in the standard's label or CNC program."),
     min_jobs: Optional[int] = Query(None, ge=0, description="Only standards learned from at least this many jobs."),
@@ -279,6 +289,8 @@ def list_labor_time_standards(
     )
     if key_kind is not None:
         query = query.filter(LaborTimeStandard.key_kind == key_kind)
+    if key_group is not None:
+        query = query.filter(LaborTimeStandard.key_kind.in_(LABOR_STANDARD_GROUP_KINDS[key_group]))
     if work_center_id is not None:
         query = query.filter(LaborTimeStandard.work_center_id == work_center_id)
     if min_jobs is not None:
@@ -300,7 +312,20 @@ def list_labor_time_standards(
     items: List[LaborTimeStandardOut] = []
     for row, wc_name in rows:
         out = LaborTimeStandardOut.model_validate(row, from_attributes=True)
-        items.append(out.model_copy(update={"work_center_name": wc_name}))
+        hours_total, units_total, totals_jobs = totals_from_samples(row.samples)
+        items.append(
+            out.model_copy(
+                update={
+                    "work_center_name": wc_name,
+                    "hours_total": round(hours_total, 4) if hours_total is not None else None,
+                    "units_total": units_total,
+                    "totals_jobs": totals_jobs,
+                    "pooled_hours_per_unit": (
+                        round(hours_total / units_total, 6) if hours_total is not None and units_total else None
+                    ),
+                }
+            )
+        )
     return LaborTimeStandardListResponse(
         items=items, total=total, page=page, page_size=page_size, has_next=page * page_size < total
     )

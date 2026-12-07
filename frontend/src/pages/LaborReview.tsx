@@ -20,6 +20,11 @@
  *  - bulk approve over selected rows (Ready and All views), confirmed, one server
  *    transaction per item, refusals reported;
  *  - header strips: shadow mode, what it did lately, and a stale background sweep.
+ *
+ * Owner ruling B (2026-12-07): a row the server marks `backfill_detected` (recorded after the
+ * work) carries a neutral "Backfill" badge in the Flags column. It is informational — such a
+ * row is never in Needs you on that account — so it, like the routine Overlap / Back-entered
+ * flags, does not tint the row.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -51,6 +56,7 @@ import {
 import type { SetClockOutTarget } from '../components/laborReview/SetClockOutDialog';
 import { LaborAiVerdictCell, verdictSummary } from '../components/laborReview/LaborAiVerdictCell';
 import { LearnedTimesPanel } from '../components/laborReview/LearnedTimesPanel';
+import { BackfillBadge, backfillCsvText } from '../components/laborReview/BackfillBadge';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -100,13 +106,13 @@ function flagDescription(flag: LaborReviewFlag, data: LaborReviewListResponse | 
     case 'long_entry':
       return `Longer than ${longHours} hours.`;
     case 'overlap':
-      return 'The same person has another labor entry at the same time.';
+      return 'The same person has another labor entry open at the same time. Routine, not a problem on its own.';
     case 'open_on_closed_work':
       return 'Still clocked in on a completed operation or a finished work order.';
     case 'long_zero_pieces':
       return `A run or rework entry of ${zeroHours} hours or more with no pieces and no scrap.`;
     case 'backfill':
-      return 'A paper back-entry or an import.';
+      return 'A paper back-entry or an import. Shown for context, not counted by "Flagged only".';
     default:
       return '';
   }
@@ -116,10 +122,21 @@ const FLAG_CHIP_CLASS: Record<LaborReviewFlag, string> = {
   open_past_shift_end: 'border-fd-red/50 bg-fd-red/10 text-red-200',
   open_on_closed_work: 'border-fd-red/50 bg-fd-red/10 text-red-200',
   long_entry: 'border-fd-amber/50 bg-fd-amber/10 text-amber-200',
-  overlap: 'border-fd-amber/50 bg-fd-amber/10 text-amber-200',
+  // Routine (owner ruling 2026-12-07): neutral, like back-entered, and not counted by "Flagged only".
+  overlap: 'border-fd-line bg-slate-800/60 text-slate-300',
   long_zero_pieces: 'border-fd-amber/50 bg-fd-amber/10 text-amber-200',
   backfill: 'border-fd-line bg-slate-800/60 text-slate-300',
 };
+
+/**
+ * Flags shown for context but never a problem on their own — the server's
+ * `INFORMATIONAL_FLAGS` (`labor_review_service.py`): "Flagged only" ignores them, and so
+ * does the row tint.
+ */
+export const INFORMATIONAL_FLAGS: ReadonlySet<LaborReviewFlag> = new Set<LaborReviewFlag>(['overlap', 'backfill']);
+
+export const hasProblemFlag = (flags: readonly LaborReviewFlag[]): boolean =>
+  flags.some(flag => !INFORMATIONAL_FLAGS.has(flag));
 
 const ENTRY_TYPE_LABELS: Record<string, string> = {
   setup: 'Setup',
@@ -256,10 +273,12 @@ export function toClockOutTarget(entry: LaborReviewEntry): SetClockOutTarget {
   };
 }
 
-function FlagChips({ flags, data }: { flags: LaborReviewFlag[]; data: LaborReviewListResponse | null }) {
-  if (flags.length === 0) return <span className="text-slate-500">—</span>;
+function FlagChips({ entry, data }: { entry: LaborReviewEntry; data: LaborReviewListResponse | null }) {
+  const { flags } = entry;
+  if (flags.length === 0 && entry.backfill_detected !== true) return <span className="text-slate-500">—</span>;
   return (
     <div className="flex flex-wrap gap-1">
+      <BackfillBadge entry={entry} />
       {flags.map(flag => (
         <span
           key={flag}
@@ -714,7 +733,12 @@ export default function LaborReview() {
         header: 'Flags',
         sortable: false,
         accessor: entry => entry.flags.map(flag => FLAG_LABELS[flag] ?? flag).join('; '),
-        render: entry => <FlagChips flags={entry.flags} data={data} />,
+        // Two CSV columns: the review flags verbatim, and the derived Backfill badge beside them.
+        csvColumns: [
+          { header: 'Flags', value: entry => entry.flags.map(flag => FLAG_LABELS[flag] ?? flag).join('; ') },
+          { header: 'Backfill', value: entry => backfillCsvText(entry) },
+        ],
+        render: entry => <FlagChips entry={entry} data={data} />,
       },
       ...(laborAiAware
         ? [
@@ -1254,7 +1278,7 @@ export default function LaborReview() {
                 </LoadingButton>
               </div>
             }
-            rowClassName={entry => (entry.flags.length > 0 ? 'bg-fd-amber/[0.03]' : '')}
+            rowClassName={entry => (hasProblemFlag(entry.flags) ? 'bg-fd-amber/[0.03]' : '')}
             empty={{
               icon: ClockIcon,
               title: 'No time entries match',

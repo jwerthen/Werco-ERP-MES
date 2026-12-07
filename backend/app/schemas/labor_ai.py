@@ -31,8 +31,8 @@ class LaborAiBreakWindow(BaseModel):
 class LaborAiSettingsUpdate(BaseModel):
     """``PUT /labor-ai/settings``: every field optional except the CAS ``version`` (0 creates the row).
 
-    ``single_job_work_center_ids``: an explicit ``null`` restores the derived default (every
-    active laser-group work center); a list replaces it (every id must name an active work
+    ``single_job_work_center_ids``: an explicit ``null`` restores the default (no single-job
+    work center -- owner ruling 2026-12-07); a list replaces it (every id must name an active work
     center of the company -- 422 otherwise). ``learning_break_windows``: ``null`` or ``[]``
     clears them.
     """
@@ -197,6 +197,15 @@ class LaborAiSummaryResponse(UTCModel):
 LaborStandardKindLiteral = Literal[
     "laser_program", "laser_file", "laser_sheet_wc", "laser_wc", "part_op_wc", "part_op", "work_center"
 ]
+# The Learned times tab's groups: a laser nest (its own program / file at one laser), a sheet
+# size or whole laser, a part's operation, a work center's clock length.
+LaborStandardGroupLiteral = Literal["nest", "laser_sheet", "part", "work_center"]
+LABOR_STANDARD_GROUP_KINDS: Dict[str, tuple] = {
+    "nest": ("laser_program", "laser_file"),
+    "laser_sheet": ("laser_sheet_wc", "laser_wc"),
+    "part": ("part_op_wc", "part_op"),
+    "work_center": ("work_center",),
+}
 
 
 class LaborTimeStandardOut(UTCModel):
@@ -232,9 +241,17 @@ class LaborTimeStandardOut(UTCModel):
     confidence: float
     parent_key_text: Optional[str] = None
     first_sample_at: Optional[datetime] = None
-    last_sample_at: Optional[datetime] = None
+    last_sample_at: Optional[datetime] = Field(None, description="When the newest job this was learned from finished.")
     computed_at: datetime
     learner_version: str
+    # Pooled totals over every job the standard keeps (owner ruling A, 2026-12-07): the math
+    # behind a laser nest's per-sheet time, shown beside the robust centre ``hours_per_unit``.
+    hours_total: Optional[float] = Field(None, description="Total run hours over the jobs learned from.")
+    units_total: Optional[float] = Field(None, description="Total units (sheets for a laser key) over those jobs.")
+    totals_jobs: Optional[int] = Field(None, description="Jobs the totals cover.")
+    pooled_hours_per_unit: Optional[float] = Field(
+        None, description="hours_total / units_total -- the pooled per-unit (per-sheet) time."
+    )
 
 
 class LaborTimeStandardListResponse(UTCModel):

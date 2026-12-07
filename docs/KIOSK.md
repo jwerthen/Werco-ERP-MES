@@ -211,7 +211,7 @@ answer state is `hooks/useClockPrompts.ts`.
 |---|---|---|
 | `past_shift_end` | *"Still clocked in to {job} since {time} — your shift ends / ended {time}."* plus, when automatic close is on and Labor AI would close it, *"Labor AI will close it at {time}."* | Clock out · Report pieces · I already stopped · Still working |
 | `longer_than_usual` | *"{operation} has been open {elapsed} — it usually takes about {expected}."* (information, not a warning) | Clock out · Still working |
-| `superseded_same_machine` | *"You clocked in to {other job} at {time} but are still clocked in to {operation} on the same machine."* (single-job work centers only) | I already stopped · Still working on both |
+| `superseded_same_machine` | *"You clocked in to {other job} at {time} but are still clocked in to {operation} on the same machine."* (only at a work center an Admin listed as single-job; none by default) | I already stopped · Still working on both |
 | `open_on_closed_work` | *"{operation} is finished, but you are still clocked in to it."* | I already stopped |
 | `not_clocked_in` | *"You're not clocked in to anything. Pick a job to start your clock."* — desk screens only | — |
 
@@ -246,7 +246,8 @@ screen never guesses) and, when one is open on the same work center, asks *"Cloc
 first?"* — *"You are still clocked in to {job} on this machine, which runs one job at a time. Clock
 out first, or keep both clocks running."* — with **Clock out first** and **Keep both**. It never
 refuses: **Keep both** clocks in as before. Single-job work centers are the company's Labor AI
-setting (`single_job_work_center_ids`; unset = every active laser work center). Copy:
+setting (`single_job_work_center_ids`; unset = **none** — owner ruling 2026-12-07 — so the check
+fires only at a work center an Admin listed). Copy:
 `utils/singleJobConflict.ts`.
 
 **Crew roster chips.** On the crew station, each person on a job card's roster can carry a chip from

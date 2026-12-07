@@ -30,6 +30,7 @@ from app.services.laser_nest_text import (
     normalize_nest_descriptors,
     normalize_sheet_size,
     normalize_thickness,
+    strip_run_count_tokens,
 )
 from app.services.material_consumption_service import cancel_allocations_for_operations
 from app.services.operation_action_gates import operation_has_recorded_work
@@ -1348,10 +1349,7 @@ def _infer_planned_runs(text: str) -> int:
 
 
 def _infer_nest_name(text: str) -> str:
-    name = re.sub(r"(?:runs?|qty|quantity|sheets?)\s*[:#-]?\s*\d{1,4}", "", text, flags=re.IGNORECASE)
-    name = re.sub(r"(?:^|\s)\d{1,4}\s*x(?:\s|$)", " ", name, flags=re.IGNORECASE)
-    name = re.sub(r"(?:^|\s)x\s*\d{1,4}(?:\s|$)", " ", name, flags=re.IGNORECASE)
-    name = " ".join(name.split())
+    name = strip_run_count_tokens(text)
     return name or text or "Laser Nest"
 
 

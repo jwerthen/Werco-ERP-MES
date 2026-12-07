@@ -20,12 +20,18 @@ LaborAiReason = Literal[
     "below_learned_band",
     "above_learned_band",
     "outside_history",
+    # Owner ruling 2026-12-07: overlapping clocks are routine, so "overlap" and
+    # "concurrent_batch" are no longer emitted; they stay because stored decision rows and
+    # clients carry them. "overlap_same_machine" is emitted only on an Admin-listed single-job
+    # work center (none by default), where a later same-machine clock-in is a handoff.
     "overlap",
     "overlap_same_machine",
     "concurrent_batch",
     "long_entry",
     "long_zero_pieces",
     "backfill_source",
+    # Ruling B (2026-12-07): an entry recorded after the work (derived, never persisted).
+    "backfill_detected",
     "past_shift_end",
     "idle_no_shift",
     "open_on_closed_work",
@@ -52,6 +58,7 @@ LaborAiReason = Literal[
 Anchor = Literal[
     "next_clock_in_same_wc",
     "operator_stopped",
+    # No longer produced (owner ruling 2026-12-07); kept for stored decision rows.
     "next_clock_in_other_wc",
     "operation_completed_bound",
     "shift_end",
@@ -82,12 +89,17 @@ RejectionReason = Literal[
     "estimated_close_person",
     "closed_by_other_action",
     "suspect_long",
+    # No longer emitted (owner ruling 2026-12-07: batches are learned); kept for stored summaries.
     "concurrent_batch",
     "no_quantity",
     "no_run",
     "too_short",
     "partial_coverage",
     "split_work_centers",
+    # Ruling B (2026-12-07): the operation carries an entry recorded after the work.
+    "backfill_detected",
+    # A laser operation whose timed entries account for under 90% of its cycled sheets.
+    "untimed_sheets",
 ]
 
 # Effective close source of a closed entry (``labor_samples.classify_close_source``):
@@ -186,6 +198,10 @@ class ResolvedStandard:
     part_id: Optional[int] = None
     cnc_number: Optional[str] = None
     last_sample_at: Optional[datetime] = None
+    # Pooled over the key's kept jobs (minus a left-out one): sum of hours, sum of units, jobs.
+    hours_total: Optional[float] = None
+    units_total: Optional[float] = None
+    totals_jobs: Optional[int] = None
 
 
 @dataclass(frozen=True)

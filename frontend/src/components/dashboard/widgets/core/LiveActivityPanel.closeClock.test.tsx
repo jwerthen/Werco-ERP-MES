@@ -154,6 +154,8 @@ describe('LiveActivityPanel Close clock', () => {
         can_approve: true,
         can_unapprove: false,
         can_set_clock_out: true,
+        backfill_detected: false,
+        backfill_signal: null,
       },
       changed: true,
       previous_clock_out: null,

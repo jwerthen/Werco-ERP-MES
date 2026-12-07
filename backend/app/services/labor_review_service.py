@@ -238,6 +238,14 @@ def _overlapping_ids(entries: Iterable[TimeEntry], now: datetime) -> set[int]:
     return flagged
 
 
+# Flags shown for context but never a problem on their own, so ``flagged_only`` ignores them.
+# Owner ruling 2026-12-07: holding several clocks at once is routine (several laser nests on one
+# laser, a fitter on four fit-up jobs), so an overlap alone does not make an entry "flagged".
+# Owner ruling B (2026-12-07): an entry entered after the fact (source backfill / import) is no
+# longer a person's job on that account alone either.
+INFORMATIONAL_FLAGS = frozenset({"overlap", "backfill"})
+
+
 def _flags_for(
     entry: TimeEntry,
     *,
@@ -291,6 +299,7 @@ def _row(
     attributed_shift_name: Optional[str],
     approver_names: Dict[int, str],
     labor_ai: Optional[LaborAiAssessmentOut] = None,
+    backfill_signal: Optional[str] = None,
 ) -> LaborReviewEntry:
     started = _started_shift(entry, calendar)
     started_end = started.end_utc if started is not None and started.end_utc > entry.clock_in else None
@@ -343,7 +352,28 @@ def _row(
         still_working_confirmed_at=entry.still_working_confirmed_at,
         operator_stopped_confirmed_at=entry.operator_stopped_confirmed_at,
         labor_ai=labor_ai,
+        backfill_detected=backfill_signal is not None,
+        backfill_signal=backfill_signal,  # type: ignore[arg-type]
     )
+
+
+def _backfill_signals(
+    db: Session, company_id: int, entries: List[TimeEntry], assessments: Dict[int, "Assessment"]
+) -> Dict[int, str]:
+    """``entry id -> backfill signal`` (ruling B; derived on read, never stored).
+
+    The laser and quick-chain signals for every closed row; the relative signal ("far below the
+    learned band") arrives through the assessment of an unapproved row, which holds the standards.
+    """
+    from app.services.labor_backfill import detect_backfill_entries
+
+    signals = detect_backfill_entries(db, company_id, entries)
+    for entry_id, assessment in assessments.items():
+        if entry_id not in signals and "backfill_detected" in (assessment.reasons or ()):
+            signal = (assessment.evidence or {}).get("backfill_signal")
+            if signal:
+                signals[entry_id] = str(signal)
+    return signals
 
 
 def assessment_out(
@@ -592,6 +622,7 @@ def list_time_entries(
         settings=settings,
         calendar=calendar,
     )
+    backfill = _backfill_signals(db, company_id, [entry for entry, _d, _s in kept], assessments)
     rows: List[LaborReviewEntry] = []
     for entry, day, shift_name in kept:
         rows.append(
@@ -605,6 +636,7 @@ def list_time_entries(
                 attributed_shift_name=shift_name,
                 approver_names=approver_names,
                 labor_ai=assessment_out(assessments.get(entry.id), entry, settings) if settings.enabled else None,
+                backfill_signal=backfill.get(entry.id),
             )
         )
     ai_counts: Dict[str, int] = {}
@@ -627,7 +659,7 @@ def list_time_entries(
     if flag is not None:
         rows = [row for row in rows if flag in row.flags]
     if flagged_only:
-        rows = [row for row in rows if row.flags]
+        rows = [row for row in rows if any(value not in INFORMATIONAL_FLAGS for value in row.flags)]
 
     # Newest first; ties by id so paging is stable.
     rows.sort(key=lambda row: (_naive_utc(row.clock_in), row.id), reverse=True)
@@ -672,9 +704,11 @@ def entry_row(db: Session, company_id: int, viewer: User, entry: TimeEntry, *, n
     approver_names = _approver_names(db, company_id, {entry.approved_by} if entry.approved_by is not None else set())
     settings, _stale = _labor_ai_context(db, company_id, now)
     labor_ai_out: Optional[LaborAiAssessmentOut] = None
+    assessed: Dict[int, "Assessment"] = {}
     if settings.enabled and entry.approved is None:
         assessed = _assess(db, company_id, [entry], now=now, settings=settings, calendar=calendar)
         labor_ai_out = assessment_out(assessed.get(entry.id), entry, settings)
+    backfill = _backfill_signals(db, company_id, [entry], assessed)
     return _row(
         entry,
         viewer=viewer,
@@ -685,6 +719,7 @@ def entry_row(db: Session, company_id: int, viewer: User, entry: TimeEntry, *, n
         attributed_shift_name=occ.shift.name if occ is not None else None,
         approver_names=approver_names,
         labor_ai=labor_ai_out,
+        backfill_signal=backfill.get(entry.id),
     )
 
 

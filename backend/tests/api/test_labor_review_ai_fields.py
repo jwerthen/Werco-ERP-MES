@@ -133,3 +133,72 @@ def test_disabled_means_null_and_the_read_is_pure(client: TestClient, db_session
     body = _rows(client, supervisor)
     assert body["labor_ai_enabled"] is False and body["ai_counts"] == {}
     assert body["items"] and all(row["labor_ai"] is None for row in body["items"])
+
+
+def _laser_op(db: Session, wo):
+    from app.models.laser_nest import LaserNest, LaserNestPackage
+
+    op = make_op(db, wo, make_work_center(db))
+    package = LaserNestPackage(package_name=f"pkg-backfill-{op.id}", company_id=COMPANY_A)
+    db.add(package)
+    db.flush()
+    db.add(LaserNest(package_id=package.id, nest_name=f"nest-{op.id}", cnc_number="4400", planned_runs=4,
+                     work_order_operation_id=op.id, company_id=COMPANY_A))  # fmt: skip
+    db.flush()
+    return op
+
+
+def _quick(db: Session, user, wo, op, *, minutes: float, sheets: float, approved: bool = False) -> TimeEntry:
+    clock_in = datetime.utcnow() - timedelta(hours=3)
+    entry = TimeEntry(
+        user_id=user.id,
+        work_order_id=wo.id,
+        operation_id=op.id,
+        work_center_id=op.work_center_id,
+        entry_type=TimeEntryType.RUN,
+        clock_in=clock_in,
+        clock_out=clock_in + timedelta(minutes=minutes),
+        duration_hours=minutes / 60,
+        quantity_produced=sheets,
+        clock_out_source="operator",
+        approved=datetime.utcnow() if approved else None,
+        company_id=COMPANY_A,
+    )
+    db.add(entry)
+    db.flush()
+    return entry
+
+
+def test_rows_carry_the_derived_backfill_badge(client: TestClient, db_session: Session):
+    """Owner ruling B (2026-12-07): a laser nest closed instantly is flagged on read -- whether or
+    not it is approved and whether or not Labor AI is on -- and nothing is stored."""
+    operator, supervisor, wo, op = _world(db_session)
+    laser_op = _laser_op(db_session, wo)
+    instant = _quick(db_session, operator, wo, laser_op, minutes=0.3, sheets=4)
+    instant_approved = _quick(db_session, operator, wo, laser_op, minutes=0.0, sheets=1, approved=True)
+    real = _quick(db_session, operator, wo, laser_op, minutes=90, sheets=4)
+    deburr = _quick(db_session, operator, wo, op, minutes=0.5, sheets=1)  # not a laser: real work
+    db_session.commit()
+
+    by_id = {row["id"]: row for row in _rows(client, supervisor)["items"]}
+    assert by_id[instant.id]["backfill_detected"] is True
+    assert by_id[instant.id]["backfill_signal"] == "laser_instant"
+    assert by_id[instant.id]["labor_ai"]["reasons"] == ["backfill_detected"]
+    assert by_id[instant.id]["labor_ai"]["verdict"] == "auto_approvable"
+    assert by_id[instant_approved.id]["backfill_detected"] is True and by_id[instant_approved.id]["labor_ai"] is None
+    for entry in (real, deburr):
+        assert by_id[entry.id]["backfill_detected"] is False and by_id[entry.id]["backfill_signal"] is None
+    db_session.expire_all()
+    assert db_session.query(TimeEntry).filter(TimeEntry.id == instant.id).one().source is None
+
+
+def test_a_backfill_source_flag_is_informational(client: TestClient, db_session: Session):
+    """A paper back-entry (source=backfill) still shows its ``backfill`` flag, but ``flagged_only``
+    no longer counts it as a problem on that account alone (ruling B)."""
+    operator, supervisor, wo, op = _world(db_session)
+    desk = make_closed_entry(db_session, operator, wo, op, duration_hours=1.0)
+    desk.source = "backfill"
+    db_session.commit()
+    row = next(r for r in _rows(client, supervisor)["items"] if r["id"] == desk.id)
+    assert "backfill" in row["flags"]
+    assert desk.id not in [r["id"] for r in _rows(client, supervisor, flagged_only=True)["items"]]

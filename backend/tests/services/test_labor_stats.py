@@ -169,3 +169,136 @@ def test_a_batch_needs_overlapping_intervals_not_just_close_clock_ins():
     assert detect_batches([row(1, 10, 0, 1), row(2, 11, 2, 120)]) == []
     # Two jobs clocked within 5 minutes and both running: a batch.
     assert [[e.id for e in b] for b in detect_batches([row(3, 10, 0, 120), row(4, 11, 2, None)])] == [[3, 4]]
+
+
+class TestSharedMachineTime:
+    """Owner ruling 2026-12-07: jobs held open at once on one machine share its time."""
+
+    def test_alone_is_the_plain_union(self):
+        assert s.machine_share_hours({"u": [(T0, T0 + h(2))]}, {}) == pytest.approx(2.0)
+
+    def test_two_jobs_at_once_split_the_overlap(self):
+        own = {"u": [(T0, T0 + h(2))]}
+        others = {"u": [("nest-b", (T0 + h(1), T0 + h(3)))]}
+        assert s.machine_share_hours(own, others) == pytest.approx(1.5)
+
+    def test_a_crew_on_one_job_is_counted_once(self):
+        own = {"u1": [(T0, T0 + h(2))], "u2": [(T0, T0 + h(2))]}
+        assert s.machine_share_hours(own, {}) == pytest.approx(2.0)
+
+    def test_a_dedicated_person_makes_it_the_only_job(self):
+        own = {"u1": [(T0, T0 + h(2))], "u2": [(T0, T0 + h(2))]}
+        others = {"u1": [("other", (T0, T0 + h(2)))]}  # u2 holds only this job
+        assert s.machine_share_hours(own, others) == pytest.approx(2.0)
+
+    def test_share_reached_at_converts_share_back_to_wall_clock(self):
+        segments = s.shared_segments({"u": [(T0, T0 + h(1))]}, {"u": [("b", (T0, T0 + h(1)))]})
+        assert segments == [(T0, T0 + h(1), 2)]
+        assert s.share_reached_at(segments, 0.25) == T0 + h(0.5)
+        # Past the last segment the last share count holds.
+        assert s.share_reached_at(segments, 1.0) == T0 + h(2)
+        assert s.share_reached_at([], 1.0) is None and s.share_reached_at(segments, 0) is None
+
+    # Review fix (PR #403): a band edge is integrated over the entry's own sharing segments,
+    # never the whole entry's average wall/share ratio.
+    def test_share_reached_at_codex_example_overlap_ending_partway(self):
+        """08:00-12:00 shared evenly with another job only until 10:00 = 3 h attributed. A 2 h
+        band edge is reached at 11:00 (1 h by 10:00, 1 h more alone) -- not 10:40, which the
+        average ratio (4/3 wall per share hour) gives and where only 1 h 40 min have accrued."""
+        own = [("a", (T0, T0 + h(4))), ("b", (T0, T0 + h(2)))]
+        segments = s.concurrent_segments(own, "a")
+        assert segments == [(T0, T0 + h(2), 2.0), (T0 + h(2), T0 + h(4), 1.0)]
+        assert s.share_hours(segments) == pytest.approx(3.0)
+        assert s.share_reached_at(segments, 2.0) == T0 + h(3)
+        assert s.share_reached_at(segments, 2.0) != T0 + h(2.0 * 4 / 3)
+
+    def test_share_reached_at_overlap_starting_late(self):
+        """The overlap from 11:00 does not delay an edge reached at 09:30 on the entry's own time."""
+        segments = s.concurrent_segments([("a", (T0, T0 + h(4))), ("b", (T0 + h(3), T0 + h(4)))], "a")
+        assert s.share_reached_at(segments, 1.5) == T0 + h(1.5)
+        assert s.share_reached_at(segments, 3.25) == T0 + h(3.5)
+
+    def test_share_reached_at_weighted_segments(self):
+        """A weighted overlap (k = 4: the job has a quarter of the machine) accrues a quarter."""
+        own = {"u": [(T0, T0 + h(3), 1 / 3, 0.5)]}  # 1 sheet over 3 h at 30 min/sheet
+        others = {"u": [("fast", (T0, T0 + h(1)), 10.0, 0.05)]}  # 10 sheets in 1 h at 3 min/sheet
+        segments = s.shared_segments(own, others)
+        assert segments[0][2] == pytest.approx(4.0) and segments[1][2] == pytest.approx(1.0)
+        assert s.share_hours(segments) == pytest.approx(2.25)
+        reached = s.share_reached_at(segments, 0.5)
+        assert reached is not None and abs((reached - (T0 + h(1.25))).total_seconds()) < 1e-3
+
+    def test_share_reached_at_skips_segments_that_accrue_nothing(self):
+        """A zero / infinite / non-positive divisor accrues nothing and is never divided by."""
+        segments = [
+            (T0, T0 + h(1), math.inf),
+            (T0 + h(1), T0 + h(2), 0.0),
+            (T0 + h(2), T0 + h(3), -1.0),
+            (T0 + h(3), T0 + h(4), 1.0),
+        ]
+        assert s.share_reached_at(segments, 0.5) == T0 + h(3.5)
+        assert s.share_reached_at([(T0, T0 + h(1), math.inf)], 0.5) is None
+
+    def test_share_reached_at_without_extrapolation_stops_at_the_last_segment(self):
+        segments = [(T0, T0 + h(1), 2.0)]
+        assert s.share_reached_at(segments, 0.5, extrapolate=False) == T0 + h(1)
+        assert s.share_reached_at(segments, 0.75, extrapolate=False) is None
+        assert s.share_reached_at(segments, 0.75) == T0 + h(1.5)
+
+    def test_concurrent_segments_match_split_concurrent(self):
+        intervals = [("a", (T0, T0 + h(4))), ("b", (T0 + h(1), T0 + h(3))), ("c", (T0 + h(2), T0 + h(5)))]
+        shares = s.split_concurrent(intervals)
+        for key in ("a", "b", "c"):
+            assert s.share_hours(s.concurrent_segments(intervals, key)) == pytest.approx(shares[key])
+        assert s.concurrent_segments([], "a") == []
+
+    # Owner ruling A (2026-12-07): the overlap is shared IN PROPORTION TO THE SHEETS each job
+    # booked (its density: sheets per hour of its own clock), evenly when that is unknown.
+    def test_a_one_sheet_nest_beside_a_ten_sheet_nest_gets_one_eleventh(self):
+        own = {"u": [(T0, T0 + h(1), 1.0)]}  # 1 sheet in 1 h
+        others = {"u": [("big", (T0, T0 + h(1)), 10.0)]}  # 10 sheets in 1 h
+        assert s.machine_share_hours(own, others) == pytest.approx(1 / 11)
+        big = s.machine_share_hours({"u": [(T0, T0 + h(1), 10.0)]}, {"u": [("small", (T0, T0 + h(1)), 1.0)]})
+        assert big == pytest.approx(10 / 11)
+        # Same per-sheet time for both: the machine hour is one hour of eleven sheets.
+        assert big / 10 == pytest.approx((1 / 11) / 1)
+
+    def test_an_unknown_density_falls_back_to_the_even_split(self):
+        own = {"u": [(T0, T0 + h(1), 1.0)]}
+        assert s.machine_share_hours(own, {"u": [("open", (T0, T0 + h(1)), None)]}) == pytest.approx(0.5)
+        assert s.machine_share_hours({"u": [(T0, T0 + h(1))]}, {"u": [("b", (T0, T0 + h(1)), 10.0)]}) == (
+            pytest.approx(0.5)
+        )
+        # A zero / negative / infinite density is unknown too.
+        for bad in (0.0, -1.0, float("inf")):
+            assert s.machine_share_hours(own, {"u": [("b", (T0, T0 + h(1)), bad)]}) == pytest.approx(0.5)
+
+    def test_weighted_share_only_where_the_jobs_overlap(self):
+        own = {"u": [(T0, T0 + h(2), 2.0)]}  # 4 sheets in 2 h
+        others = {"u": [("b", (T0 + h(1), T0 + h(3)), 6.0)]}  # 12 sheets in 2 h, overlapping 1 h
+        # 1 h alone + 1 h x 2/(2+6).
+        assert s.machine_share_hours(own, others) == pytest.approx(1.0 + 0.25)
+        segments = s.shared_segments(own, others)
+        assert [k for _a, _b, k in segments] == [1.0, pytest.approx(4.0)]
+
+    # Review fix (2026-12-07): sharing by sheets alone forces every overlapped nest onto the SAME
+    # per-sheet rate. With each nest's OWN learned rate (hours/sheet) the overlap is shared by
+    # EXPECTED MACHINE TIME (density x rate), so nest-to-nest differences survive (ruling A).
+    def test_nests_whose_rates_differ_ten_times_keep_their_own_rates(self):
+        slow = (T0, T0 + h(1), 1.0, 0.5)  # 1 sheet; this nest runs 30 min/sheet
+        fast = (T0, T0 + h(1), 10.0, 0.05)  # 10 sheets; this nest runs 3 min/sheet
+        slow_share = s.machine_share_hours({"u": [slow]}, {"u": [("fast", (fast[0], fast[1]), 10.0, 0.05)]})
+        fast_share = s.machine_share_hours({"u": [fast]}, {"u": [("slow", (slow[0], slow[1]), 1.0, 0.5)]})
+        assert slow_share == pytest.approx(0.5) and fast_share == pytest.approx(0.5)
+        assert slow_share / 1 == pytest.approx(0.5) and fast_share / 10 == pytest.approx(0.05)
+        # By sheets alone (no rates) both would read ~5.5 min/sheet -- the defect.
+        by_sheets = s.machine_share_hours({"u": [slow[:3]]}, {"u": [("fast", (T0, T0 + h(1)), 10.0)]})
+        assert by_sheets == pytest.approx(1 / 11)
+
+    def test_one_job_with_history_beside_one_without_splits_evenly(self):
+        own = {"u": [(T0, T0 + h(1), 1.0, 0.5)]}
+        others = {"u": [("new", (T0, T0 + h(1)), 10.0, None)]}
+        assert s.machine_share_hours(own, others) == pytest.approx(0.5)
+        assert s.machine_share_hours(
+            {"u": [(T0, T0 + h(1), 10.0, None)]}, {"u": [("old", (T0, T0 + h(1)), 1.0, 0.5)]}
+        ) == (pytest.approx(0.5))

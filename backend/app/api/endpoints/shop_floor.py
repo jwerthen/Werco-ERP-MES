@@ -2740,7 +2740,10 @@ def list_time_entries(
     status: Optional[Literal["open", "closed"]] = Query(None, description="open = still clocked in."),
     approved: Optional[bool] = Query(None),
     flag: Optional[LaborReviewFlag] = Query(None, description="Only entries carrying this review flag."),
-    flagged_only: bool = Query(False, description="Only entries carrying at least one review flag."),
+    flagged_only: bool = Query(
+        False,
+        description="Only entries carrying at least one review flag other than overlap (an overlap alone is routine).",
+    ),
     view: Optional[LaborReviewView] = Query(
         None,
         description=(

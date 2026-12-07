@@ -3,7 +3,8 @@
 ``learn_company`` rebuilds ``labor_time_standards`` for one company from its completed
 work (spec section 2): it loads the rows once (:mod:`labor_samples`), maps each sample to
 its keys, computes robust per-key statistics over ln(hours per unit) (:mod:`labor_stats`),
-shrinks each key toward its leave-child-out parent, and replaces the company's rows in ONE
+shrinks each key toward its leave-child-out parent (except a laser nest key, whose centre is its
+own history -- owner ruling A, 2026-12-07), and replaces the company's rows in ONE
 transaction together with ``labor_ai_state`` and one best-effort audit row.
 
 :class:`StandardsIndex` is the read side: it loads the rows a set of operation contexts
@@ -42,8 +43,10 @@ from app.services.labor_samples import (  # noqa: F401  (constants re-exported, 
     SPLIT_WC_MAX_MINORITY,
     SUSPECT_ENTRY_HOURS,
     WORK_CENTER_P90_MIN_ENTRIES,
+    LearningRows,
     Sample,
     build_samples,
+    context_from_row,
     entry_stats,
     laser_wc_key,
     load_learning_rows,
@@ -61,7 +64,10 @@ logger = logging.getLogger(__name__)
 NU0 = 4
 SIGMA0_DEFAULT = 0.35
 K_DEFAULT: Dict[str, float] = {"laser_program": 0.5, "laser_file": 0.5, "laser_sheet_wc": 1.0, "part_op_wc": 2.0}
-BETA_DEFAULT: Dict[str, float] = {"laser": 0.95, "part": 0.85}
+# Laser kinds are LINEAR in sheets (owner ruling A, 2026-12-07: "that total time divided by
+# the qty of sheets run"): expected = per-sheet rate x sheets, no size exponent, no clamp.
+# Part kinds keep the fitted exponent.
+BETA_DEFAULT: Dict[str, float] = {"laser": 1.0, "part": 0.85}
 EB_MIN_KEYS = 5
 # The newest samples kept per key. A known approximation: the leave-one-out recompute (judging an
 # operation without its own sample) works from these stored samples, so for a key with more than
@@ -92,7 +98,15 @@ CANONICAL_HOPS: Dict[str, int] = {
     "part_op": 1,
 }
 EXACT_KINDS = ("laser_program", "laser_file", "part_op_wc")
+# A nest key's centre is its OWN history (median of its jobs' per-sheet rates), never shrunk
+# toward the sheet-size row: different nests on one sheet size run at different speeds.
+NEST_KINDS = ("laser_program", "laser_file")
 PURPOSES = ("fill", "approve", "veto", "duration")
+# Purposes that JUDGE an entry (or close a clock): a laser nest may use only its own key.
+JUDGING_PURPOSES = ("approve", "veto", "duration")
+# The pooled totals ride in the ``samples`` JSON as one marker element (no migration): every
+# reader of points skips it (``point_from_json``), and :func:`totals_from_samples` reads it.
+TOTALS_MARKER = "totals"
 
 
 def _group(kind: str) -> str:
@@ -137,7 +151,14 @@ def kind_sigma0(params: Optional[Dict[str, Any]], kind: str) -> float:
 
 def kind_beta(params: Optional[Dict[str, Any]], kind: str) -> float:
     group = _group(kind)
+    if group == "laser":
+        return 1.0  # linear in sheets, whatever an older learn stored
     return _param(params, "beta", group, BETA_DEFAULT[group])
+
+
+def _shrinks(kind: str) -> bool:
+    """Whether a kind's centre is shrunk toward its parent (every kind but a nest key)."""
+    return kind not in NEST_KINDS
 
 
 # ---------------------------------------------------------------------------------------------
@@ -176,6 +197,8 @@ class Point:
 
 
 def point_from_json(raw: Dict[str, Any]) -> Optional[Point]:
+    if not isinstance(raw, dict) or TOTALS_MARKER in raw:
+        return None
     try:
         op_ids = tuple(int(x) for x in (raw.get("op_ids") or ([raw["op_id"]] if raw.get("op_id") is not None else [])))
         hours = float(raw["hours"])
@@ -192,6 +215,37 @@ def point_from_json(raw: Dict[str, Any]) -> Optional[Point]:
         )
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def totals_json(points: Sequence[Point]) -> Dict[str, Any]:
+    """The pooled totals marker: hours, units and jobs over EVERY kept sample of a key."""
+    return {
+        TOTALS_MARKER: {
+            "hours": round(sum(p.hours for p in points), 6),
+            "units": round(sum(p.units for p in points), 6),
+            "jobs": len(points),
+        }
+    }
+
+
+def totals_from_samples(samples: Any) -> Tuple[Optional[float], Optional[float], Optional[int]]:
+    """``(hours_total, units_total, jobs)`` pooled over a key's kept samples (Σ hours, Σ units).
+
+    Read from the totals marker the learner stores; a row learned before the marker existed
+    falls back to the stored samples (the newest 50). ``(None, None, None)`` with neither.
+    """
+    rows = [raw for raw in (samples or ()) if isinstance(raw, dict)]
+    for raw in rows:
+        marker = raw.get(TOTALS_MARKER)
+        if isinstance(marker, dict):
+            try:
+                return float(marker["hours"]), float(marker["units"]), int(marker["jobs"])
+            except (KeyError, TypeError, ValueError):
+                break
+    points = [p for p in (point_from_json(raw) for raw in rows) if p is not None]
+    if not points:
+        return None, None, None
+    return sum(p.hours for p in points), sum(p.units for p in points), len(points)
 
 
 @dataclass(frozen=True)
@@ -270,10 +324,9 @@ def _keys_for_sample(sample: Sample) -> List[StandardKey]:
     ctx = sample.ctx
     if ctx.is_laser:
         keys: List[StandardKey] = []
-        if not sample.batch:
-            exact = program_key(ctx)
-            if exact is not None:
-                keys.append(exact)
+        exact = program_key(ctx)
+        if exact is not None:
+            keys.append(exact)
         for maker in (sheet_wc_key, laser_wc_key):
             made = maker(ctx, ctx.work_center_id)
             if made is not None:
@@ -289,8 +342,8 @@ def _mu_excluding(build: _KeyBuild, excluded: FrozenSet[int], params: Dict[str, 
         return _mu_excluding(build.parent, excluded, params) if build.parent is not None else None
     own = key_stats(points)
     assert own.m is not None
-    parent_mu = _mu_excluding(build.parent, excluded, params) if build.parent is not None else None
     kind = build.key.kind
+    parent_mu = _mu_excluding(build.parent, excluded, params) if build.parent is not None and _shrinks(kind) else None
     mu, _ = stats.posterior(own.m, own.s, own.n, parent_mu, kind_k(params, kind), kind_sigma0(params, kind), NU0)
     return mu
 
@@ -319,9 +372,9 @@ def _estimate_kind_params(builds: Dict[Tuple[str, str], _KeyBuild]) -> Dict[str,
                 within.append(b.own.s * b.own.s)
                 deviations.append((b.own.m - parent_m) ** 2)
             params["k"][kind] = stats.eb_shrinkage_k(within, deviations, default=K_DEFAULT[kind], min_keys=EB_MIN_KEYS)
-    for group, kinds in (("laser", ("laser_program", "laser_file")), ("part", ("part_op_wc",))):
-        per_key = [[(p.units, p.hours) for p in b.kept] for b in builds.values() if b.key.kind in kinds]
-        params["beta"][group] = stats.fit_beta(per_key, default=BETA_DEFAULT[group], min_keys=EB_MIN_KEYS)
+    per_key = [[(p.units, p.hours) for p in b.kept] for b in builds.values() if b.key.kind == "part_op_wc"]
+    params["beta"]["part"] = stats.fit_beta(per_key, default=BETA_DEFAULT["part"], min_keys=EB_MIN_KEYS)
+    params["beta"]["laser"] = 1.0  # linear in sheets (ruling A): never fitted
     return params
 
 
@@ -337,7 +390,7 @@ def _row_values(build: _KeyBuild, params: Dict[str, Any], now: datetime) -> Dict
     assert own is not None and own.m is not None
     kind = key.kind
     own_ops = frozenset(op for p in build.kept for op in p.op_ids)
-    parent_mu = _mu_excluding(build.parent, own_ops, params) if build.parent is not None else None
+    parent_mu = _mu_excluding(build.parent, own_ops, params) if build.parent is not None and _shrinks(kind) else None
     mu, sigma_pred = stats.posterior(
         own.m, own.s, own.n, parent_mu, kind_k(params, kind), kind_sigma0(params, kind), NU0
     )
@@ -375,7 +428,7 @@ def _row_values(build: _KeyBuild, params: Dict[str, Any], now: datetime) -> Dict
         "entry_hours_p90": None,
         "confidence": stats.display_confidence(sigma_pred),
         "parent_key_text": build.parent.key.key_text if build.parent is not None else None,
-        "samples": [p.as_json() for p in newest],
+        "samples": [p.as_json() for p in newest] + [totals_json(build.kept)],
         "first_sample_at": min(p.actual_end for p in build.kept),
         "last_sample_at": max(p.actual_end for p in build.kept),
         "computed_at": now,
@@ -411,27 +464,14 @@ def compute_standards(
             )
             build.wc_counts[sample.ctx.work_center_id] += 1
 
-    # Parents: the exact laser key hangs under the sheet key (else the laser_wc key) of the
-    # work center holding most of its samples; the others are fixed by the key itself.
+    # Parents are fixed by the key itself: a nest key (which carries its work center) hangs
+    # under the sheet key at that work center, else that laser's machine key.
     for build in builds.values():
         key = build.key
-        if key.kind in ("laser_program", "laser_file"):
-            wc_id = sorted(build.wc_counts.items(), key=lambda kv: (-kv[1], kv[0] if kv[0] is not None else 0))[0][0]
-            ctx = OperationContext(
-                work_center_id=wc_id,
-                is_laser=True,
-                material=key.material,
-                thickness=key.thickness,
-                sheet_size=key.sheet_size,
-                work_center_name=wc_names.get(wc_id) if wc_id is not None else None,
-            )
-            for maker in (sheet_wc_key, laser_wc_key):
-                candidate = maker(ctx, wc_id)
-                if candidate is not None and (candidate.kind, candidate.key_text) in builds:
-                    build.parent = builds[(candidate.kind, candidate.key_text)]
-                    break
-        elif key.parent_kind and key.parent_key_text:
+        if key.parent_kind and key.parent_key_text:
             build.parent = builds.get((key.parent_kind, key.parent_key_text))
+            if build.parent is None and key.parent_kind == "laser_sheet_wc" and key.work_center_id is not None:
+                build.parent = builds.get(("laser_wc", f"wc={key.work_center_id}"))
         build.kept = trim_points(build.points)
         build.own = key_stats(build.kept)
 
@@ -517,16 +557,61 @@ def learn_company(
             release_lease(db, company_id, own_token)
 
 
+class _PriorLookup:
+    """What the PREVIOUS learn says about an entry's exact work (veto gate, leave-one-out).
+
+    ``lower_band`` (entry -> band low edge per unit) feeds the backfill detector's relative signal
+    (ruling B); ``nest_rate`` (entry -> its OWN nest's hours per sheet, laser nests only) weights a
+    shared machine segment by expected machine time (ruling A). It reads the standards as they
+    stood before this pass, so a job that slipped into the last learn cannot vouch for itself.
+    One query; cached per (operation, work center).
+    """
+
+    def __init__(self, db: Session, company_id: int, rows: LearningRows):
+        self.rows = rows
+        self.prior = StandardsIndex.load_all(db, company_id)
+        self.cache: Dict[Tuple[int, Optional[int]], Optional[ResolvedStandard]] = {}
+
+    def _resolved(self, entry: Any) -> Optional[ResolvedStandard]:
+        if not len(self.prior):
+            return None
+        op = self.rows.ops.get(entry.operation_id) if entry.operation_id is not None else None
+        if op is None:
+            return None
+        wc_id = entry.work_center_id if entry.work_center_id is not None else op.work_center_id
+        cache_key = (op.id, wc_id)
+        if cache_key not in self.cache:
+            wc = self.rows.work_centers.get(wc_id) if wc_id is not None else None
+            ctx = context_from_row(
+                op, wc_id, wc.name if wc else None, self.rows.sibling_numbers.get(op.work_order_id, ())
+            )
+            self.cache[cache_key] = self.prior.resolve(ctx, purpose="veto")
+        return self.cache[cache_key]
+
+    def lower_band(self, entry: Any) -> Optional[float]:
+        resolved = self._resolved(entry)
+        return resolved.band_low_per_unit if resolved is not None else None
+
+    def nest_rate(self, entry: Any) -> Optional[float]:
+        resolved = self._resolved(entry)
+        if resolved is None or resolved.key_kind not in NEST_KINDS:
+            return None
+        return resolved.hours_per_unit
+
+
 def _learn(db: Session, company_id: int, *, now: datetime, trigger: str, triggered_by: Optional[int]) -> LearnResult:
     settings = get_settings(db, company_id)
     rows = load_learning_rows(db, company_id, now=now)
     calendar = load_production_calendar(db, company_id)
     single = single_job_work_center_ids(db, company_id, settings)
+    prior = _PriorLookup(db, company_id, rows)
     build = build_samples(
         rows,
         single_job_wc_ids=single,
         calendar=calendar,
         break_windows=list(settings.learning_break_windows or ()),
+        lower_band_per_unit=prior.lower_band,
+        rate_per_unit=prior.nest_rate,
     )
     wc_names = {wc_id: wc.name for wc_id, wc in rows.work_centers.items()}
     values, params = compute_standards(build.samples, build.wc_entry_hours, build.wc_entry_ops, wc_names, now=now)
@@ -738,6 +823,8 @@ class StandardsIndex:
     # -- leave-one-out ---------------------------------------------------------------------
     def _stored_parent_mu(self, row: StandardRow) -> Optional[float]:
         """The parent centre the stored posterior shrank toward (None when it had none)."""
+        if not _shrinks(row.kind):
+            return None
         if row.parent_key_text is None or row.post_log_mean is None or row.log_center is None or row.n_jobs < 1:
             return None
         k = kind_k(self.params, row.kind)
@@ -749,7 +836,7 @@ class StandardsIndex:
         """The row's posterior centre without the samples touching ``excluded`` (stored samples)."""
         points = row.points()
         touched = any(p.touches(excluded) for p in points)
-        parent = self.parent_of(row)
+        parent = self.parent_of(row) if _shrinks(row.kind) else None
         if not touched:
             if parent is not None and parent.contains_any(excluded):
                 own = key_stats(points) if points else None
@@ -808,7 +895,10 @@ class StandardsIndex:
         )
         if kind == "work_center":
             return ResolvedStandard(n_jobs=row.n_jobs, n_entries=row.n_entries, **base)  # type: ignore[arg-type]
-        parent = self.parent_of(row)
+        excluded_ops = frozenset({exclude_op_id}) if exclude_op_id is not None else frozenset()
+        base.update(zip(("hours_total", "units_total", "totals_jobs"), _totals_excluding(row.samples, excluded_ops)))
+        # A nest key is never shrunk toward its sheet-size parent (its centre is its own history).
+        parent = self.parent_of(row) if _shrinks(kind) else None
         loo = exclude_op_id is not None and (
             row.contains_op(exclude_op_id) or (parent is not None and parent.contains_any(frozenset({exclude_op_id})))
         )
@@ -880,6 +970,19 @@ class StandardsIndex:
             return False
         raise ValueError(f"unknown purpose {purpose!r}")
 
+    @staticmethod
+    def _laser_kind_allowed(kind: str, purpose: str) -> bool:
+        """Which keys a LASER context may use (owner ruling A, 2026-12-07).
+
+        Judging (approve / veto / duration) uses the nest's OWN key only: another nest on the
+        same sheet size is no evidence about this one, so a never-run nest gets no veto and no
+        learned band -- it falls to the rules. A fill may borrow the sheet-size row at the same
+        laser (labelled as such), never the whole-laser row.
+        """
+        if purpose in JUDGING_PURPOSES:
+            return kind in NEST_KINDS
+        return kind != "laser_wc"
+
     def chain(self, ctx: OperationContext, *, exclude_op_id: Optional[int] = None) -> List[ResolvedStandard]:
         """Every stored key of the context's chain, exact first, as gates see them."""
         result = []
@@ -896,10 +999,14 @@ class StandardsIndex:
         if purpose not in PURPOSES:
             raise ValueError(f"unknown purpose {purpose!r}")
         if exclude_op_id is None:
-            exclude_op_id = ctx.operation_id if purpose in ("approve", "veto", "duration") else None
+            exclude_op_id = ctx.operation_id if purpose in JUDGING_PURPOSES else None
         for resolved in self.chain(ctx, exclude_op_id=exclude_op_id):
+            if ctx.is_laser and not self._laser_kind_allowed(resolved.key_kind, purpose):
+                continue
             if self._passes(resolved, purpose):
                 return resolved
+        if purpose == "duration" and ctx.is_laser:
+            return None  # a never-run nest has no learned duration: rules only
         if purpose == "duration" and ctx.work_center_id is not None:
             row = self.get("work_center", work_center_key(ctx.work_center_id, None).key_text)
             if row is not None and row.n_entries >= WORK_CENTER_P90_MIN_ENTRIES and row.entry_hours_p90 is not None:
@@ -909,6 +1016,19 @@ class StandardsIndex:
 
 def _ops_of(points: Iterable[Point]) -> FrozenSet[int]:
     return frozenset(op for p in points for op in p.op_ids)
+
+
+def _totals_excluding(samples: Any, excluded: FrozenSet[int]) -> Tuple[Optional[float], Optional[float], Optional[int]]:
+    """The pooled totals less the stored samples touching ``excluded`` (leave-one-out)."""
+    hours, units, jobs = totals_from_samples(samples)
+    if hours is None or units is None or jobs is None or not excluded:
+        return hours, units, jobs
+    for point in (point_from_json(raw) for raw in (samples or ()) if isinstance(raw, dict)):
+        if point is not None and point.touches(excluded):
+            hours, units, jobs = hours - point.hours, units - point.units, jobs - 1
+    if jobs <= 0:
+        return None, None, 0
+    return max(hours, 0.0), max(units, 0.0), jobs
 
 
 def _resolved_from_points(
@@ -971,6 +1091,12 @@ def _loo_resolved(resolved: ResolvedStandard, exclude_op_id: int) -> ResolvedSta
         "entry_hours_median": resolved.entry_hours_median,
         "entry_hours_p90": resolved.entry_hours_p90,
     }
+    left_out = [p for p in points if exclude_op_id in p.op_ids]
+    if resolved.hours_total is not None and resolved.units_total is not None and resolved.totals_jobs is not None:
+        jobs = resolved.totals_jobs - len(left_out)
+        base["hours_total"] = max(resolved.hours_total - sum(p.hours for p in left_out), 0.0) if jobs > 0 else None
+        base["units_total"] = max(resolved.units_total - sum(p.units for p in left_out), 0.0) if jobs > 0 else None
+        base["totals_jobs"] = max(jobs, 0)
     return _resolved_from_points(kept, key_stats(kept), resolved.parent_mu, base, exclude_op_id)
 
 
@@ -983,8 +1109,9 @@ def expected_hours(
 ) -> Optional[float]:
     """Hours for ``units`` from a resolved standard (size-scaled), plus setup when asked and learned.
 
-    ``exp(mu) * u_med * (u / u_med) ** beta``, held within [0.25, 4] x the linear estimate
-    ``exp(mu) * u``. Setup is added only when ``n_setup_jobs >= 2``. None for a work-center
+    Laser kinds are linear (owner ruling A, 2026-12-07): ``exp(mu) * u`` -- the per-sheet
+    rate times the sheets. Part kinds: ``exp(mu) * u_med * (u / u_med) ** beta``, held within
+    [0.25, 4] x the linear estimate ``exp(mu) * u``. Setup is added only when ``n_setup_jobs >= 2``. None for a work-center
     (entry-length) row, a missing standard or a non-positive unit count.
     """
     if resolved is None or resolved.key_kind == "work_center" or units is None:
@@ -1002,9 +1129,12 @@ def expected_hours(
         return None
     rate = math.exp(resolved.post_log_mean)
     linear = rate * units
-    u_med = resolved.units_median if resolved.units_median and resolved.units_median > 0 else units
-    scaled = rate * u_med * (units / u_med) ** resolved.beta
-    hours = min(max(scaled, SIZE_SCALE_MIN * linear), SIZE_SCALE_MAX * linear)
+    if resolved.key_kind in LASER_KINDS or resolved.beta == 1.0:
+        hours = linear  # laser (ruling A): per-sheet rate x sheets, exactly linear
+    else:
+        u_med = resolved.units_median if resolved.units_median and resolved.units_median > 0 else units
+        scaled = rate * u_med * (units / u_med) ** resolved.beta
+        hours = min(max(scaled, SIZE_SCALE_MIN * linear), SIZE_SCALE_MAX * linear)
     if include_setup and resolved.n_setup_jobs >= 2 and resolved.setup_hours_median:
         hours += resolved.setup_hours_median
     return hours

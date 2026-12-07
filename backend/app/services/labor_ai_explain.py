@@ -35,6 +35,10 @@ class ExplainContext:
     standard_label: Optional[str] = None
     n_jobs: Optional[int] = None
     typical_hours_per_unit: Optional[float] = None
+    # Units pooled over the standard's jobs (the "22 sheets" of "(3 jobs, 22 sheets)") and the
+    # number of jobs that pool counts -- quoted together so the two can never disagree.
+    total_units: Optional[float] = None
+    total_jobs: Optional[int] = None
     expected_hours: Optional[float] = None
     band_low_hours: Optional[float] = None
     band_high_hours: Optional[float] = None
@@ -101,32 +105,58 @@ def _shift(ctx: ExplainContext) -> str:
     return ctx.shift_name or "the shift"
 
 
+def _math(ctx: ExplainContext) -> str:
+    """``1.7 h for 4 sheets = 25 min/sheet`` -- the entry's own time per unit (owner ruling A)."""
+    text = f"{fmt_hours(ctx.hours)} for {fmt_count(ctx.units)} {_plural(ctx.unit, ctx.units)}"
+    if ctx.hours is not None and ctx.units:
+        text += f" = {fmt_rate(ctx.hours / ctx.units, ctx.unit)}"
+    return text
+
+
+def _usual(ctx: ExplainContext) -> str:
+    """``nest CNC 1234 usually runs 6.5 min/sheet (3 jobs, 22 sheets)`` -- the standard's math."""
+    jobs = ctx.n_jobs if ctx.n_jobs is not None else 0
+    if ctx.total_units and ctx.total_jobs:
+        # The pooled totals cover every kept job; ``n_jobs`` after leave-one-out counts only the
+        # stored newest points, so the pool's own job count goes with its sheet total.
+        jobs = ctx.total_jobs
+    tally = f"{jobs} {'job' if jobs == 1 else 'jobs'}"
+    if ctx.total_units:
+        tally += f", {fmt_count(ctx.total_units)} {_plural(ctx.unit, ctx.total_units)}"
+    label = ctx.standard_label or "this work"
+    return f"{label} usually runs {fmt_rate(ctx.typical_hours_per_unit, ctx.unit)} ({tally})"
+
+
 def explain_within_learned_band(ctx: ExplainContext) -> str:
-    return (
-        f"{fmt_hours(ctx.hours)} for {fmt_count(ctx.units)} {_plural(ctx.unit, ctx.units)} — within the usual "
-        f"range for {_standard(ctx)}, typical {fmt_rate(ctx.typical_hours_per_unit, ctx.unit)})."
-    )
+    return f"{_math(ctx)}; {_usual(ctx)}. Within the usual range."
 
 
 def explain_below_learned_band(ctx: ExplainContext) -> str:
     return (
-        f"{fmt_hours(ctx.hours)} for {fmt_count(ctx.units)} {_plural(ctx.unit, ctx.units)} is quicker than usual for "
-        f"{_standard(ctx)}, usually at least {fmt_hours(ctx.band_low_hours)}). A person should check the count."
+        f"{_math(ctx)}; {_usual(ctx)}. Quicker than usual (at least {fmt_hours(ctx.band_low_hours)} expected). "
+        f"A person should check the count."
     )
 
 
 def explain_above_learned_band(ctx: ExplainContext) -> str:
-    return (
-        f"{fmt_hours(ctx.hours)} for {fmt_count(ctx.units)} {_plural(ctx.unit, ctx.units)} is longer than usual for "
-        f"{_standard(ctx)}, usually at most {fmt_hours(ctx.band_high_hours)}). Suggest ending it at "
-        f"{fmt_time(ctx.suggested, ctx.tz)}."
-    )
+    head = f"{_math(ctx)}; {_usual(ctx)}. Longer than usual (at most {fmt_hours(ctx.band_high_hours)} expected)."
+    if ctx.suggested is None:
+        # The band edge fell outside the entry's own clock: no end time to offer.
+        return f"{head} A person should check it."
+    return f"{head} Suggest ending it at {fmt_time(ctx.suggested, ctx.tz)}."
 
 
 def explain_outside_history(ctx: ExplainContext) -> str:
     return (
-        f"{fmt_hours(ctx.hours)} is far outside the history for {_standard(ctx)}, expected about "
-        f"{fmt_hours(ctx.expected_hours)}). A person should check it."
+        f"{_math(ctx)}; {_usual(ctx)}. Far outside that history (expected about "
+        f"{fmt_hours(ctx.expected_hours)}); a person should check it."
+    )
+
+
+def explain_backfill_detected(ctx: ExplainContext) -> str:
+    return (
+        f"Recorded after the work ({fmt_count(ctx.units)} {_plural(ctx.unit, ctx.units)} in "
+        f"{fmt_hours(ctx.hours)}); approvable by the rules, not used for learning."
     )
 
 
@@ -212,15 +242,22 @@ def explain_overlap_same_machine(ctx: ExplainContext) -> str:
 
 
 def explain_concurrent_batch(ctx: ExplainContext) -> str:
-    count = ctx.overlap_count if ctx.overlap_count is not None else 2
-    return f"Clocked in to {count} jobs within 5 min of each other at one work center; a person should review it."
+    # ``overlap_count`` counts the OTHER clocks (as in :func:`explain_overlap`); the jobs are
+    # those plus this one, so "1 other" reads "2 jobs" -- never "1 jobs".
+    others = ctx.overlap_count if ctx.overlap_count is not None else 1
+    jobs = others + 1
+    return (
+        f"Clocked in to {jobs} {'job' if jobs == 1 else 'jobs'} within 5 min of each other at one work center; "
+        f"a person should review it."
+    )
 
 
 def explain_long_entry(ctx: ExplainContext) -> str:
-    return (
-        f"{fmt_hours(ctx.hours)} is longer than {fmt_hours(ctx.limit_hours)} in one clock. Suggest ending it at "
-        f"{fmt_time(ctx.suggested, ctx.tz)}."
-    )
+    head = f"{fmt_hours(ctx.hours)} is longer than {fmt_hours(ctx.limit_hours)} in one clock."
+    if ctx.suggested is None or (ctx.clock_out is not None and ctx.suggested >= ctx.clock_out):
+        # The evidence lands at or after its own clock-out: no earlier end time is offered.
+        return f"{head} A person should check it."
+    return f"{head} Suggest ending it at {fmt_time(ctx.suggested, ctx.tz)}."
 
 
 def explain_long_zero_pieces(ctx: ExplainContext) -> str:
@@ -348,6 +385,7 @@ TEMPLATES: Dict[str, Callable[[ExplainContext], str]] = {
     "long_entry": explain_long_entry,
     "long_zero_pieces": explain_long_zero_pieces,
     "backfill_source": explain_backfill_source,
+    "backfill_detected": explain_backfill_detected,
     "past_shift_end": explain_past_shift_end,
     "idle_no_shift": explain_idle_no_shift,
     "open_on_closed_work": explain_open_on_closed_work,

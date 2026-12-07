@@ -75,6 +75,8 @@ const makeEntry = (overrides: Partial<LaborReviewEntry> = {}): LaborReviewEntry 
   can_approve: true,
   can_unapprove: false,
   can_set_clock_out: true,
+  backfill_detected: false,
+  backfill_signal: null,
   ...overrides,
 });
 
@@ -166,6 +168,9 @@ describe('LaborReview page', () => {
     expect(within(row).getByText('Op 10 · Deburr')).toBeInTheDocument();
     expect(within(row).getByText('Long entry')).toBeInTheDocument();
     expect(within(row).getByText('Overlap')).toBeInTheDocument();
+    // Owner ruling 2026-12-07: an overlap is routine, so its chip is neutral, never a warning.
+    expect(within(row).getByText('Overlap').className).not.toMatch(/amber|red/);
+    expect(within(row).getByText('Long entry').className).toMatch(/amber/);
     // Flag summary counts come from flag_counts (every page), not the visible rows.
     expect(screen.getByRole('button', { name: /Long entry\s*2/ })).toBeInTheDocument();
   });
@@ -385,6 +390,41 @@ describe('LaborReview page', () => {
     await waitFor(() => expect(lastListParams()).toEqual(expect.objectContaining({ user_id: 7, page: 1 })));
     fireEvent.click(await screen.findByRole('button', { name: /Remove the employee filter/ }));
     await waitFor(() => expect(lastListParams().user_id).toBeUndefined());
+  });
+
+  it('marks a backfill-detected row with a neutral Backfill badge and an accessible description', async () => {
+    mockedApi.listLaborReviewEntries.mockResolvedValue(
+      makeList([
+        makeEntry({ id: 601, backfill_detected: true, backfill_signal: 'laser_instant' }),
+        makeEntry({ id: 602, employee_name: 'Plain Person', backfill_detected: false, backfill_signal: null }),
+      ])
+    );
+    renderPage();
+    await waitFor(() => expect(within(table()).getByText('Plain Person')).toBeInTheDocument());
+
+    const badge = within(table()).getByTestId('backfill-badge-601');
+    expect(badge).toHaveTextContent(/^Backfill/);
+    // Informational (owner ruling B): neutral like Overlap / Back-entered, never a warning colour.
+    expect(badge.className).not.toMatch(/amber|red/);
+    // The description reaches a screen reader (sr-only), not only a hover title.
+    expect(within(badge).getByText(/Recorded after the work — not used for learning\./)).toHaveClass('sr-only');
+    expect(badge).toHaveAttribute('title', expect.stringContaining('A laser nest closed in under 2 minutes'));
+    expect(within(table()).queryByTestId('backfill-badge-602')).not.toBeInTheDocument();
+    // A badge-only row is not a "problem" row: no amber tint.
+    expect(badge.closest('tr')?.className ?? '').not.toMatch(/amber/);
+  });
+
+  it('tints a row for a problem flag but not for informational flags alone', async () => {
+    mockedApi.listLaborReviewEntries.mockResolvedValue(
+      makeList([
+        makeEntry({ id: 701, employee_name: 'Routine Person', flags: ['overlap', 'backfill'] }),
+        makeEntry({ id: 702, employee_name: 'Long Person', flags: ['long_entry'] }),
+      ])
+    );
+    renderPage();
+    await waitFor(() => expect(within(table()).getByText('Long Person')).toBeInTheDocument());
+    expect(within(table()).getByText('Routine Person').closest('tr')?.className ?? '').not.toMatch(/amber/);
+    expect(within(table()).getByText('Long Person').closest('tr')?.className ?? '').toMatch(/amber/);
   });
 
   it('renders the shared error state with a working retry', async () => {

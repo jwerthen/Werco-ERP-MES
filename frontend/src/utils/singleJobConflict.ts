@@ -1,8 +1,9 @@
 /**
  * The clock-in / JOIN pre-check shared by every floor screen (OperatorKiosk, CrewStationKiosk,
- * Time Clock, Check In): before an operator clocks in at a SINGLE-JOB work center (a laser,
- * say), find a labor entry they still have open at that same work center, so the screen can
- * ask "Clock out of {op} first?" instead of silently leaving two clocks running on one machine.
+ * Time Clock, Check In): before an operator clocks in at a SINGLE-JOB work center (one an Admin
+ * listed in Admin → Labor AI; none by default, owner ruling 2026-12-07), find a labor entry they
+ * still have open at that same work center, so the screen can ask "Clock out of {op} first?"
+ * instead of silently leaving two clocks running on one machine.
  *
  * Pure. The server flags each open job with `single_job_work_center`; this never guesses one.
  * Break / downtime entries are not job clocks and never conflict.

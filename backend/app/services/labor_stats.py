@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Hashable, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Hashable, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 # range / d_n is an unbiased sigma estimate for a normal sample of size n (control-chart d2).
@@ -263,6 +263,39 @@ def split_concurrent(intervals: Iterable[Tuple[Hashable, Interval]]) -> Dict[Has
     return hours
 
 
+def concurrent_segments(
+    intervals: Iterable[Tuple[Hashable, Interval]], key: Hashable
+) -> List[Tuple[datetime, datetime, float]]:
+    """The segments of ``key``'s time with their share count -- :func:`split_concurrent` per segment.
+
+    Same timeline cut and the same even split as :func:`split_concurrent`: a segment where the
+    person holds ``k`` open keys, ``key`` among them, is ``(start, end, k)``, so
+    ``share_hours(concurrent_segments(intervals, key))`` equals ``split_concurrent(intervals)[key]``
+    (to float rounding).
+    """
+    events: List[Tuple[datetime, int, Hashable]] = []
+    for item_key, (start, end) in intervals:
+        if end > start:
+            events.append((start, 1, item_key))
+            events.append((end, -1, item_key))
+    segments: List[Tuple[datetime, datetime, float]] = []
+    if not events:
+        return segments
+    events.sort(key=lambda ev: (ev[0], ev[1]))
+    active: Dict[Hashable, int] = {}
+    previous: Optional[datetime] = None
+    for instant, delta, item_key in events:
+        if previous is not None and instant > previous and key in active:
+            segments.append((previous, instant, float(len(active))))
+        count = active.get(item_key, 0) + delta
+        if count > 0:
+            active[item_key] = count
+        else:
+            active.pop(item_key, None)
+        previous = instant
+    return segments
+
+
 def _wall_to_naive_utc(day_start_local: datetime, minute: int, tz: ZoneInfo) -> datetime:
     local = (day_start_local + timedelta(minutes=minute)).replace(tzinfo=tz)
     return local.astimezone(timezone.utc).replace(tzinfo=None)
@@ -313,3 +346,178 @@ def subtract_windows(interval: Interval, windows: Iterable, tz: ZoneInfo) -> Lis
 def intervals_hours(pieces: Iterable[Interval]) -> float:
     """Plain sum of interval lengths (no union)."""
     return sum((e - s).total_seconds() for s, e in pieces if e > s) / 3600.0
+
+
+def _own_item(item: Sequence) -> Tuple[datetime, datetime, Optional[float], Optional[float]]:
+    """``(start, end[, density[, rate]])`` -> ``(start, end, density or None, rate or None)``."""
+    return item[0], item[1], (item[2] if len(item) > 2 else None), (item[3] if len(item) > 3 else None)
+
+
+def _other_item(item: Sequence) -> Tuple[Hashable, datetime, datetime, Optional[float], Optional[float]]:
+    """``(job, (start, end)[, density[, rate]])`` -> flat, density / rate or None."""
+    return (
+        item[0],
+        item[1][0],
+        item[1][1],
+        (item[2] if len(item) > 2 else None),
+        (item[3] if len(item) > 3 else None),
+    )
+
+
+def known_density(density: Optional[float]) -> bool:
+    """A sheet density (or a per-sheet rate) the share may weight by: positive and finite."""
+    return density is not None and math.isfinite(density) and density > 0
+
+
+def _segment_divisor(
+    own: Tuple[Optional[float], Optional[float]], others: Sequence[Tuple[Optional[float], Optional[float]]]
+) -> float:
+    """``k`` of one segment for one person: ``(own + others) / own`` by expected machine time,
+    else by sheets, else the even split (see :func:`shared_segments`)."""
+    if not others:
+        return 1.0
+    jobs = [own, *others]
+    if not all(known_density(d) for d, _r in jobs):
+        return 1.0 + len(others)
+    rates = [known_density(r) for _d, r in jobs]
+    if all(rates):
+        weights = [float(d or 0) * float(r or 0) for d, r in jobs]
+    elif not any(rates):
+        weights = [float(d or 0) for d, _r in jobs]
+    else:  # one job has a learned rate and another has none: the two weights are not comparable
+        return 1.0 + len(others)
+    return sum(weights) / weights[0]
+
+
+def shared_segments(
+    own: Mapping[Hashable, Sequence[Sequence]],
+    others: Mapping[Hashable, Sequence[Sequence]],
+) -> List[Tuple[datetime, datetime, float]]:
+    """ONE job's time at one machine, cut into segments with the divisor ``k`` of each.
+
+    ``own`` is ``person -> intervals`` of the job (or of one batch); ``others[person]`` is
+    ``(job key, interval)`` for every OTHER job that person held open at the same machine. A
+    segment the job covers counts once however many of its people cover it (a crew on one nest
+    does not double it); the job's share of a segment is ``segment / k``.
+
+    Owner rulings 2026-12-07: several laser nests open at once on one laser is routine, so a
+    machine's time is SHARED among the jobs held open on it, never credited in full to each,
+    and shared IN PROPORTION TO THE MACHINE TIME EACH JOB NEEDED. An interval may carry a third
+    value, its entry's ``density`` (units booked on that entry per hour of that entry), and a
+    fourth, ``rate``, the job's OWN learned hours per unit (its nest's history). Per segment:
+
+    * every job open then has a known density AND a known rate -> weighted by expected machine
+      time, ``density x rate`` -- a 2-sheet nest that runs 30 min/sheet beside a 20-sheet nest
+      that runs 1.5 min/sheet gets 2/3 of the overlap, so neither nest's own rate is dragged
+      toward the other's (ruling A);
+    * every job has a known density and NONE has a rate (no history anywhere) -> weighted by
+      sheets booked, ``k = (own + others) / own``;
+    * anything else (a density unknown, or one job with history beside one without, whose
+      weights are not comparable) -> the EVEN split, ``k = 1 + other jobs open``.
+
+    With several people covering a segment the smallest ``k`` wins: a person dedicated to the
+    job makes it the machine's only job.
+    """
+    own_items = {person: [_own_item(iv) for iv in ivs] for person, ivs in own.items()}
+    spans = [(s, e) for ivs in own_items.values() for s, e, _d, _r in ivs if e > s]
+    if not spans:
+        return []
+    lo = min(s for s, _ in spans)
+    hi = max(e for _, e in spans)
+    points = {lo, hi}
+    for s, e in spans:
+        points.update((s, e))
+    other_items = {person: [_other_item(item) for item in items] for person, items in others.items()}
+    for person_others in other_items.values():
+        for _job, s, e, _d, _r in person_others:
+            if e > lo and s < hi:
+                points.update((max(s, lo), min(e, hi)))
+    ordered = sorted(points)
+    segments: List[Tuple[datetime, datetime, float]] = []
+    for a, b in zip(ordered, ordered[1:]):
+        divisors: List[float] = []
+        for person, ivs in own_items.items():
+            covering = [(d, r) for s, e, d, r in ivs if s <= a and e >= b]
+            if not covering:
+                continue
+            open_jobs: Dict[Hashable, Tuple[Optional[float], Optional[float]]] = {}
+            for job, s, e, d, r in other_items.get(person, ()):
+                if s <= a and e >= b:
+                    prior = open_jobs.get(job)
+                    rate = r if known_density(r) else (prior[1] if prior is not None else None)
+                    if prior is None or (
+                        known_density(d) and (not known_density(prior[0]) or float(d or 0) > float(prior[0] or 0))
+                    ):
+                        open_jobs[job] = (d, rate)
+                    else:
+                        open_jobs[job] = (prior[0], rate)
+            known = [(float(d), r) for d, r in covering if d is not None and known_density(d)]
+            own_density: Optional[float] = max(d for d, _r in known) if known else None
+            own_rate = next((r for _d, r in covering if known_density(r)), None)
+            divisors.append(_segment_divisor((own_density, own_rate), list(open_jobs.values())))
+        if divisors:
+            segments.append((a, b, min(divisors)))
+    return segments
+
+
+def share_hours(segments: Iterable[Tuple[datetime, datetime, float]]) -> float:
+    """Hours of a job's share over :func:`shared_segments` (each segment divided by its ``k``)."""
+    return sum((b - a).total_seconds() / k for a, b, k in segments) / 3600.0
+
+
+def machine_share_hours(
+    own: Mapping[Hashable, Sequence[Sequence]],
+    others: Mapping[Hashable, Sequence[Sequence]],
+) -> float:
+    """A job's machine hours with concurrent jobs at the machine sharing the time (:func:`shared_segments`)."""
+    return share_hours(shared_segments(own, others))
+
+
+def _segment_fraction(k: float) -> float:
+    """The job's fraction of one segment, ``1 / k``; 0 for a non-finite or non-positive ``k``."""
+    try:
+        value = float(k)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return 1.0 / value
+
+
+def share_reached_at(
+    segments: Sequence[Tuple[datetime, datetime, float]],
+    hours: float,
+    *,
+    extrapolate: bool = True,
+) -> Optional[datetime]:
+    """The wall-clock instant a job's share reaches ``hours``, integrating segment by segment.
+
+    ``segments`` are ``(start, end, k)`` in time order -- as :func:`shared_segments` (weighted
+    or even) or :func:`concurrent_segments` return them -- and the job accrues ``1 / k`` of each
+    segment's wall time, so the answer is on exactly the basis the share hours were computed on
+    (never an average wall/share ratio over the whole entry). Gaps between segments (a break
+    window, a truncated hand-off) accrue nothing; a segment whose ``k`` is not a positive finite
+    number accrues nothing and is never divided by.
+
+    Past the last segment the last share count holds (the jobs open then are assumed to stay
+    open) when ``extrapolate``; otherwise None. None with no segments, a non-positive or
+    non-finite ``hours``, or when the last segment accrues nothing.
+    """
+    if not segments or not math.isfinite(hours) or hours <= 0:
+        return None
+    remaining = hours * 3600.0
+    for a, b, k in segments:
+        fraction = _segment_fraction(k)
+        if fraction <= 0 or b <= a:
+            continue
+        accrued = (b - a).total_seconds() * fraction
+        if accrued >= remaining:
+            return a + timedelta(seconds=remaining / fraction)
+        remaining -= accrued
+    if not extrapolate:
+        return None
+    _, end, k = segments[-1]
+    fraction = _segment_fraction(k)
+    if fraction <= 0:
+        return None
+    return end + timedelta(seconds=remaining / fraction)

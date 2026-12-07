@@ -141,6 +141,22 @@ def test_settings_refuse_another_companys_work_center(client: TestClient, db_ses
     assert db_session.query(LaborAiSettings).filter(LaborAiSettings.company_id == COMPANY_A).count() == 0
 
 
+def test_single_job_default_is_none_and_an_explicit_list_is_kept(client: TestClient, db_session: Session):
+    """Owner ruling 2026-12-07: no work center is single-job unless an Admin lists it -- not even a laser."""
+    admin = make_user(db_session, role=UserRole.ADMIN)
+    laser = make_work_center(db_session)
+    laser.work_center_type = "laser"
+    db_session.commit()
+    default = client.get(f"{BASE}/settings", headers=headers_for(admin)).json()
+    assert default["single_job_work_center_ids"] is None and default["effective_single_job_work_centers"] == []
+    listed = _put(client, admin, version=0, single_job_work_center_ids=[laser.id])
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["effective_single_job_work_centers"] == [{"id": laser.id, "name": laser.name}]
+    cleared = _put(client, admin, version=1, single_job_work_center_ids=None)
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["effective_single_job_work_centers"] == []
+
+
 def test_settings_audit_failure_is_503_and_saves_nothing(client: TestClient, db_session: Session):
     admin = make_user(db_session, role=UserRole.ADMIN)
     with patch.object(AuditService, "log_update", side_effect=AuditWriteError("chain down")):
@@ -321,3 +337,42 @@ def test_reads_are_tenant_scoped_and_write_nothing(client: TestClient, db_sessio
         db_session.query(LaborAiDecision).count(),
         db_session.query(TimeEntry).filter(TimeEntry.approved.isnot(None)).count(),
     ) == counts
+
+
+def test_standards_show_pooled_totals_and_filter_by_group(client: TestClient, db_session: Session):
+    """Ruling A (2026-12-07): the Learned times tab shows a nest's per-sheet math -- total hours,
+    total sheets, the pooled per-sheet time -- beside the robust centre, and can list nests only."""
+    admin = make_user(db_session, role=UserRole.ADMIN)
+    _operator, wc, _wo, _op = _world(db_session)
+    _standard(db_session, COMPANY_A, wc, "Welding cell A")
+    db_session.add(
+        LaborTimeStandard(
+            company_id=COMPANY_A,
+            key_kind="laser_program",
+            key_text=f"cnc=1234|mat=A36|th=0.188|sheet=120 x 72|wc={wc.id}",
+            label="CNC 1234 · A36 · 0.188 · 120 x 72 on Laser North",
+            unit="sheet",
+            basis="machine",
+            work_center_id=wc.id,
+            n_jobs=3,
+            hours_per_unit=0.1,
+            samples=[
+                {"op_ids": [1], "units": 8, "hours": 0.8, "at": "2026-12-01T00:00:00"},
+                {"totals": {"hours": 2.2, "units": 22.0, "jobs": 3}},
+            ],
+        )
+    )
+    db_session.commit()
+    headers = headers_for(admin)
+    nests = client.get(f"{BASE}/standards", params={"key_group": "nest"}, headers=headers)
+    assert nests.status_code == 200, nests.text
+    (row,) = nests.json()["items"]
+    assert row["key_kind"] == "laser_program" and row["work_center_name"] == wc.name
+    assert (row["hours_total"], row["units_total"], row["totals_jobs"]) == (2.2, 22.0, 3)
+    assert row["pooled_hours_per_unit"] == pytest.approx(0.1)
+    everything = client.get(f"{BASE}/standards", headers=headers).json()["items"]
+    clock = next(r for r in everything if r["key_kind"] == "work_center")
+    assert clock["hours_total"] is None and clock["pooled_hours_per_unit"] is None
+    assert [r["key_kind"] for r in client.get(f"{BASE}/standards", params={"key_group": "work_center"},
+                                              headers=headers).json()["items"]] == ["work_center"]  # fmt: skip
+    assert client.get(f"{BASE}/standards", params={"key_group": "bogus"}, headers=headers).status_code == 422
