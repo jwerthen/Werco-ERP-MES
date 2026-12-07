@@ -8724,9 +8724,11 @@ response adds `ai_counts` (entries per **effective** verdict, before `view` / `a
 it), `labor_ai_enabled`, `labor_ai_auto_approve`, `labor_ai_auto_close` and `labor_ai_sweep_stale`
 (the background sweep has never run or last ran over an hour ago). The rules behind each verdict are
 [LABOR_AI.md](LABOR_AI.md). Since owner ruling 2026-12-07 an overlapping clock is never on its own a
-reason to need a person: `reasons` no longer carries `overlap`, `overlap_same_machine` or
-`concurrent_batch` (kept in the vocabulary for older ledger rows), and the list's separate
-`overlap` review flag is display only.
+reason to need a person: `reasons` no longer carries `overlap` or `concurrent_batch` (kept in the
+vocabulary for older ledger rows), and the list's separate `overlap` review flag is display only —
+neutral, and not counted by `flagged_only`. `overlap_same_machine` (one-click correction to the next
+clock-in) is emitted only for a closed clock that ran past a later clock-in on the same work center
+when an Admin listed that work center as single-job (none by default).
 
 `POST /shop-floor/time-entries/{id}/set-clock-out` (Admin / Manager / Supervisor, signed in to the app
 as themselves; an API token and a kiosk badge are **403**; not an MCP tool) closes another person's

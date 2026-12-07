@@ -472,8 +472,8 @@ RETIRED_OVERLAP_REASONS = {"overlap", "overlap_same_machine", "concurrent_batch"
 
 def test_c4_retired_an_overlapping_closed_entry_is_approvable(db_session, h):
     """Owner ruling 2026-12-07: an overlap is routine. An otherwise-normal overlapping entry goes
-    through the remaining rules and is ready to approve -- at any work center, and even on an
-    Admin-listed single-job machine (no ``overlap_same_machine`` review)."""
+    through the remaining rules and is ready to approve -- at any work center, lasers included,
+    whenever the Admin has not listed the machine as single-job (the default)."""
     weld = h.work_center()
     user = h.user()
     a1 = _closed(h, wc=weld, user=user, hours=3.0)
@@ -485,11 +485,69 @@ def test_c4_retired_an_overlapping_closed_entry_is_approvable(db_session, h):
     laser = h.work_center(kind="laser")
     l1 = _closed(h, wc=laser, user=user, hours=3.0, start=SHIFT_START + timedelta(days=1))
     l2 = _closed(h, wc=laser, user=user, hours=1.0, start=l1.clock_in + timedelta(hours=1))
-    for settings in (SETTINGS, _single_job(laser)):
+    # Listing a DIFFERENT machine changes nothing here.
+    for settings in (SETTINGS, _single_job(weld)):
         result = _assess(db_session, [l1, l2], now=SHIFT_END + timedelta(days=2), settings=settings)
         for entry in (l1, l2):
             assert result[entry.id].verdict == "auto_approvable", settings
             assert not RETIRED_OVERLAP_REASONS.intersection(result[entry.id].reasons)
+
+
+def test_listed_single_job_machine_offers_the_handoff_correction_not_approval(db_session, h):
+    """On a machine an Admin LISTED as single-job, a later clock-in on that machine ends the job:
+    the learner and the judgement both cut the clock there, so the full record is not approved --
+    it gets the one-click correction to the next clock-in, as before the ruling. The next job,
+    which nothing follows, is approvable."""
+    laser = h.work_center(kind="laser")
+    user = h.user()
+    l1 = _closed(h, wc=laser, user=user, hours=3.0)
+    l2 = _closed(h, wc=laser, user=user, hours=1.0, start=l1.clock_in + timedelta(hours=1))
+    result = _assess(db_session, [l1, l2], now=SHIFT_END + timedelta(days=1), settings=_single_job(laser))
+    a = result[l1.id]
+    assert a.verdict == "needs_review" and a.reasons == ("overlap_same_machine",)
+    assert a.suggestion_action == "correct" and a.one_click is True
+    assert a.suggested_clock_out == l2.clock_in and a.anchor == "next_clock_in_same_wc"
+    assert a.successor is not None and a.successor.time_entry_id == l2.id and a.successor.valid_handoff
+    assert result[l2.id].verdict == "auto_approvable"
+
+
+def test_listed_machine_full_clock_is_never_approved_on_its_handoff_cut_hours(db_session, h):
+    """Compliance finding: with a 1 h/sheet laser history, a 3 h clock cut to 1 h by the next
+    nest's clock-in would read ``within_learned_band`` and approve all 3 h. Listed, it is the
+    handoff correction; unlisted (the default) it is judged on its own share and is above band."""
+    laser = h.work_center(kind="laser")
+    for i in range(6):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 1.0, nest={"cnc": f"90{i}"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    l1 = _overlap_closed(h, laser, None, user, start, 3.0, 1, nest={"cnc": "771"})
+    l2 = _overlap_closed(h, laser, None, user, start + timedelta(hours=1), 1.0, 1, nest={"cnc": "772"})
+    listed = _assess(db_session, [l1, l2], now=SHIFT_END + timedelta(days=1), settings=_single_job(laser))
+    assert listed[l1.id].reasons == ("overlap_same_machine",)
+    assert listed[l1.id].suggested_clock_out == l2.clock_in
+    default = _assess(db_session, [l1, l2], now=SHIFT_END + timedelta(days=1))
+    assert default[l1.id].verdict == "needs_review" and default[l1.id].reasons == ("above_learned_band",)
+
+
+def test_listed_machine_handoff_review_follows_the_learners_handoff_rule(db_session, h):
+    """The review fires exactly when the learner would cut the clock: not when the person tapped
+    Still working after the next clock-in, and not for a clock-in within the 5-minute batch gap."""
+    laser = h.work_center(kind="laser")
+    user = h.user()
+    kept = _closed(h, wc=laser, user=user, hours=3.0)
+    nxt = _closed(h, wc=laser, user=user, hours=1.0, start=kept.clock_in + timedelta(hours=1))
+    kept.still_working_confirmed_at = nxt.clock_in + timedelta(minutes=30)
+    db_session.flush()
+    result = _assess(db_session, [kept], now=SHIFT_END + timedelta(days=1), settings=_single_job(laser))
+    assert "overlap_same_machine" not in result[kept.id].reasons
+    other = h.user()
+    first = _closed(h, wc=laser, user=other, hours=2.0)
+    second = _closed(h, wc=laser, user=other, hours=2.0, start=first.clock_in + timedelta(minutes=2))
+    result = _assess(db_session, [first], now=SHIFT_END + timedelta(days=1), settings=_single_job(laser))
+    assert "overlap_same_machine" not in result[first.id].reasons
+    assert second.id  # the batch partner exists
 
 
 def test_c4_retired_a_closed_concurrent_batch_is_approvable(db_session, h):
@@ -540,6 +598,32 @@ def test_above_band_suggestion_on_an_overlap_is_in_wall_clock_hours(db_session, 
     # The band edge (share hours) doubled back onto the wall clock: later than clock-in + edge.
     assert a.suggested_clock_out is not None
     assert start + timedelta(hours=1) < a.suggested_clock_out < pair[0].clock_out
+
+
+def test_laser_batch_member_with_no_pieces_is_never_approved(db_session, h):
+    """Compliance finding: the learner stores a laser batch as one sheet-level sample only when
+    EVERY member passes, and a nest that booked nothing fails. So a batch with a zero-piece nest
+    is judged member by member, and the zero-piece nest is a ``no_quantity`` review."""
+    laser = h.work_center(kind="laser")
+    for i in range(6):
+        h.job(laser, h.user(), SHIFT_START - timedelta(days=10 + i), 1.0, nest={"cnc": f"90{i}"})
+    db_session.commit()
+    learn_company(db_session, 1, now=SHIFT_START, trigger="test")
+    user = h.user()
+    start = SHIFT_START + timedelta(hours=1)
+    produced = [1, 1, 0]
+    batch = [
+        _overlap_closed(h, laser, None, user, start + timedelta(minutes=i), 2.0 - i / 60, produced[i],
+                        nest={"cnc": f"77{i}"})  # fmt: skip
+        for i in range(3)
+    ]
+    result = _assess(db_session, batch, now=SHIFT_END + timedelta(days=1))
+    empty = result[batch[2].id]
+    assert empty.verdict == "needs_review" and empty.reasons == ("no_quantity",)
+    for entry in batch[:2]:
+        # Judged on its own machine share at its OWN 1 sheet, not as the batch's 2 sheets.
+        a = result[entry.id]
+        assert a.evidence is not None and a.evidence["units"] == pytest.approx(1.0), a
 
 
 def test_laser_sheet_batch_is_judged_as_the_learner_learns_it(db_session, h):

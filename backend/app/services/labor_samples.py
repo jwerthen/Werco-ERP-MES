@@ -734,6 +734,39 @@ def _next_same_wc(entry: EntryRow, user_entries: Sequence[EntryRow]) -> Optional
     return None
 
 
+def handoff_successor(
+    entry: EntryRow,
+    user_entries: Sequence[EntryRow],
+    *,
+    now: datetime,
+    activity: Dict[Tuple[int, int], datetime],
+) -> Optional[EntryRow]:
+    """The same-machine clock-in that cuts ``entry`` short on a single-job work center, or None.
+
+    The ONE handoff-truncation rule (:func:`effective_intervals` applies it; the assessment's
+    listed-machine overlap review reads it, so it flags exactly the clocks the learner and the
+    judgement shorten). The caller checks the work center is listed; ``user_entries`` is the
+    person's entries sorted by ``(clock_in, id)``. A successor counts when it is a different
+    operation, clocked in at least the batch gap after ``entry`` and before ``entry`` ended, and
+    neither the person's own activity nor a still-working answer shows ``entry`` kept running past it.
+    """
+    successor = _next_same_wc(entry, user_entries)
+    if (
+        successor is None
+        or successor.operation_id == entry.operation_id
+        or successor.clock_in - entry.clock_in < timedelta(minutes=BATCH_GAP_MINUTES)
+        or successor.clock_in >= entry.end(now)
+    ):
+        return None
+    latest = activity.get((entry.user_id, entry.operation_id)) if entry.operation_id else None
+    if latest is not None and latest > successor.clock_in:
+        return None
+    confirmed = entry.still_working_confirmed_at
+    if confirmed is not None and confirmed > successor.clock_in:
+        return None
+    return successor
+
+
 def effective_intervals(
     entries: Sequence[EntryRow],
     *,
@@ -748,28 +781,15 @@ def effective_intervals(
     by_user: Dict[int, List[EntryRow]] = defaultdict(list)
     for entry in entries:
         by_user[entry.user_id].append(entry)
-    gap = timedelta(minutes=BATCH_GAP_MINUTES)
     result: Dict[int, List[Interval]] = {}
     for user_entries in by_user.values():
         user_entries.sort(key=lambda e: (e.clock_in, e.id))
         for entry in user_entries:
             end = entry.end(now)
             if entry.work_center_id in single:
-                successor = _next_same_wc(entry, user_entries)
-                if (
-                    successor is not None
-                    and successor.operation_id != entry.operation_id
-                    and successor.clock_in - entry.clock_in >= gap
-                    and successor.clock_in < end
-                ):
-                    latest = activity.get((entry.user_id, entry.operation_id)) if entry.operation_id else None
-                    kept_working = latest is not None and latest > successor.clock_in
-                    confirmed = (
-                        entry.still_working_confirmed_at is not None
-                        and entry.still_working_confirmed_at > successor.clock_in
-                    )
-                    if not kept_working and not confirmed:
-                        end = min(end, successor.clock_in)
+                successor = handoff_successor(entry, user_entries, now=now, activity=activity)
+                if successor is not None:
+                    end = min(end, successor.clock_in)
             if break_windows and tz is not None:
                 result[entry.id] = subtract_windows((entry.clock_in, end), break_windows, tz)
             else:

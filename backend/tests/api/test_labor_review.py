@@ -135,6 +135,29 @@ def test_list_flags_overlap_zero_pieces_backfill_and_closed_work(client: TestCli
     assert [row["id"] for row in only_backfill["items"]] == [second.id]
 
 
+def test_an_overlap_alone_is_not_flagged_only(client: TestClient, db_session: Session):
+    """Owner ruling 2026-12-07: holding several clocks at once is routine, so an entry whose only
+    flag is ``overlap`` stays out of "Flagged only" -- still listed, still chip-counted, still
+    reachable through ``flag=overlap``."""
+    operator, supervisor, wo, op = _world(db_session)
+    first = make_closed_entry(db_session, operator, wo, op, duration_hours=2)
+    second = make_closed_entry(db_session, operator, wo, op, duration_hours=1)
+    for entry in (first, second):
+        entry.quantity_produced = 2
+    long_one = make_closed_entry(db_session, make_user(db_session, role=UserRole.OPERATOR), wo, op, duration_hours=13)
+    long_one.quantity_produced = 5
+    db_session.commit()
+
+    unfiltered = client.get(LIST_URL, headers=headers_for(supervisor)).json()
+    by_id = {row["id"]: row for row in unfiltered["items"]}
+    assert by_id[first.id]["flags"] == ["overlap"] and by_id[second.id]["flags"] == ["overlap"]
+    assert unfiltered["flag_counts"]["overlap"] == 2
+    flagged = client.get(LIST_URL, params={"flagged_only": "true"}, headers=headers_for(supervisor)).json()
+    assert [row["id"] for row in flagged["items"]] == [long_one.id]
+    only_overlap = client.get(LIST_URL, params={"flag": "overlap"}, headers=headers_for(supervisor)).json()
+    assert {row["id"] for row in only_overlap["items"]} == {first.id, second.id}
+
+
 def test_list_pages_and_filters(client: TestClient, db_session: Session):
     operator, supervisor, wo, op = _world(db_session)
     for _ in range(3):

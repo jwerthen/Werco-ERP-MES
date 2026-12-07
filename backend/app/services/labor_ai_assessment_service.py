@@ -18,8 +18,11 @@ Evidence, in order of trust:
 
 Overlapping clocks are routine (owner ruling 2026-12-07: several laser nests open on one laser,
 a fitter on four fit-up jobs at once). An overlap or a concurrent batch is never a reason to
-need a person, and another clock-in never ends or bounds an open clock except at an
-Admin-listed single-job work center. Learned checks judge an overlapping clock on its SHARE of
+need a person, and another clock-in never ends or bounds a clock except a later clock-in on the
+SAME machine when that machine is an Admin-listed single-job work center (none by default):
+there it is a handoff, so an open clock closes at it and a closed clock that ran past it is
+offered the one-click correction (``overlap_same_machine``) instead of being approved at a
+length the shop's own setting gives to the next job. Learned checks judge an overlapping clock on its SHARE of
 the concurrent time -- the same basis the learner stores (``_judgement``) -- and convert a
 learned share back to wall-clock time before suggesting a close (``_learned_end``).
 
@@ -67,6 +70,7 @@ from app.services.labor_samples import (
     cnc_file_key,
     detect_batches,
     effective_intervals,
+    handoff_successor,
     normalize_cnc,
     operation_key,
     work_center_key,
@@ -540,6 +544,10 @@ def _judgement(b: _Bundle, entry: TimeEntry, purpose: str, pieces: float) -> Opt
     if (
         batch is not None
         and all(m.clock_out is not None for m in batch)
+        # The learner stores the sheet-level sample only when EVERY member passes, and a nest
+        # that booked nothing fails (no_quantity). Such a batch is judged member by member,
+        # where a no-piece member falls to the rules (``no_quantity``) -- never approved.
+        and all(float(m.quantity_produced or 0) + float(m.quantity_scrapped or 0) > 0 for m in batch)
         and _batch_rule_matches(b, batch, entry.work_center)
         and entry.id in b.contexts
     ):
@@ -580,21 +588,14 @@ def _later_entries(b: _Bundle, entry: TimeEntry) -> List[EntryRow]:
 @dataclass
 class _Successors:
     same_wc: Optional[EntryRow] = None
-    other_wc: Optional[EntryRow] = None
     valid: bool = False
 
 
 def _successors(b: _Bundle, entry: TimeEntry, shift_end: Optional[datetime]) -> _Successors:
     result = _Successors()
     for other in _later_entries(b, entry):
-        if other.entry_type not in LABOR_TYPE_VALUES:
-            continue
-        if other.work_center_id == entry.work_center_id:
-            if result.same_wc is None:
-                result.same_wc = other
-        elif result.other_wc is None:
-            result.other_wc = other
-        if result.same_wc is not None and result.other_wc is not None:
+        if other.entry_type in LABOR_TYPE_VALUES and other.work_center_id == entry.work_center_id:
+            result.same_wc = other
             break
     succ = result.same_wc
     if succ is None or entry.work_center_id not in b.single_job:
@@ -677,7 +678,6 @@ class _Suggestion:
     expected_hours: Optional[float] = None
     standard: Optional[ResolvedStandard] = None
     successor: Optional[EntryRow] = None
-    other_wc: Optional[EntryRow] = None
     last_activity: Optional[datetime] = None
 
 
@@ -702,8 +702,9 @@ def _suggest(
 
     bounds: List[Tuple[datetime, str]] = [(now_eff, "now")]
     # Owner ruling 2026-12-07: holding several clocks at once is routine, so another clock-in
-    # (elsewhere, or at the same work center) never bounds this one -- except at an Admin-listed
-    # single-job work center, where it means the machine moved on to the next job.
+    # (elsewhere, or at the same work center) never bounds this one -- except a later clock-in on
+    # the SAME machine when that machine is an Admin-listed single-job work center, where it
+    # means the machine moved on to the next job.
     if entry.work_center_id in b.single_job and succ.same_wc is not None and succ.same_wc.clock_in > entry.clock_in:
         bounds.append((succ.same_wc.clock_in, "same_wc"))
     op = entry.operation
@@ -749,7 +750,7 @@ def _suggest(
     else:
         suggested = min(max(estimate, lower), upper)
     suggested = min(suggested, now_eff)
-    if not conflicting and estimate > upper and upper_kind in ("next_clock_in_other_wc", "operation_completed_bound"):
+    if not conflicting and estimate > upper and upper_kind == "operation_completed_bound":
         anchor = upper_kind
 
     # Confidence by anchor (spec 3.5).
@@ -761,7 +762,7 @@ def _suggest(
         confidence = 0.5 + 0.4 * display if within else 0.4
     elif anchor == "shift_end":
         confidence = 0.75 if _real_activity_before(b, entry, shift_end) else 0.55
-    elif anchor in ("next_clock_in_other_wc", "operation_completed_bound"):
+    elif anchor == "operation_completed_bound":
         confidence = 0.6
     else:
         confidence = 0.45
@@ -779,7 +780,6 @@ def _suggest(
         expected_hours=expected,
         standard=standard,
         successor=succ.same_wc,
-        other_wc=succ.other_wc,
         last_activity=own,
     )
 
@@ -901,6 +901,22 @@ def _no_opinion(reasons: Sequence[str] = (), **extra: Any) -> Assessment:
     return Assessment(verdict="no_opinion", reasons=tuple(reasons), **extra)
 
 
+def _listed_machine_handoff(b: _Bundle, entry: TimeEntry) -> Optional[EntryRow]:
+    """The later same-machine clock-in that ends ``entry`` on an Admin-listed single-job work
+    center -- the same rule (:func:`handoff_successor`) that shortens it in the learner and in
+    the judgement. None anywhere else, which is every work center by default."""
+    if entry.work_center_id is None or entry.work_center_id not in b.single_job:
+        return None
+    rows = sorted(
+        (r for r in b.by_user.get(entry.user_id, []) if r.entry_type in LABOR_TYPE_VALUES),
+        key=lambda r: (r.clock_in, r.id),
+    )
+    own = next((r for r in rows if r.id == entry.id), None)
+    if own is None:
+        return None
+    return handoff_successor(own, rows, now=b.now, activity=b.activity)
+
+
 def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
     end = entry.clock_out
     assert end is not None
@@ -930,9 +946,42 @@ def _assess_closed(b: _Bundle, entry: TimeEntry) -> Assessment:
         if b.close_anchor.get(entry.id) != "next_clock_in_same_wc":
             reasons.append("estimated_close")
         return review(reasons)
-    # C4 (retired by owner ruling 2026-12-07): an overlap or a concurrent batch is routine and
-    # never needs a person by itself. The entry goes through every rule below like any other,
-    # judged on its share of the concurrent time.
+    # C4 (owner ruling 2026-12-07): an overlap or a concurrent batch is routine and never needs a
+    # person by itself; the entry goes through every rule below, judged on its share of the
+    # concurrent time. The one exception is an Admin-LISTED single-job work center (none by
+    # default): there the shop has said a later clock-in on the same machine ENDS this job, the
+    # learner and the judgement below both cut the clock there, so approving the full record
+    # would approve time the shop's own setting gives to the next job. Offer the one-click fix.
+    handoff = _listed_machine_handoff(b, entry)
+    if handoff is not None:
+        fake = _Suggestion(
+            suggested=handoff.clock_in,
+            anchor="next_clock_in_same_wc",
+            confidence=0.95,
+            lower=entry.clock_in,
+            upper=handoff.clock_in,
+            reasons=[],
+            successor=handoff,
+        )
+        return review(
+            ["overlap_same_machine"],
+            suggestion_action="correct",
+            suggested_clock_out=handoff.clock_in,
+            anchor="next_clock_in_same_wc",
+            one_click=True,
+            confidence=0.95,
+            lower_bound=entry.clock_in,
+            upper_bound=handoff.clock_in,
+            successor=SuccessorRef(
+                time_entry_id=handoff.id,
+                operation_id=handoff.operation_id,
+                clock_in=handoff.clock_in,
+                operation_name=b.op_names.get(handoff.operation_id or -1),
+                same_work_center=True,
+                valid_handoff=True,
+            ),
+            explain={"suggestion": fake},
+        )
     # C5 long entry: re-run the open-entry suggestion as of the clock-out
     if duration > LONG_ENTRY_HOURS:
         succ = _successors(b, entry, shift_end)

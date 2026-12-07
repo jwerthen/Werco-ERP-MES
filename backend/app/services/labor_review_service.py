@@ -238,6 +238,12 @@ def _overlapping_ids(entries: Iterable[TimeEntry], now: datetime) -> set[int]:
     return flagged
 
 
+# Flags shown for context but never a problem on their own, so ``flagged_only`` ignores them.
+# Owner ruling 2026-12-07: holding several clocks at once is routine (several laser nests on one
+# laser, a fitter on four fit-up jobs), so an overlap alone does not make an entry "flagged".
+INFORMATIONAL_FLAGS = frozenset({"overlap"})
+
+
 def _flags_for(
     entry: TimeEntry,
     *,
@@ -627,7 +633,7 @@ def list_time_entries(
     if flag is not None:
         rows = [row for row in rows if flag in row.flags]
     if flagged_only:
-        rows = [row for row in rows if row.flags]
+        rows = [row for row in rows if any(value not in INFORMATIONAL_FLAGS for value in row.flags)]
 
     # Newest first; ties by id so paging is stable.
     rows.sort(key=lambda row: (_naive_utc(row.clock_in), row.id), reverse=True)

@@ -20,8 +20,10 @@ LaborAiReason = Literal[
     "below_learned_band",
     "above_learned_band",
     "outside_history",
-    # Owner ruling 2026-12-07: overlapping clocks are routine, so these three are no longer
-    # emitted. They stay in the vocabulary because stored decision rows and clients carry them.
+    # Owner ruling 2026-12-07: overlapping clocks are routine, so "overlap" and
+    # "concurrent_batch" are no longer emitted; they stay because stored decision rows and
+    # clients carry them. "overlap_same_machine" is emitted only on an Admin-listed single-job
+    # work center (none by default), where a later same-machine clock-in is a handoff.
     "overlap",
     "overlap_same_machine",
     "concurrent_batch",
@@ -54,6 +56,7 @@ LaborAiReason = Literal[
 Anchor = Literal[
     "next_clock_in_same_wc",
     "operator_stopped",
+    # No longer produced (owner ruling 2026-12-07); kept for stored decision rows.
     "next_clock_in_other_wc",
     "operation_completed_bound",
     "shift_end",

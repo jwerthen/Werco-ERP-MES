@@ -166,6 +166,9 @@ describe('LaborReview page', () => {
     expect(within(row).getByText('Op 10 · Deburr')).toBeInTheDocument();
     expect(within(row).getByText('Long entry')).toBeInTheDocument();
     expect(within(row).getByText('Overlap')).toBeInTheDocument();
+    // Owner ruling 2026-12-07: an overlap is routine, so its chip is neutral, never a warning.
+    expect(within(row).getByText('Overlap').className).not.toMatch(/amber|red/);
+    expect(within(row).getByText('Long entry').className).toMatch(/amber/);
     // Flag summary counts come from flag_counts (every page), not the visible rows.
     expect(screen.getByRole('button', { name: /Long entry\s*2/ })).toBeInTheDocument();
   });

@@ -32,10 +32,13 @@ Owner ruling of **2026-12-07**: *overlapping clocks are not an issue and are nev
 reason to need a person.* Operators routinely hold several clocks open at once — several laser
 nests on one laser, a fitter on four fit-up jobs — so:
 
-- an overlap, an overlap on the same machine, or a concurrent batch no longer sends an entry to a
-  person: the closed-entry reasons `overlap`, `overlap_same_machine` and `concurrent_batch` are no
-  longer emitted (they stay in the vocabulary so older ledger rows still read), and an open clock in
-  a batch is judged like any other open clock;
+- an overlap or a concurrent batch no longer sends an entry to a person: the closed-entry reasons
+  `overlap` and `concurrent_batch` are no longer emitted (they stay in the vocabulary so older
+  ledger rows still read), and an open clock in a batch is judged like any other open clock. The
+  one exception is opt-in: on a work center an **Admin listed as single-job** (none by default), a
+  later clock-in on that same machine is a handoff, so a closed clock that ran past it gets
+  `overlap_same_machine` with a one-click correction to that clock-in rather than being approved at
+  a length the shop's own setting gives to the next job;
 - an overlapping entry is checked against what it learned on the **same basis the learner uses** —
   its share of the time, not its wall-clock length ([Approving labor](#approving-labor));
 - **no work center is single-job by default**; only an Admin's explicit list makes one
@@ -218,8 +221,9 @@ With no shifts configured, every clock takes the idle rule.
 
 A completed operation is only an **upper bound** (force-complete stamps `actual_end` without closing
 entries, often days later), and a work order's `updated_at` is never evidence. A later clock-in by
-the same person is a bound **only on a listed single-job work center**; anywhere else it is an
-overlap, not an end (owner ruling 2026-12-07). A suggestion is
+the same person is a bound **only when it is on the same machine and that machine is a listed
+single-job work center**; a clock-in anywhere else, or on an unlisted machine, is an overlap, not an
+end (owner ruling 2026-12-07). A suggestion is
 always clamped between the person's last activity and the earliest upper bound, and never later than
 now.
 
@@ -257,13 +261,17 @@ above, either:
   the person's time (split evenly across the jobs held open at once); laser keys its share of the
   machine time. A fully closed laser batch of one sheet spec is judged as the whole batch — the
   batch's shared machine time over all its sheets against the sheet-level key — because that is how
-  it was learned; or
+  it was learned. That needs every nest in the batch to have booked pieces or scrap, as the learner
+  does; otherwise each nest is judged on its own, and one that booked nothing falls to the rules
+  check (`no_quantity`); or
 - **rules-only check** (no usable history yet) — the operator closed it (or it closed by their own
   completion), it booked pieces or scrap, it is no longer than the work center's usual clock length
   (or 4 h with no history), and it ended within an hour of its shift end.
 
 Entries over the long-entry limit, long zero-piece entries and hours outside a third to three times
-the learned expectation always need a person. **An overlap does not** (owner ruling 2026-12-07). An
+the learned expectation always need a person. **An overlap does not** (owner ruling 2026-12-07),
+except a closed clock that ran past a later clock-in on the same **Admin-listed single-job** machine
+(`overlap_same_machine`, one-click correction to that clock-in; never with the default empty list). An
 entry above its usual range gets a suggested correction (opened pre-filled in the **Edit** dialog,
 never one-click); on an overlapping entry the suggested clock-out converts the learned share back to
 wall-clock time.
