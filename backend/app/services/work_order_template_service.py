@@ -475,17 +475,51 @@ def plan_for_template(plan: WorkOrderPlanSnapshot) -> WorkOrderPlanSnapshot:
     return plan.model_copy(update={name: None for name in TEMPLATE_CLEARED_ORDER_FIELDS})
 
 
-def _store_plan(template: WorkOrderTemplate, plan: WorkOrderPlanSnapshot) -> WorkOrderPlanSnapshot:
+def _store_plan(
+    template: WorkOrderTemplate, plan: WorkOrderPlanSnapshot, *, written_at: Optional[datetime] = None
+) -> WorkOrderPlanSnapshot:
     """Write ``plan`` onto the template row — the ONE writer of the three snapshot columns.
 
     Stores :func:`plan_for_template` of it, and returns what was stored so callers keep
     using exactly that.
+
+    ``plan_captured_at`` is "when the STORED plan last changed", and it is the value the
+    refresh / nest-replace compare-and-swap reads. A capture (save, refresh, backfill) sets it
+    to the snapshot's own ``captured_at``; an edit of the stored plan that is NOT a capture --
+    a template nest replace -- passes ``written_at`` (now), so the column moves while the
+    snapshot's ``captured_at`` keeps saying when the plan was read from its source job. That
+    is what makes a concurrent refresh and a nest replace detect each other.
     """
     plan = plan_for_template(plan)
     template.plan_snapshot = plan.model_dump(mode="json")
-    template.plan_captured_at = plan.captured_at
+    template.plan_captured_at = written_at or plan.captured_at
     template.plan_snapshot_version = plan.schema_version
     return plan
+
+
+def store_revised_plan(
+    template: WorkOrderTemplate, plan: WorkOrderPlanSnapshot, *, written_at: datetime
+) -> WorkOrderPlanSnapshot:
+    """Store an EDITED plan (a template nest replace) through the one writer. See :func:`_store_plan`."""
+    return _store_plan(template, plan, written_at=written_at)
+
+
+def lock_live_template_or_404(db: Session, template_id: int, company_id: int) -> WorkOrderTemplate:
+    """Resolve one live template under a row lock (``SELECT ... FOR UPDATE``), or 404.
+
+    The lock the refresh verb takes for its compare-and-swap, so a refresh and a nest replace
+    on the same template queue rather than overwrite each other.
+    """
+    template = (
+        live_templates_query(db, company_id)
+        .filter(WorkOrderTemplate.id == template_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if template is None:
+        raise HTTPException(status_code=404, detail="Work order template not found")
+    return template
 
 
 def _plan_audit_facts(plan: Optional[WorkOrderPlanSnapshot]) -> dict[str, Any]:
@@ -664,7 +698,10 @@ def plan_summaries_for(
             # Only a STORED capture has a time a client may echo back as the refresh
             # compare-and-swap value; an in-memory capture of a legacy row would 409
             # every refresh, since the stored column is NULL until the backfill runs.
-            plan_captured_at=plan.captured_at if plan_stored[template.id] else None,
+            # The COLUMN, not the snapshot's ``captured_at``: it is the value the refresh /
+            # nest-replace compare-and-swap reads, and a template nest replace moves it
+            # without re-capturing (``_store_plan``).
+            plan_captured_at=(template.plan_captured_at or plan.captured_at) if plan_stored[template.id] else None,
             plan_snapshot_version=plan.schema_version if plan_stored[template.id] else None,
             plan_stored=plan_stored[template.id],
         )

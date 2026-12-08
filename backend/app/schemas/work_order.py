@@ -89,6 +89,8 @@ class LaserNestOperationInfo(BaseModel):
     planned_runs: int
     completed_runs: float
     remaining_runs: float = 0.0
+    # The nest's revision label (A, B, ... -- advanced by each replacement, migration 138).
+    revision: str = "A"
     material: Optional[str] = None
     thickness: Optional[str] = None
     sheet_size: Optional[str] = None
@@ -101,6 +103,12 @@ class LaserNestOperationInfo(BaseModel):
 
     class Config:
         from_attributes = True
+
+    @field_validator("revision", mode="before")
+    @classmethod
+    def _revision_default(cls, value: Any) -> Any:
+        # A nest not yet flushed has no server default applied; it is revision A.
+        return value or "A"
 
 
 class LaserNestManualCreate(BaseModel):
@@ -175,6 +183,8 @@ class LaserNestManualResponse(BaseModel):
     planned_runs: int
     completed_runs: float
     remaining_runs: float = 0.0
+    # The nest's revision label (A, B, ... -- advanced by each replacement, migration 138).
+    revision: str = "A"
     material: Optional[str] = None
     thickness: Optional[str] = None
     sheet_size: Optional[str] = None
@@ -183,6 +193,11 @@ class LaserNestManualResponse(BaseModel):
     document_id: Optional[int] = None
     has_document: bool = False
     document_file_name: Optional[str] = None
+
+    @field_validator("revision", mode="before")
+    @classmethod
+    def _revision_default(cls, value: Any) -> Any:
+        return value or "A"
 
 
 class LaserNestPdfExtractionResponse(BaseModel):

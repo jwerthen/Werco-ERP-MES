@@ -1,9 +1,7 @@
-import hashlib
 import json
 import logging
 import mimetypes
 import os
-import uuid
 from datetime import datetime
 from typing import List, Optional, Set, Tuple
 
@@ -22,9 +20,10 @@ from app.models.engineering_change import ECOStatus, EngineeringChangeOrder
 from app.models.governance import DocumentFile
 from app.models.hank_intake import HankIntakeFile
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_revision import LaserNestRevision
 from app.models.part import Part
 from app.models.process_sheet import OperationStepRecord
-from app.models.purchasing import POReceipt, Vendor
+from app.models.purchasing import POReceipt
 from app.models.qms_standard import QMSClause, QMSClauseEvidence, QMSStandard
 from app.models.shipping import Shipment
 from app.models.user import User, UserRole
@@ -38,19 +37,18 @@ from app.schemas.document_access import (
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import (
     ACCESS_LEVEL_ORDER,
-    can_view_document,
     export_authorized_user_count,
     visible_document_or_404,
     visible_documents_clause,
 )
-from app.services.document_access_service import (
-    change_document_access_level,
-    document_access_review,
-    lift_revision_chain,
-    lock_revision_chain,
-    resolve_upload_access_level,
-)
+from app.services.document_access_service import change_document_access_level, document_access_review
 from app.services.document_numbering import generate_document_number as generate_shared_document_number
+from app.services.document_revision_service import (
+    create_document_row,
+    prepare_document_upload,
+    record_document_publication,
+    store_document_bytes,
+)
 from app.services.erp_draft_commands import _audit_document, _audit_values, attach_document_command
 from app.services.operation_action_gates import operation_has_recorded_work
 from app.services.storage_service import (
@@ -60,7 +58,6 @@ from app.services.storage_service import (
     open_ref_stream,
     ref_exists,
     resolve_upload_dir,
-    sanitize_ext,
 )
 
 router = APIRouter()
@@ -217,6 +214,9 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
       record keeps its evidence.
     - ``document_files.document_id``: a governed file record, which can carry a
       retention policy or a legal hold.
+    - ``laser_nest_revisions.old_document_id`` / ``new_document_id``: the PDFs a laser nest
+      replacement recorded (migration 138). The change record is append-only and is what
+      says which program replaced which, so both PDFs stay.
 
     Every writer of these columns either creates the document in the same transaction
     or flushes the link before its audit row, so it takes its key-share lock on the
@@ -286,6 +286,23 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
         return (
             "This document is held by a governed file record, which can carry a retention policy or a legal hold. "
             "It must remain available and cannot be deleted."
+        )
+
+    nest_revision = (
+        db.query(LaserNestRevision.nest_label, LaserNestRevision.revision_label, LaserNestRevision.work_order_number)
+        .filter(
+            LaserNestRevision.company_id == company_id,
+            or_(LaserNestRevision.old_document_id == document_id, LaserNestRevision.new_document_id == document_id),
+        )
+        .order_by(LaserNestRevision.id)
+        .first()
+    )
+    if nest_revision:
+        where = f" on work order {nest_revision.work_order_number}" if nest_revision.work_order_number else ""
+        return (
+            f"This document is a nest PDF named in the change record of laser nest {nest_revision.nest_label}"
+            f"{where} (rev {nest_revision.revision_label}). Nest change records are append-only and keep both the "
+            "old and the new PDF, so it must remain available."
         )
     return None
 
@@ -665,172 +682,48 @@ async def upload_document(
     A predecessor the caller may not open is the same 404 as a missing one.
     """
     requested_access_level = _access_level_or_422(access_level)
-    try:
-        parsed_document_type = DocumentType(document_type)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid document type") from exc
-
-    normalized_part_id = part_id if part_id and part_id > 0 else None
-    normalized_work_order_id = work_order_id if work_order_id and work_order_id > 0 else None
-    normalized_vendor_id = vendor_id if vendor_id and vendor_id > 0 else None
-
-    if normalized_part_id:
-        part_query = db.query(Part).filter(Part.id == normalized_part_id, Part.company_id == company_id)
-        # A revision keeps its historical links, validated against the locked
-        # predecessor below. A fresh upload cannot select a removed record.
-        if not previous_revision_id:
-            part_query = part_query.filter(Part.is_deleted == False)
-        part = part_query.first()
-        if not part:
-            raise HTTPException(status_code=404, detail="Part not found")
-
-    if normalized_work_order_id:
-        work_order_query = db.query(WorkOrder).filter(
-            WorkOrder.id == normalized_work_order_id,
-            WorkOrder.company_id == company_id,
-        )
-        if not previous_revision_id:
-            work_order_query = work_order_query.filter(WorkOrder.is_deleted == False)
-        work_order = work_order_query.first()
-        if not work_order:
-            raise HTTPException(status_code=404, detail="Work order not found")
-
-    if normalized_vendor_id:
-        # Vendor DELIBERATELY not filtered on soft delete -- do not add
-        # ``is_deleted == False`` here. A vendor-attached document is a quality RECORD about
-        # material that already arrived (certificate of conformance, material test report,
-        # corrected packing slip), and those routinely turn up AFTER the supplier
-        # relationship ends -- ``Document.vendor_id`` is the only field that links such a
-        # record to the supplier that certified the material, so refusing the attachment
-        # does not prevent the upload, it just strips the supplier off an AS9100D 8.4
-        # record. Same posture as the PO vendor block, the receipt, the lot trace and the
-        # thermal label, all of which name a deleted vendor on purpose. It would also be
-        # asymmetric: ``GET /documents?vendor_id=`` above has no vendor predicate at all, so
-        # gating the write alone yields a path you can read but not write to.
-        vendor = db.query(Vendor).filter(Vendor.id == normalized_vendor_id, Vendor.company_id == company_id).first()
-        if not vendor:
-            raise HTTPException(status_code=404, detail="Vendor not found")
-
-    previous = None
-    chain: List[Document] = []
-    if previous_revision_id:
-        # A predecessor the uploader may not open is the same 404 as a missing one.
-        if (
-            not db.query(Document.id)
-            .filter(
-                Document.id == previous_revision_id,
-                Document.company_id == company_id,
-                visible_documents_clause(current_user, company_id),
-            )
-            .first()
-        ):
-            raise HTTPException(status_code=404, detail="Previous document revision not found")
-        # Lock the whole revision chain, in id order (the access-level verb's order), so concurrent
-        # uploads cannot create sibling revisions and a chain lift cannot deadlock against a level
-        # change. The predecessor is re-judged on the locked row.
-        chain = lock_revision_chain(db, company_id, previous_revision_id)
-        previous = next((member for member in chain if member.id == previous_revision_id), None)
-        if previous is None or not can_view_document(current_user, previous):
-            raise HTTPException(status_code=404, detail="Previous document revision not found")
-        if (
-            db.query(Document.id)
-            .filter(Document.company_id == company_id, Document.previous_revision_id == previous.id)
-            .first()
-        ):
-            raise HTTPException(
-                status_code=409, detail="A newer revision exists. Open the latest revision before uploading."
-            )
-        ancestor = previous
-        seen = set()
-        while ancestor and ancestor.id not in seen:
-            seen.add(ancestor.id)
-            if revision.strip().casefold() == ancestor.revision.strip().casefold():
-                raise HTTPException(
-                    status_code=422, detail="This revision label already exists in the document history"
-                )
-            ancestor = (
-                db.query(Document)
-                .filter(Document.id == ancestor.previous_revision_id, Document.company_id == company_id)
-                .first()
-                if ancestor.previous_revision_id
-                else None
-            )
-        if not revision_notes or not revision_notes.strip():
-            raise HTTPException(status_code=422, detail="Describe what changed in this revision")
-        if (
-            previous.document_type != parsed_document_type
-            or previous.part_id != normalized_part_id
-            or previous.work_order_id != normalized_work_order_id
-            or previous.vendor_id != normalized_vendor_id
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail="A revision must retain the document type and linked records of the previous revision",
-            )
-    if not revision.strip() or len(revision.strip()) > 20:
-        raise HTTPException(status_code=422, detail="Revision must contain 1–20 characters")
-
-    stored_level = resolve_upload_access_level(
+    # Every validation, the chain lock, the stored level and the document number: the ONE
+    # implementation the laser-nest replace verbs share (``document_revision_service``).
+    prepared = prepare_document_upload(
         db,
         company_id,
-        requested=requested_access_level,
-        part_id=normalized_part_id,
-        work_order_id=normalized_work_order_id,
-        previous=previous,
+        current_user,
+        document_type=document_type,
+        part_id=part_id,
+        work_order_id=work_order_id,
+        vendor_id=vendor_id,
+        revision=revision,
+        previous_revision_id=previous_revision_id,
+        revision_notes=revision_notes,
+        requested_access_level=requested_access_level,
     )
-
-    # Allocate before storing bytes so a numbering failure cannot leave an orphan.
-    doc_number = generate_document_number(db, document_type)
+    stored_level = prepared.stored_level
+    assert stored_level is not None
 
     # Generate unique filename and persist through the configured storage backend.
     content = await file.read()
     storage = get_storage()
-    if storage.is_remote:
-        # Tenant-prefixed, never-user-controlled object key (extension sanitized).
-        key = f"{company_id}/documents/{uuid.uuid4()}{sanitize_ext(file.filename)}"
-    else:
-        # Legacy local layout, byte-for-byte: UPLOAD_DIR/{uuid}{ext}.
-        file_ext = os.path.splitext(file.filename)[1] if file.filename else ""
-        key = os.path.join(UPLOAD_DIR, f"{uuid.uuid4()}{file_ext}")
-    file_path = storage.save(content, key=key)
-
-    document = Document(
-        document_number=doc_number,
-        revision=revision.strip(),
-        previous_revision_id=previous_revision_id,
-        revision_notes=revision_notes,
-        title=title,
-        document_type=parsed_document_type,
-        description=description,
-        part_id=normalized_part_id,
-        work_order_id=normalized_work_order_id,
-        vendor_id=normalized_vendor_id,
-        file_name=file.filename,
-        file_path=file_path,
-        file_size=len(content),
-        mime_type=file.content_type,
-        status="released",
-        access_level=stored_level.access_level,
-        released_by=current_user.id,
-        released_at=datetime.utcnow(),
-        created_by=current_user.id,
-        company_id=company_id,
+    file_path = store_document_bytes(
+        storage, company_id=company_id, content=content, file_name=file.filename, local_dir=UPLOAD_DIR
     )
 
-    extra_data: dict = {"release": True, "content_sha256": hashlib.sha256(content).hexdigest()}
-    if stored_level.raised:
-        extra_data["access_level_requested"] = stored_level.requested
-        extra_data["access_level_raised_because"] = list(stored_level.raised_because)
     lifted: List[int] = []
     try:
-        db.add(document)
         try:
-            db.flush()
+            document = create_document_row(
+                db,
+                prepared=prepared,
+                company_id=company_id,
+                user_id=current_user.id,
+                title=title,
+                description=description,
+                file_name=file.filename,
+                file_path=file_path,
+                file_size=len(content),
+                mime_type=file.content_type,
+            )
             # A chain moves together: a revision stored above its history lifts the history.
-            lifted = lift_revision_chain(db, chain=chain, new_document=document, audit=audit) if chain else []
-            if lifted:
-                extra_data["access_level_lifted_document_ids"] = lifted
-            _audit_document(db, audit, document, action="CREATE", extra_data=extra_data)
+            lifted = record_document_publication(db, prepared=prepared, document=document, content=content, audit=audit)
             db.commit()
         except AuditWriteError as exc:
             db.rollback()

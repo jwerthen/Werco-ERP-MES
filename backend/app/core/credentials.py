@@ -178,6 +178,10 @@ API_TOKEN_ROUTING_CHANGE = (
 
 # Labor AI (owner ruling 2026-12-05): its settings turn on automation that writes labor records
 # under the system actor, and a clock prompt's answer is the operator's own word about their time.
+API_TOKEN_NEST_REPLACE = (
+    "Replacing a laser nest (a new nest PDF, marked as a replacement, with a record of what changed and why) is "
+    "a person's judgment and needs their reason: do it signed in to the app, not with an API token."
+)
 API_TOKEN_LABOR_AI_SETTINGS = (
     "Changing the Labor AI settings is an Admin's decision: do it signed in to the app, not with an API token."
 )

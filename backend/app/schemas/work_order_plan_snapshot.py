@@ -117,6 +117,12 @@ class PlanLaserNest(_SnapshotModel):
     material: Optional[str] = None
     thickness: Optional[str] = None
     sheet_size: Optional[str] = None
+    # The nest's revision label (``LaserNest.revision``, migration 138). It describes the
+    # PROGRAM, so capture carries the live nest's label and build writes it onto the new nest.
+    # A template nest replace (``POST /work-order-templates/{id}/nests/{key}/replace``)
+    # advances it here. ``None`` -- a snapshot stored before 138 -- reads as ``"A"``. Added with
+    # a default, so ``schema_version`` stays 1.
+    revision: Optional[str] = None
 
 
 class PlanMaterialTie(_SnapshotModel):

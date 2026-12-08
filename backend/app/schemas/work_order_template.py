@@ -361,7 +361,9 @@ class WorkOrderTemplatePlan(UTCModel):
     )
     plan_captured_at: Optional[datetime] = Field(
         None,
-        description="When the stored plan was captured (UTC). Null only when available is false.",
+        description="When the stored plan last changed (UTC): captured, refreshed, or a nest in it replaced. "
+        "Echo it as expected_plan_captured_at on a refresh or a template nest replace. Null when available is "
+        "false or the plan is not stored yet.",
     )
     plan_snapshot_version: Optional[int] = Field(None, description="Schema version of the stored plan.")
     plan_stored: bool = Field(

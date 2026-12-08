@@ -211,8 +211,13 @@ class WorkOrderTemplate(Base, SoftDeleteMixin, TenantMixin):
     # TEXT-backed on SQLite). NULL only on a pre-136 row awaiting its lazy backfill
     # (module docstring) — never written NULL by any verb.
     plan_snapshot = Column(JSON, nullable=True)
-    # When ``plan_snapshot`` was captured (naive UTC). Mirrors the snapshot's own
-    # ``captured_at``; a column so the catalog can show it without parsing the JSON.
+    # When the STORED plan last changed (naive UTC). A capture (save, refresh, backfill)
+    # sets it to the snapshot's own ``captured_at``; a template nest replace
+    # (``POST /work-order-templates/{id}/nests/{key}/replace``, migration 138) edits the
+    # stored plan without re-capturing and moves only this column, so the snapshot keeps
+    # saying when it was read from its source job. It is the value the refresh and
+    # nest-replace compare-and-swaps read, which is what makes the two detect each other.
+    # A column so the catalog can show it without parsing the JSON.
     plan_captured_at = Column(DateTime, nullable=True)
     # ``WorkOrderPlanSnapshot.schema_version`` of the stored snapshot, so a future
     # schema change can find the rows it must upgrade with a plain WHERE.

@@ -736,6 +736,8 @@ def _laser_nest_payload(operation: WorkOrderOperation, viewer: Optional[User]) -
         "planned_runs": nest.planned_runs,
         "completed_runs": nest.completed_runs,
         "remaining_runs": nest.remaining_runs,
+        # The nest's revision label (A, B, ...), advanced by each replacement (migration 138).
+        "revision": nest.revision or "A",
         "material": nest.material,
         "thickness": nest.thickness,
         "sheet_size": nest.sheet_size,
@@ -1662,6 +1664,7 @@ def get_operation_documents(
             "laser_nest_id": nest.id,
             "nest_name": nest.nest_name,
             "cnc_number": nest.cnc_number,
+            "revision": nest.revision or "A",
             "document_id": nest.document_id if nest_document_visible else None,
             "file_name": nest.document.file_name if nest_document_visible else None,
         }
@@ -3927,6 +3930,7 @@ def shop_floor_dashboard(
                         "nest_name": nest.nest_name,
                         "cnc_number": nest.cnc_number,
                         "cnc_file_name": nest.cnc_file_name,
+                        "revision": nest.revision or "A",
                     }
                     if nest
                     else None

@@ -1,0 +1,1021 @@
+"""Replacing a laser nest with a change record (migration 138).
+
+Covers ``POST /laser-nests/{id}/replace``, ``GET /laser-nests/{id}/revisions``,
+``GET /laser-nests/revisions``, ``GET /work-order-templates/{id}/nests`` and
+``POST /work-order-templates/{id}/nests/{nest_key}/replace``:
+
+* the new PDF is the next revision of the old PDF's chain HEAD (the old document untouched),
+  or a fresh Rev A drawing when the nest had none;
+* the owner's partly-cut / complete / finished-job rules, refused before any write;
+* every API token refused; reasons validated; tenant isolation; the required audit row
+  (503 + nothing saved, the stored blob removed);
+* the template verbs: a direct replace, an applied work-order replacement, the CAS shared
+  with refresh, and the revision carried by a template build and a duplicate;
+* the document delete guard and the revision-label helper.
+
+Fictitious names only: the repository is public.
+"""
+
+import json
+import os
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi import status
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.models.audit_log import AuditLog
+from app.models.document import Document
+from app.models.laser_nest import LaserNest
+from app.models.laser_nest_revision import IMMUTABLE_MESSAGE, LaserNestRevision
+from app.models.time_entry import TimeEntry, TimeEntryType
+from app.models.user import UserRole
+from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
+from app.models.work_order_material import AllocationSource, AllocationStatus, WorkOrderMaterialAllocation
+from app.models.work_order_template import WorkOrderTemplate
+from app.services.audit_service import AuditService, AuditWriteError
+from app.services.laser_nest_revision_service import next_revision_label
+from tests.api.test_laser_nests_manual import (
+    COMPANY_A,
+    COMPANY_B,
+    _create_manual_nest,
+    _next,
+    headers_for,
+    make_laser_work_center,
+    make_parent_work_order,
+    make_part,
+    make_user,
+)
+
+pytestmark = [pytest.mark.api, pytest.mark.requires_db]
+
+PDF_BYTES = b"%PDF-1.4\n% fictitious nest program\n"
+TEMPLATES = "/api/v1/work-order-templates"
+
+
+@pytest.fixture(autouse=True)
+def upload_dir(tmp_path, monkeypatch):
+    from app.api.endpoints import documents as documents_endpoint
+
+    monkeypatch.setattr(documents_endpoint, "UPLOAD_DIR", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def setup(db_session: Session):
+    make_laser_work_center(db_session)
+    part = make_part(db_session)
+    parent = make_parent_work_order(db_session, part)
+    admin = make_user(db_session, role=UserRole.ADMIN)
+    return {"parent": parent, "admin": admin, "headers": headers_for(admin)}
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def upload_pdf(client: TestClient, headers: dict, *, title: str = "Nest program sheet") -> int:
+    resp = client.post(
+        "/api/v1/documents/upload",
+        headers=headers,
+        data={"title": title, "document_type": "drawing", "revision": "A"},
+        files={"file": ("nest-a.pdf", PDF_BYTES, "application/pdf")},
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    return resp.json()["id"]
+
+
+def new_nest(client: TestClient, setup: dict, *, cnc: str = None, planned: int = 3, with_pdf: bool = True, **extra):
+    body = {"cnc_number": cnc or f"PRG-{_next()}", "planned_runs": planned, "material": "A36", "thickness": "10ga"}
+    body.update(extra)
+    resp = _create_manual_nest(client, setup["headers"], setup["parent"].id, body)
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    nest = resp.json()
+    if with_pdf:
+        document_id = upload_pdf(client, setup["headers"])
+        attached = client.post(
+            f"/api/v1/laser-nests/{nest['id']}/attach-document",
+            headers=setup["headers"],
+            json={"document_id": document_id},
+        )
+        assert attached.status_code == status.HTTP_200_OK, attached.text
+        nest = attached.json()
+    return nest
+
+
+def attach(client: TestClient, headers: dict, nest_id: int, document_id: int) -> None:
+    resp = client.post(
+        f"/api/v1/laser-nests/{nest_id}/attach-document", headers=headers, json={"document_id": document_id}
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+
+
+def replace(
+    client: TestClient,
+    headers: dict,
+    nest_id: int,
+    *,
+    reason: str = "program_optimized",
+    notes: str = "Tighter part spacing; one sheet fewer.",
+    values: dict = None,
+    ack: bool = None,
+    file_bytes: bytes = PDF_BYTES,
+    file_name: str = "nest-b.pdf",
+):
+    data = {"reason_code": reason, "change_notes": notes}
+    if values is not None:
+        data["values"] = json.dumps(values)
+    if ack is not None:
+        data["acknowledge_runs_started"] = "true" if ack else "false"
+    return client.post(
+        f"/api/v1/laser-nests/{nest_id}/replace",
+        headers=headers,
+        data=data,
+        files={"file": (file_name, file_bytes, "application/pdf")},
+    )
+
+
+def template_replace(client: TestClient, headers: dict, template_id: int, nest_key: int, *, file: bool = True, **data):
+    form = {key: (json.dumps(value) if key == "values" else str(value)) for key, value in data.items()}
+    files = {"file": ("template-nest.pdf", PDF_BYTES, "application/pdf")} if file else None
+    return client.post(f"{TEMPLATES}/{template_id}/nests/{nest_key}/replace", headers=headers, data=form, files=files)
+
+
+def laser_work_order(db: Session, nest_id: int) -> WorkOrder:
+    db.expire_all()
+    nest = db.query(LaserNest).filter(LaserNest.id == nest_id).one()
+    return db.query(WorkOrder).filter(WorkOrder.id == nest.operation.work_order_id).one()
+
+
+def nest_row(db: Session, nest_id: int) -> LaserNest:
+    db.expire_all()
+    return db.query(LaserNest).filter(LaserNest.id == nest_id).one()
+
+
+def revisions(db: Session) -> list:
+    db.expire_all()
+    return db.query(LaserNestRevision).order_by(LaserNestRevision.id).all()
+
+
+def save_template(client: TestClient, headers: dict, work_order_id: int, name: str = None) -> int:
+    resp = client.post(
+        TEMPLATES, headers=headers, json={"source_work_order_id": work_order_id, "name": name or f"T{_next()}"}
+    )
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    return resp.json()["id"]
+
+
+def template_nests(client: TestClient, headers: dict, template_id: int) -> dict:
+    resp = client.get(f"{TEMPLATES}/{template_id}/nests", headers=headers)
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    return resp.json()
+
+
+def record_a_run(db: Session, nest_id: int) -> None:
+    nest = nest_row(db, nest_id)
+    operation = nest.operation
+    operator = make_user(db, role=UserRole.OPERATOR)
+    now = datetime.utcnow()
+    db.add(
+        TimeEntry(
+            user_id=operator.id,
+            work_order_id=operation.work_order_id,
+            operation_id=operation.id,
+            work_center_id=operation.work_center_id,
+            entry_type=TimeEntryType.RUN,
+            clock_in=now - timedelta(hours=1),
+            clock_out=now - timedelta(minutes=5),
+            quantity_produced=1.0,
+            quantity_scrapped=0.0,
+            company_id=operation.company_id,
+        )
+    )
+    operation.status = OperationStatus.IN_PROGRESS
+    operation.quantity_complete = 1.0
+    nest.completed_runs = 1.0
+    db.commit()
+
+
+def api_token_headers(client: TestClient, db: Session, admin_headers: dict) -> dict:
+    bound = make_user(db, role=UserRole.SUPERVISOR)
+    issued = client.post(
+        "/api/v1/api-tokens/", json={"user_id": bound.id, "label": "nest replace probe"}, headers=admin_headers
+    )
+    assert issued.status_code == status.HTTP_201_CREATED, issued.text
+    return {"Authorization": f"Bearer {issued.json()['token']}", "X-Requested-With": "XMLHttpRequest"}
+
+
+def failing_required_audit(monkeypatch) -> None:
+    def refuse(self, action, resource_type, **kwargs):
+        raise AuditWriteError("simulated audit outage")
+
+    monkeypatch.setattr(AuditService, "log_required", refuse)
+
+
+# --------------------------------------------------------------------------- #
+# The label helper
+# --------------------------------------------------------------------------- #
+
+
+class TestNextRevisionLabel:
+    @pytest.mark.parametrize(
+        "label, expected",
+        [
+            ("A", "B"),
+            ("Y", "Z"),
+            ("Z", "AA"),
+            ("AZ", "BA"),
+            ("ZZ", "AAA"),
+            ("b", "c"),
+            ("z", "aa"),
+            ("1", "2"),
+            ("09", "10"),
+            ("99", "100"),
+            ("X1", "X1-2"),
+            ("X1-2", "X1-3"),
+            (None, "B"),
+            ("", "B"),
+            ("  C  ", "D"),
+        ],
+    )
+    def test_next(self, label, expected):
+        assert next_revision_label(label) == expected
+
+    def test_letters_out_of_room_raise(self):
+        with pytest.raises(ValueError):
+            next_revision_label("ZZZZZZZZZZ")
+
+    def test_digits_out_of_room_raise(self):
+        with pytest.raises(ValueError):
+            next_revision_label("9999999999")
+
+    def test_suffix_truncates_the_base_to_fit(self):
+        assert next_revision_label("REV-ALPHA9", max_length=10) == "REV-ALPH-2"
+        assert next_revision_label("ABCDEFGH-9", max_length=10) == "ABCDEFG-10"
+
+
+# --------------------------------------------------------------------------- #
+# Work-order nest replace
+# --------------------------------------------------------------------------- #
+
+
+class TestReplaceHappyPath:
+    def test_new_pdf_is_the_next_revision_and_the_record_says_what_changed(self, client, db_session, setup):
+        nest = new_nest(client, setup, planned=3)
+        old_document_id = nest["document_id"]
+        old_document = db_session.query(Document).filter(Document.id == old_document_id).one()
+        old_snapshot = (
+            old_document.revision,
+            old_document.status,
+            old_document.file_path,
+            old_document.previous_revision_id,
+        )
+
+        resp = replace(client, setup["headers"], nest["id"], values={"planned_runs": 5, "sheet_size": "144X60"})
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        body = resp.json()
+
+        # The nest: revision B, the new PDF, the changed fields (sheet size canonicalized).
+        assert body["nest"]["revision"] == "B"
+        assert body["nest"]["planned_runs"] == 5
+        assert body["nest"]["sheet_size"] == "144 x 60"
+        new_document_id = body["nest"]["document_id"]
+        assert new_document_id and new_document_id != old_document_id
+        assert body["tie_review_needed"] is False
+
+        # The new PDF is the next revision of the old one; the old one is untouched.
+        db_session.expire_all()
+        new_document = db_session.query(Document).filter(Document.id == new_document_id).one()
+        assert new_document.previous_revision_id == old_document_id
+        assert new_document.revision == "B"
+        assert new_document.revision_notes == "Tighter part spacing; one sheet fewer."
+        old_document = db_session.query(Document).filter(Document.id == old_document_id).one()
+        assert (
+            old_document.revision,
+            old_document.status,
+            old_document.file_path,
+            old_document.previous_revision_id,
+        ) == old_snapshot
+
+        # The operation target and the laser work order's derived quantity follow the runs.
+        row = nest_row(db_session, nest["id"])
+        assert row.revision == "B"
+        assert float(row.operation.component_quantity) == 5.0
+        assert float(laser_work_order(db_session, nest["id"]).quantity_ordered) == 5.0
+
+        # The change record.
+        record = body["revision"]
+        assert record["subject_type"] == "work_order_nest"
+        assert record["laser_nest_id"] == nest["id"]
+        assert record["previous_revision_label"] == "A"
+        assert record["revision_label"] == "B"
+        assert record["reason_code"] == "program_optimized"
+        assert record["changed_fields"]["planned_runs"] == {"old": 3, "new": 5}
+        assert record["changed_fields"]["sheet_size"] == {"old": None, "new": "144 x 60"}
+        assert "material" not in record["changed_fields"]
+        assert record["changed_fields"]["document"]["old"]["id"] == old_document_id
+        assert record["changed_fields"]["document"]["new"]["id"] == new_document_id
+        assert record["old_document_id"] == old_document_id
+        assert record["new_document_id"] == new_document_id
+        assert record["runs_started_acknowledged"] is False
+        assert record["planned_runs_at_replacement"] == 3
+        assert record["created_by_name"]
+        assert record["created_at"].endswith("Z")
+
+        # The required audit rows: the nest UPDATE and the document CREATE.
+        audit_rows = (
+            db_session.query(AuditLog)
+            .filter(
+                AuditLog.resource_type == "laser_nest", AuditLog.resource_id == nest["id"], AuditLog.action == "UPDATE"
+            )
+            .all()
+        )
+        replace_rows = [r for r in audit_rows if (r.extra_data or {}).get("source") == "laser_nest_replace"]
+        assert len(replace_rows) == 1
+        assert replace_rows[0].extra_data["reason_code"] == "program_optimized"
+        assert replace_rows[0].extra_data["laser_nest_revision_id"] == record["id"]
+        assert (
+            db_session.query(AuditLog)
+            .filter(
+                AuditLog.resource_type == "document",
+                AuditLog.resource_id == new_document_id,
+                AuditLog.action == "CREATE",
+            )
+            .count()
+            == 1
+        )
+
+        # The history read.
+        history = client.get(f"/api/v1/laser-nests/{nest['id']}/revisions", headers=setup["headers"])
+        assert history.status_code == status.HTTP_200_OK, history.text
+        assert [row["revision_label"] for row in history.json()["revisions"]] == ["B"]
+
+    def test_a_second_replace_goes_to_c_newest_first(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        assert replace(client, setup["headers"], nest["id"]).status_code == status.HTTP_200_OK
+        second = replace(client, setup["headers"], nest["id"], reason="error_correction", notes="Wrong lead-in.")
+        assert second.status_code == status.HTTP_200_OK, second.text
+        assert second.json()["nest"]["revision"] == "C"
+        history = client.get(f"/api/v1/laser-nests/{nest['id']}/revisions", headers=setup["headers"]).json()
+        assert [row["revision_label"] for row in history["revisions"]] == ["C", "B"]
+
+    def test_the_generated_description_and_default_name_follow_the_nest(self, client, db_session, setup):
+        nest = new_nest(client, setup, cnc="PRG-OLD", nest_name="PRG-OLD")
+        before = nest_row(db_session, nest["id"]).operation
+        assert before.name == "Laser Cut - PRG-OLD"
+        assert before.description.startswith("CNC#: PRG-OLD | Planned runs: 3")
+        resp = replace(
+            client,
+            setup["headers"],
+            nest["id"],
+            values={"cnc_number": "PRG-NEW", "nest_name": "PRG-NEW", "planned_runs": 4},
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        operation = nest_row(db_session, nest["id"]).operation
+        assert operation.name == "Laser Cut - PRG-NEW"
+        assert operation.description.startswith("CNC#: PRG-NEW | Planned runs: 4")
+
+    def test_a_hand_edited_description_is_left_alone(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        operation = nest_row(db_session, nest["id"]).operation
+        operation.description = "Deburr the long edge by hand."
+        db_session.commit()
+        assert replace(client, setup["headers"], nest["id"], values={"planned_runs": 7}).status_code == 200
+        assert nest_row(db_session, nest["id"]).operation.description == "Deburr the long edge by hand."
+
+
+class TestTheChainHead:
+    def test_a_shared_pdf_replaced_twice_chains_onto_the_newest_revision(self, client, db_session, setup):
+        first = new_nest(client, setup)
+        second = new_nest(client, setup, with_pdf=False)
+        shared = first["document_id"]
+        attach(client, setup["headers"], second["id"], shared)
+
+        one = replace(client, setup["headers"], first["id"])
+        assert one.status_code == status.HTTP_200_OK, one.text
+        rev_b = one.json()["nest"]["document_id"]
+
+        two = replace(client, setup["headers"], second["id"], notes="Second job's copy of the same program.")
+        assert two.status_code == status.HTTP_200_OK, two.text
+        rev_c = two.json()["nest"]["document_id"]
+
+        db_session.expire_all()
+        document_c = db_session.query(Document).filter(Document.id == rev_c).one()
+        assert document_c.previous_revision_id == rev_b
+        assert document_c.revision == "C"
+        # The second nest's own label is still its own: A -> B.
+        assert two.json()["nest"]["revision"] == "B"
+        # The record names what the nest itself pointed at.
+        assert two.json()["revision"]["old_document_id"] == shared
+
+
+class TestNoPdf:
+    def test_a_nest_without_a_pdf_gets_a_rev_a_drawing_on_the_laser_work_order(self, client, db_session, setup):
+        nest = new_nest(client, setup, cnc="PRG-NOPDF", with_pdf=False)
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        document_id = resp.json()["nest"]["document_id"]
+        db_session.expire_all()
+        document = db_session.query(Document).filter(Document.id == document_id).one()
+        assert document.revision == "A"
+        assert document.previous_revision_id is None
+        assert document.work_order_id == laser_work_order(db_session, nest["id"]).id
+        assert document.title == "PRG-NOPDF"
+        record = resp.json()["revision"]
+        assert record["old_document_id"] is None
+        assert record["changed_fields"]["document"]["old"] is None
+        assert record["revision_label"] == "B"
+
+
+class TestPartlyCut:
+    def test_runs_recorded_need_the_acknowledgment(self, client, db_session, setup, upload_dir):
+        nest = new_nest(client, setup, planned=4)
+        record_a_run(db_session, nest["id"])
+        files_before = set(os.listdir(upload_dir))
+        documents_before = db_session.query(Document).count()
+
+        refused = replace(client, setup["headers"], nest["id"])
+        assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
+        assert "1 of 4 runs recorded" in refused.json()["detail"]
+        assert "acknowledge_runs_started" in refused.json()["detail"]
+        assert nest_row(db_session, nest["id"]).revision == "A"
+        assert revisions(db_session) == []
+        assert db_session.query(Document).count() == documents_before
+        assert set(os.listdir(upload_dir)) == files_before
+
+        accepted = replace(client, setup["headers"], nest["id"], ack=True)
+        assert accepted.status_code == status.HTTP_200_OK, accepted.text
+        record = accepted.json()["revision"]
+        assert record["runs_started_acknowledged"] is True
+        assert record["runs_completed_at_replacement"] == 1.0
+        assert record["planned_runs_at_replacement"] == 4
+        assert record["operation_status_at_replacement"] == "in_progress"
+
+    def test_labor_alone_counts_as_started(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        operation = nest_row(db_session, nest["id"]).operation
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        db_session.add(
+            TimeEntry(
+                user_id=operator.id,
+                work_order_id=operation.work_order_id,
+                operation_id=operation.id,
+                work_center_id=operation.work_center_id,
+                entry_type=TimeEntryType.RUN,
+                clock_in=datetime.utcnow() - timedelta(minutes=30),
+                clock_out=None,
+                quantity_produced=0.0,
+                quantity_scrapped=0.0,
+                company_id=operation.company_id,
+            )
+        )
+        db_session.commit()
+        assert replace(client, setup["headers"], nest["id"]).status_code == status.HTTP_409_CONFLICT
+        assert replace(client, setup["headers"], nest["id"], ack=True).status_code == status.HTTP_200_OK
+
+    def test_complete_nest_is_refused(self, client, db_session, setup):
+        nest = new_nest(client, setup, planned=2)
+        row = nest_row(db_session, nest["id"])
+        row.operation.status = OperationStatus.COMPLETE
+        row.operation.quantity_complete = 2.0
+        db_session.commit()
+        resp = replace(client, setup["headers"], nest["id"], ack=True)
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "complete" in resp.json()["detail"]
+        assert revisions(db_session) == []
+
+    @pytest.mark.parametrize("terminal", [WorkOrderStatus.COMPLETE, WorkOrderStatus.CANCELLED])
+    def test_a_nest_on_a_finished_laser_work_order_is_refused(self, client, db_session, setup, terminal):
+        nest = new_nest(client, setup)
+        work_order = laser_work_order(db_session, nest["id"])
+        work_order.status = terminal
+        db_session.commit()
+        resp = replace(client, setup["headers"], nest["id"], ack=True)
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert revisions(db_session) == []
+
+
+class TestRefusals:
+    def test_every_api_token_is_refused(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        token = api_token_headers(client, db_session, setup["headers"])
+        resp = replace(client, token, nest["id"])
+        assert resp.status_code == status.HTTP_403_FORBIDDEN, resp.text
+        assert "API token" in resp.json()["detail"]
+        assert revisions(db_session) == []
+        # The reads stay open to it.
+        assert client.get(f"/api/v1/laser-nests/{nest['id']}/revisions", headers=token).status_code == 200
+
+    @pytest.mark.parametrize("role", [UserRole.OPERATOR, UserRole.QUALITY, UserRole.VIEWER])
+    def test_roles_outside_the_nest_writers_are_refused(self, client, db_session, setup, role):
+        nest = new_nest(client, setup)
+        resp = replace(client, headers_for(make_user(db_session, role=role)), nest["id"])
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_supervisor_may_replace(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        resp = replace(client, headers_for(make_user(db_session, role=UserRole.SUPERVISOR)), nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"reason": "because"},
+            {"notes": "   "},
+            {"notes": "x" * 2001},
+            {"values": {"planned_runs": 0}},
+            {"values": {"planned_runs": 10000}},
+            {"values": {"planned_runs": None}},
+            {"values": {"nest_name": ""}},
+            {"values": {"unknown_field": 1}},
+        ],
+    )
+    def test_bad_input_is_422_and_writes_nothing(self, client, db_session, setup, kwargs):
+        nest = new_nest(client, setup)
+        resp = replace(client, setup["headers"], nest["id"], **kwargs)
+        assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, resp.text
+        assert revisions(db_session) == []
+
+    def test_values_that_are_not_json_is_422(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        resp = client.post(
+            f"/api/v1/laser-nests/{nest['id']}/replace",
+            headers=setup["headers"],
+            data={"reason_code": "other", "change_notes": "n", "values": "{not json"},
+            files={"file": ("n.pdf", PDF_BYTES, "application/pdf")},
+        )
+        assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+    def test_not_a_pdf_and_empty_pdf_are_400(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        not_pdf = client.post(
+            f"/api/v1/laser-nests/{nest['id']}/replace",
+            headers=setup["headers"],
+            data={"reason_code": "other", "change_notes": "n"},
+            files={"file": ("nest.dxf", b"0\nSECTION\n", "application/dxf")},
+        )
+        assert not_pdf.status_code == status.HTTP_400_BAD_REQUEST
+        assert replace(client, setup["headers"], nest["id"], file_bytes=b"").status_code == 400
+        assert revisions(db_session) == []
+
+    def test_a_removed_nest_is_404(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        assert client.delete(f"/api/v1/laser-nests/{nest['id']}", headers=setup["headers"]).status_code == 200
+        assert replace(client, setup["headers"], nest["id"]).status_code == status.HTTP_404_NOT_FOUND
+
+    def test_a_pdf_above_the_callers_access_level_is_refused(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        document = db_session.query(Document).filter(Document.id == nest["document_id"]).one()
+        document.access_level = "export_controlled"
+        db_session.commit()
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "access level" in resp.json()["detail"]
+        assert revisions(db_session) == []
+
+
+class TestPlannedRuns:
+    def test_raising_runs_on_a_started_nest_with_ack_re_derives_the_order(self, client, db_session, setup):
+        nest = new_nest(client, setup, planned=2)
+        record_a_run(db_session, nest["id"])
+        resp = replace(client, setup["headers"], nest["id"], ack=True, values={"planned_runs": 6})
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert float(nest_row(db_session, nest["id"]).operation.component_quantity) == 6.0
+        assert float(laser_work_order(db_session, nest["id"]).quantity_ordered) == 6.0
+
+    def test_the_shared_gate_is_the_one_patch_uses(self, client, db_session, setup, monkeypatch):
+        """The replace verb calls ``assert_planned_runs_change_allowed`` -- the same function PATCH uses."""
+        import app.services.laser_nest_revision_service as service
+
+        calls = []
+        original = service.assert_planned_runs_change_allowed
+
+        def spy(db, nest, new_planned_runs, **kwargs):
+            calls.append(new_planned_runs)
+            return original(db, nest, new_planned_runs, **kwargs)
+
+        monkeypatch.setattr(service, "assert_planned_runs_change_allowed", spy)
+        nest = new_nest(client, setup, planned=2)
+        assert replace(client, setup["headers"], nest["id"], values={"planned_runs": 4}).status_code == 200
+        assert calls == [4]
+        assert replace(client, setup["headers"], nest["id"], values={"material": "304 SS"}).status_code == 200
+        assert calls == [4]
+
+
+class TestTieReview:
+    def test_a_changed_sheet_with_a_live_tie_flags_review_and_leaves_the_tie(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        operation = nest_row(db_session, nest["id"]).operation
+        sheet = make_part(db_session)
+        tie = WorkOrderMaterialAllocation(
+            company_id=COMPANY_A,
+            work_order_id=operation.work_order_id,
+            work_order_operation_id=operation.id,
+            part_id=sheet.id,
+            source=AllocationSource.NEST,
+            status=AllocationStatus.OPEN,
+            qty_per_run=1.0,
+            qty_planned=3.0,
+            unit_of_measure="each",
+        )
+        db_session.add(tie)
+        db_session.commit()
+        tie_id = tie.id
+
+        resp = replace(client, setup["headers"], nest["id"], reason="material_change", values={"material": "304 SS"})
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert resp.json()["tie_review_needed"] is True
+        assert resp.json()["warnings"]
+        db_session.expire_all()
+        kept = db_session.query(WorkOrderMaterialAllocation).filter(WorkOrderMaterialAllocation.id == tie_id).one()
+        assert kept.part_id == sheet.id and kept.status == AllocationStatus.OPEN
+
+    def test_no_tie_no_flag(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        resp = replace(client, setup["headers"], nest["id"], values={"material": "304 SS"})
+        assert resp.json()["tie_review_needed"] is False
+        assert resp.json()["warnings"] == []
+
+
+class TestTenantIsolation:
+    def test_another_company_cannot_replace_or_read(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        assert replace(client, setup["headers"], nest["id"]).status_code == 200
+        other = headers_for(make_user(db_session, role=UserRole.ADMIN, company_id=COMPANY_B))
+        assert replace(client, other, nest["id"]).status_code == status.HTTP_404_NOT_FOUND
+        assert client.get(f"/api/v1/laser-nests/{nest['id']}/revisions", headers=other).status_code == 404
+        log = client.get("/api/v1/laser-nests/revisions", headers=other)
+        assert log.status_code == status.HTTP_200_OK
+        assert log.json()["total"] == 0
+        assert len(revisions(db_session)) == 1
+
+
+class TestRequiredAudit:
+    def test_an_audit_outage_saves_nothing_and_removes_the_upload(
+        self, client, db_session, setup, monkeypatch, upload_dir
+    ):
+        nest = new_nest(client, setup)
+        files_before = set(os.listdir(upload_dir))
+        documents_before = db_session.query(Document).count()
+        failing_required_audit(monkeypatch)
+        resp = replace(client, setup["headers"], nest["id"], values={"planned_runs": 9})
+        assert resp.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, resp.text
+        assert "nothing was changed" in resp.json()["detail"]
+        row = nest_row(db_session, nest["id"])
+        assert row.revision == "A" and row.planned_runs == 3 and row.document_id == nest["document_id"]
+        assert revisions(db_session) == []
+        assert db_session.query(Document).count() == documents_before
+        assert set(os.listdir(upload_dir)) == files_before
+
+
+class TestCompanyLog:
+    def test_filters_and_roles(self, client, db_session, setup):
+        first = new_nest(client, setup, cnc="LOG-ALPHA")
+        second = new_nest(client, setup, cnc="LOG-BRAVO")
+        assert replace(client, setup["headers"], first["id"]).status_code == 200
+        assert replace(client, setup["headers"], second["id"]).status_code == 200
+
+        everything = client.get("/api/v1/laser-nests/revisions", headers=setup["headers"]).json()
+        assert everything["total"] == 2
+        assert [row["nest_label"] for row in everything["revisions"]] == ["LOG-BRAVO", "LOG-ALPHA"]
+        bravo = client.get("/api/v1/laser-nests/revisions", headers=setup["headers"], params={"cnc_number": "bravo"})
+        assert [row["nest_label"] for row in bravo.json()["revisions"]] == ["LOG-BRAVO"]
+        work_order_id = laser_work_order(db_session, first["id"]).id
+        by_wo = client.get(
+            "/api/v1/laser-nests/revisions", headers=setup["headers"], params={"work_order_id": work_order_id}
+        )
+        assert by_wo.json()["total"] == 2
+        page = client.get("/api/v1/laser-nests/revisions", headers=setup["headers"], params={"limit": 1, "offset": 1})
+        assert page.json()["total"] == 2 and len(page.json()["revisions"]) == 1
+
+        quality = headers_for(make_user(db_session, role=UserRole.QUALITY))
+        assert client.get("/api/v1/laser-nests/revisions", headers=quality).status_code == 200
+        operator = headers_for(make_user(db_session, role=UserRole.OPERATOR))
+        assert client.get("/api/v1/laser-nests/revisions", headers=operator).status_code == 403
+        # One nest's own history stays open to the floor.
+        assert client.get(f"/api/v1/laser-nests/{first['id']}/revisions", headers=operator).status_code == 200
+
+    def test_a_pdf_the_reader_cannot_open_reads_as_null(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        resp = replace(client, setup["headers"], nest["id"])
+        new_document_id = resp.json()["nest"]["document_id"]
+        db_session.query(Document).filter(Document.id.in_([nest["document_id"], new_document_id])).update(
+            {"access_level": "restricted"}, synchronize_session=False
+        )
+        db_session.commit()
+        operator = headers_for(make_user(db_session, role=UserRole.OPERATOR))
+        row = client.get(f"/api/v1/laser-nests/{nest['id']}/revisions", headers=operator).json()["revisions"][0]
+        assert row["old_document_id"] is None and row["old_document_file_name"] is None
+        assert row["new_document_id"] is None and row["new_document_file_name"] is None
+        assert row["changed_fields"]["document"]["old"]["id"] is None
+        assert row["changed_fields"]["document"]["new"]["file_name"] is None
+        # The label of the PDF revision is not withheld; the admin still sees the ids.
+        admin_row = client.get(f"/api/v1/laser-nests/{nest['id']}/revisions", headers=setup["headers"]).json()
+        assert admin_row["revisions"][0]["new_document_id"] == new_document_id
+
+
+class TestImmutability:
+    def test_an_orm_update_or_delete_of_a_revision_is_refused(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        assert replace(client, setup["headers"], nest["id"]).status_code == 200
+        row = revisions(db_session)[0]
+        row.change_notes = "rewritten"
+        with pytest.raises(ValueError, match=IMMUTABLE_MESSAGE):
+            db_session.flush()
+        db_session.rollback()
+        row = revisions(db_session)[0]
+        db_session.delete(row)
+        with pytest.raises(ValueError, match=IMMUTABLE_MESSAGE):
+            db_session.flush()
+        db_session.rollback()
+
+
+class TestDocumentDeleteGuard:
+    def test_a_pdf_named_by_a_change_record_cannot_be_deleted(self, client, db_session, setup):
+        """A Rev A drawing a no-PDF replace created, then detached from the nest: nothing but the
+        change record names it, and the record keeps it."""
+        nest = new_nest(client, setup, with_pdf=False)
+        new_document_id = replace(client, setup["headers"], nest["id"]).json()["nest"]["document_id"]
+        detached = client.delete(f"/api/v1/laser-nests/{nest['id']}/document", headers=setup["headers"])
+        assert detached.status_code == status.HTTP_200_OK, detached.text
+        resp = client.delete(f"/api/v1/documents/{new_document_id}", headers=setup["headers"])
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "change record" in resp.json()["detail"]
+        db_session.expire_all()
+        assert db_session.query(Document).filter(Document.id == new_document_id).count() == 1
+
+    def test_the_old_pdf_stays_too(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        old_document_id = nest["document_id"]
+        assert replace(client, setup["headers"], nest["id"]).status_code == 200
+        resp = client.delete(f"/api/v1/documents/{old_document_id}", headers=setup["headers"])
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        db_session.expire_all()
+        assert db_session.query(Document).filter(Document.id == old_document_id).count() == 1
+
+
+class TestRevisionIsSerialized:
+    def test_work_order_floor_and_dispatch_payloads_carry_the_revision(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        assert replace(client, setup["headers"], nest["id"]).status_code == 200
+        work_order = laser_work_order(db_session, nest["id"])
+        wo = client.get(f"/api/v1/work-orders/{work_order.id}", headers=setup["headers"])
+        assert wo.status_code == 200, wo.text
+        nests = [op["laser_nest"] for op in wo.json()["operations"] if op.get("laser_nest")]
+        assert [n["revision"] for n in nests if n["id"] == nest["id"]] == ["B"]
+
+        operation_id = nest_row(db_session, nest["id"]).work_order_operation_id
+        detail = client.get(f"/api/v1/shop-floor/operations/{operation_id}", headers=setup["headers"])
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["operation"]["laser_nest"]["revision"] == "B"
+        documents = client.get(f"/api/v1/shop-floor/operations/{operation_id}/documents", headers=setup["headers"])
+        assert documents.status_code == 200, documents.text
+        assert documents.json()["nest"]["revision"] == "B"
+
+    def test_dispatch_nest_info_carries_the_revision(self, client, db_session, setup):
+        from app.services.dispatch_service import dispatch_nest_info
+
+        nest = new_nest(client, setup)
+        assert replace(client, setup["headers"], nest["id"]).status_code == 200
+        operation = (
+            db_session.query(WorkOrderOperation)
+            .filter(WorkOrderOperation.id == nest_row(db_session, nest["id"]).work_order_operation_id)
+            .one()
+        )
+        assert dispatch_nest_info(operation).revision == "B"
+
+
+class TestDuplicateCarriesTheRevision:
+    def test_a_duplicate_keeps_revision_and_pdf(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        replaced = replace(client, setup["headers"], nest["id"]).json()
+        source = laser_work_order(db_session, nest["id"])
+        resp = client.post(
+            f"/api/v1/work-orders/{source.id}/duplicate", headers=setup["headers"], json={"quantity_ordered": 3}
+        )
+        assert resp.status_code == status.HTTP_201_CREATED, resp.text
+        db_session.expire_all()
+        copy_id = resp.json()["work_order"]["id"]
+        copied = (
+            db_session.query(LaserNest)
+            .join(WorkOrderOperation, WorkOrderOperation.id == LaserNest.work_order_operation_id)
+            .filter(WorkOrderOperation.work_order_id == copy_id)
+            .all()
+        )
+        assert [(n.revision, n.document_id) for n in copied] == [("B", replaced["nest"]["document_id"])]
+
+
+# --------------------------------------------------------------------------- #
+# Template nests
+# --------------------------------------------------------------------------- #
+
+
+class TestTemplateNests:
+    def test_read_then_replace_with_a_file(self, client, db_session, setup):
+        nest = new_nest(client, setup, cnc="TPL-ONE", planned=2)
+        source = laser_work_order(db_session, nest["id"])
+        template_id = save_template(client, setup["headers"], source.id)
+
+        listing = template_nests(client, setup["headers"], template_id)
+        assert listing["plan_stored"] is True
+        [entry] = listing["nests"]
+        assert entry["revision"] == "A" and entry["document_id"] == nest["document_id"] and entry["revisions"] == []
+        nest_key = entry["nest_key"]
+
+        resp = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            nest_key,
+            reason_code="customer_revision",
+            change_notes="Customer moved two holes.",
+            values={"planned_runs": 4},
+            expected_plan_captured_at=listing["plan_captured_at"],
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        body = resp.json()
+        assert body["nest"]["revision"] == "B"
+        assert body["nest"]["planned_runs"] == 4
+        new_document_id = body["nest"]["document_id"]
+        assert new_document_id != nest["document_id"]
+        assert body["plan_captured_at"] != listing["plan_captured_at"]
+        assert body["revision"]["subject_type"] == "template_nest"
+        assert body["revision"]["template_id"] == template_id
+        assert body["revision"]["template_nest_key"] == nest_key
+        assert body["revision"]["laser_nest_id"] is None
+        assert [r["revision_label"] for r in body["nest"]["revisions"]] == ["B"]
+
+        db_session.expire_all()
+        new_document = db_session.query(Document).filter(Document.id == new_document_id).one()
+        assert new_document.previous_revision_id == nest["document_id"]
+        assert new_document.work_order_id is None or new_document.work_order_id == source.id
+        # The work order the template came from is untouched.
+        assert nest_row(db_session, nest["id"]).revision == "A"
+        assert (
+            db_session.query(AuditLog)
+            .filter(AuditLog.resource_type == "work_order_template", AuditLog.resource_id == template_id)
+            .filter(AuditLog.action == "UPDATE")
+            .count()
+            >= 1
+        )
+
+        # A use builds the replaced nest: revision B, the new PDF, 4 runs.
+        used = client.post(f"{TEMPLATES}/{template_id}/use", headers=setup["headers"], json={})
+        assert used.status_code == status.HTTP_201_CREATED, used.text
+        db_session.expire_all()
+        built = (
+            db_session.query(LaserNest)
+            .join(WorkOrderOperation, WorkOrderOperation.id == LaserNest.work_order_operation_id)
+            .filter(WorkOrderOperation.work_order_id == used.json()["work_order"]["id"])
+            .one()
+        )
+        assert (built.revision, built.document_id, built.planned_runs) == ("B", new_document_id, 4)
+        assert float(built.operation.component_quantity) == 4.0
+
+    def test_apply_a_work_order_replacement(self, client, db_session, setup):
+        nest = new_nest(client, setup, cnc="TPL-PUSH", planned=2)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+
+        wo_replace = replace(
+            client, setup["headers"], nest["id"], reason="program_optimized", values={"planned_runs": 3}
+        )
+        assert wo_replace.status_code == status.HTTP_200_OK, wo_replace.text
+        matches = wo_replace.json()["matching_templates"]
+        assert [m["template_id"] for m in matches] == [template_id]
+        revision_id = wo_replace.json()["revision"]["id"]
+        documents_before = db_session.query(Document).count()
+
+        applied = template_replace(
+            client, setup["headers"], template_id, matches[0]["nest_key"], file=False, apply_revision_id=revision_id
+        )
+        assert applied.status_code == status.HTTP_200_OK, applied.text
+        body = applied.json()
+        assert body["nest"]["document_id"] == wo_replace.json()["nest"]["document_id"]
+        assert body["nest"]["planned_runs"] == 3
+        assert body["nest"]["revision"] == "B"
+        assert body["revision"]["applied_from_revision_id"] == revision_id
+        assert body["revision"]["reason_code"] == "program_optimized"
+        assert body["revision"]["change_notes"] == "Tighter part spacing; one sheet fewer."
+        db_session.expire_all()
+        assert db_session.query(Document).count() == documents_before
+
+    def test_apply_needs_exactly_one_source_and_a_real_revision(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        neither = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, reason_code="other", change_notes="n"
+        )
+        assert neither.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        missing = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=999999
+        )
+        assert missing.status_code == status.HTTP_404_NOT_FOUND
+        wrong_key = template_replace(
+            client, setup["headers"], template_id, 999999, reason_code="other", change_notes="n"
+        )
+        assert wrong_key.status_code == status.HTTP_404_NOT_FOUND
+        assert revisions(db_session) == []
+
+    def test_refresh_and_replace_detect_each_other(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        source = laser_work_order(db_session, nest["id"])
+        template_id = save_template(client, setup["headers"], source.id)
+        listing = template_nests(client, setup["headers"], template_id)
+        stale = listing["plan_captured_at"]
+        nest_key = listing["nests"][0]["nest_key"]
+
+        first = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            nest_key,
+            reason_code="other",
+            change_notes="n",
+            expected_plan_captured_at=stale,
+        )
+        assert first.status_code == status.HTTP_200_OK, first.text
+
+        again = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            nest_key,
+            reason_code="other",
+            change_notes="n",
+            expected_plan_captured_at=stale,
+        )
+        assert again.status_code == status.HTTP_409_CONFLICT, again.text
+        refresh = client.post(
+            f"{TEMPLATES}/{template_id}/refresh", headers=setup["headers"], json={"expected_plan_captured_at": stale}
+        )
+        assert refresh.status_code == status.HTTP_409_CONFLICT, refresh.text
+
+        # A refresh moves the stamp too, so a replace holding the pre-refresh value is refused.
+        current = first.json()["plan_captured_at"]
+        refreshed = client.post(
+            f"{TEMPLATES}/{template_id}/refresh", headers=setup["headers"], json={"expected_plan_captured_at": current}
+        )
+        assert refreshed.status_code == status.HTTP_200_OK, refreshed.text
+        after_refresh = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            nest_key,
+            reason_code="other",
+            change_notes="n",
+            expected_plan_captured_at=current,
+        )
+        assert after_refresh.status_code == status.HTTP_409_CONFLICT
+
+    def test_template_replace_refuses_tokens_and_rolls_back_on_audit_outage(
+        self, client, db_session, setup, monkeypatch
+    ):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        token = api_token_headers(client, db_session, setup["headers"])
+        assert (
+            template_replace(client, token, template_id, nest_key, reason_code="other", change_notes="n").status_code
+            == status.HTTP_403_FORBIDDEN
+        )
+        snapshot_before = (
+            db_session.query(WorkOrderTemplate).filter(WorkOrderTemplate.id == template_id).one().plan_snapshot
+        )
+        failing_required_audit(monkeypatch)
+        outage = template_replace(
+            client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n"
+        )
+        assert outage.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, outage.text
+        db_session.expire_all()
+        assert (
+            db_session.query(WorkOrderTemplate).filter(WorkOrderTemplate.id == template_id).one().plan_snapshot
+            == snapshot_before
+        )
+        assert revisions(db_session) == []
+
+    def test_template_verbs_are_tenant_scoped(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        other = headers_for(make_user(db_session, role=UserRole.ADMIN, company_id=COMPANY_B))
+        assert client.get(f"{TEMPLATES}/{template_id}/nests", headers=other).status_code == 404
+        assert (
+            template_replace(client, other, template_id, nest_key, reason_code="other", change_notes="n").status_code
+            == 404
+        )
+        # Company B cannot apply company A's work-order replacement to its OWN template either.
+        wo_revision = replace(client, setup["headers"], nest["id"]).json()["revision"]["id"]
+        make_laser_work_center(db_session, company_id=COMPANY_B)
+        b_parent = make_parent_work_order(db_session, make_part(db_session, company_id=COMPANY_B), company_id=COMPANY_B)
+        b_setup = {"parent": b_parent, "headers": other}
+        b_nest = new_nest(client, b_setup)
+        b_template = save_template(client, other, laser_work_order(db_session, b_nest["id"]).id)
+        b_key = template_nests(client, other, b_template)["nests"][0]["nest_key"]
+        refused = template_replace(client, other, b_template, b_key, file=False, apply_revision_id=wo_revision)
+        assert refused.status_code == status.HTTP_404_NOT_FOUND, refused.text
+        assert refused.json()["detail"] == "Laser nest revision not found"
+        # And company B's log shows none of company A's records.
+        assert client.get("/api/v1/laser-nests/revisions", headers=other).json()["total"] == 0

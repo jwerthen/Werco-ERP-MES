@@ -167,7 +167,8 @@ class TestMembership:
         # a time entry, set another person's clock-out, bulk approve), Labor AI's two controls
         # (its settings write and Run now: an Admin's judgment), issuing a Certificate of Conformance
         # (a person's conformance judgment) and the three routing changes on a released work order
-        # (skip, restore, resequence: a person's judgment, with their reason) -- nothing else.
+        # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
+        # replacements (a new nest PDF with a person's reason) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
             ("POST", "/api/v1/work-orders/import"),
             ("POST", "/api/v1/purchasing/purchase-orders/import"),
@@ -220,6 +221,9 @@ class TestMembership:
             ("POST", "/api/v1/work-orders/operations/{operation_id}/skip"),
             ("POST", "/api/v1/work-orders/operations/{operation_id}/unskip"),
             ("POST", "/api/v1/work-orders/{work_order_id}/operations/resequence"),
+            # Laser nest replacement (migration 138), on a work order and inside a template.
+            ("POST", "/api/v1/laser-nests/{laser_nest_id}/replace"),
+            ("POST", "/api/v1/work-order-templates/{template_id}/nests/{nest_key}/replace"),
         }
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert INSPECTION_SIGN_OFF_OPERATIONS <= set(EXCLUDED_OPERATIONS)

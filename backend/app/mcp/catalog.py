@@ -207,6 +207,21 @@ ROUTING_CHANGE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And replacing a laser nest (migration 138), on a work order or inside a template: a new nest
+# PDF published as the next revision of a shared drawing, a program change for the runs still to
+# cut, and a typed reason that is REQUIRED audit evidence -- a person's judgment. The routes refuse
+# every API token (``app.core.credentials.API_TOKEN_NEST_REPLACE``), and a person's own JWT would
+# still reach them through a tool call, with a "reason" the agent wrote itself. Both are multipart
+# uploads besides. The change-record reads (``GET /laser-nests/revisions``,
+# ``GET /laser-nests/{laser_nest_id}/revisions``, ``GET /work-order-templates/{template_id}/nests``)
+# stay tools. Named on their own so the credential tests walk exactly these routes.
+LASER_NEST_REPLACE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/laser-nests/{laser_nest_id}/replace"),
+        ("POST", "/api/v1/work-order-templates/{template_id}/nests/{nest_key}/replace"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -263,6 +278,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | LABOR_AI_OPERATIONS
     | CLOCK_PROMPT_OPERATIONS
     | ROUTING_CHANGE_OPERATIONS
+    | LASER_NEST_REPLACE_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

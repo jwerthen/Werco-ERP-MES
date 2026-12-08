@@ -12,9 +12,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.core.credentials import is_api_token_credential
 from app.core.upload_limits import format_byte_limit
 from app.models.document import Document, DocumentType
 from app.models.laser_nest import MAX_PLANNED_RUNS, LaserNest, LaserNestPackage
@@ -33,10 +35,15 @@ from app.services.laser_nest_text import (
     strip_run_count_tokens,
 )
 from app.services.material_consumption_service import cancel_allocations_for_operations
-from app.services.operation_action_gates import operation_has_recorded_work
+from app.services.operation_action_gates import (
+    API_TOKEN_COUNT_JUDGMENT,
+    nest_planned_runs_raise_message,
+    operation_has_recorded_work,
+    operation_label,
+)
 from app.services.storage_service import get_storage, resolve_upload_dir, sanitize_ext
 from app.services.work_center_type_service import get_work_center_group
-from app.services.work_order_state_service import QTY_EPSILON
+from app.services.work_order_state_service import QTY_EPSILON, TERMINAL_WO_STATUSES
 
 if TYPE_CHECKING:
     from app.schemas.work_order import LaserNestManualCreate
@@ -1223,6 +1230,47 @@ def create_manual_laser_nest(
     return nest
 
 
+def assert_planned_runs_change_allowed(
+    db: Session,
+    nest: LaserNest,
+    new_planned_runs: Optional[int],
+    *,
+    user: Any,
+    company_id: int,
+) -> None:
+    """The planned-runs rules every nest edit applies, judged BEFORE the first write.
+
+    Shared by ``PATCH /laser-nests/{id}`` and the replace verb (``laser_nest_revision_service``)
+    so the two doors that change a nest's runs cannot drift. ``None`` or an unchanged count is
+    always allowed.
+
+    * RAISING the runs on a COMPLETE nest, or on a COMPLETE / CLOSED / CANCELLED laser work
+      order, is **409** (owner ruling 1: a completed operation is never short, and a finished
+      job is not re-targeted) -- ``nest_planned_runs_raise_message``.
+    * LOWERING them is allowed (an over-run is acceptable), except that a standing API token
+      may not lower them once the nest's operation has recorded work -- **403**
+      ``API_TOKEN_COUNT_JUDGMENT``: it decides the missing runs were never started.
+    """
+    if new_planned_runs is None or new_planned_runs == nest.planned_runs:
+        return
+    current = float(nest.planned_runs or 0)
+    operation = nest.operation
+    if float(new_planned_runs) > current:
+        laser_work_order = operation.work_order if operation is not None else None
+        nest_label = operation_label(operation) if operation is not None else (nest.cnc_number or nest.nest_name)
+        if laser_work_order is not None and laser_work_order.status in TERMINAL_WO_STATUSES:
+            status_value = getattr(laser_work_order.status, "value", laser_work_order.status)
+            raise HTTPException(
+                status_code=409,
+                detail=nest_planned_runs_raise_message(nest_label, current, str(status_value)),
+            )
+        if operation is not None and operation.status == OperationStatus.COMPLETE:
+            raise HTTPException(status_code=409, detail=nest_planned_runs_raise_message(nest_label, current, None))
+        return
+    if is_api_token_credential(user) and operation_has_recorded_work(db, operation, company_id):
+        raise HTTPException(status_code=403, detail=API_TOKEN_COUNT_JUDGMENT)
+
+
 def sync_laser_nest_to_operation(db: Session, nest: LaserNest) -> None:
     """Reverse of ``sync_laser_nest_from_operation``: push planned_runs forward.
 
@@ -1261,6 +1309,7 @@ def manual_nest_response_dict(nest: LaserNest, viewer: Any) -> dict:
         "planned_runs": nest.planned_runs,
         "completed_runs": float(nest.completed_runs or 0),
         "remaining_runs": nest.remaining_runs,
+        "revision": nest.revision or "A",
         "material": nest.material,
         "thickness": nest.thickness,
         "sheet_size": nest.sheet_size,
@@ -1380,14 +1429,69 @@ def _infer_sheet_size(text: str) -> Optional[str]:
 
 
 def _laser_operation_description(nest: ParsedLaserNest) -> str:
-    parts = [f"CNC: {nest.cnc_file_name}", f"Planned runs: {nest.planned_runs}"]
-    if nest.material:
-        parts.append(f"Material: {nest.material}")
-    if nest.thickness:
-        parts.append(f"Thickness: {nest.thickness}")
-    if nest.sheet_size:
-        parts.append(f"Sheet: {nest.sheet_size}")
+    return imported_operation_description(
+        cnc_file_name=nest.cnc_file_name,
+        planned_runs=nest.planned_runs,
+        material=nest.material,
+        thickness=nest.thickness,
+        sheet_size=nest.sheet_size,
+    )
+
+
+def imported_operation_description(
+    *,
+    cnc_file_name: Optional[str],
+    planned_runs: Any,
+    material: Optional[str],
+    thickness: Optional[str],
+    sheet_size: Optional[str],
+) -> str:
+    """The description an IMPORTED nest's operation is born with (``_laser_operation_description``)."""
+    parts = [f"CNC: {cnc_file_name}", f"Planned runs: {planned_runs}"]
+    if material:
+        parts.append(f"Material: {material}")
+    if thickness:
+        parts.append(f"Thickness: {thickness}")
+    if sheet_size:
+        parts.append(f"Sheet: {sheet_size}")
     return " | ".join(parts)
+
+
+def regenerated_operation_description(
+    current: Optional[str], *, old: dict, new: dict, cnc_file_name: Optional[str]
+) -> Optional[str]:
+    """The nest operation's description re-generated from ``new`` values, or ``None`` to leave it.
+
+    Only when ``current`` still equals what one of the two generators -- the manual-entry one
+    (``_manual_operation_description``) or the import one (:func:`imported_operation_description`)
+    -- produces from the ``old`` values; that generator is then re-run with ``new``. A description
+    somebody edited by hand matches neither and is never overwritten. ``old`` / ``new`` carry
+    ``cnc_number``, ``planned_runs``, ``material``, ``thickness`` and ``sheet_size``.
+    """
+
+    def _manual(values: dict) -> str:
+        return _manual_operation_description(
+            cnc_number=values.get("cnc_number"),
+            planned_runs=values.get("planned_runs"),
+            material=values.get("material"),
+            thickness=values.get("thickness"),
+            sheet_size=values.get("sheet_size"),
+        )
+
+    def _imported(values: dict) -> str:
+        return imported_operation_description(
+            cnc_file_name=cnc_file_name,
+            planned_runs=values.get("planned_runs"),
+            material=values.get("material"),
+            thickness=values.get("thickness"),
+            sheet_size=values.get("sheet_size"),
+        )
+
+    for generator in (_manual, _imported):
+        if current == generator(old):
+            regenerated = generator(new)
+            return regenerated if regenerated != current else None
+    return None
 
 
 def _safe_extract_zip(archive: zipfile.ZipFile, destination: Path) -> None:

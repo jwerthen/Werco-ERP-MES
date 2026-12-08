@@ -780,6 +780,7 @@ def dispatch_nest_info(operation: WorkOrderOperation) -> Optional[DispatchNestIn
         planned_runs=planned,
         completed_runs=completed,
         remaining_runs=max(0.0, float(planned) - completed),
+        revision=nest.revision or "A",
     )
 
 
