@@ -108,8 +108,10 @@ TEMPLATE_NO_PLAN_DETAIL = (
 )
 # Stable substrings the SPA matches 409 texts on (``frontend/src/utils/nestRevision.ts``). The full
 # messages may be reworded; these may not. Only ``runs_started_message`` asks for the
-# acknowledgment, and only ``stale_template_message`` -- of every text in this module and the
-# template service -- contains the stale-plan marker (``test_laser_nest_replacement`` holds both).
+# acknowledgment. Of every text in this module and the template service, only
+# ``stale_template_message`` contains the stale-plan marker (``test_laser_nest_replacement`` holds
+# both); the refresh route's own stale 409 in ``work_order_templates.py`` carries it too, on purpose,
+# because the SPA offers the same reload for it.
 RUNS_STARTED_MARKER = "acknowledge_runs_started"
 STALE_TEMPLATE_MARKER = "was changed by someone else since you loaded it"
 

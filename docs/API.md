@@ -3525,13 +3525,17 @@ company-scoped.
 > `reason_code` and `change_notes` (required, same vocabulary and limits, except that with
 > `apply_revision_id` they default to the applied record's); `values` (same JSON object; overrides
 > what the applied record would set); `expected_plan_captured_at` (optional compare-and-swap). An
-> uploaded PDF is published exactly as on a work order (the next revision of a pure nest-drawing
-> history, else a standalone Rev `A` `drawing` with no work-order link; export control judged on the
+> uploaded PDF is published as on a work order, except that a template is no job: it is the next
+> revision of a pure nest-drawing history only when that history's head is filed under **no** work
+> order, else a standalone Rev `A` `drawing` with no work-order link; export control judged on the
 > template's source work order and part); an applied record contributes its new PDF and the **new**
 > values of the fields it changed — no new document is created. The old document is not revised
 > either way. An applied record must be **of this nest**, by the same rule that offered it (the
 > template nest's PDF is in the record's old PDF's revision history, or — when the record replaced a
-> nest with no PDF — the same CNC number), else **409**. The plan nest takes the values, the PDF and the next `revision`
+> nest with no PDF — the template nest's CNC number equals the record's `cnc_number_at_replacement`,
+> trimmed and case-insensitive; never the nest name, and a record with no CNC number matches
+> nothing), else **409**. A replacement that would change nothing — the same PDF and every nest
+> field already equal, e.g. the same record applied twice — is **409** and records nothing. The plan nest takes the values, the PDF and the next `revision`
 > label; its captured operation follows (the run count in `component_quantity`, a still-generated
 > description, the default name). A `template_nest` change record and a **required** `UPDATE` audit
 > row on `work_order_template` are written (plus the document's `CREATE` when a PDF was uploaded);
@@ -3546,7 +3550,7 @@ company-scoped.
 > |---|---|
 > | **403** | Any API token (`API_TOKEN_NEST_REPLACE`), before anything is read |
 > | **404** | The template is not live in this company; `nest_key` is not in its stored plan (`Nest not found in this template`); `apply_revision_id` is not this company's work-order nest change record |
-> | **409** | `expected_plan_captured_at` is stale — the template was refreshed, or a nest in it replaced, since it was read; the template has no stored plan to change or an unreadable one (refresh it first); the nest's PDF, or the applied record's PDF, is above the caller's document access level; `apply_revision_id` is a replacement of a different nest (`That work-order nest replacement is not of nest {label}: …`) |
+> | **409** | `expected_plan_captured_at` is stale — the template was refreshed, or a nest in it replaced, since it was read (`Template '{name}' was changed by someone else since you loaded it (refreshed, or a nest in it replaced). …`). It carries the stable marker `was changed by someone else since you loaded it` (`laser_nest_revision_service.STALE_TEMPLATE_MARKER`) — no other refusal of this verb does — so clients may match it to offer a reload; the rest of the wording may change. The refresh CAS 409 carries the same marker; the template has no stored plan to change or an unreadable one (refresh it first); the nest's PDF, or the applied record's PDF, is above the caller's document access level; `apply_revision_id` is a replacement of a different nest (`That work-order nest replacement is not of nest {label}: …`); the replacement would change nothing (`This template nest already matches that revision: the PDF and every nest field are the same, so there is nothing to change.`) |
 > | **422** | Both or neither of `file` / `apply_revision_id`; a bad `reason_code`, `change_notes` or `values` |
 >
 > **`plan_captured_at` now means "when the stored plan last changed"** (migration `138`). A capture
@@ -3726,7 +3730,7 @@ company-scoped.
 > | **409** | On `…/use`, there is no plan to build from (`plan.available = false`): a pre-`136` template whose source cannot be found, or a stored plan this version cannot read (the detail says to refresh it). A merely **soft-deleted** source is *not* this case and is used normally — see above |
 > | **409** | On `…/use`, `count > 1` on a **nest-bearing** template (the stored plan carries laser nests). A laser job's quantity **is** the sum of its nests' `planned_runs`, so five copies would be five work orders each claiming the same sheets. The message names the template and ends with the remedy that actually produces more parts: *"Create one draft and raise the nests' planned runs on it."* Judged from the stored plan — the same captured nests `plan.nest_count` counts — so the button's disclosure and the refusal cannot disagree |
 > | **409** | On `…/use`, every refusal the build half raises, untouched — a **retired produced part**, `PROCESS_SHEET_UNAVAILABLE` (structured `code`) for a process-sheet family with no released revision, and an `IntegrityError` on the generated data (whose detail gains the batch rollback sentence when `count > 1`) |
-> | **409** | On `…/refresh`, `expected_plan_captured_at` does not match the stored `plan_captured_at` (someone refreshed it, or replaced a nest in it, since) |
+> | **409** | On `…/refresh`, `expected_plan_captured_at` does not match the stored `plan_captured_at` (someone refreshed it, or replaced a nest in it, since): `Template '{name}' was changed by someone else since you loaded it …`, carrying the same stable marker as the nest replace's stale-plan 409 (`STALE_TEMPLATE_MARKER`) |
 > | **422** | On `…/use`, no positive quantity is resolvable from the request, the template's default, or the captured source quantity; `count` above **20**; `unit_numbers` whose length is not exactly `count`; or a non-blank unit number repeated **within** the request. On `…/refresh`, a `reason` over 500 characters |
 > | **503** | On `…/use`, the required audit row for a pre-`136` template's lazy plan capture could not be written; on `…/refresh`, the refresh's required audit row could not be written. Rolled back — nothing created, the template unchanged |
 >
@@ -5234,12 +5238,16 @@ environment variable or deployment configuration change is needed.
 >
 > - **The new PDF is published as a released `Document`.** When the nest's current PDF belongs to a
 >   pure nest-drawing history — every revision a `drawing` linked to no part and no vendor
->   (`is_nest_drawing_chain`) — it becomes the **next revision** of that history, chained onto its
+>   (`is_nest_drawing_chain`) — **and** that history's head is filed under no work order or under
+>   this job (the nest's laser work order or its production parent), it becomes the **next
+>   revision** of that history, chained onto its
 >   **head** (not onto the nest's own document, which another job's replacement of the same shared
 >   PDF may already have superseded), labelled with the next label after the head's that the history
 >   does not already hold, with `change_notes` as its revision notes and the head's type, title and
->   links. Otherwise — the nest had no PDF, its id no longer resolves, or the PDF is a controlled
->   document attached by reference (a part's drawing, a procedure, a vendor record) — it is a
+>   links. Otherwise — the nest had no PDF, its id no longer resolves, the PDF is a controlled
+>   document attached by reference (a part's drawing, a procedure, a vendor record), or it is a nest
+>   drawing filed under **another** job (a duplicated work order shares its source's PDF by
+>   reference; chaining would file this job's program as that job's document) — it is a
 >   **standalone Rev `A` `drawing`** linked to the laser work order and titled with the nest label:
 >   this verb never revises a controlled document. This is the same code as `POST /documents/upload`
 >   (`services/document_revision_service.py`), and the stored level only rises: at least the chain's
@@ -5260,7 +5268,10 @@ environment variable or deployment configuration change is needed.
 >   `UPDATE` on `laser_nest` carrying the old and new values, the reason, the changed fields, both
 >   document ids, whether the new PDF was chained (`new_document_chained`), the operation fields and
 >   work-order quantity it moved (`side_effects`) and the cut state. If either cannot be written nothing is saved (**503**) and the
->   uploaded bytes are removed.
+>   uploaded bytes are removed. A failure of the **commit itself** is different: the commit may have
+>   reached the database, so the stored bytes are **kept** (logged) rather than risk a released
+>   document with no file — an orphaned blob is recoverable, a committed document without its bytes
+>   is not.
 >
 > **Refusals.** Any API token is **403** `API_TOKEN_NEST_REPLACE` before anything is read (a
 > replacement is a person's judgment; the route is not an MCP tool either). Then, before anything is
@@ -5271,7 +5282,7 @@ environment variable or deployment configuration change is needed.
 > | **404** | `Laser nest not found` — not this company's live nest |
 > | **409** | The laser work order is COMPLETE, CLOSED or CANCELLED (`This laser work order is {status}; laser nest {label} can no longer be replaced. Open a new work order for the new program.`) |
 > | **409** | The nest's operation is COMPLETE (`Laser nest {label} is complete: it is the record of what was cut and cannot be replaced. Add a new nest for the new program instead.`) |
-> | **409** | The nest is **partly cut** and `acknowledge_runs_started` is not `true` (`Laser nest {label} has {done} of {planned} runs recorded (operation {status}). …`). Partly cut = runs recorded (the nest's `completed_runs` or its operation's good count), the operation IN_PROGRESS, or any recorded work (`operation_has_recorded_work`: good, scrap, a start or any labor) |
+> | **409** | The nest is **partly cut** and `acknowledge_runs_started` is not `true` (`Laser nest {label} has {done} of {planned} runs recorded (operation {status}). … Confirm with acknowledge_runs_started=true to replace it anyway.`). Of every refusal text, only this one contains the stable marker `acknowledge_runs_started` (`RUNS_STARTED_MARKER`), which clients may match to offer the confirmation; the rest of the wording may change. Partly cut = runs recorded (the nest's `completed_runs` or its operation's good count), the operation IN_PROGRESS, or any recorded work (`operation_has_recorded_work`: good, scrap, a start or any labor) |
 > | **409** | A `planned_runs` change that `PATCH /laser-nests/{id}` would refuse (the one shared helper, `laser_nest_service.assert_planned_runs_change_allowed`; its token **403** cannot arise here, since every token is already refused) |
 > | **409** | The nest's current PDF — or, when the new PDF is chained, the head of its history — is above the caller's document access level (`… so you cannot replace it. Ask someone who can open it to make the replacement.`) |
 > | **400** / **404** / **409** / **422** | The document upload's own refusals |
@@ -5287,7 +5298,8 @@ environment variable or deployment configuration change is needed.
 > `warnings`. `matching_templates` (`[{template_id, template_name, nest_key, nest_label}]`) lists the
 > live templates whose **stored** plan carries a nest whose `document_id` is anywhere in the old
 > PDF's revision history — or, when the nest had no PDF, the same CNC number (trimmed,
-> case-insensitive). Nothing is pushed to them: the app offers "also update template X?", which is
+> case-insensitive; never the nest name, so a nest with no PDF and no CNC number matches nothing).
+> Nothing is pushed to them: the app offers "also update template X?", which is
 > `POST /work-order-templates/{template_id}/nests/{nest_key}/replace` with `apply_revision_id` (see
 > Work Orders → "Work order templates"). `tie_review_needed` is `true` when material, thickness or
 > sheet size changed and the nest's operation has a material tie that is not cancelled; **the tie is
@@ -5296,7 +5308,9 @@ environment variable or deployment configuration change is needed.
 > **The change record (`LaserNestRevisionResponse`).** `id`, `subject_type` (`work_order_nest` or
 > `template_nest`), `laser_nest_id` / `work_order_id` / `work_order_number` (work-order nests),
 > `template_id` / `template_nest_key` (template nests), `nest_label` (CNC number, else nest name, at
-> replacement), `previous_revision_label`, `revision_label`, `reason_code`, `change_notes`,
+> replacement), `cnc_number_at_replacement` (the nest's CNC number before the change, `null` when it
+> had none; unlike `nest_label` it never falls back to the nest name — it is what a template apply
+> matches on), `previous_revision_label`, `revision_label`, `reason_code`, `change_notes`,
 > `changed_fields` (`{"field": {"old": x, "new": y}}` for every changed nest field, plus
 > `"document": {"old": {id, file_name, revision}, "new": {…}}`; an old id that no longer resolved is
 > kept there with `"missing": true`, and the `old_document_id` column is then null), `old_document_id` /

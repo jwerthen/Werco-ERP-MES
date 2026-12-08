@@ -299,7 +299,9 @@ normal API boot migration path. It adds `laser_nests.revision` (`String(10) NOT 
 `'A'`; no `UPDATE` is issued, so every existing nest reads `A`) under `SET LOCAL lock_timeout = '5s'`
 (a timeout leaves the database at `137`), and creates the tenant table `laser_nest_revisions` (RLS
 enabled, Supabase roles revoked) with PostgreSQL triggers that refuse `UPDATE`, `DELETE` and
-`TRUNCATE` on it. No environment variable, secret, cron or worker change. Deploy the API (runs the
+`TRUNCATE` on it. Its nullable `cnc_number_at_replacement` column (`String(100)`, no default, no
+backfill) is guarded on its own, so a database that ran an earlier build of `138` gains it on the
+next boot. No environment variable, secret, cron or worker change. Deploy the API (runs the
 migration) before the frontend.
 
 Rollback: keep the schema — from a checkout of this release run

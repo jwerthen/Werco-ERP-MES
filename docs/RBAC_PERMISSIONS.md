@@ -931,10 +931,12 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > published only as a nest's drawing, inside a required-audit replacement carrying a typed reason,
 > never as a free-standing upload, and attaching a PDF to a nest has always been the Supervisor's
 > (`attach-document`). It is the next revision only of a **pure nest-drawing history** (every
-> revision a `drawing` linked to no part and no vendor); when the nest's PDF is a controlled document
-> attached by reference — a part's drawing, a procedure, a vendor record — the replacement is a
-> standalone Rev A drawing instead, so **a Supervisor never revises a controlled document** through
-> this door. The upload's other rules still apply: the caller must be able to open the nest's current
+> revision a `drawing` linked to no part and no vendor) whose head is filed under no work order or
+> under the same job (the nest's laser work order or its production parent; for a template, under no
+> work order at all); when the nest's PDF is a controlled document attached by reference — a part's
+> drawing, a procedure, a vendor record — or a nest drawing filed under another job, the replacement
+> is a standalone Rev A drawing instead, so **a Supervisor never revises a controlled document, or
+> another job's drawing,** through this door. The upload's other rules still apply: the caller must be able to open the nest's current
 > PDF (and the head of its history, when chaining) — **409** otherwise — and the stored level never
 > falls below the old PDF's or its chain's. A Supervisor still cannot use `POST /documents/upload`
 > directly.
