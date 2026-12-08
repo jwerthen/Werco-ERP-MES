@@ -30,10 +30,16 @@ Risk is ONE server definition, judged on the PROMISE date (``must_ship_by`` when
 4. ``at_risk``      -- open (RELEASED / IN_PROGRESS / ON_HOLD), not late, and ON_HOLD or its
    planned end's company-local date is after the promise date;
 5. ``on_track``     -- everything else.
+
+The calendar DAY of every datetime the row carries (``planned_start_date`` ... ``actual_end_date``)
+is computed here too, by ``_local_day`` -- the one helper the risk rule's planned-end date comes
+from -- so the page draws a bar on exactly the day the risk rule judged, in the company's zone,
+rather than re-deriving a day in the browser.
 """
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -96,6 +102,15 @@ def _basis_value(work_order: WorkOrder, basis: str) -> Optional[date]:
     if basis == "ship":
         return work_order.must_ship_by
     return work_order.must_ship_by or work_order.due_date
+
+
+def _local_day(value: Optional[datetime], zone: ZoneInfo) -> Optional[date]:
+    """The company-local calendar day of a stored (naive-UTC) instant.
+
+    The ONE conversion both the ``at_risk`` rule and the row's ``*_date`` fields use, so the
+    day the page draws a bar on can never differ from the day the risk was judged on.
+    """
+    return to_local_date(value, zone)
 
 
 def _planned_window(work_order: WorkOrder, operations: List[WorkOrderOperation]) -> Tuple[Any, Any]:
@@ -233,11 +248,12 @@ def get_work_order_due_dates(
         promise = work_order.must_ship_by or work_order.due_date
         operations = active_work_order_operations(work_order)
         planned_start, planned_end = _planned_window(work_order, operations)
+        planned_end_date = _local_day(planned_end, zone)
         risk = classify_risk(
             work_order.status,
             is_late=is_late,
             promise_date=promise,
-            planned_end_local=to_local_date(planned_end, zone),
+            planned_end_local=planned_end_date,
         )
         counts[risk] += 1
         part = work_order.part
@@ -262,6 +278,10 @@ def get_work_order_due_dates(
                 "planned_end": planned_end,
                 "actual_start": work_order.actual_start,
                 "actual_end": work_order.actual_end,
+                "planned_start_date": _local_day(planned_start, zone),
+                "planned_end_date": planned_end_date,
+                "actual_start_date": _local_day(work_order.actual_start, zone),
+                "actual_end_date": _local_day(work_order.actual_end, zone),
                 "progress_percent": work_order_operation_progress(work_order)["operation_progress_percent"],
                 "current_operation": _current_operation(operations),
                 "risk": risk,

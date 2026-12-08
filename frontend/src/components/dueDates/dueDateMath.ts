@@ -8,10 +8,11 @@
  * and back through the `getUTC*` getters, which makes the arithmetic identical
  * in every viewer timezone and immune to DST (a day is always exactly one step).
  *
- * The one timezone-aware helper, `centralDay`, maps a UTC datetime (`planned_*`,
- * `actual_*`) onto its America/Chicago calendar day via `utils/centralTime.ts`.
+ * Nothing here converts a datetime to a day either: the timeline places bars by
+ * the server's company-local `planned_*_date` / `actual_*_date` fields, the same
+ * days the server's `at_risk` rule judged, so a company outside Central cannot
+ * see a bar land a day off from its risk class.
  */
-import { getCentralDateStamp } from '../../utils/centralTime';
 import type { DueDateRisk, WorkOrderDueDateRow } from '../../types/workOrderDueDates';
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -184,11 +185,9 @@ export function boardFetchRange(today: string): DateRange {
   return { start, end: addDays(start, BOARD_WEEKS * 7 - 1) };
 }
 
-/** Central calendar day of a UTC datetime, or null. */
-export function centralDay(datetime: string | null | undefined): string | null {
-  if (!datetime) return null;
-  const stamp = getCentralDateStamp(datetime);
-  return isIsoDate(stamp) ? stamp : null;
+/** A server calendar day, or null when absent or malformed. */
+function serverDay(date: string | null | undefined): string | null {
+  return isIsoDate(date) ? date : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +295,7 @@ export interface DaySpan {
 }
 
 export interface TimelineGeometry {
-  /** Unclipped bar dates (Central days), or null when the row has no planned/actual dates. */
+  /** Unclipped bar dates (company-local days from the server), or null when the row has no planned/actual dates. */
   barStart: string | null;
   barEnd: string | null;
   /** The bar clipped to the window; null when unscheduled or wholly outside it. */
@@ -316,16 +315,18 @@ function clip(start: number, end: number, size: number): DaySpan | null {
 
 /**
  * Where a row's bar, overrun and diamond sit in a window of day columns.
- * The bar runs from `actual_start ?? planned_start` to `actual_end ?? planned_end`
- * (Central days); a row with only one end is drawn as that single day.
+ * The bar runs from `actual_start_date ?? planned_start_date` to
+ * `actual_end_date ?? planned_end_date` — the server's company-local days, never
+ * a day re-derived from the datetimes here; a row with only one end is drawn as
+ * that single day.
  */
 export function timelineGeometry(row: WorkOrderDueDateRow, window: DateRange): TimelineGeometry {
   const size = daysBetween(window.start, window.end) + 1;
   const basisOffset = daysBetween(window.start, row.basis_date);
   const basisIndex = basisOffset >= 0 && basisOffset < size ? basisOffset : null;
 
-  let barStart = centralDay(row.actual_start ?? row.planned_start);
-  let barEnd = centralDay(row.actual_end ?? row.planned_end);
+  let barStart = serverDay(row.actual_start_date ?? row.planned_start_date);
+  let barEnd = serverDay(row.actual_end_date ?? row.planned_end_date);
   if (!barStart && !barEnd) {
     return { barStart: null, barEnd: null, bar: null, overrun: null, basisIndex, unscheduled: true };
   }

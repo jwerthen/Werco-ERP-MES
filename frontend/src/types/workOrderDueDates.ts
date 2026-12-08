@@ -6,8 +6,12 @@
  * `promise_date`, `basis_date`) are company-local calendar dates as plain
  * `YYYY-MM-DD`. Never pass them to `new Date(...)` (that is UTC midnight, the
  * previous evening in Central) — compare them as strings or through
- * `components/dueDates/dueDateMath.ts`. Datetimes (`planned_*`, `actual_*`)
- * are UTC with a trailing `Z`; render them through `utils/centralTime.ts`.
+ * `components/dueDates/dueDateMath.ts`. Datetimes (`planned_start`,
+ * `planned_end`, `actual_start`, `actual_end`) are UTC with a trailing `Z`;
+ * render them through `utils/centralTime.ts`. Their calendar DAYS come from the
+ * server as `planned_start_date` … `actual_end_date` (company-local, the same
+ * day the `at_risk` rule judged) — place anything on a day by those, never by
+ * re-deriving a day from the datetime in the browser.
  */
 
 /** Which date places a row: promise = `must_ship_by ?? due_date`, due = `due_date`, ship = `must_ship_by`. */
@@ -60,6 +64,14 @@ export interface WorkOrderDueDateRow {
   planned_end: string | null;
   actual_start: string | null;
   actual_end: string | null;
+  /** Company-local calendar day of `planned_start`, `YYYY-MM-DD`. */
+  planned_start_date: string | null;
+  /** Company-local calendar day of `planned_end` — the day the `at_risk` rule compares to the promise date. */
+  planned_end_date: string | null;
+  /** Company-local calendar day of `actual_start`. */
+  actual_start_date: string | null;
+  /** Company-local calendar day of `actual_end`. */
+  actual_end_date: string | null;
   progress_percent: number;
   current_operation: WorkOrderDueDateOperation | null;
   risk: DueDateRisk;

@@ -5,7 +5,6 @@ import {
   boardColumns,
   boardFetchRange,
   bucketBoardRows,
-  centralDay,
   dayOfWeek,
   daysBetween,
   daysInRange,
@@ -186,11 +185,36 @@ describe('due board bucketing', () => {
 describe('timeline geometry', () => {
   const december = { start: '2026-12-01', end: '2026-12-31' };
 
-  it('maps UTC datetimes onto their Central calendar day', () => {
-    // 03:00Z on Dec 2 is 9 PM on Dec 1 in Chicago (CST, UTC−6).
-    expect(centralDay('2026-12-02T03:00:00Z')).toBe('2026-12-01');
-    expect(centralDay('2026-07-02T04:30:00Z')).toBe('2026-07-01'); // CDT, UTC−5
-    expect(centralDay(null)).toBeNull();
+  it("places the bar by the server's company-local days, never the datetime's Central day", () => {
+    // A Tokyo company: 00:30Z on Dec 11 is Dec 11 in Tokyo (09:30 JST) but Dec 10 in Chicago.
+    // The server judged the row at_risk against a Dec 10 promise on its Dec 11 planned end;
+    // the bar must end on Dec 11 too, so the overrun stripe is there.
+    const row = makeDueDateRow({
+      id: 9,
+      risk: 'at_risk',
+      basis_date: '2026-12-10',
+      planned_start: '2026-12-07T16:00:00Z',
+      planned_end: '2026-12-11T00:30:00Z',
+      planned_start_date: '2026-12-08',
+      planned_end_date: '2026-12-11',
+    });
+    const geometry = timelineGeometry(row, december);
+    expect(geometry.barStart).toBe('2026-12-08');
+    expect(geometry.barEnd).toBe('2026-12-11');
+    expect(geometry.bar).toEqual({ startIndex: 7, endIndex: 10 });
+    expect(geometry.overrun).toEqual({ startIndex: 10, endIndex: 10 });
+  });
+
+  it('prefers the actual days over the planned days', () => {
+    const row = makeDueDateRow({
+      id: 10,
+      basis_date: '2026-12-10',
+      planned_start_date: '2026-12-01',
+      planned_end_date: '2026-12-20',
+      actual_start_date: '2026-12-03',
+      actual_end_date: '2026-12-09',
+    });
+    expect(timelineGeometry(row, december).bar).toEqual({ startIndex: 2, endIndex: 8 });
   });
 
   it('places the bar, the diamond and the striped overrun past the basis date', () => {

@@ -4378,6 +4378,10 @@ window by a later `due_date`; it is carried over by rule (a).
       "planned_end": "2026-12-08T22:00:00Z",
       "actual_start": "2026-12-02T14:05:00Z",
       "actual_end": null,
+      "planned_start_date": "2026-12-02",
+      "planned_end_date": "2026-12-08",
+      "actual_start_date": "2026-12-02",
+      "actual_end_date": null,
       "progress_percent": 80.0,
       "current_operation": {"operation_number": "40", "name": "Machine", "work_center_name": "Machining"},
       "risk": "on_track",
@@ -4389,11 +4393,19 @@ window by a later `due_date`; it is carried over by rule (a).
 ```
 
 - `today`, `start`, `end`, `due_date`, `must_ship_by`, `promise_date`, `basis_date` are plain
-  `YYYY-MM-DD` calendar dates (compare them as dates, not as UTC midnights); the `planned_*` /
-  `actual_*` datetimes are UTC with a trailing `Z`.
+  `YYYY-MM-DD` calendar dates (compare them as dates, not as UTC midnights), as are the four
+  `*_date` fields below; the `planned_start` / `planned_end` / `actual_start` / `actual_end`
+  datetimes are UTC with a trailing `Z`.
 - `promise_date` is `must_ship_by`, else `due_date`; `basis_date` is the date that placed the row.
 - `planned_start` / `planned_end` are the work order's `scheduled_start` / `scheduled_end`; when one
   is null, the earliest operation `scheduled_start` / latest operation `scheduled_end`; else null.
+- `planned_start_date` / `planned_end_date` / `actual_start_date` / `actual_end_date` are the
+  **company-local calendar days** (`YYYY-MM-DD`, in the company's configured time zone, Central when
+  unset) of the matching datetimes, null when the datetime is. `planned_end_date` is exactly the date
+  the `at_risk` rule compares to the promise date — one server helper computes both — so a client
+  places anything on a day by these fields and never re-derives a day from the datetime in its own
+  zone. (The Due Dates timeline draws its bars and overrun stripes from them; for a company outside
+  Central a Central re-derivation could put a bar's end a day off from the risk the server reported.)
 - `progress_percent` is the operation-progress figure the work-order reads carry.
 - `current_operation` is the lowest-sequence operation that is not COMPLETE, with its work center's
   name; null when none remains. This and the planned-date fallback skip SKIPPED steps and cancelled

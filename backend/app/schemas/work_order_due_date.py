@@ -2,7 +2,10 @@
 
 Date-only fields (``today``, ``due_date``, ``promise_date``, ``basis_date`` ...) are plain
 ``YYYY-MM-DD`` calendar dates in the company's time zone; datetimes serialize as UTC with a
-trailing ``Z`` through ``UTCModel``.
+trailing ``Z`` through ``UTCModel``. ``planned_start_date`` / ``planned_end_date`` /
+``actual_start_date`` / ``actual_end_date`` are the company-local calendar days of the matching
+datetimes -- computed by the same helper the ``at_risk`` rule uses, so a client places a bar on
+these and never re-derives a day from the datetime in its own zone.
 """
 
 from datetime import date, datetime
@@ -53,6 +56,10 @@ class DueDateRow(UTCModel):
     planned_end: Optional[datetime] = None
     actual_start: Optional[datetime] = None
     actual_end: Optional[datetime] = None
+    planned_start_date: Optional[date] = None
+    planned_end_date: Optional[date] = None
+    actual_start_date: Optional[date] = None
+    actual_end_date: Optional[date] = None
     progress_percent: float = 0.0
     current_operation: Optional[DueDateCurrentOperation] = None
     risk: DueDateRisk

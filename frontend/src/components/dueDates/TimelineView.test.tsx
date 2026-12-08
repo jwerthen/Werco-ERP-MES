@@ -60,6 +60,37 @@ describe('TimelineView', () => {
     expect(within(row).getByText(/promise date Dec 8, runs 3 days past promise date/)).toBeInTheDocument();
   });
 
+  it("draws the overrun on the server's company-local day, not the datetime's Central day", () => {
+    // A Tokyo company: 00:30Z on Dec 11 is Dec 11 there but Dec 10 in Chicago. The server
+    // called the row at_risk on its Dec 11 planned end; the stripe must agree.
+    const row = makeDueDateRow({
+      id: 7101,
+      risk: 'at_risk',
+      basis_date: '2026-12-10',
+      planned_start: '2026-12-07T16:00:00Z',
+      planned_end: '2026-12-11T00:30:00Z',
+      planned_start_date: '2026-12-08',
+      planned_end_date: '2026-12-11',
+    });
+    render(
+      <MemoryRouter>
+        <TimelineView
+          data={makeDueDatesResponse([row], { start: december.start, end: december.end })}
+          window={december}
+          grouping="none"
+          onGroupingChange={() => {}}
+        />
+      </MemoryRouter>
+    );
+    const line = within(screen.getByTestId('timeline-row-7101'));
+    expect(line.getByTestId('timeline-bar')).toHaveStyle({
+      left: `${7 * DAY_WIDTH + 2}px`,
+      width: `${4 * DAY_WIDTH - 4}px`,
+    });
+    expect(line.getByTestId('timeline-overrun')).toHaveStyle({ left: `${10 * DAY_WIDTH}px` });
+    expect(line.getByText(/runs 1 day past promise date/)).toBeInTheDocument();
+  });
+
   it('names the basis in the screen-reader overrun text', () => {
     const row = makeDueDateRow({
       id: 7001,

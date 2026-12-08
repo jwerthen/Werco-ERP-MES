@@ -3,7 +3,13 @@
  * `GET /work-orders/due-dates` (types/workOrderDueDates.ts).
  *
  * "Today" is Tuesday 2026-12-08; the week runs Monday Dec 7 – Sunday Dec 13.
+ *
+ * The fixture company is on Central time: unless a test passes them explicitly,
+ * `planned_start_date` … `actual_end_date` are derived from the matching
+ * datetimes on the America/Chicago calendar, as the server would for a Central
+ * company. Pass them explicitly to model a company in another zone.
  */
+import { getCentralDateStamp } from '../utils/centralTime';
 import type {
   WorkOrderDueDateCounts,
   WorkOrderDueDateRow,
@@ -12,9 +18,12 @@ import type {
 
 export const FIXTURE_TODAY = '2026-12-08';
 
+/** The server's company-local day of a datetime, for a Central company. */
+const centralServerDay = (datetime: string | null): string | null => (datetime ? getCentralDateStamp(datetime) : null);
+
 export function makeDueDateRow(overrides: Partial<WorkOrderDueDateRow> & { id: number }): WorkOrderDueDateRow {
   const basis = overrides.basis_date ?? FIXTURE_TODAY;
-  return {
+  const row: WorkOrderDueDateRow = {
     work_order_number: `WO-${overrides.id}`,
     unit_number: null,
     customer_name: 'Acme Aerospace',
@@ -33,12 +42,24 @@ export function makeDueDateRow(overrides: Partial<WorkOrderDueDateRow> & { id: n
     planned_end: null,
     actual_start: null,
     actual_end: null,
+    planned_start_date: null,
+    planned_end_date: null,
+    actual_start_date: null,
+    actual_end_date: null,
     progress_percent: 0,
     current_operation: { operation_number: '40', name: 'Machine', work_center_name: 'Machining' },
     risk: 'on_track',
     days_late: 0,
     is_overdue_carryover: false,
     ...overrides,
+  };
+  return {
+    ...row,
+    planned_start_date:
+      'planned_start_date' in overrides ? row.planned_start_date : centralServerDay(row.planned_start),
+    planned_end_date: 'planned_end_date' in overrides ? row.planned_end_date : centralServerDay(row.planned_end),
+    actual_start_date: 'actual_start_date' in overrides ? row.actual_start_date : centralServerDay(row.actual_start),
+    actual_end_date: 'actual_end_date' in overrides ? row.actual_end_date : centralServerDay(row.actual_end),
   };
 }
 

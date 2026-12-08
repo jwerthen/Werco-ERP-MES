@@ -141,6 +141,49 @@ def test_planned_end_on_the_promise_day_is_on_track(db_session, test_part):
     assert [row["risk"] for row in result["rows"]] == ["on_track"]
 
 
+def test_row_calendar_days_use_the_company_zone_the_risk_rule_uses(
+    client, db_session, admin_headers, test_part, frozen_today
+):
+    """A company outside Central: the row's ``*_date`` fields and the at_risk rule agree.
+
+    2026-09-11 00:30 UTC is already Sep 11 in Tokyo (09:30 JST) but still Sep 10 in Chicago, so
+    a client that re-derived the day in Central would draw the bar on the promise day and show no
+    overrun for a row the server calls at_risk.
+    """
+    company = db_session.get(Company, test_part.company_id)
+    company.timezone = "Asia/Tokyo"
+    add(
+        db_session,
+        test_part,
+        "DD-TOKYO",
+        due_date=date(2026, 9, 10),
+        scheduled_start=datetime(2026, 9, 7, 16, 0),  # 2026-09-08 01:00 JST
+        scheduled_end=datetime(2026, 9, 11, 0, 30),  # 2026-09-11 09:30 JST
+        actual_start=datetime(2026, 9, 7, 14, 59),  # 2026-09-07 23:59 JST
+    )
+    db_session.commit()
+
+    row = by_number(fetch(client, admin_headers))["DD-TOKYO"]
+    assert row["planned_end"] == "2026-09-11T00:30:00Z"  # the datetime itself is unchanged
+    assert row["planned_end_date"] == "2026-09-11"
+    assert row["planned_start_date"] == "2026-09-08"
+    assert row["actual_start_date"] == "2026-09-07"
+    assert row["actual_end_date"] is None
+    assert row["risk"] == "at_risk"
+
+
+def test_row_calendar_days_default_to_central(db_session, test_part):
+    # 2026-09-11 04:30 UTC is still 2026-09-10 (23:30 CDT) on an unconfigured company's clock.
+    add(db_session, test_part, "DD-CENTRAL", due_date=date(2026, 9, 10), scheduled_end=datetime(2026, 9, 11, 4, 30))
+    db_session.commit()
+    result = service.get_work_order_due_dates(db_session, test_part.company_id, start=START, end=END, today=TODAY)
+    (row,) = result["rows"]
+    assert row["planned_end_date"] == date(2026, 9, 10)
+    assert row["planned_start_date"] is None
+    assert row["actual_start_date"] is None and row["actual_end_date"] is None
+    assert row["risk"] == "on_track"
+
+
 def test_late_agrees_with_late_work_order_clause(db_session, test_part):
     cases = [
         ("L-DUE-PAST", WorkOrderStatus.RELEASED, {"due_date": TODAY - timedelta(days=1)}),
