@@ -7,26 +7,41 @@ fit the ``/work-orders`` prefix, so they live under their own ``/laser-nests``
 mount (see ``app/api/router.py``).
 """
 
+import json
+import logging
 import os
 import tempfile
 from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy.orm import Session, joinedload
 
+from app.api.audit_guard import required_audit
 from app.api.date_window import LOCAL_DATE_FROM_DESCRIPTION, LOCAL_DATE_TO_DESCRIPTION, company_date_window
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
-from app.core.credentials import is_api_token_credential
-from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
+from app.core.credentials import API_TOKEN_NEST_REPLACE, is_api_token_credential
+from app.core.upload_limits import (
+    ensure_upload_within_limit,
+    read_upload_within_limit,
+    read_upload_within_limit_sync,
+)
 from app.db.database import get_db
 from app.db.tenant_filter import tenant_query
 from app.models.document import Document
 from app.models.laser_nest import LaserNest
 from app.models.user import User, UserRole
-from app.models.work_order import OperationStatus, WorkOrder
+from app.models.work_order import WorkOrder
+from app.schemas.laser_nest_revision import (
+    LaserNestReplaceResponse,
+    LaserNestReplaceValues,
+    LaserNestRevisionListResponse,
+    LaserNestRevisionResponse,
+    MatchingTemplateNest,
+)
 from app.schemas.untied_nests import (
     NestTieCoverageResponse,
     UntiedNestListResponse,
@@ -44,19 +59,23 @@ from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import can_view_document, visible_document_or_404
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
 from app.services.laser_nest_restore_service import restore_laser_nest
+from app.services.laser_nest_revision_service import (
+    REQUIRED_AUDIT_DETAIL,
+    DocumentStorage,
+    UploadedPdf,
+    company_revisions,
+    nest_revisions,
+    replace_work_order_nest,
+    serialize_revisions,
+)
 from app.services.laser_nest_service import (
+    assert_planned_runs_change_allowed,
     manual_nest_response_dict,
     read_extracted_planned_runs,
     soft_delete_laser_nest,
     sync_laser_nest_to_operation,
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
-from app.services.operation_action_gates import (
-    API_TOKEN_COUNT_JUDGMENT,
-    nest_planned_runs_raise_message,
-    operation_has_recorded_work,
-    operation_label,
-)
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.untied_nest_service import (
     DEFAULT_COVERAGE_MONTHS,
@@ -70,9 +89,9 @@ from app.services.untied_nest_service import (
     untied_sheet_report,
     work_order_nest_tie_summary,
 )
-from app.services.work_order_state_service import TERMINAL_WO_STATUSES
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # RBAC: mutating laser-nest actions are limited to the same trio that may create
 # them. The inline PDF preview (GET .../document) is intentionally readable by
@@ -206,9 +225,152 @@ def get_work_order_nest_tie_summary(
     return work_order_nest_tie_summary(db, company_id, work_order)
 
 
+# --------------------------------------------------------------------------- #
+# Nest replacement (migration 138): shared upload helpers + the company log.
+# --------------------------------------------------------------------------- #
+
+# Who may read the company-wide replacement log: the office roles that plan, run and
+# answer for the laser work. One nest's own history (``GET /{id}/revisions``) is open to
+# any signed-in user, like the nest PDF itself.
+_NEST_REVISION_LOG_ROLES = require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR, UserRole.QUALITY])
+NEST_REVISION_LOG_MAX_LIMIT = 200
+
+
+def refuse_api_token_nest_replace(user: User) -> None:
+    """403 for every API token, before anything is read: a nest replacement is a person's judgment."""
+    if is_api_token_credential(user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_REPLACE)
+
+
+def read_replacement_pdf(file: UploadFile) -> UploadedPdf:
+    """The replacement nest PDF, checked (PDF only, 50 MB cap, not empty) and read.
+
+    The size is judged before the body is read (413), with the same cap as
+    ``POST /laser-nests/extract`` -- the planner usually runs that on the same file first.
+    Synchronous: both replace routes are plain ``def`` routes (FastAPI runs them in its
+    threadpool, like every other sync route), and Starlette has already spooled the part, so
+    this is a bounded read of a local temporary file.
+    """
+    file_name = (file.filename or "").strip() or "nest.pdf"
+    is_pdf = file.content_type == "application/pdf" or file_name.lower().endswith(".pdf")
+    if not is_pdf:
+        raise HTTPException(status_code=400, detail="The replacement nest must be a PDF")
+    ensure_upload_within_limit(file, LASER_NEST_EXTRACT_MAX_BYTES)
+    content = read_upload_within_limit_sync(file, LASER_NEST_EXTRACT_MAX_BYTES)
+    if not content:
+        raise HTTPException(status_code=400, detail="The replacement nest PDF is empty")
+    return UploadedPdf(content=content, file_name=file_name, mime_type="application/pdf")
+
+
+def parse_replace_values(raw: Optional[str]) -> LaserNestReplaceValues:
+    """The ``values`` form field (a JSON object) as ``LaserNestReplaceValues``; 422 when malformed."""
+    if raw is None or not raw.strip():
+        return LaserNestReplaceValues()
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="values must be a JSON object") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=422, detail="values must be a JSON object")
+    try:
+        return LaserNestReplaceValues.model_validate(data)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in error.get('loc', ())) or 'values'}: {error.get('msg')}"
+            for error in exc.errors()
+        )
+        raise HTTPException(status_code=422, detail=f"values: {problems}") from exc
+
+
+def nest_replace_storage() -> DocumentStorage:
+    """The document upload route's storage seam (read at call time, so its test patches apply)."""
+    from app.api.endpoints import documents as documents_endpoint
+
+    return DocumentStorage(backend=documents_endpoint.get_storage(), local_dir=documents_endpoint.UPLOAD_DIR)
+
+
+def discard_unpublished_bytes(storage: DocumentStorage) -> None:
+    """Remove every blob a refused replacement stored. Earlier revisions are never touched.
+
+    Only for a failure BEFORE the commit was attempted (:func:`commit_replacement`): once COMMIT
+    has been sent, a failure is ambiguous -- the document row may be committed -- and deleting its
+    bytes could leave a released document with no file.
+    """
+    for ref in storage.stored_refs:
+        try:
+            storage.backend.delete(ref)
+        except Exception:  # noqa: BLE001 - best-effort compensation, never masks the real error
+            logger.error("Could not remove an unpublished nest replacement upload")
+    storage.stored_refs.clear()
+
+
+def commit_replacement(db: Session, storage: DocumentStorage) -> None:
+    """Commit a replacement. A failure here is AMBIGUOUS (the commit may have reached the database),
+    so the stored bytes are kept, never discarded: an orphaned blob is recoverable, a committed
+    document without its file is not."""
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        if storage.stored_refs:
+            logger.error(
+                "A nest replacement commit failed after its PDF was stored; the stored file was kept because "
+                "the commit may have completed"
+            )
+        raise
+
+
+@router.get("/revisions", response_model=LaserNestRevisionListResponse)
+def list_laser_nest_revisions(
+    work_order_id: Optional[int] = Query(None, description="Only replacements of nests on this laser work order"),
+    template_id: Optional[int] = Query(None, description="Only replacements of nests inside this template"),
+    cnc_number: Optional[str] = Query(
+        None, max_length=100, description="Substring of the nest label (CNC number, else nest name)"
+    ),
+    limit: int = Query(50, ge=1, le=NEST_REVISION_LOG_MAX_LIMIT),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_REVISION_LOG_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """The company's laser nest change log: every replacement, work-order and template, newest first.
+
+    Each row records the reason (category + notes), every changed field (old and new), the old
+    and new PDF, and -- for a work-order nest -- the runs done, planned runs and operation
+    status when it was replaced. A PDF the caller may not open is shown as null. Pure read.
+
+    Declared as a static ``/revisions`` GET so it is matched ahead of the ``/{laser_nest_id}`` routes.
+    """
+    rows, total = company_revisions(
+        db,
+        company_id,
+        work_order_id=work_order_id,
+        template_id=template_id,
+        cnc_number=cnc_number,
+        limit=limit,
+        offset=offset,
+    )
+    return LaserNestRevisionListResponse(
+        revisions=[LaserNestRevisionResponse(**row) for row in serialize_revisions(db, company_id, current_user, rows)],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.post("/extract", response_model=LaserNestPdfExtractionResponse)
 async def extract_laser_nest_from_pdf(
     file: UploadFile = File(...),
+    filename_is_cnc_hint: bool = Form(
+        True,
+        description=(
+            "Whether the file name may be read as the CNC number. True (the default) lets the reader "
+            "use it as a hint and fall back to the file-name stem when the sheet shows none. False "
+            "takes the CNC number from the sheet only and leaves it null when the sheet shows none; "
+            "the nest-replace dialog sends False, because a replacement PDF's name often carries a "
+            "revision suffix."
+        ),
+    ),
     current_user: User = Depends(_NEST_WRITE_ROLES),
     company_id: int = Depends(get_current_company_id),
 ):
@@ -249,7 +411,13 @@ async def extract_laser_nest_from_pdf(
             # the finally cleanup and never leaks the temp file.
             temp_path = temp.name
             temp.write(content)
-        result = await run_in_threadpool(extract_nest_fields_from_pdf, temp_path, file_name, company_id)
+        result = await run_in_threadpool(
+            extract_nest_fields_from_pdf,
+            temp_path,
+            file_name,
+            company_id,
+            filename_is_cnc_hint=filename_is_cnc_hint,
+        )
     finally:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
@@ -341,40 +509,11 @@ def update_laser_nest(
     planned_runs_changed = "planned_runs" in fields and fields["planned_runs"] != nest.planned_runs
 
     # Owner ruling 1 (the same rule PUT /work-orders/{id} applies to raising quantity_ordered
-    # after a stage completed): judged before the first write, so a refusal leaves the nest,
-    # its operation and the work order's derived quantity untouched.
-    if (
-        planned_runs_changed
-        and fields["planned_runs"] is not None
-        and float(fields["planned_runs"]) > float(nest.planned_runs or 0)
-    ):
-        operation = nest.operation
-        laser_work_order = operation.work_order if operation is not None else None
-        nest_label = operation_label(operation) if operation is not None else (nest.cnc_number or nest.nest_name)
-        if laser_work_order is not None and laser_work_order.status in TERMINAL_WO_STATUSES:
-            status_value = getattr(laser_work_order.status, "value", laser_work_order.status)
-            raise HTTPException(
-                status_code=409,
-                detail=nest_planned_runs_raise_message(nest_label, float(nest.planned_runs or 0), str(status_value)),
-            )
-        if operation is not None and operation.status == OperationStatus.COMPLETE:
-            raise HTTPException(
-                status_code=409,
-                detail=nest_planned_runs_raise_message(nest_label, float(nest.planned_runs or 0), None),
-            )
-
-    # This PR's credential rule (the per-nest twin of PUT /work-orders/{id}'s token refusal on
-    # lowering quantity_ordered): lowering a nest's runs once work was recorded on it decides
-    # the missing runs were never started, and the next read can complete the nest -- and the
-    # laser job -- at what was recorded. A person makes that call, not a standing API token.
-    if (
-        planned_runs_changed
-        and fields["planned_runs"] is not None
-        and float(fields["planned_runs"]) < float(nest.planned_runs or 0)
-        and is_api_token_credential(current_user)
-        and operation_has_recorded_work(db, nest.operation, company_id)
-    ):
-        raise HTTPException(status_code=403, detail=API_TOKEN_COUNT_JUDGMENT)
+    # after a stage completed) and this PR's credential rule on lowering, judged before the
+    # first write so a refusal leaves the nest, its operation and the work order's derived
+    # quantity untouched. ONE implementation, shared with the replace verb.
+    if planned_runs_changed:
+        assert_planned_runs_change_allowed(db, nest, fields["planned_runs"], user=current_user, company_id=company_id)
 
     if "cnc_number" in fields:
         cnc = (fields["cnc_number"] or "").strip()
@@ -583,3 +722,114 @@ def delete_laser_nest(
     )
     db.commit()
     return {"message": "Laser nest deleted", "id": laser_nest_id}
+
+
+@router.get("/{laser_nest_id}/revisions", response_model=LaserNestRevisionListResponse)
+def get_laser_nest_revisions(
+    laser_nest_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """One laser nest's replacement history, newest first. Readable by any signed-in user.
+
+    The history outlives the nest: it still reads after the nest was removed or a package
+    re-import replaced it. 404 when this company has neither the nest nor any record of it. A
+    PDF the caller may not open is shown as null (id and file name). Pure read.
+    """
+    rows = nest_revisions(db, laser_nest_id, company_id)
+    return LaserNestRevisionListResponse(
+        revisions=[LaserNestRevisionResponse(**row) for row in serialize_revisions(db, company_id, current_user, rows)],
+        total=len(rows),
+        limit=len(rows),
+        offset=0,
+    )
+
+
+@router.post("/{laser_nest_id}/replace", response_model=LaserNestReplaceResponse)
+def replace_laser_nest(
+    laser_nest_id: int,
+    file: UploadFile = File(..., description="The new nest PDF (50 MB max)."),
+    reason_code: str = Form(
+        ...,
+        description="program_optimized, material_change, part_change, customer_revision, error_correction or other.",
+    ),
+    change_notes: str = Form(..., description="What changed and why (required, 2000 characters max)."),
+    acknowledge_runs_started: bool = Form(
+        False, description="Required (true) when the nest already has runs recorded or its operation was started."
+    ),
+    values: Optional[str] = Form(
+        None,
+        description="JSON object of the nest fields that change: cnc_number, nest_name, planned_runs, material, "
+        "thickness, sheet_size. An absent key is unchanged; null or '' clears a nullable one.",
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Replace a laser nest with a new nest PDF, recording what changed and why (Admin/Manager/Supervisor).
+
+    When the nest's current PDF is a nest drawing (a drawing linked to no part and no vendor)
+    filed under no work order or under this job (the laser work order or its parent), the new
+    PDF is stored as its NEXT REVISION (chained onto the newest revision of that drawing, with
+    the change notes as its revision notes). Otherwise -- no PDF, a controlled document such as
+    a part drawing, or a drawing filed under another job (a duplicate shares its source's PDF)
+    -- it is stored as a new standalone Rev A drawing on the laser work order. The old PDF is left
+    exactly as it is: other jobs and templates may still use it. The nest takes the changed
+    fields and its revision label advances (A -> B -> ...), and a ``laser_nest_revisions`` row
+    records the reason, every changed field, both PDFs and how far the nest had been cut.
+
+    Refused, before anything is written: **409** when the laser work order is finished, when the
+    nest is complete, when it is partly cut and ``acknowledge_runs_started`` is not true, when a
+    planned-runs change breaks the rules ``PATCH /laser-nests/{id}`` applies, or when its current
+    PDF is above your document access level; **403** for any API token (a replacement is a
+    person's judgment). A changed sheet with a material tie on the nest's operation sets
+    ``tie_review_needed`` -- the tie itself is never changed. ``matching_templates`` lists the
+    templates holding the same nest, to offer "also update template X?" through
+    ``POST /work-order-templates/{template_id}/nests/{nest_key}/replace`` with
+    ``apply_revision_id``. The audit record is required: if it cannot be written nothing is
+    saved (503).
+    """
+    refuse_api_token_nest_replace(current_user)
+    upload = read_replacement_pdf(file)
+    parsed_values = parse_replace_values(values)
+    storage = nest_replace_storage()
+    try:
+        with required_audit(db, REQUIRED_AUDIT_DETAIL):
+            result = replace_work_order_nest(
+                db,
+                nest_id=laser_nest_id,
+                company_id=company_id,
+                user=current_user,
+                audit=audit,
+                upload=upload,
+                reason_code=reason_code,
+                change_notes=change_notes,
+                acknowledge_runs_started=acknowledge_runs_started,
+                values=parsed_values,
+                storage=storage,
+            )
+    except Exception:
+        db.rollback()
+        discard_unpublished_bytes(storage)
+        raise
+    commit_replacement(db, storage)
+
+    nest = _load_nest(db, laser_nest_id, company_id)
+    revision_row = serialize_revisions(db, company_id, current_user, [result.revision])[0]
+    return LaserNestReplaceResponse(
+        nest=LaserNestManualResponse(**manual_nest_response_dict(nest, current_user)),
+        revision=LaserNestRevisionResponse(**revision_row),
+        matching_templates=[
+            MatchingTemplateNest(
+                template_id=match.template_id,
+                template_name=match.template_name,
+                nest_key=match.nest_key,
+                nest_label=match.nest_label,
+            )
+            for match in result.matching_templates
+        ],
+        tie_review_needed=result.tie_review_needed,
+        warnings=result.warnings,
+    )

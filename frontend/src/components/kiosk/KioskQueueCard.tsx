@@ -3,6 +3,7 @@ import { ArrowUpIcon, ArrowUpRightIcon, PauseIcon } from '@heroicons/react/24/ou
 import { formatCentralDate, isDateBeforeTodayInCentral, isDateTodayInCentral } from '../../utils/centralTime';
 import { startBlockedLabel } from '../../utils/startBlock';
 import { UnitBadge } from '../ui';
+import NestRevisionChip from '../laser/NestRevisionChip';
 import { KioskQueueItem, formatOperationLabel, formatStepsChip, operationNumberText } from './kioskConstants';
 
 /**
@@ -263,6 +264,8 @@ export default function KioskQueueCard({
             {nest.material ? ` · ${nest.material}` : ''}
             {nest.thickness ? ` · ${nest.thickness}` : ''}
           </span>
+          {/* Only a replaced nest (Rev B, C, ...) shows it; an unrevised nest renders as before. */}
+          <NestRevisionChip revision={nest.revision} />
           <div className="flex-1" />
           {nest.has_document &&
             (onOpenPdf ? (

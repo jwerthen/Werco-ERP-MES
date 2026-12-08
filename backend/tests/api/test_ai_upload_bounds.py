@@ -214,7 +214,7 @@ def test_laser_extract_accepts_a_pdf_past_the_native_cap_so_the_text_fallback_st
 
     seen: dict = {}
 
-    def _fake_extract(pdf_path, file_name, company_id=None):
+    def _fake_extract(pdf_path, file_name, company_id=None, **_kwargs):
         seen["bytes"] = os.path.getsize(pdf_path)
         return {"cnc_number": "05749", "source": "ai", "extraction_confidence": "low", "warning": None, "passes": 1}
 

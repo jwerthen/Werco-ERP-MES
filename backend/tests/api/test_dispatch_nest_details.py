@@ -239,6 +239,8 @@ class TestBoardRowCarriesNestDetails:
             "planned_runs": 5,
             "completed_runs": 2.0,
             "remaining_runs": 3.0,
+            # The nest's revision label (migration 138); every nest starts at A.
+            "revision": "A",
         }
 
     def test_non_laser_operation_row_carries_null(self, client: TestClient, db_session: Session):

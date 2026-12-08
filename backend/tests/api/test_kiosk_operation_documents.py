@@ -230,6 +230,8 @@ class TestOperationDocumentsDiscovery:
             "laser_nest_id": nest.id,
             "nest_name": nest.nest_name,
             "cnc_number": nest.cnc_number,
+            # The nest's revision label (migration 138); every nest starts at A.
+            "revision": "A",
             "document_id": nest_doc.id,
             "file_name": nest_doc.file_name,
         }

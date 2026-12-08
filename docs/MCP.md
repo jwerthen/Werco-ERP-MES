@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **804 tools** — 16 hand-written *convenience* tools plus
-**788 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **807 tools** — 16 hand-written *convenience* tools plus
+**791 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -238,6 +238,15 @@ promise / due / ship date with a server-computed risk class, a pure read that ne
 added. No existing name shifted: 16 convenience + **788** generated, 17 shadowed, one more than the
 787 above. It is a read, so the read-only catalog is 8 convenience + **315** generated. It is not on
 the AI-external allowlist. See [API.md → Work Orders](API.md#work-orders) → "Due dates".
+
+**Re-checked again on 2026-12-08 after laser nest replacement** (migration 138): three change-record
+reads were added as tools — `list_laser_nest_revisions` (`GET /laser-nests/revisions`),
+`get_laser_nest_revisions` (`GET /laser-nests/{laser_nest_id}/revisions`) and
+`list_work_order_template_nests` (`GET /work-order-templates/{template_id}/nests`) — and the two
+replace writes joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_REPLACE_OPERATIONS`). No
+existing name shifted: 16 convenience + **791** generated, 17 shadowed, three more than the 788
+above. The three new tools are reads, so the read-only catalog is 8 convenience + **318** generated.
+None is on the AI-external allowlist. See [API.md → Laser Nests](API.md#laser-nests).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -968,7 +977,7 @@ minus two further, named sets:
   They are listed **by name** rather than skipped silently, so a new route that forgets its
   `security` dependency — even under a tag that already has tools — fails the coverage guard
   (`catalog.unaccounted_operations`, §14) until it is either secured or named there.
-- **`EXCLUDED_OPERATIONS`** — thirty-nine operations, none with a convenience twin:
+- **`EXCLUDED_OPERATIONS`** — forty-one operations, none with a convenience twin:
   - The two Excel-cutover loaders, `POST /work-orders/import` and
     `POST /purchasing/purchase-orders/import` (`migration_import_service`). They record a *past*
     system's state rather than perform a user action: the work-order loader mints work orders
@@ -1110,6 +1119,14 @@ minus two further, named sets:
     (a work-center move, a DRAFT edit), but does not take `change_reason`
     (`catalog.WITHHELD_BODY_FIELDS`), so the route refuses a content edit on a released job **422**.
     See [API.md → Work Orders](API.md#work-orders).
+  - The two **laser nest replacements** (`catalog.LASER_NEST_REPLACE_OPERATIONS`, migration 138):
+    `POST /laser-nests/{laser_nest_id}/replace` and
+    `POST /work-order-templates/{template_id}/nests/{nest_key}/replace`. Replacing a nest publishes
+    a new PDF as the next revision of a shared drawing and changes the program for the runs still to
+    cut, with a typed reason stored as required audit evidence: a person's judgment. The routes
+    refuse every API token **403** (`app.core.credentials.API_TOKEN_NEST_REPLACE`), and the exclusion
+    closes the door a person's own JWT would leave open. The change-record reads stay tools:
+    `list_laser_nest_revisions`, `get_laser_nest_revisions` and `list_work_order_template_nests`.
 
 The `Import Batches` tag also excludes the recoverable Import Center review, receipt,
 correction and commit routes. These wrap the same cutover loaders, including their
@@ -1136,7 +1153,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

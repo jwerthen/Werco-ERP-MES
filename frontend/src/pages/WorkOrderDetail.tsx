@@ -12,6 +12,8 @@ import {
   WorkOrder,
   WorkOrderOperation,
   LaserNestInfo,
+  LaserNestRevision,
+  MatchingTemplateNest,
   WorkCenter,
 } from '../types';
 import { WorkOrderBlocker, WorkOrderBlockerCategory, WorkOrderBlockerSeverity } from '../types/aiForward';
@@ -25,6 +27,14 @@ import CustomerPOAutocomplete from '../components/workorders/CustomerPOAutocompl
 import LaserNestManualModal from '../components/laser/LaserNestManualModal';
 import LaserNestImportWizard from '../components/laser/LaserNestImportWizard';
 import WorkOrderPdfPreviewModal from '../components/workorders/WorkOrderPdfPreviewModal';
+import ReplaceNestDialog, {
+  replaceNestLabel,
+  type ReplaceNestOutcome,
+  type ReplaceNestTarget,
+} from '../components/laser/ReplaceNestDialog';
+import ApplyNestToTemplatesDialog from '../components/laser/ApplyNestToTemplatesDialog';
+import NestRevisionHistory from '../components/laser/NestRevisionHistory';
+import NestRevisionChip from '../components/laser/NestRevisionChip';
 import { CompleteWorkModal, CompleteWorkSubmit } from '../components/workorders/CompleteWorkModal';
 import MaterialTiesPanel from '../components/workorders/MaterialTiesPanel';
 import {
@@ -882,6 +892,14 @@ export default function WorkOrderDetail() {
   // read or write the tie for the nest being edited.
   const [nestModalOperationId, setNestModalOperationId] = useState<number | undefined>(undefined);
   const [previewNestId, setPreviewNestId] = useState<number | null>(null);
+  // Nest replacement (migration 138): the open Replace dialog, the nest whose change
+  // history is open, and the "also update these templates?" follow-up.
+  const [replaceNestTarget, setReplaceNestTarget] = useState<ReplaceNestTarget | null>(null);
+  const [historyNestId, setHistoryNestId] = useState<number | null>(null);
+  const [templateFollowUp, setTemplateFollowUp] = useState<{
+    revision: LaserNestRevision;
+    templates: MatchingTemplateNest[];
+  } | null>(null);
   const [nestActionId, setNestActionId] = useState<number | null>(null);
   const [nestActionError, setNestActionError] = useState('');
   const nestAttachInputRef = useRef<HTMLInputElement | null>(null);
@@ -2344,6 +2362,39 @@ export default function WorkOrderDetail() {
     setDeleteNestTarget(nest);
   };
 
+  // --- Nest replacement (migration 138) -----------------------------------
+  const openReplaceNest = (nest: LaserNestInfo, operation: WorkOrderOperation) => {
+    setNestActionError('');
+    setReplaceNestTarget({
+      kind: 'work_order',
+      laserNestId: nest.id,
+      completedRuns: Number(nest.completed_runs || 0),
+      operationStatus: operation.status,
+      nest: {
+        cnc_number: nest.cnc_number ?? null,
+        nest_name: nest.nest_name,
+        planned_runs: Number(nest.planned_runs || 0),
+        material: nest.material ?? null,
+        thickness: nest.thickness ?? null,
+        sheet_size: nest.sheet_size ?? null,
+        revision: nest.revision,
+        has_document: nest.has_document,
+        document_file_name: nest.document_file_name,
+      },
+    });
+  };
+
+  // The dialog already toasted (success, or a warning carrying the server's
+  // warnings). Server-gated: the page shows the new nest only after the re-read.
+  const handleNestReplaced = async (outcome: ReplaceNestOutcome) => {
+    setReplaceNestTarget(null);
+    if (previewNestId !== null) setPreviewNestId(null);
+    await loadWorkOrder();
+    if (outcome.kind === 'work_order' && outcome.result.matching_templates.length > 0) {
+      setTemplateFollowUp({ revision: outcome.result.revision, templates: outcome.result.matching_templates });
+    }
+  };
+
   const handleConfirmRestoreNest = async () => {
     const op = restoreNestTarget;
     if (op?.cancelled_nest_id == null || nestActionId !== null) return;
@@ -2488,6 +2539,10 @@ export default function WorkOrderDetail() {
     .filter((op): op is WorkOrderOperation & { laser_nest: LaserNestInfo } => Boolean(op.laser_nest))
     .map(op => ({ operation: op, nest: op.laser_nest }));
   const previewNest = laserNests.find(({ nest }) => nest.id === previewNestId && nest.has_document)?.nest;
+  const historyNest = laserNests.find(({ nest }) => nest.id === historyNestId)?.nest;
+  // A nest on a finished job, or whose operation is complete, is the record of what
+  // was cut: the server refuses its replacement 409, so it is not offered.
+  const nestReplaceableWorkOrder = !['complete', 'closed', 'cancelled'].includes(workOrder.status);
   // The Laser Nest Package card renders the full per-nest detail (material,
   // thickness, sheet, runs, PDF actions) on every WO type — on laser_cutting
   // WOs (child or standalone) the import/manual endpoints operate on the WO
@@ -3291,6 +3346,7 @@ export default function WorkOrderDetail() {
                   target={view.operationTarget}
                   nestPanelShown={nestPanelShown}
                   onViewNestPdf={setPreviewNestId}
+                  onViewNestHistory={setHistoryNestId}
                   statusPill={renderOperationStatusPill(view)}
                   inspection={renderInspectionControl(view)}
                   notices={renderOperationNotices(view)}
@@ -3373,6 +3429,7 @@ export default function WorkOrderDetail() {
                                 nest={op.laser_nest}
                                 linkToPanel={nestPanelShown}
                                 onViewPdf={setPreviewNestId}
+                                onViewHistory={setHistoryNestId}
                                 className="mt-1"
                               />
                             ) : (
@@ -3730,6 +3787,17 @@ export default function WorkOrderDetail() {
         />
       )}
 
+      {/* A replaced nest's change record — readable by anyone who can see the job. */}
+      {historyNestId !== null && (
+        <NestRevisionHistory
+          key={`nest-history-${historyNestId}`}
+          title={historyNest ? replaceNestLabel(historyNest) : 'laser nest'}
+          laserNestId={historyNestId}
+          currentRevision={historyNest?.revision}
+          onClose={() => setHistoryNestId(null)}
+        />
+      )}
+
       {/* Rendered for every WO type: on laser_cutting WOs (child or standalone)
           the backend operates on the WO directly, so this card doubles as the
           re-import / manual-add surface. Hidden only when there is nothing to
@@ -3828,6 +3896,11 @@ export default function WorkOrderDetail() {
                             >
                               {operation.status.replace('_', ' ')}
                             </span>
+                            <NestRevisionChip
+                              revision={nest.revision}
+                              nestLabel={nest.cnc_number || nest.nest_name}
+                              onClick={() => setHistoryNestId(nest.id)}
+                            />
                             {nest.cnc_number && nest.nest_name !== nest.cnc_number && (
                               <span className="text-sm text-fd-mute">{nest.nest_name}</span>
                             )}
@@ -3952,6 +4025,20 @@ export default function WorkOrderDetail() {
                                     Attach PDF
                                   </button>
                                 )
+                              )}
+                              {nestReplaceableWorkOrder && operation.status !== 'complete' && (
+                                <button
+                                  type="button"
+                                  onClick={() => openReplaceNest(nest, operation)}
+                                  disabled={acting}
+                                  aria-haspopup="dialog"
+                                  aria-label={`Replace nest ${nest.cnc_number || nest.nest_name}`}
+                                  className="btn-secondary btn-sm flex items-center gap-1"
+                                  title="Replace this nest with a new nest PDF, recording what changed"
+                                >
+                                  <ArrowPathIcon className="h-4 w-4" />
+                                  Replace nest
+                                </button>
                               )}
                               <button
                                 type="button"
@@ -4429,6 +4516,17 @@ export default function WorkOrderDetail() {
             onClose={() => setNestImportWizardOpen(false)}
             workOrderId={workOrder.id}
             onImported={handleNestPackageImported}
+          />
+          <ReplaceNestDialog
+            target={replaceNestTarget}
+            onClose={() => setReplaceNestTarget(null)}
+            onReplaced={handleNestReplaced}
+          />
+          <ApplyNestToTemplatesDialog
+            revision={templateFollowUp?.revision ?? null}
+            templates={templateFollowUp?.templates ?? []}
+            onClose={() => setTemplateFollowUp(null)}
+            onApplied={() => void loadWorkOrder()}
           />
         </>
       )}

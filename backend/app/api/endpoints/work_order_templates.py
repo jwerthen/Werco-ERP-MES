@@ -58,14 +58,24 @@ The two catalog GETs may WRITE, once per legacy row: a template saved before mig
 """
 
 import logging
+from datetime import datetime
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_db, require_role
+from app.api.endpoints.laser_nests import (
+    commit_replacement,
+    discard_unpublished_bytes,
+    nest_replace_storage,
+    parse_replace_values,
+    read_replacement_pdf,
+    refuse_api_token_nest_replace,
+)
 from app.core.credentials import is_narrowed_api_token
 from app.core.realtime import safe_broadcast
 from app.core.time_utils import ensure_utc
@@ -75,6 +85,12 @@ from app.models.laser_nest import LaserNest
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder, WorkOrderOperation
 from app.models.work_order_template import WorkOrderTemplate
+from app.schemas.laser_nest_revision import (
+    LaserNestRevisionResponse,
+    TemplateNestListResponse,
+    TemplateNestReplaceResponse,
+    TemplateNestResponse,
+)
 from app.schemas.work_order import WorkOrderResponse
 from app.schemas.work_order_template import (
     WorkOrderTemplateCreate,
@@ -86,6 +102,7 @@ from app.schemas.work_order_template import (
     WorkOrderTemplateUseRequest,
     WorkOrderTemplateUseResponse,
 )
+from app.services import laser_nest_revision_service as nest_revisions_service
 from app.services import work_order_template_service as templates
 from app.services.audit_service import AuditService, AuditWriteError
 
@@ -624,13 +641,15 @@ def refresh_work_order_template(
     in on purpose: it re-reads ``work_order_id`` (default: the template's current source
     work order) — header plan, operations and instructions, live laser nests, open
     material ties — stores it as the template's plan, and points the template's
-    ``source_work_order_id`` at that work order. It is the ONLY verb that changes what a
-    template produces. The work order itself is not modified.
+    ``source_work_order_id`` at that work order. It is one of the TWO verbs that change
+    what a template produces; the other is the template nest replace
+    (``POST /work-order-templates/{id}/nests/{nest_key}/replace``), which rewrites one laser
+    nest in the stored plan with a recorded revision. The work order itself is not modified.
 
     Body (all optional): ``work_order_id`` to capture from another job; ``reason``,
     recorded on the audit row; ``expected_plan_captured_at``, the ``plan.plan_captured_at``
-    the caller last read — when given and the template has been refreshed since, the call
-    answers **409** and changes nothing. It is ignored while the template has no stored
+    the caller last read — when given and the template has changed since (refreshed, or a
+    nest in it replaced), the call answers **409** and changes nothing. It is ignored while the template has no stored
     plan yet (a template saved before plans were stored).
 
     Writes a REQUIRED audit row (old and new capture time, source work order and counts,
@@ -664,8 +683,9 @@ def refresh_work_order_template(
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"Template '{template.name}' was refreshed by someone else since you loaded it. "
-                    "Reload it to see the plan it holds now, then refresh again if you still need to."
+                    f"Template '{template.name}' was changed by someone else since you loaded it (refreshed, or "
+                    "a nest in it replaced). Reload it to see the plan it holds now, then refresh again if you "
+                    "still need to."
                 ),
             )
 
@@ -714,3 +734,161 @@ def _enrich(work_order, *, db: Session, company_id: int, viewer: User) -> None:
     from app.api.endpoints.work_orders import _enrich_work_order_operations
 
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=viewer)
+
+
+# --------------------------------------------------------------------------- #
+# Template nests (migration 138): read the captured nests, replace one.
+# --------------------------------------------------------------------------- #
+
+
+def _template_nests_response(
+    db: Session, template: WorkOrderTemplate, *, company_id: int, viewer: User
+) -> TemplateNestListResponse:
+    view = nest_revisions_service.template_nests_view(db, template, company_id, viewer)
+    return TemplateNestListResponse(
+        template_id=template.id,
+        template_name=template.name,
+        plan_captured_at=view.plan_captured_at,
+        plan_stored=view.plan_stored,
+        nests=[TemplateNestResponse(**nest) for nest in view.nests],
+    )
+
+
+@router.get(
+    "/{template_id}/nests",
+    response_model=TemplateNestListResponse,
+    summary="List the laser nests a template stores, with their replacement history",
+)
+def list_work_order_template_nests(
+    template_id: int,
+    current_user: User = Depends(require_role(TEMPLATE_ROLES)),
+    db: Session = Depends(get_db),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """The laser nests in the template's stored plan, each with its revision label and history.
+
+    ``nest_key`` is what ``POST /{template_id}/nests/{nest_key}/replace`` addresses. Each nest
+    carries its fields as stored, its ``revision`` (A until replaced), its PDF (null when it is
+    above your document access level) and its replacement history, newest first.
+    ``plan_captured_at`` is the stored plan's last change: echo it as
+    ``expected_plan_captured_at`` on a replace (or a refresh) to detect a concurrent change.
+
+    Like the template read, the first read by a person of a template saved before plans were
+    stored captures its plan (one-time, audited). **404** when the template is not live in
+    this company.
+    """
+    template = templates._live_template_or_404(db, template_id, company_id)
+    _backfill_plans_on_read(db, [template], company_id=company_id, viewer=current_user, audit=audit)
+    template = templates._live_template_or_404(db, template_id, company_id)
+    return _template_nests_response(db, template, company_id=company_id, viewer=current_user)
+
+
+@router.post(
+    "/{template_id}/nests/{nest_key}/replace",
+    response_model=TemplateNestReplaceResponse,
+    summary="Replace a laser nest inside a template's stored plan",
+)
+def replace_work_order_template_nest(
+    template_id: int,
+    nest_key: int,
+    file: Optional[UploadFile] = File(
+        None, description="The new nest PDF (50 MB max). Omit only when apply_revision_id is given."
+    ),
+    apply_revision_id: Optional[int] = Form(
+        None,
+        description="A work-order nest replacement (its revision id) to apply to this template nest: its new PDF "
+        "and the new values of the fields it changed. Its reason and notes are the defaults.",
+    ),
+    reason_code: Optional[str] = Form(
+        None,
+        description="program_optimized, material_change, part_change, customer_revision, error_correction or other. "
+        "Required unless apply_revision_id supplies it.",
+    ),
+    change_notes: Optional[str] = Form(
+        None, description="What changed and why (2000 characters max). Required unless apply_revision_id supplies it."
+    ),
+    values: Optional[str] = Form(
+        None,
+        description="JSON object of the nest fields that change (cnc_number, nest_name, planned_runs, material, "
+        "thickness, sheet_size); overrides what apply_revision_id would set. Absent key = unchanged.",
+    ),
+    expected_plan_captured_at: Optional[datetime] = Form(
+        None, description="The plan_captured_at you last read; 409 when the template changed since."
+    ),
+    current_user: User = Depends(require_role(TEMPLATE_ROLES)),
+    db: Session = Depends(get_db),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Replace one laser nest inside the template's stored plan (Admin/Manager/Supervisor).
+
+    Either upload the new PDF (``file``) -- stored as the next revision of the nest's PDF when
+    that is a nest drawing filed under no work order, otherwise as a new standalone Rev A
+    drawing -- or apply a work-order nest replacement
+    (``apply_revision_id``, the "also update template X?" offered after
+    ``POST /laser-nests/{id}/replace``): its new PDF and the new values of the fields it
+    changed. Exactly one of the two (422). ``values`` overrides either. The nest's revision
+    label advances, the run count / generated description / default name on its captured
+    operation follow, and a ``laser_nest_revisions`` row records the reason, every changed
+    field and both PDFs. Work orders already made from the template are not changed.
+
+    **409** on a stale ``expected_plan_captured_at`` (the template was refreshed, or a nest in
+    it replaced, since you loaded it), when the template has no readable stored plan, when the
+    PDF is above your document access level, when ``apply_revision_id`` is a replacement of a
+    different nest (another PDF history / CNC number), or when the replacement would change
+    nothing (that revision is already applied). **404** when the template is not live in this
+    company, the nest is not in its plan, or the applied revision is not this company's
+    work-order nest replacement. **403** for any API token. The audit record is required: if it
+    cannot be written nothing is saved (503).
+    """
+    refuse_api_token_nest_replace(current_user)
+    upload = read_replacement_pdf(file) if file is not None else None
+    parsed_values = parse_replace_values(values)
+    # A template saved before plans were stored captures its plan first, in its OWN committed
+    # transaction (the same one-time backfill the reads run). The capture writes an audit row,
+    # which takes the global audit-chain lock; doing it inside the replace would take that lock
+    # before the document chain row locks the replace needs -- the wrong order. If the backfill
+    # cannot run, the replace still captures it (fail-closed, same transaction).
+    template = templates._live_template_or_404(db, template_id, company_id)
+    _backfill_plans_on_read(db, [template], company_id=company_id, viewer=current_user, audit=audit)
+    storage = nest_replace_storage()
+    try:
+        with required_audit(db, nest_revisions_service.REQUIRED_AUDIT_DETAIL):
+            result = nest_revisions_service.replace_template_nest(
+                db,
+                template_id=template_id,
+                nest_key=nest_key,
+                company_id=company_id,
+                user=current_user,
+                audit=audit,
+                upload=upload,
+                apply_revision_id=apply_revision_id,
+                reason_code=reason_code,
+                change_notes=change_notes,
+                values=parsed_values,
+                expected_plan_captured_at=expected_plan_captured_at,
+                storage=storage,
+            )
+    except Exception:
+        db.rollback()
+        discard_unpublished_bytes(storage)
+        raise
+    commit_replacement(db, storage)
+
+    template = templates._live_template_or_404(db, template_id, company_id)
+    listing = _template_nests_response(db, template, company_id=company_id, viewer=current_user)
+    nest = next((item for item in listing.nests if item.nest_key == nest_key), None)
+    if nest is None:
+        # Committed, but the nest is no longer in the plan as read back (a concurrent refresh).
+        raise HTTPException(status_code=404, detail=nest_revisions_service.TEMPLATE_NEST_NOT_FOUND_DETAIL)
+    revision = nest_revisions_service.serialize_revisions(db, company_id, current_user, [result.revision])[0]
+    return TemplateNestReplaceResponse(
+        template_id=template.id,
+        template_name=template.name,
+        plan_captured_at=listing.plan_captured_at,
+        nest=nest,
+        revision=LaserNestRevisionResponse(**revision),
+        tie_review_needed=result.tie_review_needed,
+        warnings=result.warnings,
+    )

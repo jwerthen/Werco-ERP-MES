@@ -105,6 +105,7 @@ import {
   type NestChangeover,
 } from '../../utils/nestChangeover';
 import { countShortTies, materialTieChip, type MaterialTieTone } from '../../utils/materialTie';
+import { isRevisedNest, nestRevisionLabel } from '../../utils/nestRevision';
 import { formatOperationLabel, hasOperationNumber } from '../../utils/operationLabel';
 import {
   bandKey,
@@ -1720,6 +1721,10 @@ function DispatchCard({
               card must stay short enough that a column still shows a queue. */}
           {nestSegments.length > 0 && (
             <p data-testid={`dispatch-nest-${row.operation_id}`} className="truncate font-mono text-[11px]">
+              {/* A replaced nest leads with its revision; an unrevised one renders as before. */}
+              {isRevisedNest(row.laser_nest?.revision) ? (
+                <span className="text-fd-amber">Rev {nestRevisionLabel(row.laser_nest?.revision)} · </span>
+              ) : null}
               {nestSegments.map((segment, segmentIndex) => (
                 <React.Fragment key={segment.key}>
                   {segmentIndex > 0 && <span className="text-slate-600"> · </span>}

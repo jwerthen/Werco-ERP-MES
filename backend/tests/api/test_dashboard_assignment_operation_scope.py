@@ -333,6 +333,8 @@ class TestLaserNestAssignmentIsNestScoped:
                 "nest_name": nest.nest_name,
                 "cnc_number": nest.cnc_number,
                 "cnc_file_name": nest.cnc_file_name,
+                # The nest's revision label (migration 138); every nest starts at A.
+                "revision": "A",
             }
 
     def test_deleted_nest_is_not_advertised(self, client: TestClient, db_session: Session):

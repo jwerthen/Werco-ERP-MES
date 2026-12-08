@@ -73,3 +73,15 @@ async def read_upload_within_limit(file: UploadFile, max_bytes: int, *, detail: 
     if len(content) > max_bytes:
         raise _too_large(max_bytes, detail)
     return content
+
+
+def read_upload_within_limit_sync(file: UploadFile, max_bytes: int, *, detail: Optional[str] = None) -> bytes:
+    """:func:`read_upload_within_limit` for a SYNC (``def``) route, which FastAPI already runs in its
+    threadpool: reads the spooled ``file.file`` directly, at most ``max_bytes + 1`` bytes. The same
+    pre-check, the same bound, the same 413."""
+    ensure_upload_within_limit(file, max_bytes, detail=detail)
+    file.file.seek(0)
+    content = file.file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise _too_large(max_bytes, detail)
+    return content

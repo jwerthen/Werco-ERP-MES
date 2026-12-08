@@ -87,6 +87,13 @@ class LaserNest(Base, TenantMixin, SoftDeleteMixin):
     material = Column(String(100), nullable=True)
     thickness = Column(String(50), nullable=True)
     sheet_size = Column(String(100), nullable=True)
+    # The nest's current revision label (migration 138). Every nest starts at ``A``; each
+    # replacement (``POST /laser-nests/{id}/replace``) advances it A -> B -> ... -> Z -> AA
+    # (``laser_nest_revision_service.next_revision_label``) and appends an immutable
+    # ``laser_nest_revisions`` row recording what changed. It describes the PROGRAM, so a
+    # duplicate / template build carries it rather than restarting at ``A``. Written only by
+    # the replace verbs and by the copy engine; never on a create/update request schema.
+    revision = Column(String(10), nullable=False, default="A", server_default="A")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

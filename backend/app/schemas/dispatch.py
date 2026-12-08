@@ -71,6 +71,8 @@ class DispatchNestInfo(UTCModel):
     planned_runs: int = 0
     completed_runs: float = 0.0
     remaining_runs: float = 0.0
+    # The nest's revision label (A, B, ...), advanced by each replacement (migration 138).
+    revision: str = "A"
 
 
 class DispatchMaterialTie(UTCModel):

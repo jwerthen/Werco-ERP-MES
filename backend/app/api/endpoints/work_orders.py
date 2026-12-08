@@ -3869,6 +3869,7 @@ async def _run_laser_nest_import(
                             "thickness": nest.thickness,
                             "sheet_size": nest.sheet_size,
                             "document_id": nest.document_id,
+                            "revision": nest.revision,
                             "work_order_operation_id": nest.work_order_operation_id,
                         },
                         soft_delete=False,
