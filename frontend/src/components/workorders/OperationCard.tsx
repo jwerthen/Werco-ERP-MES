@@ -38,8 +38,10 @@ export interface OperationCardProps {
   label: string;
   /** The operation's run target (same figure as the table's Qty column). */
   target: number;
-  /** True when the Laser Nest Package card is on the page: the nest chip links to it. */
+  /** True when the Laser Nest Package card is on the page: a nest chip without a PDF links to it. */
   nestPanelShown: boolean;
+  /** Opens the page's nest PDF viewer -- the nest chip's action when a PDF is attached. */
+  onViewNestPdf: (nestId: number) => void;
   /** Shared status pill (same rule as the table's Status cell). */
   statusPill: React.ReactNode;
   /** Shared inspection sign-off control, or null when the operation has none. */
@@ -70,6 +72,7 @@ export function OperationCard({
   label,
   target,
   nestPanelShown,
+  onViewNestPdf,
   statusPill,
   inspection,
   notices,
@@ -114,7 +117,7 @@ export function OperationCard({
             sheet in one long string; the card shows the sheet spec and the chip
             instead, and progress below carries the runs. */}
         {nest ? (
-          <LaserNestSummary nest={nest} linkToPanel={nestPanelShown} />
+          <LaserNestSummary nest={nest} linkToPanel={nestPanelShown} onViewPdf={onViewNestPdf} />
         ) : (
           op.description && <p className="line-clamp-2 break-words text-xs text-slate-400">{op.description}</p>
         )}

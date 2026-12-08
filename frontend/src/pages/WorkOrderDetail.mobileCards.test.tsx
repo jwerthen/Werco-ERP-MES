@@ -15,7 +15,9 @@
  *    (name, disabled, title).
  * 3. **A laser nest card is compact.** No server-built description (it repeats the
  *    CNC file, planned runs and sheet); a sheet spec line and a small CNC# chip
- *    instead, with the runs carried by the progress row.
+ *    instead, with the runs carried by the progress row. The chip is the nest's
+ *    PDF button when a PDF is attached, and the CNC file name is shown nowhere on
+ *    the page (owner decision).
  */
 
 import React from 'react';
@@ -371,8 +373,8 @@ describe('WorkOrderDetail operations — card content', () => {
     await screen.findByText('Deburr');
     const card = operationRoot(81);
     expect(within(card).getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.25 · 120 x 60');
-    const chip = within(card).getByTitle('View nest detail in Laser Nest Package');
-    expect(chip).toHaveAttribute('href', '#nest-501');
+    const chip = within(card).getByRole('button', { name: 'View PDF for CNC# 06247' });
+    expect(chip).toHaveAttribute('title', 'View nest PDF');
     expect(chip).toHaveTextContent('CNC# 06247');
     // The runs live in the progress row, never in the chip.
     expect(chip).not.toHaveTextContent('3/12');
@@ -382,6 +384,8 @@ describe('WorkOrderDetail operations — card content', () => {
     expect(card).not.toHaveTextContent('nest-p003.pdf');
     expect(card).not.toHaveTextContent('Planned runs');
     expect(within(card).getByText('Nest 1')).toBeInTheDocument();
+    // Nor anywhere else on the page, the Laser Nest Package card included.
+    expect(document.body.innerHTML).not.toContain('nest-p003.pdf');
     expect(within(card).getByText('LASER')).toBeInTheDocument();
   });
 
@@ -409,15 +413,15 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     const row = operationRoot(81);
     expect(row.tagName).toBe('TR');
     expect(within(row).getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.25 · 120 x 60');
-    const chip = within(row).getByRole('link', { name: /CNC# 06247/ });
-    expect(chip).toHaveAttribute('href', '#nest-501');
-    expect(chip).toHaveAttribute('title', 'View nest detail in Laser Nest Package');
-    expect(within(chip).getByTitle('Reference PDF attached')).toBeInTheDocument();
+    const chip = within(row).getByRole('button', { name: 'View PDF for CNC# 06247' });
+    expect(chip).toHaveAttribute('title', 'View nest PDF');
+    expect(chip).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(within(row).queryByRole('link')).not.toBeInTheDocument();
     // The runs live in the Qty column, never in the chip.
     expect(chip).not.toHaveTextContent('3/12');
     expect(row).toHaveTextContent('3/12runs');
     // Nothing that repeats the CNC file, the planned runs or the sheet a second time
-    // (the Laser Nest Package card below carries the full detail, file included).
+    // (the Laser Nest Package card below carries the full detail).
     expect(row).not.toHaveTextContent(NEST_DESCRIPTION);
     expect(row).not.toHaveTextContent('nest-p003.pdf');
     expect(row).not.toHaveTextContent('Planned runs');
@@ -425,24 +429,25 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     expect(row).not.toHaveTextContent('Runs:');
     expect(row).not.toHaveTextContent('Sheet:');
     // The nest detail itself is still on the page, once, in the package card --
-    // including the CNC file the row no longer repeats.
+    // which names no CNC file either: the file name appears nowhere on the page.
     const packageEntry = document.getElementById('nest-501');
     expect(packageEntry).not.toBeNull();
-    expect(within(packageEntry!).getByText('nest-p003.pdf')).toHaveClass('font-mono');
-    expect(packageEntry).toHaveTextContent('File: nest-p003.pdf');
+    expect(packageEntry).not.toHaveTextContent('File:');
+    expect(packageEntry).not.toHaveTextContent('nest-p003.pdf');
+    expect(document.body.innerHTML).not.toContain('nest-p003.pdf');
   });
 
   it('renders the nest summary with the same markup in the table and on the card', async () => {
     const desktop = renderDetail();
     await screen.findByText('Deburr');
-    const tableChip = within(operationRoot(81)).getByTitle('View nest detail in Laser Nest Package');
+    const tableChip = within(operationRoot(81)).getByRole('button', { name: 'View PDF for CNC# 06247' });
     const tableSummary = tableChip.parentElement!.innerHTML;
     desktop.unmount();
 
     emulateCompactViewport();
     renderDetail();
     await screen.findByText('Deburr');
-    const cardChip = within(operationRoot(81)).getByTitle('View nest detail in Laser Nest Package');
+    const cardChip = within(operationRoot(81)).getByRole('button', { name: 'View PDF for CNC# 06247' });
     expect(cardChip.parentElement!.innerHTML).toBe(tableSummary);
   });
 
@@ -484,7 +489,9 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     expect(chip).toHaveAttribute('title', 'View nest detail in Laser Nest Package');
     expect(row).not.toHaveTextContent('CNC#');
     expect(row).not.toHaveTextContent('nest-p003.pdf');
-    expect(within(row).queryByTitle('Reference PDF attached')).not.toBeInTheDocument();
+    // Without a PDF the chip is the quiet cross-link: no file icon, no PDF button.
+    expect(chip.querySelector('svg')).toBeNull();
+    expect(within(row).queryByRole('button', { name: /View PDF/ })).not.toBeInTheDocument();
     expect(row).not.toHaveTextContent(NEST_DESCRIPTION);
   });
 
@@ -502,10 +509,10 @@ describe('WorkOrderDetail operations — desktop table content', () => {
 
   it('shows the same chip text and spec line on the card and in the table for one nest', async () => {
     const summaryOf = (root: HTMLElement) => {
-      const chip = within(root).getByRole('link', { name: /CNC# 06247/ });
+      const chip = within(root).getByRole('button', { name: 'View PDF for CNC# 06247' });
       return {
         chip: chip.textContent,
-        href: chip.getAttribute('href'),
+        title: chip.getAttribute('title'),
         spec: within(root).getByTestId('laser-nest-spec').textContent,
       };
     };
@@ -521,8 +528,8 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     expect(operationRoot(81).tagName).toBe('LI');
     expect(summaryOf(operationRoot(81))).toEqual(table);
     expect(table).toEqual({
-      chip: 'CNC# 06247Reference PDF attached',
-      href: '#nest-501',
+      chip: 'CNC# 06247',
+      title: 'View nest PDF',
       spec: 'A36 · 0.25 · 120 x 60',
     });
     expect(table.spec).toBe(laserNestSpecLine(NEST_OP.laser_nest));
@@ -535,6 +542,7 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     const description = within(row).getByText(DEBURR_OP.description);
     expect(description).not.toHaveClass('line-clamp-2');
     expect(within(row).queryByTitle('View nest detail in Laser Nest Package')).not.toBeInTheDocument();
+    expect(within(row).queryByTitle('View nest PDF')).not.toBeInTheDocument();
     expect(row).not.toHaveTextContent('CNC#');
   });
 });

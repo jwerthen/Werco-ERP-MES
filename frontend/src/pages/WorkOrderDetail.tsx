@@ -2489,12 +2489,13 @@ export default function WorkOrderDetail() {
     .map(op => ({ operation: op, nest: op.laser_nest }));
   const previewNest = laserNests.find(({ nest }) => nest.id === previewNestId && nest.has_document)?.nest;
   // The Laser Nest Package card renders the full per-nest detail (material,
-  // thickness, sheet, CNC file, runs, PDF actions) on every WO type — on laser_cutting
+  // thickness, sheet, runs, PDF actions) on every WO type — on laser_cutting
   // WOs (child or standalone) the import/manual endpoints operate on the WO
   // directly, so the card is the re-import / manual-add surface there too.
   // When nests exist we de-dup: the Operations table cell collapses to a
-  // compact identifier + cross-link to the panel by stable nest id, rather
-  // than repeating the same fields.
+  // compact identifier that opens the nest PDF (or, with none attached,
+  // cross-links to the panel by stable nest id), rather than repeating the
+  // same fields.
   const nestPanelShown = laserNests.length > 0;
 
   // Parent crumb resolved from the shared route source (keeps label/href in sync
@@ -3289,6 +3290,7 @@ export default function WorkOrderDetail() {
                   label={operationLabel(op)}
                   target={view.operationTarget}
                   nestPanelShown={nestPanelShown}
+                  onViewNestPdf={setPreviewNestId}
                   statusPill={renderOperationStatusPill(view)}
                   inspection={renderInspectionControl(view)}
                   notices={renderOperationNotices(view)}
@@ -3364,10 +3366,15 @@ export default function WorkOrderDetail() {
                             <div className="font-medium text-sm">{op.name}</div>
                             {/* A nest's server-built description repeats the CNC file,
                                 planned runs and sheet; show the shared spec line + CNC#
-                                chip instead (the Qty column carries the runs, the Laser
-                                Nest Package card the CNC file). Same piece as the card. */}
+                                chip instead (the Qty column carries the runs; the chip
+                                opens the nest PDF). Same piece as the card. */}
                             {op.laser_nest ? (
-                              <LaserNestSummary nest={op.laser_nest} linkToPanel={nestPanelShown} className="mt-1" />
+                              <LaserNestSummary
+                                nest={op.laser_nest}
+                                linkToPanel={nestPanelShown}
+                                onViewPdf={setPreviewNestId}
+                                className="mt-1"
+                              />
                             ) : (
                               op.description && <div className="text-xs text-slate-400 mt-0.5">{op.description}</div>
                             )}
@@ -3838,13 +3845,6 @@ export default function WorkOrderDetail() {
                               <span>{[nest.material, nest.thickness].filter(Boolean).join(' • ')}</span>
                             )}
                             {nest.sheet_size && <span>Sheet: {nest.sheet_size}</span>}
-                            {/* The one place on the page that names the nest's CNC file:
-                                the operation row and card show only the CNC# chip. */}
-                            {nest.cnc_file_name && (
-                              <span className="min-w-0 break-all">
-                                File: <span className="font-mono text-fd-body">{nest.cnc_file_name}</span>
-                              </span>
-                            )}
                             <span>{operationLabel(operation)}</span>
                             <span>
                               WC:{' '}

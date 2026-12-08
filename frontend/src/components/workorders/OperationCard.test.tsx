@@ -2,15 +2,16 @@
  * OperationCard in isolation — the laser-nest presentation the page-level suites
  * cannot reach.
  *
- * On the work order detail page the Laser Nest Package card is shown whenever any
- * operation carries a nest, so the page always renders the chip as the
- * `#nest-<id>` cross-link. The card's other branch (no panel on the page: the same
- * identifier, presented compactly, not a link) and the spec line's skipping of
- * missing descriptors inside the rendered card are pinned here.
+ * The nest chip is the nest's PDF button when a PDF is attached (it hands the nest
+ * id to the page's viewer). Without one, on the work order detail page, it is the
+ * `#nest-<id>` cross-link, since the Laser Nest Package card is shown whenever any
+ * operation carries a nest. The card's other branch (no panel on the page: the
+ * same identifier as plain text) and the spec line's skipping of missing
+ * descriptors inside the rendered card are pinned here.
  */
 
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { LaserNestInfo, WorkOrderOperation } from '../../types';
 import OperationCard, { type OperationCardProps } from './OperationCard';
 
@@ -51,6 +52,7 @@ function renderCard(props: Partial<OperationCardProps> & { operation: WorkOrderO
         label="Nest 1"
         target={12}
         nestPanelShown={false}
+        onViewNestPdf={jest.fn()}
         statusPill={<span>in progress</span>}
         inspection={null}
         notices={null}
@@ -68,35 +70,49 @@ function renderCard(props: Partial<OperationCardProps> & { operation: WorkOrderO
 const card = () => screen.getByRole('listitem', { name: 'Laser Cut - 06247' });
 
 describe('OperationCard — laser nest without the Laser Nest Package panel', () => {
-  it('shows the CNC# chip compactly, not as a link, with no file name or runs', () => {
-    renderCard({ operation: nestOperation() });
+  it('shows the CNC# chip as the PDF button, with no file name or runs', () => {
+    const onViewNestPdf = jest.fn();
+    renderCard({ operation: nestOperation(), onViewNestPdf });
     expect(within(card()).queryByRole('link')).not.toBeInTheDocument();
-    expect(within(card()).getByText('CNC# 06247')).toHaveClass('font-mono');
-    expect(within(card()).getByTitle('Reference PDF attached')).toBeInTheDocument();
+    const chip = within(card()).getByRole('button', { name: 'View PDF for CNC# 06247' });
+    expect(chip).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(within(chip).getByText('CNC# 06247')).toHaveClass('font-mono');
+    fireEvent.click(chip);
+    expect(onViewNestPdf).toHaveBeenCalledWith(501);
     expect(within(card()).getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.250 · 60×144');
     // No "File:" / "Runs:" lines, no description repeating the file and planned runs.
     expect(card()).not.toHaveTextContent('File:');
     expect(card()).not.toHaveTextContent('Runs:');
-    expect(card()).not.toHaveTextContent('nest-p003.pdf');
+    expect(card().innerHTML).not.toContain('nest-p003.pdf');
     expect(card()).not.toHaveTextContent('Planned runs');
     expect(card()).not.toHaveTextContent(NEST_DESCRIPTION);
     // The progress row carries the runs, once.
     expect(card()).toHaveTextContent('4/12 runs');
   });
 
-  it('links the chip to the nest panel when it is on the page', () => {
-    renderCard({ operation: nestOperation(), nestPanelShown: true });
+  it('keeps the PDF button when the nest panel is on the page', () => {
+    const onViewNestPdf = jest.fn();
+    renderCard({ operation: nestOperation(), nestPanelShown: true, onViewNestPdf });
+    expect(within(card()).queryByRole('link')).not.toBeInTheDocument();
+    fireEvent.click(within(card()).getByRole('button', { name: 'View PDF for CNC# 06247' }));
+    expect(onViewNestPdf).toHaveBeenCalledWith(501);
+  });
+
+  it('links a chip without a PDF to the nest panel when it is on the page', () => {
+    renderCard({ operation: nestOperation({ has_document: false }), nestPanelShown: true });
     const chip = within(card()).getByRole('link');
     expect(chip).toHaveAttribute('href', '#nest-501');
     expect(chip).toHaveTextContent('CNC# 06247');
     expect(chip).not.toHaveTextContent('4/12');
+    expect(within(card()).queryByRole('button', { name: /View PDF/ })).not.toBeInTheDocument();
   });
 
-  it('falls back to the nest name without a CNC#, and drops the paperclip without a document', () => {
+  it('shows a chip without a PDF as plain text, falling back to the nest name without a CNC#', () => {
     renderCard({ operation: nestOperation({ cnc_number: null, has_document: false }) });
     expect(within(card()).getByText('nest-p003')).toBeInTheDocument();
     expect(card()).not.toHaveTextContent('CNC#');
-    expect(within(card()).queryByTitle('Reference PDF attached')).not.toBeInTheDocument();
+    expect(within(card()).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(card()).queryByRole('button', { name: /View PDF/ })).not.toBeInTheDocument();
   });
 
   it.each([
