@@ -11,7 +11,7 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import type { LaserNestInfo } from '../../types';
-import LaserNestSummary from './LaserNestSummary';
+import LaserNestSummary, { laserNestSpecLine } from './LaserNestSummary';
 
 // A full nest record, as the WorkOrderResponse carries it: the file name and the
 // run counts are present on purpose, so the tests prove the summary drops them.
@@ -39,7 +39,7 @@ describe('LaserNestSummary', () => {
     const chip = screen.getByRole('link', { name: /CNC# 06247/ });
     expect(chip).toHaveAttribute('href', '#nest-501');
     expect(chip).toHaveAttribute('title', 'View nest detail in Laser Nest Package');
-    expect(screen.getByText('A36 · 0.250 · 60 x 144')).toBeInTheDocument();
+    expect(screen.getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.250 · 60 x 144');
   });
 
   it('renders the same chip as plain text, not a link, when the panel is not on the page', () => {
@@ -48,7 +48,7 @@ describe('LaserNestSummary', () => {
     expect(container.querySelector('a, [href]')).toBeNull();
     expect(screen.getByText('CNC# 06247')).toHaveClass('font-mono');
     expect(screen.getByTitle('Reference PDF attached')).toBeInTheDocument();
-    expect(screen.getByText('A36 · 0.250 · 60 x 144')).toBeInTheDocument();
+    expect(screen.getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.250 · 60 x 144');
   });
 
   it.each([true, false])('never shows the file name or a run count (linkToPanel=%s)', linkToPanel => {
@@ -71,13 +71,24 @@ describe('LaserNestSummary', () => {
 
   it('skips missing descriptors in the spec line and omits it when there are none', () => {
     const { unmount } = renderSummary({ thickness: null });
-    expect(screen.getByText('A36 · 60 x 144')).toBeInTheDocument();
+    expect(screen.getByTestId('laser-nest-spec').textContent).toBe('A36 · 60 x 144');
     unmount();
 
     const { container } = renderSummary({ material: null, thickness: null, sheet_size: null });
     // Only the chip remains: no empty spec span, no stray separator.
     expect(container).toHaveTextContent(/^CNC# 06247/);
     expect(container).not.toHaveTextContent('·');
+  });
+
+  it('wraps only between descriptors, never inside a dimension like "60 x 144"', () => {
+    renderSummary();
+    const spec = screen.getByTestId('laser-nest-spec');
+    const runs = Array.from(spec.children);
+    expect(runs.map(run => run.textContent)).toEqual(['A36', '0.250', '60 x 144']);
+    runs.forEach(run => expect(run).toHaveClass('whitespace-nowrap'));
+    // The separators are the only breakable whitespace, and they sit between the runs.
+    expect(spec).not.toHaveClass('whitespace-nowrap');
+    expect(spec.textContent).toBe(laserNestSpecLine(NEST));
   });
 
   it('applies the caller-supplied className to the wrapper', () => {

@@ -9,9 +9,12 @@ import type { LaserNestInfo } from '../../types';
  * disagree with the Laser Nest Package card and the kiosk.
  */
 export function laserNestSpecLine(nest: Pick<LaserNestInfo, 'material' | 'thickness' | 'sheet_size'>): string {
-  return [nest.material, nest.thickness, nest.sheet_size]
-    .filter((value): value is string => Boolean(value))
-    .join(' · ');
+  return laserNestSpecParts(nest).join(' · ');
+}
+
+/** The present descriptors, in display order -- the values `laserNestSpecLine` joins. */
+export function laserNestSpecParts(nest: Pick<LaserNestInfo, 'material' | 'thickness' | 'sheet_size'>): string[] {
+  return [nest.material, nest.thickness, nest.sheet_size].filter((value): value is string => Boolean(value));
 }
 
 const CHIP_CLASS =
@@ -41,7 +44,7 @@ export interface LaserNestSummaryProps {
  * in its place for a nest operation.
  */
 export function LaserNestSummary({ nest, linkToPanel, className = '' }: LaserNestSummaryProps) {
-  const spec = laserNestSpecLine(nest);
+  const specParts = laserNestSpecParts(nest);
   const chipBody = (
     <>
       <DocumentTextIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -55,7 +58,19 @@ export function LaserNestSummary({ nest, linkToPanel, className = '' }: LaserNes
   );
   return (
     <div className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${className}`.trim()}>
-      {spec && <span className="min-w-0 break-words text-xs text-slate-300">{spec}</span>}
+      {specParts.length > 0 && (
+        // Each descriptor is its own no-wrap run, so a narrow column breaks the line
+        // only between descriptors -- never inside a dimension like "120 x 60".
+        // The text content is exactly laserNestSpecLine(nest).
+        <span data-testid="laser-nest-spec" className="min-w-0 text-xs text-slate-300">
+          {specParts.map((part, index) => (
+            <React.Fragment key={index}>
+              {index > 0 && ' · '}
+              <span className="whitespace-nowrap">{part}</span>
+            </React.Fragment>
+          ))}
+        </span>
+      )}
       {linkToPanel ? (
         // The nest's full detail lives once, in the Laser Nest Package card, by
         // stable nest id.

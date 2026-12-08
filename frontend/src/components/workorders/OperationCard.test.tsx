@@ -73,7 +73,7 @@ describe('OperationCard — laser nest without the Laser Nest Package panel', ()
     expect(within(card()).queryByRole('link')).not.toBeInTheDocument();
     expect(within(card()).getByText('CNC# 06247')).toHaveClass('font-mono');
     expect(within(card()).getByTitle('Reference PDF attached')).toBeInTheDocument();
-    expect(within(card()).getByText('A36 · 0.250 · 60×144')).toBeInTheDocument();
+    expect(within(card()).getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.250 · 60×144');
     // No "File:" / "Runs:" lines, no description repeating the file and planned runs.
     expect(card()).not.toHaveTextContent('File:');
     expect(card()).not.toHaveTextContent('Runs:');
@@ -108,7 +108,7 @@ describe('OperationCard — laser nest without the Laser Nest Package panel', ()
     'skips missing descriptors (%p) without a stray separator',
     (missing, expected) => {
       renderCard({ operation: nestOperation(missing) });
-      expect(within(card()).getByText(expected)).toBeInTheDocument();
+      expect(within(card()).getByTestId('laser-nest-spec').textContent).toBe(expected);
       expect(card().textContent).not.toMatch(/(^|\s)·\s*·|·\s*$|^\s*·/);
     }
   );

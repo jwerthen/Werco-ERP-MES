@@ -370,7 +370,7 @@ describe('WorkOrderDetail operations — card content', () => {
     renderDetail();
     await screen.findByText('Deburr');
     const card = operationRoot(81);
-    expect(within(card).getByText('A36 · 0.25 · 120 x 60')).toBeInTheDocument();
+    expect(within(card).getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.25 · 120 x 60');
     const chip = within(card).getByTitle('View nest detail in Laser Nest Package');
     expect(chip).toHaveAttribute('href', '#nest-501');
     expect(chip).toHaveTextContent('CNC# 06247');
@@ -408,7 +408,7 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     await screen.findByText('Deburr');
     const row = operationRoot(81);
     expect(row.tagName).toBe('TR');
-    expect(within(row).getByText('A36 · 0.25 · 120 x 60')).toBeInTheDocument();
+    expect(within(row).getByTestId('laser-nest-spec').textContent).toBe('A36 · 0.25 · 120 x 60');
     const chip = within(row).getByRole('link', { name: /CNC# 06247/ });
     expect(chip).toHaveAttribute('href', '#nest-501');
     expect(chip).toHaveAttribute('title', 'View nest detail in Laser Nest Package');
@@ -424,8 +424,12 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     expect(row).not.toHaveTextContent('File:');
     expect(row).not.toHaveTextContent('Runs:');
     expect(row).not.toHaveTextContent('Sheet:');
-    // The nest detail itself is still on the page, once, in the package card.
-    expect(document.getElementById('nest-501')).not.toBeNull();
+    // The nest detail itself is still on the page, once, in the package card --
+    // including the CNC file the row no longer repeats.
+    const packageEntry = document.getElementById('nest-501');
+    expect(packageEntry).not.toBeNull();
+    expect(within(packageEntry!).getByText('nest-p003.pdf')).toHaveClass('font-mono');
+    expect(packageEntry).toHaveTextContent('File: nest-p003.pdf');
   });
 
   it('renders the nest summary with the same markup in the table and on the card', async () => {
@@ -492,7 +496,7 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     renderDetail();
     await screen.findByText('Deburr');
     const row = operationRoot(81);
-    expect(within(row).getByText('A36 · 120 x 60')).toBeInTheDocument();
+    expect(within(row).getByTestId('laser-nest-spec').textContent).toBe('A36 · 120 x 60');
     expect(row).not.toHaveTextContent('•');
   });
 
@@ -502,7 +506,7 @@ describe('WorkOrderDetail operations — desktop table content', () => {
       return {
         chip: chip.textContent,
         href: chip.getAttribute('href'),
-        spec: within(root).getByText(laserNestSpecLine(NEST_OP.laser_nest)).textContent,
+        spec: within(root).getByTestId('laser-nest-spec').textContent,
       };
     };
     const desktop = renderDetail();
@@ -521,6 +525,7 @@ describe('WorkOrderDetail operations — desktop table content', () => {
       href: '#nest-501',
       spec: 'A36 · 0.25 · 120 x 60',
     });
+    expect(table.spec).toBe(laserNestSpecLine(NEST_OP.laser_nest));
   });
 
   it("keeps a non-nest row's description, unclamped", async () => {

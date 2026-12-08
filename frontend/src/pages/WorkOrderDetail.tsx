@@ -2489,7 +2489,7 @@ export default function WorkOrderDetail() {
     .map(op => ({ operation: op, nest: op.laser_nest }));
   const previewNest = laserNests.find(({ nest }) => nest.id === previewNestId && nest.has_document)?.nest;
   // The Laser Nest Package card renders the full per-nest detail (material,
-  // thickness, sheet, runs, PDF actions) on every WO type — on laser_cutting
+  // thickness, sheet, CNC file, runs, PDF actions) on every WO type — on laser_cutting
   // WOs (child or standalone) the import/manual endpoints operate on the WO
   // directly, so the card is the re-import / manual-add surface there too.
   // When nests exist we de-dup: the Operations table cell collapses to a
@@ -3365,7 +3365,7 @@ export default function WorkOrderDetail() {
                             {/* A nest's server-built description repeats the CNC file,
                                 planned runs and sheet; show the shared spec line + CNC#
                                 chip instead (the Qty column carries the runs, the Laser
-                                Nest Package card the file). Same piece as the card. */}
+                                Nest Package card the CNC file). Same piece as the card. */}
                             {op.laser_nest ? (
                               <LaserNestSummary nest={op.laser_nest} linkToPanel={nestPanelShown} className="mt-1" />
                             ) : (
@@ -3838,6 +3838,13 @@ export default function WorkOrderDetail() {
                               <span>{[nest.material, nest.thickness].filter(Boolean).join(' • ')}</span>
                             )}
                             {nest.sheet_size && <span>Sheet: {nest.sheet_size}</span>}
+                            {/* The one place on the page that names the nest's CNC file:
+                                the operation row and card show only the CNC# chip. */}
+                            {nest.cnc_file_name && (
+                              <span className="min-w-0 break-all">
+                                File: <span className="font-mono text-fd-body">{nest.cnc_file_name}</span>
+                              </span>
+                            )}
                             <span>{operationLabel(operation)}</span>
                             <span>
                               WC:{' '}
