@@ -89,6 +89,7 @@ from app.schemas.work_order import (
     WorkOrderSummary,
     WorkOrderUpdate,
 )
+from app.schemas.work_order_due_date import WorkOrderDueDatesResponse
 from app.schemas.work_order_timeline import TimelineCategory, WorkOrderTimelineResponse
 from app.services import (
     dispatch_service,
@@ -239,6 +240,9 @@ from app.services.work_center_type_service import get_work_center_group
 from app.services.work_order_browse_service import browse_work_orders
 from app.services.work_order_cost_view import inject_cost_figures
 from app.services.work_order_due_date import assert_due_date_change_allowed
+from app.services.work_order_due_date_service import MAX_DUE_DATE_SPAN_DAYS
+from app.services.work_order_due_date_service import get_work_order_due_dates as load_work_order_due_dates
+from app.services.work_order_due_date_service import validate_due_date_window
 from app.services.work_order_duplicate_service import duplicate_work_order
 from app.services.work_order_state_service import (
     QTY_EPSILON,
@@ -2261,6 +2265,82 @@ def browse_orders(
         sort=sort,
         direction=direction,
         group=group,
+    )
+
+
+@router.get("/due-dates", response_model=WorkOrderDueDatesResponse)
+def get_work_order_due_dates(
+    response: Response,
+    start: date = Query(..., description="Inclusive first calendar date of the window (company time zone)."),
+    end: date = Query(
+        ...,
+        description=(
+            "Inclusive last calendar date of the window (company time zone); on or after `start`, "
+            f"at most {MAX_DUE_DATE_SPAN_DAYS} days after it."
+        ),
+    ),
+    basis: Literal["promise", "due", "ship"] = Query(
+        "promise",
+        description=(
+            "Which date places a row in the window: 'promise' = must-ship-by when set, else due date; "
+            "'due' = due date; 'ship' = must-ship-by. Rows with no such date are left out."
+        ),
+    ),
+    include_overdue: bool = Query(
+        True,
+        description=(
+            "Also return carryover rows (is_overdue_carryover): every LATE work order dated outside the "
+            "window on either side, and every open, not-complete work order (draft, released, in progress, "
+            "on hold) dated before `start`."
+        ),
+    ),
+    include_complete: bool = Query(True, description="Include COMPLETE and CLOSED work orders."),
+    customer: Optional[str] = Query(
+        None,
+        max_length=255,
+        description="Only this customer: exact customer name, case-insensitive, surrounding spaces ignored.",
+    ),
+    hide_cots: bool = Query(
+        True, description="Hide work orders for purchased, hardware and raw-material parts (as the list does)."
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Work orders placed on a calendar by due date, with a schedule-risk class per row. Read-only.
+
+    Returns every non-cancelled, non-deleted work order whose `basis` date falls between `start`
+    and `end` inclusive (at most 2000 rows, ordered by that date, then priority, then number;
+    `truncated` is true when more matched). With `include_overdue` (default), carryover rows are
+    added too, flagged `is_overdue_carryover` (basis date outside the window): every LATE work order
+    dated before `start` or after `end`, and every open, not-complete work order (draft, released,
+    in progress, on hold) dated before `start`.
+
+    `risk` is judged on the PROMISE date (must-ship-by when set, else due date) whatever `basis`
+    is: `complete` (COMPLETE/CLOSED), `not_released` (DRAFT), `late` (released, in progress or on
+    hold and the promise date is before today; `days_late` says by how many days), `at_risk`
+    (open and either on hold or planned to finish after the promise date), else `on_track`.
+    `counts` tallies every returned row by risk. `today` is the company's current calendar date.
+
+    Never changes anything: this read does not reconcile operation status from labor evidence,
+    so it shows the stored state exactly as saved.
+    """
+    require_workspace_access(db, current_user, company_id, "work-orders")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        validate_due_date_window(start, end)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    return load_work_order_due_dates(
+        db,
+        company_id,
+        start=start,
+        end=end,
+        basis=basis,
+        include_overdue=include_overdue,
+        include_complete=include_complete,
+        customer=customer,
+        hide_cots=hide_cots,
     )
 
 

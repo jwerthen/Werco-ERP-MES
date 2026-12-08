@@ -44,6 +44,13 @@ describe('getRouteTitle', () => {
     expect(getBreadcrumbParent('/fabrication-quotes')).toBeNull();
   });
 
+  it('titles Due Dates regardless of its view state', () => {
+    expect(getRouteTitle(loc('/due-dates'))).toBe('Due Dates');
+    expect(getRouteTitle(loc('/due-dates', '?view=board&only=risk&customer=Acme'))).toBe('Due Dates');
+    expect(formatTabTitle(getRouteTitle(loc('/due-dates', '?view=timeline')))).toBe('Due Dates · Werco ERP');
+    expect(getBreadcrumbParent('/due-dates')).toBeNull();
+  });
+
   it('titles Labor Review regardless of its filter params', () => {
     expect(getRouteTitle(loc('/labor-review'))).toBe('Labor Review');
     expect(getRouteTitle(loc('/labor-review', '?status=open&flag=overlap&page=2'))).toBe('Labor Review');

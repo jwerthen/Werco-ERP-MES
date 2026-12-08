@@ -204,6 +204,13 @@ The **Dispatch Queue** lists open jobs with the most important work at the top �
 
 > Tip: When a capacity chip is red (over 100%), the machine is overbooked that day. Drag a job off it, shift its dates, or move it to another work center to rebalance before the day arrives.
 
+### See every due date at a glance (Due Dates)
+
+**Due Dates** (sidebar → **Production → Due Dates**, or `/due-dates`) shows when work orders are due, with three tabs: **Calendar** (a month grid), **Timeline** (each job's planned span against its due date) and **Due board** (one column per week, plus an **Overdue** column). It is look-only: nothing on this page changes a work order — open the job or Scheduling to move it.
+
+- Pick which date places a job: the **promise** date (must-ship-by when it is set, otherwise the due date), the **due** date, or the **must-ship-by** date. You can also narrow the page to one customer. The tab, month, date choice and customer stay in the page address, so a reload or a shared link opens the same view.
+- Every job carries one colored status: **Late** (red — released, running or on hold, and its promise date has passed; the same jobs the daily late-jobs email and the Work Orders *Late* filter count), **At risk** (amber — on hold, or scheduled to finish after its promise date), **On track** (blue), **Not released** (slate — still a draft) and **Complete** (green). Late and at-risk are always judged on the promise date, whichever date you chose to place jobs by.
+
 ### Tell the floor what to run first (Dispatch Board)
 
 Scheduling decides *what week* a job runs. The **Dispatch Board** (sidebar → **Production → Dispatch Board**, or `/dispatch`) decides **what order** the operators at a machine run their jobs in today. Don't confuse it with the Dispatch Queue panel above — that one sets priority and dates; this one sets the running order operators actually see.

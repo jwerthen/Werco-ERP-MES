@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **806 tools** — 16 hand-written *convenience* tools plus
-**790 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **807 tools** — 16 hand-written *convenience* tools plus
+**791 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -232,13 +232,20 @@ above. The four new tools are reads, so the read-only catalog is 8 convenience +
 None is on the AI-external allowlist. `list_time_entries` keeps its name and gains the Labor AI
 filters. See [API.md → Labor AI](API.md#labor-ai).
 
+**Re-checked again on 2026-12-08 after the Due Dates views**: one Work Orders read,
+`get_work_order_due_dates` (`GET /work-orders/due-dates`; work orders placed on a calendar by
+promise / due / ship date with a server-computed risk class, a pure read that never reconciles), was
+added. No existing name shifted: 16 convenience + **788** generated, 17 shadowed, one more than the
+787 above. It is a read, so the read-only catalog is 8 convenience + **315** generated. It is not on
+the AI-external allowlist. See [API.md → Work Orders](API.md#work-orders) → "Due dates".
+
 **Re-checked again on 2026-12-08 after laser nest replacement** (migration 138): three change-record
 reads were added as tools — `list_laser_nest_revisions` (`GET /laser-nests/revisions`),
 `get_laser_nest_revisions` (`GET /laser-nests/{laser_nest_id}/revisions`) and
 `list_work_order_template_nests` (`GET /work-order-templates/{template_id}/nests`) — and the two
 replace writes joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_REPLACE_OPERATIONS`). No
-existing name shifted: 16 convenience + **790** generated, 17 shadowed, three more than the 787
-above. The three new tools are reads, so the read-only catalog is 8 convenience + **317** generated.
+existing name shifted: 16 convenience + **791** generated, 17 shadowed, three more than the 788
+above. The three new tools are reads, so the read-only catalog is 8 convenience + **318** generated.
 None is on the AI-external allowlist. See [API.md → Laser Nests](API.md#laser-nests).
 
 Generated names are derived, not curated — re-run the command after changing a router before
@@ -1146,7 +1153,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **790**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

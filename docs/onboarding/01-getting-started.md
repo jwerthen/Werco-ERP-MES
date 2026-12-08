@@ -82,7 +82,7 @@ Everything is reached from the menu on the left side of the screen — the sideb
 The sections are:
 
 - **Overview** — Dashboard and Action Inbox: your home view and your to-do items. Admins, managers, and supervisors land on the Action Inbox right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen.
-- **Production** — Shop Floor (Time Clock, Operations, and Downtime), Scheduling, Work Orders, Maintenance, Tool Management, and OEE.
+- **Production** — Shop Floor (Time Clock, Operations, and Downtime), Scheduling, Due Dates, Work Orders, Maintenance, Tool Management, and OEE.
 - **Engineering** — Parts, Bill of Materials, Routing, and Engineering Changes.
 - **Inventory & Purchasing** — Warehouse (Inventory, Materials & Supplies, Receiving, and Shipping, all in one place) and Purchasing (Purchase Orders, Upload PO, and MRP).
 - **Sales & Quoting** — AI RFQ Quote, Quote Calculator, Quotes, and Customers.

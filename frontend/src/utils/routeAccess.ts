@@ -69,6 +69,8 @@ const routeAccessRequirements: RouteAccessRequirement[] = [
   { prefix: '/rfq-packages', permission: 'purchasing:view' },
   { prefix: '/customers', permission: 'purchasing:view' },
   { prefix: '/scheduling', permission: 'work_orders:view' },
+  // Due Dates is a pure read of work-order dates (GET /work-orders/due-dates), same tier as Scheduling.
+  { prefix: '/due-dates', permission: 'work_orders:view' },
   // Dispatch Board is a dispatching WRITE tool (it sets the run order operators
   // see), so it is gated on work_orders:edit — admin / manager / supervisor —
   // rather than the read-only work_orders:view that Scheduling uses.
