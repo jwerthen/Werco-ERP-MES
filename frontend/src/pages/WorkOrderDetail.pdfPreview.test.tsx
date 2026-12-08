@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrderDetail from './WorkOrderDetail';
+import { BELOW_DESKTOP_QUERY } from '../hooks/useMediaQuery';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -124,7 +125,27 @@ beforeEach(() => {
   jest.spyOn(window.URL, 'revokeObjectURL').mockImplementation(() => undefined);
 });
 
-afterEach(() => jest.restoreAllMocks());
+const originalMatchMedia = window.matchMedia;
+
+/** Answer `matches: true` for the below-desktop query only, as a phone or iPad would. */
+function emulateCompactViewport() {
+  window.matchMedia = (query: string) =>
+    ({
+      matches: query === BELOW_DESKTOP_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => true,
+    }) as MediaQueryList;
+}
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  window.matchMedia = originalMatchMedia;
+});
 
 it('loads only the clicked attachment in a popup, closes with Escape, and reopens another drawing', async () => {
   renderDetail();
@@ -197,4 +218,68 @@ it('opens View PDF in the same popup and dismisses it through the backdrop', asy
   );
   fireEvent.click(dialog.parentElement!);
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+});
+
+describe("the operation's CNC# chip opens the same nest PDF viewer", () => {
+  it.each([
+    ['the desktop table row', 'TR', false],
+    ['the operation card below desktop', 'LI', true],
+  ])('from %s', async (_where, tagName, compact) => {
+    if (compact) emulateCompactViewport();
+    renderDetail();
+    const chip = await screen.findByRole('button', { name: 'View PDF for CNC# 06606' });
+    expect(chip.closest('#operation-71')?.tagName).toBe(tagName);
+    expect(chip).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mockedApi.fetchLaserNestDocument).not.toHaveBeenCalled();
+
+    chip.focus();
+    fireEvent.click(chip);
+    // The SAME viewer the Laser Nest Package's View PDF opens, for this nest.
+    const dialog = await screen.findByRole('dialog', { name: 'Preview Nest 06606' });
+    expect(await within(dialog).findByRole('link', { name: 'Download PDF' })).toHaveAttribute('href', 'blob:nest');
+    expect(mockedApi.fetchLaserNestDocument).toHaveBeenCalledTimes(1);
+    expect(mockedApi.fetchLaserNestDocument).toHaveBeenCalledWith(501);
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    // No file name on screen in the viewer either; it survives only as the
+    // Download link's (invisible) `download` attribute.
+    expect(dialog).not.toHaveTextContent('06606-nest.pdf');
+    expect(dialog).toHaveTextContent('Laser nest PDF');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(chip).toHaveFocus();
+  });
+
+  it('shows no nest file name on the page, only the button', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      id: 42,
+      version: 1,
+      work_order_number: 'WO-0042',
+      part_id: null,
+      work_order_type: 'laser_cutting',
+      quantity_ordered: 3,
+      quantity_complete: 0,
+      quantity_scrapped: 0,
+      status: 'released',
+      priority: 3,
+      estimated_hours: 1,
+      actual_hours: 0,
+      created_at: '2026-09-16T12:00:00Z',
+      updated_at: '2026-09-16T12:00:00Z',
+      operations: [{ ...operation, laser_nest: { ...operation.laser_nest, cnc_file_name: '06606-cnc.pdf' } }],
+    });
+    renderDetail();
+    const chip = await screen.findByRole('button', { name: 'View PDF for CNC# 06606' });
+    expect(document.body.innerHTML).not.toContain('06606-cnc.pdf');
+    expect(document.body.innerHTML).not.toContain('06606-nest.pdf');
+
+    // ...and none once the viewer is open (text, not markup: the Download link
+    // keeps the name as its `download` attribute so the saved file is named).
+    fireEvent.click(chip);
+    const dialog = await screen.findByRole('dialog', { name: 'Preview Nest 06606' });
+    await within(dialog).findByRole('link', { name: 'Download PDF' });
+    expect(document.body).not.toHaveTextContent('06606-cnc.pdf');
+    expect(document.body).not.toHaveTextContent('06606-nest.pdf');
+  });
 });
