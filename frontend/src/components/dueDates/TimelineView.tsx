@@ -16,7 +16,7 @@ import { BASIS_LABEL, RISK_LABEL, RISK_STYLE, RiskLegend, partLabel, woLinkClass
 export type TimelineGrouping = 'customer' | 'none';
 
 /** Pixel width of one day column; the chart scrolls sideways when it does not fit. */
-export const DAY_WIDTH = 32;
+export const DAY_WIDTH = 26;
 const LABEL_WIDTH = 240;
 const ROW_HEIGHT = 44;
 
