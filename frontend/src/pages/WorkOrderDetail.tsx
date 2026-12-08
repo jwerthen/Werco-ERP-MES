@@ -38,6 +38,7 @@ import SaveAsTemplateModal from '../components/workorders/SaveAsTemplateModal';
 import BackflushPreviewPanel from '../components/workorders/BackflushPreviewPanel';
 import OperationHoursSource from '../components/workorders/OperationHoursSource';
 import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
+import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
 import OperationStepsPanel from '../components/processSheets/OperationStepsPanel';
@@ -67,6 +68,7 @@ import {
   UnitBadge,
 } from '../components/ui';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { BELOW_DESKTOP_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { formatCentralDate, formatCentralDateTime, getCentralDateStamp } from '../utils/centralTime';
 import { formatOperationLabel, operationNumberText, sortOperationsForDisplay } from '../utils/operationLabel';
 import { formatShortQuantity, shortUnitLabel, SHORT_EPSILON } from '../utils/shortCount';
@@ -236,6 +238,92 @@ function describeChangedFields(
 function operationRunTarget(op: WorkOrderOperation, quantityOrdered: number | null | undefined): number {
   return Number(op.laser_nest?.planned_runs || op.component_quantity || quantityOrdered || 0);
 }
+
+/**
+ * Everything the Operations section derives per operation, computed ONCE and read
+ * by both layouts -- the desktop table and the card list below `lg`. The actions
+ * these values gate mirror the server's refusals, so the two layouts must never
+ * compute them separately and drift apart.
+ */
+interface OperationRowView {
+  op: WorkOrderOperation;
+  /** First operation of a new `operation_group` (the table draws a heavier divider). */
+  isNewGroup: boolean;
+  operationTarget: number;
+  sequenceBlockReason: string | null;
+  workOrderHoldBlocksComplete: boolean;
+  unaccountedChip: number;
+  cancelledNest: boolean;
+  holdSummary: HoldSummary | null;
+  estHours: string;
+}
+
+function buildOperationViews(
+  operations: WorkOrderOperation[],
+  workOrder: Pick<WorkOrder, 'quantity_ordered' | 'status'>,
+  lowestIncompleteOperation: WorkOrderOperation | null
+): OperationRowView[] {
+  let lastGroup = '';
+  return operations.map(op => {
+    const isNewGroup = Boolean(op.operation_group && op.operation_group !== lastGroup);
+    if (op.operation_group) lastGroup = op.operation_group;
+    const operationTarget = operationRunTarget(op, workOrder.quantity_ordered);
+    // Non-null only while the SERVER would refuse this operation's
+    // office verbs — see `lowestIncompleteOperation`. Doubles as the
+    // hover explanation, so the disabled control says why it is
+    // disabled instead of looking broken. Strict `>` mirrors the
+    // gate's `sequence < candidate.sequence`: operations sharing a
+    // sequence number do not block each other, and the blocking
+    // operation never blocks itself.
+    const sequenceBlockReason =
+      lowestIncompleteOperation && op.sequence > lowestIncompleteOperation.sequence
+        ? `Previous operations must be completed first — this work order runs its operations in sequence, and operation ${operationNumberText(lowestIncompleteOperation.operation_number, lowestIncompleteOperation.sequence)} (${lowestIncompleteOperation.name}) is not complete.`
+        : null;
+
+    // Completing a READY operation STARTS it first, and the server
+    // refuses a start on a held work order (409). Mirrored here so
+    // the button does not offer what the server will refuse. An
+    // IN_PROGRESS operation stays completable on a held job: work
+    // already running when it was held must always be closable.
+    const workOrderHoldBlocksComplete = op.status === 'ready' && workOrder.status === 'on_hold';
+
+    // Owner ruling 1 (SF10): received units still neither good nor
+    // scrapped, on an open operation that has progress (0 = no chip).
+    // Advisory only: the Complete button stays governed by the
+    // server-mirrored gates above, and the server decides what a
+    // submit closes.
+    const unaccountedChip = operationUnaccountedChip(op, operationTarget);
+
+    // WHY this row is held, for the compact in-row disclosure below.
+    // Computed once and reused by the confirm dialog's copy so the
+    // pre-click reason and the in-dialog reason cannot diverge.
+    // Non-null only for an ON_HOLD row -- `hold_context` is null on
+    // every other one, by construction on the server.
+    const cancelledNest = op.cancelled_nest_id != null;
+    const holdSummary = op.status === 'on_hold' && !cancelledNest ? summarizeHold(op.hold_context) : null;
+
+    const estHours = (Number(op.setup_time_hours || 0) + Number(op.run_time_hours || 0)).toFixed(2);
+
+    return {
+      op,
+      isNewGroup,
+      operationTarget,
+      sequenceBlockReason,
+      workOrderHoldBlocksComplete,
+      unaccountedChip,
+      cancelledNest,
+      holdSummary,
+      estHours,
+    };
+  });
+}
+
+/**
+ * Card-layout additions to the shared action buttons: a phone-sized hit area
+ * (44px, the app's `.btn` minimum) so the same controls are comfortable to tap.
+ * Appended only in the card layout -- the table's markup is unchanged.
+ */
+const OPERATION_CARD_ACTION_CLASS = 'inline-flex min-h-[44px] items-center gap-1 px-2';
 
 interface MaterialRequirement {
   bom_item_id: number;
@@ -701,6 +789,11 @@ export default function WorkOrderDetail() {
   // Which operation's read-only "Process steps" evidence panel is expanded
   // (one at a time — it fetches the steps view on open).
   const [stepsOpenOpId, setStepsOpenOpId] = useState<number | null>(null);
+  // Below `lg` the Operations table cannot fit (phones, iPad portrait), so the
+  // section renders a card list instead. ONE layout or the other, never both behind
+  // CSS: jsdom ignores CSS, and two copies would duplicate every control and the
+  // `operation-<id>` anchors. `false` (the test stub's answer) is the desktop table.
+  const compactOperations = useMediaQuery(BELOW_DESKTOP_QUERY);
   // Per-operation material tie editor. `null` = closed; otherwise the operation
   // every tie created in that dialog is scoped to (operation scope is hard-coded
   // there, not a default — see the modal's docstring).
@@ -2407,6 +2500,243 @@ export default function WorkOrderDetail() {
   // with the sidebar + top-bar title); falls back to the Work Orders list.
   const woParent = getBreadcrumbParent('/work-orders/0') ?? { label: 'Work Orders', href: '/work-orders' };
 
+  // ---- Operations section: ONE source for both layouts ----------------------
+  // The desktop table and the card list (below `lg`) both render from these
+  // views and render functions. In particular the action buttons are server-gated
+  // and mirror the server's refusals, so they exist exactly once
+  // (`renderOperationActions`) -- a layout can restyle them, never re-decide them.
+  const operationViews = buildOperationViews(workOrder.operations, workOrder, lowestIncompleteOperation);
+
+  const operationActorName = (userId?: number | null) => (userId ? userNameById[userId] || `User #${userId}` : '-');
+
+  const renderOperationStatusPill = ({ op, cancelledNest }: OperationRowView) => (
+    <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium capitalize ${statusColor(op.status)}`}>
+      {cancelledNest ? 'Nest cancelled' : op.status.replace('_', ' ')}
+    </span>
+  );
+
+  const renderInspectionControl = ({ op, cancelledNest }: OperationRowView) =>
+    op.requires_inspection || op.inspection_complete ? (
+      <InspectionSignOffControl
+        operationId={op.id}
+        operationLabel={`${operationLabel(op)} — ${op.name}`}
+        requiresInspection={Boolean(op.requires_inspection)}
+        inspectionComplete={Boolean(op.inspection_complete)}
+        inspectionType={op.inspection_type}
+        /* A cancelled nest keeps its chip but is not signable, and
+           neither is a skipped step: it never ran, so there is no
+           work to inspect. Restore it first. */
+        canSignOff={canSignOff && !cancelledNest && op.status !== 'skipped'}
+        onSignedOff={() => loadWorkOrder()}
+      />
+    ) : null;
+
+  // Owner ruling 1: what a Complete must still account for (good + scrap) on an
+  // open operation with progress. On a sequenced routing an operation left open
+  // short holds every later one, so the shortfall is shown where the count is.
+  // The id is what the Complete button's aria-describedby points at.
+  const renderUnaccountedChip = ({ op, unaccountedChip }: OperationRowView) =>
+    unaccountedChip > SHORT_EPSILON ? (
+      <span
+        id={`op-unaccounted-${op.id}`}
+        data-testid={`op-unaccounted-${op.id}`}
+        className="mt-1 inline-flex rounded-sm border border-fd-amber/50 bg-fd-amber/10 px-1.5 py-0.5 text-xs font-medium tabular-nums text-fd-amber"
+        title="Received units recorded neither good nor scrapped. Completing needs them counted or reported as scrap with a reason."
+      >
+        {formatShortQuantity(unaccountedChip)} unaccounted
+      </span>
+    ) : null;
+
+  // WHY IT IS HELD -- disclosed on the row, BEFORE anyone clicks Clear Hold.
+  // Reason and attribution render on their own terms: a bare hold (mis-tap at
+  // the kiosk -- no note, category OTHER) files no blocker, so it has a holder and
+  // no reason, and gating one on the other would make exactly that case read as
+  // anonymous AND reasonless. Free text is read straight off note/title: this
+  // response withholds nothing, and `has_note` is not sent.
+  const renderOperationNotices = ({ op, cancelledNest, holdSummary }: OperationRowView) => (
+    <>
+      {op.status === 'skipped' && (
+        <div
+          className="mt-2 min-w-[14rem] rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1.5 text-xs text-slate-300"
+          data-testid={`op-skipped-${op.id}`}
+        >
+          <div className="font-semibold uppercase tracking-wide text-slate-400">Skipped</div>
+          <p className="mt-1">{op.skip_reason || 'No reason recorded'}</p>
+          <div className="mt-1 text-slate-500">
+            {op.skipped_by_name
+              ? op.skipped_by_name
+              : op.skipped_by != null
+                ? op.skipped_by === user?.id
+                  ? 'You'
+                  : userNameById[op.skipped_by] || `User #${op.skipped_by}`
+                : 'Who skipped it was not recorded'}
+            {op.skipped_at ? ` · ${formatDateTimeCT(op.skipped_at)}` : ''}
+          </div>
+        </div>
+      )}
+      {cancelledNest && (
+        <p className="mt-2 text-xs text-amber-300">
+          This nest was cancelled. Restore it to return its planned runs to this work order.
+        </p>
+      )}
+      {holdSummary && (
+        <div className="mt-2 rounded-sm border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 font-semibold text-amber-300">
+            <ExclamationTriangleIcon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+            <span>{holdSummary.headline ?? 'On hold — reason not recorded'}</span>
+          </div>
+          {holdSummary.title && <div className="mt-1 text-amber-100">{holdSummary.title}</div>}
+          {holdSummary.note && <p className="mt-1 text-amber-100">{holdSummary.note}</p>}
+          <div className="mt-1 text-amber-200/70">
+            {holdSummary.attribution ?? 'Who placed the hold was not recorded'}
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  // The operation's action buttons -- the ONLY copy, shared by the table's Actions
+  // cell and the card's actions row. `layout` changes styling alone (a phone-sized
+  // hit area on cards); which buttons appear, and when they are disabled, is
+  // decided here once. Every one is server-gated and non-optimistic.
+  const renderOperationActions = (
+    { op, cancelledNest, sequenceBlockReason, workOrderHoldBlocksComplete, unaccountedChip }: OperationRowView,
+    layout: 'table' | 'card'
+  ) => {
+    const actionClass = (base: string) => (layout === 'card' ? `${base} ${OPERATION_CARD_ACTION_CLASS}` : base);
+    return (
+      <>
+        {op.laser_nest &&
+          !cancelledNest &&
+          ['pending', 'ready', 'in_progress'].includes(op.status) &&
+          CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) && (
+            <button
+              type="button"
+              onClick={() => setHoldNestTarget(op)}
+              disabled={holdingNestOpId !== null || clearingHoldOpId !== null}
+              className={actionClass('text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50')}
+              title="Temporarily hold this nest"
+            >
+              <PauseIcon className="h-5 w-5 inline" /> Hold nest
+            </button>
+          )}
+        {/* CLEAR HOLD -- first in the group because on a held row
+          it is the only action that moves the job. Ungated on
+          purpose: `PUT /shop-floor/operations/{id}/resume` takes
+          `get_current_user`, i.e. any authenticated tenant user,
+          so gating it here would hide a control the server allows.
+          Styled like its siblings (icon + text) rather than as a
+          <Button>, which is the established chrome for this cell. */}
+        {cancelledNest &&
+          canCorrectCount &&
+          op.status === 'on_hold' &&
+          !['complete', 'closed', 'cancelled'].includes(workOrder.status) && (
+            <button
+              type="button"
+              onClick={() => setRestoreNestTarget(op)}
+              disabled={nestActionId !== null}
+              className={actionClass('text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50')}
+            >
+              <ArrowPathIcon className="h-5 w-5 inline" /> Restore nest
+            </button>
+          )}
+        {op.status === 'on_hold' && !cancelledNest && (
+          <button
+            type="button"
+            onClick={() => setClearHoldTarget(op)}
+            disabled={clearingHoldOpId !== null || holdingNestOpId !== null}
+            className={actionClass(
+              'text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed'
+            )}
+            title="Lift the hold on this operation"
+          >
+            {clearingHoldOpId === op.id ? (
+              <>
+                <ArrowPathIcon className="h-5 w-5 inline animate-spin" /> Clearing...
+              </>
+            ) : (
+              <>
+                <PlayIcon className="h-5 w-5 inline" /> Clear hold
+              </>
+            )}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setStepsOpenOpId(stepsOpenOpId === op.id ? null : op.id)}
+          aria-expanded={stepsOpenOpId === op.id}
+          className={actionClass('text-fd-cyan hover:text-cyan-300 text-sm font-medium')}
+          title="Process steps evidence"
+        >
+          <ClipboardDocumentCheckIcon className="h-5 w-5 inline" /> Steps
+        </button>
+        {/* Per-operation material tie. Gated on
+          `canEditMaterialTies` (work_orders:edit — the
+          same trio the tie endpoints enforce), NOT on
+          `canCompleteOperation`, which is a larger set:
+          QUALITY may complete an operation but may not
+          decide what stock it eats. The dialog is always
+          OPERATION-scoped; it never creates a
+          whole-work-order tie. */}
+        {canEditMaterialTies && op.status !== 'skipped' && (
+          <button
+            type="button"
+            onClick={() => setTieTarget(op)}
+            className={actionClass('text-fd-blue hover:text-blue-300 text-sm font-medium')}
+            title="Tie stock material to this operation"
+          >
+            <CubeIcon className="h-5 w-5 inline" /> Material
+          </button>
+        )}
+        {canCompleteOperation && !cancelledNest && !isOperationFinished(op.status) && workOrder.status !== 'draft' && (
+          <button
+            onClick={() => handleCompleteOperation(op)}
+            // Both conditions ride this one control: the gates mirror
+            // (READY on a held job, out of sequence) disables it, and
+            // the row's "n unaccounted" chip is read with it.
+            aria-describedby={unaccountedChip > SHORT_EPSILON ? `op-unaccounted-${op.id}` : undefined}
+            disabled={completingOpId === op.id || sequenceBlockReason !== null || workOrderHoldBlocksComplete}
+            className={actionClass(
+              'text-green-600 hover:text-green-300 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed'
+            )}
+            title={
+              workOrderHoldBlocksComplete
+                ? WORK_ORDER_HOLD_COMPLETE_TITLE
+                : (sequenceBlockReason ?? 'Complete Operation')
+            }
+          >
+            {completingOpId === op.id ? (
+              <>
+                <ArrowPathIcon className="h-5 w-5 inline animate-spin" /> Completing...
+              </>
+            ) : (
+              <>
+                <CheckCircleIcon className="h-5 w-5 inline" /> Complete
+              </>
+            )}
+          </button>
+        )}
+        {op.status === 'complete' && <span className={actionClass('text-slate-500 text-sm')}>Done</span>}
+        {/* Supervisor over-count correction — only when there is
+          a recorded count to walk back. The server decides what
+          is actually correctable (non-optimistic). */}
+        {canCorrectCount && Number(op.quantity_complete || 0) > 0 && (
+          <button
+            type="button"
+            onClick={() => openCorrectModal(op)}
+            disabled={correctingOpId === op.id}
+            className={actionClass(
+              'text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed'
+            )}
+            title="Correct over-counted quantity"
+          >
+            <MinusCircleIcon className="h-5 w-5 inline" /> Correct count
+          </button>
+        )}
+      </>
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Breadcrumbs — Work Orders › {WO number} */}
@@ -2944,6 +3274,41 @@ export default function WorkOrderDetail() {
             title="No operations defined"
             description="This work order has no routing operations yet."
           />
+        ) : compactOperations ? (
+          // Below `lg`: one card per operation -- 1 column on phones, 2 from `sm`
+          // (iPad portrait). Same views and actions as the table; see
+          // `renderOperationActions`.
+          <ul className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2" aria-label="Operations">
+            {operationViews.map(view => {
+              const { op } = view;
+              return (
+                <OperationCard
+                  key={op.id}
+                  operation={op}
+                  label={operationLabel(op)}
+                  target={view.operationTarget}
+                  nestPanelShown={nestPanelShown}
+                  statusPill={renderOperationStatusPill(view)}
+                  inspection={renderInspectionControl(view)}
+                  notices={renderOperationNotices(view)}
+                  unaccountedChip={renderUnaccountedChip(view)}
+                  estHours={view.estHours}
+                  adminMeta={
+                    isAdminView
+                      ? {
+                          startedBy: operationActorName(op.started_by),
+                          startedAt: formatDateTimeCT(op.actual_start),
+                          completedBy: operationActorName(op.completed_by),
+                          completedAt: formatDateTimeCT(op.actual_end),
+                        }
+                      : null
+                  }
+                  actions={renderOperationActions(view, 'card')}
+                  stepsPanel={stepsOpenOpId === op.id ? <OperationStepsPanel operationId={op.id} /> : null}
+                />
+              );
+            })}
+          </ul>
         ) : (
           <div className="overflow-x-auto lg:max-h-[clamp(360px,55vh,640px)] lg:overflow-y-auto">
             <table className="min-w-full divide-y divide-slate-700">
@@ -2972,87 +3337,55 @@ export default function WorkOrderDetail() {
                 </tr>
               </thead>
               <tbody className="bg-fd-panel divide-y divide-slate-700">
-                {(() => {
-                  let lastGroup = '';
-                  return workOrder.operations.map(op => {
-                    const isNewGroup = op.operation_group && op.operation_group !== lastGroup;
-                    if (op.operation_group) lastGroup = op.operation_group;
-                    const operationTarget = operationRunTarget(op, workOrder.quantity_ordered);
-                    // Non-null only while the SERVER would refuse this operation's
-                    // office verbs — see `lowestIncompleteOperation`. Doubles as the
-                    // hover explanation, so the disabled control says why it is
-                    // disabled instead of looking broken. Strict `>` mirrors the
-                    // gate's `sequence < candidate.sequence`: operations sharing a
-                    // sequence number do not block each other, and the blocking
-                    // operation never blocks itself.
-                    const sequenceBlockReason =
-                      lowestIncompleteOperation && op.sequence > lowestIncompleteOperation.sequence
-                        ? `Previous operations must be completed first — this work order runs its operations in sequence, and operation ${operationNumberText(lowestIncompleteOperation.operation_number, lowestIncompleteOperation.sequence)} (${lowestIncompleteOperation.name}) is not complete.`
-                        : null;
-
-                    // Completing a READY operation STARTS it first, and the server
-                    // refuses a start on a held work order (409). Mirrored here so
-                    // the button does not offer what the server will refuse. An
-                    // IN_PROGRESS operation stays completable on a held job: work
-                    // already running when it was held must always be closable.
-                    const workOrderHoldBlocksComplete = op.status === 'ready' && workOrder.status === 'on_hold';
-
-                    // Owner ruling 1 (SF10): received units still neither good nor
-                    // scrapped, on an open operation that has progress (0 = no chip).
-                    // Advisory only: the Complete button stays governed by the
-                    // server-mirrored gates above, and the server decides what a
-                    // submit closes.
-                    const unaccountedChip = operationUnaccountedChip(op, operationTarget);
-
-                    // WHY this row is held, for the compact in-row disclosure below.
-                    // Computed once and reused by the confirm dialog's copy so the
-                    // pre-click reason and the in-dialog reason cannot diverge.
-                    // Non-null only for an ON_HOLD row -- `hold_context` is null on
-                    // every other one, by construction on the server.
-                    const cancelledNest = op.cancelled_nest_id != null;
-                    const holdSummary =
-                      op.status === 'on_hold' && !cancelledNest ? summarizeHold(op.hold_context) : null;
-
-                    const groupColors: Record<string, string> = {
-                      LASER: 'bg-fd-red/15 text-fd-red',
-                      MACHINE: 'bg-fd-blue/15 text-fd-blue',
-                      BEND: 'bg-fd-amber/15 text-fd-amber',
-                      WELD: 'bg-amber-500/15 text-amber-300',
-                      FINISH: 'bg-fd-cyan/15 text-fd-cyan',
-                      ASSEMBLY: 'bg-fd-green/15 text-fd-green',
-                      INSPECT: 'bg-fd-blue/15 text-fd-blue',
-                    };
-
-                    return (
-                      <React.Fragment key={op.id}>
-                        <tr
-                          id={`operation-${op.id}`}
-                          className={`scroll-mt-20 hover:bg-slate-800/50 ${isNewGroup ? 'border-t-2 border-slate-600' : ''}`}
-                        >
-                          <td className="px-4 py-3 font-medium text-sm">
-                            {operationNumberText(op.operation_number, op.sequence)}
-                          </td>
-                          <td className="px-4 py-3">
-                            {op.operation_group && (
-                              <span
-                                className={`inline-flex px-2 py-1 rounded text-xs font-bold ${groupColors[op.operation_group] || 'bg-slate-800 text-slate-100'}`}
+                {operationViews.map(view => {
+                  const { op, isNewGroup, operationTarget } = view;
+                  const inspection = renderInspectionControl(view);
+                  return (
+                    <React.Fragment key={op.id}>
+                      <tr
+                        id={`operation-${op.id}`}
+                        className={`scroll-mt-20 hover:bg-slate-800/50 ${isNewGroup ? 'border-t-2 border-slate-600' : ''}`}
+                      >
+                        <td className="px-4 py-3 font-medium text-sm">
+                          {operationNumberText(op.operation_number, op.sequence)}
+                        </td>
+                        <td className="px-4 py-3">
+                          {op.operation_group && (
+                            <span
+                              className={`inline-flex px-2 py-1 rounded text-xs font-bold ${operationGroupClass(op.operation_group)}`}
+                            >
+                              {op.operation_group}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div>
+                            <div className="font-medium text-sm">{op.name}</div>
+                            {op.description && <div className="text-xs text-slate-400 mt-0.5">{op.description}</div>}
+                            {op.laser_nest && nestPanelShown ? (
+                              // De-dup: full nest detail lives once in the Laser
+                              // Nest Package card; cross-link here by stable id.
+                              <a
+                                href={`#nest-${op.laser_nest.id}`}
+                                className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1 text-xs font-medium text-fd-red hover:border-fd-line-bright"
+                                title="View nest detail in Laser Nest Package"
                               >
-                                {op.operation_group}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
-                            <div>
-                              <div className="font-medium text-sm">{op.name}</div>
-                              {op.description && <div className="text-xs text-slate-400 mt-0.5">{op.description}</div>}
-                              {op.laser_nest && nestPanelShown ? (
-                                // De-dup: full nest detail lives once in the Laser
-                                // Nest Package card; cross-link here by stable id.
-                                <a
-                                  href={`#nest-${op.laser_nest.id}`}
-                                  className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1 text-xs font-medium text-fd-red hover:border-fd-line-bright"
-                                  title="View nest detail in Laser Nest Package"
-                                >
+                                <DocumentTextIcon className="h-4 w-4" />
+                                {op.laser_nest.cnc_number ? (
+                                  <span className="font-mono">CNC# {op.laser_nest.cnc_number}</span>
+                                ) : (
+                                  op.laser_nest.nest_name
+                                )}
+                                {op.laser_nest.has_document && (
+                                  <PaperClipIcon className="h-3.5 w-3.5 text-fd-blue" title="Reference PDF attached" />
+                                )}
+                                <span className="tabular-nums text-slate-400">
+                                  {op.laser_nest.completed_runs}/{op.laser_nest.planned_runs}
+                                </span>
+                              </a>
+                            ) : op.laser_nest ? (
+                              <div className="mt-2 rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1.5 text-xs text-slate-300">
+                                <div className="flex flex-wrap items-center gap-1.5 font-medium text-fd-red">
                                   <DocumentTextIcon className="h-4 w-4" />
                                   {op.laser_nest.cnc_number ? (
                                     <span className="font-mono">CNC# {op.laser_nest.cnc_number}</span>
@@ -3065,310 +3398,81 @@ export default function WorkOrderDetail() {
                                       title="Reference PDF attached"
                                     />
                                   )}
-                                  <span className="tabular-nums text-slate-400">
-                                    {op.laser_nest.completed_runs}/{op.laser_nest.planned_runs}
+                                </div>
+                                <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">
+                                  {op.laser_nest.cnc_file_name && <span>File: {op.laser_nest.cnc_file_name}</span>}
+                                  <span>
+                                    Runs: {op.laser_nest.completed_runs}/{op.laser_nest.planned_runs}
                                   </span>
-                                </a>
-                              ) : op.laser_nest ? (
-                                <div className="mt-2 rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1.5 text-xs text-slate-300">
-                                  <div className="flex flex-wrap items-center gap-1.5 font-medium text-fd-red">
-                                    <DocumentTextIcon className="h-4 w-4" />
-                                    {op.laser_nest.cnc_number ? (
-                                      <span className="font-mono">CNC# {op.laser_nest.cnc_number}</span>
-                                    ) : (
-                                      op.laser_nest.nest_name
-                                    )}
-                                    {op.laser_nest.has_document && (
-                                      <PaperClipIcon
-                                        className="h-3.5 w-3.5 text-fd-blue"
-                                        title="Reference PDF attached"
-                                      />
-                                    )}
-                                  </div>
-                                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">
-                                    {op.laser_nest.cnc_file_name && <span>File: {op.laser_nest.cnc_file_name}</span>}
+                                  {(op.laser_nest.material || op.laser_nest.thickness) && (
                                     <span>
-                                      Runs: {op.laser_nest.completed_runs}/{op.laser_nest.planned_runs}
+                                      {[op.laser_nest.material, op.laser_nest.thickness].filter(Boolean).join(' • ')}
                                     </span>
-                                    {(op.laser_nest.material || op.laser_nest.thickness) && (
-                                      <span>
-                                        {[op.laser_nest.material, op.laser_nest.thickness].filter(Boolean).join(' • ')}
-                                      </span>
-                                    )}
-                                    {op.laser_nest.sheet_size && <span>Sheet: {op.laser_nest.sheet_size}</span>}
-                                  </div>
-                                </div>
-                              ) : null}
-                              {/* WHY IT IS HELD -- disclosed on the row, BEFORE anyone
-                                clicks Clear Hold. Reason and attribution render on
-                                their own terms: a bare hold (mis-tap at the kiosk --
-                                no note, category OTHER) files no blocker, so it has a
-                                holder and no reason, and gating one on the other would
-                                make exactly that case read as anonymous AND reasonless.
-                                Free text is read straight off note/title: this response
-                                withholds nothing, and `has_note` is not sent. */}
-                              {op.status === 'skipped' && (
-                                <div
-                                  className="mt-2 min-w-[14rem] rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1.5 text-xs text-slate-300"
-                                  data-testid={`op-skipped-${op.id}`}
-                                >
-                                  <div className="font-semibold uppercase tracking-wide text-slate-400">Skipped</div>
-                                  <p className="mt-1">{op.skip_reason || 'No reason recorded'}</p>
-                                  <div className="mt-1 text-slate-500">
-                                    {op.skipped_by_name
-                                      ? op.skipped_by_name
-                                      : op.skipped_by != null
-                                        ? op.skipped_by === user?.id
-                                          ? 'You'
-                                          : userNameById[op.skipped_by] || `User #${op.skipped_by}`
-                                        : 'Who skipped it was not recorded'}
-                                    {op.skipped_at ? ` \u00b7 ${formatDateTimeCT(op.skipped_at)}` : ''}
-                                  </div>
-                                </div>
-                              )}
-                              {cancelledNest && (
-                                <p className="mt-2 text-xs text-amber-300">
-                                  This nest was cancelled. Restore it to return its planned runs to this work order.
-                                </p>
-                              )}
-                              {holdSummary && (
-                                <div className="mt-2 rounded-sm border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs">
-                                  <div className="flex flex-wrap items-center gap-1.5 font-semibold text-amber-300">
-                                    <ExclamationTriangleIcon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
-                                    <span>{holdSummary.headline ?? 'On hold \u2014 reason not recorded'}</span>
-                                  </div>
-                                  {holdSummary.title && <div className="mt-1 text-amber-100">{holdSummary.title}</div>}
-                                  {holdSummary.note && <p className="mt-1 text-amber-100">{holdSummary.note}</p>}
-                                  <div className="mt-1 text-amber-200/70">
-                                    {holdSummary.attribution ?? 'Who placed the hold was not recorded'}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            {op.component_part_number ? (
-                              <div>
-                                <div className="font-medium text-sm text-blue-600">{op.component_part_number}</div>
-                                {op.component_part_name && (
-                                  <div className="text-xs text-slate-400">{op.component_part_name}</div>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-500 text-sm">-</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
-                            <div>
-                              <span className="font-medium text-sm">{op.quantity_complete}</span>
-                              <span className="text-slate-400 text-sm">/{operationTarget}</span>
-                              {op.laser_nest && <div className="text-xs text-slate-400">runs</div>}
-                              {/* Owner ruling 1: what a Complete must still account for
-                                (good + scrap) on an open operation with progress. On a
-                                sequenced routing an operation left open short holds every
-                                later one, so the shortfall is shown where the count is. */}
-                              {unaccountedChip > SHORT_EPSILON && (
-                                <span
-                                  id={`op-unaccounted-${op.id}`}
-                                  data-testid={`op-unaccounted-${op.id}`}
-                                  className="mt-1 inline-flex rounded-sm border border-fd-amber/50 bg-fd-amber/10 px-1.5 py-0.5 text-xs font-medium tabular-nums text-fd-amber"
-                                  title="Received units recorded neither good nor scrapped. Completing needs them counted or reported as scrap with a reason."
-                                >
-                                  {formatShortQuantity(unaccountedChip)} unaccounted
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 text-sm">
-                            {(Number(op.setup_time_hours || 0) + Number(op.run_time_hours || 0)).toFixed(2)}
-                            <LearnedEstimateChip operation={op} />
-                            <OperationHoursSource operation={op} />
-                          </td>
-                          {isAdminView && (
-                            <>
-                              <td className="px-4 py-3 text-sm text-slate-300">
-                                {op.started_by ? userNameById[op.started_by] || `User #${op.started_by}` : '-'}
-                              </td>
-                              <td className="px-4 py-3 text-sm text-slate-300">{formatDateTimeCT(op.actual_start)}</td>
-                              <td className="px-4 py-3 text-sm text-slate-300">
-                                {op.completed_by ? userNameById[op.completed_by] || `User #${op.completed_by}` : '-'}
-                              </td>
-                              <td className="px-4 py-3 text-sm text-slate-300">{formatDateTimeCT(op.actual_end)}</td>
-                            </>
-                          )}
-                          <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex px-2 py-1 rounded-full text-xs font-medium capitalize ${statusColor(op.status)}`}
-                            >
-                              {cancelledNest ? 'Nest cancelled' : op.status.replace('_', ' ')}
-                            </span>
-                            {/* In-process inspection point: "Inspection required" until the
-                                audited sign-off is recorded, then "Inspected". The Sign off
-                                button is offered to the route's four roles only and is
-                                NON-optimistic -- the chip flips from the re-read. */}
-                            {(op.requires_inspection || op.inspection_complete) && (
-                              <div className="mt-1.5">
-                                <InspectionSignOffControl
-                                  operationId={op.id}
-                                  operationLabel={`${operationLabel(op)} \u2014 ${op.name}`}
-                                  requiresInspection={Boolean(op.requires_inspection)}
-                                  inspectionComplete={Boolean(op.inspection_complete)}
-                                  inspectionType={op.inspection_type}
-                                  /* A cancelled nest keeps its chip but is not signable, and
-                                     neither is a skipped step: it never ran, so there is no
-                                     work to inspect. Restore it first. */
-                                  canSignOff={canSignOff && !cancelledNest && op.status !== 'skipped'}
-                                  onSignedOff={() => loadWorkOrder()}
-                                />
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 text-center">
-                            <div className="flex items-center justify-center gap-3">
-                              {op.laser_nest &&
-                                !cancelledNest &&
-                                ['pending', 'ready', 'in_progress'].includes(op.status) &&
-                                CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setHoldNestTarget(op)}
-                                    disabled={holdingNestOpId !== null || clearingHoldOpId !== null}
-                                    className="text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50"
-                                    title="Temporarily hold this nest"
-                                  >
-                                    <PauseIcon className="h-5 w-5 inline" /> Hold nest
-                                  </button>
-                                )}
-                              {/* CLEAR HOLD -- first in the group because on a held row
-                                it is the only action that moves the job. Ungated on
-                                purpose: `PUT /shop-floor/operations/{id}/resume` takes
-                                `get_current_user`, i.e. any authenticated tenant user,
-                                so gating it here would hide a control the server allows.
-                                Styled like its siblings (icon + text) rather than as a
-                                <Button>, which is the established chrome for this cell. */}
-                              {cancelledNest &&
-                                canCorrectCount &&
-                                op.status === 'on_hold' &&
-                                !['complete', 'closed', 'cancelled'].includes(workOrder.status) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setRestoreNestTarget(op)}
-                                    disabled={nestActionId !== null}
-                                    className="text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50"
-                                  >
-                                    <ArrowPathIcon className="h-5 w-5 inline" /> Restore nest
-                                  </button>
-                                )}
-                              {op.status === 'on_hold' && !cancelledNest && (
-                                <button
-                                  type="button"
-                                  onClick={() => setClearHoldTarget(op)}
-                                  disabled={clearingHoldOpId !== null || holdingNestOpId !== null}
-                                  className="text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                                  title="Lift the hold on this operation"
-                                >
-                                  {clearingHoldOpId === op.id ? (
-                                    <>
-                                      <ArrowPathIcon className="h-5 w-5 inline animate-spin" /> Clearing...
-                                    </>
-                                  ) : (
-                                    <>
-                                      <PlayIcon className="h-5 w-5 inline" /> Clear hold
-                                    </>
                                   )}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setStepsOpenOpId(stepsOpenOpId === op.id ? null : op.id)}
-                                aria-expanded={stepsOpenOpId === op.id}
-                                className="text-fd-cyan hover:text-cyan-300 text-sm font-medium"
-                                title="Process steps evidence"
-                              >
-                                <ClipboardDocumentCheckIcon className="h-5 w-5 inline" /> Steps
-                              </button>
-                              {/* Per-operation material tie. Gated on
-                                `canEditMaterialTies` (work_orders:edit — the
-                                same trio the tie endpoints enforce), NOT on
-                                `canCompleteOperation`, which is a larger set:
-                                QUALITY may complete an operation but may not
-                                decide what stock it eats. The dialog is always
-                                OPERATION-scoped; it never creates a
-                                whole-work-order tie. */}
-                              {canEditMaterialTies && op.status !== 'skipped' && (
-                                <button
-                                  type="button"
-                                  onClick={() => setTieTarget(op)}
-                                  className="text-fd-blue hover:text-blue-300 text-sm font-medium"
-                                  title="Tie stock material to this operation"
-                                >
-                                  <CubeIcon className="h-5 w-5 inline" /> Material
-                                </button>
-                              )}
-                              {canCompleteOperation &&
-                                !cancelledNest &&
-                                !isOperationFinished(op.status) &&
-                                workOrder.status !== 'draft' && (
-                                  <button
-                                    onClick={() => handleCompleteOperation(op)}
-                                    // Both conditions ride this one control: the gates mirror
-                                    // (READY on a held job, out of sequence) disables it, and
-                                    // the row's "n unaccounted" chip is read with it.
-                                    aria-describedby={
-                                      unaccountedChip > SHORT_EPSILON ? `op-unaccounted-${op.id}` : undefined
-                                    }
-                                    disabled={
-                                      completingOpId === op.id ||
-                                      sequenceBlockReason !== null ||
-                                      workOrderHoldBlocksComplete
-                                    }
-                                    className="text-green-600 hover:text-green-300 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                                    title={
-                                      workOrderHoldBlocksComplete
-                                        ? WORK_ORDER_HOLD_COMPLETE_TITLE
-                                        : (sequenceBlockReason ?? 'Complete Operation')
-                                    }
-                                  >
-                                    {completingOpId === op.id ? (
-                                      <>
-                                        <ArrowPathIcon className="h-5 w-5 inline animate-spin" /> Completing...
-                                      </>
-                                    ) : (
-                                      <>
-                                        <CheckCircleIcon className="h-5 w-5 inline" /> Complete
-                                      </>
-                                    )}
-                                  </button>
-                                )}
-                              {op.status === 'complete' && <span className="text-slate-500 text-sm">Done</span>}
-                              {/* Supervisor over-count correction — only when there is
-                                a recorded count to walk back. The server decides what
-                                is actually correctable (non-optimistic). */}
-                              {canCorrectCount && Number(op.quantity_complete || 0) > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => openCorrectModal(op)}
-                                  disabled={correctingOpId === op.id}
-                                  className="text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                                  title="Correct over-counted quantity"
-                                >
-                                  <MinusCircleIcon className="h-5 w-5 inline" /> Correct count
-                                </button>
+                                  {op.laser_nest.sheet_size && <span>Sheet: {op.laser_nest.sheet_size}</span>}
+                                </div>
+                              </div>
+                            ) : null}
+                            {renderOperationNotices(view)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          {op.component_part_number ? (
+                            <div>
+                              <div className="font-medium text-sm text-blue-600">{op.component_part_number}</div>
+                              {op.component_part_name && (
+                                <div className="text-xs text-slate-400">{op.component_part_name}</div>
                               )}
                             </div>
+                          ) : (
+                            <span className="text-slate-500 text-sm">-</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div>
+                            <span className="font-medium text-sm">{op.quantity_complete}</span>
+                            <span className="text-slate-400 text-sm">/{operationTarget}</span>
+                            {op.laser_nest && <div className="text-xs text-slate-400">runs</div>}
+                            {renderUnaccountedChip(view)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-sm">
+                          {view.estHours}
+                          <LearnedEstimateChip operation={op} />
+                          <OperationHoursSource operation={op} />
+                        </td>
+                        {isAdminView && (
+                          <>
+                            <td className="px-4 py-3 text-sm text-slate-300">{operationActorName(op.started_by)}</td>
+                            <td className="px-4 py-3 text-sm text-slate-300">{formatDateTimeCT(op.actual_start)}</td>
+                            <td className="px-4 py-3 text-sm text-slate-300">{operationActorName(op.completed_by)}</td>
+                            <td className="px-4 py-3 text-sm text-slate-300">{formatDateTimeCT(op.actual_end)}</td>
+                          </>
+                        )}
+                        <td className="px-4 py-3">
+                          {renderOperationStatusPill(view)}
+                          {/* In-process inspection point: "Inspection required" until the
+                              audited sign-off is recorded, then "Inspected". The Sign off
+                              button is offered to the route's four roles only and is
+                              NON-optimistic -- the chip flips from the re-read. */}
+                          {inspection && <div className="mt-1.5">{inspection}</div>}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          <div className="flex items-center justify-center gap-3">
+                            {renderOperationActions(view, 'table')}
+                          </div>
+                        </td>
+                      </tr>
+                      {stepsOpenOpId === op.id && (
+                        <tr className={isNewGroup ? '' : 'border-t-0'}>
+                          <td colSpan={isAdminView ? 12 : 8} className="bg-slate-900/40 p-0">
+                            <OperationStepsPanel operationId={op.id} />
                           </td>
                         </tr>
-                        {stepsOpenOpId === op.id && (
-                          <tr className={isNewGroup ? '' : 'border-t-0'}>
-                            <td colSpan={isAdminView ? 12 : 8} className="bg-slate-900/40 p-0">
-                              <OperationStepsPanel operationId={op.id} />
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  });
-                })()}
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>
