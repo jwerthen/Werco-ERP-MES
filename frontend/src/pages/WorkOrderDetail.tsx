@@ -39,7 +39,7 @@ import BackflushPreviewPanel from '../components/workorders/BackflushPreviewPane
 import OperationHoursSource from '../components/workorders/OperationHoursSource';
 import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
-import LaserNestSummary from '../components/workorders/LaserNestSummary';
+import LaserNestSummary, { laserNestSpecLine } from '../components/workorders/LaserNestSummary';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
 import OperationStepsPanel from '../components/processSheets/OperationStepsPanel';
@@ -3722,6 +3722,10 @@ export default function WorkOrderDetail() {
           sourceId={previewNest.id}
           title={`Nest ${previewNest.cnc_number || previewNest.nest_name}`}
           fileName={previewNest.document_file_name || `${previewNest.nest_name}.pdf`}
+          // The header falls back to `fileName` when no description is given; the
+          // owner wants no nest file name on screen, so it is used only as the
+          // Download link's `download` attribute.
+          description={laserNestSpecLine(previewNest) || 'Laser nest PDF'}
           onClose={() => setPreviewNestId(null)}
         />
       )}

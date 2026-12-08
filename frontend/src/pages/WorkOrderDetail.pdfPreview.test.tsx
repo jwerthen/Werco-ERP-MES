@@ -241,6 +241,10 @@ describe("the operation's CNC# chip opens the same nest PDF viewer", () => {
     expect(mockedApi.fetchLaserNestDocument).toHaveBeenCalledTimes(1);
     expect(mockedApi.fetchLaserNestDocument).toHaveBeenCalledWith(501);
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    // No file name on screen in the viewer either; it survives only as the
+    // Download link's (invisible) `download` attribute.
+    expect(dialog).not.toHaveTextContent('06606-nest.pdf');
+    expect(dialog).toHaveTextContent('Laser nest PDF');
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -266,8 +270,16 @@ describe("the operation's CNC# chip opens the same nest PDF viewer", () => {
       operations: [{ ...operation, laser_nest: { ...operation.laser_nest, cnc_file_name: '06606-cnc.pdf' } }],
     });
     renderDetail();
-    await screen.findByRole('button', { name: 'View PDF for CNC# 06606' });
+    const chip = await screen.findByRole('button', { name: 'View PDF for CNC# 06606' });
     expect(document.body.innerHTML).not.toContain('06606-cnc.pdf');
     expect(document.body.innerHTML).not.toContain('06606-nest.pdf');
+
+    // ...and none once the viewer is open (text, not markup: the Download link
+    // keeps the name as its `download` attribute so the saved file is named).
+    fireEvent.click(chip);
+    const dialog = await screen.findByRole('dialog', { name: 'Preview Nest 06606' });
+    await within(dialog).findByRole('link', { name: 'Download PDF' });
+    expect(document.body).not.toHaveTextContent('06606-cnc.pdf');
+    expect(document.body).not.toHaveTextContent('06606-nest.pdf');
   });
 });
