@@ -1315,6 +1315,7 @@ company-scoped.
 |--------|----------|-------------|---------------|
 | GET | `/work-orders/` | List all work orders (`skip` ≥ 0, `limit` 1–5000 default 100 — the standard list tier, see [Pagination](#pagination)). `deleted_only=true` returns **only** this company's soft-deleted work orders — the restore view, **Admin / Manager**, and the only read in the API that can see one; see "Seeing a deleted work order" below | Yes (`deleted_only=true`: Admin / Manager) |
 | GET | `/work-orders/browse` | **The bounded, server-filtered page behind the Work Orders list screen.** Returns an **envelope**, not a bare array. Query: `skip` ≥ 0 (default 0; a `skip` past the last page is clamped to that page's start, and the response's `skip` reports the clamped value), `limit` **1–100** (default 50); `status` (one `WorkOrderStatus`; omitted = every status except complete / closed / cancelled); `search` (≤ 200 chars, a **literal** case-insensitive substring — `%` / `_` are not wildcards — over WO number, customer name, customer PO, lot, unit #, part number and part name); `customer` (≤ 255, exact customer name); `hide_cots` (default `true`: hides work orders whose part is purchased / hardware / raw material; part-less ones stay); `scope` (`overdue` \| `due_today`, open work orders by `due_date` against the **Central** date; or `late`, the daily `wo.late` summary's own rule: a released / in-progress / on-hold work order past its promise date — `must_ship_by`, else `due_date` — drafts never late); `work_order_type` (`production` \| `laser_cutting`, unknown → **422**; `laser_cutting` = nest packages — standalone laser work orders and the laser children a nest import hangs off a production job); `sort` (`work_order_number` \| `part` \| `customer` \| `due_date` \| `priority` (default) \| `status`, nulls last, ID tiebreaker) with `direction` (`asc` default \| `desc`); `group` (`none` default \| `customer` \| `part` \| `status`, rows ordered by group first). Response: `items` (`WorkOrderSummary` rows with operation progress), `total` (the full filtered count), `skip`, `limit`, `has_next`, `stats` (`overdue` / `in_progress` / `due_today` over the filtered set), `customers` (distinct customer names under every filter **except** `customer` — it honors `work_order_type` — capped at 1000, with `customers_truncated`), `group_totals` (full counts for only the groups on this page; `{}` when `group=none`), and `type_counts` (`{production, laser_cutting}`, both always present, zero-filled: rows per type under every **other** filter, `customer` included, deliberately **ignoring** `work_order_type` so each type chip shows its own count). A pure read sent `Cache-Control: no-store`: it **never reconciles on read** — no completion evidence, READY promotion or inventory effect — so loading the list does not heal a stranded work order the way `GET /work-orders/{id}` does (see "A read heals a stranded work order" below) | Effective `work_orders:view` in the active company (every role by default; **403** when a company role override removes it) |
+| GET | `/work-orders/due-dates` | **The read-only Due Dates views** (Calendar, Timeline, Due board on the `/due-dates` page). Every non-cancelled, non-deleted work order whose chosen date (`basis`: `promise` default \| `due` \| `ship`) falls in an inclusive company-local `start`–`end` window (both required, at most 120 days apart), plus, by default, every **late** work order dated before the window; each row carries a server-computed `risk` (`late` / `at_risk` / `on_track` / `not_released` / `complete`) judged on the promise date. At most 2000 rows (`truncated`). A pure read sent `Cache-Control: no-store` that **never reconciles on read**. See "Due dates (`GET /work-orders/due-dates`)" below | Effective `work_orders:view` in the active company (every role by default; **403** when a company role override removes it). Not on the AI-external allowlist |
 | POST | `/work-orders/` | Create work order. `work_order_type` is validated against the `WorkOrderType` vocabulary (**422** on an unknown value), and `'laser_cutting'` is **refused on create** (422) — nest-dispatch WOs are minted only by the laser nest import paths (see note below). Body accepts `sequential_operations` (**default `true`** — a sequenced routing; see "READY promotion" below) and the optional `unit_number` (≤ 50 chars — see "Unit #" below). Each supplied `operations[]` row accepts an optional `routing_operation_id` that keeps that routing step's process sheet; a link that is not on the part's released routing is **409** `ROUTING_OPERATION_UNMATCHED`, and a create that leaves a sheet-bearing step off the job is **503** (nothing saved) when its required audit row cannot be written — see "Process sheets on supplied operations" below | Admin / Manager / Supervisor |
 | GET | `/work-orders/preview-operations/{part_id}` | The operations `POST /work-orders/` would copy from the part's released routing (query `quantity`, default 1). `operations_preview` rows carry `routing_operation_id`, the `sequence` / `operation_number` the routed create would assign, and `process_sheet_id` / `process_sheet_number` / `process_sheet_released` (`false` = creating from this routing would be **409** `PROCESS_SHEET_UNAVAILABLE`; `null` = no sheet). Rows are returned for every part type, not only parts with a BOM. **404** for a part outside the active company. Pure read. See "Process sheets on supplied operations" below | Yes |
 | GET | `/work-orders/process-sheet-gaps` | **Quality's Sheet Gaps list** — live work orders whose part's released routing (or a BOM component's) carries process sheets but whose operations hold no snapshotted process-sheet step. Query `limit` 1–500 (default 200); response `{total, items}` with `total` counting every match. Pure read, writes nothing. MCP tool `list_process_sheet_gaps`. See "Process sheets on supplied operations" below | Admin / Manager / Quality |
@@ -4289,6 +4290,127 @@ company-scoped.
 > responses carry it; the dispatch-board
 > `material_tie` chip and the kiosk `material_ties` line ride `material_tie_view.py` and are
 > unchanged.
+
+#### Due dates (`GET /work-orders/due-dates`)
+
+The read behind the **Due Dates** page (`/due-dates`, sidebar → **Production → Due Dates**): work
+orders placed on a calendar by date, each with a schedule-risk class, for its three views —
+**Calendar** (month grid), **Timeline** (Gantt) and **Due board** (week columns plus an Overdue
+column). Logic in `services/work_order_due_date_service.py`, response models in
+`schemas/work_order_due_date.py`. Nothing on the page changes a work order.
+
+**Access.** The same gate as `GET /work-orders/browse`: an authenticated user in the active company
+holding effective `work_orders:view` (`require_workspace_access(…, "work-orders")`; every role by
+default, **403** `You no longer have access to this workspace` when a company role override removes
+it; superuser / Platform Admin bypass). Tenant-scoped through `get_current_company_id`. A full or
+read-only API token may call it; an **AI-external** token gets **403** (the route is not on
+`AI_EXTERNAL_ALLOWED_ROUTES`). MCP tool: `get_work_order_due_dates` (in the read-only catalog).
+
+**Query parameters**
+
+| Name | Type | Default | Rule |
+|------|------|---------|------|
+| `start` | date | required | First day of the window, inclusive, a company-local calendar date |
+| `end` | date | required | Last day, inclusive; on or after `start`, and `end − start` at most **120** days |
+| `basis` | `promise` \| `due` \| `ship` | `promise` | Which date places a row: `promise` = `must_ship_by` when set, else `due_date`; `due` = `due_date`; `ship` = `must_ship_by` |
+| `include_overdue` | bool | `true` | Also return every **late** work order (risk below) whose basis date is before `start`, flagged `is_overdue_carryover`, so the board's Overdue column and the counts are complete |
+| `include_complete` | bool | `true` | Include COMPLETE and CLOSED work orders |
+| `customer` | string ≤ 255 | none | Only this customer: exact `customer_name`, case-insensitive, surrounding spaces ignored; blank = no filter. No wildcards (`%` / `_` are literal) |
+| `hide_cots` | bool | `true` | The browse rule: hide work orders whose part is purchased / hardware / raw material; part-less ones stay |
+
+**Validation (422).** `Start date must be on or before end date` (reversed window); `Date range may
+span at most 120 days` (`end − start` > 120, so a 121-day inclusive window is the widest accepted); a
+missing `start` / `end`, an unknown `basis`, or a `customer` over 255 characters is FastAPI's standard
+422.
+
+**Always excluded:** CANCELLED, soft-deleted, other companies' work orders, and any row whose basis
+date is NULL (it cannot be placed — e.g. `basis=ship` leaves out every work order with no
+`must_ship_by`).
+
+**Risk — one server definition, judged on the PROMISE date whatever `basis` is.** `today` is the
+company's current calendar date (`company_today`). The first matching class wins:
+
+1. `complete` — status COMPLETE or CLOSED;
+2. `not_released` — DRAFT (a draft is never late);
+3. `late` — exactly `late_work_order_clause(today)` from `work_order_browse_service.py`, evaluated in
+   the query: RELEASED / IN_PROGRESS / ON_HOLD and the promise date is before today. It is the same
+   rule as the daily `wo.late` summary and the Work Orders list's `scope=late`, so the three always
+   agree. `days_late` = today − promise date in calendar days (0 for every other class);
+4. `at_risk` — open (RELEASED / IN_PROGRESS / ON_HOLD), not late, and either ON_HOLD or its
+   `planned_end`, taken as a company-local date, is **after** the promise date (planned to finish on
+   the promise day itself is on track);
+5. `on_track` — everything else.
+
+Because placement and risk use different dates, `basis=due` can place a work order before the window
+by its `due_date` while its later `must_ship_by` keeps it from being late — such a row is not carried
+over.
+
+**Response** (`WorkOrderDueDatesResponse`):
+
+```json
+{
+  "today": "2026-12-08",
+  "start": "2026-11-29",
+  "end": "2027-01-09",
+  "basis": "promise",
+  "truncated": false,
+  "counts": {"late": 2, "at_risk": 5, "on_track": 14, "not_released": 4, "complete": 3},
+  "rows": [
+    {
+      "id": 812,
+      "work_order_number": "WO-24830",
+      "unit_number": null,
+      "customer_name": "Northwind Fabrication",
+      "customer_po": "PO-55120",
+      "part_number": "BRK-1001",
+      "part_name": "Mounting Bracket",
+      "status": "in_progress",
+      "priority": 3,
+      "quantity_ordered": 8.0,
+      "quantity_complete": 0.0,
+      "due_date": "2026-12-08",
+      "must_ship_by": null,
+      "promise_date": "2026-12-08",
+      "basis_date": "2026-12-08",
+      "planned_start": "2026-12-02T14:00:00Z",
+      "planned_end": "2026-12-08T22:00:00Z",
+      "actual_start": "2026-12-02T14:05:00Z",
+      "actual_end": null,
+      "progress_percent": 80.0,
+      "current_operation": {"operation_number": "40", "name": "Machine", "work_center_name": "Machining"},
+      "risk": "on_track",
+      "days_late": 0,
+      "is_overdue_carryover": false
+    }
+  ]
+}
+```
+
+- `today`, `start`, `end`, `due_date`, `must_ship_by`, `promise_date`, `basis_date` are plain
+  `YYYY-MM-DD` calendar dates (compare them as dates, not as UTC midnights); the `planned_*` /
+  `actual_*` datetimes are UTC with a trailing `Z`.
+- `promise_date` is `must_ship_by`, else `due_date`; `basis_date` is the date that placed the row.
+- `planned_start` / `planned_end` are the work order's `scheduled_start` / `scheduled_end`; when one
+  is null, the earliest operation `scheduled_start` / latest operation `scheduled_end`; else null.
+- `progress_percent` is the operation-progress figure the work-order reads carry.
+- `current_operation` is the lowest-sequence operation that is not COMPLETE, with its work center's
+  name; null when none remains. This and the planned-date fallback skip SKIPPED steps and cancelled
+  laser nests (`active_work_order_operations`).
+- `counts` tallies every **returned** row (window and carryover) by risk.
+- `is_overdue_carryover` is true for a row whose basis date is before `start` (added only by
+  `include_overdue`).
+
+**Bounded.** Rows are ordered by basis date, then priority (nulls last), then work-order number, and
+capped at **2000**; `truncated: true` says more matched. Carryover rows sort first, so truncation
+drops the latest dates in the window, and `counts` then covers only the rows returned. Operations and
+work centers load in batched queries (no per-row query).
+
+**A pure read — it never reconciles on read.** Unlike `GET /work-orders/` and `GET /work-orders/{id}`
+(see "A read heals a stranded work order" above), this route does not run the completion-evidence
+reconcile, READY promotion or any inventory effect: it writes, flushes, commits and audits nothing,
+and shows each work order exactly as stored. Opening the Due Dates page therefore does not heal a
+stranded work order. Sent `Cache-Control: no-store`. No migration, environment variable or role
+change came with it.
 
 #### Work Order Schema
 

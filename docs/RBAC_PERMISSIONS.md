@@ -379,6 +379,8 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
 |------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
 | View | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| View due dates — calendar / timeline / due board read (`GET /work-orders/due-dates`, effective `work_orders:view`, the `GET /work-orders/browse` gate; read-only) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| **Due Dates page** (`/due-dates`) — Production nav entry + route, `work_orders:view` (the `/scheduling` tier) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Create | ✓ | ✓ | ✓ | | | | |
 | Edit | ✓ | ✓ | ✓ | | | | |
 | Delete | ✓ | ✓ | | | | | |
@@ -411,6 +413,16 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | Refresh a work order template's stored plan from a live work order (`POST /work-order-templates/{id}/refresh`) | ✓ | ✓ | ✓ | | | | |
 | View the Sheet Gaps list (`GET /work-orders/process-sheet-gaps`) | ✓ | ✓ | | | ✓ | | |
 
+> **Due Dates — endpoint mapping (no role change).** `GET /api/v1/work-orders/due-dates` takes
+> `get_current_user` + `get_current_company_id` and then `require_workspace_access(…, "work-orders")`,
+> the gate `GET /work-orders/browse` uses: effective `work_orders:view` in the active company, so every
+> role by default, **403** when a company role override removes it, superuser / Platform Admin bypass.
+> No `require_role` narrows it. It is a pure read (no reconcile, no write, no audit row), open to a full
+> or read-only API token and the read-only MCP tool `get_work_order_due_dates`; it is **not** on the
+> AI-external allowlist, so an AI-external token is refused **403**. The SPA route `/due-dates` and its
+> Production sidebar entry are gated on `work_orders:view` (`routeAccess.ts`, the same tier as
+> `/scheduling`), so a hidden link and a refused deep link agree.
+>
 > **Sheet Gaps — endpoint mapping (wo_change/2).** `GET /api/v1/work-orders/process-sheet-gaps`
 > lists live work orders whose part's released routing carries process sheets but whose operations
 > hold none of the sheet steps. It is gated `require_role([ADMIN, MANAGER, QUALITY])` — **narrower
