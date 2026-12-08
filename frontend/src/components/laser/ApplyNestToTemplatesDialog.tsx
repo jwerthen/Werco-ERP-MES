@@ -138,14 +138,16 @@ export default function ApplyNestToTemplatesDialog({
       {revision && (
         <>
           <div className="modal-header">
-            <h3 id={titleId} className="text-lg font-semibold">
-              Update templates too?
-            </h3>
-            <p className="mt-0.5 text-sm text-fd-mute">
-              Nest {revision.nest_label} is also in {templates.length === 1 ? 'this template' : 'these templates'}.
-              Check any that should take the same change (Rev {revision.revision_label}, its PDF and values). Work
-              orders already made from a template are not changed.
-            </p>
+            <div>
+              <h3 id={titleId} className="text-lg font-semibold">
+                Update templates too?
+              </h3>
+              <p className="mt-0.5 text-sm text-fd-mute">
+                Nest {revision.nest_label} is also in {templates.length === 1 ? 'this template' : 'these templates'}.
+                Check any that should take the same change (Rev {revision.revision_label}, its PDF and values). Work
+                orders already made from a template are not changed.
+              </p>
+            </div>
           </div>
 
           <div className="modal-body max-h-[60vh] space-y-2 overflow-y-auto">

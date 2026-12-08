@@ -443,20 +443,22 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
       {target && current && (
         <form onSubmit={onSubmit} noValidate>
           <div className="modal-header">
-            <h3 id={titleId} className="text-lg font-semibold">
-              Replace nest {nestLabel}
-            </h3>
-            <p className="mt-0.5 text-sm text-fd-mute">
-              {target.kind === 'work_order'
-                ? `Currently Rev ${currentRevision} · ${target.completedRuns}/${current.planned_runs} runs cut`
-                : `In template “${target.templateName}” · currently Rev ${currentRevision}. Work orders already made from it are not changed.`}
-            </p>
+            <div>
+              <h3 id={titleId} className="text-lg font-semibold">
+                Replace nest {nestLabel}
+              </h3>
+              <p className="mt-0.5 text-sm text-fd-mute">
+                {target.kind === 'work_order'
+                  ? `Currently Rev ${currentRevision} · ${target.completedRuns}/${current.planned_runs} runs cut`
+                  : `In template “${target.templateName}” · currently Rev ${currentRevision}. Work orders already made from it are not changed.`}
+              </p>
+            </div>
           </div>
 
           <div className="modal-body max-h-[70vh] space-y-4 overflow-y-auto">
             <p className="rounded-sm border border-fd-line bg-fd-sunken/40 px-3 py-2 text-xs text-slate-400">
-              The new PDF is stored as the next revision of this nest’s drawing and the nest moves to the next revision
-              label. The old PDF is kept for the record. Only the values you change below are updated.
+              The nest moves to the next revision label and the new PDF becomes its drawing. The old PDF is never
+              changed and stays on the nest’s change record. Only the values you change below are updated.
             </p>
 
             <div className="overflow-x-auto">
