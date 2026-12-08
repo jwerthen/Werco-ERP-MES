@@ -442,6 +442,87 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     expect(cardChip.parentElement!.innerHTML).toBe(tableSummary);
   });
 
+  it('keeps the nest runs in the Qty column, and only on the nest row', async () => {
+    renderDetail();
+    await screen.findByText('Deburr');
+    const nestRow = operationRoot(81) as HTMLTableRowElement;
+    const deburrRow = operationRoot(82) as HTMLTableRowElement;
+    const headers = Array.from(nestRow.closest('table')!.querySelectorAll('thead th')).map(th =>
+      th.textContent?.trim()
+    );
+    const qtyIndex = headers.indexOf('Qty');
+    const operationIndex = headers.indexOf('Operation');
+    expect(qtyIndex).toBeGreaterThan(-1);
+    expect(operationIndex).toBeGreaterThan(-1);
+    const nestQty = nestRow.cells[qtyIndex];
+    expect(nestQty).toHaveTextContent('3/12');
+    expect(within(nestQty).getByText('runs')).toBeInTheDocument();
+    // The Operation cell carries no second copy of the runs.
+    const nestOperationCell = nestRow.cells[operationIndex];
+    expect(nestOperationCell).not.toHaveTextContent('3/12');
+    expect(nestOperationCell).not.toHaveTextContent(/runs/i);
+    expect(deburrRow.cells[qtyIndex]).not.toHaveTextContent('runs');
+  });
+
+  it('falls back to the nest name in the table chip when the nest has no CNC#', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...workOrderFixture,
+      operations: [
+        { ...NEST_OP, laser_nest: { ...NEST_OP.laser_nest, cnc_number: null, has_document: false } },
+        DEBURR_OP,
+      ],
+    });
+    renderDetail();
+    await screen.findByText('Deburr');
+    const row = operationRoot(81);
+    const chip = within(row).getByRole('link', { name: 'nest-p003' });
+    expect(chip).toHaveAttribute('href', '#nest-501');
+    expect(chip).toHaveAttribute('title', 'View nest detail in Laser Nest Package');
+    expect(row).not.toHaveTextContent('CNC#');
+    expect(row).not.toHaveTextContent('nest-p003.pdf');
+    expect(within(row).queryByTitle('Reference PDF attached')).not.toBeInTheDocument();
+    expect(row).not.toHaveTextContent(NEST_DESCRIPTION);
+  });
+
+  it('skips a missing descriptor in the table spec line', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...workOrderFixture,
+      operations: [{ ...NEST_OP, laser_nest: { ...NEST_OP.laser_nest, thickness: null } }, DEBURR_OP],
+    });
+    renderDetail();
+    await screen.findByText('Deburr');
+    const row = operationRoot(81);
+    expect(within(row).getByText('A36 · 120 x 60')).toBeInTheDocument();
+    expect(row).not.toHaveTextContent('•');
+  });
+
+  it('shows the same chip text and spec line on the card and in the table for one nest', async () => {
+    const summaryOf = (root: HTMLElement) => {
+      const chip = within(root).getByRole('link', { name: /CNC# 06247/ });
+      return {
+        chip: chip.textContent,
+        href: chip.getAttribute('href'),
+        spec: within(root).getByText(laserNestSpecLine(NEST_OP.laser_nest)).textContent,
+      };
+    };
+    const desktop = renderDetail();
+    await screen.findByText('Deburr');
+    expect(operationRoot(81).tagName).toBe('TR');
+    const table = summaryOf(operationRoot(81));
+    desktop.unmount();
+
+    emulateCompactViewport();
+    renderDetail();
+    await screen.findByText('Deburr');
+    expect(operationRoot(81).tagName).toBe('LI');
+    expect(summaryOf(operationRoot(81))).toEqual(table);
+    expect(table).toEqual({
+      chip: 'CNC# 06247Reference PDF attached',
+      href: '#nest-501',
+      spec: 'A36 · 0.25 · 120 x 60',
+    });
+  });
+
   it("keeps a non-nest row's description, unclamped", async () => {
     renderDetail();
     await screen.findByText('Deburr');
