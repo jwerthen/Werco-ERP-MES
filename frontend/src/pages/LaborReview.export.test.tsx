@@ -183,6 +183,17 @@ describe('LaborReview CSV export', () => {
     expect(lines[0]).toContain('Time entry ID');
     expect(lines[0]).toContain('Production day');
     expect(lines[0]).not.toMatch(/Actions/);
+    // The on-screen table stacks fields two to a cell; the CSV still has one field per column.
+    expect(lines[0].split(',').slice(0, 8)).toEqual([
+      'Employee',
+      'Job',
+      'Work center',
+      'Type',
+      'Clock in',
+      'Clock out',
+      'Hours',
+      'Good / scrap',
+    ]);
     expect(csv).toContain('Visible Person');
     expect(csv).toContain('Second Person');
     expect(csv).toContain('Third Person');

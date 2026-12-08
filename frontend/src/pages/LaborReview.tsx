@@ -61,7 +61,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
 import { apiErrorDetail } from '../utils/apiError';
-import { formatCentralDate, formatCentralDateTime } from '../utils/centralTime';
+import { formatCentralDate, formatCentralDateTime, formatCentralTime, getCentralDateStamp } from '../utils/centralTime';
 import { formatOperationLabel, hasOperationNumber } from '../utils/operationLabel';
 import type { WorkCenter } from '../types';
 import {
@@ -259,7 +259,57 @@ const jobLabel = (entry: LaborReviewEntry) =>
     .filter(Boolean)
     .join(' · ');
 
+/**
+ * Review-table cell padding: tighter than DataTable's dense `px-3` so every column fits the
+ * screen beside the sidebar. `!` because both classes land on the same cell.
+ */
+const TIGHT = '!px-2';
+
+/** Work center gets its own column only on a wide screen; narrower, it folds into the Job cell. */
+const WIDE_ONLY = 'hidden min-[1400px]:table-cell';
+
+/**
+ * Row action buttons: 24px tall (the WCAG 2.2 minimum target), not the 44px touch target
+ * `.btn` sets, stacked in a narrow column so a row stays two text lines tall. Desktop review
+ * screen; the floor's touch surfaces keep the full-size buttons.
+ */
+const ROW_BUTTON = '!min-h-6 !px-2 !py-0.5 !text-[10px] w-full whitespace-nowrap';
+
 const employeeLabel = (entry: LaborReviewEntry) => entry.employee_name || `User #${entry.user_id}`;
+
+/**
+ * A clock time for the compact Clock column: the bare time when it falls on the entry's
+ * production day (shown on the line below), otherwise "Nov 26, 6:00 AM" so a shift that
+ * crosses midnight never reads as the same day.
+ */
+export function clockTimeText(value: string, productionDay: string | null | undefined): string {
+  if (productionDay && getCentralDateStamp(value) === productionDay) return formatCentralTime(value);
+  return formatCentralDateTime(value, { year: undefined });
+}
+
+/**
+ * The two-line cell the Review table uses: a primary line over a secondary one, each cut off
+ * with an ellipsis rather than wrapped, so rows stay short and no column pushes the table past
+ * the screen. Paired with `DataTable fixedLayout`.
+ */
+function StackedCell({
+  primary,
+  secondary,
+  title,
+}: {
+  primary: React.ReactNode;
+  secondary?: React.ReactNode;
+  title?: string;
+}) {
+  return (
+    <div className="min-w-0" title={title}>
+      <div className="truncate whitespace-nowrap leading-5">{primary}</div>
+      {secondary !== undefined && secondary !== null && secondary !== '' && (
+        <div className="truncate whitespace-nowrap text-xs leading-4 text-slate-400">{secondary}</div>
+      )}
+    </div>
+  );
+}
 
 export function toClockOutTarget(entry: LaborReviewEntry): SetClockOutTarget {
   return {
@@ -277,13 +327,13 @@ function FlagChips({ entry, data }: { entry: LaborReviewEntry; data: LaborReview
   const { flags } = entry;
   if (flags.length === 0 && entry.backfill_detected !== true) return <span className="text-slate-500">—</span>;
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="flex min-w-0 flex-wrap gap-1">
       <BackfillBadge entry={entry} />
       {flags.map(flag => (
         <span
           key={flag}
           title={flagDescription(flag, data)}
-          className={`inline-flex items-center rounded-sm border px-1.5 py-0.5 text-[11px] font-medium ${FLAG_CHIP_CLASS[flag]}`}
+          className={`inline-block max-w-full truncate whitespace-nowrap rounded-sm border px-1.5 py-0.5 text-[11px] font-medium ${FLAG_CHIP_CLASS[flag]}`}
         >
           {FLAG_LABELS[flag]}
         </span>
@@ -595,18 +645,22 @@ export default function LaborReview() {
       {
         key: 'employee',
         header: 'Employee',
+        headerClassName: `w-[7rem] ${TIGHT}`,
+        className: TIGHT,
         sortable: false,
         accessor: entry => employeeLabel(entry),
         csv: entry => (entry.employee_id ? `${employeeLabel(entry)} (${entry.employee_id})` : employeeLabel(entry)),
         render: entry => (
           <div className="min-w-0">
-            <div className="flex items-center gap-1">
-              <span className="font-medium text-slate-200">{employeeLabel(entry)}</span>
+            <div className="flex min-w-0 items-center gap-1 leading-5">
+              <span className="truncate font-medium text-slate-200" title={employeeLabel(entry)}>
+                {employeeLabel(entry)}
+              </span>
               {query.user_id !== entry.user_id && (
                 <button
                   type="button"
                   onClick={() => updateParams({ user_id: String(entry.user_id) })}
-                  className="rounded-sm p-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+                  className="shrink-0 rounded-sm p-0.5 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
                   aria-label={`Show only ${employeeLabel(entry)}'s entries`}
                   title="Show only this person's entries"
                 >
@@ -614,123 +668,165 @@ export default function LaborReview() {
                 </button>
               )}
             </div>
-            {entry.employee_id && <div className="font-mono text-xs text-slate-400">{entry.employee_id}</div>}
+            {entry.employee_id && (
+              <div className="truncate font-mono text-xs leading-4 text-slate-400">{entry.employee_id}</div>
+            )}
           </div>
         ),
       },
       {
         key: 'job',
         header: 'Job',
+        headerClassName: `w-[9.5rem] min-[1400px]:w-[10rem] ${TIGHT}`,
+        className: TIGHT,
         sortable: false,
         accessor: entry => jobLabel(entry),
         csv: entry => jobLabel(entry),
-        render: entry => (
-          <div className="min-w-0">
-            {entry.work_order_id && entry.work_order_number ? (
-              canOpenWorkOrder(entry.work_order_id) ? (
-                <Link
-                  to={`/work-orders/${entry.work_order_id}`}
-                  className="font-semibold text-fd-link hover:text-sky-200"
-                >
-                  {entry.work_order_number}
-                </Link>
-              ) : (
-                <span className="font-semibold text-slate-300">{entry.work_order_number}</span>
-              )
-            ) : (
-              <span className="text-slate-500">No work order</span>
-            )}
-            {(hasOperationNumber(entry.operation_number) || entry.operation_name) && (
-              <div className="text-xs text-slate-400">
-                {[
-                  hasOperationNumber(entry.operation_number) ? formatOperationLabel(entry.operation_number) : null,
-                  entry.operation_name,
-                ]
+        render: entry => {
+          const operationText = [
+            hasOperationNumber(entry.operation_number) ? formatOperationLabel(entry.operation_number) : null,
+            entry.operation_name,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          return (
+            <StackedCell
+              // The hover text carries the folded work center and type too: below 1400px they
+              // ride the truncated second line and can be cut off.
+              title={
+                [jobLabel(entry), entry.work_center_name, entry.entry_type ? entryTypeLabel(entry.entry_type) : null]
                   .filter(Boolean)
-                  .join(' · ')}
-              </div>
-            )}
-          </div>
+                  .join(' · ') || undefined
+              }
+              primary={
+                entry.work_order_id && entry.work_order_number ? (
+                  canOpenWorkOrder(entry.work_order_id) ? (
+                    <Link
+                      to={`/work-orders/${entry.work_order_id}`}
+                      className="font-semibold text-fd-link hover:text-sky-200"
+                    >
+                      {entry.work_order_number}
+                    </Link>
+                  ) : (
+                    <span className="font-semibold text-slate-300">{entry.work_order_number}</span>
+                  )
+                ) : (
+                  <span className="text-slate-500">No work order</span>
+                )
+              }
+              secondary={
+                <>
+                  {operationText}
+                  {/* Below 1400px the Work center column folds in here. */}
+                  {(entry.work_center_name || entry.entry_type) && (
+                    <span className="min-[1400px]:hidden">
+                      {operationText ? ' · ' : ''}
+                      {[entry.work_center_name, entryTypeLabel(entry.entry_type)].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
+                </>
+              }
+            />
+          );
+        },
+      },
+      {
+        // Work center over entry type; the CSV keeps one field per column.
+        key: 'work_center',
+        header: 'Work center',
+        headerClassName: `w-[6.5rem] ${TIGHT} ${WIDE_ONLY}`,
+        className: `${TIGHT} ${WIDE_ONLY}`,
+        sortable: false,
+        accessor: entry => entry.work_center_name ?? '',
+        csvColumns: [
+          { header: 'Work center', value: entry => entry.work_center_name ?? '' },
+          { header: 'Type', value: entry => entryTypeLabel(entry.entry_type) },
+        ],
+        render: entry => (
+          <StackedCell
+            title={[entry.work_center_name, entryTypeLabel(entry.entry_type)].filter(Boolean).join(' · ')}
+            primary={entry.work_center_name || <span className="text-slate-500">—</span>}
+            secondary={entryTypeLabel(entry.entry_type)}
+          />
         ),
       },
       {
-        key: 'work_center',
-        header: 'Work center',
-        sortable: false,
-        accessor: entry => entry.work_center_name ?? '',
-        render: entry => entry.work_center_name || <span className="text-slate-500">—</span>,
-      },
-      {
-        key: 'entry_type',
-        header: 'Type',
-        sortable: false,
-        accessor: entry => entryTypeLabel(entry.entry_type),
-      },
-      {
+        // Clock in – clock out over the production day and shift; the CSV keeps both stamps.
         key: 'clock_in',
-        header: 'Clock in',
+        header: 'Clock in – out',
+        headerClassName: `w-[10rem] ${TIGHT}`,
+        className: TIGHT,
         sortable: false,
-        className: 'whitespace-nowrap',
         accessor: entry => entry.clock_in,
-        csv: entry => formatCentralDateTime(entry.clock_in),
+        csvColumns: [
+          { header: 'Clock in', value: entry => formatCentralDateTime(entry.clock_in) },
+          {
+            header: 'Clock out',
+            value: entry => (entry.clock_out ? formatCentralDateTime(entry.clock_out) : 'Clocked in'),
+          },
+        ],
         render: entry => (
-          <div>
-            <div className="tabular-nums">{formatCentralDateTime(entry.clock_in)}</div>
-            <div className="text-xs text-slate-400">
-              {formatCentralDate(entry.production_day)}
-              {entry.shift_name ? ` · ${entry.shift_name}` : ''}
+          <StackedCell
+            title={`${formatCentralDateTime(entry.clock_in)} – ${
+              entry.clock_out ? formatCentralDateTime(entry.clock_out) : 'still clocked in'
+            }`}
+            primary={
+              <span className="text-[13px] tabular-nums">
+                {clockTimeText(entry.clock_in, entry.production_day)}
+                <span className="text-slate-500"> – </span>
+                {entry.clock_out ? (
+                  clockTimeText(entry.clock_out, entry.production_day)
+                ) : (
+                  <span className="font-medium text-amber-200">Clocked in</span>
+                )}
+              </span>
+            }
+            secondary={`${formatCentralDate(entry.production_day, { year: undefined })}${entry.shift_name ? ` · ${entry.shift_name}` : ''}`}
+          />
+        ),
+      },
+      {
+        // Hours over good / scrap; the CSV keeps both columns.
+        key: 'hours',
+        header: 'Hours',
+        headerClassName: `w-[4.5rem] ${TIGHT}`,
+        className: TIGHT,
+        align: 'right',
+        sortable: false,
+        accessor: entry => entry.duration_hours ?? entry.elapsed_hours,
+        csvColumns: [
+          { header: 'Hours', value: entry => hoursText(entry) },
+          { header: 'Good / scrap', value: entry => `${entry.quantity_produced} / ${entry.quantity_scrapped}` },
+        ],
+        render: entry => (
+          <div className="min-w-0 tabular-nums">
+            <div
+              className="truncate whitespace-nowrap leading-5"
+              title={entry.is_open ? 'Elapsed so far; the entry is still open' : undefined}
+            >
+              <span className={entry.is_open ? 'text-amber-200' : undefined}>{hoursText(entry)}</span>
+              {entry.is_open && <span className="sr-only"> so far</span>}
+            </div>
+            <div
+              className="truncate whitespace-nowrap text-xs leading-4 text-slate-400"
+              title={`${entry.quantity_produced} good / ${entry.quantity_scrapped} scrap`}
+            >
+              <span className="sr-only">Good </span>
+              {entry.quantity_produced}
+              <span className="text-slate-500"> / </span>
+              <span className="sr-only">scrap </span>
+              <span className={entry.quantity_scrapped > 0 ? 'text-red-300' : undefined}>
+                {entry.quantity_scrapped}
+              </span>
             </div>
           </div>
         ),
       },
       {
-        key: 'clock_out',
-        header: 'Clock out',
-        sortable: false,
-        className: 'whitespace-nowrap',
-        accessor: entry => entry.clock_out ?? '',
-        csv: entry => (entry.clock_out ? formatCentralDateTime(entry.clock_out) : 'Clocked in'),
-        render: entry =>
-          entry.clock_out ? (
-            <span className="tabular-nums">{formatCentralDateTime(entry.clock_out)}</span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-sm border border-fd-amber/50 bg-fd-amber/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-200">
-              <ClockIcon className="h-3 w-3" aria-hidden="true" />
-              Clocked in
-            </span>
-          ),
-      },
-      {
-        key: 'hours',
-        header: 'Hours',
-        align: 'right',
-        sortable: false,
-        accessor: entry => entry.duration_hours ?? entry.elapsed_hours,
-        csv: entry => hoursText(entry),
-        render: entry => (
-          <span className="tabular-nums" title={entry.is_open ? 'Elapsed so far; the entry is still open' : undefined}>
-            {hoursText(entry)}
-            {entry.is_open && <span className="ml-1 text-[10px] text-slate-400">so far</span>}
-          </span>
-        ),
-      },
-      {
-        key: 'pieces',
-        header: 'Good / scrap',
-        align: 'right',
-        sortable: false,
-        accessor: entry => `${entry.quantity_produced} / ${entry.quantity_scrapped}`,
-        render: entry => (
-          <span className="tabular-nums">
-            {entry.quantity_produced}
-            <span className="text-slate-500"> / </span>
-            <span className={entry.quantity_scrapped > 0 ? 'text-red-300' : undefined}>{entry.quantity_scrapped}</span>
-          </span>
-        ),
-      },
-      {
         key: 'flags',
         header: 'Flags',
+        headerClassName: `w-[7rem] ${TIGHT}`,
+        className: TIGHT,
         sortable: false,
         accessor: entry => entry.flags.map(flag => FLAG_LABELS[flag] ?? flag).join('; '),
         // Two CSV columns: the review flags verbatim, and the derived Backfill badge beside them.
@@ -745,6 +841,8 @@ export default function LaborReview() {
             {
               key: 'labor_ai',
               header: 'Labor AI',
+              headerClassName: TIGHT,
+              className: TIGHT,
               sortable: false,
               accessor: (entry: LaborReviewEntry) => verdictSummary(entry.labor_ai),
               csv: (entry: LaborReviewEntry) => {
@@ -758,43 +856,52 @@ export default function LaborReview() {
           ]
         : []),
       {
+        // Approval status and the row's actions share one column so the table fits the screen.
+        // An Approve button already says "unapproved", so that badge is then for screen readers
+        // only. The CSV keeps the approval text; no action is exported.
         key: 'approval',
         header: 'Approval',
+        headerClassName: `w-[7.5rem] ${TIGHT}`,
+        className: TIGHT,
         sortable: false,
         accessor: entry => (entry.approved ? 'Approved' : 'Unapproved'),
         csv: entry =>
           entry.approved
             ? `Approved ${formatCentralDateTime(entry.approved)}${entry.approved_by_name ? ` by ${entry.approved_by_name}` : ''}`
             : 'Unapproved',
-        render: entry =>
-          entry.approved ? (
-            <div>
-              <StatusBadge status="approved" />
-              <div className="mt-0.5 text-[11px] text-slate-400">
-                {entry.approved_by_name ? `${entry.approved_by_name} · ` : ''}
-                {formatCentralDateTime(entry.approved)}
-              </div>
-            </div>
-          ) : (
-            <StatusBadge status="unapproved" />
-          ),
-      },
-      {
-        key: 'actions',
-        header: <span className="sr-only">Actions</span>,
-        sortable: false,
         render: entry => {
           const busy = pendingAction?.id === entry.id;
           const own = user?.id === entry.user_id;
           const assessment = entry.labor_ai;
           const canAccept = !!assessment?.one_click && !!assessment.suggested_clock_out && entry.can_set_clock_out;
+          const approvedTitle = entry.approved
+            ? `Approved ${formatCentralDateTime(entry.approved)}${entry.approved_by_name ? ` by ${entry.approved_by_name}` : ''}`
+            : undefined;
           return (
-            <div className="flex flex-wrap justify-end gap-1">
+            <div className="flex min-w-0 flex-col items-stretch gap-1">
+              {entry.approved ? (
+                <div className="min-w-0" title={approvedTitle}>
+                  <StatusBadge status="approved" />
+                  <div className="mt-0.5 truncate whitespace-nowrap text-[11px] text-slate-400">
+                    {entry.approved_by_name ? `${entry.approved_by_name} · ` : ''}
+                    {formatCentralDateTime(entry.approved, { year: undefined })}
+                  </div>
+                </div>
+              ) : entry.can_approve ? (
+                <span className="sr-only">
+                  <StatusBadge status="unapproved" />
+                </span>
+              ) : (
+                <div>
+                  <StatusBadge status="unapproved" />
+                </div>
+              )}
               {canAccept && assessment?.suggested_clock_out && (
                 <LoadingButton
                   size="sm"
                   variant="primary"
                   loading={busy && pendingAction?.kind === 'accept'}
+                  className={ROW_BUTTON}
                   disabled={busy}
                   onClick={() => void acceptSuggestion(entry)}
                   aria-label={`Accept Labor AI suggestion for ${employeeLabel(entry)}: clock out at ${formatCentralDateTime(
@@ -802,7 +909,7 @@ export default function LaborReview() {
                   )}`}
                   title={`Set the clock-out to ${formatCentralDateTime(assessment.suggested_clock_out)}`}
                 >
-                  Accept suggestion
+                  Accept
                 </LoadingButton>
               )}
               {entry.can_approve && (
@@ -810,6 +917,7 @@ export default function LaborReview() {
                   size="sm"
                   variant="primary"
                   loading={busy && pendingAction?.kind === 'approve'}
+                  className={ROW_BUTTON}
                   disabled={busy}
                   onClick={() => void runApproval(entry, 'approve')}
                   aria-label={`Approve ${employeeLabel(entry)}'s entry`}
@@ -822,6 +930,7 @@ export default function LaborReview() {
                   size="sm"
                   variant="secondary"
                   loading={busy && pendingAction?.kind === 'unapprove'}
+                  className={ROW_BUTTON}
                   disabled={busy}
                   onClick={() => void runApproval(entry, 'unapprove')}
                   aria-label={`Clear approval on ${employeeLabel(entry)}'s entry`}
@@ -833,6 +942,7 @@ export default function LaborReview() {
                 <LoadingButton
                   size="sm"
                   variant={entry.is_open ? 'danger' : 'ghost'}
+                  className={ROW_BUTTON}
                   disabled={busy}
                   onClick={() => openClockDialog(entry)}
                   aria-label={`${entry.is_open ? 'Close clock for' : 'Correct clock-out for'} ${employeeLabel(entry)}`}
@@ -1018,58 +1128,63 @@ export default function LaborReview() {
             </div>
           )}
 
-          {/* View switch — counts are effective verdicts across every page of the filtered result. */}
-          {laborAiEnabled && (
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Labor AI view">
-              {(['needs_you', 'ready', 'all'] as LaborReviewView[]).map(view => {
-                const active = effectiveView === view;
-                const count =
-                  view === 'needs_you'
-                    ? data?.ai_counts?.needs_review
-                    : view === 'ready'
-                      ? data?.ai_counts?.auto_approvable
-                      : undefined;
+          {/* View switch and flag chips share one row, so the table starts higher on the screen. */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {/* View switch — counts are effective verdicts across every page of the filtered result. */}
+            {laborAiEnabled && (
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Labor AI view">
+                {(['needs_you', 'ready', 'all'] as LaborReviewView[]).map(view => {
+                  const active = effectiveView === view;
+                  const count =
+                    view === 'needs_you'
+                      ? data?.ai_counts?.needs_review
+                      : view === 'ready'
+                        ? data?.ai_counts?.auto_approvable
+                        : undefined;
+                  return (
+                    <button
+                      key={view}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateParams({ view })}
+                      className={`inline-flex items-center gap-2 rounded-sm border px-2.5 py-1 text-xs font-medium ${
+                        active
+                          ? 'border-fd-blue bg-fd-blue/20 text-white'
+                          : 'border-fd-line bg-slate-800/60 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {VIEW_LABELS[view]}
+                      {count !== undefined && <span className="tabular-nums text-slate-200">{count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Flag summary — counts across every page of the filtered result; a chip filters to it. */}
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by review flag">
+              {LABOR_REVIEW_FLAGS.map(flag => {
+                const count = data?.flag_counts[flag] ?? 0;
+                const active = query.flag === flag;
                 return (
                   <button
-                    key={view}
+                    key={flag}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => updateParams({ view })}
-                    className={`inline-flex items-center gap-2 rounded-sm border px-2.5 py-1 text-xs font-medium ${
+                    title={flagDescription(flag, data)}
+                    onClick={() => updateParams({ flag: active ? null : flag })}
+                    className={`inline-flex items-center gap-2 rounded-sm border px-2 py-1 text-xs font-medium ${
                       active
                         ? 'border-fd-blue bg-fd-blue/20 text-white'
-                        : 'border-fd-line bg-slate-800/60 text-slate-300 hover:text-white'
+                        : `${FLAG_CHIP_CLASS[flag]} hover:brightness-125`
                     }`}
                   >
-                    {VIEW_LABELS[view]}
-                    {count !== undefined && <span className="tabular-nums text-slate-200">{count}</span>}
+                    {FLAG_LABELS[flag]}
+                    <span className="tabular-nums text-slate-200">{count}</span>
                   </button>
                 );
               })}
             </div>
-          )}
-
-          {/* Flag summary — counts across every page of the filtered result; a chip filters to it. */}
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by review flag">
-            {LABOR_REVIEW_FLAGS.map(flag => {
-              const count = data?.flag_counts[flag] ?? 0;
-              const active = query.flag === flag;
-              return (
-                <button
-                  key={flag}
-                  type="button"
-                  aria-pressed={active}
-                  title={flagDescription(flag, data)}
-                  onClick={() => updateParams({ flag: active ? null : flag })}
-                  className={`inline-flex items-center gap-2 rounded-sm border px-2 py-1 text-xs font-medium ${
-                    active ? 'border-fd-blue bg-fd-blue/20 text-white' : `${FLAG_CHIP_CLASS[flag]} hover:brightness-125`
-                  }`}
-                >
-                  {FLAG_LABELS[flag]}
-                  <span className="tabular-nums text-slate-200">{count}</span>
-                </button>
-              );
-            })}
           </div>
 
           {/* Filters */}
@@ -1082,7 +1197,7 @@ export default function LaborReview() {
                 <input
                   id="labor-start"
                   type="date"
-                  className="input"
+                  className="input !w-[8.75rem] !px-2.5 !text-sm"
                   value={query.start_date ?? ''}
                   onChange={event => updateParams({ start_date: event.target.value || null })}
                 />
@@ -1094,7 +1209,7 @@ export default function LaborReview() {
                 <input
                   id="labor-end"
                   type="date"
-                  className="input"
+                  className="input !w-[8.75rem] !px-2.5 !text-sm"
                   value={query.end_date ?? ''}
                   onChange={event => updateParams({ end_date: event.target.value || null })}
                 />
@@ -1105,7 +1220,7 @@ export default function LaborReview() {
                 </label>
                 <select
                   id="labor-status"
-                  className="input"
+                  className="input !w-[9rem] !px-2.5 !text-sm"
                   value={query.status ?? ''}
                   onChange={event => updateParams({ status: event.target.value || null })}
                 >
@@ -1120,7 +1235,7 @@ export default function LaborReview() {
                 </label>
                 <select
                   id="labor-approved"
-                  className="input"
+                  className="input !w-[7rem] !px-2.5 !text-sm"
                   value={query.approved === undefined ? '' : String(query.approved)}
                   onChange={event => updateParams({ approved: event.target.value || null })}
                 >
@@ -1135,7 +1250,7 @@ export default function LaborReview() {
                 </label>
                 <select
                   id="labor-work-center"
-                  className="input"
+                  className="input !w-[10.5rem] !px-2.5 !text-sm"
                   value={query.work_center_id ?? ''}
                   onChange={event => updateParams({ work_center_id: event.target.value || null })}
                 >
@@ -1154,7 +1269,7 @@ export default function LaborReview() {
                   </label>
                   <select
                     id="labor-ai-filter"
-                    className="input"
+                    className="input !w-[9.5rem] !px-2.5 !text-sm"
                     value={query.labor_ai ?? ''}
                     onChange={event => updateParams({ labor_ai: event.target.value || null })}
                   >
@@ -1233,6 +1348,7 @@ export default function LaborReview() {
             error={loadError ?? false}
             onRetry={() => void reload()}
             dense
+            fixedLayout
             selection={
               selectable
                 ? { selectedKeys: selectionKeys, onChange: keys => handleSelectionChange(keys as Set<string | number>) }

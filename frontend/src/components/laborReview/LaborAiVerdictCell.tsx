@@ -75,19 +75,29 @@ export function LaborAiVerdictCell({ entry }: LaborAiVerdictCellProps) {
       ? `Labor AI acts ${formatCentralDateTime(assessment.action_due_at)}`
       : null;
 
+  const suggestedText = assessment.suggested_clock_out
+    ? `${assessment.suggestion_action === 'correct' ? 'Suggested correction: ' : 'Suggested clock-out: '}${formatCentralDateTime(
+        assessment.suggested_clock_out
+      )}`
+    : null;
+
+  // Compact by default (the Review table fits the screen): the badge line, then ONE line of
+  // explanation with its Show more beside it, then the suggestion / due time if any.
   return (
-    <div className="min-w-0 max-w-[18rem] space-y-1" data-testid={`labor-ai-cell-${entry.id}`}>
-      <div className="flex flex-wrap items-center gap-1">
+    <div className="min-w-0 space-y-0.5" data-testid={`labor-ai-cell-${entry.id}`}>
+      <div className="flex flex-wrap items-center gap-1 whitespace-nowrap">
         <StatusBadge status={label} colorMap={VERDICT_COLOR_MAP} />
         {chips}
       </div>
       {explanation && (
-        <div className="text-[11px] leading-snug text-slate-300">
+        <div
+          className={`text-[11px] leading-snug text-slate-300 ${expanded ? '' : 'flex min-w-0 items-baseline gap-1'}`}
+        >
           {expanded ? (
             <p id={explanationId}>{explanation}</p>
           ) : (
             <>
-              <p aria-hidden="true" className="truncate" title={explanation}>
+              <p aria-hidden="true" className="min-w-0 flex-1 truncate" title={explanation}>
                 {explanation}
               </p>
               <span className="sr-only">{explanation}</span>
@@ -95,7 +105,7 @@ export function LaborAiVerdictCell({ entry }: LaborAiVerdictCellProps) {
           )}
           <button
             type="button"
-            className="mt-0.5 text-[11px] text-fd-link hover:text-sky-200"
+            className={`shrink-0 whitespace-nowrap text-[11px] text-fd-link hover:text-sky-200 ${expanded ? 'mt-0.5' : ''}`}
             aria-expanded={expanded}
             aria-controls={expanded ? explanationId : undefined}
             onClick={() => setExpanded(value => !value)}
@@ -105,13 +115,20 @@ export function LaborAiVerdictCell({ entry }: LaborAiVerdictCellProps) {
           </button>
         </div>
       )}
-      {assessment.suggested_clock_out && (
-        <div className="text-[11px] tabular-nums text-sky-200" data-testid={`labor-ai-suggested-${entry.id}`}>
-          {assessment.suggestion_action === 'correct' ? 'Suggested correction: ' : 'Suggested clock-out: '}
-          {formatCentralDateTime(assessment.suggested_clock_out)}
+      {suggestedText && (
+        <div
+          className="truncate whitespace-nowrap text-[11px] tabular-nums text-sky-200"
+          title={suggestedText}
+          data-testid={`labor-ai-suggested-${entry.id}`}
+        >
+          {suggestedText}
         </div>
       )}
-      {dueText && <div className="text-[11px] text-slate-400">{dueText}</div>}
+      {dueText && (
+        <div className="truncate whitespace-nowrap text-[11px] text-slate-400" title={dueText}>
+          {dueText}
+        </div>
+      )}
     </div>
   );
 }

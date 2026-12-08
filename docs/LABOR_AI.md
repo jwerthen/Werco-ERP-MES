@@ -437,7 +437,7 @@ reviewing in shadow mode. It would close N and approve M right now.") and in the
 
 | Raw verdict | Its switch off | Its switch on |
 |---|---|---|
-| `auto_closable` | **needs a person** — keeps its suggestion; **Accept suggestion** closes it at Labor AI's time | closed by the sweep |
+| `auto_closable` | **needs a person** — keeps its suggestion; **Accept** (the row's Labor AI suggestion button) closes it at Labor AI's time | closed by the sweep |
 | `auto_approvable` | **ready to approve** — a person bulk-approves | approved by the sweep |
 
 `labor_ai_assessment_service.effective_verdict` is the one helper behind every view, count, alert and
@@ -473,7 +473,7 @@ correct the earlier time." (**409** with the same text when the close raced thei
 |---|---|---|
 | `automatic` | Under the row locks of each automatic close / approve | `applied` → `overridden` (a person set the clock-out) / `reverted` (a person unapproved) |
 | `shadow` | Once per entry and action while the switch is off | `recorded` → `compared` (a person later acted; `final_clock_out` filled) / `moot` |
-| `reviewed` | Inside a person's own set-clock-out, when Labor AI had a suggestion | `recorded` (`via_accept` true when **Accept suggestion** was used) |
+| `reviewed` | Inside a person's own set-clock-out, when Labor AI had a suggestion | `recorded` (`via_accept` true when **Accept** was used) |
 
 Accuracy (median and 90th-percentile gap between Labor AI's time and the person's) is computed only
 over edits and shadow comparisons where the person did **not** just accept the suggestion; the

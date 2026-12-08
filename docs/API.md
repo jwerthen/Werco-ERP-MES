@@ -8763,7 +8763,7 @@ and the reason; **503** and nothing saved when it cannot be written. Re-sending 
 is a no-op (`changed: false`, no audit row).
 
 Since Labor AI (migration `137`) the body takes one more optional field,
-`"accepted_labor_ai_suggestion": true`, sent by Labor Review's **Accept suggestion** — it only labels
+`"accepted_labor_ai_suggestion": true`, sent by Labor Review's **Accept** (Labor AI suggestion) button — it only labels
 Labor AI's ledger row (accuracy is measured over the times people set themselves) and changes nothing
 about the write. The verb is the **one clock-out writer** Labor AI shares
 (`labor_review_service.apply_clock_out`): a person's close stamps `clock_out_source: "supervisor"`.

@@ -17,7 +17,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import { ToastProvider } from '../components/ui';
-import LaborReview, { LABOR_REVIEW_PAGE_SIZE, paramsFromSearch } from './LaborReview';
+import LaborReview, { LABOR_REVIEW_PAGE_SIZE, clockTimeText, paramsFromSearch } from './LaborReview';
 import type { LaborReviewEntry, LaborReviewListResponse, SetClockOutResponse } from '../types/laborReview';
 import type { WorkCenter } from '../types';
 
@@ -154,7 +154,36 @@ describe('paramsFromSearch', () => {
   });
 });
 
+describe('clockTimeText', () => {
+  it('shows the bare time on the production day, and the date when the clock crosses midnight', () => {
+    // 13:00Z / 21:00Z on Nov 20 are 7:00 AM / 3:00 PM Central the same day.
+    expect(clockTimeText('2026-11-20T13:00:00Z', '2026-11-20')).toBe('7:00 AM');
+    expect(clockTimeText('2026-11-20T21:00:00Z', '2026-11-20')).toBe('3:00 PM');
+    // 12:00Z on Nov 21 is 6:00 AM Central the NEXT day: the date must show.
+    expect(clockTimeText('2026-11-21T12:00:00Z', '2026-11-20')).toBe('Nov 21, 6:00 AM');
+    // No production day to compare with: always dated, never a bare time.
+    expect(clockTimeText('2026-11-20T13:00:00Z', null)).toBe('Nov 20, 7:00 AM');
+  });
+});
+
 describe('LaborReview page', () => {
+  it('fits the screen: a fixed-layout table whose cells truncate instead of widening it', async () => {
+    mockedApi.listLaborReviewEntries.mockResolvedValue(makeList([makeEntry({ flags: ['long_zero_pieces'] })]));
+    renderPage('/labor-review');
+
+    await waitFor(() => expect(within(table()).getByText('Dana Fictional')).toBeInTheDocument());
+    expect(table()).toHaveClass('table-fixed');
+    const row = within(table()).getByText('Dana Fictional').closest('tr') as HTMLElement;
+    // Clock in – out on one line, the production day and shift beneath it.
+    expect(within(row).getByText('7:00 AM', { exact: false })).toBeInTheDocument();
+    expect(within(row).getByText(/3:00 PM/)).toBeInTheDocument();
+    // A long flag chip truncates inside its fixed-width column.
+    expect(within(row).getByText('Long, zero pieces')).toHaveClass('truncate');
+    // Below 1400px the work center and type fold into the truncated Job cell, so its hover
+    // text carries them too.
+    expect(within(row).getByTitle('WO-1042 · Op 10 · Deburr · Bench · Run')).toBeInTheDocument();
+  });
+
   it('sends the deep link filters and renders rows with flag chips and a work-order link', async () => {
     mockedApi.listLaborReviewEntries.mockResolvedValue(makeList([makeEntry({ flags: ['long_entry', 'overlap'] })]));
     renderPage('/labor-review?status=closed&work_order_id=42&page=2');
