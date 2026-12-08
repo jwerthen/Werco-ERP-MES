@@ -179,6 +179,9 @@ describe('LaborReview page', () => {
     expect(within(row).getByText(/3:00 PM/)).toBeInTheDocument();
     // A long flag chip truncates inside its fixed-width column.
     expect(within(row).getByText('Long, zero pieces')).toHaveClass('truncate');
+    // Below 1400px the work center and type fold into the truncated Job cell, so its hover
+    // text carries them too.
+    expect(within(row).getByTitle('WO-1042 · Op 10 · Deburr · Bench · Run')).toBeInTheDocument();
   });
 
   it('sends the deep link filters and renders rows with flag chips and a work-order link', async () => {

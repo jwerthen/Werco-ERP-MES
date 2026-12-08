@@ -691,7 +691,13 @@ export default function LaborReview() {
             .join(' · ');
           return (
             <StackedCell
-              title={jobLabel(entry) || undefined}
+              // The hover text carries the folded work center and type too: below 1400px they
+              // ride the truncated second line and can be cut off.
+              title={
+                [jobLabel(entry), entry.work_center_name, entry.entry_type ? entryTypeLabel(entry.entry_type) : null]
+                  .filter(Boolean)
+                  .join(' · ') || undefined
+              }
               primary={
                 entry.work_order_id && entry.work_order_number ? (
                   canOpenWorkOrder(entry.work_order_id) ? (
