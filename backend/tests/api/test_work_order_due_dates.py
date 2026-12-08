@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta
 import pytest
 from sqlalchemy import event
 
+from app.core.export_control import AI_EXTERNAL_ROUTE_DENIED_DETAIL
+from app.models.api_token import ApiToken
 from app.models.audit_log import AuditLog
 from app.models.company import Company
 from app.models.part import Part
@@ -16,6 +18,7 @@ from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.services import work_order_due_date_service as service
 from app.services.work_order_browse_service import late_work_order_clause
+from tests.api.export_control_helpers import bearer, issue_token, make_viewer
 
 URL = "/api/v1/work-orders/due-dates"
 TODAY = date(2026, 9, 9)
@@ -489,3 +492,127 @@ def test_classify_risk_matrix():
         service.classify_risk(WorkOrderStatus.RELEASED, is_late=False, promise_date=promise, planned_end_local=promise)
         == "on_track"
     )
+
+
+def test_overdue_carryover_follows_the_basis_but_lateness_follows_the_promise(
+    client, db_session, admin_headers, test_part, frozen_today
+):
+    """With basis=due / ship the carryover is "basis date before the window AND late" -- and late
+    is still judged on the PROMISE date. A job whose due date is long past but whose must-ship-by
+    is still ahead is not late, so it is no carryover; one with no date on the chosen basis is
+    never placed, even when it is late."""
+    window = {"start": "2026-09-05", "end": "2026-10-05"}
+    # Due date long past, must-ship-by still ahead: the promise is in the future, so NOT late.
+    add(db_session, test_part, "CB-DUE-PAST-SHIP-AHEAD", due_date=date(2026, 8, 1), must_ship_by=date(2026, 9, 20))
+    # Due date and must-ship-by both past: late on the promise; carried over on either basis.
+    add(db_session, test_part, "CB-BOTH-PAST", due_date=date(2026, 8, 1), must_ship_by=date(2026, 8, 20))
+    # Late on its due date (its promise), but no must-ship-by: basis=ship cannot place it.
+    add(db_session, test_part, "CB-DUE-ONLY-LATE", due_date=date(2026, 8, 3))
+    db_session.commit()
+
+    due = by_number(fetch(client, admin_headers, basis="due", **window))
+    assert set(due) == {"CB-BOTH-PAST", "CB-DUE-ONLY-LATE"}
+    assert all(row["is_overdue_carryover"] is True and row["risk"] == "late" for row in due.values())
+    assert due["CB-BOTH-PAST"]["basis_date"] == "2026-08-01"
+    # days_late counts from the PROMISE (must-ship-by), not from the basis (due) date.
+    assert due["CB-BOTH-PAST"]["days_late"] == (TODAY - date(2026, 8, 20)).days
+
+    ship = by_number(fetch(client, admin_headers, basis="ship", **window))
+    assert set(ship) == {"CB-BOTH-PAST", "CB-DUE-PAST-SHIP-AHEAD"}
+    assert ship["CB-BOTH-PAST"]["is_overdue_carryover"] is True
+    # Placed inside the window by its must-ship-by; its past due date does not make it late.
+    assert ship["CB-DUE-PAST-SHIP-AHEAD"]["is_overdue_carryover"] is False
+    assert ship["CB-DUE-PAST-SHIP-AHEAD"]["risk"] == "on_track"
+    assert ship["CB-DUE-PAST-SHIP-AHEAD"]["basis_date"] == "2026-09-20"
+
+
+def test_current_operation_never_names_another_tenants_work_center(
+    client, db_session, admin_headers, test_part, frozen_today
+):
+    """The work-center load is tenant-scoped (``work_center.and_(company_id == ...)``): an
+    operation pointing at another company's work center reports no work-center name rather than
+    leaking that company's name."""
+    db_session.add(Company(id=2, name="Other Fictional Shop", slug="due-dates-wc-other", is_active=True))
+    db_session.flush()
+    foreign = WorkCenter(name="Foreign Secret Cell", code="DD-FOREIGN", work_center_type="welding", company_id=2)
+    db_session.add(foreign)
+    db_session.flush()
+    wo = add(db_session, test_part, "WC-CROSS", due_date=date(2026, 9, 15))
+    op = add_op(db_session, wo, foreign, 10, name="Weld")
+    db_session.commit()
+    # Not vacuous: the operation really points at the foreign row, so an unscoped load names it.
+    assert db_session.get(WorkCenter, op.work_center_id).name == "Foreign Secret Cell"
+    # The shared test session's identity map already holds the foreign WorkCenter; without this
+    # the relationship would resolve from the map and the tenant filter would never be exercised.
+    db_session.expire_all()
+
+    response = client.get(URL, headers=admin_headers, params={"start": START.isoformat(), "end": END.isoformat()})
+    assert response.status_code == 200, response.text
+    row = by_number(response.json())["WC-CROSS"]
+    assert row["current_operation"] == {"operation_number": "10", "name": "Weld", "work_center_name": None}
+    assert "Foreign Secret Cell" not in response.text
+
+
+class TestApiTokens:
+    """A standing API token reads this view like its user; an AI-external one is refused.
+
+    ``/work-orders/due-dates`` is NOT on ``AI_EXTERNAL_ALLOWED_ROUTES`` -- it carries customer
+    names and part numbers -- so gate 4 must refuse it before any row is served.
+    """
+
+    @pytest.fixture
+    def seeded(self, db_session, test_part, frozen_today):
+        wo = add(db_session, test_part, "TOK-1", due_date=date(2026, 9, 15), customer_name="Fictional Fab Co")
+        db_session.commit()
+        return wo
+
+    @pytest.fixture
+    def viewer(self, db_session):
+        return make_viewer(db_session)
+
+    def _get(self, client, token):
+        params = {"start": START.isoformat(), "end": END.isoformat()}
+        return client.get(URL, headers=bearer(token), params=params)
+
+    def test_full_token_reads_the_view(self, client, admin_headers, viewer, seeded):
+        _id, token = issue_token(client, admin_headers, viewer)
+        response = self._get(client, token)
+        assert response.status_code == 200, response.text
+        assert [row["id"] for row in response.json()["rows"]] == [seeded.id]
+
+    def test_read_only_token_reads_the_view_and_writes_nothing(self, client, db_session, admin_headers, viewer, seeded):
+        token_id, token = issue_token(client, admin_headers, viewer, scope="read_only", ai_external=False)
+        assert db_session.get(ApiToken, token_id).ai_external is False
+        audit_before = db_session.query(AuditLog).count()
+        version_before = seeded.version
+
+        statements = []
+
+        def capture(_conn, _cursor, statement, *_):
+            statements.append(statement)
+
+        event.listen(db_session.bind, "before_cursor_execute", capture)
+        try:
+            response = self._get(client, token)
+        finally:
+            event.remove(db_session.bind, "before_cursor_execute", capture)
+
+        assert response.status_code == 200, response.text
+        assert response.json()["rows"][0]["customer_name"] == "Fictional Fab Co"
+        assert response.headers["Cache-Control"] == "no-store"
+        assert statements, "the capture saw no SQL at all -- the listener is not on the request's engine"
+        writes = [s for s in statements if s.lstrip().upper().startswith(("UPDATE ", "INSERT ", "DELETE "))]
+        # The one write allowed is the auth layer's own token bookkeeping (resolve_api_token_user
+        # stamps api_tokens.last_used_at for EVERY token request); the view itself writes nothing.
+        assert [s for s in writes if not s.lstrip().upper().startswith("UPDATE API_TOKENS SET LAST_USED_AT")] == []
+        db_session.expire_all()
+        assert db_session.query(AuditLog).count() == audit_before
+        assert db_session.get(WorkOrder, seeded.id).version == version_before
+
+    def test_ai_external_token_is_refused(self, client, db_session, admin_headers, viewer, seeded):
+        token_id, token = issue_token(client, admin_headers, viewer, scope="read_only")
+        assert db_session.get(ApiToken, token_id).ai_external is True  # the read-only default
+        response = self._get(client, token)
+        assert response.status_code == 403
+        assert response.json() == {"detail": AI_EXTERNAL_ROUTE_DENIED_DETAIL}
+        assert "Fictional Fab Co" not in response.text

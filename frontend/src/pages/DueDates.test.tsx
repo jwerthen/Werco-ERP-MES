@@ -1,9 +1,9 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import api from '../services/api';
 import DueDates, { dueDatesRequest } from './DueDates';
-import { FIXTURE_TODAY, makeDueDatesResponse } from '../test-utils/dueDatesFixtures';
+import { FIXTURE_TODAY, makeDueDateRow, makeDueDatesResponse } from '../test-utils/dueDatesFixtures';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -197,5 +197,135 @@ describe('DueDates page', () => {
     mockedApi.getWorkOrderDueDates.mockResolvedValue(makeDueDatesResponse(undefined, { truncated: true }));
     renderPage();
     expect(await screen.findByText(/Not every work order is shown/)).toBeInTheDocument();
+  });
+});
+
+describe('DueDates page — URL state round trips', () => {
+  const boardCards = (key: string) =>
+    within(screen.getByTestId(`board-column-${key}`))
+      .queryAllByTestId('board-card')
+      .map(card => within(card).getByRole('link').textContent);
+
+  it('opens with a customer from the URL (trimmed), even one no row names, and clears it with "All customers"', async () => {
+    mockedApi.getWorkOrderDueDates.mockResolvedValue(makeDueDatesResponse([]));
+    renderPage('/due-dates?month=2026-12&customer=%20%20Zenith%20Tool%20');
+
+    // The server is asked for the trimmed name, and the empty state names it.
+    expect(await screen.findByTestId('empty-state')).toHaveTextContent(
+      'Nothing for Zenith Tool has a promise date here.'
+    );
+    expect(lastParams()).toEqual({
+      start: '2026-11-29',
+      end: '2027-01-02',
+      basis: 'promise',
+      include_overdue: true,
+      include_complete: true,
+      customer: 'Zenith Tool',
+    });
+    // The select shows the URL's customer although no returned row carries it.
+    const select = screen.getByLabelText('Customer') as HTMLSelectElement;
+    expect(select.value).toBe('Zenith Tool');
+    expect(within(select).getByRole('option', { name: 'Zenith Tool' })).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: '' } });
+    expect(search().has('customer')).toBe(false);
+    await waitFor(() => expect(lastParams()).not.toHaveProperty('customer'));
+    // The rest of the URL survives the change.
+    expect(search().get('month')).toBe('2026-12');
+  });
+
+  it('falls back to the defaults for an unknown view, basis or month in the URL', async () => {
+    renderPage('/due-dates?view=gantt&basis=ordered&month=2026-13');
+    expect(await screen.findByTestId(`day-${FIXTURE_TODAY}`)).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Calendar' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: 'December 2026' })).toBeInTheDocument();
+    expect(lastParams()).toMatchObject({ start: '2026-11-29', end: '2027-01-02', basis: 'promise' });
+  });
+
+  it('choosing "Promise date" again drops basis from the URL', async () => {
+    renderPage('/due-dates?month=2026-12&basis=due');
+    await screen.findByTestId(`day-${FIXTURE_TODAY}`);
+    expect(lastParams()).toMatchObject({ basis: 'due' });
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Date basis' })).getByRole('button', { name: 'Promise date' })
+    );
+    expect(search().has('basis')).toBe(false);
+    await waitFor(() => expect(lastParams()).toMatchObject({ basis: 'promise' }));
+  });
+
+  it('restores the board\'s "Only late or at risk" filter from the URL', async () => {
+    renderPage('/due-dates?view=board&only=risk');
+    await screen.findByTestId('board-column-overdue');
+    expect(screen.getByRole('checkbox', { name: 'Only late or at risk' })).toBeChecked();
+    expect(boardCards('overdue')).toEqual(['WO-990', 'WO-1001']);
+    expect(boardCards('this_week')).toEqual(['WO-1002']);
+    expect(boardCards('next_week')).toEqual([]);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Only late or at risk' }));
+    expect(search().has('only')).toBe(false);
+    expect(boardCards('this_week')).toEqual(['WO-1002', 'WO-1003', 'WO-1006', 'WO-1004']);
+  });
+
+  it('restores "show complete" on the board from the URL', async () => {
+    renderPage('/due-dates?view=board&complete=show');
+    await screen.findByTestId('board-column-overdue');
+    expect(screen.getByRole('checkbox', { name: 'Hide complete' })).not.toBeChecked();
+    expect(boardCards('this_week')).toContain('WO-1005');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hide complete' }));
+    expect(search().has('complete')).toBe(false);
+    expect(boardCards('this_week')).not.toContain('WO-1005');
+  });
+
+  it("restores the timeline's group=none from the URL and drops it when regrouping by customer", async () => {
+    renderPage('/due-dates?view=timeline&month=2026-12&group=none');
+    await screen.findByTestId('timeline-row-1002');
+    expect(screen.getByRole('button', { name: 'None' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('group', { name: 'Work orders' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Acme Aerospace' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customer' }));
+    expect(search().has('group')).toBe(false);
+    expect(screen.getByRole('group', { name: 'Acme Aerospace' })).toBeInTheDocument();
+    // Regrouping is client-side: it does not refetch.
+    expect(mockedApi.getWorkOrderDueDates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DueDates page — superseded reads', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(res => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it('aborts the older read and never lets its late answer replace the newer one', async () => {
+    const december = deferred<ReturnType<typeof makeDueDatesResponse>>();
+    const january = deferred<ReturnType<typeof makeDueDatesResponse>>();
+    mockedApi.getWorkOrderDueDates
+      .mockImplementationOnce(() => december.promise)
+      .mockImplementationOnce(() => january.promise);
+
+    renderPage();
+    expect(screen.getByTestId('due-dates-loading')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }));
+    await waitFor(() => expect(mockedApi.getWorkOrderDueDates).toHaveBeenCalledTimes(2));
+    const firstSignal = mockedApi.getWorkOrderDueDates.mock.calls[0][1] as AbortSignal;
+    expect(firstSignal.aborted).toBe(true);
+
+    // Dec 28 sits in BOTH month grids, so a stale December row would be visible on January's.
+    const janRow = makeDueDateRow({ id: 3001, basis_date: '2027-01-05' });
+    const staleRow = makeDueDateRow({ id: 2001, basis_date: '2026-12-28' });
+    await act(async () => {
+      january.resolve(makeDueDatesResponse([janRow]));
+    });
+    expect(within(screen.getByTestId('day-2027-01-05')).getByText(/WO-3001/)).toBeInTheDocument();
+
+    await act(async () => {
+      december.resolve(makeDueDatesResponse([staleRow]));
+    });
+    expect(screen.queryByText(/WO-2001/)).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('day-2027-01-05')).getByText(/WO-3001/)).toBeInTheDocument();
   });
 });
