@@ -194,7 +194,16 @@ export function OperationCard({
         </div>
 
         {inspection && <div>{inspection}</div>}
-        {notices}
+        {/* Hold and skip notices carry free text (a pasted URL, a joined drawing/NCR
+            reference) that the shared renderer leaves unwrapped, because the table
+            scrolls sideways. The card list does not, and html/body clip overflow-x, so
+            an unbroken token would be cut off at the screen edge. `anywhere` (unlike
+            Tailwind's break-words) also lowers min-content width, so the flex-item
+            headline can shrink. `empty:hidden` keeps an operation with no notices from
+            gaining an extra flex gap. Card-only: the table markup is unchanged. */}
+        <div className="min-w-0 [overflow-wrap:anywhere] empty:hidden" data-testid={`op-card-notices-${op.id}`}>
+          {notices}
+        </div>
 
         <div className="text-xs text-fd-mute">
           <div className="flex flex-wrap items-center">

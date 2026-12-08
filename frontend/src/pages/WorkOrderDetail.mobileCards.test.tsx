@@ -307,6 +307,50 @@ describe('WorkOrderDetail operations — the card offers what the row offers', (
     expect(within(operationRoot(84)).getByTestId('op-skipped-84')).toHaveTextContent('Customer waived finish');
   });
 
+  it('wraps a long unbroken hold note inside the card instead of letting it overflow', async () => {
+    // A pasted reference with no break opportunity. The table scrolls sideways; the
+    // card list cannot (html/body clip overflow-x), so the notice wrapper must allow a
+    // break anywhere. jsdom cannot measure layout, so the wrapping rule is pinned by class.
+    const longNote = `DWG-104455-REV-C/NCR-2026-00042/${'X'.repeat(120)}`;
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...workOrderFixture,
+      operations: OPERATIONS.map(op =>
+        op.id === HELD_OP.id ? { ...HELD_OP, hold_context: { ...HELD_OP.hold_context, note: longNote } } : op
+      ),
+    });
+    emulateCompactViewport();
+    renderDetail();
+    await screen.findByText('Deburr');
+    const note = within(operationRoot(83)).getByText(longNote);
+    const wrapper = note.closest('[data-testid="op-card-notices-83"]');
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).toHaveClass('min-w-0', '[overflow-wrap:anywhere]');
+    // The skip notice goes through the same wrapper.
+    expect(
+      within(operationRoot(84)).getByTestId('op-skipped-84').closest('[data-testid="op-card-notices-84"]')
+    ).toHaveClass('[overflow-wrap:anywhere]');
+  });
+
+  it('gives card actions a 44px touch target and leaves the table buttons unchanged', async () => {
+    const desktop = renderDetail();
+    await screen.findByText('Deburr');
+    const tableRow = operationRoot(82);
+    for (const title of ['Process steps evidence', 'Complete Operation']) {
+      expect(within(tableRow).getByTitle(title)).not.toHaveClass('min-h-[44px]');
+    }
+    // The desktop table never carries the card-only notice wrapper either.
+    expect(document.querySelector('[data-testid^="op-card-notices-"]')).toBeNull();
+    desktop.unmount();
+
+    emulateCompactViewport();
+    renderDetail();
+    await screen.findByText('Deburr');
+    const card = operationRoot(82);
+    for (const title of ['Process steps evidence', 'Complete Operation']) {
+      expect(within(card).getByTitle(title)).toHaveClass('min-h-[44px]');
+    }
+  });
+
   it('opens the process-steps panel inside the card it belongs to', async () => {
     emulateCompactViewport();
     renderDetail();
