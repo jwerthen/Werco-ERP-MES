@@ -69,10 +69,11 @@ def mock_extraction(monkeypatch):
     """
     captured = {}
 
-    def _fake_extract(pdf_path, file_name, company_id=None):
+    def _fake_extract(pdf_path, file_name, company_id=None, *, filename_is_cnc_hint=True):
         captured["pdf_path"] = pdf_path
         captured["file_name"] = file_name
         captured["company_id"] = company_id
+        captured["filename_is_cnc_hint"] = filename_is_cnc_hint
         return {
             "cnc_number": "05749",
             "material": "A36",
@@ -91,12 +92,19 @@ def mock_extraction(monkeypatch):
 
 
 def _post_extract(
-    client: TestClient, headers: dict, *, name="05749.pdf", mime="application/pdf", content=b"%PDF-1.4\n"
+    client: TestClient,
+    headers: dict,
+    *,
+    name="05749.pdf",
+    mime="application/pdf",
+    content=b"%PDF-1.4\n",
+    data: dict | None = None,
 ):
     return client.post(
         "/api/v1/laser-nests/extract",
         headers=headers,
         files={"file": (name, content, mime)},
+        data=data,
     )
 
 
@@ -126,13 +134,33 @@ class TestExtractHappyPath:
         # company_id flows through for tenant-scoped AI-usage telemetry.
         assert mock_extraction["company_id"] == user.company_id
 
+    def test_filename_is_a_cnc_hint_by_default(self, client, db_session, mock_extraction):
+        """The manual-add modal sends no flag: the file name stays a CNC hint, as before."""
+        resp = _post_extract(client, headers_for(make_user(db_session, role=UserRole.ADMIN)))
+
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert mock_extraction["filename_is_cnc_hint"] is True
+
+    def test_filename_hint_can_be_turned_off(self, client, db_session, mock_extraction):
+        """The nest-replace dialog sends false: a replacement PDF's name often carries a revision
+        suffix ("VRF-100-D.pdf"), so the CNC number must come from the sheet or not at all."""
+        resp = _post_extract(
+            client,
+            headers_for(make_user(db_session, role=UserRole.SUPERVISOR)),
+            name="VRF-100-D.pdf",
+            data={"filename_is_cnc_hint": "false"},
+        )
+
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert mock_extraction["filename_is_cnc_hint"] is False
+
     def test_warning_surfaced_on_degraded_extraction(self, client, db_session, monkeypatch):
         """When the service degrades (filename-only result with a warning), the
         endpoint must surface source=="filename" and the warning verbatim."""
         monkeypatch.setattr(
             laser_nests_endpoint,
             "extract_nest_fields_from_pdf",
-            lambda pdf_path, file_name, company_id=None: {
+            lambda pdf_path, file_name, company_id=None, **_kwargs: {
                 "cnc_number": "05749",
                 "material": None,
                 "thickness": None,
@@ -175,7 +203,7 @@ def _stub_runs(monkeypatch, planned_runs, *, confidence="high", warning=None):
     monkeypatch.setattr(
         laser_nests_endpoint,
         "extract_nest_fields_from_pdf",
-        lambda pdf_path, file_name, company_id=None: dict(result),
+        lambda pdf_path, file_name, company_id=None, **_kwargs: dict(result),
     )
 
 

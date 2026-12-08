@@ -4546,7 +4546,7 @@ mixed**:
 | GET | `/laser-nests/{id}/document` | Serve the attached PDF **inline** for operator preview | Yes (any authenticated user) |
 | DELETE | `/laser-nests/{id}` | Soft-delete the nest; its operation goes `ON_HOLD` | Admin / Manager / Supervisor |
 | POST | `/laser-nests/{id}/restore` | Restore a cancelled nest and its planned runs, retaining the original operation and drawing | Admin / Manager / Supervisor |
-| POST | `/laser-nests/{id}/replace` | **Replace** the nest with a new nest PDF and a recorded reason: the PDF becomes the next revision of the nest's drawing, the nest's `revision` label advances, and an append-only change record is written. Multipart. A partly-cut nest needs `acknowledge_runs_started`; a COMPLETE nest or a finished laser work order is **409**. See "Replacing a nest" below | Admin / Manager / Supervisor, signed in (any API token **403**; not an MCP tool) |
+| POST | `/laser-nests/{id}/replace` | **Replace** the nest with a new nest PDF and a recorded reason: the PDF becomes the nest's drawing (the next revision of the old one only when that is a plain nest drawing of this job; otherwise a standalone drawing), the nest's `revision` label advances, and an append-only change record is written. Multipart. A partly-cut nest needs `acknowledge_runs_started`; a COMPLETE nest or a finished laser work order is **409**. See "Replacing a nest" below | Admin / Manager / Supervisor, signed in (any API token **403**; not an MCP tool) |
 | GET | `/laser-nests/{id}/revisions` | One nest's replacement history, newest first. Still reads after the nest was removed or re-imported away. Pure read | Yes (any authenticated user) |
 | GET | `/laser-nests/revisions` | The company's nest change log (work-order and template replacements), newest first. Query `work_order_id`, `template_id`, `cnc_number` (substring of the nest label), `limit` 1–200 (default 50), `offset`. `cnc_number` is a literal substring (`%` and `_` match themselves). Pure read | Admin / Manager / Supervisor / Quality |
 | GET | `/laser-nests/untied` | Nests with no sheet tied: open nests plus nests completed in a window, each with its job, program number, sheet descriptor, the sheet matcher's answer and, when it is safe to offer, the exact body for the existing tie endpoint. Pure read. See "Untied nests" below | Admin / Manager / Supervisor |
@@ -4864,6 +4864,12 @@ environment variable or deployment configuration change is needed.
 >   (joined with `; ` to any existing one). The response never carries the model's raw value, so the
 >   manual form is never pre-filled with a count the create route would refuse (and a non-numeric
 >   value such as `"N/A"` or `2.5` is no longer a **500**).
+>   Optional form field `filename_is_cnc_hint` (default `true`): `true` lets the reader take the
+>   file name as a CNC-number hint and fall back to the file-name stem (`source: filename`) when the
+>   sheet shows none; `false` takes `cnc_number` from the sheet only and returns it **`null`** when the
+>   sheet shows none (`source` is then `ai`). The nest-replace dialog sends `false`, because a
+>   replacement PDF's name often carries a revision suffix (`VRF-100-D.pdf`) that must never become the
+>   nest's CNC number; the manual-create modal sends nothing.
 >   Declared as a static `/extract` route so it matches ahead of the dynamic `/{laser_nest_id}` routes.
 >
 > - **Batch ZIP (`…/laser-nest-packages/preview` → `…/import`).** A package is treated as a **PDF
@@ -5366,7 +5372,10 @@ environment variable or deployment configuration change is needed.
 > **Replacing a nest (`POST /laser-nests/{id}/replace`, migration `138`).** When the shop adjusts a
 > nest — the program was optimized, the material or the part changed, the customer revised the
 > drawing, or the first one was wrong — the planner **replaces** it, so the change is recorded:
-> what changed, why, and how far the nest had been cut. Owner decisions 2026-12-08. Multipart form:
+> what changed, why, and how far the nest had been cut. Owner decisions 2026-12-08. The dialog reads the
+> chosen PDF through `POST /laser-nests/extract` with `filename_is_cnc_hint=false` to pre-fill the New
+> column, so the CNC # is read from the sheet or left as it was, never guessed from the file name (owner
+> decision 2026-12-08). Multipart form:
 >
 > | Field | |
 > |---|---|

@@ -191,6 +191,14 @@ describe('ReplaceNestDialog — work-order nest', () => {
     expect(row('document')).toHaveAttribute('data-changed', 'true');
   });
 
+  it('never lets the file name stand in for the CNC #', async () => {
+    renderDialog(WO_TARGET);
+    await choosePdf();
+
+    // The server reads the CNC # from the sheet only; a file name like "VRF-100-D.pdf" is no guess.
+    expect(mockApi.extractLaserNestFromPdf).toHaveBeenCalledWith(expect.any(File), { filenameIsCncHint: false });
+  });
+
   it('sends ONLY the changed fields in values', async () => {
     const user = userEvent.setup();
     const { onReplaced } = renderDialog(WO_TARGET);

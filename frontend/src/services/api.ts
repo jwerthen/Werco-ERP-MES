@@ -1766,9 +1766,14 @@ class ApiService {
    * single laser-nest report PDF. Stateless — no DB write. The modal calls this
    * on PDF select to pre-fill the manual-nest form; fields stay editable.
    */
-  async extractLaserNestFromPdf(file: File): Promise<LaserNestPdfExtraction> {
+  async extractLaserNestFromPdf(
+    file: File,
+    options: { filenameIsCncHint?: boolean } = {}
+  ): Promise<LaserNestPdfExtraction> {
     const formData = new FormData();
     formData.append('file', file);
+    // Omitted = the server default (true): the file name may be read as the CNC number.
+    if (options.filenameIsCncHint === false) formData.append('filename_is_cnc_hint', 'false');
     const response = await this.api.post<LaserNestPdfExtraction>('/laser-nests/extract', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });

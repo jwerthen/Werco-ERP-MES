@@ -6,7 +6,8 @@
  *   - a nest inside a TEMPLATE's stored plan — `POST /work-order-templates/{id}/nests/{key}/replace`.
  *
  * The planner picks the new PDF; the dialog runs the existing stateless
- * `POST /laser-nests/extract` on it and lays the read values beside the current ones
+ * `POST /laser-nests/extract` on it (with `filename_is_cnc_hint=false`, so the CNC # is read
+ * from the sheet only, never guessed from the file name) and lays the read values beside the current ones
  * ("Current" vs "New"). A value the extraction could not read leaves the New value
  * as it was (the current one, until edited); every New value stays editable, and a row whose New differs from its
  * Current is highlighted. ONLY those changed fields go into `values` — an absent key
@@ -311,7 +312,9 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
     if (!currentRef.current) return;
     setExtracting(true);
     try {
-      const extraction = await api.extractLaserNestFromPdf(chosen);
+      // The CNC # comes from the sheet or not at all: a replacement PDF's name often carries a
+      // revision suffix ("VRF-100-D.pdf"), which must never become the nest's CNC number.
+      const extraction = await api.extractLaserNestFromPdf(chosen, { filenameIsCncHint: false });
       if (request !== extractRequestRef.current) return;
       const read: Partial<Record<NestReplaceField, string>> = {
         cnc_number: extraction.cnc_number ?? undefined,

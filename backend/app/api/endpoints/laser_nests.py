@@ -361,6 +361,16 @@ def list_laser_nest_revisions(
 @router.post("/extract", response_model=LaserNestPdfExtractionResponse)
 async def extract_laser_nest_from_pdf(
     file: UploadFile = File(...),
+    filename_is_cnc_hint: bool = Form(
+        True,
+        description=(
+            "Whether the file name may be read as the CNC number. True (the default) lets the reader "
+            "use it as a hint and fall back to the file-name stem when the sheet shows none. False "
+            "takes the CNC number from the sheet only and leaves it null when the sheet shows none; "
+            "the nest-replace dialog sends False, because a replacement PDF's name often carries a "
+            "revision suffix."
+        ),
+    ),
     current_user: User = Depends(_NEST_WRITE_ROLES),
     company_id: int = Depends(get_current_company_id),
 ):
@@ -401,7 +411,13 @@ async def extract_laser_nest_from_pdf(
             # the finally cleanup and never leaks the temp file.
             temp_path = temp.name
             temp.write(content)
-        result = await run_in_threadpool(extract_nest_fields_from_pdf, temp_path, file_name, company_id)
+        result = await run_in_threadpool(
+            extract_nest_fields_from_pdf,
+            temp_path,
+            file_name,
+            company_id,
+            filename_is_cnc_hint=filename_is_cnc_hint,
+        )
     finally:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
