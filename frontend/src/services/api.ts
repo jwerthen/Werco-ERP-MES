@@ -1455,6 +1455,14 @@ class ApiService {
     return (await this.api.get('/work-orders/browse', { params })).data;
   }
 
+  /** Read-only Due Dates page (calendar / timeline / due board). Never writes. */
+  async getWorkOrderDueDates(
+    params: import('../types/workOrderDueDates').WorkOrderDueDateParams,
+    signal?: AbortSignal
+  ): Promise<import('../types/workOrderDueDates').WorkOrderDueDatesResponse> {
+    return (await this.api.get('/work-orders/due-dates', { params, signal })).data;
+  }
+
   async getCustomerPurchaseOrders(
     params: import('../types/customerPurchaseOrders').CustomerPOListParams = {},
     signal?: AbortSignal

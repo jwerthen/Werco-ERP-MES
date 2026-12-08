@@ -36,6 +36,7 @@ export const routeTitles: Record<string, string> = {
   '/labor-review': 'Labor Review',
   '/downtime': 'Downtime',
   '/scheduling': 'Scheduling',
+  '/due-dates': 'Due Dates',
   '/dispatch': 'Dispatch Board',
   '/work-orders': 'Work Orders',
   '/work-orders/customer-pos': 'Customer POs',

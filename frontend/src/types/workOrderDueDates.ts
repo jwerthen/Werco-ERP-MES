@@ -1,0 +1,81 @@
+/**
+ * `GET /work-orders/due-dates` — the read-only Due Dates page (calendar,
+ * timeline, due board). Pure read on the server: it never reconciles or writes.
+ *
+ * Date-only fields (`today`, `start`, `end`, `due_date`, `must_ship_by`,
+ * `promise_date`, `basis_date`) are company-local calendar dates as plain
+ * `YYYY-MM-DD`. Never pass them to `new Date(...)` (that is UTC midnight, the
+ * previous evening in Central) — compare them as strings or through
+ * `components/dueDates/dueDateMath.ts`. Datetimes (`planned_*`, `actual_*`)
+ * are UTC with a trailing `Z`; render them through `utils/centralTime.ts`.
+ */
+
+/** Which date places a row: promise = `must_ship_by ?? due_date`, due = `due_date`, ship = `must_ship_by`. */
+export type DueDateBasis = 'promise' | 'due' | 'ship';
+
+/** One server definition, always judged on the PROMISE date whatever `basis` is. */
+export type DueDateRisk = 'late' | 'at_risk' | 'on_track' | 'not_released' | 'complete';
+
+export interface WorkOrderDueDateParams {
+  /** Inclusive company-local date, `YYYY-MM-DD`. */
+  start: string;
+  /** Inclusive; the server refuses a span over 120 days (422). */
+  end: string;
+  basis?: DueDateBasis;
+  /** Also return every LATE work order whose basis date is before `start`. */
+  include_overdue?: boolean;
+  include_complete?: boolean;
+  /** Exact, case-insensitive match on `customer_name`. */
+  customer?: string;
+  hide_cots?: boolean;
+}
+
+export interface WorkOrderDueDateOperation {
+  operation_number: string | null;
+  name: string;
+  work_center_name: string | null;
+}
+
+export interface WorkOrderDueDateRow {
+  id: number;
+  work_order_number: string;
+  unit_number: string | null;
+  customer_name: string | null;
+  customer_po: string | null;
+  part_number: string | null;
+  part_name: string | null;
+  status: string;
+  priority: number;
+  quantity_ordered: number;
+  quantity_complete: number;
+  due_date: string | null;
+  must_ship_by: string | null;
+  promise_date: string | null;
+  /** The date that placed this row under the requested `basis`; never null. */
+  basis_date: string;
+  planned_start: string | null;
+  planned_end: string | null;
+  actual_start: string | null;
+  actual_end: string | null;
+  progress_percent: number;
+  current_operation: WorkOrderDueDateOperation | null;
+  risk: DueDateRisk;
+  /** > 0 only for `late`: today − promise date, in calendar days. */
+  days_late: number;
+  /** True for rows returned only because `include_overdue` asked for them. */
+  is_overdue_carryover: boolean;
+}
+
+export type WorkOrderDueDateCounts = Record<DueDateRisk, number>;
+
+export interface WorkOrderDueDatesResponse {
+  /** The company-local "today" every relative label is computed against. */
+  today: string;
+  start: string;
+  end: string;
+  basis: DueDateBasis;
+  /** True when the server's row bound cut the result short. */
+  truncated: boolean;
+  counts: WorkOrderDueDateCounts;
+  rows: WorkOrderDueDateRow[];
+}

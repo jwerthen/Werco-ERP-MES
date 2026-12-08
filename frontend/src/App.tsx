@@ -58,6 +58,7 @@ const CustomFields = lazyWithRetry(() => import('./pages/CustomFields'));
 const Purchasing = lazyWithRetry(() => import('./pages/Purchasing'));
 const MaterialPriceHistory = lazyWithRetry(() => import('./pages/MaterialPriceHistory'));
 const Scheduling = lazyWithRetry(() => import('./pages/Scheduling'));
+const DueDates = lazyWithRetry(() => import('./pages/DueDates'));
 const DispatchBoard = lazyWithRetry(() => import('./pages/DispatchBoard'));
 const Documents = lazyWithRetry(() => import('./pages/Documents'));
 const Reports = lazyWithRetry(() => import('./pages/Reports'));
@@ -839,6 +840,20 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <Scheduling />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+
+        {/* Due Dates — read-only calendar / timeline / due board */}
+        <Route
+          path="/due-dates"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <DueDates />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>
