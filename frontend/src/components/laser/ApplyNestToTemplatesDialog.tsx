@@ -12,7 +12,8 @@
  * Each template is its own request, so a batch can come back PARTIAL. Nothing is
  * painted before the server answers; afterwards the dialog lists every template's
  * outcome (the server's refusal verbatim) and the toast says success, `warning` for a
- * partial success, or error when none went through.
+ * partial success or for an update the server qualified (`warnings`, e.g. a material tie
+ * on the template left as it was), or error when none went through.
  */
 
 import React, { useEffect, useId, useState } from 'react';
@@ -35,11 +36,13 @@ export interface TemplateApplyOutcome {
   ok: boolean;
   /** The new revision label on success; the server's refusal otherwise. */
   message: string;
+  /** The server's warnings on a success (e.g. the template's material tie needs review). */
+  warnings: string[];
 }
 
 const templateKey = (template: MatchingTemplateNest) => `${template.template_id}:${template.nest_key}`;
 
-/** The summary toast for a batch: success / warning (partial) / error (none). */
+/** The summary toast for a batch: success / warning (partial, or a success the server qualified) / error (none). */
 export function applyOutcomeToast(outcomes: TemplateApplyOutcome[]): {
   type: 'success' | 'warning' | 'error';
   message: string;
@@ -47,10 +50,15 @@ export function applyOutcomeToast(outcomes: TemplateApplyOutcome[]): {
   const updated = outcomes.filter(outcome => outcome.ok);
   const failed = outcomes.filter(outcome => !outcome.ok);
   const names = (list: TemplateApplyOutcome[]) => list.map(outcome => `“${outcome.template.template_name}”`).join(', ');
+  const qualified = updated
+    .filter(outcome => outcome.warnings.length > 0)
+    .map(outcome => `“${outcome.template.template_name}”: ${outcome.warnings.join(' ')}`)
+    .join(' ');
+  const review = qualified ? ` Needs review — ${qualified}` : '';
   if (failed.length === 0) {
     return {
-      type: 'success',
-      message: `Updated ${updated.length} template${updated.length === 1 ? '' : 's'}: ${names(updated)}.`,
+      type: qualified ? 'warning' : 'success',
+      message: `Updated ${updated.length} template${updated.length === 1 ? '' : 's'}: ${names(updated)}.${review}`,
     };
   }
   const failures = failed.map(outcome => `“${outcome.template.template_name}”: ${outcome.message}`).join(' ');
@@ -59,7 +67,7 @@ export function applyOutcomeToast(outcomes: TemplateApplyOutcome[]): {
   }
   return {
     type: 'warning',
-    message: `Updated ${updated.length} of ${outcomes.length} templates (${names(updated)}). Not updated — ${failures}`,
+    message: `Updated ${updated.length} of ${outcomes.length} templates (${names(updated)}). Not updated — ${failures}${review}`,
   };
 }
 
@@ -112,9 +120,15 @@ export default function ApplyNestToTemplatesDialog({
           template,
           ok: true,
           message: `Updated to Rev ${result.revision.revision_label}.`,
+          warnings: result.warnings ?? [],
         });
       } catch (err) {
-        results.push({ template, ok: false, message: serverErrorDetail(err, 'Failed to update this template.') });
+        results.push({
+          template,
+          ok: false,
+          message: serverErrorDetail(err, 'Failed to update this template.'),
+          warnings: [],
+        });
       }
     }
     setOutcomes(results);
@@ -191,6 +205,11 @@ export default function ApplyNestToTemplatesDialog({
                     <span className={`block text-xs ${outcome.ok ? 'text-fd-green' : 'text-red-300'}`}>
                       {outcome.ok ? outcome.message : `Not updated: ${outcome.message}`}
                     </span>
+                    {outcome.warnings.map(warning => (
+                      <span key={warning} className="mt-1 block text-xs text-fd-amber">
+                        {warning}
+                      </span>
+                    ))}
                   </li>
                 ))}
               </ul>

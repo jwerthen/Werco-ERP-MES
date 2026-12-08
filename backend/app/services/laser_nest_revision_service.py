@@ -61,7 +61,12 @@ from app.schemas.laser_nest_revision import CHANGE_NOTES_MAX_LENGTH, LaserNestRe
 from app.schemas.work_order_plan_snapshot import PlanLaserNest, PlanOperation, WorkOrderPlanSnapshot
 from app.services import work_order_template_service as templates
 from app.services.audit_service import AuditService
-from app.services.document_access import can_view_document, higher_access_level, revision_chain_ids
+from app.services.document_access import (
+    access_level_rank,
+    can_view_document,
+    higher_access_level,
+    revision_chain_ids,
+)
 from app.services.document_access_service import links_are_export_controlled, lock_revision_chain
 from app.services.document_revision_service import REVISION_LABEL_MAX_LENGTH as DOCUMENT_REVISION_LABEL_MAX_LENGTH
 from app.services.document_revision_service import (
@@ -98,6 +103,12 @@ PDF_NOT_AVAILABLE_DETAIL = (
 )
 APPLIED_PDF_NOT_AVAILABLE_DETAIL = (
     "The PDF of that work-order nest replacement is above your document access level, so you cannot apply it."
+)
+APPLIED_PDF_LESS_PROTECTED_DETAIL = (
+    "The new PDF of that work-order nest replacement is open to more people than this template nest's "
+    "PDF allows (its current PDF's access level, or export control on the template's job). Applying it "
+    "would loosen who can open the nest program, so it was not applied. Replace this template nest "
+    "with an upload instead: an uploaded PDF keeps the protection."
 )
 TEMPLATE_FILE_OR_REVISION_DETAIL = (
     "Upload the new nest PDF, or apply a work-order nest replacement with apply_revision_id (one of the two)."
@@ -1030,6 +1041,21 @@ def replace_template_nest(
             new_document = tenant_query(db, Document, company_id).filter(Document.id == applied.new_document_id).first()
             if new_document is None or not can_view_document(user, new_document):
                 raise HTTPException(status_code=409, detail=APPLIED_PDF_NOT_AVAILABLE_DETAIL)
+            # The applied PDF is the work order's own document, shared by reference: it is never
+            # re-leveled from here (that would silently change who may open it on the work order).
+            # So it is applied only when it is already at least as protected as the upload path
+            # would make it -- the template PDF's level, and export control on the template's job.
+            source_work_order = templates.resolve_source_work_order(db, template.source_work_order_id, company_id)
+            required_level = higher_access_level(
+                (
+                    DocumentAccessLevel.EXPORT_CONTROLLED.value
+                    if jobs_are_export_controlled(db, company_id, [source_work_order], [plan.part_id])
+                    else None
+                ),
+                old_document.access_level if old_document is not None else None,
+            )
+            if access_level_rank(new_document.access_level) < access_level_rank(required_level):
+                raise HTTPException(status_code=409, detail=APPLIED_PDF_LESS_PROTECTED_DETAIL)
         else:
             new_document = old_document
     new_document_id = new_document.id if new_document is not None else target.document_id

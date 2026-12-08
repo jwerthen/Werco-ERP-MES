@@ -150,6 +150,29 @@ describe('ApplyNestToTemplatesDialog', () => {
     expect(onApplied).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the server warnings of a qualified success and makes the toast a warning', async () => {
+    const user = userEvent.setup();
+    const tieWarning = 'The sheet of nest 4471 changed, and the template carries a material tie on it.';
+    mockApi.replaceWorkOrderTemplateNest.mockResolvedValueOnce({
+      ...templateResult(7, 31),
+      tie_review_needed: true,
+      warnings: [tieWarning],
+    });
+    renderDialog();
+
+    await user.click(screen.getByRole('checkbox', { name: /bracket nest group/i }));
+    await user.click(screen.getByRole('button', { name: /update 1 template$/i }));
+
+    const outcome = await screen.findByTestId('apply-template-outcome-7');
+    expect(outcome).toHaveTextContent('Updated to Rev C.');
+    expect(within(outcome).getByText(tieWarning)).toBeInTheDocument();
+    const toast = await screen.findByText(
+      `Updated 1 template: “Bracket nest group”. Needs review — “Bracket nest group”: ${tieWarning}`
+    );
+    // A qualified success is announced like a warning, not a plain success.
+    expect(toast.closest('[role="alert"]')).not.toBeNull();
+  });
+
   it('is an error, with nothing re-read, when no template could be updated', async () => {
     const user = userEvent.setup();
     mockApi.replaceWorkOrderTemplateNest.mockRejectedValue({

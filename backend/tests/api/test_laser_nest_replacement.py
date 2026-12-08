@@ -34,6 +34,7 @@ from app.models.user import UserRole
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_material import AllocationSource, AllocationStatus, WorkOrderMaterialAllocation
 from app.models.work_order_template import WorkOrderTemplate
+from app.services import laser_nest_revision_service as revision_service
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.laser_nest_revision_service import next_revision_label
 from tests.api.test_laser_nests_manual import (
@@ -1556,6 +1557,69 @@ class TestGeneratedOperationNameFits:
         plan = db_session.query(WorkOrderTemplate).filter(WorkOrderTemplate.id == template_id).one().plan_snapshot
         names = [op["name"] for op in plan["operations"] if op["name"].startswith("Laser Cut - Q")]
         assert names and all(len(name) == OPERATION_NAME_MAX_LENGTH for name in names)
+
+
+class TestApplyNeverLoosensProtection:
+    """An applied work-order PDF is shared by reference and never re-leveled from the template
+    verb, so it is applied only when it is already as protected as an upload would be."""
+
+    def _cnc_matched_apply(self, client, db_session, setup, cnc):
+        # The template holds the nest's PDF; the work-order nest then loses its PDF, so its
+        # replacement publishes a standalone drawing and the apply matches by CNC number.
+        nest = new_nest(client, setup, cnc=cnc)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        template_document_id = nest["document_id"]
+        nest_row(db_session, nest["id"]).document_id = None
+        db_session.commit()
+        wo = replace(client, setup["headers"], nest["id"])
+        assert wo.status_code == status.HTTP_200_OK, wo.text
+        return template_id, nest_key, template_document_id, wo.json()
+
+    def test_a_standard_pdf_cannot_replace_a_restricted_template_pdf(self, client, db_session, setup):
+        template_id, nest_key, template_document_id, wo = self._cnc_matched_apply(client, db_session, setup, "GUARD-1")
+        assert document_row(db_session, wo["nest"]["document_id"]).access_level == "standard"
+        document_row(db_session, template_document_id).access_level = "restricted"
+        db_session.commit()
+
+        resp = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=wo["revision"]["id"]
+        )
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert resp.json()["detail"] == revision_service.APPLIED_PDF_LESS_PROTECTED_DETAIL
+        assert len(revisions(db_session)) == 1
+        # Nothing was re-leveled.
+        assert document_row(db_session, wo["nest"]["document_id"]).access_level == "standard"
+        nests = template_nests(client, setup["headers"], template_id)["nests"]
+        assert nests[0]["document_id"] == template_document_id
+
+    def test_an_equally_protected_pdf_is_applied(self, client, db_session, setup):
+        template_id, nest_key, template_document_id, wo = self._cnc_matched_apply(client, db_session, setup, "GUARD-2")
+        document_row(db_session, template_document_id).access_level = "restricted"
+        document_row(db_session, wo["nest"]["document_id"]).access_level = "restricted"
+        db_session.commit()
+
+        resp = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=wo["revision"]["id"]
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert resp.json()["nest"]["document_id"] == wo["nest"]["document_id"]
+
+    def test_a_template_from_a_controlled_job_needs_a_controlled_pdf(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        wo = replace(client, setup["headers"], nest["id"])
+        assert wo.status_code == status.HTTP_200_OK, wo.text
+        # The template's job becomes export-controlled after the work-order replacement.
+        make_controlled_customer(db_session, setup["parent"])
+
+        resp = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=wo.json()["revision"]["id"]
+        )
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert resp.json()["detail"] == revision_service.APPLIED_PDF_LESS_PROTECTED_DETAIL
+        assert len(revisions(db_session)) == 1
 
 
 class TestApplyMatchesByCncNumberOnly:
