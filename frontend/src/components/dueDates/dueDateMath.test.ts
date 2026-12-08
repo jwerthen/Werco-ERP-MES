@@ -132,11 +132,21 @@ describe('due board bucketing', () => {
     expect(columns[4].range).toEqual({ start: '2026-12-28', end: '2027-01-31' });
   });
 
-  it('puts late and carryover rows in Overdue and the rest by week', () => {
+  it('puts late rows in Overdue and the rest by week', () => {
     const row = (id: number, basis_date: string, extra: Partial<Parameters<typeof makeDueDateRow>[0]> = {}) =>
       makeDueDateRow({ id, basis_date, ...extra });
     expect(boardColumnFor(row(1, '2026-12-03', { risk: 'late', days_late: 5 }), FIXTURE_TODAY)).toBe('overdue');
-    expect(boardColumnFor(row(2, '2026-11-01', { is_overdue_carryover: true }), FIXTURE_TODAY)).toBe('overdue');
+    // A late carryover is Overdue; a carryover that is NOT late (an open job
+    // dated before this week) belongs to This week, not to Overdue.
+    expect(
+      boardColumnFor(row(2, '2026-11-01', { risk: 'late', days_late: 37, is_overdue_carryover: true }), FIXTURE_TODAY)
+    ).toBe('overdue');
+    expect(
+      boardColumnFor(row(9, '2026-11-20', { risk: 'not_released', is_overdue_carryover: true }), FIXTURE_TODAY)
+    ).toBe('this_week');
+    expect(boardColumnFor(row(10, '2026-12-01', { risk: 'on_track', is_overdue_carryover: true }), FIXTURE_TODAY)).toBe(
+      'this_week'
+    );
     expect(boardColumnFor(row(3, '2026-12-13'), FIXTURE_TODAY)).toBe('this_week');
     expect(boardColumnFor(row(4, '2026-12-07', { risk: 'complete' }), FIXTURE_TODAY)).toBe('this_week');
     expect(boardColumnFor(row(5, '2026-12-01', { risk: 'not_released' }), FIXTURE_TODAY)).toBe('this_week');
@@ -191,7 +201,7 @@ describe('timeline geometry', () => {
       planned_end: '2026-12-11T22:00:00Z',
     });
     const geometry = timelineGeometry(row, december);
-    expect(geometry.bar).toEqual({ startIndex: 1, endIndex: 10, clippedStart: false, clippedEnd: false });
+    expect(geometry.bar).toEqual({ startIndex: 1, endIndex: 10 });
     expect(geometry.basisIndex).toBe(7);
     expect(geometry.overrun).toEqual({ startIndex: 8, endIndex: 10 });
     expect(geometry.unscheduled).toBe(false);
@@ -219,7 +229,7 @@ describe('timeline geometry', () => {
       planned_end: '2027-01-05T22:00:00Z',
     });
     const geometry = timelineGeometry(row, december);
-    expect(geometry.bar).toEqual({ startIndex: 0, endIndex: 30, clippedStart: true, clippedEnd: true });
+    expect(geometry.bar).toEqual({ startIndex: 0, endIndex: 30 });
     expect(geometry.overrun).toBeNull(); // the overrun starts Jan 1, outside December
     expect(geometry.basisIndex).toBe(30);
   });

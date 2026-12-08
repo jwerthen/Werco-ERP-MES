@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { CalendarView, MAX_DAY_CHIPS } from './CalendarView';
-import { FIXTURE_TODAY, makeDueDatesResponse } from '../../test-utils/dueDatesFixtures';
+import { CalendarView, MAX_DAY_CHIPS, calendarKpis } from './CalendarView';
+import { FIXTURE_TODAY, makeDueDateRow, makeDueDatesResponse } from '../../test-utils/dueDatesFixtures';
 
 function Harness({ initialDay = FIXTURE_TODAY }: { initialDay?: string | null }) {
   const [day, setDay] = useState<string | null>(initialDay);
@@ -70,14 +70,65 @@ describe('CalendarView', () => {
     const tile = (label: string) => within(kpis).getByText(label).closest('.card') as HTMLElement;
     expect(within(tile('Overdue')).getByText('2')).toBeInTheDocument();
     expect(within(tile('At risk')).getByText('2')).toBeInTheDocument();
-    // Dec 7–13, not complete: 1002, 1003, 1004, 1006.
+    // The grid's own Sun–Sat week, Dec 6–12, not complete: 1002, 1003, 1004, 1006.
     expect(within(tile('Due this week')).getByText('4')).toBeInTheDocument();
-    expect(within(tile('Due this week')).getByText('Dec 7 – Dec 13')).toBeInTheDocument();
+    expect(within(tile('Due this week')).getByText('Dec 6 – Dec 12')).toBeInTheDocument();
     expect(within(tile('Not released')).getByText('1')).toBeInTheDocument();
+  });
+
+  it('labels only the selected-day panel "Selected day", not the KPI tiles', () => {
+    render(<Harness />);
+    const panel = screen.getByRole('complementary', { name: 'Selected day' });
+    expect(within(panel).queryByTestId('due-dates-kpis')).not.toBeInTheDocument();
+    expect(screen.getByTestId('due-dates-kpis')).toBeInTheDocument();
   });
 
   it('asks for a day when none is selected', () => {
     render(<Harness initialDay={null} />);
     expect(screen.getByRole('heading', { name: 'Select a day' })).toBeInTheDocument();
+  });
+});
+
+describe('calendarKpis', () => {
+  it('uses the grid week (Sun–Sat), so the last days of a month still count this week', () => {
+    // Wednesday Dec 30 on the December grid (Nov 29 – Jan 2): the grid's last row
+    // is Sun Dec 27 – Sat Jan 2, which is on the grid. A Monday week (Dec 28 – Jan 3)
+    // would run past the grid and read "Current week not in view".
+    const rows = [
+      makeDueDateRow({ id: 1, basis_date: '2026-12-27' }),
+      makeDueDateRow({ id: 2, basis_date: '2027-01-02' }),
+      makeDueDateRow({ id: 3, basis_date: '2026-12-31', risk: 'complete' }),
+      makeDueDateRow({ id: 4, basis_date: '2026-12-26' }),
+    ];
+    const kpis = calendarKpis(makeDueDatesResponse(rows, { today: '2026-12-30' }));
+    expect(kpis.week).toEqual({ start: '2026-12-27', end: '2027-01-02', due: 2 });
+  });
+
+  it('counts Overdue over every late row, but At risk and Not released over in-view rows only', () => {
+    const rows = [
+      makeDueDateRow({ id: 1, risk: 'late', days_late: 2, basis_date: '2026-12-06' }),
+      makeDueDateRow({ id: 2, risk: 'late', days_late: 30, basis_date: '2026-11-08', is_overdue_carryover: true }),
+      makeDueDateRow({ id: 3, risk: 'at_risk', basis_date: '2026-12-15' }),
+      makeDueDateRow({ id: 4, risk: 'at_risk', basis_date: '2026-11-01', is_overdue_carryover: true }),
+      makeDueDateRow({ id: 5, risk: 'not_released', basis_date: '2026-12-20' }),
+      makeDueDateRow({ id: 6, risk: 'not_released', basis_date: '2026-10-20', is_overdue_carryover: true }),
+      makeDueDateRow({ id: 7, risk: 'not_released', basis_date: '2026-10-21', is_overdue_carryover: true }),
+    ];
+    const kpis = calendarKpis(makeDueDatesResponse(rows));
+    expect(kpis.overdue).toBe(2);
+    expect(kpis.atRisk).toBe(1);
+    expect(kpis.notReleased).toBe(1);
+  });
+
+  it('carryover rows land on no day of the grid', () => {
+    const rows = [
+      makeDueDateRow({ id: 77, risk: 'not_released', basis_date: '2026-11-29', is_overdue_carryover: true }),
+    ];
+    render(
+      <MemoryRouter>
+        <CalendarView data={makeDueDatesResponse(rows)} month="2026-12" selectedDay={null} onSelectDay={() => {}} />
+      </MemoryRouter>
+    );
+    expect(within(screen.getByTestId('day-2026-11-29')).queryByTestId('day-chip')).not.toBeInTheDocument();
   });
 });

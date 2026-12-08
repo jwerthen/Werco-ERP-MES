@@ -218,10 +218,14 @@ def test_include_overdue_carryover(client, db_session, admin_headers, test_part,
     window_start = {"start": "2026-09-05", "end": "2026-10-05"}
 
     with_overdue = by_number(fetch(client, admin_headers, **window_start))
-    assert set(with_overdue) == {"O-OLD-LATE", "O-IN-WINDOW-LATE"}
+    # An open draft dated before the window is carried over too (it is not late -- a draft never
+    # is -- but it is still open past its date); a complete one is not.
+    assert set(with_overdue) == {"O-OLD-LATE", "O-OLD-DRAFT", "O-IN-WINDOW-LATE"}
     assert with_overdue["O-OLD-LATE"]["is_overdue_carryover"] is True
     assert with_overdue["O-OLD-LATE"]["risk"] == "late"
     assert with_overdue["O-OLD-LATE"]["days_late"] == (TODAY - date(2026, 8, 1)).days
+    assert with_overdue["O-OLD-DRAFT"]["is_overdue_carryover"] is True
+    assert with_overdue["O-OLD-DRAFT"]["risk"] == "not_released"
 
     without = fetch(client, admin_headers, include_overdue="false", **window_start)
     assert without["rows"] == [] and without["counts"]["late"] == 0
@@ -230,8 +234,43 @@ def test_include_overdue_carryover(client, db_session, admin_headers, test_part,
     in_window = by_number(fetch(client, admin_headers, start="2026-09-01", end="2026-09-30"))
     assert in_window["O-IN-WINDOW-LATE"]["is_overdue_carryover"] is False
     assert in_window["O-IN-WINDOW-LATE"]["risk"] == "late"
-    # Counts include the carryover rows.
-    assert fetch(client, admin_headers, **window_start)["counts"]["late"] == 2
+    # Counts tally every returned row, carryover included.
+    counts = fetch(client, admin_headers, **window_start)["counts"]
+    assert counts == {"late": 2, "at_risk": 0, "on_track": 0, "not_released": 1, "complete": 0}
+
+
+def test_late_rows_dated_after_the_window_are_carried_over(client, db_session, admin_headers, test_part, frozen_today):
+    """Viewing a PAST month: a job due after that month but already late today is still returned,
+    so the Overdue count is the same whichever month is on screen."""
+    add(db_session, test_part, "A-LATE-AFTER", due_date=date(2026, 9, 5))  # late today (Sep 9)
+    add(db_session, test_part, "A-OK-AFTER", due_date=date(2026, 9, 20))  # after the window, not late
+    add(db_session, test_part, "A-DONE-AFTER", status=WorkOrderStatus.COMPLETE, due_date=date(2026, 9, 5))
+    add(db_session, test_part, "A-DRAFT-AFTER", status=WorkOrderStatus.DRAFT, due_date=date(2026, 9, 5))
+    db_session.commit()
+    august = {"start": "2026-08-01", "end": "2026-08-31"}
+
+    rows = by_number(fetch(client, admin_headers, **august))
+    assert set(rows) == {"A-LATE-AFTER"}
+    assert rows["A-LATE-AFTER"]["is_overdue_carryover"] is True
+    assert rows["A-LATE-AFTER"]["risk"] == "late"
+    assert rows["A-LATE-AFTER"]["days_late"] == 4
+    assert fetch(client, admin_headers, include_overdue="false", **august)["rows"] == []
+
+
+def test_open_rows_dated_before_a_future_window_are_carried_over(
+    client, db_session, admin_headers, test_part, frozen_today
+):
+    """Viewing a FUTURE month: an open job dated before it -- not late yet -- is still carried in."""
+    add(db_session, test_part, "F-OPEN-BEFORE", status=WorkOrderStatus.IN_PROGRESS, due_date=date(2026, 9, 20))
+    add(db_session, test_part, "F-HELD-BEFORE", status=WorkOrderStatus.ON_HOLD, due_date=date(2026, 9, 21))
+    add(db_session, test_part, "F-DONE-BEFORE", status=WorkOrderStatus.CLOSED, due_date=date(2026, 9, 20))
+    add(db_session, test_part, "F-CANCELLED", status=WorkOrderStatus.CANCELLED, due_date=date(2026, 9, 20))
+    db_session.commit()
+
+    rows = by_number(fetch(client, admin_headers, start="2026-10-01", end="2026-10-31"))
+    assert set(rows) == {"F-OPEN-BEFORE", "F-HELD-BEFORE"}
+    assert rows["F-OPEN-BEFORE"]["risk"] == "on_track" and rows["F-OPEN-BEFORE"]["is_overdue_carryover"] is True
+    assert rows["F-HELD-BEFORE"]["risk"] == "at_risk" and rows["F-HELD-BEFORE"]["is_overdue_carryover"] is True
 
 
 def test_include_complete_false_and_customer_filter(client, db_session, admin_headers, test_part, frozen_today):
@@ -254,11 +293,23 @@ def test_include_complete_false_and_customer_filter(client, db_session, admin_he
     )
     add(db_session, test_part, "C-OTHER", due_date=date(2026, 9, 13), customer_name="Contoso Hinge")
     add(db_session, test_part, "C-PREFIX", due_date=date(2026, 9, 13), customer_name="Northwind Brackets West")
+    # Stored with stray spaces: still the same customer.
+    add(db_session, test_part, "C-PADDED", due_date=date(2026, 9, 14), customer_name="  Northwind Brackets ")
     db_session.commit()
 
-    assert set(by_number(fetch(client, admin_headers, include_complete="false"))) == {"C-OPEN", "C-OTHER", "C-PREFIX"}
+    assert set(by_number(fetch(client, admin_headers, include_complete="false"))) == {
+        "C-OPEN",
+        "C-OTHER",
+        "C-PREFIX",
+        "C-PADDED",
+    }
     northwind = fetch(client, admin_headers, customer="northwind BRACKETS")
-    assert set(by_number(northwind)) == {"C-OPEN", "C-DONE"}
+    assert set(by_number(northwind)) == {"C-OPEN", "C-DONE", "C-PADDED"}
+    assert set(by_number(fetch(client, admin_headers, customer=" Northwind Brackets  "))) == {
+        "C-OPEN",
+        "C-DONE",
+        "C-PADDED",
+    }
     assert northwind["counts"]["complete"] == 1
     assert set(by_number(fetch(client, admin_headers, customer="Northwind%"))) == set()
 
@@ -497,10 +548,10 @@ def test_classify_risk_matrix():
 def test_overdue_carryover_follows_the_basis_but_lateness_follows_the_promise(
     client, db_session, admin_headers, test_part, frozen_today
 ):
-    """With basis=due / ship the carryover is "basis date before the window AND late" -- and late
-    is still judged on the PROMISE date. A job whose due date is long past but whose must-ship-by
-    is still ahead is not late, so it is no carryover; one with no date on the chosen basis is
-    never placed, even when it is late."""
+    """With basis=due / ship the carryover is "basis date outside the window AND late", or "basis
+    date before the window AND still open" -- and late is still judged on the PROMISE date. A job
+    whose due date is long past but whose must-ship-by is still ahead is carried over as open but
+    is not late; one with no date on the chosen basis is never placed, even when it is late."""
     window = {"start": "2026-09-05", "end": "2026-10-05"}
     # Due date long past, must-ship-by still ahead: the promise is in the future, so NOT late.
     add(db_session, test_part, "CB-DUE-PAST-SHIP-AHEAD", due_date=date(2026, 8, 1), must_ship_by=date(2026, 9, 20))
@@ -510,16 +561,33 @@ def test_overdue_carryover_follows_the_basis_but_lateness_follows_the_promise(
     add(db_session, test_part, "CB-DUE-ONLY-LATE", due_date=date(2026, 8, 3))
     db_session.commit()
 
+    # Due date after the window, must-ship-by already past: late, and placed AFTER the window by
+    # basis=due -- carried over from that side.
+    add(db_session, test_part, "CB-DUE-AFTER-SHIP-PAST", due_date=date(2026, 10, 20), must_ship_by=date(2026, 9, 1))
+    db_session.commit()
+
     due = by_number(fetch(client, admin_headers, basis="due", **window))
-    assert set(due) == {"CB-BOTH-PAST", "CB-DUE-ONLY-LATE"}
-    assert all(row["is_overdue_carryover"] is True and row["risk"] == "late" for row in due.values())
+    assert set(due) == {"CB-BOTH-PAST", "CB-DUE-ONLY-LATE", "CB-DUE-PAST-SHIP-AHEAD", "CB-DUE-AFTER-SHIP-PAST"}
+    assert all(row["is_overdue_carryover"] is True for row in due.values())
+    assert {name for name, row in due.items() if row["risk"] == "late"} == {
+        "CB-BOTH-PAST",
+        "CB-DUE-ONLY-LATE",
+        "CB-DUE-AFTER-SHIP-PAST",
+    }
     assert due["CB-BOTH-PAST"]["basis_date"] == "2026-08-01"
     # days_late counts from the PROMISE (must-ship-by), not from the basis (due) date.
     assert due["CB-BOTH-PAST"]["days_late"] == (TODAY - date(2026, 8, 20)).days
+    assert due["CB-DUE-AFTER-SHIP-PAST"]["days_late"] == (TODAY - date(2026, 9, 1)).days
+    # Open and dated before the window by its due date, but its promise is ahead: carried over
+    # (it is still open past the date this view places it by), and NOT late.
+    assert due["CB-DUE-PAST-SHIP-AHEAD"]["risk"] == "on_track"
+    assert due["CB-DUE-PAST-SHIP-AHEAD"]["days_late"] == 0
+    assert fetch(client, admin_headers, basis="due", **window)["counts"]["late"] == 3
 
     ship = by_number(fetch(client, admin_headers, basis="ship", **window))
-    assert set(ship) == {"CB-BOTH-PAST", "CB-DUE-PAST-SHIP-AHEAD"}
+    assert set(ship) == {"CB-BOTH-PAST", "CB-DUE-PAST-SHIP-AHEAD", "CB-DUE-AFTER-SHIP-PAST"}
     assert ship["CB-BOTH-PAST"]["is_overdue_carryover"] is True
+    assert ship["CB-DUE-AFTER-SHIP-PAST"]["is_overdue_carryover"] is True  # must-ship-by Sep 1, before
     # Placed inside the window by its must-ship-by; its past due date does not make it late.
     assert ship["CB-DUE-PAST-SHIP-AHEAD"]["is_overdue_carryover"] is False
     assert ship["CB-DUE-PAST-SHIP-AHEAD"]["risk"] == "on_track"
@@ -551,6 +619,39 @@ def test_current_operation_never_names_another_tenants_work_center(
     row = by_number(response.json())["WC-CROSS"]
     assert row["current_operation"] == {"operation_number": "10", "name": "Weld", "work_center_name": None}
     assert "Foreign Secret Cell" not in response.text
+
+
+def test_operations_collection_is_tenant_scoped(
+    client, db_session, admin_headers, test_part, test_work_center, frozen_today
+):
+    """Defense in depth: the operations load carries ``company_id == active company``, so an
+    operation row stamped with another company's id -- hung off this company's work order -- never
+    feeds ``current_operation``, the progress figure or the planned-date fallback."""
+    db_session.add(Company(id=2, name="Other Fictional Shop", slug="due-dates-op-other", is_active=True))
+    db_session.flush()
+    wo = add(db_session, test_part, "OP-CROSS", due_date=date(2026, 9, 15))
+    own = add_op(db_session, wo, test_work_center, 20, name="Own step")
+    foreign = add_op(
+        db_session,
+        wo,
+        test_work_center,
+        10,
+        name="Foreign step",
+        status=OperationStatus.COMPLETE,
+        scheduled_start=datetime(2026, 8, 1, 12, 0),
+        scheduled_end=datetime(2026, 8, 2, 12, 0),
+    )
+    foreign.company_id = 2
+    db_session.commit()
+    # Not vacuous: unscoped, the foreign row IS one of this work order's operations.
+    assert {op.id for op in db_session.get(WorkOrder, wo.id).operations} == {own.id, foreign.id}
+    db_session.expire_all()
+
+    row = by_number(fetch(client, admin_headers))["OP-CROSS"]
+    assert row["current_operation"]["name"] == "Own step"
+    # The foreign COMPLETE step would make this 50%, and its schedule would be the planned span.
+    assert row["progress_percent"] == 0.0
+    assert row["planned_start"] is None and row["planned_end"] is None
 
 
 class TestApiTokens:

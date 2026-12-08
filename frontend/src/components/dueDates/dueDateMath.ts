@@ -238,12 +238,16 @@ export function boardColumns(today: string, end: string): BoardColumn[] {
   ];
 }
 
-/** Which board column a row lands in. Late or carryover rows are always Overdue. */
+/**
+ * Which board column a row lands in. Late rows are always Overdue, wherever
+ * their date falls; every other row goes by the week of its basis date.
+ */
 export function boardColumnFor(row: WorkOrderDueDateRow, today: string): BoardColumnKey {
-  if (row.risk === 'late' || row.is_overdue_carryover) return 'overdue';
+  if (row.risk === 'late') return 'overdue';
   const monday = startOfWeekMonday(today);
   const offset = daysBetween(monday, row.basis_date);
-  // A non-late row dated before this week (a draft or a completed job) still
+  // A non-late row dated before this week (a draft past its date, a job whose
+  // due date passed but whose must-ship-by has not, or a completed job) still
   // belongs to the current week rather than vanishing off the board.
   if (offset < 7) return 'this_week';
   if (offset < 14) return 'next_week';
@@ -296,7 +300,7 @@ export interface TimelineGeometry {
   barStart: string | null;
   barEnd: string | null;
   /** The bar clipped to the window; null when unscheduled or wholly outside it. */
-  bar: (DaySpan & { clippedStart: boolean; clippedEnd: boolean }) | null;
+  bar: DaySpan | null;
   /** The part of the bar after the basis date, clipped; null when the bar ends on/before it. */
   overrun: DaySpan | null;
   /** Day index of the basis date; null when it falls outside the window. */
@@ -331,8 +335,7 @@ export function timelineGeometry(row: WorkOrderDueDateRow, window: DateRange): T
 
   const startOffset = daysBetween(window.start, barStart);
   const endOffset = daysBetween(window.start, barEnd);
-  const clipped = clip(startOffset, endOffset, size);
-  const bar = clipped ? { ...clipped, clippedStart: startOffset < 0, clippedEnd: endOffset > size - 1 } : null;
+  const bar = clip(startOffset, endOffset, size);
 
   const overrun = barEnd > row.basis_date ? clip(Math.max(basisOffset + 1, startOffset), endOffset, size) : null;
 

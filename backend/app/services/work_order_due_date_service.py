@@ -1,9 +1,18 @@
 """Read-only work-order due-date views (``GET /work-orders/due-dates``).
 
 Feeds the Due Dates page's Calendar, Timeline and Due board: every work order whose chosen
-date (``basis``) falls in an inclusive company-local window, plus -- when asked -- every LATE
-work order whose basis date is before the window, so the board's Overdue column and the risk
-counts are complete.
+date (``basis``) falls in an inclusive company-local window, plus -- when asked
+(``include_overdue``) -- the CARRYOVER rows whose basis date is outside the window:
+
+(a) every LATE work order (``late_work_order_clause(today)``) dated outside the window on
+    EITHER side -- before it, or after it (a past month viewed after the fact, or ``basis=due``
+    placing a job past the window while its must-ship-by has already gone by) -- so the Overdue
+    count is complete whatever window is viewed; and
+(b) every OPEN, not-complete work order (DRAFT / RELEASED / IN_PROGRESS / ON_HOLD) dated
+    before the window, so a draft past its date, or a released job whose due date has passed
+    while its must-ship-by has not, still reaches the board.
+
+``is_overdue_carryover`` is true exactly when the basis date is outside the window.
 
 PURE READ. Nothing here reconciles, writes, flushes, commits or audits: the rows are the
 persisted state as stored. In particular this never calls the reconcile-on-read path
@@ -52,6 +61,13 @@ DUE_DATE_ROW_LIMIT = 2000
 SPAN_TOO_WIDE_DETAIL = f"Date range may span at most {MAX_DUE_DATE_SPAN_DAYS} days"
 
 COMPLETE_STATUSES = (WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED)
+# Open and not complete: what an earlier-dated row must be to be carried into the window.
+OPEN_STATUSES = (
+    WorkOrderStatus.DRAFT,
+    WorkOrderStatus.RELEASED,
+    WorkOrderStatus.IN_PROGRESS,
+    WorkOrderStatus.ON_HOLD,
+)
 RISK_CLASSES = ("late", "at_risk", "on_track", "not_released", "complete")
 
 
@@ -155,9 +171,16 @@ def get_work_order_due_dates(
     basis_col = basis_date_expr(basis)
     late_predicate = late_work_order_clause(today)
     in_window = and_(basis_col.isnot(None), basis_col >= start, basis_col <= end)
-    placed = (
-        or_(in_window, and_(late_predicate, basis_col.isnot(None), basis_col < start)) if include_overdue else in_window
-    )
+    if include_overdue:
+        placed = or_(
+            in_window,
+            # (b) open, not complete, dated before the window (late ones included).
+            and_(basis_col.isnot(None), basis_col < start, WorkOrder.status.in_(OPEN_STATUSES)),
+            # (a) late and dated after the window -- the before-the-window half is in (b).
+            and_(late_predicate, basis_col.isnot(None), basis_col > end),
+        )
+    else:
+        placed = in_window
 
     # Invariant 1 (tenant_query) and invariant 3 (tenant_query does NOT filter is_deleted).
     query = (
@@ -173,16 +196,19 @@ def get_work_order_due_dates(
     customer_key = (customer or "").strip().lower()
     if customer_key:
         # Exact match, case-insensitive (no wildcards: ``%`` / ``_`` are literal here).
-        query = query.filter(func.lower(WorkOrder.customer_name) == customer_key)
+        # Stored names are trimmed too, so a name saved with stray spaces still matches.
+        query = query.filter(func.lower(func.trim(WorkOrder.customer_name)) == customer_key)
 
     is_late_col = case((late_predicate, True), else_=False).label("is_late")
     rows = (
         query.add_columns(is_late_col)
         .options(
             joinedload(WorkOrder.part.and_(Part.company_id == company_id)),
-            selectinload(WorkOrder.operations).selectinload(WorkOrderOperation.laser_nest),
-            selectinload(WorkOrder.operations).selectinload(
-                WorkOrderOperation.work_center.and_(WorkCenter.company_id == company_id)
+            # Defense in depth: the operations collection is tenant-scoped too, so an operation
+            # row carrying another company's id can never feed progress or current_operation.
+            selectinload(WorkOrder.operations.and_(WorkOrderOperation.company_id == company_id)).options(
+                selectinload(WorkOrderOperation.laser_nest),
+                selectinload(WorkOrderOperation.work_center.and_(WorkCenter.company_id == company_id)),
             ),
         )
         .order_by(
@@ -240,7 +266,7 @@ def get_work_order_due_dates(
                 "current_operation": _current_operation(operations),
                 "risk": risk,
                 "days_late": (today - promise).days if risk == "late" and promise is not None else 0,
-                "is_overdue_carryover": basis_value < start,
+                "is_overdue_carryover": basis_value < start or basis_value > end,
             }
         )
 

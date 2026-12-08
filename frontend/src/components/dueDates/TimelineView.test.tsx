@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { DAY_WIDTH, TimelineView, type TimelineGrouping, groupTimelineRows } from './TimelineView';
-import { fixtureRows, makeDueDatesResponse } from '../../test-utils/dueDatesFixtures';
+import { DAY_WIDTH, TimelineView, type TimelineGrouping, groupTimelineRows, tagPlacement } from './TimelineView';
+import { fixtureRows, makeDueDateRow, makeDueDatesResponse } from '../../test-utils/dueDatesFixtures';
 
 const december = { start: '2026-12-01', end: '2026-12-31' };
 
@@ -57,7 +57,80 @@ describe('TimelineView', () => {
     const overrun = within(row).getByTestId('timeline-overrun');
     expect(overrun).toHaveStyle({ left: `${8 * DAY_WIDTH}px` });
     expect(within(row).getByTestId('timeline-diamond')).toHaveStyle({ left: `${7 * DAY_WIDTH + DAY_WIDTH / 2 - 6}px` });
-    expect(within(row).getByText(/runs 3 days past due/)).toBeInTheDocument();
+    expect(within(row).getByText(/promise date Dec 8, runs 3 days past promise date/)).toBeInTheDocument();
+  });
+
+  it('names the basis in the screen-reader overrun text', () => {
+    const row = makeDueDateRow({
+      id: 7001,
+      basis_date: '2026-12-10',
+      must_ship_by: '2026-12-10',
+      planned_start: '2026-12-08T14:00:00Z',
+      planned_end: '2026-12-11T22:00:00Z',
+    });
+    render(
+      <MemoryRouter>
+        <TimelineView
+          data={makeDueDatesResponse([row], { basis: 'ship', start: december.start, end: december.end })}
+          window={december}
+          grouping="none"
+          onGroupingChange={() => {}}
+        />
+      </MemoryRouter>
+    );
+    const line = within(screen.getByTestId('timeline-row-7001'));
+    expect(line.getByText(/must ship by Dec 10, runs 1 day past must ship by/)).toBeInTheDocument();
+    expect(line.queryByText(/past due/)).not.toBeInTheDocument();
+  });
+
+  it('never lets a tag run off the right edge: it moves before the diamond when it would overflow', () => {
+    const rows = [
+      // A draft due Dec 29 with no planned dates (the case seen clipped in the browser).
+      makeDueDateRow({ id: 8001, risk: 'not_released', status: 'draft', basis_date: '2026-12-29' }),
+      // A long "Scheduled …" tag on Dec 26: too long to fit after the diamond.
+      makeDueDateRow({
+        id: 8002,
+        basis_date: '2026-12-26',
+        planned_start: '2026-11-10T15:00:00Z',
+        planned_end: '2026-11-12T22:00:00Z',
+      }),
+      // Early in the month there is room: the tag follows the diamond.
+      makeDueDateRow({ id: 8003, basis_date: '2026-12-03' }),
+    ];
+    render(
+      <MemoryRouter>
+        <TimelineView
+          data={makeDueDatesResponse(rows, { start: december.start, end: december.end })}
+          window={december}
+          grouping="none"
+          onGroupingChange={() => {}}
+        />
+      </MemoryRouter>
+    );
+    const tagOf = (id: number) => within(screen.getByTestId(`timeline-row-${id}`)).getByTestId('timeline-tag');
+    expect(tagOf(8001)).toHaveTextContent('Not scheduled');
+    expect(tagOf(8001)).toHaveStyle({ right: `${(31 - 28) * DAY_WIDTH + 2}px` });
+    expect(tagOf(8001).style.left).toBe('');
+    expect(tagOf(8002)).toHaveTextContent('Scheduled Nov 10 – Nov 12');
+    expect(tagOf(8002)).toHaveStyle({ right: `${(31 - 25) * DAY_WIDTH + 2}px` });
+    expect(tagOf(8003)).toHaveStyle({ left: `${3 * DAY_WIDTH + 2}px` });
+  });
+
+  it('places tags so their estimated width stays inside the track', () => {
+    const dayCount = 31;
+    for (const text of ['Not scheduled', 'Scheduled Nov 10 – Nov 12']) {
+      for (let index = 0; index < dayCount; index += 1) {
+        const placement = tagPlacement(text, index, dayCount);
+        const width = text.length * 6 + 16;
+        if ('left' in placement) expect(placement.left + width).toBeLessThanOrEqual(dayCount * DAY_WIDTH);
+        else expect(placement.right).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('has no sticky header (it could never stick inside a horizontally scrolling box)', () => {
+    render(<Harness />);
+    expect(screen.getByText('Work order').parentElement?.className).not.toContain('sticky');
   });
 
   it('has no overrun when the bar ends on time', () => {

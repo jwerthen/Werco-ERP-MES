@@ -60,6 +60,9 @@ const TABS: Tab[] = [
 const pick = <T extends string>(value: string | null, allowed: readonly T[], fallback: T): T =>
   value !== null && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 
+/** The server's customer rule: case-insensitive, surrounding spaces ignored. */
+const sameCustomer = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
 /** The request each view makes. Exported for the tests. */
 export function dueDatesRequest(
   view: DueDatesView,
@@ -114,11 +117,22 @@ export default function DueDates() {
     );
   };
 
+  // ONE "today" for the board: its fetch window and its columns must agree. The
+  // columns follow the server's `today`, so the window does too, from the last
+  // server `today` seen (the browser's Central date only until the first answer).
+  const [serverToday, setServerToday] = useState<string | null>(null);
+  const requestToday = serverToday ?? centralToday;
   const request = useMemo(
-    () => dueDatesRequest(view, month, centralToday, basis, customer),
-    [view, month, centralToday, basis, customer]
+    () => dueDatesRequest(view, month, requestToday, basis, customer),
+    [view, month, requestToday, basis, customer]
   );
   const { data, loading, error, reload } = useDueDates(request);
+  useEffect(() => {
+    if (data && isIsoDate(data.today) && data.today !== serverToday) setServerToday(data.today);
+  }, [data, serverToday]);
+  // A board answer whose server `today` falls in a different week than the one
+  // the request was built from is held back while the corrected read runs.
+  const boardSkewed = view === 'board' && !!data && boardFetchRange(data.today).start !== request.start;
 
   // Customer options come from the rows the server returned. With a customer
   // selected the response only carries that customer, so the names seen during
@@ -150,16 +164,21 @@ export default function DueDates() {
       if (name) names.add(name);
     });
     const list = Array.from(names);
-    if (customer && !list.some(name => name.toLowerCase() === customer.toLowerCase())) list.push(customer);
+    if (customer && !list.some(name => sameCustomer(name, customer))) list.push(customer);
     return list.sort((a, b) => a.localeCompare(b));
   }, [knownCustomers, identity, customer, data]);
+  // The server matches case-insensitively and ignores surrounding spaces, so a URL
+  // value that differs from a listed name only in those ways selects that name.
+  const selectedCustomer = customer ? (customerOptions.find(name => sameCustomer(name, customer)) ?? customer) : '';
 
-  const today = data?.today ?? centralToday;
+  const today = data?.today ?? requestToday;
   const grid = monthGridRange(month);
-  const selectedDay = isIsoDate(dayParam) ? dayParam : today >= grid.start && today <= grid.end ? today : null;
+  const inGrid = (day: string) => day >= grid.start && day <= grid.end;
+  // A `?day=` off the visible grid is ignored: fall back to today when it is on the grid.
+  const selectedDay = isIsoDate(dayParam) && inGrid(dayParam) ? dayParam : inGrid(today) ? today : null;
 
   const showMonthNav = view !== 'board';
-  const boardRange = boardFetchRange(centralToday);
+  const boardRange = { start: request.start, end: request.end };
 
   return (
     <div className="space-y-3">
@@ -200,7 +219,7 @@ export default function DueDates() {
           <select
             id="due-dates-customer"
             className="input !py-1.5 text-xs w-56"
-            value={customer}
+            value={selectedCustomer}
             onChange={event => update({ customer: event.target.value || null })}
           >
             <option value="">All customers</option>
@@ -260,7 +279,7 @@ export default function DueDates() {
           </p>
         )}
 
-        {loading && !data ? (
+        {(loading && !data) || (boardSkewed && !error) ? (
           <DueDatesSkeleton view={view} />
         ) : error ? (
           <ErrorState title="Couldn't load due dates" message={error} onRetry={() => void reload()} />

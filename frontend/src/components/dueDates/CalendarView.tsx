@@ -12,7 +12,7 @@ import {
   monthGridWeeks,
   monthOf,
   sortByRisk,
-  startOfWeekMonday,
+  startOfWeekSunday,
 } from './dueDateMath';
 import {
   ProgressBar,
@@ -43,7 +43,7 @@ export function CalendarView({ data, month, selectedDay, onSelectDay }: Calendar
   const rowsByDay = useMemo(() => {
     const map = new Map<string, WorkOrderDueDateRow[]>();
     for (const row of data.rows) {
-      // Overdue carryover rows are dated before the grid; they only feed the KPIs.
+      // Carryover rows are dated outside the grid; they only feed the Overdue KPI.
       if (row.is_overdue_carryover) continue;
       const list = map.get(row.basis_date);
       if (list) list.push(row);
@@ -91,9 +91,9 @@ export function CalendarView({ data, month, selectedDay, onSelectDay }: Calendar
         </div>
       </div>
 
-      <aside className="flex min-w-0 flex-col gap-3" aria-label="Selected day">
+      <div className="flex min-w-0 flex-col gap-3">
         <CalendarKpis data={data} />
-        <section className="card card-compact !p-0" aria-labelledby="due-dates-day-heading">
+        <aside className="card card-compact !p-0" aria-label="Selected day">
           <header className="border-b border-fd-line px-3 py-2">
             <h2 id="due-dates-day-heading" className="text-sm font-semibold text-fd-ink">
               {selectedDay ? formatLongDate(selectedDay) : 'Select a day'}
@@ -117,8 +117,8 @@ export function CalendarView({ data, month, selectedDay, onSelectDay }: Calendar
               ))}
             </ul>
           )}
-        </section>
-      </aside>
+        </aside>
+      </div>
     </div>
   );
 }
@@ -210,14 +210,40 @@ function DayPanelRow({ row, today }: { row: WorkOrderDueDateRow; today: string }
   );
 }
 
-function CalendarKpis({ data }: { data: WorkOrderDueDatesResponse }) {
-  const weekStart = startOfWeekMonday(data.today);
+export interface CalendarKpiValues {
+  /** Every late row returned: the server also returns late jobs dated outside the grid. */
+  overdue: number;
+  /** In-view (non-carryover) rows only. */
+  atRisk: number;
+  notReleased: number;
+  /** The grid's own Sunday–Saturday week holding `today`; null when that week is not on the grid. */
+  week: { start: string; end: string; due: number } | null;
+}
+
+/** The four calendar KPI figures. Exported for the tests. */
+export function calendarKpis(data: WorkOrderDueDatesResponse): CalendarKpiValues {
+  const inView = data.rows.filter(row => !row.is_overdue_carryover);
+  // The same Sunday-first weeks the grid draws, so the tile's week is one row of the grid.
+  const weekStart = startOfWeekSunday(data.today);
   const weekEnd = addDays(weekStart, 6);
   const weekInView = weekStart >= data.start && weekEnd <= data.end;
-  const dueThisWeek = data.rows.filter(
-    row =>
-      !row.is_overdue_carryover && row.risk !== 'complete' && row.basis_date >= weekStart && row.basis_date <= weekEnd
-  ).length;
+  return {
+    overdue: data.counts.late,
+    atRisk: inView.filter(row => row.risk === 'at_risk').length,
+    notReleased: inView.filter(row => row.risk === 'not_released').length,
+    week: weekInView
+      ? {
+          start: weekStart,
+          end: weekEnd,
+          due: inView.filter(row => row.risk !== 'complete' && row.basis_date >= weekStart && row.basis_date <= weekEnd)
+            .length,
+        }
+      : null,
+  };
+}
+
+function CalendarKpis({ data }: { data: WorkOrderDueDatesResponse }) {
+  const kpis = calendarKpis(data);
   return (
     <div className="grid grid-cols-2 gap-2" data-testid="due-dates-kpis">
       <MiniStat
@@ -225,8 +251,8 @@ function CalendarKpis({ data }: { data: WorkOrderDueDatesResponse }) {
         iconBg="bg-fd-red/15"
         iconColor="text-fd-red"
         label="Overdue"
-        value={data.counts.late}
-        valueColor={data.counts.late > 0 ? 'text-fd-red' : undefined}
+        value={kpis.overdue}
+        valueColor={kpis.overdue > 0 ? 'text-fd-red' : undefined}
         subtitle="Past promise date"
       />
       <MiniStat
@@ -234,7 +260,7 @@ function CalendarKpis({ data }: { data: WorkOrderDueDatesResponse }) {
         iconBg="bg-fd-amber/15"
         iconColor="text-fd-amber"
         label="At risk"
-        value={data.counts.at_risk}
+        value={kpis.atRisk}
         subtitle="In view"
       />
       <MiniStat
@@ -242,15 +268,15 @@ function CalendarKpis({ data }: { data: WorkOrderDueDatesResponse }) {
         iconBg="bg-fd-blue/15"
         iconColor="text-fd-blue"
         label="Due this week"
-        value={weekInView ? dueThisWeek : '—'}
-        subtitle={weekInView ? formatRange(weekStart, weekEnd) : 'Current week not in view'}
+        value={kpis.week ? kpis.week.due : '—'}
+        subtitle={kpis.week ? formatRange(kpis.week.start, kpis.week.end) : 'Current week not in view'}
       />
       <MiniStat
         icon={DocumentTextIcon}
         iconBg="bg-slate-500/15"
         iconColor="text-slate-400"
         label="Not released"
-        value={data.counts.not_released}
+        value={kpis.notReleased}
         subtitle="In view"
       />
     </div>

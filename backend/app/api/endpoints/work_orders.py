@@ -2288,11 +2288,17 @@ def get_work_order_due_dates(
     ),
     include_overdue: bool = Query(
         True,
-        description="Also return every LATE work order whose basis date is before `start` (is_overdue_carryover).",
+        description=(
+            "Also return carryover rows (is_overdue_carryover): every LATE work order dated outside the "
+            "window on either side, and every open, not-complete work order (draft, released, in progress, "
+            "on hold) dated before `start`."
+        ),
     ),
     include_complete: bool = Query(True, description="Include COMPLETE and CLOSED work orders."),
     customer: Optional[str] = Query(
-        None, max_length=255, description="Only this customer: exact customer name, case-insensitive."
+        None,
+        max_length=255,
+        description="Only this customer: exact customer name, case-insensitive, surrounding spaces ignored.",
     ),
     hide_cots: bool = Query(
         True, description="Hide work orders for purchased, hardware and raw-material parts (as the list does)."
@@ -2305,8 +2311,10 @@ def get_work_order_due_dates(
 
     Returns every non-cancelled, non-deleted work order whose `basis` date falls between `start`
     and `end` inclusive (at most 2000 rows, ordered by that date, then priority, then number;
-    `truncated` is true when more matched). With `include_overdue` (default), every LATE work order
-    whose basis date is before `start` is added too, flagged `is_overdue_carryover`.
+    `truncated` is true when more matched). With `include_overdue` (default), carryover rows are
+    added too, flagged `is_overdue_carryover` (basis date outside the window): every LATE work order
+    dated before `start` or after `end`, and every open, not-complete work order (draft, released,
+    in progress, on hold) dated before `start`.
 
     `risk` is judged on the PROMISE date (must-ship-by when set, else due date) whatever `basis`
     is: `complete` (COMPLETE/CLOSED), `not_released` (DRAFT), `late` (released, in progress or on

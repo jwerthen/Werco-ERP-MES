@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import type { WorkOrderDueDateRow, WorkOrderDueDatesResponse } from '../../types/workOrderDueDates';
+import type { DueDateBasis, WorkOrderDueDateRow, WorkOrderDueDatesResponse } from '../../types/workOrderDueDates';
 import {
   type DateRange,
   dayOfWeek,
@@ -95,7 +95,7 @@ export function TimelineView({ data, window, grouping, onGroupingChange }: Timel
       <div className="card card-flush overflow-x-auto !p-0" data-testid="timeline-scroll">
         <div className="relative" style={{ width: LABEL_WIDTH + trackWidth }}>
           {/* Header */}
-          <div className="sticky top-0 z-20 flex border-b border-fd-line bg-fd-panel">
+          <div className="flex border-b border-fd-line bg-fd-panel">
             <div
               className="sticky left-0 z-30 shrink-0 border-r border-fd-line bg-fd-panel px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-fd-mute"
               style={{ width: LABEL_WIDTH }}
@@ -161,7 +161,7 @@ export function TimelineView({ data, window, grouping, onGroupingChange }: Timel
                   </div>
                 )}
                 {group.rows.map(row => (
-                  <TimelineRow key={row.id} row={row} window={window} dayCount={days.length} />
+                  <TimelineRow key={row.id} row={row} window={window} dayCount={days.length} basis={data.basis} />
                 ))}
               </div>
             ))}
@@ -172,20 +172,52 @@ export function TimelineView({ data, window, grouping, onGroupingChange }: Timel
   );
 }
 
-function TimelineRow({ row, window, dayCount }: { row: WorkOrderDueDateRow; window: DateRange; dayCount: number }) {
+/** A generous estimate of a tag's rendered width (10px text + padding + border), so a
+ * tag that might not fit after its diamond is moved before it rather than clipped. */
+const TAG_CHAR_WIDTH = 6;
+const TAG_CHROME_WIDTH = 16;
+
+/**
+ * Where a row's tag (Not scheduled / Scheduled …) sits: just after the diamond when
+ * it fits inside the track, otherwise right-anchored so it ends just before the
+ * diamond. Exported for the tests.
+ */
+export function tagPlacement(
+  text: string,
+  basisIndex: number | null,
+  dayCount: number
+): { left: number } | { right: number } {
+  if (basisIndex === null) return { left: 2 };
+  const width = text.length * TAG_CHAR_WIDTH + TAG_CHROME_WIDTH;
+  const left = (basisIndex + 1) * DAY_WIDTH + 2;
+  if (left + width <= dayCount * DAY_WIDTH) return { left };
+  return { right: (dayCount - basisIndex) * DAY_WIDTH + 2 };
+}
+
+function TimelineRow({
+  row,
+  window,
+  dayCount,
+  basis,
+}: {
+  row: WorkOrderDueDateRow;
+  window: DateRange;
+  dayCount: number;
+  basis: DueDateBasis;
+}) {
   const geometry = timelineGeometry(row, window);
   const { bar, overrun, basisIndex } = geometry;
   const workCenter = row.current_operation?.work_center_name;
   const progress = Math.max(0, Math.min(100, Number.isFinite(row.progress_percent) ? row.progress_percent : 0));
+  const basisName = (BASIS_LABEL[basis] ?? 'Due date').toLowerCase();
 
-  // A tag (Not scheduled / Scheduled …) sits beside the diamond, flipped left near the end.
+  // A tag (Not scheduled / Scheduled …) sits beside the diamond, before it when it would overflow.
   let tag: string | null = null;
   if (geometry.unscheduled) tag = 'Not scheduled';
   else if (!bar && geometry.barStart && geometry.barEnd)
     tag = `Scheduled ${formatRange(geometry.barStart, geometry.barEnd)}`;
-  const anchor = basisIndex ?? 0;
-  const flipTag = basisIndex !== null && basisIndex > dayCount - 6;
 
+  const overrunDays = overrun && geometry.barEnd ? daysBetween(row.basis_date, geometry.barEnd) : 0;
   const summary = [
     RISK_LABEL[row.risk],
     geometry.unscheduled
@@ -193,8 +225,8 @@ function TimelineRow({ row, window, dayCount }: { row: WorkOrderDueDateRow; wind
       : geometry.barStart && geometry.barEnd
         ? `scheduled ${formatRange(geometry.barStart, geometry.barEnd)}`
         : null,
-    `due ${formatMonthDay(row.basis_date)}`,
-    overrun && geometry.barEnd ? `runs ${daysBetween(row.basis_date, geometry.barEnd)} days past due` : null,
+    `${basisName} ${formatMonthDay(row.basis_date)}`,
+    overrunDays > 0 ? `runs ${overrunDays} ${overrunDays === 1 ? 'day' : 'days'} past ${basisName}` : null,
   ]
     .filter(Boolean)
     .join(', ');
@@ -255,11 +287,7 @@ function TimelineRow({ row, window, dayCount }: { row: WorkOrderDueDateRow; wind
             className={`absolute top-[12px] whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] text-fd-mute ${
               geometry.unscheduled ? 'border border-dashed border-fd-line-bright' : 'border border-fd-line'
             }`}
-            style={
-              flipTag
-                ? { right: (dayCount - anchor) * DAY_WIDTH + 2 }
-                : { left: (basisIndex === null ? 0 : anchor + 1) * DAY_WIDTH + 2 }
-            }
+            style={tagPlacement(tag, basisIndex, dayCount)}
           >
             {tag}
           </span>
@@ -280,7 +308,7 @@ function TimelineLegend({ basisLabel }: { basisLabel: string }) {
         </li>
         <li className="flex items-center gap-1.5">
           <span aria-hidden="true" className="inline-block h-2.5 w-4" style={{ backgroundImage: OVERRUN_STRIPES }} />
-          Past due
+          Past {basisLabel.toLowerCase()}
         </li>
         <li className="flex items-center gap-1.5">
           <span aria-hidden="true" className="inline-block h-3 w-px bg-fd-cyan" />

@@ -234,6 +234,61 @@ describe('DueDates page — URL state round trips', () => {
     expect(search().get('month')).toBe('2026-12');
   });
 
+  it('selects the listed customer when the URL value differs only in case or surrounding spaces', async () => {
+    renderPage('/due-dates?month=2026-12&customer=%20bolt%20INDUSTRIES%20');
+    await screen.findByTestId(`day-${FIXTURE_TODAY}`);
+    expect(lastParams()).toMatchObject({ customer: 'bolt INDUSTRIES' });
+    const select = screen.getByLabelText('Customer') as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe('Bolt Industries'));
+    // No second, differently-cased entry for the same customer.
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map(option => option.textContent)
+    ).toEqual(['All customers', 'Acme Aerospace', 'Bolt Industries']);
+  });
+
+  it('ignores a ?day= that is not on the visible grid', async () => {
+    renderPage('/due-dates?month=2026-12&day=2027-03-04');
+    await screen.findByTestId(`day-${FIXTURE_TODAY}`);
+    // Falls back to today, which is on the December grid.
+    expect(screen.getByRole('heading', { name: 'Tuesday, December 8, 2026' })).toBeInTheDocument();
+    expect(screen.getByTestId(`day-${FIXTURE_TODAY}`)).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('selects no day when both ?day= and today are off the visible grid', async () => {
+    mockedApi.getWorkOrderDueDates.mockResolvedValue(
+      makeDueDatesResponse([makeDueDateRow({ id: 4001, basis_date: '2027-02-10' })], {
+        start: '2027-01-31',
+        end: '2027-03-06',
+      })
+    );
+    renderPage('/due-dates?month=2027-02&day=2026-12-03');
+    await screen.findByTestId('day-2027-02-10');
+    expect(screen.getByRole('heading', { name: 'Select a day' })).toBeInTheDocument();
+  });
+
+  it("builds the board's window from the server's today, so the window and the columns agree", async () => {
+    // The browser thinks it is Tue Dec 8 (week of Mon Dec 7); the server is already
+    // in the next week (Mon Dec 14).
+    mockedApi.getWorkOrderDueDates.mockResolvedValue(
+      makeDueDatesResponse([makeDueDateRow({ id: 5001, basis_date: '2026-12-16' })], {
+        today: '2026-12-14',
+        start: '2026-12-14',
+        end: '2027-02-07',
+      })
+    );
+    renderPage('/due-dates?view=board');
+    await waitFor(() => expect(mockedApi.getWorkOrderDueDates).toHaveBeenCalledTimes(2));
+    expect(mockedApi.getWorkOrderDueDates.mock.calls[0][0]).toMatchObject({ start: '2026-12-07', end: '2027-01-31' });
+    expect(lastParams()).toMatchObject({ start: '2026-12-14', end: '2027-02-07' });
+    expect(await screen.findByText('Weeks from Dec 14 – Feb 7')).toBeInTheDocument();
+    expect(within(screen.getByTestId('board-column-this_week')).getByText('Dec 14 – Dec 20')).toBeInTheDocument();
+    expect(boardCards('this_week')).toEqual(['WO-5001']);
+    // Stable: the corrected window does not trigger a third read.
+    expect(mockedApi.getWorkOrderDueDates).toHaveBeenCalledTimes(2);
+  });
+
   it('falls back to the defaults for an unknown view, basis or month in the URL', async () => {
     renderPage('/due-dates?view=gantt&basis=ordered&month=2026-13');
     expect(await screen.findByTestId(`day-${FIXTURE_TODAY}`)).toBeInTheDocument();

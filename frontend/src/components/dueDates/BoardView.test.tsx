@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { BoardView } from './BoardView';
-import { makeDueDatesResponse } from '../../test-utils/dueDatesFixtures';
+import { makeDueDateRow, makeDueDatesResponse } from '../../test-utils/dueDatesFixtures';
 
 function Harness() {
   const [hideComplete, setHideComplete] = useState(true);
@@ -85,6 +85,33 @@ describe('BoardView', () => {
     expect(cardNumbers('next_week')).toEqual([]);
     expect(cardNumbers('week_after')).toEqual(['WO-1008']);
     expect(within(column('next_week')).getByText('None')).toBeInTheDocument();
+  });
+
+  it('puts an open carryover that is not late in This week, and only late rows in Overdue', () => {
+    const rows = [
+      makeDueDateRow({
+        id: 501,
+        risk: 'not_released',
+        status: 'draft',
+        basis_date: '2026-11-25',
+        is_overdue_carryover: true,
+      }),
+      makeDueDateRow({ id: 502, risk: 'late', days_late: 9, basis_date: '2026-11-29', is_overdue_carryover: true }),
+    ];
+    render(
+      <MemoryRouter>
+        <BoardView
+          data={makeDueDatesResponse(rows, { start: '2026-12-07', end: '2027-01-31' })}
+          hideComplete
+          onlyAtRisk={false}
+          onHideCompleteChange={() => {}}
+          onOnlyAtRiskChange={() => {}}
+        />
+      </MemoryRouter>
+    );
+    expect(cardNumbers('overdue')).toEqual(['WO-502']);
+    expect(cardNumbers('this_week')).toEqual(['WO-501']);
+    expect(within(column('this_week')).getByText('Wed Nov 25')).toBeInTheDocument();
   });
 
   it('scrolls sideways on a narrow screen', () => {

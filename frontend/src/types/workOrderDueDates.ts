@@ -22,10 +22,13 @@ export interface WorkOrderDueDateParams {
   /** Inclusive; the server refuses a span over 120 days (422). */
   end: string;
   basis?: DueDateBasis;
-  /** Also return every LATE work order whose basis date is before `start`. */
+  /**
+   * Also return carryover rows: every LATE work order dated outside the window
+   * (either side) and every open, not-complete one dated before `start`.
+   */
   include_overdue?: boolean;
   include_complete?: boolean;
-  /** Exact, case-insensitive match on `customer_name`. */
+  /** Exact match on `customer_name`, case-insensitive, surrounding spaces ignored. */
   customer?: string;
   hide_cots?: boolean;
 }
@@ -45,7 +48,7 @@ export interface WorkOrderDueDateRow {
   part_number: string | null;
   part_name: string | null;
   status: string;
-  priority: number;
+  priority: number | null;
   quantity_ordered: number;
   quantity_complete: number;
   due_date: string | null;
@@ -62,7 +65,7 @@ export interface WorkOrderDueDateRow {
   risk: DueDateRisk;
   /** > 0 only for `late`: today − promise date, in calendar days. */
   days_late: number;
-  /** True for rows returned only because `include_overdue` asked for them. */
+  /** True when the basis date is outside the window: a row only `include_overdue` returns. */
   is_overdue_carryover: boolean;
 }
 
