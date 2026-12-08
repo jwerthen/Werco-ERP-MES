@@ -3,7 +3,9 @@
  *
  * Pinned here:
  *  1. Choosing the PDF runs the stateless extraction and prefills the New column;
- *     a value the extraction could not read falls back to the CURRENT value.
+ *     a value the extraction could not read leaves the form's value as it is, a value
+ *     the planner typed is never overwritten, and a mere re-spelling of what the form
+ *     holds (whitespace, case, 0.25 for 0.250) is not taken.
  *  2. A row whose New differs from Current is highlighted (data-changed), and ONLY
  *     those fields go into `values` — an untouched field is absent, never resent.
  *  3. The PDF, a reason and the "What changed" notes are required before any request.
@@ -12,8 +14,10 @@
  *     knows, and after the server's 409 when it did not.
  *  5. A refusal's `detail` is shown verbatim; nothing is reported as saved.
  *  6. Success toasts success; server warnings / a tie review turn it into a warning.
- *  7. Template mode sends the plan's `expected_plan_captured_at`, and a stale 409
- *     offers a reload that keeps the dialog open.
+ *  7. Template mode sends the plan's `expected_plan_captured_at`. ONLY the stale-plan
+ *     409 offers a reload; it keeps the planner's edits and re-bases every untouched
+ *     field onto the reloaded value (never sending, so never reverting, another
+ *     person's change). Every other 409 is shown verbatim with no reload.
  */
 
 import React from 'react';
@@ -318,6 +322,60 @@ describe('ReplaceNestDialog — work-order nest', () => {
     expect(row('material')).toHaveAttribute('data-changed', 'false');
   });
 
+  it('never overwrites a value the planner typed', async () => {
+    const user = userEvent.setup();
+    renderDialog(WO_TARGET);
+    const material = within(row('material')).getByRole('textbox');
+    await user.clear(material);
+    await user.type(material, '316L');
+
+    await choosePdf();
+
+    // The extraction read '304 SS'; the planner's own entry wins.
+    expect(material).toHaveValue('316L');
+  });
+
+  it('keeps the form value when a later PDF reads nothing for a field', async () => {
+    renderDialog(WO_TARGET);
+    await choosePdf();
+    expect(within(row('material')).getByRole('textbox')).toHaveValue('304 SS');
+
+    mockApi.extractLaserNestFromPdf.mockResolvedValueOnce(extraction({ material: null }));
+    fireEvent.change(screen.getByLabelText(/nest pdf/i), { target: { files: [pdf()] } });
+    await waitFor(() => expect(mockApi.extractLaserNestFromPdf).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/reading the pdf/i)).not.toBeInTheDocument());
+
+    // Not reset to Current ('A36'): the first PDF's reading stays.
+    expect(within(row('material')).getByRole('textbox')).toHaveValue('304 SS');
+  });
+
+  it('does not take a re-spelling of the value the form holds', async () => {
+    const user = userEvent.setup();
+    mockApi.extractLaserNestFromPdf.mockResolvedValue(
+      extraction({
+        cnc_number: ' 4471 ',
+        material: 'a36',
+        thickness: '0.25',
+        sheet_size: '60  X 120',
+        planned_runs: 10,
+      })
+    );
+    renderDialog(WO_TARGET);
+    await choosePdf();
+
+    expect(within(row('thickness')).getByRole('textbox')).toHaveValue('0.250');
+    expect(within(row('material')).getByRole('textbox')).toHaveValue('A36');
+    expect(within(row('sheet_size')).getByRole('textbox')).toHaveValue('60 x 120');
+    for (const field of ['cnc_number', 'material', 'thickness', 'sheet_size', 'planned_runs']) {
+      expect(row(field)).toHaveAttribute('data-changed', 'false');
+    }
+
+    await fillReason(user);
+    await user.click(screen.getByRole('button', { name: /replace nest/i }));
+    await waitFor(() => expect(mockApi.replaceLaserNest).toHaveBeenCalled());
+    expect(mockApi.replaceLaserNest.mock.calls[0][1].values).toEqual({});
+  });
+
   it('refuses a non-PDF file before extracting', () => {
     renderDialog(WO_TARGET);
     fireEvent.change(screen.getByLabelText(/nest pdf/i), {
@@ -392,6 +450,77 @@ describe('ReplaceNestDialog — template nest', () => {
     expect(onReloadRequested).toHaveBeenCalledTimes(1);
     // The planner's edits survive the reload.
     expect(screen.getByLabelText(/what changed/i)).toHaveValue('Re-nested to save a sheet');
+  });
+
+  it('shows any other template 409 verbatim with no reload offer', async () => {
+    const user = userEvent.setup();
+    const detail =
+      'That work-order nest replacement is not of nest 4471: it replaced a different PDF / CNC number. Apply it ' +
+      'only to the template nests it lists under matching_templates, or upload the new PDF instead.';
+    mockApi.replaceWorkOrderTemplateNest.mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+    const onReloadRequested = jest.fn();
+    renderDialog(TEMPLATE_TARGET, { onReloadRequested });
+    await choosePdf();
+    await fillReason(user);
+    await user.click(screen.getByRole('button', { name: /replace nest/i }));
+
+    expect(await screen.findByTestId('replace-nest-error')).toHaveTextContent(detail);
+    expect(screen.queryByRole('button', { name: /reload template/i })).not.toBeInTheDocument();
+    expect(onReloadRequested).not.toHaveBeenCalled();
+  });
+
+  it("re-bases untouched fields on reload so another person's change is kept, not reverted", async () => {
+    const user = userEvent.setup();
+    // Planner X's PDF reads nothing new; X changes only the planned runs.
+    mockApi.extractLaserNestFromPdf.mockResolvedValue(extraction({ material: null }));
+    const detail =
+      "Template 'Bracket nest group' was changed by someone else since you loaded it (refreshed, or a nest in it " +
+      'replaced). Reload it to see the plan it holds now, then try again.';
+    mockApi.replaceWorkOrderTemplateNest.mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+    mockApi.replaceWorkOrderTemplateNest.mockResolvedValueOnce(templateResult());
+
+    const props = { onClose: jest.fn(), onReplaced: jest.fn(), onReloadRequested: jest.fn() };
+    const { rerender } = render(
+      <ToastProvider>
+        <ReplaceNestDialog target={TEMPLATE_TARGET} {...props} />
+      </ToastProvider>
+    );
+    await choosePdf();
+    const runs = within(row('planned_runs')).getByRole('textbox');
+    await user.clear(runs);
+    await user.type(runs, '8');
+    await fillReason(user);
+    await user.click(screen.getByRole('button', { name: /replace nest/i }));
+    expect(await screen.findByTestId('replace-nest-error')).toHaveTextContent(detail);
+    await user.click(screen.getByRole('button', { name: /reload template/i }));
+    expect(props.onReloadRequested).toHaveBeenCalledTimes(1);
+
+    // Meanwhile planner Y changed the material; the reload hands the dialog the fresh plan.
+    rerender(
+      <ToastProvider>
+        <ReplaceNestDialog
+          target={{
+            ...TEMPLATE_TARGET,
+            nest: { ...CURRENT, material: '304 SS', revision: 'B' },
+            planCapturedAt: '2026-12-08T17:30:00Z',
+          }}
+          {...props}
+        />
+      </ToastProvider>
+    );
+
+    // X never touched material: it now shows Y's value and is not a change.
+    expect(within(row('material')).getByRole('textbox')).toHaveValue('304 SS');
+    expect(row('material')).toHaveAttribute('data-changed', 'false');
+    // X's own edit survives.
+    expect(within(row('planned_runs')).getByRole('textbox')).toHaveValue('8');
+    expect(screen.queryByTestId('replace-nest-error')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /replace nest/i }));
+    await waitFor(() => expect(mockApi.replaceWorkOrderTemplateNest).toHaveBeenCalledTimes(2));
+    const payload = mockApi.replaceWorkOrderTemplateNest.mock.calls[1][2];
+    expect(payload.values).toEqual({ planned_runs: 8 });
+    expect(payload.expected_plan_captured_at).toBe('2026-12-08T17:30:00Z');
   });
 
   it('sends no guard for a template whose plan is not stored yet', async () => {

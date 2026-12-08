@@ -127,6 +127,61 @@ export function diffNestValues(current: NestFieldValues, form: NestFieldForm): L
   return values;
 }
 
+/**
+ * Markers that pick one 409 out of the others on the replace verbs. The server's 409s
+ * are prose, so the dialog matches a fixed substring rather than the whole text. Each
+ * marker MIRRORS a backend message in `backend/app/services/laser_nest_revision_service.py`
+ * — change both together:
+ *
+ *   - RUNS_STARTED_MARKER mirrors `runs_started_message` (the backend's
+ *     `RUNS_STARTED_MARKER`): a partly-cut nest needs the acknowledgment.
+ *   - STALE_TEMPLATE_MARKER mirrors `stale_template_message` (the backend's
+ *     `STALE_TEMPLATE_MARKER`): the template's stored plan changed since it was read —
+ *     the only 409 a reload can fix. Every other template 409 (no stored plan, a PDF
+ *     above the caller's access, a changed chain, an apply mismatch, nothing to change…)
+ *     is shown verbatim with no reload offer.
+ */
+export const RUNS_STARTED_MARKER = 'acknowledge_runs_started';
+export const STALE_TEMPLATE_MARKER = 'was changed by someone else since you loaded it';
+
+/** True for the 409 that asks for the partly-cut acknowledgment. */
+export function isRunsStartedRefusal(status: number | undefined, detail: string): boolean {
+  return status === 409 && detail.includes(RUNS_STARTED_MARKER);
+}
+
+/** True for the 409 that says the template's stored plan went stale. */
+export function isStaleTemplateRefusal(status: number | undefined, detail: string): boolean {
+  return status === 409 && detail.includes(STALE_TEMPLATE_MARKER);
+}
+
+/** Text folded for comparison: trimmed, whitespace collapsed, case-folded. */
+function foldNestText(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** A plain numeric spelling as a number ("0.250" -> 0.25); anything else null. */
+function plainNumber(value: string): number | null {
+  const text = value.trim();
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
+
+/**
+ * True when two spellings of a nest field mean the same value: whitespace and case
+ * never count, and planned runs / thickness compare numerically when both sides are
+ * plain numbers (0.25 == 0.250). The dialog uses it so an extracted re-spelling never
+ * displaces the stored spelling, and to tell which fields the planner left alone.
+ */
+export function nestValuesEquivalent(field: NestReplaceField, a: string, b: string): boolean {
+  if (field === 'planned_runs' || field === 'thickness') {
+    const left = plainNumber(a);
+    const right = plainNumber(b);
+    if (left !== null && right !== null) return left === right;
+  }
+  return foldNestText(a) === foldNestText(b);
+}
+
 /** A recorded old/new value as text: blank / null shows as an em dash. */
 export function formatNestFieldValue(value: unknown): string {
   if (value === null || value === undefined) return '—';

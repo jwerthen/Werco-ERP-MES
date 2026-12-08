@@ -7,8 +7,8 @@
  *
  * The planner picks the new PDF; the dialog runs the existing stateless
  * `POST /laser-nests/extract` on it and lays the read values beside the current ones
- * ("Current" vs "New"). A value the extraction could not read falls back to the
- * current one; every New value stays editable, and a row whose New differs from its
+ * ("Current" vs "New"). A value the extraction could not read leaves the New value
+ * as it was (the current one, until edited); every New value stays editable, and a row whose New differs from its
  * Current is highlighted. ONLY those changed fields go into `values` — an absent key
  * means "unchanged" on the server, so a field the planner never touched can never be
  * overwritten by a re-spelling.
@@ -22,8 +22,17 @@
  *     progress, and also when the server answers the 409 for a reason the page could
  *     not see (labor recorded against the operation);
  *   - a template whose stored plan changed since it was read answers 409 (compare-and-
- *     swap on `plan_captured_at`); the dialog offers a reload, which keeps the planner's
- *     edits and refreshes the Current column.
+ *     swap on `plan_captured_at`, recognized by `STALE_TEMPLATE_MARKER`); only that 409
+ *     offers a reload. The reload refreshes the Current column, KEEPS every field the
+ *     planner edited (typed, or read from the new PDF), and re-bases every field the
+ *     planner left alone onto the fresh value — so it is never sent, and someone else's
+ *     change to it is never silently reverted.
+ *
+ * EXTRACTION NEVER OVERRIDES THE PLANNER. It skips a field the planner already typed in,
+ * leaves a field alone when the PDF read nothing, and takes a read value only when it
+ * differs in meaning from what the form holds (whitespace / case never count; runs and
+ * thickness compare as numbers) — so a re-spelling like `0.25` for `0.250` never shows
+ * up as a change.
  */
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -40,8 +49,11 @@ import {
   NEST_REPLACE_REASONS,
   diffNestValues,
   isNestFieldChanged,
+  isRunsStartedRefusal,
+  isStaleTemplateRefusal,
   nestFieldLabel,
   nestRevisionLabel,
+  nestValuesEquivalent,
   nestValuesToForm,
   type NestFieldForm,
   type NestFieldValues,
@@ -138,11 +150,6 @@ function isPdfFile(file: File): boolean {
   return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 }
 
-/** The 409 for a partly-cut nest names the acknowledgment flag; nothing else does. */
-function isRunsStartedRefusal(status: number | undefined, detail: string): boolean {
-  return status === 409 && /acknowledge_runs_started/.test(detail);
-}
-
 function displayValue(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '—';
   const text = String(value).trim();
@@ -167,12 +174,17 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
   const [reloading, setReloading] = useState(false);
   const [pending, setPending] = useState(false);
   const extractRequestRef = useRef(0);
+  /** Fields the planner typed into since the dialog opened on this nest. */
+  const typedRef = useRef<Set<NestReplaceField>>(new Set());
+  /** The Current values the New column was last based on (for the reload re-base). */
+  const baseFormRef = useRef<{ key: string; form: NestFieldForm } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const {
     register,
     handleSubmit,
     reset,
+    getValues,
     setValue,
     watch,
     formState: { errors, isDirty: formDirty },
@@ -195,8 +207,14 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
   useEffect(() => {
     extractRequestRef.current += 1;
     const current = currentRef.current;
-    if (targetKey === null || current === null) return;
-    reset({ ...nestValuesToForm(current), reason_code: '', change_notes: '' });
+    if (targetKey === null || current === null) {
+      baseFormRef.current = null;
+      return;
+    }
+    const baseForm = nestValuesToForm(current);
+    reset({ ...baseForm, reason_code: '', change_notes: '' });
+    typedRef.current = new Set();
+    baseFormRef.current = { key: targetKey, form: baseForm };
     setFile(null);
     setFileError(null);
     setExtracting(false);
@@ -208,6 +226,26 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
     setPending(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, [targetKey, reset]);
+
+  // A reload that hands the SAME nest fresher Current values re-bases every field the
+  // planner left alone (not typed, still equal to the old Current) onto the new value,
+  // so the request never carries — and so never reverts — a change somebody else made.
+  // Declared after the reset effect, which therefore always runs first.
+  const currentSignature = target ? JSON.stringify(nestValuesToForm(target.nest)) : null;
+  useEffect(() => {
+    const base = baseFormRef.current;
+    const current = currentRef.current;
+    if (targetKey === null || current === null || base === null || base.key !== targetKey) return;
+    const next = nestValuesToForm(current);
+    if (JSON.stringify(next) === JSON.stringify(base.form)) return;
+    for (const field of NEST_REPLACE_FIELDS) {
+      if (typedRef.current.has(field)) continue;
+      const value = getValues(field) ?? '';
+      if (!nestValuesEquivalent(field, value, base.form[field])) continue;
+      setValue(field, next[field], { shouldDirty: true, shouldValidate: false });
+    }
+    baseFormRef.current = { key: targetKey, form: next };
+  }, [targetKey, currentSignature, getValues, setValue]);
 
   // A reloaded template plan clears the stale refusal it answered.
   const planCapturedAt = target?.kind === 'template' ? target.planCapturedAt : null;
@@ -270,9 +308,7 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
       return;
     }
     setFile(chosen);
-    const base = currentRef.current;
-    if (!base) return;
-    const baseForm = nestValuesToForm(base);
+    if (!currentRef.current) return;
     setExtracting(true);
     try {
       const extraction = await api.extractLaserNestFromPdf(chosen);
@@ -285,9 +321,13 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
         planned_runs: extraction.planned_runs != null ? String(extraction.planned_runs) : undefined,
       };
       for (const field of ['cnc_number', 'material', 'thickness', 'sheet_size', 'planned_runs'] as const) {
+        // Never over a value the planner typed; nothing read -> the form keeps what it holds.
+        if (typedRef.current.has(field)) continue;
         const value = read[field]?.trim();
-        // A value the PDF did not yield falls back to the current one.
-        setValue(field, value ? value : baseForm[field], { shouldDirty: true, shouldValidate: false });
+        if (!value) continue;
+        // A re-spelling of what the form already holds is not a change: keep that spelling.
+        if (nestValuesEquivalent(field, value, getValues(field) ?? '')) continue;
+        setValue(field, value, { shouldDirty: true, shouldValidate: false });
       }
       if (extraction.warning) setExtractionNote(extraction.warning);
     } catch {
@@ -355,7 +395,8 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
       const detail = serverErrorDetail(err, 'Failed to replace this nest.');
       setSubmitError(detail);
       if (target.kind === 'work_order' && isRunsStartedRefusal(status, detail)) setServerRequiresAck(true);
-      if (target.kind === 'template' && status === 409) setStaleTemplate(true);
+      // Only the stale-plan 409 is fixed by a reload; every other refusal is shown as-is.
+      if (target.kind === 'template' && isStaleTemplateRefusal(status, detail)) setStaleTemplate(true);
       setPending(false);
     }
   };
@@ -479,6 +520,7 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
                     const inputId = `${fieldIdBase}-${field}`;
                     const changed = isNestFieldChanged(field, current, newForm);
                     const error = errors[field]?.message;
+                    const registered = register(field);
                     return (
                       <tr
                         key={field}
@@ -506,7 +548,11 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
                             aria-invalid={error ? true : undefined}
                             aria-describedby={error ? `${inputId}-error` : undefined}
                             className={`${error ? 'input-error' : 'input'} !h-8 !py-0 font-mono text-sm`}
-                            {...register(field)}
+                            {...registered}
+                            onChange={event => {
+                              typedRef.current.add(field);
+                              void registered.onChange(event);
+                            }}
                           />
                           {error && (
                             <p id={`${inputId}-error`} role="alert" className="mt-1 text-xs text-fd-red">

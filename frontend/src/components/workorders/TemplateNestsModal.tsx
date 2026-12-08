@@ -144,10 +144,7 @@ export default function TemplateNestsModal({ template, onClose, onChanged }: Tem
                         </span>
                         {spec && <span>{spec}</span>}
                         <span>
-                          PDF:{' '}
-                          <span className="break-all text-fd-body">
-                            {nest.document_file_name || (nest.has_document ? 'not available' : 'none')}
-                          </span>
+                          PDF: <span className="break-all text-fd-body">{nest.document_file_name || 'none'}</span>
                         </span>
                       </div>
                     </div>
