@@ -640,13 +640,15 @@ def refresh_work_order_template(
     in on purpose: it re-reads ``work_order_id`` (default: the template's current source
     work order) — header plan, operations and instructions, live laser nests, open
     material ties — stores it as the template's plan, and points the template's
-    ``source_work_order_id`` at that work order. It is the ONLY verb that changes what a
-    template produces. The work order itself is not modified.
+    ``source_work_order_id`` at that work order. It is one of the TWO verbs that change
+    what a template produces; the other is the template nest replace
+    (``POST /work-order-templates/{id}/nests/{nest_key}/replace``), which rewrites one laser
+    nest in the stored plan with a recorded revision. The work order itself is not modified.
 
     Body (all optional): ``work_order_id`` to capture from another job; ``reason``,
     recorded on the audit row; ``expected_plan_captured_at``, the ``plan.plan_captured_at``
-    the caller last read — when given and the template has been refreshed since, the call
-    answers **409** and changes nothing. It is ignored while the template has no stored
+    the caller last read — when given and the template has changed since (refreshed, or a
+    nest in it replaced), the call answers **409** and changes nothing. It is ignored while the template has no stored
     plan yet (a template saved before plans were stored).
 
     Writes a REQUIRED audit row (old and new capture time, source work order and counts,
@@ -839,6 +841,13 @@ async def replace_work_order_template_nest(
     refuse_api_token_nest_replace(current_user)
     upload = await read_replacement_pdf(file) if file is not None else None
     parsed_values = parse_replace_values(values)
+    # A template saved before plans were stored captures its plan first, in its OWN committed
+    # transaction (the same one-time backfill the reads run). The capture writes an audit row,
+    # which takes the global audit-chain lock; doing it inside the replace would take that lock
+    # before the document chain row locks the replace needs -- the wrong order. If the backfill
+    # cannot run, the replace still captures it (fail-closed, same transaction).
+    template = templates._live_template_or_404(db, template_id, company_id)
+    _backfill_plans_on_read(db, [template], company_id=company_id, viewer=current_user, audit=audit)
     storage = nest_replace_storage()
     try:
         with required_audit(db, nest_revisions_service.REQUIRED_AUDIT_DETAIL):

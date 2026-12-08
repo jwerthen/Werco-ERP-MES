@@ -204,7 +204,8 @@ their own session; its design, not an owner ruling), and the shipping/2 change o
 conformance judgment), and the owner's decision of 2026-11-25 (changing a released work order's routing
 needs a person's typed reason), and the Labor AI build of 2026-12-05 (owner rulings 2026-12-05: bulk
 approve is the same labor judgment, the Labor AI settings and Run now are an Admin's decision, and a
-clock-prompt answer is the operator's own word).
+clock-prompt answer is the operator's own word), and the owner's decision of 2026-12-08 (replacing a
+laser nest is a person's judgment and needs their reason).
 This section is the **one list** of those credential rules — what refuses a credential,
 what is deliberately left open (and who decided each), and what is deliberately not refused —
 across the AI governance (ruling 3), floor-gates (ruling 2) and short-count (ruling 1) changes;
@@ -270,6 +271,7 @@ Recommendations):
 | **Changing a released work order's routing** — `POST /work-orders/operations/{id}/skip`, `POST /work-orders/operations/{id}/unskip` and `POST /work-orders/{id}/operations/resequence` on any work order, and — on a work order that is no longer a DRAFT — `POST /work-orders/{id}/operations` (add a step) and a `PUT /work-orders/operations/{id}` that changes a step's content (`name`, `description`, `setup_instructions`, `run_instructions`, `setup_time_hours`, `run_time_hours`, `run_time_per_piece`, `requires_inspection`, `inspection_type`). Refused before any write. Each person's change carries a typed reason as required audit evidence (**503**, nothing saved, when it cannot be written). None of them is an agent action, even on a person's own JWT: skip, unskip and resequence are not MCP tools (`catalog.ROUTING_CHANGE_OPERATIONS` in `EXCLUDED_OPERATIONS`), the `add_operation` tool refuses **409** a work order that is not a DRAFT, and `work_orders_update_operation` takes no `change_reason` (`catalog.WITHHELD_BODY_FIELDS`), so its content edits on a released job get the route's **422**. A crew-station badge token never reaches these routes (its path fence keeps it on the shop floor) | `is_api_token_credential` (`routing_change_service.refuse_api_token`; inline in `update_operation` for the content fields, `ROUTING_CONTENT_FIELDS`) | **403** `API_TOKEN_ROUTING_CHANGE` (`Changing a released work order's routing (skipping, restoring, adding, reordering or editing a step) is a person's judgment and needs their reason: do it signed in to the app, not with an API token.`) | Owner decision 2026-11-25: every routing change on a non-DRAFT work order needs a person's typed reason. Named exception: Labor AI's fill of a blank estimate (owner ruling 2026-12-05 #3, see "Named routing-change exception" below) |
 | **Changing the Labor AI settings, and Labor AI Run now** — `PUT /labor-ai/settings` (what the Labor AI system actor may do to everyone's labor on its own: automatic approve / close, the single-job work centers, the grace and hold times) and `POST /labor-ai/run` (makes it learn, fill estimates and sweep immediately). Refused before anything is read or written. Neither is an MCP tool (`catalog.LABOR_AI_OPERATIONS`, part of `EXCLUDED_OPERATIONS`); the reads (`GET /labor-ai/settings`, `/preview`, `/summary`, `/standards`) stay tools. A kiosk badge never reaches `/labor-ai` (outside its path fence) | `is_api_token_credential` or not `is_interactive_person` (`labor_ai._refuse_non_person`) | **403** `API_TOKEN_LABOR_AI_SETTINGS` (`Changing the Labor AI settings is an Admin's decision: do it signed in to the app, not with an API token.`) — for Run now too | Owner rulings 2026-12-05 (Labor AI); the credential rule is the Labor AI build's design |
 | **Answering a clock prompt** — `POST /shop-floor/clock-prompts/{time_entry_id}/answer` ("still working" / "I already stopped" on the caller's **own** open clock; it tells Labor AI whether it may close the clock). Refused before any read of the entry. Not an MCP tool (`catalog.CLOCK_PROMPT_OPERATIONS`), so an agent on a person's own JWT cannot tell Labor AI that person already left. A **crew-station badge token is allowed**: the path is deliberately outside the kiosk-denied `/shop-floor/time-entries` subtree, and a badge is the operator standing at the station | `is_api_token_credential` (`clock_prompt_service.answer_clock_prompt`) | **403** `API_TOKEN_CLOCK_PROMPT` (`Answering a clock prompt is the operator's own answer: an API token cannot give it.`) | Labor AI build (2026-12-05), applying owner ruling 2 (reminders go to the operator's screens) |
+| **Replacing a laser nest** — `POST /laser-nests/{id}/replace` and `POST /work-order-templates/{template_id}/nests/{nest_key}/replace` (migration `138`): a new nest PDF published as the next revision of a drawing other jobs and templates may share, a new program for the runs still to cut, and a typed reason (`reason_code` + required `change_notes`) stored as required audit evidence. Refused before anything is read, the upload included. Neither is an MCP tool (`catalog.LASER_NEST_REPLACE_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so an agent on a person's own JWT cannot make one with a reason it wrote itself; the change-record reads (`list_laser_nest_revisions`, `get_laser_nest_revisions`, `list_work_order_template_nests`) stay tools. A crew-station badge token never reaches these routes (its path fence keeps it on the shop floor) | `is_api_token_credential` (`laser_nests.refuse_api_token_nest_replace`) | **403** `API_TOKEN_NEST_REPLACE` (`Replacing a laser nest (a new nest PDF, marked as a replacement, with a record of what changed and why) is a person's judgment and needs their reason: do it signed in to the app, not with an API token.`) | Owner decision 2026-12-08 (laser nest replacement) |
 
 Deliberately **not** refused:
 
@@ -409,6 +411,11 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | Save / rename / delete a work order template | ✓ | ✓ | ✓ | | | | |
 | Use a work order template (creates DRAFT WOs — up to 20 per call) | ✓ | ✓ | ✓ | | | | |
 | Refresh a work order template's stored plan from a live work order (`POST /work-order-templates/{id}/refresh`) | ✓ | ✓ | ✓ | | | | |
+| Replace a laser nest on a work order (`POST /laser-nests/{id}/replace`; new PDF + reason; no API token — see [Credential policy for judgment writes](#credential-policy-for-judgment-writes)) | ✓ | ✓ | ✓ | | | | |
+| View one laser nest's replacement history (`GET /laser-nests/{id}/revisions`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| View the company's laser-nest change log (`GET /laser-nests/revisions`) | ✓ | ✓ | ✓ | | ✓ | | |
+| View a work order template's laser nests and their history (`GET /work-order-templates/{id}/nests`) | ✓ | ✓ | ✓ | | | | |
+| Replace a laser nest inside a work order template, by upload or by applying a work-order replacement (`POST /work-order-templates/{id}/nests/{nest_key}/replace`; no API token) | ✓ | ✓ | ✓ | | | | |
 | View the Sheet Gaps list (`GET /work-orders/process-sheet-gaps`) | ✓ | ✓ | | | ✓ | | |
 
 > **Sheet Gaps — endpoint mapping (wo_change/2).** `GET /api/v1/work-orders/process-sheet-gaps`
@@ -906,6 +913,31 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > which is open to **any authenticated user** (`get_current_user`) so operators can view the shop
 > drawing — read-only and still tenant-scoped (a cross-tenant or soft-deleted nest → **404**). All
 > writes are audited; nests are soft-deleted, never hard-deleted. See `docs/API.md` → Laser Nests.
+>
+> **Laser nest replacement — endpoint mapping (migration `138`).** `POST /api/v1/laser-nests/{id}/replace`
+> is the same ADMIN/MANAGER/SUPERVISOR trio as the other nest writes, and refuses every API token
+> **403** (Credential policy row above; not an MCP tool). Its template twin,
+> `POST /api/v1/work-order-templates/{id}/nests/{nest_key}/replace`, takes the template trio (the
+> same three roles) and the same token refusal. The reads: one nest's history,
+> `GET /api/v1/laser-nests/{id}/revisions`, is open to **any authenticated user**, like the nest PDF
+> itself; the company-wide change log, `GET /api/v1/laser-nests/revisions`, is
+> ADMIN/MANAGER/SUPERVISOR/**QUALITY** (the office roles that plan, run and answer for the laser
+> work); `GET /api/v1/work-order-templates/{id}/nests` is the template trio. Every read nulls a PDF
+> the caller may not open (its access level).
+>
+> **A Supervisor can publish a nest PDF through replace.** The replace verbs store the new PDF as a
+> released `Document` through the same code as `POST /documents/upload` — which is Admin / Manager /
+> Quality — and record the replacer as `released_by`. That is deliberate and bounded: the document is
+> published only as a nest's drawing, inside a required-audit replacement carrying a typed reason,
+> never as a free-standing upload, and attaching a PDF to a nest has always been the Supervisor's
+> (`attach-document`). It is the next revision only of a **pure nest-drawing history** (every
+> revision a `drawing` linked to no part and no vendor); when the nest's PDF is a controlled document
+> attached by reference — a part's drawing, a procedure, a vendor record — the replacement is a
+> standalone Rev A drawing instead, so **a Supervisor never revises a controlled document** through
+> this door. The upload's other rules still apply: the caller must be able to open the nest's current
+> PDF (and the head of its history, when chaining) — **409** otherwise — and the stored level never
+> falls below the old PDF's or its chain's. A Supervisor still cannot use `POST /documents/upload`
+> directly.
 
 > **Untied laser nests — endpoint mapping.** The four untied-nest reads —
 > `GET /api/v1/laser-nests/untied`, `GET /api/v1/laser-nests/untied/coverage`,
@@ -1135,8 +1167,9 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > "Material ties" and [docs/MATERIAL_CONSUMPTION_PLAN.md](MATERIAL_CONSUMPTION_PLAN.md).
 
 > **Work order templates — the same trio as Duplicate, on *every* verb including the reads.**
-> `/api/v1/work-order-templates` (`app/api/endpoints/work_order_templates.py`) gates all seven verbs
-> — list, get, create, update, delete, use, refresh — with `require_role([ADMIN, MANAGER, SUPERVISOR])`,
+> `/api/v1/work-order-templates` (`app/api/endpoints/work_order_templates.py`) gates all nine verbs
+> — list, get, create, update, delete, use, refresh, and (migration `138`) the nests read and the
+> nest replace — with `require_role([ADMIN, MANAGER, SUPERVISOR])`,
 > the same set `POST /work-orders/` and `POST /work-orders/{id}/duplicate` require. **No role gained
 > a capability.** A template is a name plus its own captured copy of a work order's plan (since
 > 2026-11-30); using one runs the build half of the duplicate service on that stored plan, against
@@ -2828,10 +2861,15 @@ order's relationship, so a foreign-tenant row is never shown.
   the same raise rule, and attaching a document to an export-controlled customer's work order
   (`POST /documents/{id}/attach-work-order`, or the Hank attach task on execute) raises it and its
   chain to `export_controlled`, one audited `ACCESS_LEVEL_CHANGE` row per revision. Certificates,
-  labels, bills of lading, laser-nest drawings and step evidence are stored `standard`.
+  labels, bills of lading, laser-nest drawings and step evidence are stored `standard`, except a
+  PDF published by a laser nest replacement: it is never below the PDF it replaces (or that PDF's
+  chain), and is `export_controlled` when the laser job (its work order, production parent or part)
+  belongs to an export-controlled customer.
 
 Manual uploads publish as released and record the actual release actor and UTC instant, so
-upload/revision and attachment require Admin / Manager / Quality. Delete retains Admin / Manager.
+upload/revision and attachment require Admin / Manager / Quality. The one other door that publishes
+an uploaded file as a released revision is a laser nest replacement (Admin / Manager / **Supervisor**,
+no API token), and only as that nest's drawing; see Work Orders → "Laser nest replacement". Delete retains Admin / Manager.
 Generated artifacts use their existing receipt/shipping business-route gates. Foreign document
 or linked-record ids return **404**; role refusals return **403**. Revision histories cannot be
 rebound or deleted, and receipt certificates remain protected even after a receipt is voided
@@ -2843,7 +2881,8 @@ step record attachment or governed file record names (**409**), voided, removed 
 records included: none has a verb that releases it. A laser nest's PDF is refused too. A removed
 nest, or a live nest whose operation has recorded work, keeps it. Otherwise Detach
 (`DELETE /laser-nests/{id}/document`, Admin / Manager / Supervisor, audited) releases it once it is
-cleared from every nest. A document an engineering change order lists in `affected_documents` is
+cleared from every nest. A PDF a laser nest change record names (`laser_nest_revisions`, migration
+`138`) is kept for good: the record is append-only. A document an engineering change order lists in `affected_documents` is
 refused too: while the ECO is draft or submitted, taking it out of the list (`PUT /eco/eco/{id}`,
 Admin / Manager, audited) releases it; from under review on, and for a rejected or cancelled ECO,
 it is kept. A refusal reports every permanent reason before any unlink, Detach or ECO-edit

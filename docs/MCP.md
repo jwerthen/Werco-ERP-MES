@@ -232,6 +232,15 @@ above. The four new tools are reads, so the read-only catalog is 8 convenience +
 None is on the AI-external allowlist. `list_time_entries` keeps its name and gains the Labor AI
 filters. See [API.md → Labor AI](API.md#labor-ai).
 
+**Re-checked again on 2026-12-08 after laser nest replacement** (migration 138): three change-record
+reads were added as tools — `list_laser_nest_revisions` (`GET /laser-nests/revisions`),
+`get_laser_nest_revisions` (`GET /laser-nests/{laser_nest_id}/revisions`) and
+`list_work_order_template_nests` (`GET /work-order-templates/{template_id}/nests`) — and the two
+replace writes joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_REPLACE_OPERATIONS`). No
+existing name shifted: 16 convenience + **790** generated, 17 shadowed, three more than the 787
+above. The three new tools are reads, so the read-only catalog is 8 convenience + **317** generated.
+None is on the AI-external allowlist. See [API.md → Laser Nests](API.md#laser-nests).
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`

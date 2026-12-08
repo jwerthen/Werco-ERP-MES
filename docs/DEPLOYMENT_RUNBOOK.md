@@ -294,6 +294,22 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Laser nest replacement.** Apply **138_laser_nest_revisions** after **137_labor_ai** through the
+normal API boot migration path. It adds `laser_nests.revision` (`String(10) NOT NULL`, server default
+`'A'`; no `UPDATE` is issued, so every existing nest reads `A`) under `SET LOCAL lock_timeout = '5s'`
+(a timeout leaves the database at `137`), and creates the tenant table `laser_nest_revisions` (RLS
+enabled, Supabase roles revoked) with PostgreSQL triggers that refuse `UPDATE`, `DELETE` and
+`TRUNCATE` on it. No environment variable, secret, cron or worker change. Deploy the API (runs the
+migration) before the frontend.
+
+Rollback: keep the schema — from a checkout of this release run
+`railway run --service werco-api alembic stamp 137_labor_ai` before redeploying a pre-138 API image;
+older code ignores the new column and table. (Pre-138 code does not check `laser_nest_revisions` before
+deleting a document, so `DELETE /documents/{id}` on a PDF only a change record names fails at the
+foreign key with a **500** instead of the **409**; nothing is lost.) The **downgrade is lossy**: it drops
+every replacement record (each replacement's audit row stays on the hash chain). See
+[API.md → Laser Nests](API.md#laser-nests).
+
 **Labor AI.** Apply **137_labor_ai** after **136_wo_template_plan_snapshot** through the normal API
 boot migration path. It creates four tenant tables (`labor_ai_settings`, `labor_ai_state`,
 `labor_time_standards`, `labor_ai_decisions`; RLS enabled, Supabase roles revoked) and adds nullable

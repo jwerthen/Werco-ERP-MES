@@ -954,7 +954,8 @@ def delete_document(
     Refused 409, before the audit write and before any mutation, while the document is
     retained: part of a revision history, a receipt's certificate or receiving label, a
     shipment's carrier label or bill of lading, captured process-sheet step evidence, a
-    governed file record, Hank intake evidence, or linked from a QMS standard, QMS clause
+    governed file record, Hank intake evidence, named (old or new PDF) by a laser nest
+    change record, or linked from a QMS standard, QMS clause
     evidence, a laser nest or an engineering change's affected documents (a removed QMS
     link or nest, a nest with recorded work, or an ECO approved or later keeps it too;
     permanent reasons are reported before any unlink instruction). Every table that

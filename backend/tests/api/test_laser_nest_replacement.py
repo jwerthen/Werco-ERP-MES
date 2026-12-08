@@ -1019,3 +1019,388 @@ class TestTemplateNests:
         assert refused.json()["detail"] == "Laser nest revision not found"
         # And company B's log shows none of company A's records.
         assert client.get("/api/v1/laser-nests/revisions", headers=other).json()["total"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# Compliance review fixes
+# --------------------------------------------------------------------------- #
+
+
+def upload_linked_pdf(client: TestClient, headers: dict, **links) -> int:
+    """A document linked to a part / vendor / of another type: a controlled document, not a nest drawing."""
+    data = {"title": "Controlled document", "document_type": "drawing", "revision": "A"}
+    data.update({key: str(value) for key, value in links.items()})
+    resp = client.post(
+        "/api/v1/documents/upload",
+        headers=headers,
+        data=data,
+        files={"file": ("controlled.pdf", PDF_BYTES, "application/pdf")},
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    return resp.json()["id"]
+
+
+def successors(db: Session, document_id: int) -> list:
+    db.expire_all()
+    return db.query(Document).filter(Document.previous_revision_id == document_id).all()
+
+
+def document_row(db: Session, document_id: int) -> Document:
+    db.expire_all()
+    return db.query(Document).filter(Document.id == document_id).one()
+
+
+def replace_audit(db: Session, resource_type: str, resource_id: int) -> AuditLog:
+    db.expire_all()
+    return (
+        db.query(AuditLog)
+        .filter(AuditLog.resource_type == resource_type, AuditLog.resource_id == resource_id)
+        .filter(AuditLog.action == "UPDATE")
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+
+
+def make_controlled_customer(db: Session, work_order: WorkOrder) -> None:
+    from app.models.customer import Customer
+    from app.models.governance import CustomerContract
+
+    n = _next()
+    name = f"Synthetic Defense Co {n}"
+    customer = Customer(name=name, code=f"SDC{n}", company_id=work_order.company_id)
+    db.add(customer)
+    db.flush()
+    db.add(
+        CustomerContract(
+            company_id=work_order.company_id,
+            customer_id=customer.id,
+            contract_name="Program",
+            itar_controlled=True,
+            default_data_classification="itar_export_controlled",
+            active=True,
+            expiration_date=datetime.utcnow() + timedelta(days=30),
+        )
+    )
+    work_order.customer_name = name
+    db.commit()
+
+
+def set_plan_nest_document(db: Session, template_id: int, nest_key: int, document_id: int) -> None:
+    """Point a stored plan's nest at ``document_id`` -- a plan is JSON with no FK, so it can name anything."""
+    db.expire_all()
+    template = db.query(WorkOrderTemplate).filter(WorkOrderTemplate.id == template_id).one()
+    plan = json.loads(json.dumps(template.plan_snapshot))
+    for plan_nest in plan["laser_nests"]:
+        if plan_nest["source_nest_id"] == nest_key:
+            plan_nest["document_id"] = document_id
+    template.plan_snapshot = plan
+    db.commit()
+
+
+class TestControlledDocumentIsNeverRevised:
+    def test_a_part_drawing_on_a_nest_is_left_alone_and_a_standalone_drawing_is_published(
+        self, client, db_session, setup
+    ):
+        nest = new_nest(client, setup, with_pdf=False)
+        part_drawing = upload_linked_pdf(client, setup["headers"], part_id=setup["parent"].part_id)
+        attach(client, setup["headers"], nest["id"], part_drawing)
+        supervisor = headers_for(make_user(db_session, role=UserRole.SUPERVISOR))
+
+        resp = replace(client, supervisor, nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        new_document_id = resp.json()["nest"]["document_id"]
+        assert new_document_id != part_drawing
+
+        # The part drawing's history is untouched: no successor, still its own revision.
+        assert successors(db_session, part_drawing) == []
+        kept = document_row(db_session, part_drawing)
+        assert kept.revision == "A" and kept.part_id == setup["parent"].part_id
+
+        fresh = document_row(db_session, new_document_id)
+        assert fresh.previous_revision_id is None
+        assert fresh.revision == "A"
+        assert fresh.part_id is None and fresh.vendor_id is None
+        assert fresh.work_order_id == laser_work_order(db_session, nest["id"]).id
+        assert nest_row(db_session, nest["id"]).document_id == new_document_id
+
+        [record] = revisions(db_session)
+        assert record.old_document_id == part_drawing
+        assert record.new_document_id == new_document_id
+        assert record.changed_fields["document"]["old"]["id"] == part_drawing
+        audit_row = replace_audit(db_session, "laser_nest", nest["id"])
+        assert audit_row.extra_data["new_document_chained"] is False
+        assert audit_row.extra_data["old_document_id"] == part_drawing
+
+    def test_another_document_type_is_not_revised_either(self, client, db_session, setup):
+        nest = new_nest(client, setup, with_pdf=False)
+        procedure = upload_linked_pdf(client, setup["headers"], document_type="procedure")
+        attach(client, setup["headers"], nest["id"], procedure)
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert successors(db_session, procedure) == []
+        fresh = document_row(db_session, resp.json()["nest"]["document_id"])
+        assert fresh.previous_revision_id is None and fresh.revision == "A"
+
+    def test_a_pure_nest_drawing_still_chains(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert document_row(db_session, resp.json()["nest"]["document_id"]).previous_revision_id == nest["document_id"]
+        assert replace_audit(db_session, "laser_nest", nest["id"]).extra_data["new_document_chained"] is True
+
+    def test_the_template_path_publishes_a_standalone_drawing_for_a_part_drawing(self, client, db_session, setup):
+        nest = new_nest(client, setup, with_pdf=False)
+        part_drawing = upload_linked_pdf(client, setup["headers"], part_id=setup["parent"].part_id)
+        attach(client, setup["headers"], nest["id"], part_drawing)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+
+        resp = template_replace(client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n")
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        new_document_id = resp.json()["nest"]["document_id"]
+        assert successors(db_session, part_drawing) == []
+        fresh = document_row(db_session, new_document_id)
+        assert fresh.previous_revision_id is None and fresh.revision == "A"
+        assert fresh.work_order_id is None and fresh.part_id is None
+        [record] = revisions(db_session)
+        assert record.old_document_id == part_drawing
+        assert replace_audit(db_session, "work_order_template", template_id).extra_data["new_document_chained"] is False
+
+
+class TestExportControlledJob:
+    def test_a_controlled_parent_lifts_the_new_pdf_and_its_history(self, client, db_session, setup):
+        setup["admin"].export_authorized = True
+        db_session.commit()
+        nest = new_nest(client, setup)
+        make_controlled_customer(db_session, setup["parent"])
+
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        new_document = document_row(db_session, resp.json()["nest"]["document_id"])
+        assert new_document.access_level == "export_controlled"
+        assert new_document.previous_revision_id == nest["document_id"]
+        # The chain is lifted under the publication's lock and audit rows.
+        assert document_row(db_session, nest["document_id"]).access_level == "export_controlled"
+
+    def test_a_standalone_replacement_on_a_controlled_job_is_controlled(self, client, db_session, setup):
+        setup["admin"].export_authorized = True
+        db_session.commit()
+        nest = new_nest(client, setup, with_pdf=False)
+        make_controlled_customer(db_session, laser_work_order(db_session, nest["id"]))
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert document_row(db_session, resp.json()["nest"]["document_id"]).access_level == "export_controlled"
+
+    def test_an_uncontrolled_job_stays_standard(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        resp = replace(client, setup["headers"], nest["id"])
+        assert document_row(db_session, resp.json()["nest"]["document_id"]).access_level == "standard"
+
+    def test_a_template_from_a_controlled_job_publishes_controlled(self, client, db_session, setup):
+        setup["admin"].export_authorized = True
+        db_session.commit()
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        make_controlled_customer(db_session, setup["parent"])
+        resp = template_replace(client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n")
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert document_row(db_session, resp.json()["nest"]["document_id"]).access_level == "export_controlled"
+
+
+class TestApplyRevisionMustMatch:
+    def test_a_revision_of_another_nest_is_refused(self, client, db_session, setup):
+        first = new_nest(client, setup, cnc="MATCH-ONE")
+        second = new_nest(client, setup, cnc="MATCH-TWO")
+        assert laser_work_order(db_session, first["id"]).id == laser_work_order(db_session, second["id"]).id
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, first["id"]).id)
+        keys = {n["cnc_number"]: n["nest_key"] for n in template_nests(client, setup["headers"], template_id)["nests"]}
+        revision_id = replace(client, setup["headers"], first["id"]).json()["revision"]["id"]
+
+        wrong = template_replace(
+            client, setup["headers"], template_id, keys["MATCH-TWO"], file=False, apply_revision_id=revision_id
+        )
+        assert wrong.status_code == status.HTTP_409_CONFLICT, wrong.text
+        assert "MATCH-TWO" in wrong.json()["detail"]
+        assert len(revisions(db_session)) == 1
+
+        right = template_replace(
+            client, setup["headers"], template_id, keys["MATCH-ONE"], file=False, apply_revision_id=revision_id
+        )
+        assert right.status_code == status.HTTP_200_OK, right.text
+
+    def test_without_an_old_pdf_the_cnc_number_must_match(self, client, db_session, setup):
+        first = new_nest(client, setup, cnc="NOPDF-ONE", with_pdf=False)
+        new_nest(client, setup, cnc="NOPDF-TWO", with_pdf=False)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, first["id"]).id)
+        keys = {n["cnc_number"]: n["nest_key"] for n in template_nests(client, setup["headers"], template_id)["nests"]}
+        revision_id = replace(client, setup["headers"], first["id"]).json()["revision"]["id"]
+        assert (
+            template_replace(
+                client, setup["headers"], template_id, keys["NOPDF-TWO"], file=False, apply_revision_id=revision_id
+            ).status_code
+            == status.HTTP_409_CONFLICT
+        )
+        assert (
+            template_replace(
+                client, setup["headers"], template_id, keys["NOPDF-ONE"], file=False, apply_revision_id=revision_id
+            ).status_code
+            == status.HTTP_200_OK
+        )
+
+    def test_a_template_pdf_the_caller_cannot_open_is_refused(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        revision_id = replace(client, setup["headers"], nest["id"]).json()["revision"]["id"]
+        # The template still names the ORIGINAL drawing; the caller may no longer open it.
+        document_row(db_session, nest["document_id"]).access_level = "export_controlled"
+        db_session.commit()
+        resp = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=revision_id
+        )
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "access level" in resp.json()["detail"]
+        assert len(revisions(db_session)) == 1
+
+
+class TestStaleTemplateDocument:
+    def test_an_upload_over_a_vanished_document_records_null_and_keeps_the_stale_id(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        set_plan_nest_document(db_session, template_id, nest_key, 999999)
+
+        resp = template_replace(client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n")
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        [record] = revisions(db_session)
+        # SQLite does not enforce the FK, so assert the column value itself.
+        assert record.old_document_id is None
+        assert record.changed_fields["document"]["old"] == {
+            "id": 999999,
+            "file_name": None,
+            "revision": None,
+            "missing": True,
+        }
+        fresh = document_row(db_session, record.new_document_id)
+        assert fresh.previous_revision_id is None and fresh.revision == "A"
+        assert replace_audit(db_session, "work_order_template", template_id).extra_data["old_document_id"] == 999999
+
+    def test_an_apply_over_a_vanished_document_records_null_too(self, client, db_session, setup):
+        nest = new_nest(client, setup, cnc="STALE-APPLY", with_pdf=False)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        set_plan_nest_document(db_session, template_id, nest_key, 999999)
+        revision_id = replace(client, setup["headers"], nest["id"]).json()["revision"]["id"]
+
+        resp = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=revision_id
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        record = revisions(db_session)[-1]
+        assert record.subject_type == "template_nest"
+        assert record.old_document_id is None
+        assert record.changed_fields["document"]["old"]["id"] == 999999
+        assert record.changed_fields["document"]["old"]["missing"] is True
+        assert replace_audit(db_session, "work_order_template", template_id).extra_data["old_document_id"] == 999999
+
+
+class TestLegacyTemplate:
+    def test_a_template_without_a_stored_plan_is_captured_then_replaced(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        db_session.expire_all()
+        row = db_session.query(WorkOrderTemplate).filter(WorkOrderTemplate.id == template_id).one()
+        row.plan_snapshot = None
+        row.plan_captured_at = None
+        row.plan_snapshot_version = None
+        db_session.commit()
+
+        resp = template_replace(client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n")
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert resp.json()["nest"]["revision"] == "B"
+        db_session.expire_all()
+        stored = db_session.query(WorkOrderTemplate).filter(WorkOrderTemplate.id == template_id).one()
+        assert stored.plan_snapshot is not None and stored.plan_captured_at is not None
+
+
+class TestSideEffectsAreAudited:
+    def test_work_order_replace_records_operation_and_order_quantity(self, client, db_session, setup):
+        nest = new_nest(client, setup, planned=3)
+        resp = replace(client, setup["headers"], nest["id"], values={"planned_runs": 5})
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        side_effects = replace_audit(db_session, "laser_nest", nest["id"]).extra_data["side_effects"]
+        assert side_effects["operation_component_quantity"] == {"old": 3.0, "new": 5.0}
+        assert side_effects["work_order_quantity_ordered"] == {"old": 3.0, "new": 5.0}
+
+    def test_no_runs_change_no_quantity_side_effect(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        assert replace(client, setup["headers"], nest["id"], values={"material": "304 SS"}).status_code == 200
+        side_effects = replace_audit(db_session, "laser_nest", nest["id"]).extra_data["side_effects"]
+        assert "work_order_quantity_ordered" not in side_effects
+        assert "operation_component_quantity" not in side_effects
+
+    def test_template_replace_records_the_revised_plan_operation(self, client, db_session, setup):
+        nest = new_nest(client, setup, planned=2)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        resp = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            nest_key,
+            reason_code="other",
+            change_notes="n",
+            values={"planned_runs": 4},
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        side_effects = replace_audit(db_session, "work_order_template", template_id).extra_data["side_effects"]
+        assert side_effects["operation_component_quantity"] == {"old": 2.0, "new": 4.0}
+
+
+class TestUseRecordsWhenThePlanWasWritten:
+    def test_drafts_before_and_after_a_nest_replace_are_tellable_apart(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+
+        def use_row() -> dict:
+            used = client.post(f"{TEMPLATES}/{template_id}/use", headers=setup["headers"], json={})
+            assert used.status_code == status.HTTP_201_CREATED, used.text
+            db_session.expire_all()
+            row = (
+                db_session.query(AuditLog)
+                .filter(AuditLog.resource_type == "work_order_template", AuditLog.resource_id == template_id)
+                .filter(AuditLog.action == "USE_TEMPLATE")
+                .order_by(AuditLog.id.desc())
+                .first()
+            )
+            return row.extra_data
+
+        before = use_row()
+        replaced = template_replace(
+            client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n"
+        )
+        assert replaced.status_code == status.HTTP_200_OK, replaced.text
+        after = use_row()
+        # The capture time did not move (a replace is not a capture); the write time did.
+        assert before["plan_captured_at"] == after["plan_captured_at"]
+        assert before["plan_written_at"] is not None
+        assert after["plan_written_at"] != before["plan_written_at"]
+
+
+class TestCompanyLogFilterIsLiteral:
+    def test_percent_and_underscore_match_themselves(self, client, db_session, setup):
+        for cnc in ("ESC_A1", "ESCXA1", "ESC%9"):
+            nest = new_nest(client, setup, cnc=cnc)
+            assert replace(client, setup["headers"], nest["id"]).status_code == 200
+
+        def labels(needle: str) -> list:
+            resp = client.get("/api/v1/laser-nests/revisions", headers=setup["headers"], params={"cnc_number": needle})
+            assert resp.status_code == status.HTTP_200_OK, resp.text
+            return sorted(row["nest_label"] for row in resp.json()["revisions"])
+
+        assert labels("_A") == ["ESC_A1"]
+        assert labels("%") == ["ESC%9"]
+        assert labels("esc") == ["ESC%9", "ESCXA1", "ESC_A1"]

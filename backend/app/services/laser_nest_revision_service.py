@@ -50,7 +50,7 @@ from sqlalchemy.orm import Session
 
 from app.core.time_utils import ensure_utc
 from app.db.tenant_filter import tenant_query
-from app.models.document import Document, DocumentType
+from app.models.document import Document, DocumentAccessLevel, DocumentType
 from app.models.laser_nest import LaserNest
 from app.models.laser_nest_revision import LaserNestRevision, NestRevisionReason, NestRevisionSubject
 from app.models.user import User
@@ -61,8 +61,8 @@ from app.schemas.laser_nest_revision import CHANGE_NOTES_MAX_LENGTH, LaserNestRe
 from app.schemas.work_order_plan_snapshot import PlanLaserNest, PlanOperation, WorkOrderPlanSnapshot
 from app.services import work_order_template_service as templates
 from app.services.audit_service import AuditService
-from app.services.document_access import can_view_document
-from app.services.document_access_service import lock_revision_chain
+from app.services.document_access import can_view_document, higher_access_level, revision_chain_ids
+from app.services.document_access_service import links_are_export_controlled, lock_revision_chain
 from app.services.document_revision_service import REVISION_LABEL_MAX_LENGTH as DOCUMENT_REVISION_LABEL_MAX_LENGTH
 from app.services.document_revision_service import (
     PreparedDocumentUpload,
@@ -258,9 +258,58 @@ class _PublishedPdf:
     prepared: PreparedDocumentUpload
     document: Document
     content: bytes
+    # The nest's current PDF as it stands (``None`` when it had none, or when the id it names no
+    # longer resolves in this company -- a template plan can hold a stale id).
     old_document: Optional[Document]
     # Every id in the OLD document's revision chain (empty when the nest had no PDF).
     old_chain_ids: Set[int]
+    # True when the new PDF was chained onto the old one's history; False for a standalone Rev A.
+    chained: bool
+
+
+def _document_type_value(document: Document) -> str:
+    return str(getattr(document.document_type, "value", document.document_type))
+
+
+def is_nest_drawing_chain(chain: Sequence[Document]) -> bool:
+    """True when every revision in ``chain`` is a pure nest drawing: a DRAWING linked to no part and
+    no vendor. Only such a history may take a replacement as its next revision.
+
+    A nest's PDF is attached by reference (``POST /laser-nests/{id}/attach-document``), so it
+    can be ANY document the caller may open -- a part's released drawing, a procedure, a
+    supplier certificate. Chaining onto one of those would publish the replacer's file as the
+    next released revision of a controlled document (a Supervisor may replace a nest, only
+    Admin / Manager / Quality may revise a document). Anything else gets a standalone nest
+    drawing instead, and the change record still names the document it replaced.
+    """
+    return bool(chain) and all(
+        _document_type_value(member) == DocumentType.DRAWING.value
+        and member.part_id is None
+        and member.vendor_id is None
+        for member in chain
+    )
+
+
+def jobs_are_export_controlled(
+    db: Session, company_id: int, work_orders: Iterable[Optional[WorkOrder]], part_ids: Iterable[Optional[int]] = ()
+) -> bool:
+    """True when any of these work orders -- or a production parent of one -- or these parts resolves
+    as export-controlled (``document_access_service.links_are_export_controlled``, the upload and
+    attach rule). Judged against the JOB being changed, not against the old PDF's links."""
+    work_order_ids: Set[int] = set()
+    for work_order in work_orders:
+        if work_order is None:
+            continue
+        work_order_ids.add(int(work_order.id))
+        if work_order.parent_work_order_id:
+            work_order_ids.add(int(work_order.parent_work_order_id))
+    for part_id in part_ids:
+        if part_id and links_are_export_controlled(db, company_id, part_id=int(part_id), work_order_id=None):
+            return True
+    return any(
+        links_are_export_controlled(db, company_id, part_id=None, work_order_id=work_order_id)
+        for work_order_id in sorted(work_order_ids)
+    )
 
 
 def _publish_replacement_pdf(
@@ -273,19 +322,28 @@ def _publish_replacement_pdf(
     change_notes: str,
     fresh_title: str,
     fresh_work_order_id: Optional[int],
+    export_controlled_job: bool,
     storage: DocumentStorage,
 ) -> _PublishedPdf:
-    """Store ``upload`` as the next revision of the old PDF's chain, or as a fresh Rev A drawing.
+    """Store ``upload`` as the next revision of the old PDF's chain, or as a standalone Rev A drawing.
 
-    With an old PDF: the chain is locked (id order, the one lock order every chain writer
-    takes) and the new row is chained onto its HEAD -- not onto the nest's own document,
-    which may already have been superseded by another job's replacement of the same shared
-    PDF. The label is the next after the head's that the history does not already hold, the
-    revision notes are the change notes, and the type and linked records are the head's (a
-    revision keeps them). The stored level is at least the chain's. The caller must be able
-    to open both the nest's PDF and the head (409 otherwise).
+    The old PDF's chain is locked first (id order, the one lock order every chain writer takes)
+    and the caller must be able to open the nest's current PDF (409 otherwise).
 
-    Without one: a standalone released Rev A drawing linked to ``fresh_work_order_id``.
+    * The chain is a pure nest drawing history (:func:`is_nest_drawing_chain`): the new row is
+      chained onto its HEAD -- not onto the nest's own document, which may already have been
+      superseded by another job's replacement of the same shared PDF. The caller must be able
+      to open the head too (409). The label is the next after the head's that the history does
+      not already hold, the revision notes are the change notes, and the type and links are the
+      head's (a revision keeps them).
+    * Anything else -- no PDF, a stale id, or a controlled document (a part drawing, a
+      procedure, a vendor record) -- gets a standalone released Rev A drawing linked to
+      ``fresh_work_order_id``. The old document is not touched; it is never revised by this verb.
+
+    The stored level is raise-only: at least the chain's (a revision) or the old PDF's (a
+    standalone replacement of it), and ``export_controlled`` when ``export_controlled_job`` --
+    for a chained revision that lifts the whole history, under the same lock and audit rows as
+    an upload.
 
     Flushes the new row; the chain lift and the ``CREATE`` audit row are written later
     (``record_document_publication``), after the caller has flushed its own links.
@@ -296,9 +354,14 @@ def _publish_replacement_pdf(
     if chain:
         old_chain_ids = {member.id for member in chain}
         old_document = next((member for member in chain if member.id == old_document_id), None)
+        if not can_view_document(user, old_document):
+            raise HTTPException(status_code=409, detail=PDF_NOT_AVAILABLE_DETAIL)
+    requested_level = DocumentAccessLevel.EXPORT_CONTROLLED.value if export_controlled_job else None
+    chained = is_nest_drawing_chain(chain)
+    if chained:
         head = revision_chain_head(chain)
         assert head is not None
-        if not can_view_document(user, old_document) or not can_view_document(user, head):
+        if not can_view_document(user, head):
             raise HTTPException(status_code=409, detail=PDF_NOT_AVAILABLE_DETAIL)
         history = revision_labels_in_history(db, company_id, head)
         label = head.revision
@@ -310,17 +373,20 @@ def _publish_replacement_pdf(
             db,
             company_id,
             user,
-            document_type=getattr(head.document_type, "value", head.document_type),
+            document_type=_document_type_value(head),
             part_id=head.part_id,
             work_order_id=head.work_order_id,
             vendor_id=head.vendor_id,
             revision=label,
             previous_revision_id=head.id,
             revision_notes=change_notes,
-            requested_access_level=None,
+            requested_access_level=requested_level,
         )
         title, description = head.title, head.description
     else:
+        # A standalone drawing that replaces the old PDF is never easier to open than it was.
+        if old_document is not None:
+            requested_level = higher_access_level(requested_level, old_document.access_level)
         prepared = prepare_document_upload(
             db,
             company_id,
@@ -332,7 +398,7 @@ def _publish_replacement_pdf(
             revision="A",
             previous_revision_id=None,
             revision_notes=None,
-            requested_access_level=None,
+            requested_access_level=requested_level,
         )
         title, description = fresh_title, None
 
@@ -362,7 +428,18 @@ def _publish_replacement_pdf(
         content=upload.content,
         old_document=old_document,
         old_chain_ids=old_chain_ids,
+        chained=chained,
     )
+
+
+def _old_document_facts(old_document_id: Optional[int], old_document: Optional[Document]) -> Optional[Dict[str, Any]]:
+    """``changed_fields.document.old``: the old PDF's facts, or -- when the id no longer resolves --
+    the stale id kept as a record, flagged ``missing``."""
+    if old_document is not None:
+        return _document_facts(old_document)
+    if old_document_id is None:
+        return None
+    return {"id": old_document_id, "file_name": None, "revision": None, "missing": True}
 
 
 # --------------------------------------------------------------------------- #
@@ -447,6 +524,30 @@ def _operation_has_live_tie(db: Session, operation_id: int, company_id: int) -> 
     )
 
 
+OPERATION_SIDE_EFFECT_FIELDS: Tuple[str, ...] = ("name", "description", "component_quantity")
+
+
+def _operation_facts(operation: Any) -> Dict[str, Any]:
+    """The fields of a nest's operation (ORM row or captured ``PlanOperation``) a replacement may move."""
+    if operation is None:
+        return {}
+    facts: Dict[str, Any] = {}
+    for name in OPERATION_SIDE_EFFECT_FIELDS:
+        value = getattr(operation, name, None)
+        facts[name] = float(value) if name == "component_quantity" and value is not None else value
+    return facts
+
+
+def _side_effects(before: Dict[str, Any], after: Dict[str, Any]) -> Dict[str, Any]:
+    """``{"operation_<field>": {"old", "new"}}`` for every operation field the replacement moved --
+    recorded on the required audit row, beside the nest's own fields."""
+    return {
+        f"operation_{name}": {"old": before.get(name), "new": after.get(name)}
+        for name in OPERATION_SIDE_EFFECT_FIELDS
+        if before.get(name) != after.get(name)
+    }
+
+
 def replace_work_order_nest(
     db: Session,
     *,
@@ -515,12 +616,19 @@ def replace_work_order_nest(
         change_notes=change_notes,
         fresh_title=label,
         fresh_work_order_id=work_order.id if work_order is not None else None,
+        export_controlled_job=jobs_are_export_controlled(
+            db, company_id, [work_order], [work_order.part_id if work_order is not None else None]
+        ),
         storage=storage,
     )
     new_document = published.document
-    old_document_id = nest.document_id
+    stale_old_document_id = nest.document_id
+    # The column names only a document that resolves (``fk_laser_nest_revisions_old_document``).
+    old_document_id = published.old_document.id if published.old_document is not None else None
 
     # The nest.
+    operation_before = _operation_facts(operation)
+    quantity_before = float(work_order.quantity_ordered) if work_order is not None else None
     for name in NEST_FIELDS:
         setattr(nest, name, new[name])
     nest.document_id = new_document.id
@@ -537,6 +645,11 @@ def replace_work_order_nest(
     if new["planned_runs"] != old["planned_runs"]:
         # The operation's target and the laser work order's derived quantity follow the runs.
         sync_laser_nest_to_operation(db, nest)
+    side_effects = _side_effects(operation_before, _operation_facts(operation))
+    if work_order is not None and new["planned_runs"] != old["planned_runs"]:
+        quantity_after = float(work_order.quantity_ordered)
+        if quantity_after != quantity_before:
+            side_effects["work_order_quantity_ordered"] = {"old": quantity_before, "new": quantity_after}
 
     descriptor_changed = any(old[name] != new[name] for name in DESCRIPTOR_FIELDS)
     tie_review_needed = bool(
@@ -550,7 +663,7 @@ def replace_work_order_nest(
 
     changed_fields: Dict[str, Any] = _changed(old, new)
     changed_fields["document"] = {
-        "old": _document_facts(published.old_document),
+        "old": _old_document_facts(stale_old_document_id, published.old_document),
         "new": _document_facts(new_document),
     }
     revision = LaserNestRevision(
@@ -588,7 +701,7 @@ def replace_work_order_nest(
         audit=audit,
         extra_data={"source": "laser_nest_replace", "laser_nest_id": nest.id, "laser_nest_revision_id": revision.id},
     )
-    old_audit = {**old, "document_id": old_document_id, "revision": previous_label}
+    old_audit = {**old, "document_id": stale_old_document_id, "revision": previous_label}
     new_audit = {**new, "document_id": new_document.id, "revision": revision_label}
     audit.log_required(
         action="UPDATE",
@@ -606,8 +719,10 @@ def replace_work_order_nest(
             "changed_fields": changed_fields,
             "previous_revision_label": previous_label,
             "revision_label": revision_label,
-            "old_document_id": old_document_id,
+            "old_document_id": stale_old_document_id,
             "new_document_id": new_document.id,
+            "new_document_chained": published.chained,
+            "side_effects": side_effects,
             "work_order_id": revision.work_order_id,
             "work_order_number": revision.work_order_number,
             "runs_completed_at_replacement": runs_done,
@@ -702,6 +817,41 @@ def stale_template_message(template_name: str) -> str:
         f"Template '{template_name}' was changed by someone else since you loaded it (refreshed, or a nest in it "
         "replaced). Reload it to see the plan it holds now, then try again."
     )
+
+
+def applied_revision_mismatch_message(label: str) -> str:
+    """409: ``apply_revision_id`` names a work-order replacement of a different nest."""
+    return (
+        f"That work-order nest replacement is not of nest {label}: it replaced a different PDF / CNC number. "
+        "Apply it only to the template nests it lists under matching_templates, or upload the new PDF instead."
+    )
+
+
+def _applied_old_cnc_number(applied: LaserNestRevision) -> Optional[str]:
+    """The CNC number the replaced work-order nest carried BEFORE the replacement.
+
+    Recorded in ``changed_fields`` when it changed; otherwise it is the nest's label (``cnc_number``
+    or, with none, ``nest_name`` -- see :func:`_label`).
+    """
+    change = (applied.changed_fields or {}).get("cnc_number")
+    if isinstance(change, dict) and "old" in change:
+        return change.get("old")
+    return applied.nest_label
+
+
+def applied_revision_matches(db: Session, company_id: int, applied: LaserNestRevision, target: PlanLaserNest) -> bool:
+    """Whether a work-order replacement may be applied to this template nest.
+
+    The same rule :func:`matching_templates_for` offers it by: with an old PDF, the template nest's
+    ``document_id`` is anywhere in that PDF's revision history; without one, the same CNC number
+    (case and surrounding spaces ignored).
+    """
+    if applied.old_document_id is not None:
+        return target.document_id is not None and target.document_id in set(
+            revision_chain_ids(db, company_id, applied.old_document_id)
+        )
+    cnc = (_applied_old_cnc_number(applied) or "").strip().casefold()
+    return bool(cnc) and (target.cnc_number or "").strip().casefold() == cnc
 
 
 def _plan_nest_values(plan_nest: PlanLaserNest) -> Dict[str, Any]:
@@ -808,6 +958,7 @@ def replace_template_nest(
     old_document: Optional[Document] = None
     new_document: Optional[Document] = None
     if upload is not None:
+        source_work_order = templates.resolve_source_work_order(db, template.source_work_order_id, company_id)
         published = _publish_replacement_pdf(
             db,
             company_id=company_id,
@@ -817,6 +968,7 @@ def replace_template_nest(
             change_notes=change_notes,
             fresh_title=label,
             fresh_work_order_id=None,
+            export_controlled_job=jobs_are_export_controlled(db, company_id, [source_work_order], [plan.part_id]),
             storage=storage,
         )
         old_document = published.old_document
@@ -825,6 +977,11 @@ def replace_template_nest(
         assert applied is not None
         if target.document_id is not None:
             old_document = tenant_query(db, Document, company_id).filter(Document.id == target.document_id).first()
+            # The same rule as an upload: you replace only a PDF you may open.
+            if old_document is not None and not can_view_document(user, old_document):
+                raise HTTPException(status_code=409, detail=PDF_NOT_AVAILABLE_DETAIL)
+        if not applied_revision_matches(db, company_id, applied, target):
+            raise HTTPException(status_code=409, detail=applied_revision_mismatch_message(label))
         if applied.new_document_id is not None and applied.new_document_id != target.document_id:
             new_document = tenant_query(db, Document, company_id).filter(Document.id == applied.new_document_id).first()
             if new_document is None or not can_view_document(user, new_document):
@@ -834,14 +991,15 @@ def replace_template_nest(
     new_document_id = new_document.id if new_document is not None else target.document_id
 
     revised_nest = target.model_copy(update={**new, "document_id": new_document_id, "revision": revision_label})
-    revised_operations = [
-        (
-            _revised_plan_operation(operation, old=old, new=new, cnc_file_name=target.cnc_file_name)
-            if operation.source_operation_id == target.source_operation_id
-            else operation
-        )
-        for operation in plan.operations
-    ]
+    side_effects: Dict[str, Any] = {}
+    revised_operations: List[PlanOperation] = []
+    for operation in plan.operations:
+        if operation.source_operation_id == target.source_operation_id:
+            revised = _revised_plan_operation(operation, old=old, new=new, cnc_file_name=target.cnc_file_name)
+            side_effects.update(_side_effects(_operation_facts(operation), _operation_facts(revised)))
+            revised_operations.append(revised)
+        else:
+            revised_operations.append(operation)
     revised_plan = plan.model_copy(
         update={
             "laser_nests": [
@@ -869,7 +1027,10 @@ def replace_template_nest(
         )
 
     changed_fields: Dict[str, Any] = _changed(old, new)
-    changed_fields["document"] = {"old": _document_facts(old_document), "new": _document_facts(new_document)}
+    changed_fields["document"] = {
+        "old": _old_document_facts(target.document_id, old_document),
+        "new": _document_facts(new_document),
+    }
     revision = LaserNestRevision(
         company_id=company_id,
         subject_type=NestRevisionSubject.TEMPLATE_NEST.value,
@@ -881,8 +1042,10 @@ def replace_template_nest(
         reason_code=reason_code,
         change_notes=change_notes,
         changed_fields=changed_fields,
-        old_document_id=target.document_id,
-        new_document_id=new_document_id,
+        # A plan can hold the id of a document that no longer exists (it is JSON, with no FK);
+        # the column names only one that resolves, the stale id stays in changed_fields + audit.
+        old_document_id=old_document.id if old_document is not None else None,
+        new_document_id=new_document.id if new_document is not None else None,
         applied_from_revision_id=applied.id if applied is not None else None,
         runs_started_acknowledged=False,
         created_by=getattr(user, "id", None),
@@ -938,6 +1101,8 @@ def replace_template_nest(
             "revision_label": revision_label,
             "old_document_id": target.document_id,
             "new_document_id": new_document_id,
+            "new_document_chained": published.chained if published is not None else None,
+            "side_effects": side_effects,
             "tie_review_needed": tie_review_needed,
         },
     )
@@ -1071,7 +1236,9 @@ def company_revisions(
         query = query.filter(LaserNestRevision.template_id == template_id)
     needle = (cnc_number or "").strip()
     if needle:
-        query = query.filter(LaserNestRevision.nest_label.ilike(f"%{needle}%"))
+        # A literal substring: ``%`` and ``_`` in a CNC number match themselves, not any text.
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.filter(LaserNestRevision.nest_label.ilike(f"%{escaped}%", escape="\\"))
     total = query.count()
     return _newest_first(query).offset(offset).limit(limit).all(), total
 

@@ -1415,6 +1415,12 @@ def use_template(
                 "source_work_order_id": plan.source_work_order_id,
                 "source_work_order_number": plan.source_work_order_number,
                 "plan_captured_at": plan.captured_at.isoformat(),
+                # When the STORED plan last changed (the column): a capture, a refresh or a
+                # template nest replace. ``plan_captured_at`` above only moves on a capture, so
+                # this is what tells drafts built before and after a nest replace apart.
+                "plan_written_at": (
+                    template.plan_captured_at.isoformat() if template.plan_captured_at is not None else None
+                ),
                 "plan_snapshot_version": plan.schema_version,
                 "created_work_order_id": result.work_order.id,
                 "created_work_order_number": result.work_order.work_order_number,
