@@ -48,6 +48,7 @@ import {
   TruckIcon,
   InboxArrowDownIcon,
   CalendarDaysIcon,
+  CalendarIcon,
   DocumentTextIcon,
   ChartBarIcon,
   PaperAirplaneIcon,
@@ -133,6 +134,8 @@ const navSections: NavSection[] = [
         ],
       },
       { name: 'Scheduling', href: '/scheduling', icon: CalendarDaysIcon },
+      // Read-only calendar / timeline / due board; gated like the route (work_orders:view).
+      { name: 'Due Dates', href: '/due-dates', icon: CalendarIcon },
       // Route-gated on work_orders:edit in App.tsx (admin/manager/supervisor);
       // operator/kiosk navs are already streamlined below.
       { name: 'Dispatch Board', href: '/dispatch', icon: QueueListIcon },

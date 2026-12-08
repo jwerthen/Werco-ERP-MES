@@ -139,6 +139,7 @@ const ALWAYS_RENDERED_NAV_LABELS = [
   // Production: Shop Floor is a group; the rest are top-level links.
   'Shop Floor',
   'Scheduling',
+  'Due Dates',
   'Work Orders',
   'Maintenance',
   'Tool Management',
@@ -251,6 +252,7 @@ describe('Layout sectioned sidebar (operator / streamlined RBAC)', () => {
     expect(hasNavEntry('Engineering Changes')).toBe(false);
     expect(hasNavEntry('Parts')).toBe(false);
     expect(hasNavEntry('Scheduling')).toBe(false);
+    expect(hasNavEntry('Due Dates')).toBe(false);
     expect(hasNavEntry('Purchasing')).toBe(false);
     expect(hasSectionHeader('Admin')).toBe(false);
     if (path.startsWith('/shop-floor')) {
