@@ -27,7 +27,9 @@ revision is the schema half:
 
    ``laser_nest_id`` and ``work_order_id`` deliberately carry NO foreign key: a nest-package
    re-import physically deletes the nests it replaces, and this record must outlive them
-   (``work_order_number`` is snapshotted for the same reason). The other references are
+   (``work_order_number`` is snapshotted for the same reason, and ``cnc_number_at_replacement``
+   -- String(100), NULL -- records the nest's CNC number at the moment of the replacement, so
+   the matching rule reads it here and never from ``audit_log``). The other references are
    real, named FKs with no ``ON DELETE``: ``template_id`` (templates are soft-deleted, so the
    row never vanishes), ``old_document_id`` / ``new_document_id`` (a document a revision
    names cannot be hard-deleted out from under it), ``applied_from_revision_id`` (self) and
@@ -90,6 +92,7 @@ depends_on = None
 NESTS = "laser_nests"
 REVISIONS = "laser_nest_revisions"
 REVISION_COLUMN = "revision"
+CNC_NUMBER_COLUMN = "cnc_number_at_replacement"
 
 FUNCTION = "laser_nest_revisions_refuse_mutation"
 ROW_TRIGGER = "trg_laser_nest_revisions_no_update_delete"
@@ -157,8 +160,20 @@ def _revision_column() -> sa.Column:
     return sa.Column(REVISION_COLUMN, sa.String(length=10), nullable=False, server_default="A")
 
 
+def _cnc_number_column() -> sa.Column:
+    # The nest's CNC number at the moment of the replacement: the matching rule reads it
+    # here and never from audit_log.
+    return sa.Column(CNC_NUMBER_COLUMN, sa.String(length=100), nullable=True)
+
+
 def _create_revisions_table() -> None:
     if _has_table(REVISIONS):
+        # Guarded on its own: a database that ran an earlier build of this revision has the
+        # table without it. Nullable, no default, no backfill. Online only: offline ``--sql``
+        # emits it in the CREATE TABLE below.
+        if not _has_column(REVISIONS, CNC_NUMBER_COLUMN):
+            with op.batch_alter_table(REVISIONS) as batch:
+                batch.add_column(_cnc_number_column())
         return
     op.create_table(
         REVISIONS,
@@ -178,6 +193,7 @@ def _create_revisions_table() -> None:
         ),
         sa.Column("template_nest_key", sa.Integer(), nullable=True),
         sa.Column("nest_label", sa.String(length=255), nullable=False),
+        _cnc_number_column(),
         sa.Column("previous_revision_label", sa.String(length=10), nullable=False),
         sa.Column("revision_label", sa.String(length=10), nullable=False),
         sa.Column("reason_code", sa.String(length=40), nullable=False),

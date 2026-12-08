@@ -139,6 +139,10 @@ class LaserNestRevision(Base, TenantMixin):
 
     # ``cnc_number`` or ``nest_name`` at replacement time -- readable even if the nest row is gone.
     nest_label = Column(String(255), nullable=False)
+    # The nest's ``cnc_number`` BEFORE the replacement (NULL = it had none). Unlike ``nest_label``
+    # it never falls back to the nest name: applying a work-order replacement to a template nest
+    # matches on exactly this value, the one ``matching_templates_for`` offered it by.
+    cnc_number_at_replacement = Column(String(100), nullable=True)
     previous_revision_label = Column(String(10), nullable=False)
     revision_label = Column(String(10), nullable=False)
 
@@ -199,7 +203,7 @@ for _statement in (
         REVOKE ALL ON TABLE {_table.name} FROM authenticated;
         REVOKE ALL ON SEQUENCE {_table.name}_id_seq FROM authenticated;
       END IF;
-    END $$""",
+    END $$""",  # nosec B608 - table name is this module's constant, never input
     f"""CREATE OR REPLACE FUNCTION {REFUSE_MUTATION_FUNCTION}() RETURNS TRIGGER
       LANGUAGE plpgsql SET search_path = '' AS $$ BEGIN
         RAISE EXCEPTION '{IMMUTABLE_MESSAGE}' USING ERRCODE = '23514';

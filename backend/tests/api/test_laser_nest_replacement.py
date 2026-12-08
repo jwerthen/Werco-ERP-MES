@@ -1404,3 +1404,262 @@ class TestCompanyLogFilterIsLiteral:
         assert labels("_A") == ["ESC_A1"]
         assert labels("%") == ["ESC%9"]
         assert labels("esc") == ["ESC%9", "ESCXA1", "ESC_A1"]
+
+
+# --------------------------------------------------------------------------- #
+# Code review fixes
+# --------------------------------------------------------------------------- #
+
+
+def nest_with_job_drawing(client: TestClient, setup: dict, db: Session, **extra) -> tuple:
+    """A nest whose PDF is a nest drawing filed under its own laser work order (as an import files it)."""
+    nest = new_nest(client, setup, with_pdf=False, **extra)
+    laser = laser_work_order(db, nest["id"])
+    document_id = upload_linked_pdf(client, setup["headers"], work_order_id=laser.id)
+    attach(client, setup["headers"], nest["id"], document_id)
+    return nest, laser, document_id
+
+
+def nests_on(db: Session, work_order_id: int) -> list:
+    db.expire_all()
+    return (
+        db.query(LaserNest)
+        .join(WorkOrderOperation, WorkOrderOperation.id == LaserNest.work_order_operation_id)
+        .filter(WorkOrderOperation.work_order_id == work_order_id)
+        .all()
+    )
+
+
+class TestChainOnlyUnderTheOwnJob:
+    def test_a_drawing_filed_under_this_job_still_chains(self, client, db_session, setup):
+        nest, laser, document_id = nest_with_job_drawing(client, setup, db_session)
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        fresh = document_row(db_session, resp.json()["nest"]["document_id"])
+        assert fresh.previous_revision_id == document_id
+        assert fresh.work_order_id == laser.id
+
+    def test_a_duplicate_publishes_its_own_drawing_and_leaves_the_source_chain_alone(self, client, db_session, setup):
+        nest, source, document_id = nest_with_job_drawing(client, setup, db_session)
+        dup = client.post(
+            f"/api/v1/work-orders/{source.id}/duplicate", headers=setup["headers"], json={"quantity_ordered": 3}
+        )
+        assert dup.status_code == status.HTTP_201_CREATED, dup.text
+        copy_id = dup.json()["work_order"]["id"]
+        [copied] = nests_on(db_session, copy_id)
+        assert copied.document_id == document_id
+
+        resp = replace(client, setup["headers"], copied.id)
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        fresh = document_row(db_session, resp.json()["nest"]["document_id"])
+        assert fresh.previous_revision_id is None and fresh.revision == "A"
+        assert fresh.work_order_id == copy_id
+        # The source job's drawing and its history are untouched, and its nest still points at it.
+        assert successors(db_session, document_id) == []
+        assert document_row(db_session, document_id).work_order_id == source.id
+        assert nest_row(db_session, nest["id"]).document_id == document_id
+        [record] = revisions(db_session)
+        assert record.old_document_id == document_id
+        assert replace_audit(db_session, "laser_nest", copied.id).extra_data["new_document_chained"] is False
+
+    def test_a_template_never_chains_onto_a_drawing_filed_under_a_job(self, client, db_session, setup):
+        nest, laser, document_id = nest_with_job_drawing(client, setup, db_session)
+        template_id = save_template(client, setup["headers"], laser.id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        resp = template_replace(client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n")
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        fresh = document_row(db_session, resp.json()["nest"]["document_id"])
+        assert fresh.previous_revision_id is None and fresh.work_order_id is None
+        assert successors(db_session, document_id) == []
+
+
+class TestTemplateReplaceThatChangesNothing:
+    def test_applying_the_same_revision_twice_is_refused(self, client, db_session, setup):
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        revision_id = replace(client, setup["headers"], nest["id"], values={"planned_runs": 5}).json()["revision"]["id"]
+        first = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=revision_id
+        )
+        assert first.status_code == status.HTTP_200_OK, first.text
+        again = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=revision_id
+        )
+        assert again.status_code == status.HTTP_409_CONFLICT, again.text
+        assert "nothing to change" in again.json()["detail"]
+        assert len(revisions(db_session)) == 2
+        assert template_nests(client, setup["headers"], template_id)["nests"][0]["revision"] == "B"
+
+    def test_a_new_pdf_alone_is_a_change(self, client, db_session, setup):
+        nest = new_nest(client, setup, with_pdf=False, cnc="SAME-AS-BEFORE", planned=3)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        # No nest field changed, but the replacement brings a PDF the template nest lacks.
+        revision_id = replace(client, setup["headers"], nest["id"]).json()["revision"]["id"]
+        resp = template_replace(
+            client, setup["headers"], template_id, nest_key, file=False, apply_revision_id=revision_id
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+
+
+class TestTemplateResponseNestMissing:
+    def test_a_nest_gone_from_the_read_back_is_404_not_500(self, client, db_session, setup, monkeypatch):
+        from app.api.endpoints import work_order_templates as router
+
+        nest = new_nest(client, setup)
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        original = router._template_nests_response
+
+        def without_nests(*args, **kwargs):
+            listing = original(*args, **kwargs)
+            return listing.model_copy(update={"nests": []})
+
+        monkeypatch.setattr(router, "_template_nests_response", without_nests)
+        resp = template_replace(client, setup["headers"], template_id, nest_key, reason_code="other", change_notes="n")
+        assert resp.status_code == status.HTTP_404_NOT_FOUND, resp.text
+
+
+class TestGeneratedOperationNameFits:
+    def test_a_long_nest_name_is_cut_to_the_column(self, client, db_session, setup):
+        from app.services.laser_nest_revision_service import OPERATION_NAME_MAX_LENGTH, generated_operation_name
+
+        old_name = "N" * 200
+        nest = new_nest(client, setup, nest_name=old_name)
+        operation = nest_row(db_session, nest["id"]).operation
+        assert operation.name == generated_operation_name(old_name)
+        new_name = "M" * 255
+        resp = replace(client, setup["headers"], nest["id"], values={"nest_name": new_name})
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        renamed = nest_row(db_session, nest["id"]).operation.name
+        assert len(renamed) == OPERATION_NAME_MAX_LENGTH
+        assert renamed == ("Laser Cut - " + new_name)[:OPERATION_NAME_MAX_LENGTH]
+
+    def test_the_template_path_cuts_it_too(self, client, db_session, setup):
+        from app.services.laser_nest_revision_service import OPERATION_NAME_MAX_LENGTH
+
+        nest = new_nest(client, setup, nest_name="SHORT-NAME")
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+        resp = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            nest_key,
+            reason_code="other",
+            change_notes="n",
+            values={"nest_name": "Q" * 255},
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        db_session.expire_all()
+        plan = db_session.query(WorkOrderTemplate).filter(WorkOrderTemplate.id == template_id).one().plan_snapshot
+        names = [op["name"] for op in plan["operations"] if op["name"].startswith("Laser Cut - Q")]
+        assert names and all(len(name) == OPERATION_NAME_MAX_LENGTH for name in names)
+
+
+class TestApplyMatchesByCncNumberOnly:
+    def test_a_nest_name_label_does_not_match_a_template_cnc_number(self, client, db_session, setup):
+        # The work-order nest has no CNC number: its record's label is its NAME. The replace
+        # offered no template (no PDF, no CNC number), so an apply must not match by that name.
+        nameless = new_nest(client, setup, with_pdf=False, nest_name="LOOKALIKE-7")
+        nest_row(db_session, nameless["id"]).cnc_number = None
+        db_session.commit()
+        other = new_nest(client, setup, with_pdf=False, cnc="LOOKALIKE-7")
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, other["id"]).id)
+        keys = {n["cnc_number"]: n["nest_key"] for n in template_nests(client, setup["headers"], template_id)["nests"]}
+
+        wo_replace = replace(client, setup["headers"], nameless["id"])
+        assert wo_replace.status_code == status.HTTP_200_OK, wo_replace.text
+        assert wo_replace.json()["revision"]["nest_label"] == "LOOKALIKE-7"
+        assert wo_replace.json()["matching_templates"] == []
+        resp = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            keys["LOOKALIKE-7"],
+            file=False,
+            apply_revision_id=wo_replace.json()["revision"]["id"],
+        )
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+
+    def test_the_cnc_number_before_the_change_is_recorded_on_both_paths(self, client, db_session, setup):
+        nest = new_nest(client, setup, cnc="BEFORE-1")
+        template_id = save_template(client, setup["headers"], laser_work_order(db_session, nest["id"]).id)
+        nest_key = template_nests(client, setup["headers"], template_id)["nests"][0]["nest_key"]
+
+        wo = replace(client, setup["headers"], nest["id"], values={"cnc_number": "AFTER-1"})
+        assert wo.status_code == status.HTTP_200_OK, wo.text
+        assert wo.json()["revision"]["cnc_number_at_replacement"] == "BEFORE-1"
+        tpl = template_replace(
+            client,
+            setup["headers"],
+            template_id,
+            nest_key,
+            reason_code="other",
+            change_notes="n",
+            values={"cnc_number": "AFTER-2"},
+        )
+        assert tpl.status_code == status.HTTP_200_OK, tpl.text
+        assert tpl.json()["revision"]["cnc_number_at_replacement"] == "BEFORE-1"
+        assert [row.cnc_number_at_replacement for row in revisions(db_session)] == ["BEFORE-1", "BEFORE-1"]
+        log = client.get("/api/v1/laser-nests/revisions", headers=setup["headers"]).json()["revisions"]
+        assert {row["cnc_number_at_replacement"] for row in log} == {"BEFORE-1"}
+
+    def test_a_nest_without_a_cnc_number_records_null(self, client, db_session, setup):
+        nest = new_nest(client, setup, with_pdf=False, nest_name="NO-CNC")
+        nest_row(db_session, nest["id"]).cnc_number = None
+        db_session.commit()
+        resp = replace(client, setup["headers"], nest["id"])
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        assert resp.json()["revision"]["cnc_number_at_replacement"] is None
+        assert resp.json()["revision"]["nest_label"] == "NO-CNC"
+
+
+class TestStableMessageMarkers:
+    def test_each_message_carries_its_marker(self):
+        from app.services import laser_nest_revision_service as service
+
+        assert service.RUNS_STARTED_MARKER in service.runs_started_message("N1", 1, 3, "in_progress")
+        assert service.STALE_TEMPLATE_MARKER in service.stale_template_message("Template One")
+
+    def test_no_other_text_in_the_two_services_contains_the_stale_marker(self):
+        import ast
+        import inspect
+
+        from app.services import laser_nest_revision_service, work_order_template_service
+
+        marker = laser_nest_revision_service.STALE_TEMPLATE_MARKER
+        allowed = {
+            ("laser_nest_revision_service", "STALE_TEMPLATE_MARKER"),
+            ("laser_nest_revision_service", "stale_template_message"),
+        }
+        found = set()
+        for module in (laser_nest_revision_service, work_order_template_service):
+            tree = ast.parse(inspect.getsource(module))
+            short = module.__name__.rsplit(".", 1)[-1]
+            for top in tree.body:
+                owner = getattr(top, "name", None)
+                if owner is None and isinstance(top, ast.Assign):
+                    owner = ",".join(getattr(target, "id", "?") for target in top.targets)
+                for node in ast.walk(top):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and marker in node.value:
+                        found.add((short, owner))
+        assert found == allowed
+
+
+class TestAmbiguousCommitKeepsTheFile:
+    def test_a_failed_commit_does_not_delete_the_stored_pdf(self, client, db_session, setup, monkeypatch, upload_dir):
+        nest = new_nest(client, setup)
+        files_before = set(os.listdir(upload_dir))
+        original_commit = db_session.commit
+
+        def ambiguous_commit():
+            raise RuntimeError("simulated connection loss during COMMIT")
+
+        monkeypatch.setattr(db_session, "commit", ambiguous_commit)
+        with pytest.raises(RuntimeError):
+            replace(client, setup["headers"], nest["id"])
+        monkeypatch.setattr(db_session, "commit", original_commit)
+        # The bytes of a document that may have been committed are kept.
+        assert set(os.listdir(upload_dir)) - files_before

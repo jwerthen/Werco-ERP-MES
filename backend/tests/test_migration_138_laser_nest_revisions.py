@@ -123,6 +123,7 @@ def _work_order_row(**overrides):
         "work_order_id": 7,
         "work_order_number": "WO-0007",
         "nest_label": "Nest 1",
+        "cnc_number_at_replacement": "4471",
         "previous_revision_label": "A",
         "revision_label": "B",
         "reason_code": "program_optimized",
@@ -187,6 +188,8 @@ def test_upgrade_creates_the_empty_record_table_with_its_indexes_and_no_sqlite_t
     columns = _columns(connection, TABLE)
     assert columns["company_id"]["nullable"] is False
     assert columns["laser_nest_id"]["nullable"] is True and columns["work_order_id"]["nullable"] is True
+    cnc = columns["cnc_number_at_replacement"]
+    assert cnc["nullable"] is True and str(cnc["type"]) == "VARCHAR(100)" and cnc["default"] is None
     # The immutability triggers are Postgres-only; SQLite gets none.
     triggers = connection.execute(
         sa.text("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = :t"), {"t": TABLE}
@@ -217,6 +220,34 @@ def test_replay_is_a_no_op_and_each_guard_is_independent(local_migration):
         connection.execute(sa.text(f"DROP INDEX {index}"))
         migration.upgrade()  # a partial bootstrap recovers the one missing index
         assert index in _index_names(connection, TABLE)
+
+
+def test_cnc_number_is_added_to_a_table_built_without_it(local_migration):
+    # A database that ran an earlier build of 138 has the table without
+    # cnc_number_at_replacement; the column's own guard adds it, keeps the rows, and a replay
+    # is a no-op.
+    connection, migration = local_migration
+    table = _reflect(connection, TABLE)
+    connection.execute(table.insert().values(**_work_order_row()))
+    with connection.begin_nested():
+        with Operations(MigrationContext.configure(connection)).batch_alter_table(TABLE) as batch:
+            batch.drop_column("cnc_number_at_replacement")
+    assert "cnc_number_at_replacement" not in _columns(connection, TABLE)
+    migration.upgrade()
+    migration.upgrade()
+    column = _columns(connection, TABLE)["cnc_number_at_replacement"]
+    assert column["nullable"] is True and str(column["type"]) == "VARCHAR(100)"
+    # Never backfilled: the earlier row reads NULL.
+    assert connection.execute(sa.text(f"SELECT cnc_number_at_replacement FROM {TABLE}")).all() == [(None,)]
+    assert set(INDEXES) <= _index_names(connection, TABLE)
+    # The table's CHECKs and named FKs survive the SQLite batch recreate.
+    assert {row["name"] for row in sa.inspect(connection).get_check_constraints(TABLE)} == {
+        "ck_laser_nest_revisions_subject",
+        "ck_laser_nest_revisions_reason",
+    }
+    assert {fk["name"] for fk in sa.inspect(connection).get_foreign_keys(TABLE)} == {
+        name for name, _, _ in NAMED_FKS
+    } | {None}
 
 
 def test_constraints(local_migration):
@@ -296,6 +327,8 @@ def test_postgres_upgrade_renders_rls_revoke_and_immutability():
     assert "SET LOCAL lock_timeout = '5s'" in sql and "SET LOCAL lock_timeout = DEFAULT" in sql
     assert "ALTER TABLE laser_nests ADD COLUMN revision VARCHAR(10) DEFAULT 'A' NOT NULL" in sql
     assert f"CREATE TABLE {TABLE}" in sql
+    assert "cnc_number_at_replacement VARCHAR(100)," in sql  # nullable, no default
+    assert f"ALTER TABLE {TABLE} ADD COLUMN" not in sql  # offline: emitted inside the CREATE TABLE
     for name in INDEXES:
         assert f"CREATE INDEX {name} ON {TABLE}" in sql
     assert "CONSTRAINT ck_laser_nest_revisions_subject CHECK" in sql

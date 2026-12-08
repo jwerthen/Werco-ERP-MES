@@ -62,6 +62,9 @@ class LaserNestRevisionResponse(UTCModel):
     template_id: Optional[int] = None
     template_nest_key: Optional[int] = None
     nest_label: str
+    cnc_number_at_replacement: Optional[str] = Field(
+        None, description="The nest's CNC number before the replacement (null when it had none)."
+    )
     previous_revision_label: str
     revision_label: str
     reason_code: str

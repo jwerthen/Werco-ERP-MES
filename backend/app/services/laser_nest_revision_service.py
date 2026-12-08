@@ -106,6 +106,17 @@ TEMPLATE_NO_PLAN_DETAIL = (
     "This template has no stored plan to change (its source work order cannot be read). Refresh it from a "
     "current work order first."
 )
+# Stable substrings the SPA matches 409 texts on (``frontend/src/utils/nestRevision.ts``). The full
+# messages may be reworded; these may not. Only ``runs_started_message`` asks for the
+# acknowledgment, and only ``stale_template_message`` -- of every text in this module and the
+# template service -- contains the stale-plan marker (``test_laser_nest_replacement`` holds both).
+RUNS_STARTED_MARKER = "acknowledge_runs_started"
+STALE_TEMPLATE_MARKER = "was changed by someone else since you loaded it"
+
+TEMPLATE_NOTHING_TO_CHANGE_DETAIL = (
+    "This template nest already matches that revision: the PDF and every nest field are the same, so there is "
+    "nothing to change."
+)
 TEMPLATE_PLAN_UNREADABLE_DETAIL = (
     "This template's stored plan cannot be read by this version of the system. Refresh it from a current work "
     "order first."
@@ -244,8 +255,22 @@ def _document_facts(document: Optional[Document]) -> Optional[Dict[str, Any]]:
     return {"id": document.id, "file_name": document.file_name, "revision": document.revision}
 
 
+def _cnc_at_replacement(old: Dict[str, Any]) -> Optional[str]:
+    """``cnc_number_at_replacement``: the nest's CNC number before the change, blank read as none."""
+    return (old.get("cnc_number") or "").strip()[:100] or None
+
+
 def _label(values: Dict[str, Any], fallback: str) -> str:
     return (values.get("cnc_number") or values.get("nest_name") or fallback)[:255]
+
+
+# ``work_order_operations.name`` is String(255); the prefix plus a long nest name may not fit.
+OPERATION_NAME_MAX_LENGTH: int = WorkOrderOperation.__table__.c.name.type.length or 255
+
+
+def generated_operation_name(nest_name: Optional[str]) -> str:
+    """The default name a nest's operation carries (``Laser Cut - <nest name>``), cut to the column."""
+    return f"{OPERATION_NAME_PREFIX}{nest_name}"[:OPERATION_NAME_MAX_LENGTH]
 
 
 # --------------------------------------------------------------------------- #
@@ -298,11 +323,7 @@ def jobs_are_export_controlled(
     attach rule). Judged against the JOB being changed, not against the old PDF's links."""
     work_order_ids: Set[int] = set()
     for work_order in work_orders:
-        if work_order is None:
-            continue
-        work_order_ids.add(int(work_order.id))
-        if work_order.parent_work_order_id:
-            work_order_ids.add(int(work_order.parent_work_order_id))
+        work_order_ids |= _own_job_ids(work_order)
     for part_id in part_ids:
         if part_id and links_are_export_controlled(db, company_id, part_id=int(part_id), work_order_id=None):
             return True
@@ -310,6 +331,17 @@ def jobs_are_export_controlled(
         links_are_export_controlled(db, company_id, part_id=None, work_order_id=work_order_id)
         for work_order_id in sorted(work_order_ids)
     )
+
+
+def _own_job_ids(work_order: Optional[WorkOrder]) -> Set[int]:
+    """The work orders a nest drawing may be filed under and still take this job's revision: the
+    nest's laser work order and its production parent."""
+    if work_order is None:
+        return set()
+    ids = {int(work_order.id)}
+    if work_order.parent_work_order_id:
+        ids.add(int(work_order.parent_work_order_id))
+    return ids
 
 
 def _publish_replacement_pdf(
@@ -322,6 +354,7 @@ def _publish_replacement_pdf(
     change_notes: str,
     fresh_title: str,
     fresh_work_order_id: Optional[int],
+    chainable_work_order_ids: Set[int],
     export_controlled_job: bool,
     storage: DocumentStorage,
 ) -> _PublishedPdf:
@@ -330,15 +363,19 @@ def _publish_replacement_pdf(
     The old PDF's chain is locked first (id order, the one lock order every chain writer takes)
     and the caller must be able to open the nest's current PDF (409 otherwise).
 
-    * The chain is a pure nest drawing history (:func:`is_nest_drawing_chain`): the new row is
+    * The chain is a pure nest drawing history (:func:`is_nest_drawing_chain`) AND its head is
+      linked to no work order or to one of ``chainable_work_order_ids`` (the job being changed:
+      the nest's laser work order and its production parent; empty for a template): the new row is
       chained onto its HEAD -- not onto the nest's own document, which may already have been
       superseded by another job's replacement of the same shared PDF. The caller must be able
       to open the head too (409). The label is the next after the head's that the history does
       not already hold, the revision notes are the change notes, and the type and links are the
       head's (a revision keeps them).
-    * Anything else -- no PDF, a stale id, or a controlled document (a part drawing, a
-      procedure, a vendor record) -- gets a standalone released Rev A drawing linked to
-      ``fresh_work_order_id``. The old document is not touched; it is never revised by this verb.
+    * Anything else -- no PDF, a stale id, a controlled document (a part drawing, a
+      procedure, a vendor record), or a nest drawing filed under ANOTHER job (a duplicate shares
+      its source's PDF by reference; chaining would file this job's program as that job's
+      document) -- gets a standalone released Rev A drawing linked to ``fresh_work_order_id``.
+      The old document is not touched; it is never revised by this verb.
 
     The stored level is raise-only: at least the chain's (a revision) or the old PDF's (a
     standalone replacement of it), and ``export_controlled`` when ``export_controlled_job`` --
@@ -357,9 +394,13 @@ def _publish_replacement_pdf(
         if not can_view_document(user, old_document):
             raise HTTPException(status_code=409, detail=PDF_NOT_AVAILABLE_DETAIL)
     requested_level = DocumentAccessLevel.EXPORT_CONTROLLED.value if export_controlled_job else None
-    chained = is_nest_drawing_chain(chain)
+    head = revision_chain_head(chain) if chain else None
+    chained = (
+        head is not None
+        and is_nest_drawing_chain(chain)
+        and (head.work_order_id is None or int(head.work_order_id) in chainable_work_order_ids)
+    )
     if chained:
-        head = revision_chain_head(chain)
         assert head is not None
         if not can_view_document(user, head):
             raise HTTPException(status_code=409, detail=PDF_NOT_AVAILABLE_DETAIL)
@@ -616,6 +657,7 @@ def replace_work_order_nest(
         change_notes=change_notes,
         fresh_title=label,
         fresh_work_order_id=work_order.id if work_order is not None else None,
+        chainable_work_order_ids=_own_job_ids(work_order),
         export_controlled_job=jobs_are_export_controlled(
             db, company_id, [work_order], [work_order.part_id if work_order is not None else None]
         ),
@@ -640,8 +682,8 @@ def replace_work_order_nest(
         )
         if description is not None:
             operation.description = description
-        if old["nest_name"] != new["nest_name"] and operation.name == f"{OPERATION_NAME_PREFIX}{old['nest_name']}":
-            operation.name = f"{OPERATION_NAME_PREFIX}{new['nest_name']}"
+        if old["nest_name"] != new["nest_name"] and operation.name == generated_operation_name(old["nest_name"]):
+            operation.name = generated_operation_name(new["nest_name"])
     if new["planned_runs"] != old["planned_runs"]:
         # The operation's target and the laser work order's derived quantity follow the runs.
         sync_laser_nest_to_operation(db, nest)
@@ -673,6 +715,7 @@ def replace_work_order_nest(
         work_order_id=work_order.id if work_order is not None else None,
         work_order_number=work_order.work_order_number if work_order is not None else None,
         nest_label=label,
+        cnc_number_at_replacement=_cnc_at_replacement(old),
         previous_revision_label=previous_label,
         revision_label=revision_label,
         reason_code=reason_code,
@@ -828,15 +871,12 @@ def applied_revision_mismatch_message(label: str) -> str:
 
 
 def _applied_old_cnc_number(applied: LaserNestRevision) -> Optional[str]:
-    """The CNC number the replaced work-order nest carried BEFORE the replacement.
-
-    Recorded in ``changed_fields`` when it changed; otherwise it is the nest's label (``cnc_number``
-    or, with none, ``nest_name`` -- see :func:`_label`).
+    """The ``cnc_number`` the replaced work-order nest carried BEFORE the replacement
+    (``cnc_number_at_replacement``) -- exactly the value :func:`matching_templates_for` was given,
+    never the label (which falls back to the nest name when there is no CNC number, and so would
+    match where the offer did not). ``None`` -- the nest had no CNC number -- matches nothing.
     """
-    change = (applied.changed_fields or {}).get("cnc_number")
-    if isinstance(change, dict) and "old" in change:
-        return change.get("old")
-    return applied.nest_label
+    return applied.cnc_number_at_replacement
 
 
 def applied_revision_matches(db: Session, company_id: int, applied: LaserNestRevision, target: PlanLaserNest) -> bool:
@@ -844,7 +884,7 @@ def applied_revision_matches(db: Session, company_id: int, applied: LaserNestRev
 
     The same rule :func:`matching_templates_for` offers it by: with an old PDF, the template nest's
     ``document_id`` is anywhere in that PDF's revision history; without one, the same CNC number
-    (case and surrounding spaces ignored).
+    (case and surrounding spaces ignored) -- the CNC number only, never the nest name.
     """
     if applied.old_document_id is not None:
         return target.document_id is not None and target.document_id in set(
@@ -872,8 +912,8 @@ def _revised_plan_operation(
     )
     if description is not None:
         update["description"] = description
-    if old["nest_name"] != new["nest_name"] and operation.name == f"{OPERATION_NAME_PREFIX}{old['nest_name']}":
-        update["name"] = f"{OPERATION_NAME_PREFIX}{new['nest_name']}"
+    if old["nest_name"] != new["nest_name"] and operation.name == generated_operation_name(old["nest_name"]):
+        update["name"] = generated_operation_name(new["nest_name"])
     return operation.model_copy(update=update) if update else operation
 
 
@@ -968,6 +1008,8 @@ def replace_template_nest(
             change_notes=change_notes,
             fresh_title=label,
             fresh_work_order_id=None,
+            # A template is no job: only a drawing filed under no work order takes its revision.
+            chainable_work_order_ids=set(),
             export_controlled_job=jobs_are_export_controlled(db, company_id, [source_work_order], [plan.part_id]),
             storage=storage,
         )
@@ -989,6 +1031,10 @@ def replace_template_nest(
         else:
             new_document = old_document
     new_document_id = new_document.id if new_document is not None else target.document_id
+    # A replacement that changes nothing (the same revision applied twice, or values equal to
+    # what the nest already holds with no new PDF) would record an empty revision.
+    if not _changed(old, new) and new_document_id == target.document_id:
+        raise HTTPException(status_code=409, detail=TEMPLATE_NOTHING_TO_CHANGE_DETAIL)
 
     revised_nest = target.model_copy(update={**new, "document_id": new_document_id, "revision": revision_label})
     side_effects: Dict[str, Any] = {}
@@ -1037,6 +1083,7 @@ def replace_template_nest(
         template_id=template.id,
         template_nest_key=nest_key,
         nest_label=label,
+        cnc_number_at_replacement=_cnc_at_replacement(old),
         previous_revision_label=previous_label,
         revision_label=revision_label,
         reason_code=reason_code,
@@ -1178,6 +1225,7 @@ def serialize_revisions(
                 "template_id": row.template_id,
                 "template_nest_key": row.template_nest_key,
                 "nest_label": row.nest_label,
+                "cnc_number_at_replacement": row.cnc_number_at_replacement,
                 "previous_revision_label": row.previous_revision_label,
                 "revision_label": row.revision_label,
                 "reason_code": row.reason_code,

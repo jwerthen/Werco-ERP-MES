@@ -69,6 +69,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_db, require_role
 from app.api.endpoints.laser_nests import (
+    commit_replacement,
     discard_unpublished_bytes,
     nest_replace_storage,
     parse_replace_values,
@@ -788,7 +789,7 @@ def list_work_order_template_nests(
     response_model=TemplateNestReplaceResponse,
     summary="Replace a laser nest inside a template's stored plan",
 )
-async def replace_work_order_template_nest(
+def replace_work_order_template_nest(
     template_id: int,
     nest_key: int,
     file: Optional[UploadFile] = File(
@@ -822,8 +823,9 @@ async def replace_work_order_template_nest(
 ):
     """Replace one laser nest inside the template's stored plan (Admin/Manager/Supervisor).
 
-    Either upload the new PDF (``file``) -- stored as the next revision of the nest's PDF, or as
-    a new Rev A drawing when it had none -- or apply a work-order nest replacement
+    Either upload the new PDF (``file``) -- stored as the next revision of the nest's PDF when
+    that is a nest drawing filed under no work order, otherwise as a new standalone Rev A
+    drawing -- or apply a work-order nest replacement
     (``apply_revision_id``, the "also update template X?" offered after
     ``POST /laser-nests/{id}/replace``): its new PDF and the new values of the fields it
     changed. Exactly one of the two (422). ``values`` overrides either. The nest's revision
@@ -832,14 +834,16 @@ async def replace_work_order_template_nest(
     field and both PDFs. Work orders already made from the template are not changed.
 
     **409** on a stale ``expected_plan_captured_at`` (the template was refreshed, or a nest in
-    it replaced, since you loaded it), when the template has no readable stored plan, or when
-    the PDF is above your document access level. **404** when the template is not live in this
+    it replaced, since you loaded it), when the template has no readable stored plan, when the
+    PDF is above your document access level, when ``apply_revision_id`` is a replacement of a
+    different nest (another PDF history / CNC number), or when the replacement would change
+    nothing (that revision is already applied). **404** when the template is not live in this
     company, the nest is not in its plan, or the applied revision is not this company's
     work-order nest replacement. **403** for any API token. The audit record is required: if it
     cannot be written nothing is saved (503).
     """
     refuse_api_token_nest_replace(current_user)
-    upload = await read_replacement_pdf(file) if file is not None else None
+    upload = read_replacement_pdf(file) if file is not None else None
     parsed_values = parse_replace_values(values)
     # A template saved before plans were stored captures its plan first, in its OWN committed
     # transaction (the same one-time backfill the reads run). The capture writes an audit row,
@@ -866,15 +870,18 @@ async def replace_work_order_template_nest(
                 expected_plan_captured_at=expected_plan_captured_at,
                 storage=storage,
             )
-        db.commit()
     except Exception:
         db.rollback()
         discard_unpublished_bytes(storage)
         raise
+    commit_replacement(db, storage)
 
     template = templates._live_template_or_404(db, template_id, company_id)
     listing = _template_nests_response(db, template, company_id=company_id, viewer=current_user)
-    nest = next(item for item in listing.nests if item.nest_key == nest_key)
+    nest = next((item for item in listing.nests if item.nest_key == nest_key), None)
+    if nest is None:
+        # Committed, but the nest is no longer in the plan as read back (a concurrent refresh).
+        raise HTTPException(status_code=404, detail=nest_revisions_service.TEMPLATE_NEST_NOT_FOUND_DETAIL)
     revision = nest_revisions_service.serialize_revisions(db, company_id, current_user, [result.revision])[0]
     return TemplateNestReplaceResponse(
         template_id=template.id,

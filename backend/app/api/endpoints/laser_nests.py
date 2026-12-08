@@ -24,7 +24,11 @@ from app.api.audit_guard import required_audit
 from app.api.date_window import LOCAL_DATE_FROM_DESCRIPTION, LOCAL_DATE_TO_DESCRIPTION, company_date_window
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
 from app.core.credentials import API_TOKEN_NEST_REPLACE, is_api_token_credential
-from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
+from app.core.upload_limits import (
+    ensure_upload_within_limit,
+    read_upload_within_limit,
+    read_upload_within_limit_sync,
+)
 from app.db.database import get_db
 from app.db.tenant_filter import tenant_query
 from app.models.document import Document
@@ -238,18 +242,21 @@ def refuse_api_token_nest_replace(user: User) -> None:
         raise HTTPException(status_code=403, detail=API_TOKEN_NEST_REPLACE)
 
 
-async def read_replacement_pdf(file: UploadFile) -> UploadedPdf:
+def read_replacement_pdf(file: UploadFile) -> UploadedPdf:
     """The replacement nest PDF, checked (PDF only, 50 MB cap, not empty) and read.
 
     The size is judged before the body is read (413), with the same cap as
     ``POST /laser-nests/extract`` -- the planner usually runs that on the same file first.
+    Synchronous: both replace routes are plain ``def`` routes (FastAPI runs them in its
+    threadpool, like every other sync route), and Starlette has already spooled the part, so
+    this is a bounded read of a local temporary file.
     """
     file_name = (file.filename or "").strip() or "nest.pdf"
     is_pdf = file.content_type == "application/pdf" or file_name.lower().endswith(".pdf")
     if not is_pdf:
         raise HTTPException(status_code=400, detail="The replacement nest must be a PDF")
     ensure_upload_within_limit(file, LASER_NEST_EXTRACT_MAX_BYTES)
-    content = await read_upload_within_limit(file, LASER_NEST_EXTRACT_MAX_BYTES)
+    content = read_upload_within_limit_sync(file, LASER_NEST_EXTRACT_MAX_BYTES)
     if not content:
         raise HTTPException(status_code=400, detail="The replacement nest PDF is empty")
     return UploadedPdf(content=content, file_name=file_name, mime_type="application/pdf")
@@ -283,13 +290,34 @@ def nest_replace_storage() -> DocumentStorage:
 
 
 def discard_unpublished_bytes(storage: DocumentStorage) -> None:
-    """Remove every blob a refused replacement stored. Earlier revisions are never touched."""
+    """Remove every blob a refused replacement stored. Earlier revisions are never touched.
+
+    Only for a failure BEFORE the commit was attempted (:func:`commit_replacement`): once COMMIT
+    has been sent, a failure is ambiguous -- the document row may be committed -- and deleting its
+    bytes could leave a released document with no file.
+    """
     for ref in storage.stored_refs:
         try:
             storage.backend.delete(ref)
         except Exception:  # noqa: BLE001 - best-effort compensation, never masks the real error
             logger.error("Could not remove an unpublished nest replacement upload")
     storage.stored_refs.clear()
+
+
+def commit_replacement(db: Session, storage: DocumentStorage) -> None:
+    """Commit a replacement. A failure here is AMBIGUOUS (the commit may have reached the database),
+    so the stored bytes are kept, never discarded: an orphaned blob is recoverable, a committed
+    document without its file is not."""
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        if storage.stored_refs:
+            logger.error(
+                "A nest replacement commit failed after its PDF was stored; the stored file was kept because "
+                "the commit may have completed"
+            )
+        raise
 
 
 @router.get("/revisions", response_model=LaserNestRevisionListResponse)
@@ -703,7 +731,7 @@ def get_laser_nest_revisions(
 
 
 @router.post("/{laser_nest_id}/replace", response_model=LaserNestReplaceResponse)
-async def replace_laser_nest(
+def replace_laser_nest(
     laser_nest_id: int,
     file: UploadFile = File(..., description="The new nest PDF (50 MB max)."),
     reason_code: str = Form(
@@ -726,9 +754,12 @@ async def replace_laser_nest(
 ):
     """Replace a laser nest with a new nest PDF, recording what changed and why (Admin/Manager/Supervisor).
 
-    The new PDF is stored as the NEXT REVISION of the nest's current PDF (chained onto the
-    newest revision of that drawing, with the change notes as its revision notes) -- or, when
-    the nest had no PDF, as a new Rev A drawing on the laser work order. The old PDF is left
+    When the nest's current PDF is a nest drawing (a drawing linked to no part and no vendor)
+    filed under no work order or under this job (the laser work order or its parent), the new
+    PDF is stored as its NEXT REVISION (chained onto the newest revision of that drawing, with
+    the change notes as its revision notes). Otherwise -- no PDF, a controlled document such as
+    a part drawing, or a drawing filed under another job (a duplicate shares its source's PDF)
+    -- it is stored as a new standalone Rev A drawing on the laser work order. The old PDF is left
     exactly as it is: other jobs and templates may still use it. The nest takes the changed
     fields and its revision label advances (A -> B -> ...), and a ``laser_nest_revisions`` row
     records the reason, every changed field, both PDFs and how far the nest had been cut.
@@ -745,7 +776,7 @@ async def replace_laser_nest(
     saved (503).
     """
     refuse_api_token_nest_replace(current_user)
-    upload = await read_replacement_pdf(file)
+    upload = read_replacement_pdf(file)
     parsed_values = parse_replace_values(values)
     storage = nest_replace_storage()
     try:
@@ -763,11 +794,11 @@ async def replace_laser_nest(
                 values=parsed_values,
                 storage=storage,
             )
-        db.commit()
     except Exception:
         db.rollback()
         discard_unpublished_bytes(storage)
         raise
+    commit_replacement(db, storage)
 
     nest = _load_nest(db, laser_nest_id, company_id)
     revision_row = serialize_revisions(db, company_id, current_user, [result.revision])[0]
