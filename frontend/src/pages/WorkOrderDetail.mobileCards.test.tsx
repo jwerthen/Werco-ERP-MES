@@ -25,7 +25,7 @@ import api from '../services/api';
 import WorkOrderDetail from './WorkOrderDetail';
 import { ToastProvider } from '../components/ui/Toast';
 import { BELOW_DESKTOP_QUERY } from '../hooks/useMediaQuery';
-import { laserNestSpecLine } from '../components/workorders/OperationCard';
+import { laserNestSpecLine } from '../components/workorders/LaserNestSummary';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -399,6 +399,57 @@ describe('WorkOrderDetail operations — card content', () => {
     // Admin view: estimated hours plus who started / completed it.
     expect(card).toHaveTextContent('Est. 0.75 h');
     expect(card).toHaveTextContent('Started: -');
+  });
+});
+
+describe('WorkOrderDetail operations — desktop table content', () => {
+  it('shows a laser nest row as the same spec line and compact CNC# chip as the card', async () => {
+    renderDetail();
+    await screen.findByText('Deburr');
+    const row = operationRoot(81);
+    expect(row.tagName).toBe('TR');
+    expect(within(row).getByText('A36 · 0.25 · 120 x 60')).toBeInTheDocument();
+    const chip = within(row).getByRole('link', { name: /CNC# 06247/ });
+    expect(chip).toHaveAttribute('href', '#nest-501');
+    expect(chip).toHaveAttribute('title', 'View nest detail in Laser Nest Package');
+    expect(within(chip).getByTitle('Reference PDF attached')).toBeInTheDocument();
+    // The runs live in the Qty column, never in the chip.
+    expect(chip).not.toHaveTextContent('3/12');
+    expect(row).toHaveTextContent('3/12runs');
+    // Nothing that repeats the CNC file, the planned runs or the sheet a second time
+    // (the Laser Nest Package card below carries the full detail, file included).
+    expect(row).not.toHaveTextContent(NEST_DESCRIPTION);
+    expect(row).not.toHaveTextContent('nest-p003.pdf');
+    expect(row).not.toHaveTextContent('Planned runs');
+    expect(row).not.toHaveTextContent('File:');
+    expect(row).not.toHaveTextContent('Runs:');
+    expect(row).not.toHaveTextContent('Sheet:');
+    // The nest detail itself is still on the page, once, in the package card.
+    expect(document.getElementById('nest-501')).not.toBeNull();
+  });
+
+  it('renders the nest summary with the same markup in the table and on the card', async () => {
+    const desktop = renderDetail();
+    await screen.findByText('Deburr');
+    const tableChip = within(operationRoot(81)).getByTitle('View nest detail in Laser Nest Package');
+    const tableSummary = tableChip.parentElement!.innerHTML;
+    desktop.unmount();
+
+    emulateCompactViewport();
+    renderDetail();
+    await screen.findByText('Deburr');
+    const cardChip = within(operationRoot(81)).getByTitle('View nest detail in Laser Nest Package');
+    expect(cardChip.parentElement!.innerHTML).toBe(tableSummary);
+  });
+
+  it("keeps a non-nest row's description, unclamped", async () => {
+    renderDetail();
+    await screen.findByText('Deburr');
+    const row = operationRoot(82);
+    const description = within(row).getByText(DEBURR_OP.description);
+    expect(description).not.toHaveClass('line-clamp-2');
+    expect(within(row).queryByTitle('View nest detail in Laser Nest Package')).not.toBeInTheDocument();
+    expect(row).not.toHaveTextContent('CNC#');
   });
 });
 

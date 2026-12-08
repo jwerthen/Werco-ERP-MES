@@ -39,6 +39,7 @@ import BackflushPreviewPanel from '../components/workorders/BackflushPreviewPane
 import OperationHoursSource from '../components/workorders/OperationHoursSource';
 import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
+import LaserNestSummary from '../components/workorders/LaserNestSummary';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
 import OperationStepsPanel from '../components/processSheets/OperationStepsPanel';
@@ -3361,58 +3362,15 @@ export default function WorkOrderDetail() {
                         <td className="px-4 py-3">
                           <div>
                             <div className="font-medium text-sm">{op.name}</div>
-                            {op.description && <div className="text-xs text-slate-400 mt-0.5">{op.description}</div>}
-                            {op.laser_nest && nestPanelShown ? (
-                              // De-dup: full nest detail lives once in the Laser
-                              // Nest Package card; cross-link here by stable id.
-                              <a
-                                href={`#nest-${op.laser_nest.id}`}
-                                className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1 text-xs font-medium text-fd-red hover:border-fd-line-bright"
-                                title="View nest detail in Laser Nest Package"
-                              >
-                                <DocumentTextIcon className="h-4 w-4" />
-                                {op.laser_nest.cnc_number ? (
-                                  <span className="font-mono">CNC# {op.laser_nest.cnc_number}</span>
-                                ) : (
-                                  op.laser_nest.nest_name
-                                )}
-                                {op.laser_nest.has_document && (
-                                  <PaperClipIcon className="h-3.5 w-3.5 text-fd-blue" title="Reference PDF attached" />
-                                )}
-                                <span className="tabular-nums text-slate-400">
-                                  {op.laser_nest.completed_runs}/{op.laser_nest.planned_runs}
-                                </span>
-                              </a>
-                            ) : op.laser_nest ? (
-                              <div className="mt-2 rounded-sm border border-fd-line bg-slate-900/50 px-2 py-1.5 text-xs text-slate-300">
-                                <div className="flex flex-wrap items-center gap-1.5 font-medium text-fd-red">
-                                  <DocumentTextIcon className="h-4 w-4" />
-                                  {op.laser_nest.cnc_number ? (
-                                    <span className="font-mono">CNC# {op.laser_nest.cnc_number}</span>
-                                  ) : (
-                                    op.laser_nest.nest_name
-                                  )}
-                                  {op.laser_nest.has_document && (
-                                    <PaperClipIcon
-                                      className="h-3.5 w-3.5 text-fd-blue"
-                                      title="Reference PDF attached"
-                                    />
-                                  )}
-                                </div>
-                                <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">
-                                  {op.laser_nest.cnc_file_name && <span>File: {op.laser_nest.cnc_file_name}</span>}
-                                  <span>
-                                    Runs: {op.laser_nest.completed_runs}/{op.laser_nest.planned_runs}
-                                  </span>
-                                  {(op.laser_nest.material || op.laser_nest.thickness) && (
-                                    <span>
-                                      {[op.laser_nest.material, op.laser_nest.thickness].filter(Boolean).join(' • ')}
-                                    </span>
-                                  )}
-                                  {op.laser_nest.sheet_size && <span>Sheet: {op.laser_nest.sheet_size}</span>}
-                                </div>
-                              </div>
-                            ) : null}
+                            {/* A nest's server-built description repeats the CNC file,
+                                planned runs and sheet; show the shared spec line + CNC#
+                                chip instead (the Qty column carries the runs, the Laser
+                                Nest Package card the file). Same piece as the card. */}
+                            {op.laser_nest ? (
+                              <LaserNestSummary nest={op.laser_nest} linkToPanel={nestPanelShown} className="mt-1" />
+                            ) : (
+                              op.description && <div className="text-xs text-slate-400 mt-0.5">{op.description}</div>
+                            )}
                             {renderOperationNotices(view)}
                           </div>
                         </td>

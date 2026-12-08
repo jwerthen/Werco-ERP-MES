@@ -1,6 +1,6 @@
 import React from 'react';
-import { DocumentTextIcon, PaperClipIcon } from '@heroicons/react/24/outline';
-import type { LaserNestInfo, WorkOrderOperation } from '../../types';
+import type { WorkOrderOperation } from '../../types';
+import LaserNestSummary from './LaserNestSummary';
 import LearnedEstimateChip from './LearnedEstimateChip';
 import OperationHoursSource from './OperationHoursSource';
 
@@ -21,18 +21,6 @@ export const OPERATION_GROUP_COLORS: Record<string, string> = {
 
 export const operationGroupClass = (group: string): string =>
   OPERATION_GROUP_COLORS[group] || 'bg-slate-800 text-slate-100';
-
-/**
- * "A36 · 0.25 · 120 x 60" -- the nest's sheet descriptors, missing ones skipped.
- * Values are shown verbatim: the server canonicalizes them on write
- * (`laser_nest_text.py`), and re-spelling them here would make the card disagree
- * with the Laser Nest Package card and the kiosk.
- */
-export function laserNestSpecLine(nest: Pick<LaserNestInfo, 'material' | 'thickness' | 'sheet_size'>): string {
-  return [nest.material, nest.thickness, nest.sheet_size]
-    .filter((value): value is string => Boolean(value))
-    .join(' · ');
-}
 
 /** "Test Operator A · Aug 11, 2026, 2:14 PM CDT", or the table's bare "-" when neither is known. */
 const actorAndTime = (actor: string, at: string): string => [actor, at].filter(part => part !== '-').join(' · ') || '-';
@@ -96,44 +84,6 @@ export function OperationCard({
   const complete = Number(op.quantity_complete || 0);
   const percent = target > 0 ? Math.min(100, Math.max(0, (complete / target) * 100)) : 0;
 
-  let nestRow: React.ReactNode = null;
-  if (nest) {
-    const spec = laserNestSpecLine(nest);
-    const chipBody = (
-      <>
-        <DocumentTextIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        {nest.cnc_number ? (
-          <span className="truncate font-mono">CNC# {nest.cnc_number}</span>
-        ) : (
-          <span className="truncate">{nest.nest_name}</span>
-        )}
-        {nest.has_document && (
-          <PaperClipIcon className="h-3 w-3 shrink-0 text-fd-blue" title="Reference PDF attached" />
-        )}
-      </>
-    );
-    const chipClass =
-      'inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded-sm border border-fd-line bg-slate-900/50 px-1.5 text-[11px] font-medium text-fd-red';
-    nestRow = (
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        {spec && <span className="min-w-0 break-words text-xs text-slate-300">{spec}</span>}
-        {nestPanelShown ? (
-          // Same destination as the table's chip: the nest's full detail lives once,
-          // in the Laser Nest Package card, by stable nest id.
-          <a
-            href={`#nest-${nest.id}`}
-            className={`${chipClass} hover:border-fd-line-bright`}
-            title="View nest detail in Laser Nest Package"
-          >
-            {chipBody}
-          </a>
-        ) : (
-          <span className={chipClass}>{chipBody}</span>
-        )}
-      </div>
-    );
-  }
-
   return (
     <li
       id={`operation-${op.id}`}
@@ -163,9 +113,11 @@ export function OperationCard({
         {/* A nest's server-built description repeats the CNC file, planned runs and
             sheet in one long string; the card shows the sheet spec and the chip
             instead, and progress below carries the runs. */}
-        {nest
-          ? nestRow
-          : op.description && <p className="line-clamp-2 break-words text-xs text-slate-400">{op.description}</p>}
+        {nest ? (
+          <LaserNestSummary nest={nest} linkToPanel={nestPanelShown} />
+        ) : (
+          op.description && <p className="line-clamp-2 break-words text-xs text-slate-400">{op.description}</p>
+        )}
 
         {op.component_part_number && (
           <div className="min-w-0 text-xs">
