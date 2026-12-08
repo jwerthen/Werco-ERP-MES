@@ -59,6 +59,7 @@ import {
   BookmarkSquareIcon,
   MagnifyingGlassIcon,
   ArrowPathIcon,
+  FireIcon,
   PencilSquareIcon,
   PlayIcon,
   TrashIcon,
@@ -80,6 +81,7 @@ import { serverErrorDetail } from './copyPlanSkips';
 import UseTemplateModal, { templateUnavailableSentence } from './UseTemplateModal';
 import { TEMPLATE_NAME_MAX_LENGTH } from './SaveAsTemplateModal';
 import RefreshTemplateModal, { planCapturedLabel } from './RefreshTemplateModal';
+import TemplateNestsModal from './TemplateNestsModal';
 import { apiErrorStatus } from '../../utils/apiError';
 import type {
   WorkOrderTemplate,
@@ -156,6 +158,8 @@ export default function WorkOrderTemplatesPanel({
   const [deleting, setDeleting] = useState(false);
   const [refreshTarget, setRefreshTarget] = useState<WorkOrderTemplate | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // The template whose stored nests are open (replace a nest / read its history).
+  const [nestsTarget, setNestsTarget] = useState<WorkOrderTemplate | null>(null);
 
   // Guards a slow response from overwriting a newer one (the search box can
   // change the query while a request is in flight).
@@ -416,7 +420,7 @@ export default function WorkOrderTemplatesPanel({
       {
         key: 'actions',
         header: '',
-        className: 'w-72',
+        className: 'w-80',
         render: (template) => {
           const unusable = !template.plan.available;
           // No stopPropagation guard on the wrapper: this DataTable has no
@@ -434,6 +438,22 @@ export default function WorkOrderTemplatesPanel({
                 <PlayIcon className="h-4 w-4 mr-1" aria-hidden="true" />
                 Use
               </Button>
+              {/* A nest group's stored nests: replace one with a new PDF (recorded as a
+                  revision) or read its change history. Offered only while the plan is
+                  readable — there are no nests to list otherwise. */}
+              {template.plan.available && template.plan.nest_count > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setNestsTarget(template)}
+                  aria-haspopup="dialog"
+                  aria-label={`Nests in template ${template.name}`}
+                  title="View, replace or trace this template's laser nests"
+                >
+                  <FireIcon className="h-4 w-4 mr-1" aria-hidden="true" />
+                  Nests
+                </Button>
+              )}
               {/* Enabled even on an unusable row: re-capturing is the fix for a
                   plan this version cannot read. */}
               <Button
@@ -563,6 +583,16 @@ export default function WorkOrderTemplatesPanel({
           if (!refreshing) setRefreshTarget(null);
         }}
       />
+
+      {nestsTarget && (
+        <TemplateNestsModal
+          template={nestsTarget}
+          onClose={() => setNestsTarget(null)}
+          // A replaced nest moves the plan's captured time; re-read the catalog so the
+          // row (and the next Refresh's compare-and-swap guard) are current.
+          onChanged={loadTemplates}
+        />
+      )}
 
       <ConfirmDialog
         open={deleteTarget !== null}

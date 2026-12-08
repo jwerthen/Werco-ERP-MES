@@ -78,6 +78,14 @@ import {
   LaserNestPackagePreview,
   LaserNestImportRow,
   LaserNestPackageImportResult,
+  LaserNestReplacePayload,
+  LaserNestReplaceResult,
+  LaserNestReplaceValues,
+  LaserNestRevisionList,
+  LaserNestRevisionLogParams,
+  TemplateNestList,
+  TemplateNestReplacePayload,
+  TemplateNestReplaceResult,
   SheetMatchProvenance,
   DispatchBoardResponse,
   RunOrderUpdateResponse,
@@ -372,6 +380,12 @@ const CACHE_TTL = 5 * 60 * 1000;
 // legitimate max-size commit can run past 120s — aborting the client while the server keeps
 // importing would misreport an in-flight import as a failure. Allow commits up to 10 minutes.
 const importTimeout = (dryRun: boolean): number => (dryRun ? 120_000 : 600_000);
+
+
+/** Append the replace `values` JSON field only when at least one field changed (absent = unchanged). */
+function appendReplaceValues(formData: FormData, values?: LaserNestReplaceValues): void {
+  if (values && Object.keys(values).length > 0) formData.append('values', JSON.stringify(values));
+}
 
 class ApiService {
   /** Feature APIs share the authenticated, tenant-aware transport and refresh logic. */
@@ -1883,6 +1897,82 @@ class ApiService {
 
   async restoreLaserNest(laserNestId: number): Promise<LaserNestManualResponse> {
     const response = await this.api.post<LaserNestManualResponse>(`/laser-nests/${laserNestId}/restore`);
+    return response.data;
+  }
+
+  // --- Laser nest replacement + change record (migration 138) ---------------
+  // Replacing a nest is a SERVER-GATED person's judgment (403 for any API token;
+  // 409 for a complete nest, a finished work order, a partly-cut nest without the
+  // acknowledgment, or a stale template plan). Callers stay non-optimistic and
+  // render only what comes back. The `values` form field carries ONLY the fields
+  // the planner changed: an absent key means unchanged on the server.
+
+  /**
+   * Replace a work-order laser nest with a new nest PDF (Admin/Manager/Supervisor).
+   * Returns the updated nest, the recorded revision, and `matching_templates` -- the
+   * templates holding the same nest, for the "also update them?" follow-up.
+   */
+  async replaceLaserNest(laserNestId: number, data: LaserNestReplacePayload): Promise<LaserNestReplaceResult> {
+    const formData = new FormData();
+    formData.append('file', data.file);
+    formData.append('reason_code', data.reason_code);
+    formData.append('change_notes', data.change_notes);
+    formData.append('acknowledge_runs_started', data.acknowledge_runs_started ? 'true' : 'false');
+    appendReplaceValues(formData, data.values);
+    const response = await this.api.post<LaserNestReplaceResult>(`/laser-nests/${laserNestId}/replace`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    this.invalidateCache('/laser-nests');
+    if (response.data?.revision?.work_order_id != null) {
+      this.invalidateCache(`/work-orders/${response.data.revision.work_order_id}`);
+    }
+    return response.data;
+  }
+
+  /** One nest's replacement history, newest first. Readable by any signed-in user. */
+  async getLaserNestRevisions(laserNestId: number): Promise<LaserNestRevisionList> {
+    const response = await this.api.get<LaserNestRevisionList>(`/laser-nests/${laserNestId}/revisions`);
+    return response.data;
+  }
+
+  /** The company-wide nest change log (Admin/Manager/Supervisor/Quality), newest first. */
+  async listLaserNestRevisions(params: LaserNestRevisionLogParams = {}): Promise<LaserNestRevisionList> {
+    const response = await this.api.get<LaserNestRevisionList>('/laser-nests/revisions', { params });
+    return response.data;
+  }
+
+  /** The laser nests a template's stored plan carries, each with its revision history. */
+  async getWorkOrderTemplateNests(templateId: number): Promise<TemplateNestList> {
+    const response = await this.api.get<TemplateNestList>(`/work-order-templates/${templateId}/nests`);
+    return response.data;
+  }
+
+  /**
+   * Replace one nest inside a template's stored plan -- with a new PDF (`file`) or by
+   * applying a work-order nest replacement (`apply_revision_id`). Keys are sent only
+   * when set, so an apply carries no reason/notes and the server takes the applied
+   * revision's as defaults.
+   */
+  async replaceWorkOrderTemplateNest(
+    templateId: number,
+    nestKey: number,
+    data: TemplateNestReplacePayload
+  ): Promise<TemplateNestReplaceResult> {
+    const formData = new FormData();
+    if (data.file) formData.append('file', data.file);
+    if (data.apply_revision_id != null) formData.append('apply_revision_id', String(data.apply_revision_id));
+    if (data.reason_code) formData.append('reason_code', data.reason_code);
+    if (data.change_notes != null && data.change_notes.trim() !== '') {
+      formData.append('change_notes', data.change_notes);
+    }
+    if (data.expected_plan_captured_at) formData.append('expected_plan_captured_at', data.expected_plan_captured_at);
+    appendReplaceValues(formData, data.values);
+    const response = await this.api.post<TemplateNestReplaceResult>(
+      `/work-order-templates/${templateId}/nests/${nestKey}/replace`,
+      formData,
+      { headers: { 'Content-Type': 'multipart/form-data' } }
+    );
+    this.invalidateCache('/work-order-templates');
     return response.data;
   }
 

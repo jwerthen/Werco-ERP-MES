@@ -75,6 +75,7 @@ import {
 } from '../utils/processSheetErrors';
 import type { MissingStepInfo, QualityHoldResult } from '../types/processSheet';
 import ProductionRecoveryNotice from '../components/kiosk/ProductionRecoveryNotice';
+import NestRevisionChip from '../components/laser/NestRevisionChip';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
 import { useScrapReasonCodes } from '../hooks/useScrapReasonCodes';
 import {
@@ -1696,6 +1697,7 @@ export default function OperatorKiosk() {
                             {activeJob.laser_nest.cnc_number
                               ? `CNC# ${activeJob.laser_nest.cnc_number}`
                               : activeJob.laser_nest.nest_name}
+                            <NestRevisionChip revision={activeJob.laser_nest.revision} className="mx-1.5 align-middle" />
                             {activeJob.laser_nest.cnc_number &&
                             activeJob.laser_nest.nest_name &&
                             activeJob.laser_nest.nest_name !== activeJob.laser_nest.cnc_number ? (

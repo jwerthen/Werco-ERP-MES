@@ -23,6 +23,7 @@ import { Button } from '../ui';
 import { KioskRunOrderChip } from '../kiosk/KioskQueueCard';
 import { changeoverLabel, nestChangeover, nestDetailSegments, nestQueueSummary } from '../../utils/nestChangeover';
 import { materialTieChip } from '../../utils/materialTie';
+import { isRevisedNest, nestRevisionLabel } from '../../utils/nestRevision';
 import { formatOperationLabel } from '../../utils/operationLabel';
 import {
   groupOperationsByMachine,
@@ -603,7 +604,15 @@ function PoolOperationRow({
         {nestSegments.length > 0 && (
           <p data-testid={`lane-op-nest-${op.operation_id}`} className="mt-0.5 truncate font-mono text-[11px]">
             {op.laser_nest?.cnc_number ? (
-              <span className="text-slate-400">CNC# {op.laser_nest.cnc_number} · </span>
+              <span className="text-slate-400">
+                CNC# {op.laser_nest.cnc_number}
+                {isRevisedNest(op.laser_nest.revision) ? (
+                  <span className="text-fd-amber"> Rev {nestRevisionLabel(op.laser_nest.revision)}</span>
+                ) : null}
+                {' · '}
+              </span>
+            ) : isRevisedNest(op.laser_nest?.revision) ? (
+              <span className="text-fd-amber">Rev {nestRevisionLabel(op.laser_nest?.revision)} · </span>
             ) : null}
             {nestSegments.map((segment, segmentIndex) => (
               <React.Fragment key={segment.key}>

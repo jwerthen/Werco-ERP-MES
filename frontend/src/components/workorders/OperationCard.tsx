@@ -42,6 +42,8 @@ export interface OperationCardProps {
   nestPanelShown: boolean;
   /** Opens the page's nest PDF viewer -- the nest chip's action when a PDF is attached. */
   onViewNestPdf: (nestId: number) => void;
+  /** Opens a replaced nest's change history -- the "Rev B" chip's action (same as the table). */
+  onViewNestHistory?: (nestId: number) => void;
   /** Shared status pill (same rule as the table's Status cell). */
   statusPill: React.ReactNode;
   /** Shared inspection sign-off control, or null when the operation has none. */
@@ -73,6 +75,7 @@ export function OperationCard({
   target,
   nestPanelShown,
   onViewNestPdf,
+  onViewNestHistory,
   statusPill,
   inspection,
   notices,
@@ -117,7 +120,12 @@ export function OperationCard({
             sheet in one long string; the card shows the sheet spec and the chip
             instead, and progress below carries the runs. */}
         {nest ? (
-          <LaserNestSummary nest={nest} linkToPanel={nestPanelShown} onViewPdf={onViewNestPdf} />
+          <LaserNestSummary
+            nest={nest}
+            linkToPanel={nestPanelShown}
+            onViewPdf={onViewNestPdf}
+            onViewHistory={onViewNestHistory}
+          />
         ) : (
           op.description && <p className="line-clamp-2 break-words text-xs text-slate-400">{op.description}</p>
         )}

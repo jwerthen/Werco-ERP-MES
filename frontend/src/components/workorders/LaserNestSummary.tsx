@@ -1,6 +1,7 @@
 import React from 'react';
 import { DocumentTextIcon } from '@heroicons/react/24/outline';
 import type { LaserNestInfo } from '../../types';
+import NestRevisionChip from '../laser/NestRevisionChip';
 
 /**
  * "A36 · 0.25 · 120 x 60" -- the nest's sheet descriptors, missing ones skipped.
@@ -29,7 +30,7 @@ const PDF_BUTTON_CLASS = `${CHIP_CLASS} relative cursor-pointer hover:border-fd-
 export interface LaserNestSummaryProps {
   nest: Pick<
     LaserNestInfo,
-    'id' | 'cnc_number' | 'nest_name' | 'has_document' | 'material' | 'thickness' | 'sheet_size'
+    'id' | 'cnc_number' | 'nest_name' | 'has_document' | 'material' | 'thickness' | 'sheet_size' | 'revision'
   >;
   /** True when the Laser Nest Package card is on the page: a chip without a PDF links to it. */
   linkToPanel: boolean;
@@ -38,6 +39,12 @@ export interface LaserNestSummaryProps {
    * calls it whenever the nest has a reference PDF attached.
    */
   onViewPdf: (nestId: number) => void;
+  /**
+   * Opens the nest's change history. A replaced nest (revision past "A") shows a
+   * "Rev B" chip beside its CNC# chip; with this handler the chip is the button that
+   * opens the history. An unrevised nest renders no revision chip at all.
+   */
+  onViewHistory?: (nestId: number) => void;
   className?: string;
 }
 
@@ -59,7 +66,13 @@ export interface LaserNestSummaryProps {
  * shows "x/y runs". The server-built operation description repeats both, so
  * callers render this in its place for a nest operation.
  */
-export function LaserNestSummary({ nest, linkToPanel, onViewPdf, className = '' }: LaserNestSummaryProps) {
+export function LaserNestSummary({
+  nest,
+  linkToPanel,
+  onViewPdf,
+  onViewHistory,
+  className = '',
+}: LaserNestSummaryProps) {
   const specParts = laserNestSpecParts(nest);
   const identity = nest.cnc_number ? `CNC# ${nest.cnc_number}` : nest.nest_name;
   const identityText = nest.cnc_number ? (
@@ -113,6 +126,11 @@ export function LaserNestSummary({ nest, linkToPanel, onViewPdf, className = '' 
         </span>
       )}
       {chip}
+      <NestRevisionChip
+        revision={nest.revision}
+        nestLabel={identity}
+        onClick={onViewHistory ? () => onViewHistory(nest.id) : undefined}
+      />
     </div>
   );
 }

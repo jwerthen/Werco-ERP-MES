@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { DocumentMagnifyingGlassIcon, FireIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { LaserNestInfo } from '../../types';
 import LaserNestPdfPreview from './LaserNestPdfPreview';
+import NestRevisionChip from './NestRevisionChip';
 
 interface LaserNestOperatorPanelProps {
   nest: LaserNestInfo;
@@ -44,8 +45,11 @@ export default function LaserNestOperatorPanel({
         <div className="flex items-center gap-2 min-w-0">
           <FireIcon className={`shrink-0 text-fd-red ${kiosk ? 'h-6 w-6' : 'h-5 w-5'}`} />
           <div className="min-w-0">
-            <div className={`font-mono font-bold text-fd-ink ${kiosk ? 'text-2xl' : 'text-lg'}`}>
-              {nest.cnc_number ? `CNC# ${nest.cnc_number}` : nest.nest_name}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className={`font-mono font-bold text-fd-ink ${kiosk ? 'text-2xl' : 'text-lg'}`}>
+                {nest.cnc_number ? `CNC# ${nest.cnc_number}` : nest.nest_name}
+              </div>
+              <NestRevisionChip revision={nest.revision} size={kiosk ? 'kiosk' : 'sm'} />
             </div>
             {nest.cnc_number && nest.nest_name && nest.nest_name !== nest.cnc_number && (
               <div className={`truncate text-fd-mute ${kiosk ? 'text-base' : 'text-sm'}`}>{nest.nest_name}</div>

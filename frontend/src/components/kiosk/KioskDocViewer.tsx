@@ -10,6 +10,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { formatCentralDate } from '../../utils/centralTime';
 import type { OperationCriticalDim, OperationDocumentsResponse } from '../../types';
 import { kioskErrorMessage } from './kioskConstants';
+import NestRevisionChip from '../laser/NestRevisionChip';
 
 /**
  * Transport seam (the StepsTransport pattern) so BOTH kiosks share one viewer:
@@ -509,7 +510,10 @@ export default function KioskDocViewer({
             {docs?.nest?.cnc_number && (
               <div className="flex justify-between gap-3">
                 <dt className="uppercase text-fd-mute">CNC#</dt>
-                <dd className="text-fd-ink">{docs.nest.cnc_number}</dd>
+                <dd className="flex items-center gap-1.5 text-fd-ink">
+                  {docs.nest.cnc_number}
+                  <NestRevisionChip revision={docs.nest.revision} />
+                </dd>
               </div>
             )}
           </dl>

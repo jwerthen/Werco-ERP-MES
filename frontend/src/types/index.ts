@@ -547,6 +547,12 @@ export interface LaserNestInfo {
   document_id?: number | null;
   has_document?: boolean;
   document_file_name?: string | null;
+  /**
+   * The nest's revision label: "A" until the nest is first replaced, then B, C, ...
+   * (migration 138). Optional because a server predating it omits the field — read an
+   * absent value as "A" (see `isRevisedNest`).
+   */
+  revision?: string;
 }
 
 /**
@@ -569,6 +575,8 @@ export interface LaserNestManualResponse {
   document_id?: number | null;
   has_document?: boolean;
   document_file_name?: string | null;
+  /** Revision label ("A" until replaced). See `LaserNestInfo.revision`. */
+  revision?: string;
 }
 
 export interface LaserNestManualInput {
@@ -581,6 +589,181 @@ export interface LaserNestManualInput {
 }
 
 export type LaserNestUpdateInput = Partial<LaserNestManualInput>;
+
+// ---------------------------------------------------------------------------
+// Laser nest replacement + change record (migration 138)
+//
+// A planner replaces a nest (on a work order, or inside a template's stored plan)
+// with a new nest PDF; the nest's revision label advances and an append-only
+// `laser_nest_revisions` row records why, what changed and both PDFs.
+// ---------------------------------------------------------------------------
+
+/** Why a nest was replaced — the category half of the reason (`NestRevisionReason`). */
+export type LaserNestRevisionReason =
+  | 'program_optimized'
+  | 'material_change'
+  | 'part_change'
+  | 'customer_revision'
+  | 'error_correction'
+  | 'other';
+
+/**
+ * The nest fields a replacement changes, sent as the `values` JSON form field. An
+ * ABSENT key is unchanged; `null` clears a nullable field. `nest_name` and
+ * `planned_runs` cannot be cleared (422).
+ */
+export interface LaserNestReplaceValues {
+  cnc_number?: string | null;
+  nest_name?: string;
+  planned_runs?: number;
+  material?: string | null;
+  thickness?: string | null;
+  sheet_size?: string | null;
+}
+
+/** `POST /laser-nests/{id}/replace` form fields (multipart). */
+export interface LaserNestReplacePayload {
+  file: File;
+  reason_code: LaserNestRevisionReason;
+  change_notes: string;
+  acknowledge_runs_started?: boolean;
+  /** Only the fields the planner changed; omitted entirely when nothing changed. */
+  values?: LaserNestReplaceValues;
+}
+
+/**
+ * `POST /work-order-templates/{id}/nests/{nest_key}/replace` form fields. Exactly one of
+ * `file` / `apply_revision_id`; reason and notes are required unless the applied
+ * revision supplies them.
+ */
+export interface TemplateNestReplacePayload {
+  file?: File | null;
+  apply_revision_id?: number | null;
+  reason_code?: LaserNestRevisionReason | null;
+  change_notes?: string | null;
+  values?: LaserNestReplaceValues;
+  /** The `plan_captured_at` last read; the server answers 409 when the template changed since. */
+  expected_plan_captured_at?: string | null;
+}
+
+/** One side of `changed_fields.document`: the PDF before / after (id + file name null when not viewable). */
+export interface LaserNestRevisionDocumentFacts {
+  id: number | null;
+  file_name: string | null;
+  revision?: string | null;
+  /** True when the recorded document row no longer exists (id kept, name/revision null). */
+  missing?: boolean;
+}
+
+/** One recorded replacement of a nest. Append-only; never edited. */
+export interface LaserNestRevision {
+  id: number;
+  /** 'work_order_nest' | 'template_nest' (open set). */
+  subject_type: string;
+  laser_nest_id: number | null;
+  work_order_id: number | null;
+  work_order_number: string | null;
+  template_id: number | null;
+  template_nest_key: number | null;
+  nest_label: string;
+  previous_revision_label: string;
+  revision_label: string;
+  /** A `LaserNestRevisionReason` — typed as string because the server vocabulary may grow. */
+  reason_code: string;
+  change_notes: string;
+  /**
+   * `{field: {old, new}}` per changed field, plus `document: {old, new}` (each side a
+   * `LaserNestRevisionDocumentFacts` or null).
+   */
+  changed_fields: Record<string, { old?: unknown; new?: unknown } | undefined>;
+  old_document_id: number | null;
+  old_document_file_name: string | null;
+  new_document_id: number | null;
+  new_document_file_name: string | null;
+  applied_from_revision_id: number | null;
+  runs_completed_at_replacement: number | null;
+  planned_runs_at_replacement: number | null;
+  operation_status_at_replacement: string | null;
+  runs_started_acknowledged: boolean;
+  created_by: number | null;
+  created_by_name: string | null;
+  /** UTC `Z`. */
+  created_at: string;
+}
+
+/** `GET /laser-nests/{id}/revisions` and `GET /laser-nests/revisions` (newest first). */
+export interface LaserNestRevisionList {
+  revisions: LaserNestRevision[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** Filters for the company-wide nest change log (`GET /laser-nests/revisions`). */
+export interface LaserNestRevisionLogParams {
+  work_order_id?: number;
+  template_id?: number;
+  cnc_number?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** A live template whose stored plan carries a nest that looks like the one just replaced. */
+export interface MatchingTemplateNest {
+  template_id: number;
+  template_name: string;
+  nest_key: number;
+  nest_label: string;
+}
+
+/** `POST /laser-nests/{id}/replace` response. */
+export interface LaserNestReplaceResult {
+  nest: LaserNestManualResponse;
+  revision: LaserNestRevision;
+  matching_templates: MatchingTemplateNest[];
+  /** The sheet changed while the nest's operation has a live material tie — the tie was NOT changed. */
+  tie_review_needed: boolean;
+  warnings: string[];
+}
+
+/** One nest inside a template's stored plan, with its replacement history (newest first). */
+export interface TemplateNest {
+  nest_key: number;
+  source_operation_id: number;
+  nest_name: string | null;
+  cnc_number: string | null;
+  cnc_file_name: string | null;
+  planned_runs: number | null;
+  material: string | null;
+  thickness: string | null;
+  sheet_size: string | null;
+  revision: string;
+  document_id: number | null;
+  document_file_name: string | null;
+  has_document: boolean;
+  revisions: LaserNestRevision[];
+}
+
+/** `GET /work-order-templates/{id}/nests`. */
+export interface TemplateNestList {
+  template_id: number;
+  template_name: string;
+  /** The stored plan's last change (UTC `Z`): echo as `expected_plan_captured_at` on a replace. */
+  plan_captured_at: string | null;
+  plan_stored: boolean;
+  nests: TemplateNest[];
+}
+
+/** `POST /work-order-templates/{id}/nests/{nest_key}/replace` response. */
+export interface TemplateNestReplaceResult {
+  template_id: number;
+  template_name: string;
+  plan_captured_at: string | null;
+  nest: TemplateNest;
+  revision: LaserNestRevision;
+  tie_review_needed: boolean;
+  warnings: string[];
+}
 
 /** Per-field confidence the extraction pipeline reports for a nest PDF. */
 export type LaserNestExtractionConfidence = 'high' | 'medium' | 'low';
@@ -1902,7 +2085,7 @@ export interface ActiveAssignment {
     status: OperationStatus | null;
     sequence?: number | null;
     /** Nest identity for the dashboard; full details and PDF are fetched on demand. */
-    laser_nest?: Pick<LaserNestInfo, 'id' | 'nest_name' | 'cnc_number' | 'cnc_file_name'> | null;
+    laser_nest?: Pick<LaserNestInfo, 'id' | 'nest_name' | 'cnc_number' | 'cnc_file_name' | 'revision'> | null;
     /**
      * THIS operation's quantity target, resolved server-side by the one rule
      * (`operation_target_quantity`): a laser nest's own `planned_runs`, a batch/pool
@@ -2063,6 +2246,8 @@ export interface DispatchNestInfo {
   planned_runs?: number | null;
   completed_runs?: number | null;
   remaining_runs?: number | null;
+  /** The nest's revision label ("A" until replaced). Absent from an older server = "A". */
+  revision?: string | null;
 }
 
 /**
@@ -2937,6 +3122,8 @@ export interface OperationDocumentsNest {
   laser_nest_id: number;
   nest_name: string | null;
   cnc_number: string | null;
+  /** The nest's revision label ("A" until replaced). Absent from an older server = "A". */
+  revision?: string | null;
   /** Null when the nest has no attached PDF. */
   document_id: number | null;
   file_name: string | null;

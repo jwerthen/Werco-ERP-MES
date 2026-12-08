@@ -9,6 +9,7 @@ import { useAuth } from '../../../../context/AuthContext';
 import type { ActiveAssignment, UserRole } from '../../../../types';
 import type { SetClockOutResponse } from '../../../../types/laborReview';
 import { formatCentralDate, formatCentralTime, isDateBeforeTodayInCentral } from '../../../../utils/centralTime';
+import { isRevisedNest, nestRevisionLabel } from '../../../../utils/nestRevision';
 import { formatOperationLabel, hasOperationNumber } from '../../../../utils/operationLabel';
 import { operationTargetQuantity } from '../../../../utils/operationQuantity';
 import { useDashboardWidgetEnv } from '../../DashboardWidgetContext';
@@ -202,7 +203,13 @@ function ActiveAssignmentRow({
   const hasOperation = assignment.operation?.id != null;
   const nest = assignment.operation.laser_nest;
   const operationName = nest
-    ? [nest.cnc_number ? `CNC# ${nest.cnc_number}` : nest.cnc_file_name, nest.nest_name].filter(Boolean).join(' · ')
+    ? [
+        nest.cnc_number ? `CNC# ${nest.cnc_number}` : nest.cnc_file_name,
+        isRevisedNest(nest.revision) ? `Rev ${nestRevisionLabel(nest.revision)}` : null,
+        nest.nest_name,
+      ]
+        .filter(Boolean)
+        .join(' · ')
     : assignment.operation.name;
   const orderedQty = hasOperation
     ? Number(

@@ -10,6 +10,7 @@ import {
   operationNumberText,
 } from './kioskConstants';
 import { UnitBadge } from '../ui';
+import NestRevisionChip from '../laser/NestRevisionChip';
 import { startBlockedLabel } from '../../utils/startBlock';
 import { KioskMovedUpChip, KioskRunOrderChip, KioskStartBlockedChip, KioskStepsChip } from './KioskQueueCard';
 import type { RosterPromptKind } from '../../types/laborAi';
@@ -152,6 +153,7 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
               <FireIcon className="h-5 w-5 text-fd-red" />
               {item.laser_nest.cnc_number ? `CNC# ${item.laser_nest.cnc_number}` : item.laser_nest.nest_name}
             </span>
+            <NestRevisionChip revision={item.laser_nest.revision} size="kiosk" />
             <span className="font-mono text-base text-fd-body">
               {Number(item.laser_nest.completed_runs)} / {Number(item.laser_nest.planned_runs)} runs
             </span>
