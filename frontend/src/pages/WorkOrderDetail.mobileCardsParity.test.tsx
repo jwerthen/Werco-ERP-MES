@@ -28,7 +28,7 @@ import api from '../services/api';
 import WorkOrderDetail from './WorkOrderDetail';
 import { ToastProvider } from '../components/ui/Toast';
 import { BELOW_DESKTOP_QUERY } from '../hooks/useMediaQuery';
-import { formatCentralDateTime } from '../utils/centralTime';
+import { formatCentralDateTime, formatCompactCentralDateTime } from '../utils/centralTime';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -489,10 +489,13 @@ describe('Operations card list — started / completed attribution', () => {
     installViewport(false);
     const desktop = renderDetail();
     await waitFor(() => expect(root(51)).toHaveTextContent('Test Operator A'));
-    const cells = within(root(51))
-      .getAllByRole('cell')
-      .map(cell => cell.textContent?.trim());
-    expect(cells).toEqual(expect.arrayContaining(['Test Operator A', at(STARTED_AT), 'Test Operator B', at(ENDED_AT)]));
+    // The compact table stacks who over a short one-line time; the full Central
+    // date-time (the value the card prints) rides that line's tooltip.
+    const row = within(root(51));
+    expect(row.getByText('Test Operator A')).toBeInTheDocument();
+    expect(row.getByText('Test Operator B')).toBeInTheDocument();
+    expect(row.getByTitle(at(STARTED_AT))).toHaveTextContent(formatCompactCentralDateTime(STARTED_AT));
+    expect(row.getByTitle(at(ENDED_AT))).toHaveTextContent(formatCompactCentralDateTime(ENDED_AT));
     desktop.unmount();
 
     installViewport(true);

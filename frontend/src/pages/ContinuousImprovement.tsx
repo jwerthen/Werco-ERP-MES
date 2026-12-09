@@ -890,7 +890,7 @@ function ImprovementWorkspace({ readOnly }: { readOnly: boolean }) {
                 <thead className="bg-fd-panel text-xs uppercase tracking-wide text-slate-400">
                   <tr>
                     {['Suggestion', 'Status / Priority', 'Owner / Target', 'Submitted', 'Updated'].map(label => (
-                      <th key={label} scope="col" className="px-4 py-3 font-medium">
+                      <th key={label} scope="col" className="px-3 py-2 font-medium">
                         {label}
                       </th>
                     ))}
@@ -899,7 +899,7 @@ function ImprovementWorkspace({ readOnly }: { readOnly: boolean }) {
                 <tbody className="divide-y divide-fd-line">
                   {data.items.map(item => (
                     <tr key={item.id} className="hover:bg-white/[0.025]">
-                      <td className="max-w-sm px-4 py-4">
+                      <td className="max-w-sm px-3 py-2">
                         <span className="font-mono text-xs text-slate-500">{reference(item.id)}</span>
                         <button
                           className="mt-1 block text-left font-medium text-blue-300 hover:underline [overflow-wrap:anywhere]"
@@ -912,13 +912,13 @@ function ImprovementWorkspace({ readOnly }: { readOnly: boolean }) {
                           {item.area ? ` · ${item.area}` : ''}
                         </p>
                       </td>
-                      <td className="px-4 py-4">
+                      <td className="px-3 py-2">
                         <Status value={item.status} />
                         <p className={`mt-2 text-xs ${item.priority === 'high' ? 'text-amber-300' : 'text-slate-400'}`}>
                           {optionLabel('priorities', item.priority)} priority
                         </p>
                       </td>
-                      <td className="px-4 py-4">
+                      <td className="px-3 py-2">
                         <span className="text-slate-200">{item.owner_name || 'Unassigned'}</span>
                         <p className={`mt-2 text-xs ${isOverdue(item) ? 'text-red-300' : 'text-slate-400'}`}>
                           {item.target_date
@@ -926,11 +926,11 @@ function ImprovementWorkspace({ readOnly }: { readOnly: boolean }) {
                             : 'No target date'}
                         </p>
                       </td>
-                      <td className="px-4 py-4 text-xs text-slate-400">
+                      <td className="px-3 py-2 text-xs text-slate-400">
                         <Timestamp value={item.created_at} />
                         <p className="mt-1">{item.created_by_name}</p>
                       </td>
-                      <td className="px-4 py-4 text-xs text-slate-400">
+                      <td className="px-3 py-2 text-xs text-slate-400">
                         <Timestamp value={item.updated_at} />
                         <p className="mt-1">{item.updated_by_name}</p>
                       </td>

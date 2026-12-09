@@ -1270,36 +1270,36 @@ export default function Maintenance() {
             <table className="w-full text-sm">
               <thead className="bg-slate-800 text-left text-xs font-medium text-slate-400 uppercase">
                 <tr>
-                  <th className="px-4 py-3">WO #</th>
-                  <th className="px-4 py-3">Title</th>
-                  <th className="px-4 py-3">Target</th>
-                  <th className="px-4 py-3">Type</th>
-                  <th className="px-4 py-3">Priority</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Date</th>
+                  <th className="px-3 py-2">WO #</th>
+                  <th className="px-3 py-2">Title</th>
+                  <th className="px-3 py-2">Target</th>
+                  <th className="px-3 py-2">Type</th>
+                  <th className="px-3 py-2">Priority</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2">Date</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700">
                 {workOrders.slice(0, 10).map(wo => (
                   <tr key={wo.id} className="hover:bg-slate-800">
-                    <td className="px-4 py-3 font-mono text-xs">{wo.wo_number}</td>
-                    <td className="px-4 py-3 font-medium">{wo.title}</td>
-                    <td className="px-4 py-3">{targetText(wo)}</td>
-                    <td className="px-4 py-3 capitalize">{wo.maintenance_type}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-2 font-mono text-xs">{wo.wo_number}</td>
+                    <td className="px-3 py-2 font-medium">{wo.title}</td>
+                    <td className="px-3 py-2">{targetText(wo)}</td>
+                    <td className="px-3 py-2 capitalize">{wo.maintenance_type}</td>
+                    <td className="px-3 py-2">
                       <StatusBadge status={wo.priority} colorMap={priorityBadgeColors} />
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-2">
                       <StatusBadge status={wo.status} />
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-2">
                       {wo.scheduled_date ? formatCentralDate(wo.scheduled_date) : formatCentralDate(wo.created_at)}
                     </td>
                   </tr>
                 ))}
                 {workOrders.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                    <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
                       No maintenance work orders yet.
                     </td>
                   </tr>
@@ -1316,26 +1316,26 @@ export default function Maintenance() {
                 <table className="w-full text-sm">
                   <thead className="bg-slate-800 text-left text-xs font-medium text-slate-400 uppercase">
                     <tr>
-                      <th className="px-4 py-3">Work Center</th>
-                      <th className="px-4 py-3 text-right">Completed WOs</th>
-                      <th className="px-4 py-3 text-right">MTBF (h)</th>
-                      <th className="px-4 py-3 text-right">MTTR (h)</th>
-                      <th className="px-4 py-3 text-right">Downtime (min)</th>
-                      <th className="px-4 py-3 text-right">Cost</th>
+                      <th className="px-3 py-2">Work Center</th>
+                      <th className="px-3 py-2 text-right">Completed WOs</th>
+                      <th className="px-3 py-2 text-right">MTBF (h)</th>
+                      <th className="px-3 py-2 text-right">MTTR (h)</th>
+                      <th className="px-3 py-2 text-right">Downtime (min)</th>
+                      <th className="px-3 py-2 text-right">Cost</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-700">
                     {dashboard?.work_center_metrics.map(metric => (
                       <tr key={metric.work_center_id}>
-                        <td className="px-4 py-2">
+                        <td className="px-3 py-2">
                           <span className="font-mono text-xs text-werco-navy-300">{metric.work_center_code}</span>{' '}
                           {metric.work_center_name}
                         </td>
-                        <td className="px-4 py-2 text-right">{metric.wo_count}</td>
-                        <td className="px-4 py-2 text-right">{metric.mtbf_hours}</td>
-                        <td className="px-4 py-2 text-right">{metric.mttr_hours}</td>
-                        <td className="px-4 py-2 text-right">{metric.total_downtime_minutes}</td>
-                        <td className="px-4 py-2 text-right">${metric.total_cost.toFixed(2)}</td>
+                        <td className="px-3 py-2 text-right">{metric.wo_count}</td>
+                        <td className="px-3 py-2 text-right">{metric.mtbf_hours}</td>
+                        <td className="px-3 py-2 text-right">{metric.mttr_hours}</td>
+                        <td className="px-3 py-2 text-right">{metric.total_downtime_minutes}</td>
+                        <td className="px-3 py-2 text-right">${metric.total_cost.toFixed(2)}</td>
                       </tr>
                     ))}
                   </tbody>

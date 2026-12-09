@@ -492,15 +492,15 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
           <table className="min-w-full divide-y divide-slate-700">
             <thead className="bg-slate-800">
               <tr>
-                {viewMode === 'exploded' && <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Level</th>}
-                <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Item #</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Category</th>
-                <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
-                {viewMode === 'exploded' && <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Ext Qty</th>}
-                <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">UOM</th>
+                {viewMode === 'exploded' && <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Level</th>}
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Item #</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Category</th>
+                <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
+                {viewMode === 'exploded' && <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Ext Qty</th>}
+                <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">UOM</th>
                 {viewMode === 'single' && bom.status === 'draft' && (
-                  <th className="px-4 py-3 w-16" aria-label="Actions" />
+                  <th className="px-3 py-2 w-16" aria-label="Actions" />
                 )}
               </tr>
             </thead>
@@ -1014,8 +1014,8 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate }: {
 }) {
   return (
     <tr className={`hover:bg-slate-700/50 ${item.line_type === 'hardware' ? 'bg-amber-500/5' : ''}`}>
-      <td className="px-4 py-3 text-sm font-medium">{item.find_number || item.item_number}</td>
-      <td className="px-4 py-3">
+      <td className="px-3 py-2 text-sm font-medium">{item.find_number || item.item_number}</td>
+      <td className="px-3 py-2">
         <div className="flex items-center gap-2">
           <div>
             <button
@@ -1033,15 +1033,15 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate }: {
           )}
         </div>
       </td>
-      <td className="px-4 py-3">
+      <td className="px-3 py-2">
         <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
           {lineTypeLabels[item.line_type || 'component']}
         </span>
       </td>
-      <td className="px-4 py-3 text-right text-sm">{item.quantity}</td>
-      <td className="px-4 py-3 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
+      <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
+      <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
       {isDraft && (
-        <td className="px-4 py-3 text-center">
+        <td className="px-3 py-2 text-center">
           <button className="text-blue-300 mr-3" onClick={() => onEdit(item)}>Edit</button>
           <button aria-label={`Delete ${item.component_part?.part_number || "component"}`} onClick={() => onDelete(item.id)} className="text-slate-500 hover:text-red-400 p-1">
             <TrashIcon className="h-4 w-4" />
@@ -1064,7 +1064,7 @@ function ExplodedRow({ item, depth, expandedItems, onToggle }: {
   return (
     <>
       <tr className="hover:bg-slate-700/50">
-        <td className="px-4 py-3" style={{ paddingLeft: `${16 + depth * 24}px` }}>
+        <td className="px-3 py-2" style={{ paddingLeft: `${16 + depth * 24}px` }}>
           <div className="flex items-center">
             {hasChildren ? (
               <button onClick={() => onToggle(item.id)} className="mr-2">
@@ -1077,19 +1077,19 @@ function ExplodedRow({ item, depth, expandedItems, onToggle }: {
             <span className="text-xs text-slate-500">L{item.level || 0}</span>
           </div>
         </td>
-        <td className="px-4 py-3 text-sm font-medium">{item.find_number || item.item_number}</td>
-        <td className="px-4 py-3">
+        <td className="px-3 py-2 text-sm font-medium">{item.find_number || item.item_number}</td>
+        <td className="px-3 py-2">
           <div className="font-medium text-sm text-werco-navy-600">{item.component_part?.part_number}</div>
           <div className="text-xs text-slate-400">{item.component_part?.name}</div>
         </td>
-        <td className="px-4 py-3">
+        <td className="px-3 py-2">
           <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
             {lineTypeLabels[item.line_type || 'component']}
           </span>
         </td>
-        <td className="px-4 py-3 text-right text-sm">{item.quantity}</td>
-        <td className="px-4 py-3 text-right text-sm">{item.extended_quantity?.toFixed(3) || item.quantity}</td>
-        <td className="px-4 py-3 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
+        <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
+        <td className="px-3 py-2 text-right text-sm">{item.extended_quantity?.toFixed(3) || item.quantity}</td>
+        <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
       </tr>
       {hasChildren && isExpanded && item.children!.map(child => (
         <ExplodedRow

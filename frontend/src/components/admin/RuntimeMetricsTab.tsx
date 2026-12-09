@@ -236,7 +236,7 @@ export default function RuntimeMetricsTab() {
                       'Navigation',
                       'Release',
                     ].map(label => (
-                      <th key={label} scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">
+                      <th key={label} scope="col" className="whitespace-nowrap px-3 py-2 font-semibold">
                         {label}
                       </th>
                     ))}
@@ -245,24 +245,24 @@ export default function RuntimeMetricsTab() {
                 <tbody className="divide-y divide-fd-line">
                   {data.rows.map(row => (
                     <tr key={[row.route, row.device, row.name, row.navigation, row.release].join(':')}>
-                      <th scope="row" className="px-3 py-3 font-medium">
+                      <th scope="row" className="px-3 py-2 font-medium">
                         {row.route}
                       </th>
-                      <td className="px-3 py-3 capitalize">{row.device}</td>
-                      <td className="whitespace-nowrap px-3 py-3">{labels[row.name]}</td>
-                      <td className="whitespace-nowrap px-3 py-3 tabular-nums">
+                      <td className="px-3 py-2 capitalize">{row.device}</td>
+                      <td className="whitespace-nowrap px-3 py-2">{labels[row.name]}</td>
+                      <td className="whitespace-nowrap px-3 py-2 tabular-nums">
                         {row.name === 'CLS' ? row.p75.toFixed(3) : `${Math.round(row.p75).toLocaleString()} ms`}
                       </td>
-                      <td className="px-3 py-3">{rating(row)}</td>
-                      <td className="px-3 py-3 tabular-nums">{row.good_percent}%</td>
-                      <td className="px-3 py-3 tabular-nums">
+                      <td className="px-3 py-2">{rating(row)}</td>
+                      <td className="px-3 py-2 tabular-nums">{row.good_percent}%</td>
+                      <td className="px-3 py-2 tabular-nums">
                         {row.samples.toLocaleString()}
                         {row.samples < 20 && (
                           <span className="block whitespace-nowrap text-xs text-fd-mute">Small sample</span>
                         )}
                       </td>
-                      <td className="px-3 py-3">{row.navigation === 'soft' ? 'Within app' : 'Page load'}</td>
-                      <td className="px-3 py-3 font-mono" title={row.release}>
+                      <td className="px-3 py-2">{row.navigation === 'soft' ? 'Within app' : 'Page load'}</td>
+                      <td className="px-3 py-2 font-mono" title={row.release}>
                         {row.release.slice(0, 8)}
                       </td>
                     </tr>

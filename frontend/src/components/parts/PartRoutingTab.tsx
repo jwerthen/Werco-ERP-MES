@@ -274,39 +274,39 @@ export function PartRoutingTab({ part, routing, onRoutingChanged }: Props) {
           <table className="min-w-full divide-y divide-slate-700">
             <thead className="bg-slate-800">
               <tr>
-                <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Op #</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Operation</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Work Center</th>
-                <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Setup</th>
-                <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Run/Unit</th>
-                <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Inspect</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Op #</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Operation</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Work Center</th>
+                <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Setup</th>
+                <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Run/Unit</th>
+                <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Inspect</th>
                 {routing.status === 'draft' && (
-                  <th className="px-4 py-3 w-20" aria-label="Actions" />
+                  <th className="px-3 py-2 w-20" aria-label="Actions" />
                 )}
               </tr>
             </thead>
             <tbody className="bg-fd-panel divide-y divide-slate-700">
               {ops.length > 0 ? ops.map(op => (
                 <tr key={op.id} className="hover:bg-slate-800">
-                  <td className="px-4 py-3 text-sm font-medium">{operationNumberText(op.operation_number)}</td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-2 text-sm font-medium">{operationNumberText(op.operation_number)}</td>
+                  <td className="px-3 py-2">
                     <div className="text-sm font-medium">{op.name}</div>
                     {op.description && <div className="text-xs text-slate-500">{op.description}</div>}
                     {op.is_outside_operation && (
                       <span className="text-xs text-purple-600 font-medium">Outside Processing</span>
                     )}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-2">
                     <div className="text-sm font-medium">{op.work_center?.code}</div>
                     <div className="text-xs text-slate-500">{op.work_center?.name}</div>
                   </td>
-                  <td className="px-4 py-3 text-right text-sm">{formatHours(op.setup_hours)}</td>
-                  <td className="px-4 py-3 text-right text-sm">{formatHours(op.run_hours_per_unit)}</td>
-                  <td className="px-4 py-3 text-center">
+                  <td className="px-3 py-2 text-right text-sm">{formatHours(op.setup_hours)}</td>
+                  <td className="px-3 py-2 text-right text-sm">{formatHours(op.run_hours_per_unit)}</td>
+                  <td className="px-3 py-2 text-center">
                     {op.is_inspection_point && <CheckCircleIcon className="h-5 w-5 text-blue-500 mx-auto" />}
                   </td>
                   {routing.status === 'draft' && (
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-2">
                       <div className="flex items-center justify-end gap-1">
                         <button onClick={() => openEditOp(op)} aria-label="Edit operation" className="text-slate-500 hover:text-werco-navy-400 p-1">
                           <PencilIcon className="h-4 w-4" />

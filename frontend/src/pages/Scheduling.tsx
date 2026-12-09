@@ -1203,7 +1203,7 @@ export default function Scheduling() {
           <table className="min-w-full border-collapse" style={{ tableLayout: 'fixed' }}>
             <thead>
               <tr className="bg-slate-800/50">
-                <th className="sticky left-0 bg-slate-800/50 z-10 px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase w-48 border-r">
+                <th className="sticky left-0 bg-slate-800/50 z-10 px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase w-48 border-r">
                   Work Center
                 </th>
                 {days.map((day, idx) => {
@@ -1257,7 +1257,7 @@ export default function Scheduling() {
                     className={`border-b transition-colors hover:bg-slate-800/50`}
                   >
                     <td
-                      className={`sticky left-0 z-10 px-4 py-3 border-r ${isRowDropTarget ? 'bg-blue-500/20' : 'bg-fd-panel'}`}
+                      className={`sticky left-0 z-10 px-3 py-2 border-r ${isRowDropTarget ? 'bg-blue-500/20' : 'bg-fd-panel'}`}
                       onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
                       onDrop={(e) => handleDropOnRow(e, wc.id)}
                     >
@@ -1544,17 +1544,17 @@ export default function Scheduling() {
                     aria-label="Select all visible work orders"
                   />
                 </th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">WO #</th>
-                <th className="px-4 py-2 text-center text-xs font-medium text-slate-400 uppercase">Run</th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Current Op</th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Progress</th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Work Center</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-slate-400 uppercase">Hours Left</th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Due</th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Scheduled</th>
-                <th className="px-4 py-2 text-center text-xs font-medium text-slate-400 uppercase">Priority</th>
-                <th className="px-4 py-2 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">WO #</th>
+                <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Run</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Current Op</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Progress</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Work Center</th>
+                <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Hours Left</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Due</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Scheduled</th>
+                <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Priority</th>
+                <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700">
@@ -1568,28 +1568,28 @@ export default function Scheduling() {
                       aria-label={`Select work order ${job.work_order_number}`}
                     />
                   </td>
-                  <td className="px-4 py-2 font-medium text-werco-primary">{job.work_order_number}</td>
-                  <td className="px-4 py-2 text-center">
+                  <td className="px-3 py-2 font-medium text-werco-primary">{job.work_order_number}</td>
+                  <td className="px-3 py-2 text-center">
                     <KioskRunOrderChip item={job} size="sm" />
                   </td>
-                  <td className="px-4 py-2 text-sm">{job.current_operation_name}</td>
-                  <td className="px-4 py-2">
+                  <td className="px-3 py-2 text-sm">{job.current_operation_name}</td>
+                  <td className="px-3 py-2">
                     <span className="text-sm font-medium">Op {job.operations_complete + 1}/{job.total_operations}</span>
                   </td>
-                  <td className="px-4 py-2">
+                  <td className="px-3 py-2">
                     <div className="text-sm">{job.part_number}</div>
                     <div className="text-xs text-slate-400">{job.part_name}</div>
                   </td>
-                  <td className="px-4 py-2 text-sm">
+                  <td className="px-3 py-2 text-sm">
                     {job.work_center_code || workCenters.find(wc => wc.id === job.work_center_id)?.code}
                   </td>
-                  <td className="px-4 py-2 text-right text-sm">
+                  <td className="px-3 py-2 text-right text-sm">
                     {job.remaining_hours.toFixed(1)}h
                   </td>
-                  <td className="px-4 py-2 text-sm">
+                  <td className="px-3 py-2 text-sm">
                     {job.due_date ? formatCentralDate(job.due_date, { year: undefined }) : '-'}
                   </td>
-                  <td className="px-4 py-2 text-sm">
+                  <td className="px-3 py-2 text-sm">
                     {inlineEditJobId === job.work_order_id ? (
                       <div className="flex items-center gap-1">
                         <input
@@ -1644,7 +1644,7 @@ export default function Scheduling() {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-2 text-center">
+                  <td className="px-3 py-2 text-center">
                     {canEditPriority ? (
                       <select
                         value={job.priority}
@@ -1665,7 +1665,7 @@ export default function Scheduling() {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-2 text-center">
+                  <td className="px-3 py-2 text-center">
                     <div className="flex justify-center gap-2">
                       <button
                         onClick={() => openScheduleModal(job)}

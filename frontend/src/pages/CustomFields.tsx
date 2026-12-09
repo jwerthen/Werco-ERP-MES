@@ -260,46 +260,46 @@ export default function CustomFieldsPage() {
               <table className="min-w-full divide-y divide-slate-700">
                 <thead className="bg-slate-800">
                   <tr>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Field</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Entity</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Type</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Required</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">List</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Filter</th>
-                    <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Actions</th>
+                    <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Field</th>
+                    <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Entity</th>
+                    <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Type</th>
+                    <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Required</th>
+                    <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">List</th>
+                    <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Filter</th>
+                    <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="bg-fd-panel divide-y divide-slate-700">
                   {groupFields.map((field) => (
                     <tr key={field.id} className={!field.is_active ? 'opacity-50' : ''}>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-2">
                         <div className="font-medium">{field.display_name}</div>
                         <div className="text-sm text-slate-400">{field.field_key}</div>
                         {field.description && (
                           <div className="text-xs text-slate-400 mt-1">{field.description}</div>
                         )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-2">
                         <span className="inline-flex px-2 py-1 rounded bg-slate-800/50 text-slate-300 text-xs">
                           {entityTypes.find(e => e.value === field.entity_type)?.label}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-sm">
+                      <td className="px-3 py-2 text-sm">
                         {fieldTypes.find(f => f.value === field.field_type)?.label}
                         {field.options && field.options.length > 0 && (
                           <div className="text-xs text-slate-400">{field.options.length} options</div>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-center">
+                      <td className="px-3 py-2 text-center">
                         {field.is_required && <CheckIcon className="h-5 w-5 text-green-500 mx-auto" />}
                       </td>
-                      <td className="px-4 py-3 text-center">
+                      <td className="px-3 py-2 text-center">
                         {field.show_in_list && <CheckIcon className="h-5 w-5 text-green-500 mx-auto" />}
                       </td>
-                      <td className="px-4 py-3 text-center">
+                      <td className="px-3 py-2 text-center">
                         {field.show_in_filter && <CheckIcon className="h-5 w-5 text-green-500 mx-auto" />}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-3 py-2 text-right">
                         <button
                           onClick={() => openEditModal(field)}
                           className="text-slate-400 hover:text-werco-primary mr-2"

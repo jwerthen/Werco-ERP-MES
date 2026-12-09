@@ -668,7 +668,7 @@ export default function BOMPage() {
     return (
       <React.Fragment key={`${item.id}-${depth}`}>
         <tr className="hover:bg-slate-800/50">
-          <td className="px-4 py-3" style={{ paddingLeft: `${16 + depth * 24}px` }}>
+          <td className="px-3 py-2" style={{ paddingLeft: `${16 + depth * 24}px` }}>
             <div className="flex items-center">
               {hasChildren ? (
                 <button onClick={() => toggleExpanded(item.id)} className="mr-2">
@@ -684,21 +684,21 @@ export default function BOMPage() {
               <span className="text-sm text-slate-400">L{(item.level || 0)}</span>
             </div>
           </td>
-          <td className="px-4 py-3 font-medium">{item.find_number || item.item_number}</td>
-          <td className="px-4 py-3" aria-label={`Component ${item.component_part?.part_number || ''} ${item.component_part?.name || ''}`.trim()}>
+          <td className="px-3 py-2 font-medium">{item.find_number || item.item_number}</td>
+          <td className="px-3 py-2" aria-label={`Component ${item.component_part?.part_number || ''} ${item.component_part?.name || ''}`.trim()}>
             <div>
               <div className="font-medium text-werco-primary">{item.component_part?.part_number}</div>
               <div className="text-sm text-slate-400">{item.component_part?.name}</div>
             </div>
           </td>
-          <td className="px-4 py-3">
+          <td className="px-3 py-2">
             <span className={`inline-flex px-2 py-1 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
               {lineTypeLabels[item.line_type || 'component']}
             </span>
           </td>
-          <td className="px-4 py-3 text-right">{item.quantity}</td>
-          <td className="px-4 py-3 text-right">{item.extended_quantity?.toFixed(3) || item.quantity}</td>
-          <td className="px-4 py-3 text-center">{item.unit_of_measure}</td>
+          <td className="px-3 py-2 text-right">{item.quantity}</td>
+          <td className="px-3 py-2 text-right">{item.extended_quantity?.toFixed(3) || item.quantity}</td>
+          <td className="px-3 py-2 text-center">{item.unit_of_measure}</td>
         </tr>
         {hasChildren && isExpanded && item.children!.map(child => renderExplodedItem(child, depth + 1))}
       </React.Fragment>
@@ -849,18 +849,18 @@ export default function BOMPage() {
                 <table className="min-w-full divide-y divide-slate-700">
                   <thead className="bg-slate-800/50">
                     <tr>
-                      {viewMode === 'exploded' && <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Level</th>}
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Item #</th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Category</th>
-                      <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
-                      {viewMode === 'exploded' && <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Ext Qty</th>}
-                      <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">UOM</th>
+                      {viewMode === 'exploded' && <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Level</th>}
+                      <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Item #</th>
+                      <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
+                      <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Category</th>
+                      <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
+                      {viewMode === 'exploded' && <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Ext Qty</th>}
+                      <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">UOM</th>
                       {viewMode === 'single' && selectedBOM.status === 'draft' && (
-                        <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
+                        <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
                       )}
                       {viewMode === 'single' && (
-                        <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Routing</th>
+                        <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Routing</th>
                       )}
                     </tr>
                   </thead>
@@ -868,8 +868,8 @@ export default function BOMPage() {
                     {viewMode === 'single' ? (
                       selectedBOM.items.map(item => (
                         <tr key={item.id} className={`hover:bg-slate-800/50 ${item.line_type === 'hardware' ? 'bg-amber-500/10/50' : ''}`}>
-                          <td className="px-4 py-3 font-medium">{item.find_number || item.item_number}</td>
-                          <td className="px-4 py-3">
+                          <td className="px-3 py-2 font-medium">{item.find_number || item.item_number}</td>
+                          <td className="px-3 py-2">
                             <div className="flex items-center">
                               <div>
                                 <div className="font-medium text-werco-primary">{item.component_part?.part_number}</div>
@@ -886,15 +886,15 @@ export default function BOMPage() {
                               )}
                             </div>
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="px-3 py-2">
                             <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
                               {lineTypeLabels[item.line_type || 'component']}
                             </span>
                           </td>
-                          <td className="px-4 py-3 text-right">{item.quantity}</td>
-                          <td className="px-4 py-3 text-center">{item.unit_of_measure}</td>
+                          <td className="px-3 py-2 text-right">{item.quantity}</td>
+                          <td className="px-3 py-2 text-center">{item.unit_of_measure}</td>
                           {selectedBOM.status === 'draft' && (
-                            <td className="px-4 py-3 text-center">
+                            <td className="px-3 py-2 text-center">
                               <button className="text-blue-300 mr-3" onClick={() => setEditingItem(item)}>Edit</button>
                               <button
                                 aria-label={`Delete ${item.component_part?.part_number || "component"}`}
@@ -905,7 +905,7 @@ export default function BOMPage() {
                               </button>
                             </td>
                           )}
-                          <td className="px-4 py-3 text-right">
+                          <td className="px-3 py-2 text-right">
                             {item.component_part?.id && (
                               <button
                                 type="button"

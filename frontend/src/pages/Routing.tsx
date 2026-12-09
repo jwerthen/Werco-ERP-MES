@@ -933,15 +933,15 @@ export default function RoutingPage() {
                 <table className="min-w-full divide-y divide-slate-700">
                   <thead className="bg-slate-800/50">
                     <tr>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Op #</th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Operation</th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Work Center</th>
-                      <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Setup</th>
-                      <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Run/Unit</th>
-                      <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Inspect</th>
+                      <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Op #</th>
+                      <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Operation</th>
+                      <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Work Center</th>
+                      <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Setup</th>
+                      <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Run/Unit</th>
+                      <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Inspect</th>
                       {(selectedRouting.status === 'draft' ||
                         (selectedRouting.status === 'released' && canEditReleasedTimes)) && (
-                        <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
+                        <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
                       )}
                     </tr>
                   </thead>
@@ -950,26 +950,26 @@ export default function RoutingPage() {
                       .sort((a, b) => a.sequence - b.sequence)
                       .map((op) => (
                         <tr key={op.id} className="hover:bg-slate-800/50">
-                          <td className="px-4 py-3 font-medium">{operationNumberText(op.operation_number)}</td>
-                          <td className="px-4 py-3">
+                          <td className="px-3 py-2 font-medium">{operationNumberText(op.operation_number)}</td>
+                          <td className="px-3 py-2">
                             <div>{op.name}</div>
                             {op.description && (
                               <div className="text-xs text-slate-500">{op.description}</div>
                             )}
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="px-3 py-2">
                             <div className="font-medium">{op.work_center?.code}</div>
                             <div className="text-xs text-slate-500">{op.work_center?.name}</div>
                           </td>
-                          <td className="px-4 py-3 text-right">{formatHours(op.setup_hours)}</td>
-                          <td className="px-4 py-3 text-right">{formatHours(op.run_hours_per_unit)}</td>
-                          <td className="px-4 py-3 text-center">
+                          <td className="px-3 py-2 text-right">{formatHours(op.setup_hours)}</td>
+                          <td className="px-3 py-2 text-right">{formatHours(op.run_hours_per_unit)}</td>
+                          <td className="px-3 py-2 text-center">
                             {op.is_inspection_point && (
                               <CheckCircleIcon className="h-5 w-5 text-blue-500 mx-auto" />
                             )}
                           </td>
                           {selectedRouting.status === 'draft' ? (
-                            <td className="px-4 py-3 text-center">
+                            <td className="px-3 py-2 text-center">
                               <button
                                 onClick={() => openEditOperation(op)}
                                 className="text-slate-500 hover:text-werco-primary mr-2"
@@ -988,7 +988,7 @@ export default function RoutingPage() {
                           ) : (
                             selectedRouting.status === 'released' && canEditReleasedTimes && (
                               // Released: time standards only — no delete (structural change blocked).
-                              <td className="px-4 py-3 text-center">
+                              <td className="px-3 py-2 text-center">
                                 <button
                                   onClick={() => openEditOperation(op)}
                                   className="inline-flex items-center gap-1 text-slate-500 hover:text-werco-primary"

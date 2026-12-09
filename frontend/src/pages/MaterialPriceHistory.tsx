@@ -812,7 +812,7 @@ export default function MaterialPriceHistory() {
                                   <th
                                     key={label}
                                     scope="col"
-                                    className={`px-4 py-2.5 font-medium ${index !== 0 && index !== 3 ? 'text-right' : ''}`}
+                                    className={`px-3 py-2 font-medium ${index !== 0 && index !== 3 ? 'text-right' : ''}`}
                                   >
                                     {label}
                                   </th>
@@ -823,7 +823,7 @@ export default function MaterialPriceHistory() {
                           <tbody className="divide-y divide-fd-line">
                             {detail.history.map(row => (
                               <tr key={row.purchase_order_id} className="hover:bg-slate-700/10">
-                                <td className="px-4 py-3">
+                                <td className="px-3 py-2">
                                   <Link
                                     to={`/purchasing?po=${row.purchase_order_id}`}
                                     className="font-mono font-medium text-sky-300 hover:underline"
@@ -832,7 +832,7 @@ export default function MaterialPriceHistory() {
                                   </Link>
                                   <p className="mt-1 whitespace-nowrap text-slate-400">{dateLabel(row.order_date)}</p>
                                 </td>
-                                <td className="whitespace-nowrap px-4 py-3 text-right font-medium text-white tabular-nums">
+                                <td className="whitespace-nowrap px-3 py-2 text-right font-medium text-white tabular-nums">
                                   {money(row.unit_price)}
                                   {row.line_count > 1 && (
                                     <p className="mt-1 text-[10px] font-normal text-slate-400">
@@ -840,24 +840,24 @@ export default function MaterialPriceHistory() {
                                     </p>
                                   )}
                                 </td>
-                                <td className="whitespace-nowrap px-4 py-3 text-right">
+                                <td className="whitespace-nowrap px-3 py-2 text-right">
                                   <PriceChange
                                     change={row.price_change}
                                     percent={row.price_change_percent}
                                     previous={row.previous_unit_price}
                                   />
                                 </td>
-                                <td className="max-w-[210px] px-4 py-3">
+                                <td className="max-w-[210px] px-3 py-2">
                                   <p className="text-slate-200 [overflow-wrap:anywhere]">{row.vendor_name}</p>
                                   <p className="mt-1 capitalize text-slate-400">
                                     {row.status === 'partial' ? 'Partially received' : row.status.replace(/_/g, ' ')}
                                   </p>
                                 </td>
-                                <td className="px-4 py-3 text-right tabular-nums">
+                                <td className="px-3 py-2 text-right tabular-nums">
                                   <span className="text-slate-200">{quantity(row.quantity_ordered)}</span>
                                   <p className="mt-1 text-slate-400">{row.unit_of_measure || 'unknown unit'}</p>
                                 </td>
-                                <td className="whitespace-nowrap px-4 py-3 text-right text-slate-200 tabular-nums">
+                                <td className="whitespace-nowrap px-3 py-2 text-right text-slate-200 tabular-nums">
                                   {wholeMoney(row.extended_price)}
                                 </td>
                               </tr>

@@ -186,7 +186,7 @@ function POOverview({ items }: { items: CustomerPOSummary[] }) {
                   'Overdue',
                   'Next due',
                 ].map(label => (
-                  <th key={label} scope="col" className="px-4 py-3 font-medium">
+                  <th key={label} scope="col" className="px-3 py-2 font-medium">
                     {label}
                   </th>
                 ))}
@@ -195,7 +195,7 @@ function POOverview({ items }: { items: CustomerPOSummary[] }) {
             <tbody className="divide-y divide-fd-line">
               {items.map(po => (
                 <tr key={JSON.stringify([po.customer_name, po.customer_po])} className="hover:bg-slate-800/30">
-                  <td className="max-w-80 px-4 py-4">
+                  <td className="max-w-80 px-3 py-2">
                     <Link
                       to={customerPoDashboardUrl(po.customer_name, po.customer_po)}
                       className={`${linkStyle} break-words font-mono`}
@@ -204,23 +204,23 @@ function POOverview({ items }: { items: CustomerPOSummary[] }) {
                     </Link>
                     <p className="mt-1 break-words text-xs text-slate-400">{customer(po.customer_name)}</p>
                   </td>
-                  <td className="px-4 py-4 font-mono text-slate-200">{po.stats.total_work_orders}</td>
-                  <td className="min-w-40 px-4 py-4">
+                  <td className="px-3 py-2 font-mono text-slate-200">{po.stats.total_work_orders}</td>
+                  <td className="min-w-40 px-3 py-2">
                     <Progress
                       value={po.stats.completion_percent}
                       label={`${po.stats.completed_work_orders} complete`}
                     />
                   </td>
-                  <td className="px-4 py-4 text-slate-300">{po.stats.in_progress_work_orders}</td>
-                  <td className={`px-4 py-4 ${po.stats.on_hold_work_orders ? 'text-amber-400' : 'text-slate-400'}`}>
+                  <td className="px-3 py-2 text-slate-300">{po.stats.in_progress_work_orders}</td>
+                  <td className={`px-3 py-2 ${po.stats.on_hold_work_orders ? 'text-amber-400' : 'text-slate-400'}`}>
                     {po.stats.on_hold_work_orders}
                   </td>
                   <td
-                    className={`px-4 py-4 ${po.stats.overdue_work_orders ? 'font-semibold text-rose-400' : 'text-slate-400'}`}
+                    className={`px-3 py-2 ${po.stats.overdue_work_orders ? 'font-semibold text-rose-400' : 'text-slate-400'}`}
                   >
                     {po.stats.overdue_work_orders}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-4 text-slate-300">{date(po.stats.next_due_date)}</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-slate-300">{date(po.stats.next_due_date)}</td>
                 </tr>
               ))}
             </tbody>
@@ -358,7 +358,7 @@ function WorkOrderRows({ items }: { items: CustomerPOWorkOrder[] }) {
               <tr>
                 {['Work order', 'Part', 'Status', 'Progress', 'Current operations / station', 'Quantity', 'Dates'].map(
                   label => (
-                    <th key={label} scope="col" className="px-4 py-3 font-medium">
+                    <th key={label} scope="col" className="px-3 py-2 font-medium">
                       {label}
                     </th>
                   )
@@ -368,28 +368,28 @@ function WorkOrderRows({ items }: { items: CustomerPOWorkOrder[] }) {
             <tbody className="divide-y divide-fd-line">
               {items.map(wo => (
                 <tr key={wo.id} className="align-top hover:bg-slate-800/30">
-                  <td className="min-w-40 px-4 py-4">
+                  <td className="min-w-40 px-3 py-2">
                     <WorkOrderIdentity wo={wo} />
                   </td>
-                  <td className="max-w-52 px-4 py-4">
+                  <td className="max-w-52 px-3 py-2">
                     <p className="break-words font-medium text-slate-200">
                       {wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—')}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">{wo.part_name}</p>
                   </td>
-                  <td className="px-4 py-4">
+                  <td className="px-3 py-2">
                     <StatusBadge status={wo.status} />
                   </td>
-                  <td className="min-w-44 px-4 py-4">
+                  <td className="min-w-44 px-3 py-2">
                     <JobProgress wo={wo} />
                   </td>
-                  <td className="min-w-48 px-4 py-4">
+                  <td className="min-w-48 px-3 py-2">
                     <Operations wo={wo} />
                   </td>
-                  <td className="px-4 py-4">
+                  <td className="px-3 py-2">
                     <JobQuantity wo={wo} />
                   </td>
-                  <td className="min-w-40 px-4 py-4">
+                  <td className="min-w-40 px-3 py-2">
                     <JobDates wo={wo} />
                   </td>
                 </tr>

@@ -616,36 +616,36 @@ export default function Reports() {
                     <table className="min-w-full text-sm">
                       <thead>
                         <tr className="border-b border-fd-line bg-fd-sunken">
-                          <th className="text-left py-3 px-4">Work Order</th>
-                          <th className="text-left py-3 px-4">Part</th>
-                          <th className="text-right py-3 px-4">Qty</th>
-                          <th className="text-right py-3 px-4">Est Hours</th>
-                          <th className="text-right py-3 px-4">Act Hours</th>
-                          <th className="text-right py-3 px-4">Est Cost</th>
-                          <th className="text-right py-3 px-4">Act Cost</th>
-                          <th className="text-right py-3 px-4">Variance</th>
+                          <th className="text-left px-3 py-2">Work Order</th>
+                          <th className="text-left px-3 py-2">Part</th>
+                          <th className="text-right px-3 py-2">Qty</th>
+                          <th className="text-right px-3 py-2">Est Hours</th>
+                          <th className="text-right px-3 py-2">Act Hours</th>
+                          <th className="text-right px-3 py-2">Est Cost</th>
+                          <th className="text-right px-3 py-2">Act Cost</th>
+                          <th className="text-right px-3 py-2">Variance</th>
                         </tr>
                       </thead>
                       <tbody>
                         {costing.map(wo => (
                           <tr key={wo.work_order_id} className="border-b border-fd-line hover:bg-fd-sunken">
-                            <td className="py-3 px-4">
+                            <td className="px-3 py-2">
                               <div className="font-medium text-fd-link">{wo.work_order_number}</div>
                               <div className="text-xs text-slate-400 truncate max-w-[12rem]">
                                 {wo.customer_name || '-'}
                               </div>
                             </td>
-                            <td className="py-3 px-4">
+                            <td className="px-3 py-2">
                               <div className="truncate max-w-[12rem]">{wo.part_number}</div>
                               <div className="text-xs text-slate-400 truncate max-w-[12rem]">{wo.part_name}</div>
                             </td>
-                            <td className="py-3 px-4 text-right tabular-nums">{wo.quantity}</td>
-                            <td className="py-3 px-4 text-right tabular-nums">{wo.estimated_hours.toFixed(1)}</td>
-                            <td className="py-3 px-4 text-right tabular-nums">{wo.actual_hours.toFixed(1)}</td>
-                            <td className="py-3 px-4 text-right tabular-nums">${wo.estimated_total.toFixed(2)}</td>
-                            <td className="py-3 px-4 text-right tabular-nums">${wo.actual_total.toFixed(2)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{wo.quantity}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{wo.estimated_hours.toFixed(1)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{wo.actual_hours.toFixed(1)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">${wo.estimated_total.toFixed(2)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">${wo.actual_total.toFixed(2)}</td>
                             <td
-                              className={`py-3 px-4 text-right font-medium tabular-nums ${
+                              className={`px-3 py-2 text-right font-medium tabular-nums ${
                                 wo.cost_variance > 0 ? 'text-fd-red' : wo.cost_variance < 0 ? 'text-fd-green' : ''
                               }`}
                             >
@@ -720,30 +720,30 @@ export default function Reports() {
                       <table className="min-w-full text-sm">
                         <thead>
                           <tr className="bg-fd-sunken">
-                            <th className="text-left py-2 px-4">Date</th>
-                            <th className="text-left py-2 px-4">Work Order</th>
-                            <th className="text-left py-2 px-4">Operation</th>
-                            <th className="text-left py-2 px-4">Work Center</th>
-                            <th className="text-right py-2 px-4">Qty</th>
-                            <th className="text-left py-2 px-4">Completed</th>
-                            <th className="text-right py-2 px-4">Hours</th>
+                            <th className="text-left py-2 px-3">Date</th>
+                            <th className="text-left py-2 px-3">Work Order</th>
+                            <th className="text-left py-2 px-3">Operation</th>
+                            <th className="text-left py-2 px-3">Work Center</th>
+                            <th className="text-right py-2 px-3">Qty</th>
+                            <th className="text-left py-2 px-3">Completed</th>
+                            <th className="text-right py-2 px-3">Hours</th>
                           </tr>
                         </thead>
                         <tbody>
                           {(expandedEmployees.has(emp.user_id) ? emp.entries : emp.entries.slice(0, 10)).map(
                             (entry, idx) => (
                               <tr key={idx} className="border-t">
-                                <td className="py-2 px-4">{entry.date || '-'}</td>
-                                <td className="py-2 px-4 font-mono">{entry.work_order_number || '-'}</td>
-                                <td className="py-2 px-4">{entry.operation || '-'}</td>
-                                <td className="py-2 px-4">{entry.work_center || '-'}</td>
-                                <td className="py-2 px-4 text-right tabular-nums">{entry.quantity_produced || 0}</td>
-                                <td className="py-2 px-4">
+                                <td className="py-2 px-3">{entry.date || '-'}</td>
+                                <td className="py-2 px-3 font-mono">{entry.work_order_number || '-'}</td>
+                                <td className="py-2 px-3">{entry.operation || '-'}</td>
+                                <td className="py-2 px-3">{entry.work_center || '-'}</td>
+                                <td className="py-2 px-3 text-right tabular-nums">{entry.quantity_produced || 0}</td>
+                                <td className="py-2 px-3">
                                   {entry.completed_at
                                     ? formatCentralDate(entry.completed_at, { month: 'short', day: 'numeric' })
                                     : '-'}
                                 </td>
-                                <td className="py-2 px-4 text-right">{entry.hours.toFixed(2)}</td>
+                                <td className="py-2 px-3 text-right">{entry.hours.toFixed(2)}</td>
                               </tr>
                             )
                           )}

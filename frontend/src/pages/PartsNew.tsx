@@ -787,7 +787,7 @@ export default function PartsPage() {
             <table className="min-w-full divide-y divide-slate-700">
               <thead className="bg-slate-800/50">
                 <tr>
-                  <th className="px-4 py-3 w-10">
+                  <th className="px-3 py-2 w-10">
                     <input
                       type="checkbox"
                       checked={allVisibleSelected}
@@ -796,15 +796,15 @@ export default function PartsPage() {
                       aria-label="Select all visible parts"
                     />
                   </th>
-                  <th className="px-4 py-3 w-10" aria-label="Expand BOM" />
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Part #</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Name</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Customer</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Type</th>
-                  <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Rev</th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Cost</th>
-                  <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Status</th>
-                  <th className="px-4 py-3 w-10" aria-label="Actions" />
+                  <th className="px-3 py-2 w-10" aria-label="Expand BOM" />
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part #</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Name</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Customer</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Type</th>
+                  <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Rev</th>
+                  <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Cost</th>
+                  <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Status</th>
+                  <th className="px-3 py-2 w-10" aria-label="Actions" />
                 </tr>
               </thead>
               <tbody className="bg-fd-panel divide-y divide-slate-700">
@@ -817,7 +817,7 @@ export default function PartsPage() {
                         onClick={() => navigate(`/parts/${part.id}`)}
                         className="hover:bg-slate-800/50 cursor-pointer transition-colors"
                       >
-                        <td className="px-4 py-3" onClick={event => event.stopPropagation()}>
+                        <td className="px-3 py-2" onClick={event => event.stopPropagation()}>
                           <input
                             type="checkbox"
                             checked={selectedPartIds.has(part.id)}
@@ -826,7 +826,7 @@ export default function PartsPage() {
                             aria-label={`Select part ${part.part_number}`}
                           />
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           {bomItems.length > 0 ? (
                             <button
                               type="button"
@@ -842,24 +842,24 @@ export default function PartsPage() {
                             </button>
                           ) : null}
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           <span className="font-medium text-werco-navy-600">{part.part_number}</span>
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           <div className="text-sm">{part.name}</div>
                           {part.customer_part_number && (
                             <div className="text-xs text-slate-500">Cust P/N: {part.customer_part_number}</div>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-sm text-slate-400">{part.customer_name || '-'}</td>
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2 text-sm text-slate-400">{part.customer_name || '-'}</td>
+                        <td className="px-3 py-2">
                           <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${partTypeColors[part.part_type]}`}>
                             {part.part_type.replace('_', ' ')}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-center text-sm font-medium tabular-nums">{part.revision}</td>
-                        <td className="px-4 py-3 text-right text-sm tabular-nums">{Number(part.standard_cost || 0) === 0 ? <span className="text-slate-400">Not costed</span> : `$${Number(part.standard_cost).toFixed(2)}`}</td>
-                        <td className="px-4 py-3 text-center">
+                        <td className="px-3 py-2 text-center text-sm font-medium tabular-nums">{part.revision}</td>
+                        <td className="px-3 py-2 text-right text-sm tabular-nums">{Number(part.standard_cost || 0) === 0 ? <span className="text-slate-400">Not costed</span> : `$${Number(part.standard_cost).toFixed(2)}`}</td>
+                        <td className="px-3 py-2 text-center">
                           <div className="flex items-center justify-center gap-1.5">
                             <StatusBadge status={part.status} />
                             {part.is_critical && (
@@ -869,7 +869,7 @@ export default function PartsPage() {
                             )}
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-3 py-2 text-right">
                           <div className="flex items-center justify-end gap-2">
                             <button
                               type="button"
@@ -895,9 +895,9 @@ export default function PartsPage() {
                             onClick={() => componentPart && navigate(`/parts/${componentPart.id}`)}
                             className="bg-slate-900/30 hover:bg-slate-800/50 cursor-pointer transition-colors"
                           >
-                            <td className="px-4 py-2" aria-label="Select" />
-                            <td className="px-4 py-2" aria-label="Expand BOM" />
-                            <td className="px-4 py-2 pl-8" aria-label="Component part">
+                            <td className="px-3 py-2" aria-label="Select" />
+                            <td className="px-3 py-2" aria-label="Expand BOM" />
+                            <td className="px-3 py-2 pl-8" aria-label="Component part">
                               <div className="flex items-center gap-2">
                                 <span className="text-slate-600">└</span>
                                 <span className="text-sm font-medium text-werco-navy-400">
@@ -908,19 +908,19 @@ export default function PartsPage() {
                                 </span>
                               </div>
                             </td>
-                            <td className="px-4 py-2 text-sm text-slate-300">{componentPart?.name || '-'}</td>
-                            <td className="px-4 py-2 text-sm text-slate-500">{componentCustomer || '-'}</td>
-                            <td className="px-4 py-2">
+                            <td className="px-3 py-2 text-sm text-slate-300">{componentPart?.name || '-'}</td>
+                            <td className="px-3 py-2 text-sm text-slate-500">{componentCustomer || '-'}</td>
+                            <td className="px-3 py-2">
                               {componentPart && (
                                 <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${partTypeColors[componentPart.part_type]}`}>
                                   {componentPart.part_type.replace('_', ' ')}
                                 </span>
                             )}
                           </td>
-                          <td className="px-4 py-2 text-center text-sm tabular-nums">{componentPart?.revision || '-'}</td>
-                            <td className="px-4 py-2 text-right text-sm tabular-nums">{Number(componentCost) === 0 ? <span className="text-slate-400">Not costed</span> : `$${Number(componentCost).toFixed(2)}`}</td>
-                            <td className="px-4 py-2 text-center text-xs text-slate-500">BOM item</td>
-                            <td className="px-4 py-2 text-right">
+                          <td className="px-3 py-2 text-center text-sm tabular-nums">{componentPart?.revision || '-'}</td>
+                            <td className="px-3 py-2 text-right text-sm tabular-nums">{Number(componentCost) === 0 ? <span className="text-slate-400">Not costed</span> : `$${Number(componentCost).toFixed(2)}`}</td>
+                            <td className="px-3 py-2 text-center text-xs text-slate-500">BOM item</td>
+                            <td className="px-3 py-2 text-right">
                               {componentPart && <ChevronRightIcon className="h-4 w-4 text-slate-600" />}
                             </td>
                           </tr>

@@ -80,7 +80,12 @@ import {
 } from '../components/ui';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { BELOW_DESKTOP_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
-import { formatCentralDate, formatCentralDateTime, getCentralDateStamp } from '../utils/centralTime';
+import {
+  formatCentralDate,
+  formatCentralDateTime,
+  formatCompactCentralDateTime,
+  getCentralDateStamp,
+} from '../utils/centralTime';
 import { formatOperationLabel, operationNumberText, sortOperationsForDisplay } from '../utils/operationLabel';
 import { formatShortQuantity, shortUnitLabel, SHORT_EPSILON } from '../utils/shortCount';
 import {
@@ -392,6 +397,34 @@ interface WorkOrderDocument {
 }
 
 const formatDateTimeCT = (value?: string) => formatCentralDateTime(value, { timeZoneName: 'short' });
+
+// The desktop Operations table's cell chrome, kept compact (owner, 2026-12-09).
+const OPS_TH = 'px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase whitespace-nowrap';
+const OPS_TD = 'px-3 py-2';
+// An icon-only action in that table: a small square hit area with a hover wash.
+const OPERATION_TABLE_ACTION_CLASS = 'inline-flex items-center rounded p-1 hover:bg-slate-700/50';
+
+/**
+ * Who-over-when for the Operations table's Started / Completed cells: the person on
+ * the first line, a one-line timestamp (year only when it is not this year) on the
+ * second, and the full Central date-time with its zone on hover.
+ */
+function OperationStamp({ who, at }: { who: string | null; at?: string | null }) {
+  if (!who && !at) return <span className="text-slate-500">-</span>;
+  return (
+    <div>
+      {/* A long name is cut to keep the column narrow; the whole name is on hover. */}
+      <div className="max-w-[7rem] truncate" title={who ?? undefined}>
+        {who ?? '-'}
+      </div>
+      {at && (
+        <div className="text-xs text-slate-400" title={formatDateTimeCT(at)}>
+          {formatCompactCentralDateTime(at)}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * "Op 20" for an operation, falling back to its sequence when the routing never
@@ -2566,6 +2599,11 @@ export default function WorkOrderDetail() {
 
   const operationActorName = (userId?: number | null) => (userId ? userNameById[userId] || `User #${userId}` : '-');
 
+  // The Part column earns its width only when some operation is for a component part
+  // (a nest-only or single-part routing would show a column of dashes).
+  const showOperationPartColumn = workOrder.operations.some(o => Boolean(o.component_part_number));
+  const operationTableColumnCount = 6 + (showOperationPartColumn ? 1 : 0) + (isAdminView ? 2 : 0);
+
   const renderOperationStatusPill = ({ op, cancelledNest }: OperationRowView) => (
     <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium capitalize ${statusColor(op.status)}`}>
       {cancelledNest ? 'Nest cancelled' : op.status.replace('_', ' ')}
@@ -2660,7 +2698,11 @@ export default function WorkOrderDetail() {
     { op, cancelledNest, sequenceBlockReason, workOrderHoldBlocksComplete, unaccountedChip }: OperationRowView,
     layout: 'table' | 'card'
   ) => {
-    const actionClass = (base: string) => (layout === 'card' ? `${base} ${OPERATION_CARD_ACTION_CLASS}` : base);
+    const actionClass = (base: string) =>
+      layout === 'card' ? `${base} ${OPERATION_CARD_ACTION_CLASS}` : `${base} ${OPERATION_TABLE_ACTION_CLASS}`;
+    // The table shows each action as its icon (the name stays in the accessible name
+    // and the tooltip); the card has room for the word too.
+    const actionLabel = (text: string) => (layout === 'table' ? <span className="sr-only">{text}</span> : <> {text}</>);
     return (
       <>
         {op.laser_nest &&
@@ -2674,7 +2716,8 @@ export default function WorkOrderDetail() {
               className={actionClass('text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50')}
               title="Temporarily hold this nest"
             >
-              <PauseIcon className="h-5 w-5 inline" /> Hold nest
+              <PauseIcon className="h-5 w-5 inline" />
+              {actionLabel('Hold nest')}
             </button>
           )}
         {/* CLEAR HOLD -- first in the group because on a held row
@@ -2692,9 +2735,11 @@ export default function WorkOrderDetail() {
               type="button"
               onClick={() => setRestoreNestTarget(op)}
               disabled={nestActionId !== null}
+              title="Restore this cancelled nest"
               className={actionClass('text-amber-400 hover:text-amber-300 text-sm font-medium disabled:opacity-50')}
             >
-              <ArrowPathIcon className="h-5 w-5 inline" /> Restore nest
+              <ArrowPathIcon className="h-5 w-5 inline" />
+              {actionLabel('Restore nest')}
             </button>
           )}
         {op.status === 'on_hold' && !cancelledNest && (
@@ -2709,11 +2754,13 @@ export default function WorkOrderDetail() {
           >
             {clearingHoldOpId === op.id ? (
               <>
-                <ArrowPathIcon className="h-5 w-5 inline animate-spin" /> Clearing...
+                <ArrowPathIcon className="h-5 w-5 inline animate-spin" />
+                {actionLabel('Clearing...')}
               </>
             ) : (
               <>
-                <PlayIcon className="h-5 w-5 inline" /> Clear hold
+                <PlayIcon className="h-5 w-5 inline" />
+                {actionLabel('Clear hold')}
               </>
             )}
           </button>
@@ -2725,7 +2772,8 @@ export default function WorkOrderDetail() {
           className={actionClass('text-fd-cyan hover:text-cyan-300 text-sm font-medium')}
           title="Process steps evidence"
         >
-          <ClipboardDocumentCheckIcon className="h-5 w-5 inline" /> Steps
+          <ClipboardDocumentCheckIcon className="h-5 w-5 inline" />
+          {actionLabel('Steps')}
         </button>
         {/* Per-operation material tie. Gated on
           `canEditMaterialTies` (work_orders:edit — the
@@ -2742,7 +2790,8 @@ export default function WorkOrderDetail() {
             className={actionClass('text-fd-blue hover:text-blue-300 text-sm font-medium')}
             title="Tie stock material to this operation"
           >
-            <CubeIcon className="h-5 w-5 inline" /> Material
+            <CubeIcon className="h-5 w-5 inline" />
+            {actionLabel('Material')}
           </button>
         )}
         {canCompleteOperation && !cancelledNest && !isOperationFinished(op.status) && workOrder.status !== 'draft' && (
@@ -2764,16 +2813,28 @@ export default function WorkOrderDetail() {
           >
             {completingOpId === op.id ? (
               <>
-                <ArrowPathIcon className="h-5 w-5 inline animate-spin" /> Completing...
+                <ArrowPathIcon className="h-5 w-5 inline animate-spin" />
+                {actionLabel('Completing...')}
               </>
             ) : (
               <>
-                <CheckCircleIcon className="h-5 w-5 inline" /> Complete
+                <CheckCircleIcon className="h-5 w-5 inline" />
+                {actionLabel('Complete')}
               </>
             )}
           </button>
         )}
-        {op.status === 'complete' && <span className={actionClass('text-slate-500 text-sm')}>Done</span>}
+        {op.status === 'complete' && (
+          <span
+            className={
+              layout === 'card'
+                ? `text-slate-500 text-sm ${OPERATION_CARD_ACTION_CLASS}`
+                : 'px-1 text-xs text-slate-500'
+            }
+          >
+            Done
+          </span>
+        )}
         {/* Supervisor over-count correction — only when there is
           a recorded count to walk back. The server decides what
           is actually correctable (non-optimistic). */}
@@ -2787,7 +2848,8 @@ export default function WorkOrderDetail() {
             )}
             title="Correct over-counted quantity"
           >
-            <MinusCircleIcon className="h-5 w-5 inline" /> Correct count
+            <MinusCircleIcon className="h-5 w-5 inline" />
+            {actionLabel('Correct count')}
           </button>
         )}
       </>
@@ -3370,29 +3432,28 @@ export default function WorkOrderDetail() {
           </ul>
         ) : (
           <div className="overflow-x-auto lg:max-h-[clamp(360px,55vh,640px)] lg:overflow-y-auto">
-            <table className="min-w-full divide-y divide-slate-700">
+            {/* Compact by design (owner, 2026-12-09): Op # carries the group beneath it,
+                Started / Completed are one who-over-when cell each, the timestamp is one
+                short line (full value on hover), and the actions are icons with their
+                names kept for screen readers and tooltips. The Part column appears only
+                when some operation is for a component part. */}
+            <table className="min-w-full divide-y divide-slate-700 text-sm">
               <thead className="bg-slate-800/50">
                 <tr>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Op #</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Group</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Operation</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Qty</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Est. Hours</th>
+                  <th className={OPS_TH}>Op #</th>
+                  <th className={OPS_TH}>Operation</th>
+                  {showOperationPartColumn && <th className={OPS_TH}>Part</th>}
+                  <th className={OPS_TH}>Qty</th>
+                  <th className={OPS_TH}>Est. Hours</th>
                   {isAdminView && (
                     <>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Started By</th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">
-                        Started At (CT)
-                      </th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Completed By</th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">
-                        Completed At (CT)
-                      </th>
+                      {/* Central time, like every time in the app; each value's tooltip names the zone. */}
+                      <th className={OPS_TH}>Started</th>
+                      <th className={OPS_TH}>Completed</th>
                     </>
                   )}
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Status</th>
-                  <th className="px-4 py-3 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
+                  <th className={OPS_TH}>Status</th>
+                  <th className={`${OPS_TH} text-right`}>Actions</th>
                 </tr>
               </thead>
               <tbody className="bg-fd-panel divide-y divide-slate-700">
@@ -3403,23 +3464,21 @@ export default function WorkOrderDetail() {
                     <React.Fragment key={op.id}>
                       <tr
                         id={`operation-${op.id}`}
-                        className={`scroll-mt-20 hover:bg-slate-800/50 ${isNewGroup ? 'border-t-2 border-slate-600' : ''}`}
+                        className={`scroll-mt-20 align-top hover:bg-slate-800/50 ${isNewGroup ? 'border-t-2 border-slate-600' : ''}`}
                       >
-                        <td className="px-4 py-3 font-medium text-sm">
-                          {operationNumberText(op.operation_number, op.sequence)}
-                        </td>
-                        <td className="px-4 py-3">
+                        <td className={`${OPS_TD} whitespace-nowrap`}>
+                          <div className="font-medium">{operationNumberText(op.operation_number, op.sequence)}</div>
                           {op.operation_group && (
                             <span
-                              className={`inline-flex px-2 py-1 rounded text-xs font-bold ${operationGroupClass(op.operation_group)}`}
+                              className={`mt-0.5 inline-flex rounded px-1.5 py-px text-[10px] font-bold leading-4 ${operationGroupClass(op.operation_group)}`}
                             >
                               {op.operation_group}
                             </span>
                           )}
                         </td>
-                        <td className="px-4 py-3">
-                          <div>
-                            <div className="font-medium text-sm">{op.name}</div>
+                        <td className={OPS_TD}>
+                          <div className="min-w-[12rem]">
+                            <div className="font-medium">{op.name}</div>
                             {/* A nest's server-built description repeats the CNC file,
                                 planned runs and sheet; show the shared spec line + CNC#
                                 chip instead (the Qty column carries the runs; the chip
@@ -3430,64 +3489,76 @@ export default function WorkOrderDetail() {
                                 linkToPanel={nestPanelShown}
                                 onViewPdf={setPreviewNestId}
                                 onViewHistory={setHistoryNestId}
-                                className="mt-1"
+                                className="mt-0.5"
                               />
                             ) : (
-                              op.description && <div className="text-xs text-slate-400 mt-0.5">{op.description}</div>
+                              op.description && <div className="text-xs text-slate-400">{op.description}</div>
                             )}
                             {renderOperationNotices(view)}
                           </div>
                         </td>
-                        <td className="px-4 py-3">
-                          {op.component_part_number ? (
-                            <div>
-                              <div className="font-medium text-sm text-blue-600">{op.component_part_number}</div>
-                              {op.component_part_name && (
-                                <div className="text-xs text-slate-400">{op.component_part_name}</div>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-slate-500 text-sm">-</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div>
-                            <span className="font-medium text-sm">{op.quantity_complete}</span>
-                            <span className="text-slate-400 text-sm">/{operationTarget}</span>
-                            {op.laser_nest && <div className="text-xs text-slate-400">runs</div>}
-                            {renderUnaccountedChip(view)}
+                        {showOperationPartColumn && (
+                          <td className={OPS_TD}>
+                            {op.component_part_number ? (
+                              <div>
+                                <div className="font-medium text-blue-600 whitespace-nowrap">
+                                  {op.component_part_number}
+                                </div>
+                                {op.component_part_name && (
+                                  <div className="text-xs text-slate-400">{op.component_part_name}</div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-500">-</span>
+                            )}
+                          </td>
+                        )}
+                        <td className={`${OPS_TD} whitespace-nowrap`}>
+                          <div className="tabular-nums">
+                            <span className="font-medium">{op.quantity_complete}</span>
+                            <span className="text-slate-400">/{operationTarget}</span>
+                            {op.laser_nest && <span className="text-xs text-slate-400"> runs</span>}
                           </div>
+                          {renderUnaccountedChip(view)}
                         </td>
-                        <td className="px-4 py-3 text-sm">
+                        <td className={`${OPS_TD} whitespace-nowrap tabular-nums`}>
                           {view.estHours}
                           <LearnedEstimateChip operation={op} />
                           <OperationHoursSource operation={op} />
                         </td>
                         {isAdminView && (
                           <>
-                            <td className="px-4 py-3 text-sm text-slate-300">{operationActorName(op.started_by)}</td>
-                            <td className="px-4 py-3 text-sm text-slate-300">{formatDateTimeCT(op.actual_start)}</td>
-                            <td className="px-4 py-3 text-sm text-slate-300">{operationActorName(op.completed_by)}</td>
-                            <td className="px-4 py-3 text-sm text-slate-300">{formatDateTimeCT(op.actual_end)}</td>
+                            <td className={`${OPS_TD} whitespace-nowrap text-slate-300`}>
+                              <OperationStamp
+                                who={op.started_by ? operationActorName(op.started_by) : null}
+                                at={op.actual_start}
+                              />
+                            </td>
+                            <td className={`${OPS_TD} whitespace-nowrap text-slate-300`}>
+                              <OperationStamp
+                                who={op.completed_by ? operationActorName(op.completed_by) : null}
+                                at={op.actual_end}
+                              />
+                            </td>
                           </>
                         )}
-                        <td className="px-4 py-3">
+                        <td className={`${OPS_TD} whitespace-nowrap`}>
                           {renderOperationStatusPill(view)}
                           {/* In-process inspection point: "Inspection required" until the
                               audited sign-off is recorded, then "Inspected". The Sign off
                               button is offered to the route's four roles only and is
                               NON-optimistic -- the chip flips from the re-read. */}
-                          {inspection && <div className="mt-1.5">{inspection}</div>}
+                          {inspection && <div className="mt-1">{inspection}</div>}
                         </td>
-                        <td className="px-4 py-3 text-center">
-                          <div className="flex items-center justify-center gap-3">
+                        <td className={OPS_TD}>
+                          <div className="flex items-center justify-end gap-0.5">
                             {renderOperationActions(view, 'table')}
                           </div>
                         </td>
                       </tr>
                       {stepsOpenOpId === op.id && (
                         <tr className={isNewGroup ? '' : 'border-t-0'}>
-                          <td colSpan={isAdminView ? 12 : 8} className="bg-slate-900/40 p-0">
+                          <td colSpan={operationTableColumnCount} className="bg-slate-900/40 p-0">
                             <OperationStepsPanel operationId={op.id} />
                           </td>
                         </tr>
@@ -4114,7 +4185,7 @@ export default function WorkOrderDetail() {
                         <td className="px-3 py-2 text-sm text-slate-300">
                           {entry.entry_type ? entry.entry_type.toString().replace('_', ' ') : '-'}
                         </td>
-                        <td className="px-3 py-2 text-sm text-slate-300">{formatDateTimeCT(entry.clock_in)}</td>
+                        <td className="px-3 py-2 text-sm text-slate-300 whitespace-nowrap">{formatDateTimeCT(entry.clock_in)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -4431,24 +4502,24 @@ export default function WorkOrderDetail() {
             <table className="min-w-full divide-y divide-slate-700">
               <thead className="bg-slate-800/50">
                 <tr>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Item</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Part Number</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Description</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">Type</th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Qty/Asm</th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Qty Required</th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Scrap</th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-slate-400 uppercase">Total Needed</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-slate-400 uppercase">UOM</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Item</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part Number</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Description</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Type</th>
+                  <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty/Asm</th>
+                  <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty Required</th>
+                  <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Scrap</th>
+                  <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Total Needed</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">UOM</th>
                 </tr>
               </thead>
               <tbody className="bg-fd-panel divide-y divide-slate-700">
                 {materialReqs.materials.map(mat => (
                   <tr key={mat.bom_item_id} className={mat.is_optional ? 'bg-yellow-500/10' : 'hover:bg-slate-800/50'}>
-                    <td className="px-4 py-3 text-sm font-medium">{mat.item_number}</td>
-                    <td className="px-4 py-3 text-sm font-medium text-blue-600">{mat.part_number}</td>
-                    <td className="px-4 py-3 text-sm text-slate-300">{mat.part_name}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-2 text-sm font-medium">{mat.item_number}</td>
+                    <td className="px-3 py-2 text-sm font-medium text-blue-600">{mat.part_number}</td>
+                    <td className="px-3 py-2 text-sm text-slate-300">{mat.part_name}</td>
+                    <td className="px-3 py-2">
                       <span
                         className={`text-xs px-2 py-1 rounded ${
                           mat.part_type === 'purchased'
@@ -4463,13 +4534,13 @@ export default function WorkOrderDetail() {
                         {mat.part_type.replace('_', ' ')}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-sm text-right">{mat.quantity_per_assembly}</td>
-                    <td className="px-4 py-3 text-sm text-right font-medium">{mat.quantity_required}</td>
-                    <td className="px-4 py-3 text-sm text-right text-slate-400">
+                    <td className="px-3 py-2 text-sm text-right">{mat.quantity_per_assembly}</td>
+                    <td className="px-3 py-2 text-sm text-right font-medium">{mat.quantity_required}</td>
+                    <td className="px-3 py-2 text-sm text-right text-slate-400">
                       {mat.scrap_allowance > 0 ? `+${mat.scrap_allowance}` : '-'}
                     </td>
-                    <td className="px-4 py-3 text-sm text-right font-bold text-green-400">{mat.total_required}</td>
-                    <td className="px-4 py-3 text-sm text-slate-400">{mat.unit_of_measure}</td>
+                    <td className="px-3 py-2 text-sm text-right font-bold text-green-400">{mat.total_required}</td>
+                    <td className="px-3 py-2 text-sm text-slate-400">{mat.unit_of_measure}</td>
                   </tr>
                 ))}
               </tbody>
