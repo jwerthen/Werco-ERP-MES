@@ -128,7 +128,7 @@ describe('WorkOrderDetail operation identity', () => {
     const { container } = renderDetail();
 
     await screen.findByRole('columnheader', { name: 'Op #' });
-    expect(Array.from(container.querySelectorAll('tr[id^="operation-"] td:first-child'), cell => cell.textContent))
+    expect(Array.from(container.querySelectorAll('tr[id^="operation-"] td:first-child > div:first-child'), cell => cell.textContent))
       .toEqual(['10', '20', '30']);
     expect(sourceOperations.map(op => op.id)).toEqual([601, 603, 602]);
     expect(screen.getByRole('option', { name: 'Op 20 - Inlets in' })).toHaveValue('602');

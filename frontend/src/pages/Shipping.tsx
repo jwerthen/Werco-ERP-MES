@@ -709,18 +709,18 @@ export default function Shipping({ embedded }: { embedded?: boolean }) {
               <thead className="bg-fd-sunken">
                 <tr>
                   <th
-                    className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase w-8"
+                    className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase w-8"
                     aria-label="Expand tracking"
                   ></th>
-                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Shipment #</th>
-                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">WO #</th>
-                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Customer</th>
-                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Status</th>
-                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Carrier</th>
-                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">Tracking</th>
-                  <th className="px-4 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
-                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-400 uppercase">CoC</th>
-                  <th className="px-4 py-2 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Shipment #</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">WO #</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Customer</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Status</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Carrier</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Tracking</th>
+                  <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
+                  <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">CoC</th>
+                  <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-fd-line">
@@ -729,7 +729,7 @@ export default function Shipping({ embedded }: { embedded?: boolean }) {
                   return (
                     <React.Fragment key={s.id}>
                       <tr className="hover:bg-fd-sunken">
-                        <td className="px-4 py-2">
+                        <td className="px-3 py-2">
                           <button
                             onClick={() => toggleTracking(s.id)}
                             className="text-slate-500 hover:text-werco-primary"
@@ -742,8 +742,8 @@ export default function Shipping({ embedded }: { embedded?: boolean }) {
                             )}
                           </button>
                         </td>
-                        <td className="px-4 py-2 font-mono">{s.shipment_number}</td>
-                        <td className="px-4 py-2 font-medium">
+                        <td className="px-3 py-2 font-mono">{s.shipment_number}</td>
+                        <td className="px-3 py-2 font-medium">
                           <Link className="text-werco-primary underline" to={`/work-orders/${s.work_order_id}`}>
                             {s.work_order_number}
                           </Link>
@@ -754,17 +754,17 @@ export default function Shipping({ embedded }: { embedded?: boolean }) {
                               : `Created ${formatCentralDate(s.created_at)}`}
                           </div>
                         </td>
-                        <td className="px-4 py-2 min-w-0 truncate">{s.customer_name || s.ship_to_name || '-'}</td>
-                        <td className="px-4 py-2">
+                        <td className="px-3 py-2 min-w-0 truncate">{s.customer_name || s.ship_to_name || '-'}</td>
+                        <td className="px-3 py-2">
                           <span className={`px-2 py-0.5 rounded-sm text-xs font-medium ${statusColor(s.status)}`}>
                             {s.status}
                           </span>
                         </td>
-                        <td className="px-4 py-2">{s.carrier || '-'}</td>
-                        <td className="px-4 py-2">{renderTrackingBadge(s)}</td>
-                        <td className="px-4 py-2 text-right tabular-nums">{s.quantity_shipped}</td>
-                        <td className="px-4 py-2">{renderCoc(s)}</td>
-                        <td className="px-4 py-2 text-center space-x-2 whitespace-nowrap">
+                        <td className="px-3 py-2">{s.carrier || '-'}</td>
+                        <td className="px-3 py-2">{renderTrackingBadge(s)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{s.quantity_shipped}</td>
+                        <td className="px-3 py-2">{renderCoc(s)}</td>
+                        <td className="px-3 py-2 text-center space-x-2 whitespace-nowrap">
                           {renderShipmentActions(s)}
                         </td>
                       </tr>

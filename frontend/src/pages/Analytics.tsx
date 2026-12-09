@@ -899,21 +899,21 @@ export default function Analytics() {
                     <table className="min-w-full divide-y divide-slate-700 text-sm">
                       <thead className="bg-slate-800">
                         <tr>
-                          <th className="px-4 py-2 text-left font-medium text-slate-400 uppercase">Work Center</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Availability</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Performance</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Quality</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">OEE</th>
+                          <th className="px-3 py-2 text-left font-medium text-slate-400 uppercase">Work Center</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Availability</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Performance</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Quality</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">OEE</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100">
                         {oeeDetails.by_work_center.map((wc, idx) => (
                           <tr key={`${wc.work_center_name || 'wc'}-${idx}`}>
-                            <td className="px-4 py-2">{wc.work_center_name || 'Unassigned'}</td>
-                            <td className="px-4 py-2 text-right">{formatMetric(wc.availability, '%')}</td>
-                            <td className="px-4 py-2 text-right">{formatMetric(wc.performance, '%')}</td>
-                            <td className="px-4 py-2 text-right">{formatMetric(wc.quality, '%')}</td>
-                            <td className="px-4 py-2 text-right font-semibold">{formatMetric(wc.oee, '%')}</td>
+                            <td className="px-3 py-2">{wc.work_center_name || 'Unassigned'}</td>
+                            <td className="px-3 py-2 text-right">{formatMetric(wc.availability, '%')}</td>
+                            <td className="px-3 py-2 text-right">{formatMetric(wc.performance, '%')}</td>
+                            <td className="px-3 py-2 text-right">{formatMetric(wc.quality, '%')}</td>
+                            <td className="px-3 py-2 text-right font-semibold">{formatMetric(wc.oee, '%')}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -994,17 +994,17 @@ export default function Analytics() {
                     <table className="min-w-full divide-y divide-slate-700 text-sm">
                       <thead className="bg-slate-800">
                         <tr>
-                          <th className="px-4 py-2 text-left font-medium text-slate-400 uppercase">Vendor</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Acceptance Rate</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">NCR Count</th>
+                          <th className="px-3 py-2 text-left font-medium text-slate-400 uppercase">Vendor</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Acceptance Rate</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">NCR Count</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100">
                         {qualityMetrics.by_vendor.map((vendor) => (
                           <tr key={vendor.vendor_name}>
-                            <td className="px-4 py-2">{vendor.vendor_name}</td>
-                            <td className="px-4 py-2 text-right">{formatMetric(vendor.acceptance_rate, '%')}</td>
-                            <td className="px-4 py-2 text-right">{vendor.ncr_count}</td>
+                            <td className="px-3 py-2">{vendor.vendor_name}</td>
+                            <td className="px-3 py-2 text-right">{formatMetric(vendor.acceptance_rate, '%')}</td>
+                            <td className="px-3 py-2 text-right">{vendor.ncr_count}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1044,17 +1044,17 @@ export default function Analytics() {
                       <table className="min-w-full divide-y divide-slate-700 text-sm">
                         <thead className="bg-slate-800">
                           <tr>
-                            <th className="px-4 py-2 text-left font-medium text-slate-400 uppercase">Category</th>
-                            <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Turnover</th>
-                            <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Days on Hand</th>
+                            <th className="px-3 py-2 text-left font-medium text-slate-400 uppercase">Category</th>
+                            <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Turnover</th>
+                            <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Days on Hand</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100">
                           {inventoryAnalytics.turnover_by_category.map((item, idx) => (
                             <tr key={`${item.category || 'cat'}-${idx}`}>
-                              <td className="px-4 py-2">{item.category || 'Uncategorized'}</td>
-                              <td className="px-4 py-2 text-right">{formatMetric(item.turnover_ratio)}</td>
-                              <td className="px-4 py-2 text-right">{formatMetric(item.days_on_hand)}</td>
+                              <td className="px-3 py-2">{item.category || 'Uncategorized'}</td>
+                              <td className="px-3 py-2 text-right">{formatMetric(item.turnover_ratio)}</td>
+                              <td className="px-3 py-2 text-right">{formatMetric(item.days_on_hand)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -1179,25 +1179,25 @@ export default function Analytics() {
                     <table className="min-w-full divide-y divide-slate-700 text-sm">
                       <thead className="bg-slate-800">
                         <tr>
-                          <th className="px-4 py-2 text-left font-medium text-slate-400 uppercase">WO #</th>
-                          <th className="px-4 py-2 text-left font-medium text-slate-400 uppercase">Part</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Estimated</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Actual</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Variance</th>
-                          <th className="px-4 py-2 text-right font-medium text-slate-400 uppercase">Margin</th>
+                          <th className="px-3 py-2 text-left font-medium text-slate-400 uppercase">WO #</th>
+                          <th className="px-3 py-2 text-left font-medium text-slate-400 uppercase">Part</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Estimated</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Actual</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Variance</th>
+                          <th className="px-3 py-2 text-right font-medium text-slate-400 uppercase">Margin</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100">
                         {costAnalysis.jobs.slice(0, 12).map((job) => (
                           <tr key={job.work_order_id}>
-                            <td className="px-4 py-2 font-medium">{job.work_order_number}</td>
-                            <td className="px-4 py-2">{job.part_number || '—'}</td>
-                            <td className="px-4 py-2 text-right">${job.estimated_cost.toFixed(2)}</td>
-                            <td className="px-4 py-2 text-right">${job.actual_cost.toFixed(2)}</td>
-                            <td className={`px-4 py-2 text-right ${job.variance > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                            <td className="px-3 py-2 font-medium">{job.work_order_number}</td>
+                            <td className="px-3 py-2">{job.part_number || '—'}</td>
+                            <td className="px-3 py-2 text-right">${job.estimated_cost.toFixed(2)}</td>
+                            <td className="px-3 py-2 text-right">${job.actual_cost.toFixed(2)}</td>
+                            <td className={`px-3 py-2 text-right ${job.variance > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
                               {job.variance.toFixed(2)}
                             </td>
-                            <td className="px-4 py-2 text-right">{job.margin_pct !== null && job.margin_pct !== undefined ? `${job.margin_pct.toFixed(1)}%` : '—'}</td>
+                            <td className="px-3 py-2 text-right">{job.margin_pct !== null && job.margin_pct !== undefined ? `${job.margin_pct.toFixed(1)}%` : '—'}</td>
                           </tr>
                         ))}
                       </tbody>

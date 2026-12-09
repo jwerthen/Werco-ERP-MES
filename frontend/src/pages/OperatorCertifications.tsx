@@ -815,11 +815,11 @@ export default function OperatorCertifications() {
               <table className="min-w-full divide-y divide-slate-700 text-sm">
                 <thead className="bg-slate-800">
                   <tr>
-                    <th className="sticky left-0 z-10 bg-slate-800 px-4 py-3 text-left font-medium text-slate-400">
+                    <th className="sticky left-0 z-10 bg-slate-800 px-3 py-2 text-left font-medium text-slate-400">
                       Operator
                     </th>
                     {workCenters.map(wc => (
-                      <th key={wc.id} className="px-4 py-3 text-center font-medium text-slate-400 whitespace-nowrap">
+                      <th key={wc.id} className="px-3 py-2 text-center font-medium text-slate-400 whitespace-nowrap">
                         {wc.name}
                       </th>
                     ))}
@@ -828,7 +828,7 @@ export default function OperatorCertifications() {
                 <tbody className="divide-y divide-gray-100">
                   {operators.map(op => (
                     <tr key={op.id} className="hover:bg-slate-800">
-                      <td className="sticky left-0 z-10 bg-fd-panel px-4 py-3 font-medium text-white whitespace-nowrap">
+                      <td className="sticky left-0 z-10 bg-fd-panel px-3 py-2 font-medium text-white whitespace-nowrap">
                         {op.name}
                       </td>
                       {workCenters.map(wc => {
@@ -837,7 +837,7 @@ export default function OperatorCertifications() {
                         return (
                           <td
                             key={wc.id}
-                            className="px-4 py-3 text-center"
+                            className="px-3 py-2 text-center"
                             aria-label={`${wc.name}: ${skillLabel(level)} (Level ${level})`}
                           >
                             <div

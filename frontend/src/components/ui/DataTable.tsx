@@ -410,8 +410,10 @@ export function DataTable<T>({
     URL.revokeObjectURL(url);
   }, [csvExport, serverPagination, data, sortedData, columns]);
 
-  const cellPad = dense ? 'px-3 py-2' : 'px-4 py-3.5';
-  const headPad = dense ? 'px-3 py-2.5' : 'px-4 py-3';
+  // Compact by default (owner, 2026-12-09: every table should fit more rows on a
+  // screen); `dense` is tighter still for the long ledger-style lists.
+  const cellPad = dense ? 'px-2 py-1.5' : 'px-3 py-2';
+  const headPad = dense ? 'px-2 py-1.5' : 'px-3 py-2';
 
   // ---- Toolbar (export + bulk actions) ----
   const hasSelection = !!selection && selection.selectedKeys.size > 0;
@@ -636,7 +638,7 @@ export function DataTable<T>({
     const start = (serverPagination.page - 1) * serverPagination.pageSize + 1;
     const end = start + visibleRows.length - 1;
     footer = (
-      <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-fd-line">
+      <div className="flex items-center justify-between gap-3 px-3 py-2 border-t border-fd-line">
         <span className="text-xs text-fd-mute tabular-nums">
           {visibleRows.length === 0 ? '0 results' : `${start}–${end}`}
         </span>
@@ -666,7 +668,7 @@ export function DataTable<T>({
     const start = (safeClientPage - 1) * (pageSize as number) + 1;
     const end = Math.min(safeClientPage * (pageSize as number), totalRows);
     footer = (
-      <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-fd-line">
+      <div className="flex items-center justify-between gap-3 px-3 py-2 border-t border-fd-line">
         <span className="text-xs text-fd-mute tabular-nums">
           {start}&ndash;{end} of {totalRows}
         </span>

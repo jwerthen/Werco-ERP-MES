@@ -499,7 +499,7 @@
   }
 
   .table th {
-    @apply px-4 py-3 font-mono uppercase;
+    @apply px-3 py-2 font-mono uppercase;
     font-size: 0.68rem;
     letter-spacing: 0.1em;
     color: var(--fd-mute);
@@ -507,7 +507,7 @@
   }
 
   .table td {
-    @apply px-4 py-3.5 text-sm;
+    @apply px-3 py-2 text-sm;
     color: var(--fd-body);
     border-bottom: 1px solid var(--fd-line);
   }
@@ -524,13 +524,13 @@
     @apply border-b-0;
   }
 
-  /* Compact table variant */
+  /* Compact table variant -- tighter still than the (already compact) default */
   .table-compact th {
-    @apply px-3 py-2.5;
+    @apply px-2 py-1.5;
   }
 
   .table-compact td {
-    @apply px-3 py-2.5;
+    @apply px-2 py-1.5;
   }
 
   /* ------------------------------------

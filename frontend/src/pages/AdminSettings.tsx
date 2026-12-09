@@ -538,7 +538,7 @@ function AuditLogTable({ data }: { data: any[] }) {
         <tbody>
           {data.map(entry => (
             <tr key={entry.id}>
-              <td className="text-sm tabular-nums">{formatCentralDateTime(entry.changed_at)}</td>
+              <td className="text-sm tabular-nums whitespace-nowrap">{formatCentralDateTime(entry.changed_at)}</td>
               <td className="font-medium">{entry.user_name || '—'}</td>
               <td>
                 <span className="badge badge-neutral">{entry.entity_type}</span>

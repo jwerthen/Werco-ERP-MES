@@ -419,7 +419,7 @@ describe('WorkOrderDetail operations — desktop table content', () => {
     expect(within(row).queryByRole('link')).not.toBeInTheDocument();
     // The runs live in the Qty column, never in the chip.
     expect(chip).not.toHaveTextContent('3/12');
-    expect(row).toHaveTextContent('3/12runs');
+    expect(row).toHaveTextContent('3/12 runs');
     // Nothing that repeats the CNC file, the planned runs or the sheet a second time
     // (the Laser Nest Package card below carries the full detail).
     expect(row).not.toHaveTextContent(NEST_DESCRIPTION);

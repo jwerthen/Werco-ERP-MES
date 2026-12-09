@@ -125,6 +125,19 @@ export const formatCentralDateTime = (
     }
   );
 
+/**
+ * A table-cell timestamp: "Dec 4, 9:24 PM" for this (Central) year, "Dec 4, 2025, 9:24 PM"
+ * for an older one -- short enough to sit on one line in a compact column. Pair it with a
+ * `title` carrying `formatCentralDateTime(value, { timeZoneName: 'short' })` so the full
+ * value is still one hover away.
+ */
+export const formatCompactCentralDateTime = (value: DateInput, now: DateInput = new Date()) => {
+  const parts = getCentralParts(value);
+  if (!parts) return '-';
+  const sameYear = parts.year === getCentralParts(now)?.year;
+  return formatCentralDateTime(value, sameYear ? { year: undefined } : {});
+};
+
 export const formatCentralTime = (
   value: DateInput,
   options: Intl.DateTimeFormatOptions = {}

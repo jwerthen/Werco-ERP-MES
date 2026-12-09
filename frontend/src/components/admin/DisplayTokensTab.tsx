@@ -388,8 +388,8 @@ export default function DisplayTokensTab() {
                         <span className="text-surface-500 uppercase text-xs">Hidden</span>
                       )}
                     </td>
-                    <td className="font-mono text-sm">{formatCentralDateTime(token.created_at)}</td>
-                    <td className="font-mono text-sm">{formatCentralDateTime(token.expires_at)}</td>
+                    <td className="font-mono text-sm whitespace-nowrap">{formatCentralDateTime(token.created_at)}</td>
+                    <td className="font-mono text-sm whitespace-nowrap">{formatCentralDateTime(token.expires_at)}</td>
                     <td>
                       {token.revoked ? (
                         <span className="text-red-600 font-semibold text-sm uppercase">Revoked</span>
