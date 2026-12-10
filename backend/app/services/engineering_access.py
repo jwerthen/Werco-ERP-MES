@@ -3,10 +3,11 @@
 Admin grants "Engineering" to a user on top of the user's role (``PUT
 /users/{user_id}/engineering-authorization``). The grant only ever ADDS: it widens a fixed
 list of engineering write gates (part revision, the ECO writes, document upload / new document
-revision) and nothing else. Hank's ``attach_document`` is NOT widened: it attaches a document to a
-work order, the same verb as ``POST /documents/{id}/attach-work-order``, which stays role-only. In particular it does NOT widen
-document visibility -- ``document_access.RESTRICTED_DOCUMENT_ROLES`` stays role-based, so a
-granted Operator can upload a document but still cannot open a ``restricted`` one.
+revision, and attaching a document to a work order -- ``POST /documents/{id}/attach-work-order``
+and Hank's ``attach_document``, the same verb through two doors, owner decision 2026-12-10) and
+nothing else. In particular it does NOT widen document visibility --
+``document_access.RESTRICTED_DOCUMENT_ROLES`` stays role-based, so a granted Operator can upload a
+document but still cannot open a ``restricted`` one.
 
 The rule exists once, here:
 
@@ -21,9 +22,9 @@ The rule exists once, here:
   - an ECO's own requester, passing only by the grant, may not approve it, nor be named its
     approver (independent review, AS9100D 8.3.6 / 8.5.6); a grant-only caller may reject an ECO
     only while holding a pending approval on it;
-  - a fresh document upload by a grant-only caller may not link a work order or a vendor
-    (production-record linking stays with the document-control roles; a new revision keeps its
-    predecessor's links).
+  - a fresh document upload by a grant-only caller may not link a vendor (supplier-record linking
+    stays with the document-control roles; a new revision keeps its predecessor's links). Linking a
+    work order is allowed (owner decision 2026-12-10).
 
 * :func:`can_engineer` -- the role path for :data:`ENGINEERING_ROLES` OR the grant: the in-body
   form of the ECO / part-revision gate. It has no production caller today; it is NOT a broader

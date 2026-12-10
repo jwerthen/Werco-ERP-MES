@@ -20,7 +20,7 @@ import { WorkOrderBlocker, WorkOrderBlockerCategory, WorkOrderBlockerSeverity } 
 import { useWebSocket } from '../hooks/useWebSocket';
 import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
-import { canPublishDocuments } from '../utils/recordWriteAccess';
+import { canAttachDocumentsToWorkOrder, canPublishDocuments } from '../utils/recordWriteAccess';
 import { hasPermission, userCanReleaseWorkOrders } from '../utils/permissions';
 import { customerPoDashboardUrl } from '../utils/customerPurchaseOrders';
 import CustomerPOAutocomplete from '../components/workorders/CustomerPOAutocomplete';
@@ -669,7 +669,10 @@ export default function WorkOrderDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  // Laser-nest PDF attach keeps the document-control roles (its own route gate).
   const canPublish = canPublishDocuments(user);
+  // Upload-to / attach-to this work order also opens to the per-user Engineering grant.
+  const canAttachWorkOrderPdf = canAttachDocumentsToWorkOrder(user);
   const { showToast } = useToast();
   const isAdminView = user?.role === 'admin' || !!user?.is_superuser;
   // Soft-deleting a WO is admin/manager (plus superuser) — the backend widened
@@ -2139,7 +2142,7 @@ export default function WorkOrderDetail() {
 
   const handleUploadWorkOrderPdf = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canPublish || !workOrder || !documentUploadFile) return;
+    if (!canAttachWorkOrderPdf || !workOrder || !documentUploadFile) return;
 
     const isPdfFile =
       documentUploadFile.type === 'application/pdf' || documentUploadFile.name.toLowerCase().endsWith('.pdf');
@@ -2171,7 +2174,7 @@ export default function WorkOrderDetail() {
 
   const handleAttachExistingPdf = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canPublish || !workOrder || !attachDocumentId) return;
+    if (!canAttachWorkOrderPdf || !workOrder || !attachDocumentId) return;
 
     setDocumentBusy(true);
     setDocumentError('');
@@ -3692,7 +3695,7 @@ export default function WorkOrderDetail() {
           </div>
         )}
 
-        <div className={`grid grid-cols-1 gap-4 ${canPublish ? 'xl:grid-cols-[minmax(0,1fr)_320px]' : ''}`}>
+        <div className={`grid grid-cols-1 gap-4 ${canAttachWorkOrderPdf ? 'xl:grid-cols-[minmax(0,1fr)_320px]' : ''}`}>
           <div className="min-w-0 self-start rounded-lg border border-fd-line bg-slate-900/40 overflow-hidden">
             <div className="border-b border-fd-line px-4 py-3">
               <h3 className="text-sm font-semibold text-white">Attached PDFs</h3>
@@ -3747,7 +3750,7 @@ export default function WorkOrderDetail() {
             </div>
           </div>
 
-          {canPublish && (
+          {canAttachWorkOrderPdf && (
             <div className="min-w-0 space-y-4">
               <form
                 onSubmit={handleUploadWorkOrderPdf}

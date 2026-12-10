@@ -44,11 +44,18 @@ export const canEngineer = (actor: Actor): boolean =>
 
 /**
  * Uploading a document or a new document revision (POST /documents/upload, which the backend
- * widens with `require_role_or_engineering`). The other document verbs — delete, access level,
- * attaching a document to a work order — stay role-only (`canPublishDocuments` / `canDeleteDocuments`
- * / `canManageDocumentAccess`), and the grant never widens which documents a person can SEE.
+ * widens with `require_role_or_engineering`). A grant-only caller may set `work_order_id` on the
+ * upload but not `vendor_id` (the server answers 403). The other document verbs — delete, access
+ * level, vendor linking — stay role-only (`canPublishDocuments` / `canDeleteDocuments` /
+ * `canManageDocumentAccess`), and the grant never widens which documents a person can SEE.
  */
 export const canUploadDocuments = (actor: Actor): boolean => canPublishDocuments(actor) || hasEngineeringGrant(actor);
+/**
+ * Attaching a document to a work order — POST /documents/{id}/attach-work-order, an upload that
+ * carries `work_order_id`, and Hank's `attach_document`. Admin / Manager / Quality, or the
+ * Engineering grant (owner decision 2026-12-10). Laser-nest PDF attach stays on its own gate.
+ */
+export const canAttachDocumentsToWorkOrder = (actor: Actor): boolean => canUploadDocuments(actor);
 export const canDeleteDocuments = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager']);
 // Document access levels (POST /documents/{id}/access-level) and the access review
 // (GET /documents/access-review) are Admin / Quality. Manager publishes documents but does not

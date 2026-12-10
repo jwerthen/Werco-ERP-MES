@@ -5533,7 +5533,8 @@ environment variable or deployment configuration change is needed.
 >
 > **Since migration `140` the gate is `require_role_or_engineering([ADMIN, MANAGER])`**: a user of any
 > other role passes too when they hold the [Engineering grant](#users-admin), signed in to the app as
-> themselves. That user's API token never carries the grant (**403**), whatever its scope.
+> themselves. That user's API token never carries the grant (**403**), whatever its scope. A **full**
+> API token bound to an Admin / Manager may change a part's revision (owner decision 2026-12-10).
 >
 > Body (JSON):
 >
@@ -10368,8 +10369,8 @@ new financial approval workflow; automatic work-order completion keeps its exist
 | GET | `/documents/{id}` | Read document metadata | Yes |
 | GET | `/documents/{id}/revisions` | Read retained revision history | Yes |
 | GET | `/documents/{id}/download` | Download the tenant document | Yes |
-| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (upload / new revision only; the grant never widens which documents the caller may open, and a grant-only caller's **fresh** upload may not set `work_order_id` / `vendor_id` — **403**; a revision keeps its predecessor's links) |
-| POST | `/documents/{id}/attach-work-order` | Body `{"work_order_id": id}`; attach an unlinked PDF. Raises it (and its revisions) to `export_controlled` when the work order's customer is export-controlled | Admin / Manager / Quality |
+| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (the grant never widens which documents the caller may open; a grant-only caller's **fresh** upload may set `work_order_id` — owner decision 2026-12-10 — but not `vendor_id`, **403**; a revision keeps its predecessor's links) |
+| POST | `/documents/{id}/attach-work-order` | Body `{"work_order_id": id}`; attach an unlinked PDF. Raises it (and its revisions) to `export_controlled` when the work order's customer is export-controlled | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (owner decision 2026-12-10; never through an API token) |
 | POST | `/documents/{id}/access-level` | Body `{"access_level", "reason"}`; change who may open the document and every revision in its history. Refuses any API token **403**; not an MCP tool | Admin / Quality |
 | DELETE | `/documents/{id}` | Delete a document only when no retention reference protects it | Admin / Manager |
 
@@ -11534,7 +11535,8 @@ the public paths are `/eco/eco/…`.
 > (**400** `No pending approval found for this user` otherwise). A caller who passes **only** by the
 > grant is also refused **403**, before any write, when they approve an ECO they requested, name the
 > ECO's requester as an approver (`POST /eco/eco/{id}/approvals`), or reject an ECO on which they hold
-> no pending approval (independent review). Admin / Manager are unchanged on all three.
+> no pending approval (independent review). Admin / Manager are unchanged on all three: an Admin /
+> Manager may still approve an ECO they requested (owner decision 2026-12-10).
 >
 > **ECO numbers are per company** (migration `139`). `POST /eco/eco/` mints `ECO-YYYYMMDD-NNN` from
 > the active company's own ECOs only, and `eco_number` is unique per company
@@ -15184,7 +15186,7 @@ There is no delete endpoint.
 | DELETE | `/users/{user_id}/floor-pin` | Clear the user's floor PIN and any PIN lock → the user record. Idempotent | Admin; a Manager for Operator / Supervisor / Shipping / Viewer accounts only. Signed in (any API token **403**; not an MCP tool) |
 | POST | `/users/{user_id}/floor-pin/unlock` | Lift a floor-PIN lock early (every lock also expires on its own) and reset the wrong-PIN count, keeping the PIN → the user record. Idempotent | Admin; a Manager for Operator / Supervisor / Shipping / Viewer accounts only. Signed in (any API token **403**; not an MCP tool) |
 | PUT | `/users/{id}/export-authorization` | Body `{"export_authorized": bool, "reason"}`; grant or revoke the only thing that opens an `export_controlled` document. Refuses any API token **403**; not an MCP tool | Admin |
-| PUT | `/users/{id}/engineering-authorization` | Body `{"engineering_authorized": bool, "reason"}`; grant or revoke the per-user Engineering grant (part revisions, ECO writes, document upload, on top of the role). Refuses any API token **403**; not an MCP tool. See below | Admin |
+| PUT | `/users/{id}/engineering-authorization` | Body `{"engineering_authorized": bool, "reason"}`; grant or revoke the per-user Engineering grant (part revisions, ECO writes, document upload, attaching a document to a work order, on top of the role). Refuses any API token **403**; not an MCP tool. See below | Admin |
 | GET | `/users/mention-search` | People to @mention in a comment: active members of the active company by name, `{id, display_name}` only (never email, role or phone). Documented under [Comments and watchers](#comments-and-watchers) | Any signed-in member of the company (a read-only API token is **403**: `Users` tag) |
 
 > **User writes are Admin-only; the list read is Admin / Manager.** `GET /users/` (and
@@ -15271,11 +15273,16 @@ There is no delete endpoint.
 >   `/approve`, `/reject`, `/implement`, `/complete`, `POST /eco/eco/{id}/approvals`,
 >   `POST /eco/eco/{id}/tasks`, `PUT /eco/eco/{id}/tasks/{task_id}` (otherwise Admin / Manager;
 >   approve / reject still act only on the caller's own pending approval);
-> - `POST /documents/upload`, including a new document revision (otherwise Admin / Manager / Quality).
+> - `POST /documents/upload`, including a new document revision (otherwise Admin / Manager / Quality);
+>   a grant-only caller's fresh upload may set `work_order_id` but not `vendor_id` (**403**);
+> - attaching a document to a work order (owner decision 2026-12-10):
+>   `POST /documents/{id}/attach-work-order` and Hank's `attach_document` task, the same verb through
+>   two doors that agree for every caller (otherwise Admin / Manager / Quality).
 >
 > It does **not** widen which documents the user may open (a granted Operator still cannot open a
-> `restricted` document), attaching a document to a work order (nor Hank's `attach_document` task),
-> a document's access level, document delete, laser nest replace, or routing / BOM edits.
+> `restricted` document), linking a vendor on upload, a document's access level, document delete,
+> laser nest replace, or routing / BOM edits. An Admin / Manager may still approve an ECO they
+> requested (owner decision 2026-12-10); the independent-review limits bind only a grant-only caller.
 >
 > The grant counts only for a **person signed in to the app in their own company**
 > (`app/services/engineering_access.has_engineering_grant`, read from the user row on every request):
@@ -16079,7 +16086,7 @@ authority as its eventual action:
 | --- | --- | --- |
 | `repeat_job` | `source_work_order_id`, positive `quantity_ordered`, optional `due_date` | Admin/Manager/Supervisor plus effective `work_orders:view` and `work_orders:create`; creates a **draft** through the existing duplicate service |
 | `draft_purchase_order` | `vendor_id`, 1–50 `lines` with `part_id`, positive `quantity_ordered`, nonnegative `unit_price`; optional PO dates/address/method/notes and line date/notes; source imports additionally require the source/version, printed number, line indices and stocking units described above | Admin/Manager/Supervisor plus effective `purchasing:view` and `purchasing:create`; normally creates a **draft**. A reviewed existing-document import can record **sent** for Receiving with Admin/Manager and `purchasing:approve`; never emails a vendor or receives material |
-| `attach_document` | `document_id`, `work_order_id` | Admin/Manager/Quality plus effective `work_orders:view`; links an existing PDF using the document workflow, without approving its contents. A document the user may not open is **404**; from Hank chat an `export_controlled` one is too. Execution raises the document to `export_controlled` when the work order's customer is export-controlled (Documents → "Restricted and export-controlled documents") |
+| `attach_document` | `document_id`, `work_order_id` | Admin/Manager/Quality — or any role with the [Engineering grant](#users-admin), in the person's own session (owner decision 2026-12-10; the same rule as `POST /documents/{id}/attach-work-order`, rechecked at execute; never an API token) — plus effective `work_orders:view`; links an existing PDF using the document workflow, without approving its contents. A document the user may not open is **404**; from Hank chat an `export_controlled` one is too. Execution raises the document to `export_controlled` when the work order's customer is export-controlled (Documents → "Restricted and export-controlled documents") |
 | `receive_delivery` | `purchase_order_id`, 1–50 receipt lines; each requires `po_line_id`, positive actual `quantity_received` and explicit `requires_inspection`; optional lot/heat/serial/certificate/location/over-receipt details. Company stock only: the line takes no `ownership` / owner fields and refuses unknown keys | Admin/Manager/Supervisor plus `receiving:view` + `receiving:create`; canonical atomic delivery/stock posting, with no automatic printing |
 | `report_production` | `operation_id`, nonnegative good/scrap deltas (at least one positive), scrap reason/code when reporting scrap; optional NCR details and reasoned hold | Admin/Manager/Supervisor/Operator/Quality plus `work_orders:view` + `work_orders:complete`; caller must have an open clock on the operation; no implicit job/operation completion. A standing API token may report good only: a scrap delta is refused **403** in the preview, so at preparation (no task saved) and again at execution (the task stays `awaiting_review`, nothing written) — owner decision 2026-11-07, only a person declares scrap |
 | `draft_shipment` | `work_order_id`, positive `quantity_shipped`, optional destination/carrier/package details; `cert_of_conformance` must be false | Admin/Manager/Supervisor/Shipping plus `shipping:view` + `shipping:create` + `work_orders:view`; reserves available completed units in a pending shipment, without dispatch/CoC/carrier purchase |

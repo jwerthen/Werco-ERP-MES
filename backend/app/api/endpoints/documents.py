@@ -78,8 +78,8 @@ DOCUMENT_WRITE_ROLES = [UserRole.ADMIN, UserRole.MANAGER, UserRole.QUALITY]
 # (AS9100D 7.5.3.1 / 7.5.3.2): Quality owns document control, the Admin owns access.
 DOCUMENT_ACCESS_ROLES = [UserRole.ADMIN, UserRole.QUALITY]
 GRANT_UPLOAD_LINK_DETAIL = (
-    "Engineering authorization lets you upload a document, not link it to a work order or a vendor. "
-    "Ask Quality, a Manager or an Admin to link it."
+    "Engineering authorization lets you upload a document and link it to a work order, not to a vendor. "
+    "Ask Quality, a Manager or an Admin to link it to the vendor."
 )
 
 UPLOAD_DIR = resolve_upload_dir()
@@ -713,15 +713,12 @@ async def upload_document(
     (``access_level_requested`` / ``access_level_raised`` / ``access_level_raised_because``).
     A predecessor the caller may not open is the same 404 as a missing one.
     """
-    # A caller who passes only by the Engineering grant may not link a work order or a vendor on a
-    # FRESH upload: production-record linking stays with the document-control roles, as it does at
-    # ``POST /documents/{id}/attach-work-order``. A new revision must keep its predecessor's links
-    # (``prepare_document_upload`` refuses 422 otherwise), so inherited links are allowed.
-    if (
-        not previous_revision_id
-        and ((work_order_id or 0) > 0 or (vendor_id or 0) > 0)
-        and passes_only_by_grant(current_user, DOCUMENT_WRITE_ROLES)
-    ):
+    # A caller who passes only by the Engineering grant may link a work order on a fresh upload (owner
+    # decision 2026-12-10, the same verb as ``POST /documents/{id}/attach-work-order``, which the grant
+    # also widens) but not a vendor: supplier-record linking stays with the document-control roles. A
+    # new revision must keep its predecessor's links (``prepare_document_upload`` refuses 422
+    # otherwise), so an inherited vendor link is allowed.
+    if not previous_revision_id and (vendor_id or 0) > 0 and passes_only_by_grant(current_user, DOCUMENT_WRITE_ROLES):
         raise HTTPException(status_code=403, detail=GRANT_UPLOAD_LINK_DETAIL)
     requested_access_level = _access_level_or_422(access_level)
     # Every validation, the chain lock, the stored level and the document number: the ONE
@@ -917,13 +914,16 @@ def attach_document_to_work_order(
     document_id: int,
     payload: WorkOrderDocumentAttachRequest,
     db: Session = Depends(get_db),
-    # Deliberately role-only (no Engineering grant): linking a production record, not engineering.
-    current_user: User = Depends(require_role(DOCUMENT_WRITE_ROLES)),
+    # + the per-user Engineering grant (owner decision 2026-12-10): attaching a drawing to a work
+    # order is engineering work. Hank's ``attach_document`` (the same verb) is widened identically.
+    current_user: User = Depends(require_role_or_engineering(DOCUMENT_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
     """Attach an unlinked PDF to a live tenant work order; existing history stays bound.
 
+    Admin / Manager / Quality, or a person holding the per-user Engineering grant in their own
+    session (never an API token).
     A document the caller may not open is the same 404 as a missing one, before any other check.
     When the work order's customer is export-controlled the document is raised to
     ``export_controlled`` (one ``ACCESS_LEVEL_CHANGE`` audit row, reason "work order customer is

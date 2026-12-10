@@ -4,8 +4,9 @@ The grant itself (the ``PUT /users/{id}/engineering-authorization`` verb, deacti
 in ``test_engineering_authorization_verb.py`` and the predicate in ``tests/test_engineering_access.py``.
 This file drives the real routes:
 
-* **Every widened route** -- the part revision door, all ten ECO writes, document upload and a new
-  document revision through upload's ``previous_revision_id``: a Supervisor / Quality / Operator /
+* **Every widened route** -- the part revision door, all ten ECO writes, document upload, a new
+  document revision through upload's ``previous_revision_id``, and attaching a document to a work
+  order (owner decision 2026-12-10): a Supervisor / Quality / Operator /
   Viewer without the grant is refused 403 exactly as before (Quality keeps the upload it already
   had), the same roles WITH the grant pass, and Admin / Manager / Platform Admin are unchanged.
 * **Credentials that never carry the grant**: a granted Operator's full-scope API token, a
@@ -13,10 +14,11 @@ This file drives the real routes:
   another company are all refused on every widened route.
 * **Read at check time**: one JWT passes while the grant is held and is refused 403 the moment
   it is revoked -- the grant is never copied into a token.
-* **Left alone**: ``POST /documents/{id}/access-level``, ``POST /documents/{id}/attach-work-order``,
-  ``DELETE /documents/{id}`` and Hank's ``attach_document`` (the same verb as attach-work-order
-  through another door) still refuse a granted Supervisor / Operator, and Hank agrees with the
-  route for every persona.
+* **Left alone**: ``POST /documents/{id}/access-level`` and ``DELETE /documents/{id}`` still refuse
+  a granted Supervisor / Operator, and a grant-only caller still cannot link a vendor on upload.
+* **Hank agrees with the route**: Hank's ``attach_document`` (the same verb as attach-work-order
+  through another door) answers exactly as ``POST /documents/{id}/attach-work-order`` for every
+  persona, a granted user's API token included.
 * **Visibility is not widened**: a granted Operator / Viewer / Shipping user still cannot open,
   list, or revise a ``restricted`` document.
 
@@ -302,6 +304,14 @@ def _document_new_revision(client, db, files, headers, actor):
     return _upload(client, headers, previous_revision_id=predecessor.id, revision="B", revision_notes="Edge break")
 
 
+def _document_attach_work_order(client, db, files, headers, actor):
+    document = _document(db, files)
+    work_order, _ = make_wo_with_operation(db, work_center=make_work_center(db))
+    return client.post(
+        f"{API}/documents/{document.id}/attach-work-order", headers=headers, json={"work_order_id": work_order.id}
+    )
+
+
 WIDENED_ROUTES: List[WidenedRoute] = [
     WidenedRoute("part_revision_door", _revision_door),
     WidenedRoute("eco_create", _eco_create),
@@ -316,6 +326,7 @@ WIDENED_ROUTES: List[WidenedRoute] = [
     WidenedRoute("eco_update_task", _eco_update_task),
     WidenedRoute("document_upload", _document_upload, quality_has_role=True),
     WidenedRoute("document_new_revision", _document_new_revision, quality_has_role=True),
+    WidenedRoute("document_attach_work_order", _document_attach_work_order, quality_has_role=True),
 ]
 ROUTE_IDS = [route.name for route in WIDENED_ROUTES]
 
@@ -354,6 +365,7 @@ def test_the_route_list_is_every_route_wired_to_the_widened_gate():
         ("POST", "/api/v1/eco/eco/{eco_id}/tasks"),
         ("PUT", "/api/v1/eco/eco/{eco_id}/tasks/{task_id}"),
         ("POST", "/api/v1/documents/upload"),
+        ("POST", "/api/v1/documents/{document_id}/attach-work-order"),
     }
 
 
@@ -503,10 +515,9 @@ def _work_order(db: Session):
 
 class TestLeftAloneRoutes:
     @pytest.mark.parametrize("persona", ["granted_supervisor", "granted_operator"])
-    def test_access_level_attach_and_delete_stay_role_only(self, client, db_session, files, people, persona):
+    def test_access_level_and_delete_stay_role_only(self, client, db_session, files, people, persona):
         headers = user_headers(people[persona])
         document = _document(db_session, files)
-        work_order = _work_order(db_session)
 
         access = client.post(
             f"{API}/documents/{document.id}/access-level",
@@ -514,12 +525,6 @@ class TestLeftAloneRoutes:
             json={"access_level": "restricted", "reason": "Customer proprietary"},
         )
         assert access.status_code == 403, access.text
-        attach = client.post(
-            f"{API}/documents/{document.id}/attach-work-order",
-            headers=headers,
-            json={"work_order_id": work_order.id},
-        )
-        assert attach.status_code == 403, attach.text
         delete = client.delete(f"{API}/documents/{document.id}", headers=headers)
         assert delete.status_code == 403, delete.text
 
@@ -527,7 +532,6 @@ class TestLeftAloneRoutes:
         stored = db_session.get(Document, document.id)
         assert stored is not None  # not deleted
         assert stored.access_level == "standard"
-        assert stored.work_order_id is None
 
 
 def _hank_attach(client: TestClient, headers: dict, document_id: int, work_order_id: int):
@@ -544,7 +548,7 @@ def _hank_attach(client: TestClient, headers: dict, document_id: int, work_order
 
 
 class TestHankAttachAgreesWithAttachWorkOrder:
-    """Hank ``attach_document`` is ``attach-work-order`` through another door: both stay role-only."""
+    """Hank ``attach_document`` is ``attach-work-order`` through another door: both take the grant."""
 
     @pytest.mark.parametrize(
         "persona, allowed",
@@ -554,13 +558,20 @@ class TestHankAttachAgreesWithAttachWorkOrder:
             ("quality", True),
             ("granted_quality", True),
             ("supervisor", False),
-            ("granted_supervisor", False),
+            ("granted_supervisor", True),
             ("operator", False),
-            ("granted_operator", False),
+            ("granted_operator", True),
+            ("viewer", False),
+            ("granted_viewer", True),
+            ("granted_operator_api_token", False),
         ],
     )
     def test_both_doors_answer_the_same(self, client, db_session, files, people, persona, allowed):
-        headers = user_headers(people[persona])
+        if persona.endswith("_api_token"):
+            persona = persona.removesuffix("_api_token")
+            headers = _api_token(client, people, persona)
+        else:
+            headers = user_headers(people[persona])
         work_order = _work_order(db_session)
 
         hank_document = _document(db_session, files)
@@ -583,10 +594,52 @@ class TestHankAttachAgreesWithAttachWorkOrder:
             assert db_session.query(HankTask).filter(HankTask.owner_id == people[persona].id).count() == 0
             assert db_session.get(Document, route_document.id).work_order_id is None
 
-    def test_hank_does_not_offer_attach_document_to_a_grantee(self, client, db_session, people):
-        response = client.get(f"{API}/hank/capabilities", headers=user_headers(people["granted_supervisor"]))
+    def test_hank_offers_attach_document_to_a_grantee_only(self, client, db_session, people):
+        granted = client.get(f"{API}/hank/capabilities", headers=user_headers(people["granted_supervisor"]))
+        assert granted.status_code == 200, granted.text
+        assert "attach_document" in granted.json()["allowed_kinds"]
+        plain = client.get(f"{API}/hank/capabilities", headers=user_headers(people["supervisor"]))
+        assert plain.status_code == 200, plain.text
+        assert "attach_document" not in plain.json()["allowed_kinds"]
+
+    def test_hank_never_offers_attach_document_to_a_grantees_api_token(self, client, db_session, people):
+        token = _api_token(client, people, "granted_operator")
+        response = client.get(f"{API}/hank/capabilities", headers=token)
         assert response.status_code == 200, response.text
         assert "attach_document" not in response.json()["allowed_kinds"]
+
+    @staticmethod
+    def _execute(client: TestClient, headers: dict, task: dict):
+        return client.post(
+            f"{API}/hank/tasks/{task['id']}/execute",
+            headers=headers,
+            json={"expected_company_id": 1, "expected_version": task["version"]},
+        )
+
+    def test_a_grantee_executes_the_attach(self, client, db_session, files, people):
+        headers = user_headers(people["granted_operator"])
+        document = _document(db_session, files)
+        work_order = _work_order(db_session)
+        prepared = _hank_attach(client, headers, document.id, work_order.id)
+        assert prepared.status_code == 200, prepared.text
+        executed = self._execute(client, headers, prepared.json())
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+        db_session.expire_all()
+        assert db_session.get(Document, document.id).work_order_id == work_order.id
+
+    def test_a_grant_revoked_between_prepare_and_execute_refuses_execute(self, client, db_session, files, people):
+        grantee = people["granted_supervisor"]
+        headers = user_headers(grantee)
+        document = _document(db_session, files)
+        prepared = _hank_attach(client, headers, document.id, _work_order(db_session).id)
+        assert prepared.status_code == 200, prepared.text
+        grantee.engineering_authorized = False
+        db_session.commit()
+        executed = self._execute(client, headers, prepared.json())
+        assert executed.status_code == 403, executed.text
+        db_session.expire_all()
+        assert db_session.get(Document, document.id).work_order_id is None
 
 
 # --------------------------------------------------------------------------- limits the grant carries
@@ -685,19 +738,41 @@ def _vendor(db: Session) -> Vendor:
     return vendor
 
 
-class TestGrantUploadDoesNotLinkProductionRecords:
-    """A fresh upload by a grant-only caller links no work order or vendor; a revision keeps its links."""
+class TestGrantUploadDoesNotLinkVendors:
+    """A fresh upload by a grant-only caller may link a work order (owner decision 2026-12-10) but no
+    vendor; a revision keeps its links."""
 
     @pytest.mark.parametrize("persona", ["granted_supervisor", "granted_operator", "granted_viewer"])
-    @pytest.mark.parametrize("link", ["work_order_id", "vendor_id"])
-    def test_a_grantee_cannot_link_on_a_fresh_upload(self, client, db_session, files, people, persona, link):
-        target = _work_order(db_session) if link == "work_order_id" else _vendor(db_session)
+    def test_a_grantee_cannot_link_a_vendor_on_a_fresh_upload(self, client, db_session, files, people, persona):
+        vendor = _vendor(db_session)
         before = db_session.query(Document).count()
-        response = _upload(client, user_headers(people[persona]), **{link: target.id})
+        response = _upload(client, user_headers(people[persona]), vendor_id=vendor.id)
         assert response.status_code == 403, response.text
-        assert "work order or a vendor" in response.json()["detail"]
+        assert response.json()["detail"] == documents_router.GRANT_UPLOAD_LINK_DETAIL
+        assert "not to a vendor" in response.json()["detail"]
         db_session.expire_all()
         assert db_session.query(Document).count() == before
+
+    @pytest.mark.parametrize("persona", ["granted_supervisor", "granted_operator", "granted_viewer"])
+    def test_a_grantee_links_a_work_order_on_a_fresh_upload(self, client, db_session, files, people, persona):
+        work_order = _work_order(db_session)
+        response = _upload(client, user_headers(people[persona]), work_order_id=work_order.id)
+        assert response.status_code == 200, response.text
+        assert response.json()["work_order_id"] == work_order.id
+
+    @pytest.mark.parametrize("persona", ["supervisor", "operator", "viewer"])
+    def test_without_the_grant_a_work_order_upload_is_still_refused(self, client, db_session, files, people, persona):
+        work_order = _work_order(db_session)
+        response = _upload(client, user_headers(people[persona]), work_order_id=work_order.id)
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == INSUFFICIENT
+
+    def test_a_grantees_api_token_cannot_upload_to_a_work_order(self, client, db_session, files, people):
+        work_order = _work_order(db_session)
+        token = _api_token(client, people, "granted_operator")
+        response = _upload(client, token, work_order_id=work_order.id)
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == INSUFFICIENT
 
     @pytest.mark.parametrize("persona", ["quality", "granted_quality", "manager"])
     @pytest.mark.parametrize("link", ["work_order_id", "vendor_id"])

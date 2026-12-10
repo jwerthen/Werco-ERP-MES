@@ -8,6 +8,7 @@ import {
   canExportRecords,
   canEngineer,
   canUploadDocuments,
+  canAttachDocumentsToWorkOrder,
   canManageDocumentAccess,
   hasEngineeringGrant,
 } from './recordWriteAccess';
@@ -88,5 +89,16 @@ describe('Engineering authorization (per-user grant)', () => {
       expect(canUploadDocuments({ role })).toBe(true);
     for (const role of ['supervisor', 'operator', 'shipping', 'viewer'] as const)
       expect(canUploadDocuments({ role })).toBe(false);
+  });
+
+  it('attaching a document to a work order opens to the grant (owner decision 2026-12-10)', () => {
+    for (const role of ['supervisor', 'operator', 'shipping', 'viewer'] as const) {
+      expect(canAttachDocumentsToWorkOrder({ role })).toBe(false);
+      expect(canAttachDocumentsToWorkOrder({ role, engineering_authorized: true })).toBe(true);
+      expect(canAttachDocumentsToWorkOrder({ role, engineering_authorized: true, is_active: false })).toBe(false);
+    }
+    for (const role of ['admin', 'manager', 'platform_admin', 'quality'] as const)
+      expect(canAttachDocumentsToWorkOrder({ role })).toBe(true);
+    expect(canAttachDocumentsToWorkOrder(null)).toBe(false);
   });
 });

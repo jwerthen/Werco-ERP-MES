@@ -365,7 +365,7 @@ route's own fences still do):
 | **Moving a PM schedule's next due date** — `PUT /maintenance/schedules/{schedule_id}` with `next_due_date` (the MCP tool `update_schedule`), including while the schedule has an open work order. The date also moves through the PM import's commit (`POST /maintenance/schedules/import/commit`, the MCP tool `commit_pm_schedule_import`, already open to tokens: see [Maintenance](#maintenance-pm-schedules-maintenance-work-orders-event-log)) and through the roll-forward when `POST /maintenance/work-orders/{wo_id}/complete` (the MCP tool `preventive_maintenance_complete_work_order`) completes a work order carrying a `schedule_id` | Any credential of a user holding Admin / Manager / Supervisor (completion also Operator), a **full** API token included; read-only and AI-external tokens are refused by their own gates (the read-only gate, and for an AI-external token also the AI-egress gate). A token's only refusals on these routes are the checklist rows above: taking steps off a schedule whose open work order has no checklist snapshot (on the import, a row error), and completing with checklist items unticked. The direct edit's `maintenance_schedule` UPDATE row is best-effort (as is the completion roll-forward's; the import's is required) and carries `extra_data.credential` under a token | Owner decision 2026-11-20: a full API token may move a PM schedule's `next_due_date`; read-only and AI-external tokens are refused by their own gates (the read-only gate, and for an AI-external token also the AI-egress gate); the write is attributed to the token's bound user with `extra_data.credential` |
 | **Filing a maintenance log entry** — `POST /maintenance/log` (the MCP tool `create_log`): an `inspection`, `repair`, `part_replacement`, `observation` or `note`, on a machine or asset or against a maintenance work order (open or finished) | Any credential of a user holding Admin / Manager / Supervisor / Operator, a **full** API token included, and an MCP agent on a person's own JWT (`create_log` stays a tool); read-only and AI-external tokens are refused by their own gates. The entry's `performed_by` is the credential's user. **A token's entry says so on the record itself** (migration `133`): `maintenance_logs.api_token_id` is set, every log read serves `filed_via_api_token: true`, and the Maintenance timeline tags it *via API token*; its audit row also carries `extra_data.credential` (the only token record for an entry filed before `133`). An agent's entry on a person's JWT carries no marker and is attributed to that person. The `maintenance_log` CREATE audit row is **required** evidence (**503**, nothing saved). What any caller cannot do through it is fixed by the route: `started` and `completed` entries are the work order's Start / Complete verbs' own (**422**), and an entry on a work order is filed under that work order's machine or asset (**409** otherwise) | Owner decision 2026-11-20 for standing API tokens. **The MCP-agent-on-a-person's-JWT half was not separately put to the owner** (to be confirmed with them): it follows from `create_log` remaining a tool. Note the contrast with work-order comments, which every API token is refused (`API_TOKEN_COMMENT_WRITE`), and with comments and Hank's `add_note`, which the MCP door refuses to an agent on any credential (owner decision 2026-11-16: a comment is a person's own words); maintenance log entries are decided the other way on both counts. See [Maintenance](#maintenance-pm-schedules-maintenance-work-orders-event-log) |
 | **Building a DRAFT work order's routing, and moving a step between machines** — `POST /work-orders/{id}/operations` and every `PUT /work-orders/operations/{id}` edit on a **DRAFT** work order; on any work order, a `PUT /work-orders/operations/{id}` whose only routing change is `work_center_id` (the dispatch board and scheduling move work this way), and `POST /work-orders/{id}/operations/move-work-center`, its bulk twin (several steps to one work center at once) | Any credential of a user holding Admin / Manager / Supervisor, a standing **API token** included (the MCP tools `add_operation` — DRAFT work orders only — `work_orders_update_operation` and `move_operations_to_work_center`); no reason is asked for. The `PUT`'s own count, scrap and status rules (rows above) still apply | Owner decision 2026-11-25: the plan is still being built on a DRAFT (`create_work_order` + `add_operation` is the agent path), and dispatch-board / scheduling work-center moves stay reason-free |
-| **Changing a part's revision** — `POST /parts/{id}/revision` (the MCP tool `create_new_revision`; reason required, appends to the append-only `part_revisions` history, required audit) | Any credential of a user holding Admin / Manager, a **full** API token included; read-only and AI-external tokens are refused by their own gates. The required audit row carries the reason, and every audit row written under a token carries `extra_data.credential` | **Pending owner decision** (Unit Change Log PR 1, migration `139`): whether a standing API token may change a part's revision is not yet ruled on. This row states current behavior only; if the owner rules tokens out, the route gains a refusal and this row moves to the table above. See [Parts](#parts) |
+| **Changing a part's revision** — `POST /parts/{id}/revision` (the MCP tool `create_new_revision`; reason required, appends to the append-only `part_revisions` history, required audit) | Any credential of a user holding Admin / Manager, a **full** API token included; read-only and AI-external tokens are refused by their own gates. A person holding the [Engineering grant](#engineering-authorization) passes in their own session only — the grant never rides on an API token. The required audit row carries the reason, and every audit row written under a token carries `extra_data.credential` | Owner decision 2026-12-10: a **full** API token bound to an Admin / Manager may change a part's revision; read-only and AI-external tokens are refused by their own gates, and a token of a grant-only user is refused **403** (the grant is never a token's). The write is attributed to the token's bound user with `extra_data.credential`. (Until then it was a pending owner decision of Unit Change Log PR 1, migration `139`.) See [Parts](#parts) |
 
 ## Permission Matrix
 
@@ -1363,8 +1363,8 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > `manager`), the `parts:renumber` pattern, so the hidden control and the refused call agree. The read
 > companion `GET /parts/{id}/revisions` is open to any authenticated user of the company and writes
 > nothing. Neither route refuses an API token: a full token bound to Admin or Manager can change a
-> revision, and a read-only or AI-external token is refused by the read-only gate. Whether a full
-> token should keep that ability is a **pending owner decision** (see
+> revision, and a read-only or AI-external token is refused by the read-only gate. A full token
+> keeps that ability by **owner decision 2026-12-10** (see
 > [Credential policy for judgment writes](#credential-policy-for-judgment-writes)). See `docs/API.md` →
 > Parts → "Part revision history".
 
@@ -2837,7 +2837,8 @@ contract; they do not bypass tenant scoping or the read-only context fence.
 > ECO's **requester** as an approver (`POST /eco/eco/{id}/approvals`); and they may reject
 > (`/reject`) only while they hold a **pending approval** on that ECO. So a grantee can never create,
 > approve and implement a change alone. Admin / Manager keep the pre-`140` behavior on all three
-> (self-approval by an Admin / Manager is unchanged and remains an owner decision). The Engineering Changes page now
+> (**owner decision 2026-12-10**: an Admin / Manager may still approve an ECO they requested; the
+> independent-review limits bind only a caller who passes by the grant alone). The Engineering Changes page now
 > hides the write buttons from a user who is neither Admin / Manager nor granted (until `140` they
 > were shown to everyone and answered **403**).
 
@@ -2874,13 +2875,16 @@ order's relationship, so a foreign-tenant row is never shown.
 |------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
 | Read / download (API) — `standard` documents; see the access-level table below | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Manual upload / revision and immediate release (`POST /documents/upload`) | ✓ | ✓ | + Engineering | + Engineering | ✓ | + Engineering | + Engineering |
-| Attach an unlinked PDF to a work order | ✓ | ✓ | | | ✓ | | |
+| Attach an unlinked PDF to a work order (`POST /documents/{id}/attach-work-order`, Hank `attach_document`, or `work_order_id` on a fresh upload) | ✓ | ✓ | + Engineering | + Engineering | ✓ | + Engineering | + Engineering |
+| Link a vendor on a fresh upload (`vendor_id`) | ✓ | ✓ | | | ✓ | | |
 | Delete an unretained document | ✓ | ✓ | | | | | |
 | Change a document's access level (`POST /documents/{id}/access-level`; reason required; no API token) | ✓ | | | | ✓ | | |
 | Access review (`GET /documents/access-review`) | ✓ | | | | ✓ | | |
 
 "+ Engineering" = that role only with the per-user [Engineering grant](#engineering-authorization)
-(migration `140`). The grant widens **upload / new revision only**: attaching a PDF to a work order,
+(migration `140`). The grant widens **upload / new revision and attaching a document to a work
+order** (the latter by owner decision 2026-12-10, at all three doors: `attach-work-order`, Hank's
+`attach_document`, and `work_order_id` on a fresh upload). Linking a **vendor** on a fresh upload,
 delete and access level stay role-only, and the grant **never widens which documents a user may
 open** — a granted Operator can upload a document but still cannot open a `restricted` one.
 
@@ -3173,13 +3177,20 @@ same **403** `Insufficient permissions`):
   `POST /eco/eco/{id}/approvals`, `POST /eco/eco/{id}/tasks`, `PUT /eco/eco/{id}/tasks/{task_id}`.
   Approve still records only the caller's own pending approval, and a caller passing only by the
   grant may not approve an ECO they requested, name its requester as approver, or reject without a
-  pending approval of their own (403) — see [Engineering Change Orders](#engineering-change-orders-eco).
+  pending approval of their own (403). An Admin / Manager may still approve an ECO they requested
+  (owner decision 2026-12-10) — see [Engineering Change Orders](#engineering-change-orders-eco).
 - `POST /documents/upload` (Admin / Manager / Quality + Engineering), which is also the
   new-document-revision path (`previous_revision_id`) — see [Documents](#documents). A caller
-  passing only by the grant may not set `work_order_id` or `vendor_id` on a **fresh** upload
-  (**403** before anything is stored): linking a production record stays with the document-control
-  roles, as at `attach-work-order`. A new revision must keep its predecessor's links anyway, so a
-  grantee's revision of a linked document carries them. A grantee may set `access_level` on upload;
+  passing only by the grant may set `work_order_id` on a fresh upload (owner decision 2026-12-10)
+  but not `vendor_id` (**403** before anything is stored): supplier-record linking stays with the
+  document-control roles. A new revision must keep its predecessor's links anyway, so a grantee's
+  revision of a vendor-linked document carries them.
+- `POST /documents/{id}/attach-work-order` (Admin / Manager / Quality + Engineering; owner decision
+  2026-12-10) and Hank's `attach_document` task, the same verb through another door: `ACTION_ROLES`
+  stays Admin / Manager / Quality and `hank_task_service.ENGINEERING_GRANT_KINDS` adds the grant
+  through the same `has_engineering_grant` predicate, checked at prepare and again at execute, so
+  the two doors agree for every caller (a grant revoked between prepare and execute refuses the
+  execute **403**). A granted user's API token is refused at both doors. A grantee may set `access_level` on upload;
   the server only ever raises it, so they can store a document they then cannot open.
 
 **What it deliberately does not grant** (each gate stays role-only, with a comment in the code
@@ -3188,9 +3199,7 @@ saying why):
 - **Document visibility.** `document_access.RESTRICTED_DOCUMENT_ROLES` stays role-based and
   `export_controlled` still needs export authorization: a granted Operator can upload a document
   but cannot open a `restricted` one.
-- Attaching a document to a work order (`POST /documents/{id}/attach-work-order`) and Hank's
-  `attach_document` task, which is the same verb through another door (`ACTION_ROLES` stays Admin /
-  Manager / Quality, so the two doors agree): linking a production record, not engineering.
+- Linking a vendor on a fresh document upload (`vendor_id`): a supplier record, not engineering.
 - A document's access level and the access review (an access decision), and document delete.
 - Laser nest replace and the nest revision log (their own door and owner rulings).
 - Routing and BOM edits / release: widening them is a separate owner decision.
@@ -3213,7 +3222,7 @@ at check time, never copied into a JWT or a token). All four must hold, failing 
 
 `can_engineer` (same module) is the role path OR the grant, for a door with no route dependency.
 The browser mirrors it in `frontend/src/utils/recordWriteAccess.ts` (`canEngineer`,
-`canUploadDocuments`) from the `engineering_authorized` field on `/users/me` and the login
+`canUploadDocuments`, `canAttachDocumentsToWorkOrder`) from the `engineering_authorized` field on `/users/me` and the login
 response, so a hidden button and a refused call agree; the server gate is the enforcement.
 
 **Granting and revoking.** `PUT /users/{id}/engineering-authorization`, body
