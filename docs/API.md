@@ -5513,7 +5513,7 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
 | GET | `/parts/{id}/bom` | Get BOM for part | Yes |
-| POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager** |
+| POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
@@ -5530,6 +5530,10 @@ environment variable or deployment configuration change is needed.
 > before `139`, a Supervisor could also change the revision through `PUT /parts/{id}`.** That door
 > now refuses a changed revision (below), so changing a revision is **narrowed to Admin / Manager**.
 > See `docs/RBAC_PERMISSIONS.md` → Parts.
+>
+> **Since migration `140` the gate is `require_role_or_engineering([ADMIN, MANAGER])`**: a user of any
+> other role passes too when they hold the [Engineering grant](#users-admin), signed in to the app as
+> themselves. That user's API token never carries the grant (**403**), whatever its scope.
 >
 > Body (JSON):
 >
@@ -10364,7 +10368,7 @@ new financial approval workflow; automatic work-order completion keeps its exist
 | GET | `/documents/{id}` | Read document metadata | Yes |
 | GET | `/documents/{id}/revisions` | Read retained revision history | Yes |
 | GET | `/documents/{id}/download` | Download the tenant document | Yes |
-| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field | Admin / Manager / Quality |
+| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (upload / new revision only; the grant never widens which documents the caller may open, and a grant-only caller's **fresh** upload may not set `work_order_id` / `vendor_id` — **403**; a revision keeps its predecessor's links) |
 | POST | `/documents/{id}/attach-work-order` | Body `{"work_order_id": id}`; attach an unlinked PDF. Raises it (and its revisions) to `export_controlled` when the work order's customer is export-controlled | Admin / Manager / Quality |
 | POST | `/documents/{id}/access-level` | Body `{"access_level", "reason"}`; change who may open the document and every revision in its history. Refuses any API token **403**; not an MCP tool | Admin / Quality |
 | DELETE | `/documents/{id}` | Delete a document only when no retention reference protects it | Admin / Manager |
@@ -11505,23 +11509,32 @@ the public paths are `/eco/eco/…`.
 | GET | `/eco/eco/dashboard` | ECO dashboard aggregates (counts by type/priority, cycle time) | Yes |
 | GET | `/eco/eco/` | List ECOs | Yes |
 | GET | `/eco/eco/{id}` | Get an ECO | Yes |
-| POST | `/eco/eco/` | Create an ECO | Admin / Manager |
-| PUT | `/eco/eco/{id}` | Update an ECO. **400** on a completed, rejected or cancelled ECO. An edit that changes a stored value is saved only with its audit row (**503**, nothing saved, otherwise) | Admin / Manager |
-| POST | `/eco/eco/{id}/submit` | Submit a draft ECO for review | Admin / Manager |
-| POST | `/eco/eco/{id}/approve` | Record an approval decision | Admin / Manager |
-| POST | `/eco/eco/{id}/reject` | Reject an ECO | Admin / Manager |
-| POST | `/eco/eco/{id}/implement` | Start implementation of an approved ECO | Admin / Manager |
-| POST | `/eco/eco/{id}/complete` | Mark an ECO completed | Admin / Manager |
+| POST | `/eco/eco/` | Create an ECO | Admin / Manager + Engineering |
+| PUT | `/eco/eco/{id}` | Update an ECO. **400** on a completed, rejected or cancelled ECO. An edit that changes a stored value is saved only with its audit row (**503**, nothing saved, otherwise) | Admin / Manager + Engineering |
+| POST | `/eco/eco/{id}/submit` | Submit a draft ECO for review | Admin / Manager + Engineering |
+| POST | `/eco/eco/{id}/approve` | Record an approval decision | Admin / Manager + Engineering |
+| POST | `/eco/eco/{id}/reject` | Reject an ECO | Admin / Manager + Engineering |
+| POST | `/eco/eco/{id}/implement` | Start implementation of an approved ECO | Admin / Manager + Engineering |
+| POST | `/eco/eco/{id}/complete` | Mark an ECO completed | Admin / Manager + Engineering |
 | GET | `/eco/eco/{id}/approvals` | List an ECO's approvals | Yes |
-| POST | `/eco/eco/{id}/approvals` | Add an approval requirement | Admin / Manager |
-| POST | `/eco/eco/{id}/tasks` | Add an implementation task | Admin / Manager |
-| PUT | `/eco/eco/{id}/tasks/{task_id}` | Update an implementation task. An edit that changes a stored value is saved only with its audit row (**503**, nothing saved, otherwise) | Admin / Manager |
+| POST | `/eco/eco/{id}/approvals` | Add an approval requirement | Admin / Manager + Engineering |
+| POST | `/eco/eco/{id}/tasks` | Add an implementation task | Admin / Manager + Engineering |
+| PUT | `/eco/eco/{id}/tasks/{task_id}` | Update an implementation task. An edit that changes a stored value is saved only with its audit row (**503**, nothing saved, otherwise) | Admin / Manager + Engineering |
 | GET | `/eco/eco/affected-items/{id}` | Resolve the ECO's affected parts / work orders / documents | Yes |
 
 > **`eco_type` values.** `design_change`, `process_change`, `material_change`, `documentation`,
 > `supplier_change`, `cost_reduction`, `quality_improvement`. Any other value is **422**. Before the
 > unit change log PR 1, the Engineering Changes page sent `design`, `process`, `material` or `other`, so creating
 > an ECO from that page was refused 422; the page now sends these values (there is no `other`).
+>
+> **"+ Engineering"** (migration `140`): every ECO write is `require_role_or_engineering([ADMIN,
+> MANAGER])`, so a user of any other role passes too when they hold the
+> [Engineering grant](#users-admin), signed in to the app as themselves (never through an API
+> token). `POST /eco/eco/{id}/approve` still acts only on the caller's **own** pending approval
+> (**400** `No pending approval found for this user` otherwise). A caller who passes **only** by the
+> grant is also refused **403**, before any write, when they approve an ECO they requested, name the
+> ECO's requester as an approver (`POST /eco/eco/{id}/approvals`), or reject an ECO on which they hold
+> no pending approval (independent review). Admin / Manager are unchanged on all three.
 >
 > **ECO numbers are per company** (migration `139`). `POST /eco/eco/` mints `ECO-YYYYMMDD-NNN` from
 > the active company's own ECOs only, and `eco_number` is unique per company
@@ -15161,16 +15174,17 @@ There is no delete endpoint.
 | POST | `/auth/register` | Alternate tenant-user creation path with the same role policy. `email` optional; `password` always required | Admin |
 | POST | `/users/import-csv` | Import CSV/XLSX users; existing dry-run and per-row error contracts apply. A `department` not on the pick list is that row's error | Admin |
 | GET | `/users/departments` | The fixed Department pick list and every user whose stored Department is not on it: `{"departments": ["Purchasing", "Inventory", "Sales", "Quality", "Maintenance", "Shipping", "Production", "Other"], "unlisted": [{"id", "name", "employee_id", "is_active", "department"}]}`. Writes nothing | Admin |
-| PUT | `/users/{id}` | Update user. `is_active: false` also revokes every live API token the user holds (reason `user deactivated`, audited) — see [API tokens](#api-tokens-bots-and-mcp-clients) — and the user's export authorization (one `EXPORT_AUTHORIZATION_REVOKE` row). A role change into Admin, Manager or Quality from any other role clears the user's floor PIN and, if they had one, requires a new one from an Admin (see the floor PIN note below) | Admin |
+| PUT | `/users/{id}` | Update user. `is_active: false` also revokes every live API token the user holds (reason `user deactivated`, audited) — see [API tokens](#api-tokens-bots-and-mcp-clients) — and the user's export and engineering authorizations (one `EXPORT_AUTHORIZATION_REVOKE` / `ENGINEERING_AUTHORIZATION_REVOKE` row each, when held). A role change into Admin, Manager or Quality from any other role clears the user's floor PIN and, if they had one, requires a new one from an Admin (see the floor PIN note below) | Admin |
 | POST | `/users/{id}/approve` | Approve a pending tenant account with a tenant role. Approving into Admin, Manager or Quality clears any floor PIN the account carried and, if it had one, requires a new one from an Admin | Admin |
 | POST | `/users/{id}/reset-password` | Reset another account's password | Admin |
 | POST | `/users/{id}/activate` | Reactivate an account, without restoring revoked API tokens | Admin |
-| DELETE | `/users/{id}` | Deactivate user (sets `is_active=false`; cannot deactivate yourself). Revokes every live API token the user holds in the same transaction (reason `user deactivated`, one `API_TOKEN_REVOKED` audit trail each); the response carries `api_tokens_revoked`. Also revokes the user's export authorization (one `EXPORT_AUTHORIZATION_REVOKE` row, reason `user deactivated`; `export_authorization_revoked` in the response). Reactivation (`POST /users/{id}/activate`) restores the account, never a token or an export authorization | Admin |
+| DELETE | `/users/{id}` | Deactivate user (sets `is_active=false`; cannot deactivate yourself). Revokes every live API token the user holds in the same transaction (reason `user deactivated`, one `API_TOKEN_REVOKED` audit trail each); the response carries `api_tokens_revoked`. Also revokes the user's export authorization (one `EXPORT_AUTHORIZATION_REVOKE` row, reason `user deactivated`; `export_authorization_revoked` in the response) and engineering authorization (one `ENGINEERING_AUTHORIZATION_REVOKE` row; `engineering_authorization_revoked` in the response). Reactivation (`POST /users/{id}/activate`) restores the account, never a token or an authorization | Admin |
 | POST | `/users/{id}/unlock` | Clear failed-login lockout (not a floor-PIN lock — see `POST /users/{user_id}/floor-pin/unlock`) | Admin |
 | PUT | `/users/{user_id}/floor-pin` | Set or reset the user's floor PIN for badge sign-on. Body `{"pin"}` → the user record. Also clears any PIN lock and the wrong-PIN count. See the floor PIN note below | Admin; a Manager for Operator / Supervisor / Shipping / Viewer accounts only. Signed in (any API token **403**; not an MCP tool) |
 | DELETE | `/users/{user_id}/floor-pin` | Clear the user's floor PIN and any PIN lock → the user record. Idempotent | Admin; a Manager for Operator / Supervisor / Shipping / Viewer accounts only. Signed in (any API token **403**; not an MCP tool) |
 | POST | `/users/{user_id}/floor-pin/unlock` | Lift a floor-PIN lock early (every lock also expires on its own) and reset the wrong-PIN count, keeping the PIN → the user record. Idempotent | Admin; a Manager for Operator / Supervisor / Shipping / Viewer accounts only. Signed in (any API token **403**; not an MCP tool) |
 | PUT | `/users/{id}/export-authorization` | Body `{"export_authorized": bool, "reason"}`; grant or revoke the only thing that opens an `export_controlled` document. Refuses any API token **403**; not an MCP tool | Admin |
+| PUT | `/users/{id}/engineering-authorization` | Body `{"engineering_authorized": bool, "reason"}`; grant or revoke the per-user Engineering grant (part revisions, ECO writes, document upload, on top of the role). Refuses any API token **403**; not an MCP tool. See below | Admin |
 | GET | `/users/mention-search` | People to @mention in a comment: active members of the active company by name, `{id, display_name}` only (never email, role or phone). Documented under [Comments and watchers](#comments-and-watchers) | Any signed-in member of the company (a read-only API token is **403**: `Users` tag) |
 
 > **User writes are Admin-only; the list read is Admin / Manager.** `GET /users/` (and
@@ -15247,6 +15261,55 @@ There is no delete endpoint.
 > `revoked_grant`), like the API-token sweep. `DELETE /users/{id}` reports it as
 > `export_authorization_revoked`. Reactivation restores the account and no authorization: an Admin
 > grants it again, with a reason.
+
+> **`PUT /users/{id}/engineering-authorization` — who may do engineering work** (migration `140`).
+> A per-user grant **on top of the role**: an engineering-authorized user passes these gates whatever
+> their role, and nothing else changes (Admin / Manager keep everything; no role loses anything):
+>
+> - `POST /parts/{id}/revision` (otherwise Admin / Manager);
+> - the ten ECO writes: `POST /eco/eco/`, `PUT /eco/eco/{id}`, `POST /eco/eco/{id}/submit`,
+>   `/approve`, `/reject`, `/implement`, `/complete`, `POST /eco/eco/{id}/approvals`,
+>   `POST /eco/eco/{id}/tasks`, `PUT /eco/eco/{id}/tasks/{task_id}` (otherwise Admin / Manager;
+>   approve / reject still act only on the caller's own pending approval);
+> - `POST /documents/upload`, including a new document revision (otherwise Admin / Manager / Quality).
+>
+> It does **not** widen which documents the user may open (a granted Operator still cannot open a
+> `restricted` document), attaching a document to a work order (nor Hank's `attach_document` task),
+> a document's access level, document delete, laser nest replace, or routing / BOM edits.
+>
+> The grant counts only for a **person signed in to the app in their own company**
+> (`app/services/engineering_access.has_engineering_grant`, read from the user row on every request):
+> the user's API tokens (any scope) and crew-station badge / station tokens never carry it, and a
+> platform account switched into another tenant has none there. A full-scope token bound to an Admin
+> or Manager still passes on its role.
+>
+> Body `{"engineering_authorized": true|false, "reason": "..."}`; the reason is required (1–2000
+> characters, not blank). The verb follows `PUT /users/{id}/export-authorization` exactly:
+>
+> - Admin only. Any API token, whatever its role or scope, is refused **403** before anything is
+>   read (`"Engineering authorization is granted or revoked by an Admin signed in to the app, not an
+>   API token: deciding who may change the engineering record is a person's judgment."`), and the
+>   route is not an MCP tool.
+> - The target must be in the active company (**404** otherwise), and a stored Platform Admin or
+>   superuser target needs a platform principal (**403**).
+> - **409** when the user is already in the requested state, judged on the row-locked user.
+> - A grant stamps `engineering_authorized_at` / `engineering_authorized_by`; a revoke clears both.
+>   An Admin may grant themselves; it is audited like any other grant.
+> - A required audit row (`ENGINEERING_AUTHORIZATION_GRANT` or `ENGINEERING_AUTHORIZATION_REVOKE`,
+>   resource `user`) with the old and new value and the reason, in the same transaction (**503**,
+>   nothing saved, if it cannot be written). A revoke's row also keeps `revoked_grant`.
+> - Returns the user record.
+>
+> The flag is not on the create, update or import bodies. `engineering_authorized`,
+> `engineering_authorized_at` and `engineering_authorized_by` are on the management `UserResponse`
+> (list, detail, `/users/me`, write responses) **and** on the login response's `user`
+> (`app.schemas.user.UserResponse`), so the browser learns the grant at sign-in and on session
+> restore; enforcement never reads those payloads. Every user starts without the grant.
+>
+> **Deactivation revokes it**, exactly as for export authorization: both deactivation verbs clear the
+> flag and its stamps with a companion required `ENGINEERING_AUTHORIZATION_REVOKE` row (reason
+> `user deactivated`, `source: deactivation`, `revoked_grant`); `DELETE /users/{id}` reports it as
+> `engineering_authorization_revoked`. Reactivation restores nothing.
 
 > **Floor PIN — `PUT` / `DELETE /users/{user_id}/floor-pin`, `POST /users/{user_id}/floor-pin/unlock`
 > (AS9100D 8.5.2, migration `130`).** The second factor on badge sign-on
@@ -18287,6 +18350,8 @@ What matters from this file's point of view:
   also refuse API tokens) and the two document-access writes (`PUT /users/{user_id}/export-authorization`,
   `POST /documents/{document_id}/access-level` — deciding who may open a controlled document is a
   person's judgment; the routes also refuse API tokens, and the access review stays a tool), the
+  engineering-authorization grant (`PUT /users/{user_id}/engineering-authorization` — who may change
+  the engineering record is a person's judgment; the route also refuses API tokens), the
   self-service password change (`POST /users/change-password` — a person's act in their own session;
   the route also refuses API tokens), the in-process inspection sign-off
   (`POST /shop-floor/operations/{operation_id}/inspection` — recording that an inspection was performed

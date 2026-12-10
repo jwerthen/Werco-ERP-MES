@@ -22,8 +22,24 @@ from app.models.user import User, UserRole
 from app.schemas.base import UTCModel
 from app.services.audit_service import AuditService
 from app.services.document_access import visible_document_ids, visible_documents_clause
+from app.services.engineering_access import passes_only_by_grant
 
 router = APIRouter()
+
+# Every ECO write: Admin / Manager by role, or any role holding the Engineering grant (migration 140).
+ECO_WRITE_ROLES = [UserRole.ADMIN, UserRole.MANAGER]
+# Limits the grant carries that the role path does not (independent review, AS9100D 8.3.6 / 8.5.6).
+ECO_SELF_APPROVAL_DETAIL = (
+    "You requested this ECO. Engineering authorization does not let you approve your own change; "
+    "an independent approver must approve it."
+)
+ECO_SELF_APPROVER_DETAIL = (
+    "Engineering authorization does not let you name the ECO's requester as its approver; "
+    "choose an independent approver."
+)
+ECO_GRANT_REJECT_DETAIL = (
+    "Engineering authorization lets you reject an ECO only while you hold a pending approval on it."
+)
 
 ECO_UPDATE_AUDIT_UNAVAILABLE_DETAIL = (
     "The audit record for this engineering change edit could not be saved; nothing was changed. Retry."
@@ -489,7 +505,7 @@ def get_eco(
 def create_eco(
     eco_in: ECOCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -524,7 +540,7 @@ def update_eco(
     eco_id: int,
     eco_in: ECOUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -591,7 +607,7 @@ def update_eco(
 def submit_eco(
     eco_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -621,7 +637,7 @@ def approve_eco(
     eco_id: int,
     decision: ApprovalDecision,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -630,6 +646,9 @@ def approve_eco(
 
     if eco.status not in [ECOStatus.SUBMITTED, ECOStatus.UNDER_REVIEW]:
         raise HTTPException(status_code=400, detail="ECO is not pending approval")
+    # Independent review: a caller who passes only by the Engineering grant never approves their own ECO.
+    if passes_only_by_grant(current_user, ECO_WRITE_ROLES) and eco.requested_by == current_user.id:
+        raise HTTPException(status_code=403, detail=ECO_SELF_APPROVAL_DETAIL)
 
     old_status = eco.status.value if eco.status else None
 
@@ -691,7 +710,7 @@ def reject_eco(
     eco_id: int,
     decision: ApprovalDecision,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -700,6 +719,20 @@ def reject_eco(
 
     if eco.status in [ECOStatus.COMPLETED, ECOStatus.CANCELLED]:
         raise HTTPException(status_code=400, detail="Cannot reject a completed or cancelled ECO")
+    # A caller who passes only by the Engineering grant rejects only as a named, still-pending approver.
+    if passes_only_by_grant(current_user, ECO_WRITE_ROLES):
+        holds_pending_approval = (
+            db.query(ECOApproval.id)
+            .filter(
+                ECOApproval.eco_id == eco_id,
+                ECOApproval.company_id == company_id,
+                ECOApproval.approver_id == current_user.id,
+                ECOApproval.status == "pending",
+            )
+            .first()
+        )
+        if holds_pending_approval is None:
+            raise HTTPException(status_code=403, detail=ECO_GRANT_REJECT_DETAIL)
 
     old_status = eco.status.value if eco.status else None
     eco.status = ECOStatus.REJECTED
@@ -732,7 +765,7 @@ def reject_eco(
 def start_implementation(
     eco_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -760,7 +793,7 @@ def start_implementation(
 def complete_eco(
     eco_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -818,12 +851,16 @@ def add_approval(
     eco_id: int,
     approval_in: ApprovalCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
     """Add an approval requirement to an ECO"""
-    get_eco_or_404(db, eco_id, company_id)
+    eco = get_eco_or_404(db, eco_id, company_id)
+    # Independent review: a caller who passes only by the Engineering grant never names the ECO's
+    # own requester as an approver (refused before any write).
+    if passes_only_by_grant(current_user, ECO_WRITE_ROLES) and approval_in.approver_id == eco.requested_by:
+        raise HTTPException(status_code=403, detail=ECO_SELF_APPROVER_DETAIL)
 
     # Check that the approver user exists WITHIN the active company (G4-Fix1: an
     # unscoped lookup let another tenant's user be attached as an approver).
@@ -859,7 +896,7 @@ def add_task(
     eco_id: int,
     task_in: TaskCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -906,7 +943,7 @@ def update_task(
     task_id: int,
     task_in: TaskUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):

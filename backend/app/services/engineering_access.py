@@ -3,7 +3,8 @@
 Admin grants "Engineering" to a user on top of the user's role (``PUT
 /users/{user_id}/engineering-authorization``). The grant only ever ADDS: it widens a fixed
 list of engineering write gates (part revision, the ECO writes, document upload / new document
-revision, Hank's ``attach_document``) and nothing else. In particular it does NOT widen
+revision) and nothing else. Hank's ``attach_document`` is NOT widened: it attaches a document to a
+work order, the same verb as ``POST /documents/{id}/attach-work-order``, which stays role-only. In particular it does NOT widen
 document visibility -- ``document_access.RESTRICTED_DOCUMENT_ROLES`` stays role-based, so a
 granted Operator can upload a document but still cannot open a ``restricted`` one.
 
@@ -11,15 +12,27 @@ The rule exists once, here:
 
 * :func:`has_engineering_grant` -- the grant itself, read from the user row at check time
   (never copied into a JWT or an API token);
-* :func:`can_engineer` -- the role path (Admin / Manager / superuser / Platform Admin) OR the
-  grant. ``app.api.deps.require_role_or_engineering`` is the dependency form for a route that
-  also admits other roles; :func:`can_engineer` is the in-body form for a door with no route
-  dependency of its own (Hank's ``attach_document``), so the two doors agree.
+* :func:`passes_by_role` -- the role path alone, exactly ``require_role``'s three pass
+  conditions (superuser, Platform Admin, a listed role). ``app.api.deps.require_role_or_engineering``
+  runs it first, then the grant. A route body uses it to tell a caller who passed ONLY by the
+  grant (:func:`passes_only_by_grant`), for the few limits the grant carries that the role path
+  does not:
+
+  - an ECO's own requester, passing only by the grant, may not approve it, nor be named its
+    approver (independent review, AS9100D 8.3.6 / 8.5.6); a grant-only caller may reject an ECO
+    only while holding a pending approval on it;
+  - a fresh document upload by a grant-only caller may not link a work order or a vendor
+    (production-record linking stays with the document-control roles; a new revision keeps its
+    predecessor's links).
+
+* :func:`can_engineer` -- the role path for :data:`ENGINEERING_ROLES` OR the grant: the in-body
+  form of the ECO / part-revision gate. It has no production caller today; it is NOT a broader
+  gate and must not be used for a door the grant does not widen.
 """
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from app.core.credentials import is_interactive_person
 from app.models.user import UserRole
@@ -37,6 +50,21 @@ def _role(user: Any) -> Optional[UserRole]:
         return UserRole(getattr(role, "value", role))
     except ValueError:
         return None
+
+
+def passes_by_role(user: Optional[Any], allowed_roles: Iterable[UserRole]) -> bool:
+    """True when ``user`` passes ``require_role(allowed_roles)``: superuser, Platform Admin, or a listed role."""
+    if user is None:
+        return False
+    if getattr(user, "is_superuser", False) is True:
+        return True
+    role = _role(user)
+    return role == UserRole.PLATFORM_ADMIN or (role is not None and role in set(allowed_roles))
+
+
+def passes_only_by_grant(user: Optional[Any], allowed_roles: Iterable[UserRole]) -> bool:
+    """True when ``user`` clears ``require_role_or_engineering(allowed_roles)`` by the grant and not by role."""
+    return not passes_by_role(user, allowed_roles) and has_engineering_grant(user)
 
 
 def has_engineering_grant(user: Optional[Any]) -> bool:
@@ -67,11 +95,4 @@ def has_engineering_grant(user: Optional[Any]) -> bool:
 
 def can_engineer(user: Optional[Any]) -> bool:
     """True when ``user`` may do engineering work: Admin / Manager / superuser / Platform Admin, or the grant."""
-    if user is None:
-        return False
-    if getattr(user, "is_superuser", False) is True:
-        return True
-    role = _role(user)
-    if role == UserRole.PLATFORM_ADMIN or role in ENGINEERING_ROLES:
-        return True
-    return has_engineering_grant(user)
+    return passes_by_role(user, ENGINEERING_ROLES) or has_engineering_grant(user)

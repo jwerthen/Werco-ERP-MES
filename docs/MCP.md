@@ -957,7 +957,7 @@ pages are `frontend/src/pages/*.tsx`; routes are from `frontend/src/App.tsx`.
 | `PrintShippingLabel` (`/print/shipping-label/:id`) | Shipping, Documents | `get_shipment`, `download_document` |
 | `PrintBadges` (`/print/badges`) | Users | `list_users` |
 | `ImportCenter` (`/import-center`) | Import Kit, Purchasing, Users, Work Orders | `get_import_templates`, `download_import_template`, `import_users_csv` — the two Excel-cutover loaders (`POST /work-orders/import`, `POST /purchasing/purchase-orders/import`) are deliberately **not** tools (§6.1) |
-| `Users` (`/users`) | Users | `list_users`, `create_user`, `update_user`, `deactivate_user`, `reset_user_password`, `approve_user`, `unlock_user`, `list_user_departments` (the Department pick list and the users whose value is off it) — `list_users` shows each user's floor-PIN state and export authorization; **setting, clearing or unlocking a floor PIN is not a tool**: `PUT` / `DELETE /users/{user_id}/floor-pin` and `POST /users/{user_id}/floor-pin/unlock` are in `EXCLUDED_OPERATIONS` (§6.1) and refuse **403** to every API token; **nor is granting or revoking export authorization** (`PUT /users/{user_id}/export-authorization` is in `EXCLUDED_OPERATIONS`, §6.1, and refuses **403** to every API token) |
+| `Users` (`/users`) | Users | `list_users`, `create_user`, `update_user`, `deactivate_user`, `reset_user_password`, `approve_user`, `unlock_user`, `list_user_departments` (the Department pick list and the users whose value is off it) — `list_users` shows each user's floor-PIN state, export authorization and engineering authorization; **setting, clearing or unlocking a floor PIN is not a tool**: `PUT` / `DELETE /users/{user_id}/floor-pin` and `POST /users/{user_id}/floor-pin/unlock` are in `EXCLUDED_OPERATIONS` (§6.1) and refuse **403** to every API token; **nor is granting or revoking export authorization** (`PUT /users/{user_id}/export-authorization` is in `EXCLUDED_OPERATIONS`, §6.1, and refuses **403** to every API token), **nor granting or revoking engineering authorization** (`PUT /users/{user_id}/engineering-authorization`, the same) |
 | `AuditLog` (`/audit-log`) | Audit | `list_audit_logs`, `get_audit_summary`, `verify_audit_integrity`, `get_integrity_status` |
 | `VisitorLog` (`/visitor-log`) | Visitor Logs | `list_visitors`, `manual_entry`, `sign_out`, `export_visitors_csv`, `create_station`, `revoke_station` |
 | `VisitorSignIn` (`/visitor-signin`) | Visitor Logs | `sign_in`, `sign_out` (under the caller's own role; the tablet's shared-PIN station login is unauthenticated plumbing and is not a tool) |
@@ -1069,6 +1069,16 @@ minus two further, named sets:
     The reads stay tools: `get_document_access_review`, the `access_level` on every document read,
     and each user's export authorization on `list_users`. See
     [API.md → Restricted and export-controlled documents](API.md#restricted-and-export-controlled-documents-as9100d-7531).
+  - The **engineering-authorization grant** (`catalog.ENGINEERING_AUTHORIZATION_OPERATIONS`,
+    migration 140): `PUT /users/{user_id}/engineering-authorization`. Deciding who may change the
+    engineering record is a person's judgment. The route refuses every API token **403**
+    (`app.core.credentials.API_TOKEN_ENGINEERING_AUTHORIZATION`), and the exclusion closes the door a
+    person's own JWT would leave open: an agent granting engineering, its own user's included. The
+    grant is read from the user row and never carried by an API token, so an agent on a token is judged
+    on its bound user's role alone at the widened gates (part revision, ECO writes, document upload).
+    An agent on a granted person's own access JWT is that person's session and does carry it.
+    The read stays a tool: each user's grant on `list_users`. See
+    [API.md → Users (Admin)](API.md#users-admin).
   - The **self-service password change** (`catalog.PASSWORD_OPERATIONS`, 2026-11-23):
     `POST /users/change-password`. Changing your own password is a person's act in their own
     session. The route refuses every API token and every badge / station token **403**

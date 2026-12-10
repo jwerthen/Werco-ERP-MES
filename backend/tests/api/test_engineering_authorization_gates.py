@@ -47,6 +47,7 @@ from app.models.engineering_change import (
 )
 from app.models.hank import HankTask
 from app.models.part import Part
+from app.models.purchasing import Vendor
 from app.models.user import User, UserRole
 from app.services.storage_service import LocalStorageBackend
 from tests.api.kiosk_test_helpers import (
@@ -239,15 +240,28 @@ def _eco_submit(client, db, files, headers, actor):
     return client.post(f"{ECO}/{eco.id}/submit", headers=headers)
 
 
-def _eco_approve(client, db, files, headers, actor):
-    eco = _eco(db, actor.id, ECOStatus.SUBMITTED)
-    db.add(ECOApproval(eco_id=eco.id, approver_id=actor.id, role="Engineering", status="pending", company_id=1))
+def _independent_requester(db: Session) -> User:
+    """Someone other than the actor: a grantee may never approve, nor name as approver, their own ECO."""
+    return make_user(db, role=UserRole.MANAGER)
+
+
+def _pending_approval(db: Session, eco: EngineeringChangeOrder, approver: User) -> ECOApproval:
+    approval = ECOApproval(eco_id=eco.id, approver_id=approver.id, role="Engineering", status="pending", company_id=1)
+    db.add(approval)
     db.commit()
+    db.refresh(approval)
+    return approval
+
+
+def _eco_approve(client, db, files, headers, actor):
+    eco = _eco(db, _independent_requester(db).id, ECOStatus.SUBMITTED)
+    _pending_approval(db, eco, actor)
     return client.post(f"{ECO}/{eco.id}/approve", headers=headers, json={"status": "approved"})
 
 
 def _eco_reject(client, db, files, headers, actor):
-    eco = _eco(db, actor.id, ECOStatus.SUBMITTED)
+    eco = _eco(db, _independent_requester(db).id, ECOStatus.SUBMITTED)
+    _pending_approval(db, eco, actor)
     return client.post(f"{ECO}/{eco.id}/reject", headers=headers, json={"status": "rejected", "comments": "Not yet"})
 
 
@@ -262,7 +276,7 @@ def _eco_complete(client, db, files, headers, actor):
 
 
 def _eco_add_approval(client, db, files, headers, actor):
-    eco = _eco(db, actor.id)
+    eco = _eco(db, _independent_requester(db).id)
     return client.post(f"{ECO}/{eco.id}/approvals", headers=headers, json={"approver_id": actor.id, "role": "Quality"})
 
 
@@ -573,6 +587,143 @@ class TestHankAttachAgreesWithAttachWorkOrder:
         response = client.get(f"{API}/hank/capabilities", headers=user_headers(people["granted_supervisor"]))
         assert response.status_code == 200, response.text
         assert "attach_document" not in response.json()["allowed_kinds"]
+
+
+# --------------------------------------------------------------------------- limits the grant carries
+
+
+ECO_GRANTEES = ("granted_supervisor", "granted_operator")
+
+
+class TestGrantDoesNotWaiveIndependentReview:
+    """A caller passing ONLY by the grant never approves their own ECO (AS9100D 8.3.6 / 8.5.6)."""
+
+    @pytest.mark.parametrize("persona", ECO_GRANTEES)
+    def test_a_grantee_cannot_approve_an_eco_they_requested(self, client, db_session, people, persona):
+        actor = people[persona]
+        eco = _eco(db_session, actor.id, ECOStatus.SUBMITTED)
+        approval = _pending_approval(db_session, eco, actor)
+
+        response = client.post(f"{ECO}/{eco.id}/approve", headers=user_headers(actor), json={"status": "approved"})
+
+        assert response.status_code == 403, response.text
+        assert "independent approver" in response.json()["detail"]
+        db_session.expire_all()
+        assert db_session.get(ECOApproval, approval.id).status == "pending"
+        assert db_session.get(EngineeringChangeOrder, eco.id).status == ECOStatus.SUBMITTED
+
+    def test_the_role_path_is_unchanged_for_a_manager_approving_their_own_eco(self, client, db_session, people):
+        manager = people["manager"]
+        eco = _eco(db_session, manager.id, ECOStatus.SUBMITTED)
+        _pending_approval(db_session, eco, manager)
+        response = client.post(f"{ECO}/{eco.id}/approve", headers=user_headers(manager), json={"status": "approved"})
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == ECOStatus.APPROVED.value
+
+    @pytest.mark.parametrize("persona", ECO_GRANTEES)
+    def test_a_grantee_cannot_name_the_requester_as_approver(self, client, db_session, people, persona):
+        actor = people[persona]
+        for requester in (actor, _independent_requester(db_session)):
+            eco = _eco(db_session, requester.id)
+            response = client.post(
+                f"{ECO}/{eco.id}/approvals",
+                headers=user_headers(actor),
+                json={"approver_id": requester.id, "role": "Engineering"},
+            )
+            assert response.status_code == 403, response.text
+            db_session.expire_all()
+            assert db_session.query(ECOApproval).filter(ECOApproval.eco_id == eco.id).count() == 0
+        # Naming somebody independent still works.
+        eco = _eco(db_session, actor.id)
+        other = _independent_requester(db_session)
+        response = client.post(
+            f"{ECO}/{eco.id}/approvals",
+            headers=user_headers(actor),
+            json={"approver_id": other.id, "role": "Engineering"},
+        )
+        assert response.status_code == 200, response.text
+
+    def test_an_admin_may_still_name_the_requester_as_approver(self, client, db_session, people):
+        eco = _eco(db_session, people["granted_operator"].id)
+        response = client.post(
+            f"{ECO}/{eco.id}/approvals",
+            headers=user_headers(people["admin"]),
+            json={"approver_id": people["granted_operator"].id, "role": "Engineering"},
+        )
+        assert response.status_code == 200, response.text
+
+    @pytest.mark.parametrize("persona", ECO_GRANTEES)
+    @pytest.mark.parametrize("status", [ECOStatus.SUBMITTED, ECOStatus.APPROVED, ECOStatus.IN_IMPLEMENTATION])
+    def test_a_grantee_without_a_pending_approval_cannot_reject(self, client, db_session, people, persona, status):
+        eco = _eco(db_session, _independent_requester(db_session).id, status)
+        response = client.post(
+            f"{ECO}/{eco.id}/reject",
+            headers=user_headers(people[persona]),
+            json={"status": "rejected", "comments": "Not yet"},
+        )
+        assert response.status_code == 403, response.text
+        db_session.expire_all()
+        assert db_session.get(EngineeringChangeOrder, eco.id).status == status
+        assert db_session.query(ECOApproval).filter(ECOApproval.eco_id == eco.id).count() == 0
+
+    def test_an_admin_without_a_pending_approval_still_rejects(self, client, db_session, people):
+        eco = _eco(db_session, _independent_requester(db_session).id, ECOStatus.APPROVED)
+        response = client.post(
+            f"{ECO}/{eco.id}/reject",
+            headers=user_headers(people["admin"]),
+            json={"status": "rejected", "comments": "Not yet"},
+        )
+        assert response.status_code == 200, response.text
+
+
+def _vendor(db: Session) -> Vendor:
+    n = _next()
+    vendor = Vendor(code=f"ENG-V-{n:05d}", name=f"Fictional Plating {n}", is_active=True, company_id=1)
+    db.add(vendor)
+    db.commit()
+    db.refresh(vendor)
+    return vendor
+
+
+class TestGrantUploadDoesNotLinkProductionRecords:
+    """A fresh upload by a grant-only caller links no work order or vendor; a revision keeps its links."""
+
+    @pytest.mark.parametrize("persona", ["granted_supervisor", "granted_operator", "granted_viewer"])
+    @pytest.mark.parametrize("link", ["work_order_id", "vendor_id"])
+    def test_a_grantee_cannot_link_on_a_fresh_upload(self, client, db_session, files, people, persona, link):
+        target = _work_order(db_session) if link == "work_order_id" else _vendor(db_session)
+        before = db_session.query(Document).count()
+        response = _upload(client, user_headers(people[persona]), **{link: target.id})
+        assert response.status_code == 403, response.text
+        assert "work order or a vendor" in response.json()["detail"]
+        db_session.expire_all()
+        assert db_session.query(Document).count() == before
+
+    @pytest.mark.parametrize("persona", ["quality", "granted_quality", "manager"])
+    @pytest.mark.parametrize("link", ["work_order_id", "vendor_id"])
+    def test_a_document_control_role_still_links(self, client, db_session, files, people, persona, link):
+        target = _work_order(db_session) if link == "work_order_id" else _vendor(db_session)
+        response = _upload(client, user_headers(people[persona]), **{link: target.id})
+        assert response.status_code == 200, response.text
+        assert response.json()[link] == target.id
+
+    def test_a_grantees_unlinked_upload_still_passes(self, client, db_session, files, people):
+        response = _upload(client, user_headers(people["granted_operator"]))
+        assert response.status_code == 200, response.text
+
+    def test_a_grantees_revision_inherits_its_predecessors_work_order(self, client, db_session, files, people):
+        work_order = _work_order(db_session)
+        predecessor = _document(db_session, files, work_order_id=work_order.id)
+        response = _upload(
+            client,
+            user_headers(people["granted_operator"]),
+            previous_revision_id=predecessor.id,
+            work_order_id=work_order.id,
+            revision="B",
+            revision_notes="Edge break",
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["work_order_id"] == work_order.id
 
 
 # --------------------------------------------------------------------------- visibility is not widened

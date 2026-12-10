@@ -156,7 +156,11 @@ the routes refuse API tokens too, and reading a user's PIN state or the policy s
 [Users](#users). So are the two document-access writes
 (`POST /documents/{id}/access-level` and `PUT /users/{id}/export-authorization`, migration `131`):
 an agent on a person's JWT must not lower an export-controlled drawing or grant export access. The
-access review stays a tool; see [Documents](#documents). The Labor AI writes are excluded too (Labor AI, 2026-12-05): the settings write and Run now (`PUT /labor-ai/settings`, `POST /labor-ai/run`, `catalog.LABOR_AI_OPERATIONS`), the clock-prompt answer (`catalog.CLOCK_PROMPT_OPERATIONS`) and bulk approve (added to `catalog.LABOR_JUDGMENT_OPERATIONS` beside approve, unapprove and set-clock-out); every route refuses API tokens too, and the Labor AI reads stay tools — see [Labor AI](#labor-ai). Bulk release (`POST /work-orders/bulk-release`) is excluded as well, so an
+access review stays a tool; see [Documents](#documents). So is granting or revoking a user's
+Engineering grant (`PUT /users/{id}/engineering-authorization`, migration `140`,
+`catalog.ENGINEERING_AUTHORIZATION_OPERATIONS`): an agent on a person's JWT must not grant
+engineering, its own user's included. Reading the grant (the user record) stays a tool; see
+[Engineering authorization](#engineering-authorization). The Labor AI writes are excluded too (Labor AI, 2026-12-05): the settings write and Run now (`PUT /labor-ai/settings`, `POST /labor-ai/run`, `catalog.LABOR_AI_OPERATIONS`), the clock-prompt answer (`catalog.CLOCK_PROMPT_OPERATIONS`) and bulk approve (added to `catalog.LABOR_JUDGMENT_OPERATIONS` beside approve, unapprove and set-clock-out); every route refuses API tokens too, and the Labor AI reads stay tools — see [Labor AI](#labor-ai). Bulk release (`POST /work-orders/bulk-release`) is excluded as well, so an
 agent releases one job per call; unlike those, the route itself has no API-token refusal — see
 [Work Orders](#work-orders). An agent on an API token
 also gets a 403 the same person would not get in the UI when it tries to mark an AI action card
@@ -205,7 +209,8 @@ conformance judgment), and the owner's decision of 2026-11-25 (changing a releas
 needs a person's typed reason), and the Labor AI build of 2026-12-05 (owner rulings 2026-12-05: bulk
 approve is the same labor judgment, the Labor AI settings and Run now are an Admin's decision, and a
 clock-prompt answer is the operator's own word), and the owner's decision of 2026-12-08 (replacing a
-laser nest is a person's judgment and needs their reason).
+laser nest is a person's judgment and needs their reason), and the engineering authorization change
+of 2026-12-10 (migration `140`: who may change the engineering record is a person's judgment).
 This section is the **one list** of those credential rules — what refuses a credential,
 what is deliberately left open (and who decided each), and what is deliberately not refused —
 across the AI governance (ruling 3), floor-gates (ruling 2) and short-count (ruling 1) changes;
@@ -265,6 +270,7 @@ Recommendations):
 | **Issuing a Certificate of Conformance** — `POST /shipping/{id}/coc`, with or without open quality items (the certificate states the parts conform). Refused before the shipment is read, even when a certificate already exists. Not an MCP tool (`catalog.EXCLUDED_OPERATIONS`). The automatic issue at ship is unchanged | `is_api_token_credential` | **403** `API_TOKEN_COC_ISSUE` (`"A standing API token cannot issue a Certificate of Conformance. A person signed in to the app must issue it."`) | shipping/2 build default (2026-11-23), not an owner ruling |
 | **Changing a document's access level** — `POST /documents/{id}/access-level` (`standard` / `restricted` / `export_controlled`, applied to the document's whole revision history). Refused before anything is read. Not an MCP tool (`catalog.DOCUMENT_ACCESS_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so a person's own JWT cannot reach it through an agent either: an agent must not lower an export-controlled drawing to `standard`. The access review (`GET /documents/access-review`, the MCP tool `get_document_access_review`) and every document read stay open to a token the read gates admit | `is_api_token_credential`, inline at the top of the route (after the Admin / Quality role gate) | **403** `API_TOKEN_DOCUMENT_ACCESS_LEVEL` (`A document's access level is changed by an Admin or Quality user signed in to the app, not an API token: deciding who may open a controlled document is a person's judgment.`) — any token, whatever its role or scope (a read-only or AI-external token meets its own gate's 403 first) | Design decision of the restricted document viewing change (2026-11-19, migration `131`), applying the egress-switch reasoning of 2026-11-15; not an owner ruling |
 | **Granting or revoking a user's export authorization** — `PUT /users/{id}/export-authorization`, the only thing that opens an `export_controlled` document. Refused before anything is read. Not an MCP tool (`catalog.DOCUMENT_ACCESS_OPERATIONS`): an agent on a person's JWT must not grant export access, its own user's included. Reading a user's authorization (the user record) stays open | `is_api_token_credential`, inline at the top of the route (after the Admin role gate) | **403** `API_TOKEN_EXPORT_AUTHORIZATION` (`Export authorization is granted or revoked by an Admin signed in to the app, not an API token: deciding who may open export-controlled documents is a person's judgment.`) — any token, whatever its role or scope | The same 2026-11-19 design decision; not an owner ruling |
+| **Granting or revoking a user's Engineering grant** — `PUT /users/{id}/engineering-authorization` (migration `140`), the per-user grant that widens part revisions, the ECO writes and document upload past the user's role. Refused before anything is read. Not an MCP tool (`catalog.ENGINEERING_AUTHORIZATION_OPERATIONS`, part of `EXCLUDED_OPERATIONS`): an agent on a person's JWT must not grant engineering, its own user's included. Reading a user's grant (the user record) stays open. Separately, **the grant itself never travels on a token**: `has_engineering_grant` requires `is_interactive_person`, so a granted user's API token (any scope) and a crew-station badge or station token are judged on the role alone at every widened gate — see [Engineering authorization](#engineering-authorization) | `is_api_token_credential`, inline at the top of the route (after the Admin role gate) | **403** `API_TOKEN_ENGINEERING_AUTHORIZATION` (`Engineering authorization is granted or revoked by an Admin signed in to the app, not an API token: deciding who may change the engineering record is a person's judgment.`) — any token, whatever its role or scope | The engineering authorization change's design (2026-12-10, Unit Change Log plan decision D17), copying export authorization; not an owner ruling |
 | **Changing your own password** — `POST /users/change-password` (any signed-in person, My Settings → Password). Refused before the body's passwords are read. Not an MCP tool (`catalog.PASSWORD_OPERATIONS`, part of `EXCLUDED_OPERATIONS`): an agent on a person's own JWT must not change that person's password. The change, its `password_changed_at` stamp and the `PASSWORD_CHANGE` audit row are one transaction — the audit row is **required** evidence (**503**, nothing saved). It does not end the person's other signed-in sessions (refresh does not read `password_changed_at`; they last until sign-out or the 7-day idle window) | `is_interactive_person`, inline at the top of the route | **403** `PASSWORD_CHANGE_PEOPLE_ONLY` (`Your password is changed by you, signed in to the app: an API token or a shop-floor badge or station token cannot change a password.`) — every API token whatever its role or scope, and every crew-station badge or station token | The self-service password change's design (2026-11-23); not an owner ruling |
 | **Signing off an in-process inspection** — `POST /shop-floor/operations/{operation_id}/inspection`, the only writer of `WorkOrderOperation.inspection_complete` (the generic `PUT /work-orders/operations/{id}` refuses the field **422**). It records that an inspection was performed, under the signer's name, as a **required** `MARK_OPERATION_INSPECTED` audit row (**503**, nothing signed, when it cannot be written). Refused after the role gate and before the operation is read, so a token cannot probe whether an id exists. Not an MCP tool (`catalog.INSPECTION_SIGN_OFF_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so a person's own JWT cannot reach it through an agent either. A crew-station badge token, which passes `is_api_token_credential`, is refused **403** by the kiosk path fence instead (`deps._is_kiosk_scope_allowed_path`), as labor approval is, whatever badge was scanned. The operation reads carrying `requires_inspection` / `inspection_complete` / `inspection_type` stay open | `is_api_token_credential`, inline at the top of the route (after the role gate) | **403** `API_TOKEN_INSPECTION_SIGN_OFF` (`An inspection is signed off by a person signed in to the app, not an API token: recording that an inspection was performed is a person's judgment.`) — any token, whatever its role or scope (a read-only or AI-external token meets its own gate's 403 first) | The inspection sign-off change (2026-11-23): the improvement plan's recommended default, matching the FAI final disposition; not an owner ruling. Fencing the badge token off is the same change's review follow-up |
 | **Approving labor, clearing an approval, and setting another person's clock-out** — `POST /shop-floor/time-entries/{id}/approve`, `POST /shop-floor/time-entries/{id}/unapprove`, `POST /shop-floor/time-entries/{id}/set-clock-out` (Labor Review) and, since Labor AI (2026-12-05), `POST /shop-floor/time-entries/bulk-approve` (the same approval, up to 200 entries per call). Refused before the entry is read. None of the four is an MCP tool (`catalog.LABOR_JUDGMENT_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so a person's own JWT cannot reach them through an agent either; the list read `GET /shop-floor/time-entries` stays a tool. A **crew-station badge token is refused too** — the kiosk path fence denies the whole `/shop-floor/time-entries` subtree (`deps.KIOSK_TOKEN_DENIED_PREFIXES`), and each route re-checks the token scope | `is_api_token_credential`, then the kiosk scope, in `shop_floor._refuse_labor_judgment_credential` | **403** `LABOR_JUDGMENT_API_TOKEN_DETAIL` (`Approving labor, clearing an approval and setting a clock-out are a person's judgment: an API token cannot do them. Sign in to the app.`) — any token, whatever its role or scope; a badge token gets the path fence's 403 | Labor Review build (2026-11-23), applying the plan's recommended answer to the open owner question (labor_review/2: an API token may not approve or unapprove labor) and the recommended default for the unanswered decision D5 (the clock-out verb is for Admin / Manager / Supervisor signed in as themselves); not an owner ruling |
@@ -1278,7 +1284,7 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | View | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Create | ✓ | ✓ | ✓ | | | | |
 | Edit | ✓ | ✓ | ✓ | | | | |
-| **Change revision** (`POST /parts/{id}/revision`, reason required) | ✓ | ✓ | | | | | |
+| **Change revision** (`POST /parts/{id}/revision`, reason required) — any other role with the [Engineering grant](#engineering-authorization) too | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
 | **Link a customer record** (`customer_id`) | ✓ | ✓ | ✓ | | | | |
 | View revision history / customer-link candidates | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Arm automatic BOM backflush** (`backflush_components`) | ✓ | ✓ | ✓ | | | | |
@@ -2803,10 +2809,13 @@ contract; they do not bypass tenant scoping or the read-only context fence.
 | Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
 |------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
 | View | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Create / Edit | ✓ | ✓ | | | | | |
-| Submit / Approve / Reject | ✓ | ✓ | | | | | |
-| Implement / Complete | ✓ | ✓ | | | | | |
-| Add / Edit task, Add approval | ✓ | ✓ | | | | | |
+| Create / Edit | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
+| Submit / Approve / Reject | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
+| Implement / Complete | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
+| Add / Edit task, Add approval | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
+
+"+ Engineering" = that role only with the per-user [Engineering grant](#engineering-authorization)
+(migration `140`), signed in to the app as themselves; never through an API token.
 
 > **ECO mutations are Admin / Manager (enforced in code).** Every state-changing ECO endpoint
 > (`POST /eco/eco/`, `PUT /eco/eco/{id}`, and the `submit` / `approve` / `reject` / `implement` /
@@ -2816,6 +2825,21 @@ contract; they do not bypass tenant scoping or the read-only context fence.
 > open to all authenticated users. Previously these mutations were available to **any** authenticated
 > user — this row records the tightened authorization landed in WO-completion remediation Batch 11A
 > (G4-Fix1), alongside the ECO router's tenant scoping and audit logging.
+>
+> **Since migration `140` every one of those ten writes is `require_role_or_engineering([ADMIN,
+> MANAGER])`**: a user of any other role passes too when they hold the
+> [Engineering grant](#engineering-authorization). `POST /eco/eco/{id}/approve` still records only the
+> **caller's own** pending approval (**400** `No pending approval found for this user` otherwise), so
+> the grant lets a person act on an approval that names them; it does not let them approve for
+> someone else. **A caller who passes only by the grant (not Admin / Manager / superuser / Platform
+> Admin) also carries three independent-review limits** (AS9100D 8.3.6 / 8.5.6), each a **403**
+> raised before any write: they may not approve an ECO **they requested**; they may not name the
+> ECO's **requester** as an approver (`POST /eco/eco/{id}/approvals`); and they may reject
+> (`/reject`) only while they hold a **pending approval** on that ECO. So a grantee can never create,
+> approve and implement a change alone. Admin / Manager keep the pre-`140` behavior on all three
+> (self-approval by an Admin / Manager is unchanged and remains an owner decision). The Engineering Changes page now
+> hides the write buttons from a user who is neither Admin / Manager nor granted (until `140` they
+> were shown to everyone and answered **403**).
 
 ### Job costing
 
@@ -2849,11 +2873,16 @@ order's relationship, so a foreign-tenant row is never shown.
 | Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
 |------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
 | Read / download (API) — `standard` documents; see the access-level table below | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Manual upload / revision and immediate release | ✓ | ✓ | | | ✓ | | |
+| Manual upload / revision and immediate release (`POST /documents/upload`) | ✓ | ✓ | + Engineering | + Engineering | ✓ | + Engineering | + Engineering |
 | Attach an unlinked PDF to a work order | ✓ | ✓ | | | ✓ | | |
 | Delete an unretained document | ✓ | ✓ | | | | | |
 | Change a document's access level (`POST /documents/{id}/access-level`; reason required; no API token) | ✓ | | | | ✓ | | |
 | Access review (`GET /documents/access-review`) | ✓ | | | | ✓ | | |
+
+"+ Engineering" = that role only with the per-user [Engineering grant](#engineering-authorization)
+(migration `140`). The grant widens **upload / new revision only**: attaching a PDF to a work order,
+delete and access level stay role-only, and the grant **never widens which documents a user may
+open** — a granted Operator can upload a document but still cannot open a `restricted` one.
 
 **Who may open a document, by access level** (migration `131`, AS9100D 7.5.3.1;
 `app/services/document_access.py`):
@@ -2948,6 +2977,7 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 | Department pick list + users whose stored Department is off it (`GET /users/departments`; read-only) | ✓ | | | | | | |
 | Floor PIN — set / reset / clear / unlock (`PUT` / `DELETE /users/{user_id}/floor-pin`, `POST …/floor-pin/unlock`; signed in — any API token 403). Manager: Operator / Supervisor / Shipping / Viewer accounts only | ✓ | ✓ | | | | | |
 | Grant / revoke export authorization (`PUT /users/{id}/export-authorization`; reason required; no API token) | ✓ | | | | | | |
+| Grant / revoke engineering (`PUT /users/{id}/engineering-authorization`; reason required; no API token) — see [Engineering authorization](#engineering-authorization) | ✓ | | | | | | |
 | Own profile + notification settings (`/users/me/*`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Mention search (`GET /users/mention-search`, `{id, display_name}` only — see [Comments and watchers](#comments-and-watchers)) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
@@ -3068,7 +3098,8 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 > Creation, update, approval, password reset, activation, deactivation and unlock commit their
 > required evidence atomically (**503** and rollback on audit loss). Deactivation includes every
 > companion API-token revocation audit and, for an export-authorized user, the companion
-> `EXPORT_AUTHORIZATION_REVOKE` row. Import keeps its per-row transaction/error behavior;
+> `EXPORT_AUTHORIZATION_REVOKE` row (and, for an engineering-authorized user, the companion
+> `ENGINEERING_AUTHORIZATION_REVOKE` row). Import keeps its per-row transaction/error behavior;
 > previously accepted rows remain committed, while an audit failure creates no account for that
 > row. `/auth/register` attributes the event to the initiating Admin and targets the new user.
 > Unchanged account updates and unlocks with no lock state do not add audit rows. Other self-service/auth logging retains its existing
@@ -3123,6 +3154,85 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 > badge gate is therefore **narrower than** that read split — a Manager can open the Users page and
 > read the list but cannot print badges — consistent with the Admin-only user-write posture in the
 > note directly above.
+
+### Engineering authorization
+
+**A per-user grant, on top of the role** (migration `140`, Unit Change Log plan decision D17). It
+lets the people who do engineering work do it without the Manager role. It only ever **adds**: no
+role loses anything, and Admin / Manager (and superuser / Platform Admin) keep every gate below
+without it. Columns `users.engineering_authorized` (NOT NULL, default false),
+`engineering_authorized_at`, `engineering_authorized_by`; every user starts without it.
+
+**What it grants: exactly these routes**, each `require_role_or_engineering` (`app/api/deps.py`,
+next to `require_role`, which is unchanged — the role path runs first, then the grant, else the
+same **403** `Insufficient permissions`):
+
+- `POST /parts/{id}/revision` (Admin / Manager + Engineering) — see [Parts](#parts).
+- The ten ECO writes (Admin / Manager + Engineering): `POST /eco/eco/`, `PUT /eco/eco/{id}`,
+  `POST /eco/eco/{id}/submit`, `/approve`, `/reject`, `/implement`, `/complete`,
+  `POST /eco/eco/{id}/approvals`, `POST /eco/eco/{id}/tasks`, `PUT /eco/eco/{id}/tasks/{task_id}`.
+  Approve still records only the caller's own pending approval, and a caller passing only by the
+  grant may not approve an ECO they requested, name its requester as approver, or reject without a
+  pending approval of their own (403) — see [Engineering Change Orders](#engineering-change-orders-eco).
+- `POST /documents/upload` (Admin / Manager / Quality + Engineering), which is also the
+  new-document-revision path (`previous_revision_id`) — see [Documents](#documents). A caller
+  passing only by the grant may not set `work_order_id` or `vendor_id` on a **fresh** upload
+  (**403** before anything is stored): linking a production record stays with the document-control
+  roles, as at `attach-work-order`. A new revision must keep its predecessor's links anyway, so a
+  grantee's revision of a linked document carries them. A grantee may set `access_level` on upload;
+  the server only ever raises it, so they can store a document they then cannot open.
+
+**What it deliberately does not grant** (each gate stays role-only, with a comment in the code
+saying why):
+
+- **Document visibility.** `document_access.RESTRICTED_DOCUMENT_ROLES` stays role-based and
+  `export_controlled` still needs export authorization: a granted Operator can upload a document
+  but cannot open a `restricted` one.
+- Attaching a document to a work order (`POST /documents/{id}/attach-work-order`) and Hank's
+  `attach_document` task, which is the same verb through another door (`ACTION_ROLES` stays Admin /
+  Manager / Quality, so the two doors agree): linking a production record, not engineering.
+- A document's access level and the access review (an access decision), and document delete.
+- Laser nest replace and the nest revision log (their own door and owner rulings).
+- Routing and BOM edits / release: widening them is a separate owner decision.
+- Continuous-improvement suggestion review (`MANAGEMENT_ROLES`): later Unit Change Log work.
+- Any `hasPermission` / role-permission table entry. The grant is not a role permission.
+
+**Who carries it** (`app/services/engineering_access.has_engineering_grant`, read from the user row
+at check time, never copied into a JWT or a token). All four must hold, failing closed:
+
+- `engineering_authorized` is true and the account is active;
+- the caller is a person signed in to the app in their own session (`is_interactive_person`):
+  **never an API token of any role or scope, and never a crew-station badge or station token**.
+  A granted Operator's own session passes; that Operator's full-scope API token is refused **403**
+  on every widened route. (A full-scope token of an Admin / Manager still passes on the role path,
+  unchanged.) Badge / PIN sign-in to the desktop app is a person's session and qualifies, and so
+  does an MCP agent forwarding that person's own access JWT (the credential is the person's);
+- the request's active company is the user's own company: a platform account switched into
+  another tenant carries no grant there (the export-authorization rule), and a read-only context
+  still refuses writes.
+
+`can_engineer` (same module) is the role path OR the grant, for a door with no route dependency.
+The browser mirrors it in `frontend/src/utils/recordWriteAccess.ts` (`canEngineer`,
+`canUploadDocuments`) from the `engineering_authorized` field on `/users/me` and the login
+response, so a hidden button and a refused call agree; the server gate is the enforcement.
+
+**Granting and revoking.** `PUT /users/{id}/engineering-authorization`, body
+`{engineering_authorized, reason}` (Users page → **Engineering** column). It copies export
+authorization line for line: Admin only; any API token refused **403**
+`API_TOKEN_ENGINEERING_AUTHORIZATION` before anything is read, and not an MCP tool
+([Credential policy](#credential-policy-for-judgment-writes)); foreign-company target **404**; a
+stored Platform Admin / superuser target needs a platform principal (**403**); **409** when the user
+is already in the requested state (judged on the row-locked user); a grant stamps who and when, a
+revoke clears both; a required `ENGINEERING_AUTHORIZATION_GRANT` / `ENGINEERING_AUTHORIZATION_REVOKE`
+audit row with the reason (a revoke also keeps `revoked_grant`), **503** and rollback on loss. There
+is no self-guard: an Admin may grant themselves, audited like any other grant. The flag is not on the
+create, update or import bodies.
+
+**Deactivation revokes it.** Both deactivation verbs (`DELETE /users/{id}` and `PUT /users/{id}` with
+`is_active: false`) clear it in the same transaction with a companion required
+`ENGINEERING_AUTHORIZATION_REVOKE` row (reason `user deactivated`, `source: deactivation`), and
+`DELETE /users/{id}` reports `engineering_authorization_revoked`. Reactivation restores nothing: an
+Admin grants it again, with a reason. See [API: Users](API.md#users-admin).
 
 ### Dashboard
 

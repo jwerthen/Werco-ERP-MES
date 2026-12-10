@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from app.api.deps import require_role, require_role_or_engineering
 from app.models.user import UserRole
 from app.services.document_access import sees_restricted_documents
-from app.services.engineering_access import can_engineer, has_engineering_grant
+from app.services.engineering_access import can_engineer, has_engineering_grant, passes_by_role, passes_only_by_grant
 
 pytestmark = pytest.mark.unit
 
@@ -95,6 +95,31 @@ class TestCanEngineer:
 
     def test_none(self):
         assert can_engineer(None) is False
+
+
+class TestPassesOnlyByGrant:
+    """The body-side split ``require_role_or_engineering`` implies: role path first, grant second."""
+
+    DOC_ROLES = [UserRole.ADMIN, UserRole.MANAGER, UserRole.QUALITY]
+
+    @pytest.mark.parametrize("role", [UserRole.ADMIN, UserRole.MANAGER, UserRole.QUALITY, UserRole.PLATFORM_ADMIN])
+    def test_a_role_holder_passes_by_role_even_when_granted(self, role):
+        assert passes_by_role(_user(role), self.DOC_ROLES) is True
+        assert passes_only_by_grant(_user(role), self.DOC_ROLES) is False
+
+    def test_a_superuser_passes_by_role(self):
+        assert passes_only_by_grant(_user(UserRole.VIEWER, superuser=True), self.DOC_ROLES) is False
+
+    def test_a_granted_operator_passes_only_by_grant(self):
+        assert passes_by_role(_user(), self.DOC_ROLES) is False
+        assert passes_only_by_grant(_user(), self.DOC_ROLES) is True
+
+    def test_an_ungranted_operator_passes_neither_way(self):
+        assert passes_only_by_grant(_user(granted=False), self.DOC_ROLES) is False
+
+    def test_none(self):
+        assert passes_by_role(None, self.DOC_ROLES) is False
+        assert passes_only_by_grant(None, self.DOC_ROLES) is False
 
 
 class TestRequireRoleOrEngineering:
