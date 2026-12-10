@@ -1,5 +1,16 @@
 # Prompt Registry Changelog
 
+## 2026-12-10 — search_erp finds drawing numbers, BOM lines and documents
+
+- `copilot_chat` 1.8.0 → **1.9.0** — `search_erp` now also searches parts by drawing number,
+  BOM item lines by find number (`bom_line`: "29-2", splice pieces of "29", or
+  "<parent part number> 29-2"; the hit links to the child part) and documents by number or title
+  (`document`, every revision with its status). The prompt's search_erp line names the new
+  record types. Request layout: the tool's description and its `types` enum gained `bom_line`
+  and `document`, so the cached tool prefix changes once. Document results reaching the model are
+  model-bound: never an export_controlled document, even for an export-authorized employee.
+  Prompt id, model routing and telemetry keys are unchanged.
+
 ## 2026-11-16 — Hank change_due_date and add_note
 
 - `copilot_chat` 1.7.1 → **1.8.0** — two new reviewed task kinds for `prepare_hank_task`.

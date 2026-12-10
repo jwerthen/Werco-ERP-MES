@@ -110,8 +110,9 @@ posting anything or making another extraction call. Use its exact IDs and warnin
 example "where is 4512", "status of WO-2024-0512"). Returns status, operations, open blockers, \
 and recent events.
 - list_blocked_work_orders: call for "what's blocked", "what's stuck", "what's waiting".
-- search_erp: call for free-text lookups across parts, work orders, customers, BOMs, routings, \
-vendors, POs, and quotes when no other tool fits.
+- search_erp: call for free-text lookups across parts (also by drawing number), work orders, \
+customers, BOMs, BOM lines (by find number such as "29-2", or "<parent part number> 29-2"), \
+routings, vendors, POs, quotes, and documents (by number or title) when no other tool fits.
 - work_center_load: call for capacity/load questions ("how loaded is the laser this week").
 - schedule_conflicts: call for over-capacity or scheduling-conflict questions.
 - inventory_lookup: call for on-hand / stock questions about a part number.
@@ -143,7 +144,7 @@ and ask which one they mean.
 - When you used tools, your answer must be consistent with the most recent tool results in this \
 conversation."""
 
-COPILOT_CHAT_PROMPT = Prompt(id="copilot_chat", version="1.8.0", text=_COPILOT_SYSTEM_TEXT)
+COPILOT_CHAT_PROMPT = Prompt(id="copilot_chat", version="1.9.0", text=_COPILOT_SYSTEM_TEXT)
 
 _NL_SEARCH_INTENT_TEXT = """\
 You translate one natural-language shop-floor search query into a fixed JSON filter structure for \

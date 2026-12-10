@@ -38,6 +38,14 @@
           "first_call": "c2c7443055ce61cf4509c7b46a1e9973c5c33f0a96a0142252c63e32e5d13fdb",
           "forced_final": "ecbc309d2d33d37320d4c8cd28d835dc62dcffc26c50e06b7dcb52ed6a6f8128"
         }
+      },
+      {
+        "version": "1.9.0",
+        "sha256": "d260ae432f467254d16c45dad490683c1c1e4de16d00f8ddb6df40fa7b954277",
+        "variants": {
+          "first_call": "f699b8a4183eddf6014f2f8b5763c00b6bc70a9804bd618a69601177bd195d71",
+          "forced_final": "c97954b4dd4235799f7ef891ffe044a7faf6ec651d689394a2816a64c3cfdaa3"
+        }
       }
     ],
     "hank_document_intake": [

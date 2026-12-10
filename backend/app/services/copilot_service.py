@@ -203,7 +203,22 @@ def _tool_lookup_work_order(*, db: Session, company_id: int, user: User, number_
 # deliberately absent (data minimization): the employee directory never enters
 # model prompts via the copilot, regardless of the caller's role. GET /search
 # keeps its own Admin/Manager-gated user results — that gate is endpoint-only.
-_SEARCH_ERP_TYPES = ("part", "work_order", "customer", "bom", "routing", "vendor", "purchase_order", "quote")
+#
+# "document" results here are always MODEL-BOUND (``model_bound=True``): never an
+# export_controlled document, even for an export-authorized caller, because these
+# results are handed to a model.
+_SEARCH_ERP_TYPES = (
+    "part",
+    "work_order",
+    "customer",
+    "bom",
+    "bom_line",
+    "routing",
+    "vendor",
+    "purchase_order",
+    "quote",
+    "document",
+)
 
 
 def _tool_search_erp(
@@ -218,7 +233,9 @@ def _tool_search_erp(
     requested = [str(t) for t in (types or []) if isinstance(t, str)]
     selected = [t for t in requested if t in _SEARCH_ERP_TYPES] or list(_SEARCH_ERP_TYPES)
     types_str = ",".join(selected)
-    response = run_global_search(db=db, company_id=company_id, current_user=user, q=q, limit=20, types=types_str)
+    response = run_global_search(
+        db=db, company_id=company_id, current_user=user, q=q, limit=20, types=types_str, model_bound=True
+    )
     return {
         "data": response.model_dump(),
         "summary": f'searched "{q}" ({response.total} results)',
@@ -699,8 +716,10 @@ TOOL_REGISTRY: List[CopilotToolSpec] = [
     CopilotToolSpec(
         name="search_erp",
         description=(
-            "Free-text search across parts, work orders, customers, BOMs, routings, vendors, purchase "
-            "orders, and quotes. Call this for name/number lookups when no more specific tool fits."
+            "Free-text search across parts (incl. drawing number), work orders, customers, BOMs, BOM "
+            "lines (by find number, e.g. '29-2'), routings, vendors, purchase orders, quotes, and "
+            "documents (by number or title). Call this for name/number lookups when no more specific "
+            "tool fits."
         ),
         input_schema={
             "type": "object",

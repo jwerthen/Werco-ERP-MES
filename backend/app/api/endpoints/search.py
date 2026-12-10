@@ -79,19 +79,31 @@ def global_search(
     """
     Global search across all entities.
 
-    Search types:
-    - part: Parts by part number, name, description
+    Search types (pass any of these names, comma-separated, in `types`):
+    - part: Parts by part number, name, description, customer part number, drawing number
     - work_order: Work orders by number, customer PO, lot number, unit number
     - customer: Customers by name, code
-    - bom: BOMs by name
-    - routing: Routings by name
-    - user: Users by name, email, employee ID
+    - bom: BOMs by part number or name
+    - bom_line: BOM item lines by find number ("29-2"), splice pieces of a find number ("29"
+      finds 29 and 29-1, 29-2, ...), or "<parent part number> <find number>"; the result opens
+      the child part
+    - routing: Routings by part number or name
+    - user: Users by name, email, employee ID (Admin/Manager only)
     - purchase_order: POs by number
     - quote: Quotes by number, customer
     - vendor: Vendors/Suppliers by name, code
+    - document: Documents by document number or title, every revision, only those the caller may
+      open (never for a read-only API token)
     """
     return run_global_search(
-        db=db, company_id=company_id, current_user=current_user, q=q, limit=limit, types=types, offset=offset
+        db=db,
+        company_id=company_id,
+        current_user=current_user,
+        q=q,
+        limit=limit,
+        types=types,
+        offset=offset,
+        model_bound=False,
     )
 
 

@@ -239,12 +239,19 @@ _SEARCH_SCHEMA: Dict[str, Any] = {
             "type": "string",
             "minLength": 1,
             "maxLength": 100,
-            "description": "Search text: part numbers, work order numbers, customers, vendors, POs, NCRs, ...",
+            "description": (
+                "Search text: part or drawing numbers, work order numbers, BOM find numbers ('29-2'), "
+                "document numbers or titles, customers, vendors, POs, ..."
+            ),
         },
         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
         "types": {
             "type": "string",
-            "description": "Comma-separated record types to restrict the search to (e.g. 'parts,work_orders'). Omit for all.",
+            "description": (
+                "Comma-separated record types to restrict the search to (e.g. 'part,work_order'). "
+                "Types: part, work_order, customer, bom, bom_line, routing, user, vendor, "
+                "purchase_order, quote, document. An unknown type is a 422. Omit for all."
+            ),
         },
     },
     "required": ["q"],

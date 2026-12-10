@@ -77,6 +77,8 @@ const typeConfig: Record<string, { label: string; color: string }> = {
   vendor: { label: 'Vendor', color: 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/30' },
   purchase_order: { label: 'PO', color: 'bg-red-500/20 text-red-300 border border-red-500/30' },
   quote: { label: 'Quote', color: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' },
+  bom_line: { label: 'BOM Line', color: 'bg-purple-500/20 text-purple-300 border border-purple-500/30' },
+  document: { label: 'Document', color: 'bg-slate-500/20 text-slate-300 border border-slate-500/30' },
   inventory: { label: 'Inventory', color: 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30' },
   action: { label: 'Action', color: 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30' },
 };
@@ -501,7 +503,7 @@ export default function GlobalSearch({ isOpen, onClose }: GlobalSearchProps) {
                     <MagnifyingGlassIcon className="mx-auto h-10 w-10 text-fd-faint" />
                     <p className="mt-3 text-fd-body">No results found for "{query}"</p>
                     <p className="text-sm text-fd-mute mt-1">
-                      Try searching for parts, work orders, customers, or quotes
+                      Try searching for parts, drawings, BOM item #s, documents, work orders, customers, or quotes
                     </p>
                   </div>
                 )}
