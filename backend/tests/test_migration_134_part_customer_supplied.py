@@ -156,6 +156,9 @@ SUPPORT_DDL = (
     "CREATE TABLE companies (id INTEGER PRIMARY KEY)",
     "CREATE TABLE users (id INTEGER PRIMARY KEY)",
     "CREATE TABLE vendors (id INTEGER PRIMARY KEY)",
+    # Parent of parts.customer_id (139): the scratch table is built from the CURRENT model's DDL, so
+    # every table its FKs name must exist or SQLite (foreign_keys = ON) refuses any write to parts.
+    "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
     # A rebuild's DROP TABLE under foreign_keys = ON would cascade-delete these rows and abort on the
     # next table's. The native ALTER leaves both alone.
     (
