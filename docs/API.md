@@ -1185,7 +1185,7 @@ active company; another company's customer id answers **404** with the same deta
 | GET | `/customers/{id}/stats` | Parts and assemblies filed under the customer's name, work-order counts by status, and current / past / recent work orders, **from the active company only** (see note) | Yes |
 | POST | `/customers/` | Create. `code` is optional and generated from the name when omitted. **400** `Customer name already exists` / `Customer code already exists` on a duplicate **within the company**. Writes an audit `CREATE` row in the same transaction | Admin / Manager / Supervisor |
 | PUT | `/customers/{id}` | Partial update of a live customer (**404** on a soft-deleted one). A rename onto a name already used in the company is **400** `Customer name already exists`, including when a concurrent rename races past the check. `code` is not updatable. A **rename** writes its audit `UPDATE` row as required evidence: if the row cannot be written, **503** `The audit record for this customer rename could not be saved; nothing was changed. Retry.` and nothing is saved (export control reads a controlled customer's former names from these rows; see [EXPORT_CONTROL_AI_EGRESS.md](EXPORT_CONTROL_AI_EGRESS.md)). Other edits keep a best-effort audit row | Admin / Manager |
-| DELETE | `/customers/{id}` | Soft delete by default (also clears `is_active`). A second soft delete of an already-deleted customer is **400** `Customer is already deleted` and changes nothing. `hard_delete=true` removes the row (a soft-deleted one too), and is refused **400** while parts of the active company carry the customer's name, **400** while a CAR names the customer (`Cannot hard delete: Customer is named on N corrective action report(s); soft delete it instead`), **400** `Cannot hard delete: Customer owns 2 inventory stock rows, 1 tool and 3 PO receipts recorded as customer property. …` (naming whichever counts apply) while any stock row, tool or PO receipt of the active company names the customer as its owner (migration `129`; any quantity, active or not, a voided receipt included). The remedy sentence depends on what blocks: when every blocker can be re-owned it reads `Change their ownership first (POST /inventory/items/{id}/ownership for stock, PUT /tool-management/tools/{id} for tools), or soft delete the customer.`; when a PO receipt, or a deactivated or empty stock row, blocks (none of which can be re-owned) it says to soft delete the customer instead, which keeps them naming their owner, and **400** `Cannot hard delete: Customer has export-control contracts or handling instructions. Soft delete it instead.` while any contract or handling instruction names the customer | Admin / Manager |
+| DELETE | `/customers/{id}` | Soft delete by default (also clears `is_active`). A second soft delete of an already-deleted customer is **400** `Customer is already deleted` and changes nothing. `hard_delete=true` removes the row (a soft-deleted one too), and is refused **400** while parts of the active company carry the customer's name or are linked to it by `parts.customer_id` (migration `139`; a linked part counts even after a customer rename leaves its `customer_name` snapshot on the old name), **400** while a CAR names the customer (`Cannot hard delete: Customer is named on N corrective action report(s); soft delete it instead`), **400** `Cannot hard delete: Customer owns 2 inventory stock rows, 1 tool and 3 PO receipts recorded as customer property. …` (naming whichever counts apply) while any stock row, tool or PO receipt of the active company names the customer as its owner (migration `129`; any quantity, active or not, a voided receipt included). The remedy sentence depends on what blocks: when every blocker can be re-owned it reads `Change their ownership first (POST /inventory/items/{id}/ownership for stock, PUT /tool-management/tools/{id} for tools), or soft delete the customer.`; when a PO receipt, or a deactivated or empty stock row, blocks (none of which can be re-owned) it says to soft delete the customer instead, which keeps them naming their owner, and **400** `Cannot hard delete: Customer has export-control contracts or handling instructions. Soft delete it instead.` while any contract or handling instruction names the customer | Admin / Manager |
 | POST | `/customers/{id}/restore` | Restore a soft-deleted customer (**400** if it is not deleted). Restore always sets `is_active = true` (see note) | Admin / Manager |
 | POST | `/customers/import-csv` | See [Bulk Imports & Templates](#bulk-imports--templates-excel-migration-kit) | Admin / Manager |
 | GET | `/customers/{id}/export-control` | The customer's export-control standing: `controlled` (derived from **every** contract and classified handling instruction it has ever had), `data_classification` (`itar_export_controlled` outranks `cui`), `controlling_contract_id`, `customer_is_deleted`, and every contract with its own `controlling` flag. A soft-deleted customer is readable | Admin (never an API token) |
@@ -1241,7 +1241,7 @@ active company; another company's customer id answers **404** with the same deta
 > work-order numbers and customer POs, and the hard-delete count refused the delete over the other
 > company's parts while disclosing how many it had. Both now read the active company only.
 >
-> The hard-delete check counts parts, CARs (`cars.customer_id`, migration `122`) and owned stock rows,
+> The hard-delete check counts parts (by `customer_name` or by the `parts.customer_id` link, migration `139`), CARs (`cars.customer_id`, migration `122`) and owned stock rows,
 > tools and PO receipts (`owner_customer_id`, migration `129`) only. Customer
 > complaints, RMAs, RFQ quotes, fabrication
 > quotes and the governance tables reference `customers.id` with no `ON DELETE`, so on PostgreSQL a
@@ -5508,7 +5508,7 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/` | Create part | Yes |
 | GET | `/parts/{id}` | Get part by ID | Yes |
 | PUT | `/parts/{id}` | Update part — resolves **any** part in the company, engineering or material/supply. (**409** when it turns `backflush_components` on and the part's readiness check reports blockers, and **409** when it reclassifies a material part into a produced one while an **unfinished** work order still ties it — see below). Also sets `supply_scope`, `customer_supplied` and `customer_id` (see [Part Schema](#part-schema)). **409** when `revision` differs from the stored value — the revision moves only through `POST /parts/{id}/revision`; an unchanged `revision` is accepted and ignored (see [Part revision history](#part-revision-history)) | Admin / Manager / Supervisor |
-| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check) | Admin |
+| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check), or while the part has revision history (`Cannot hard delete: Part has N revision history row(s). Revision history is append-only, so the record must stay; soft delete it instead.`; the materials door says `Material`). `part_revisions` is append-only with no `ON DELETE`, so this is checked before anything is written | Admin |
 | POST | `/parts/{id}/restore` | Restore a soft-deleted part, **returning it to the `is_active` it had when it was deleted** — not an unconditional re-activate, and an unknowable prior value comes back **inactive**. **400** if it is not actually deleted. See note below | Admin / Manager |
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
@@ -5554,6 +5554,7 @@ environment variable or deployment configuration change is needed.
 > | **404** | No live part with that id in the active company. A soft-deleted part is refused (restore it first) |
 > | **409** | The part is already at that revision (case-insensitive) |
 > | **409** | The part has been at that revision before. A revision label is never reused |
+> | **409** | Another request changed the part's revision at the same moment: *"This part's revision was changed by another request at the same time; nothing was saved. Reload and retry."* The part row lock serializes bumps on PostgreSQL; where it does not (SQLite), the unique key on `part_revisions` catches the second one. Nothing is saved |
 > | **422** | Missing or invalid `new_revision` or `reason` (above) |
 > | **503** | The required audit row could not be saved: *"The audit record for this revision change could not be saved; nothing was changed. Retry."* Nothing is saved, the history row included |
 >
@@ -5584,7 +5585,9 @@ environment variable or deployment configuration change is needed.
 > working and neither `PUT` ever writes the column.
 >
 > **In the app**, the part page shows a **New revision** button to roles holding `parts:revise`
-> (Admin and Manager), and Edit Part shows the revision read-only. Work orders do not yet snapshot
+> (Admin and Manager), and Edit Part shows the revision read-only and leaves `revision` out of the
+> `PUT` body entirely (so a legacy stored label that fails the `Revision` pattern cannot 422 an
+> unrelated save). Work orders do not yet snapshot
 > the part revision they were built at.
 
 > **Renumbering a part (`POST /parts/{id}/renumber`).** Changes the number ON THE PART. Everything
@@ -6037,6 +6040,10 @@ environment variable or deployment configuration change is needed.
 > - On a part that is already linked, a request that does not send `customer_id` may re-send the
 >   stored `customer_name` unchanged but may not change it (**422**). Unlink with `customer_id: null`
 >   first; the snapshot name then stays as free text.
+> - Re-sending a part's **unchanged** `customer_id` whose customer has since been removed is not a
+>   new choice of that customer: the server drops it and judges the request as one that leaves the
+>   link alone, so an unrelated edit still saves and the link is kept. Choosing a removed customer
+>   for a **new** or changed link is still **404**.
 > - `customer_name` alone, with no `customer_id`, is still accepted as free text, as before.
 >
 > **No backfill.** `GET /parts/customer-link-candidates` lists every live, unlinked part of the active
@@ -6046,7 +6053,9 @@ environment variable or deployment configuration change is needed.
 > its text matches one customer's name and another's code. The report is a pure read; a person links
 > a part with the ordinary audited `PUT /parts/{id}` and `customer_id`. `GET /parts/?customer_id=`
 > filters on the link. In the app, the Part create and edit forms pick the customer from a list of the
-> company's live customers.
+> company's live customers (a link to a since-removed customer is shown marked removed and sent
+> unchanged), and the part page's Overview tab shows a linked part's customer **read-only** (change or
+> remove the link on Edit Part); the inline edit remains for an unlinked free-text customer.
 
 ### BOM (Bill of Materials)
 
@@ -10437,6 +10446,7 @@ included, and there is no verb that lets go of it:
 | `operation_step_records.attachment_document_id` | *"This document is evidence captured at a process-sheet step on work order WO-…"* | the step record is superseded |
 | `document_files.document_id` | *"This document is held by a governed file record…"* (retention policy / legal hold) | — |
 | `laser_nest_revisions.old_document_id` / `new_document_id` (migration `138`) | *"This document is a nest PDF named in the change record of laser nest CNC-… on work order WO-… (rev B). Nest change records are append-only and keep both the old and the new PDF, so it must remain available."* | the nest is detached, removed or re-imported away (the record is append-only and has no release verb) |
+| `part_revisions.source_document_id` (migration `139`) | *"This document is the drawing of record for part P-… revision B. Part revision history is append-only, so it must remain available."* | the part is removed (the history is append-only and has no release verb) |
 
 A receipt reprint stores a new label document and points the receipt at it, so only the label the
 receipt currently names is protected by this check; an earlier print is no longer referenced.
