@@ -7,10 +7,17 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Reques
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.audit_guard import required_audit
-from app.api.deps import get_current_active_user, get_current_company_id, get_current_user, require_role
+from app.api.deps import (
+    get_audit_service,
+    get_current_active_user,
+    get_current_company_id,
+    get_current_user,
+    require_role,
+)
 from app.core.time_utils import to_utc_iso
 from app.db.database import atomic_transaction, get_db
 from app.db.tenant_filter import tenant_query
@@ -45,6 +52,7 @@ from app.services.part_revision_service import REQUIRED_AUDIT_DETAIL as REVISION
 from app.services.part_revision_service import (
     assert_revision_unchanged,
     bump_part_revision,
+    hard_delete_history_refusal,
     list_part_revisions,
     lock_live_part_or_404,
 )
@@ -997,7 +1005,6 @@ def get_part_backflush_readiness(
 @router.post("/{part_id}/revision", response_model=PartResponse)
 def create_new_revision(
     part_id: int,
-    request: Request,
     payload: Optional[PartRevisionBumpRequest] = Body(None),
     new_revision: Optional[str] = Query(
         None,
@@ -1012,6 +1019,7 @@ def create_new_revision(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
     company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
 ):
     """Move a part to a new revision, with a required reason (AS9100D revision control).
 
@@ -1051,20 +1059,32 @@ def create_new_revision(
         source_document_id, eco_id = None, None
 
     part = lock_live_part_or_404(db, company_id, part_id)
-    audit = AuditService(db, current_user, request)
-    with required_audit(db, REVISION_REQUIRED_AUDIT_DETAIL):
-        bump_part_revision(
-            db,
-            part,
-            target,
-            why or "",
-            current_user,
-            company_id=company_id,
-            audit=audit,
-            source_document_id=source_document_id,
-            eco_id=eco_id,
-        )
-        db.commit()
+    try:
+        with required_audit(db, REVISION_REQUIRED_AUDIT_DETAIL):
+            bump_part_revision(
+                db,
+                part,
+                target,
+                why or "",
+                current_user,
+                company_id=company_id,
+                audit=audit,
+                source_document_id=source_document_id,
+                eco_id=eco_id,
+            )
+            db.commit()
+    except IntegrityError as exc:
+        # The row lock serializes bumps on Postgres; where it is not honored (SQLite) two
+        # concurrent bumps meet at uq_part_revisions_company_part_revision instead. Nothing
+        # was saved, so say so as a conflict rather than a 500.
+        db.rollback()
+        if "part_revisions" not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=409,
+            detail="This part's revision was changed by another request at the same time; nothing was saved. "
+            "Reload and retry.",
+        ) from exc
     db.refresh(part)
     return part
 
@@ -1337,6 +1357,10 @@ def delete_part(
         car_refusal = car_reference_refusal(car_reference_count(db, company_id, part_id=part_id), "Part")
         if car_refusal is not None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=car_refusal)
+
+        history_refusal = hard_delete_history_refusal(db, company_id, part_id, "Part")
+        if history_refusal is not None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=history_refusal)
 
         audit.log_delete("part", part.id, part.part_number)
         db.delete(part)

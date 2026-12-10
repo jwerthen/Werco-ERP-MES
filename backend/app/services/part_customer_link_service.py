@@ -6,7 +6,9 @@ is the link. The rules, shared by every door that writes a part (``POST``/``PUT 
 ``POST``/``PUT /materials``):
 
 * ``customer_id`` must resolve to a LIVE customer of the ACTIVE company -- 404 otherwise, the same
-  answer for "missing", "another company's" and "deleted" (invariants 1 and 3);
+  answer for "missing", "another company's" and "deleted" (invariants 1 and 3). Re-sending a
+  part's UNCHANGED link to a customer removed since is not a new choice: it is treated as leaving
+  the link alone, so an unrelated edit still saves;
 * when it is set, the server writes ``customer_name`` from the customer record. A client
   ``customer_name`` in the same body that disagrees (case-insensitive, whitespace-trimmed) is 422 --
   the server never silently picks one of two contradicting values;
@@ -50,6 +52,15 @@ def live_customer_or_404(db: Session, company_id: int, customer_id: int) -> Cust
     return customer
 
 
+def _is_live_customer(db: Session, company_id: int, part: Part) -> bool:
+    return (
+        tenant_query(db, Customer, company_id)
+        .filter(Customer.id == part.customer_id, Customer.is_deleted == False)  # noqa: E712
+        .first()
+        is not None
+    )
+
+
 def _name_conflict_detail(sent: str, customer: Customer) -> str:
     return (
         f"customer_name '{sent.strip()}' does not match the linked customer '{customer.name}'. "
@@ -76,6 +87,13 @@ def apply_customer_link(
             # Unlink (or a create with no link). The snapshot name stays as free text unless the
             # caller sent one.
             return
+        if part is not None and int(customer_id) == part.customer_id and not _is_live_customer(db, company_id, part):
+            # The unchanged link of a part whose customer has since been removed. Re-stating it is
+            # not a choice of that customer, so it must not fail an unrelated edit with a 404; it
+            # is dropped and the request is judged as one that leaves the link alone. Choosing a
+            # removed customer for a NEW link still 404s below.
+            data.pop("customer_id")
+            return apply_customer_link(db, company_id, data, part=part)
         customer = live_customer_or_404(db, company_id, int(customer_id))
         sent_name = data.get("customer_name")
         if sent_name is not None and sent_name.strip() and _fold(sent_name) != _fold(customer.name):

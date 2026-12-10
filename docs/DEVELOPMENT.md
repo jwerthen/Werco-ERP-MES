@@ -1119,16 +1119,22 @@ After bootstrap, normal incremental `alembic upgrade head` is the standard path.
 > the key. The downgrade tightens it, so it counts cross-row duplicates first and refuses before
 > any DDL, reporting each `table.column` and a count but never the values.
 >
-> Seven tenant tables still carry a global single-column unique on a business number. They are a
+> `139_part_revisions_customer_bom` re-keyed `engineering_change_orders.eco_number` the same way
+> (`uq_engineering_change_orders_company_eco_number`) and scoped its generator to the company. It
+> handles both legacy storage shapes: the `create_all` unique index `ix_<table>_<col>` and any
+> named single-column unique constraint, found by reflection.
+>
+> Six tenant tables still carry a global single-column unique on a business number. They are a
 > follow-up, not a pattern to copy. None returns a 500 the way NCRs did, because none is numbered
 > per company. Where the number comes from an install-wide sequence, it discloses how many records
 > other companies created:
 >
-> - `documents.document_number`, `engineering_change_orders.eco_number`,
->   `shipments.shipment_number`, `mrp_runs.run_number` and `maintenance_work_orders.wo_number`
->   come from a scan across every company. Only the document, shipment and maintenance work-order
->   scans run under an install-wide lock (maintenance since 2026-11-20), so two concurrent ECO or
->   MRP-run creates can still race to one number.
+> - `documents.document_number`, `shipments.shipment_number`, `mrp_runs.run_number` and
+>   `maintenance_work_orders.wo_number` come from a scan across every company. Only the document,
+>   shipment and maintenance work-order scans run under an install-wide lock (maintenance since
+>   2026-11-20), so two concurrent MRP-run creates can still race to one number. The ECO
+>   generator is now per company but also unlocked, so two concurrent ECO creates in one company can
+>   race the same way.
 > - `quotes.quote_number` is minted `FAB-<company_id>-<fabrication quote id>-R<revision>`, which
 >   embeds a global primary key.
 > - `rfq_packages.rfq_number` has no writer in `app/` today.

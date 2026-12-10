@@ -5504,19 +5504,88 @@ environment variable or deployment configuration change is needed.
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| GET | `/parts/` | List all parts | Yes |
+| GET | `/parts/` | List all parts. Optional `customer_id` (≥ 1): only parts **linked** to that customer record (`parts.customer_id`); a free-text `customer_name` alone does not match, and another company's customer id matches nothing | Yes |
 | POST | `/parts/` | Create part | Yes |
 | GET | `/parts/{id}` | Get part by ID | Yes |
-| PUT | `/parts/{id}` | Update part — resolves **any** part in the company, engineering or material/supply. (**409** when it turns `backflush_components` on and the part's readiness check reports blockers, and **409** when it reclassifies a material part into a produced one while an **unfinished** work order still ties it — see below). Also sets `supply_scope` and `customer_supplied` (see [Part Schema](#part-schema)) | Admin / Manager / Supervisor |
+| PUT | `/parts/{id}` | Update part — resolves **any** part in the company, engineering or material/supply. (**409** when it turns `backflush_components` on and the part's readiness check reports blockers, and **409** when it reclassifies a material part into a produced one while an **unfinished** work order still ties it — see below). Also sets `supply_scope`, `customer_supplied` and `customer_id` (see [Part Schema](#part-schema)). **409** when `revision` differs from the stored value — the revision moves only through `POST /parts/{id}/revision`; an unchanged `revision` is accepted and ignored (see [Part revision history](#part-revision-history)) | Admin / Manager / Supervisor |
 | DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check) | Admin |
 | POST | `/parts/{id}/restore` | Restore a soft-deleted part, **returning it to the `is_active` it had when it was deleted** — not an unconditional re-activate, and an unknowable prior value comes back **inactive**. **400** if it is not actually deleted. See note below | Admin / Manager |
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
 | GET | `/parts/{id}/bom` | Get BOM for part | Yes |
+| POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager** |
+| GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
+| GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
 | GET | `/parts/by-number/{part_number}` | Get a part by number, **including a number it used to carry**. Case-insensitive. A hit reached through a retired number sets the `X-Resolved-From-Alias` response header | Yes |
 | GET | `/parts/{id}/renumber-impact` | What renumbering this part would do — blockers, advisories, the sheet-spec before/after, and how many open operations still name it. Pure read (writes nothing). Optional `new_part_number` query param | Yes |
 | POST | `/parts/{id}/renumber` | Change a part's number **in place**, retiring the old one into `part_number_aliases` | **Admin / Manager** |
+
+<a id="part-revision-history"></a>
+> **Part revision history: one audited door (`POST /parts/{id}/revision`, migration `139`).** A part's
+> `revision` changes through this verb and nowhere else after create. Each change appends a row to the
+> append-only `part_revisions` table and writes a required audit row in the same transaction.
+>
+> **Role: Admin / Manager** (`require_role([ADMIN, MANAGER])`), unchanged. ⚠️ **Behaviour change:
+> before `139`, a Supervisor could also change the revision through `PUT /parts/{id}`.** That door
+> now refuses a changed revision (below), so changing a revision is **narrowed to Admin / Manager**.
+> See `docs/RBAC_PERMISSIONS.md` → Parts.
+>
+> Body (JSON):
+>
+> | Field | Rule |
+> |---|---|
+> | `new_revision` | Required. Trimmed and upper-cased, then must be **1–5 letters or digits** (the shared `Revision` pattern), else **422** |
+> | `reason` | Required, non-blank, at most 2000 characters (**422** otherwise). Stored on the history row and the audit row |
+> | `source_document_id` | Optional. The customer drawing at this revision: a document of the active company the caller may open (**404** otherwise, including a document above the caller's access level) |
+> | `eco_id` | Optional. An engineering change order of the active company (**404** otherwise) |
+>
+> **Deprecated query form.** `POST /parts/{id}/revision?new_revision=B&reason=...` still works when
+> the request has **no body**, so existing callers keep working, but it now needs `reason` too: the old
+> `?new_revision=B`-only call answers **422** *"reason is required: say why the part's revision
+> changes (reason)"*. It cannot carry `source_document_id` or `eco_id`. A body and a query
+> `new_revision` that disagree are **422**. Neither query parameter is required, and both are marked
+> `deprecated` in the OpenAPI spec.
+>
+> Refusals, all raised before any write:
+>
+> | Status | When |
+> |---|---|
+> | **404** | No live part with that id in the active company. A soft-deleted part is refused (restore it first) |
+> | **409** | The part is already at that revision (case-insensitive) |
+> | **409** | The part has been at that revision before. A revision label is never reused |
+> | **422** | Missing or invalid `new_revision` or `reason` (above) |
+> | **503** | The required audit row could not be saved: *"The audit record for this revision change could not be saved; nothing was changed. Retry."* Nothing is saved, the history row included |
+>
+> ⚠️ **The response changed.** It used to be `{message, part_number, new_revision}`. It is now the
+> updated part (`PartResponse`).
+>
+> **History starts at the first change; there is no backfill.** The first change of a part with no
+> history rows first writes a **baseline row** for the revision the part already carried
+> (`previous_revision` null, `reason` `"baseline (pre-history)"`), then the change row. A part never
+> changed through this verb has no history rows. The audit row is `resource_type="part"`, action
+> `UPDATE`, old and new `revision`, with `extra_data` `{event: "part_revision_bump", reason,
+> part_revision_id, baseline_seeded, source_document_id, eco_id}`. The part row is locked for the
+> change.
+>
+> **`GET /parts/{id}/revisions`** returns the history newest first: `{id, part_id, revision,
+> previous_revision, reason, effective_at, source_document_id, eco_id, created_by, created_by_name,
+> created_at}` (UTC `Z` datetimes). It is a pure read, open to any authenticated user of the company,
+> and it resolves a **soft-deleted** part too, because history is a record. Another company's part is
+> **404**. History rows cannot be changed: an ORM update or delete raises, and on PostgreSQL triggers
+> refuse `UPDATE`, `DELETE` and `TRUNCATE` on `part_revisions`.
+>
+> **`PUT /parts/{id}` and `PUT /materials/{id}` refuse a changed revision (409).** Both doors write the
+> same `parts` rows, so both run one shared check before the first `setattr`. A `revision` that
+> differs from the stored value is **409** *"A part's revision is changed only through POST
+> /parts/{id}/revision, which records a reason and the revision history. Use New revision on the part
+> page."*, and nothing is saved. A `revision` equal to the stored value (case-insensitive), or an
+> explicit `null`, is dropped from the payload, so edit forms that send `revision` on every save keep
+> working and neither `PUT` ever writes the column.
+>
+> **In the app**, the part page shows a **New revision** button to roles holding `parts:revise`
+> (Admin and Manager), and Edit Part shows the revision read-only. Work orders do not yet snapshot
+> the part revision they were built at.
 
 > **Renumbering a part (`POST /parts/{id}/renumber`).** Changes the number ON THE PART. Everything
 > pointing at it follows automatically — stock, open work orders, BOM lines, POs, material ties and
@@ -5954,6 +6023,31 @@ environment variable or deployment configuration change is needed.
 > changes no stock row, and receiving customer-owned stock does not flag its part. In the app it is
 > the **Customer-supplied** checkbox on the Part and Materials edit forms (edit mode only).
 
+> **`customer_id` — the link to the customer record** (`parts.customer_id`, migration `139`; nullable,
+> FK `customers.id`, indexed). `customer_name` stays: it is the display snapshot travelers, exports and
+> the wallboard read, and on parts created before `139` it is free text with no link. `PartResponse`
+> returns `customer_id` on every part and material read. Unlike `customer_supplied`, it is on
+> `PartCreate` **and** `PartUpdate`, and the same rules apply through all four doors (`POST` / `PUT
+> /parts`, `POST` / `PUT /materials`), checked before the row is written:
+>
+> - `customer_id` must be a **live customer of the active company**. A missing, deleted or other
+>   company's customer is the same **404** *"Customer not found"*.
+> - When `customer_id` is set, the server writes `customer_name` from the customer record. A
+>   `customer_name` in the same body that disagrees (case-insensitive, trimmed) is **422**.
+> - On a part that is already linked, a request that does not send `customer_id` may re-send the
+>   stored `customer_name` unchanged but may not change it (**422**). Unlink with `customer_id: null`
+>   first; the snapshot name then stays as free text.
+> - `customer_name` alone, with no `customer_id`, is still accepted as free text, as before.
+>
+> **No backfill.** `GET /parts/customer-link-candidates` lists every live, unlinked part of the active
+> company whose `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive,
+> trimmed): `{part_id, part_number, part_name, part_customer_name, customer_id, customer_name,
+> customer_code, matched_on}`, where `matched_on` is `name` or `code`. A part can appear twice when
+> its text matches one customer's name and another's code. The report is a pure read; a person links
+> a part with the ordinary audited `PUT /parts/{id}` and `customer_id`. `GET /parts/?customer_id=`
+> filters on the link. In the app, the Part create and edit forms pick the customer from a list of the
+> company's live customers.
+
 ### BOM (Bill of Materials)
 
 | Method | Endpoint | Description | Auth Required |
@@ -6141,9 +6235,52 @@ same `unit_of_measure` change.
   "part_id": 123,
   "quantity": 2.0,
   "position": 1,
-  "is_optional": false
+  "is_optional": false,
+  "find_number": "27-1",
+  "sourcing": "in_house",
+  "splice_group": "27"
 }
 ```
+
+#### BOM line sourcing and splice group
+
+Two line fields from migration `139`. Both are on the line create, update and response schemas, on
+`GET /bom/{id}/explode` and `GET /bom/{id}/flatten`, and as optional import columns.
+
+**`sourcing`**: where the component comes from. One of `in_house`, `outsourced` (bought finished) or
+`customer_supplied`. The column is `NOT NULL` with server default `in_house` and a DB CHECK
+(`ck_bom_items_sourcing`), so every line that existed before `139` reads `in_house`; no existing row
+was rewritten. A response never carries `null`.
+
+**`splice_group`**: optional, at most 20 characters. On a flat BOM it groups the pieces of a spliced
+item for display: the parent find number (`27` for find numbers `27-1` … `27-4`). Each piece is still
+its own part and its own line. It is not a second BOM hierarchy; a spliced sub-assembly with its own
+BOM uses the ordinary multi-level BOM.
+
+**Unstated sourcing on a new line** resolves from the component part, the way an unstated
+`unit_of_measure` does: `customer_supplied` when the part has `customer_supplied = true`, else
+`in_house`. A stated value is validated and never rewritten. This applies to every line-creating
+path: `POST /bom/` (lines inline), `POST /bom/{id}/items`, `POST /bom/import/commit` and
+`POST /bom/import`.
+
+Rules, each a **422** whose `detail` names the component part:
+
+| Rule | Refused when |
+|---|---|
+| Customer-supplied agrees with the part, both ways | The component part has `customer_supplied = true` and the line is not `customer_supplied`, or the line is `customer_supplied` and the part is not flagged. Flag the part first through `PUT /parts/{id}` |
+| Outsourced means bought | `sourcing` is `outsourced` and `item_type` is not `buy` |
+| Splice group matches the find number | `splice_group` is set and is not the `find_number` up to its first `-` (a find number with no `-` cannot carry a splice group) |
+
+`PUT /bom/items/{id}` checks a rule only when the request **changes** a field that rule reads
+(`sourcing` for the first; `sourcing` or `item_type` for the second; `splice_group` or `find_number`
+for the third). So re-sending an existing line unchanged still saves, even a pre-`139` line that reads
+`in_house` against a part flagged customer-supplied since. An explicit `null` `sourcing` is **422**
+(the column cannot be cleared); an explicit `null` or blank `splice_group` clears it.
+
+MRP does not read `sourcing`. It still decides demand from the part's own `customer_supplied` flag
+(see [MRP → Customer-supplied parts](#customer-supplied-parts-mrp)). In the app, the BOM item editor
+has a **Sourcing** select and a **Splice group** field, and the part's BOM tab tags
+outsourced, customer-supplied and splice-group lines.
 
 #### BOM line unit of measure
 
@@ -6339,6 +6476,16 @@ uploads go through text extraction + LLM. See
 | POST | `/bom/import/preview` | Upload a BOM/part document (PDF/DOC/DOCX/XLSX/XLS), get a reviewable preview (Excel: raw table + suggested mapping; PDF/Word: LLM extraction) | Admin / Manager / Supervisor |
 | POST | `/bom/import/commit` | Commit a reviewed preview payload — creates parts, the BOM, and BOM items | Admin / Manager / Supervisor |
 | POST | `/bom/import` | One-shot upload → LLM extraction → create parts/BOM items (`create_missing_parts` form flag, default `true`) | Admin / Manager / Supervisor |
+
+> **Optional `sourcing`, `splice_group` and find-number columns (migration `139`).** The Excel preview
+> suggests a mapping for a `Sourcing` column, a `Splice Group` (or `Splice`) column and a find-number
+> column (`Find #`, `Find No`, …), and the preview items and the commit payload carry `find_number`,
+> `sourcing` and `splice_group`. A file without these columns imports as before: a missing or blank
+> cell takes the defaults in [BOM line sourcing and splice group](#bom-line-sourcing-and-splice-group).
+> A stated `sourcing` may use a spreadsheet spelling (`Customer Supplied`, `in-house`,
+> `customer furnished`); an unknown value is **422** naming the line (`Line N: unknown sourcing …`),
+> never defaulted. Any rule refusal on a line is **422** naming the line, and the whole import rolls
+> back. Both `POST /bom/import/commit` and `POST /bom/import` apply the same rules.
 
 > **Upload cap.** `POST /bom/import/preview` and `POST /bom/import` refuse a file over **20 MB**
 > with **413** before any work runs (see [AI document uploads](#ai-document-uploads)); an empty file
@@ -10203,7 +10350,7 @@ new financial approval workflow; automatic work-order completion keeps its exist
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/documents/` | List the tenant documents the caller may open; optional `access_level` filter (`standard` / `restricted` / `export_controlled`, anything else **422**) | Yes |
-| GET | `/documents/types/list` | List document types | Yes |
+| GET | `/documents/types/list` | List document types as `{value, label}` (`cad` is labelled "CAD / DXF") | Yes |
 | GET | `/documents/access-review` | Documents whose part's customer is export-controlled but whose level is not `export_controlled`, plus a count of documents with no part link | Admin / Quality |
 | GET | `/documents/{id}` | Read document metadata | Yes |
 | GET | `/documents/{id}/revisions` | Read retained revision history | Yes |
@@ -10222,6 +10369,15 @@ dialog requires a part only for the part-specific types `drawing`, `inspection_p
 (so they can be found by part number); for every other type, such as a procedure, form or
 specification, **No part (company-wide document)** is a valid choice. Whatever is chosen carries
 to every later revision, because a revision must keep its predecessor's part link.
+
+**`cad` document type (migration `139`).** CAD source files (DXF, DWG, STEP) are uploaded as
+`document_type` `cad`, labelled "CAD / DXF". Upload stores a fixed `mime_type` for these extensions,
+whatever the browser sent: `.dxf` → `image/vnd.dxf`, `.dwg` → `image/vnd.dwg`, `.step` / `.stp` →
+`model/step`. Other files keep the client's type, as before. A `cad` document is **never the shop
+floor's controlled drawing**: the kiosk's drawing pick (`GET /shop-floor/operations/{id}/documents`)
+reads `drawing` documents only, because the kiosk viewer renders PDFs, so a newer CAD file never
+displaces the part's PDF drawing. On PostgreSQL the migration adds the label `CAD` to the native
+`documenttype` enum.
 
 Deletion also refuses documents referenced by a same-company Hank intake result
 or sharing its retained source storage reference. This preserves the reviewed
@@ -11351,6 +11507,19 @@ the public paths are `/eco/eco/…`.
 | POST | `/eco/eco/{id}/tasks` | Add an implementation task | Admin / Manager |
 | PUT | `/eco/eco/{id}/tasks/{task_id}` | Update an implementation task. An edit that changes a stored value is saved only with its audit row (**503**, nothing saved, otherwise) | Admin / Manager |
 | GET | `/eco/eco/affected-items/{id}` | Resolve the ECO's affected parts / work orders / documents | Yes |
+
+> **`eco_type` values.** `design_change`, `process_change`, `material_change`, `documentation`,
+> `supplier_change`, `cost_reduction`, `quality_improvement`. Any other value is **422**. Before the
+> unit change log PR 1, the Engineering Changes page sent `design`, `process`, `material` or `other`, so creating
+> an ECO from that page was refused 422; the page now sends these values (there is no `other`).
+>
+> **ECO numbers are per company** (migration `139`). `POST /eco/eco/` mints `ECO-YYYYMMDD-NNN` from
+> the active company's own ECOs only, and `eco_number` is unique per company
+> (`uq_engineering_change_orders_company_eco_number` on `(company_id, eco_number)`), no longer across
+> every company. Two companies can each hold `ECO-20261210-001`. Before `139`, the number came from a
+> scan across every company, which disclosed other companies' daily ECO counts. The number is still
+> not minted under a lock, so two ECOs created at the same instant in one company can race for one
+> number.
 
 > **Tenant isolation (all ECO endpoints).** Every ECO lookup is scoped to the caller's **active
 > company** (`get_current_company_id`). An ECO id (or a child task id) belonging to another tenant

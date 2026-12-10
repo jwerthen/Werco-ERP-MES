@@ -115,7 +115,8 @@ describe('PartEdit: a material row reached through the BOM drill-through', () =>
     expect(id).toBe(501);
     expect(payload).not.toHaveProperty('part_type');
     // The rest of the form still goes, unchanged.
-    expect(payload).toMatchObject({ name: 'Hex bolt, plated', revision: 'B', version: 3 });
+    expect(payload).toMatchObject({ name: 'Hex bolt, plated', version: 3 });
+    expect(payload).not.toHaveProperty('revision');
   });
 
   it('omits it again once a changed type is put back — the save is not poisoned by a detour', async () => {

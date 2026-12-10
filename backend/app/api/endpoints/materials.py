@@ -24,7 +24,7 @@ from app.services.audit_service import AuditService
 from app.services.import_service import ImportFileError, parse_import_file
 from app.services.part_customer_link_service import apply_customer_link
 from app.services.part_number_resolver import find_part_number_conflict
-from app.services.part_revision_service import assert_revision_unchanged
+from app.services.part_revision_service import assert_revision_unchanged, hard_delete_history_refusal
 from app.services.supplier_approval_service import parse_scope
 
 router = APIRouter()
@@ -385,6 +385,10 @@ def delete_material(
         car_refusal = car_reference_refusal(car_reference_count(db, company_id, part_id=material_id), "Material")
         if car_refusal is not None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=car_refusal)
+
+        history_refusal = hard_delete_history_refusal(db, company_id, material_id, "Material")
+        if history_refusal is not None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=history_refusal)
 
         audit.log_delete("material", material.id, material.part_number)
         db.delete(material)

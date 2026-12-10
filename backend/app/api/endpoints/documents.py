@@ -22,6 +22,7 @@ from app.models.hank_intake import HankIntakeFile
 from app.models.laser_nest import LaserNest
 from app.models.laser_nest_revision import LaserNestRevision
 from app.models.part import Part
+from app.models.part_revision import PartRevision
 from app.models.process_sheet import OperationStepRecord
 from app.models.purchasing import POReceipt
 from app.models.qms_standard import QMSClause, QMSClauseEvidence, QMSStandard
@@ -218,6 +219,9 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
     - ``laser_nest_revisions.old_document_id`` / ``new_document_id``: the PDFs a laser nest
       replacement recorded (migration 138). The change record is append-only and is what
       says which program replaced which, so both PDFs stay.
+    - ``part_revisions.source_document_id``: the customer drawing of record at a part
+      revision (migration 139). The revision history is append-only and is the
+      drawing-at-revision traceability, so the drawing stays, a removed part included.
 
     Every writer of these columns either creates the document in the same transaction
     or flushes the link before its audit row, so it takes its key-share lock on the
@@ -304,6 +308,21 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
             f"This document is a nest PDF named in the change record of laser nest {nest_revision.nest_label}"
             f"{where} (rev {nest_revision.revision_label}). Nest change records are append-only and keep both the "
             "old and the new PDF, so it must remain available."
+        )
+
+    part_revision = (
+        db.query(PartRevision.revision, Part.part_number)
+        .select_from(PartRevision)
+        .outerjoin(Part, and_(Part.id == PartRevision.part_id, Part.company_id == company_id))
+        .filter(PartRevision.company_id == company_id, PartRevision.source_document_id == document_id)
+        .order_by(PartRevision.id)
+        .first()
+    )
+    if part_revision:
+        part_label = f"part {part_revision.part_number}" if part_revision.part_number else "a part"
+        return (
+            f"This document is the drawing of record for {part_label} revision {part_revision.revision}. Part "
+            "revision history is append-only, so it must remain available."
         )
     return None
 
@@ -750,6 +769,10 @@ async def upload_document(
     return response
 
 
+# Labels the generic ``snake_case -> Title Case`` rule gets wrong.
+_DOCUMENT_TYPE_LABELS = {DocumentType.CAD: "CAD / DXF"}
+
+
 @router.get("/types/list")
 def list_document_types(current_user: User = Depends(get_current_user)):
     """Every document type as ``{value, label}``.
@@ -762,10 +785,6 @@ def list_document_types(current_user: User = Depends(get_current_user)):
         {"value": t.value, "label": _DOCUMENT_TYPE_LABELS.get(t, t.value.replace("_", " ").title())}
         for t in DocumentType
     ]
-
-
-# Labels the generic ``snake_case -> Title Case`` rule gets wrong.
-_DOCUMENT_TYPE_LABELS = {DocumentType.CAD: "CAD / DXF"}
 
 
 @router.get("/access-review", response_model=DocumentAccessReviewResponse)

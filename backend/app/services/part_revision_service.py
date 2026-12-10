@@ -113,6 +113,24 @@ def lock_live_part_or_404(db: Session, company_id: int, part_id: int) -> Part:
     return part
 
 
+def hard_delete_history_refusal(db: Session, company_id: int, part_id: int, noun: str) -> Optional[str]:
+    """Say why a part with revision history cannot be physically deleted, or return None.
+
+    ``part_revisions.part_id`` is a plain FK with no ``ON DELETE`` and the rows are append-only, so a
+    physical delete of a part with history would fail at flush on Postgres (a 500 that says nothing)
+    and orphan the history on SQLite. Both hard-delete doors (``DELETE /parts/{id}`` and
+    ``DELETE /materials/{id}``) ask this before writing anything. Scoped to the active company.
+    """
+    count = tenant_query(db, PartRevision, company_id).filter(PartRevision.part_id == part_id).count()
+    if not count:
+        return None
+    rows = "row" if count == 1 else "rows"
+    return (
+        f"Cannot hard delete: {noun} has {count} revision history {rows}. Revision history is append-only, "
+        "so the record must stay; soft delete it instead."
+    )
+
+
 def _history_labels(db: Session, company_id: int, part_id: int) -> List[str]:
     rows = (
         db.query(PartRevision.revision)

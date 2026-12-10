@@ -1,9 +1,9 @@
 /**
  * PartEdit — Unit Change Log PR 1.
  *
- *  - Revision is READ-ONLY: PUT /parts/{id} 409s a changed revision (the door is
- *    POST /parts/{id}/revision), but an unchanged one passes, so the form still sends
- *    the stored value untouched.
+ *  - Revision is READ-ONLY and never sent: PUT /parts/{id} 409s a changed revision (the
+ *    door is POST /parts/{id}/revision), and a legacy stored label that fails PartUpdate's
+ *    pattern would 422 every save if the form re-sent it.
  *  - Customer is a picker over live customers that sets customer_id (and mirrors the
  *    record's name so the body never disagrees); customer_id is sent only when changed.
  */
@@ -67,7 +67,7 @@ beforeEach(() => {
 });
 
 describe('PartEdit revision field', () => {
-  it('is read-only and still sends the stored revision unchanged', async () => {
+  it('is read-only and is left out of the PUT body', async () => {
     mockApi.getPart.mockResolvedValue(part());
     renderEdit();
     const revision = (await screen.findByDisplayValue('B')) as HTMLInputElement;
@@ -78,7 +78,7 @@ describe('PartEdit revision field', () => {
     save();
     await waitFor(() => expect(mockApi.updatePart).toHaveBeenCalled());
     const payload = mockApi.updatePart.mock.calls[0][1];
-    expect(payload.revision).toBe('B');
+    expect(payload).not.toHaveProperty('revision');
     expect(payload).not.toHaveProperty('customer_id');
   });
 });
@@ -118,6 +118,20 @@ describe('PartEdit customer link', () => {
     const payload = mockApi.updatePart.mock.calls[0][1];
     expect(payload).toHaveProperty('customer_id', null);
     expect(payload.customer_name).toBe('Globex Fabrication');
+  });
+
+  it('keeps a link to a since-removed customer visible and unchanged on save', async () => {
+    // getCustomerNames lists live customers only; customer 99 was removed after the part was linked.
+    mockApi.getPart.mockResolvedValue(part({ customer_id: 99, customer_name: 'Initech Removed' }));
+    renderEdit();
+    await screen.findByDisplayValue('Bracket');
+    await waitFor(() => expect(mockApi.getCustomerNames).toHaveBeenCalled());
+    expect(await screen.findByDisplayValue('Initech Removed (removed)')).toBeInTheDocument();
+    expect(screen.queryByText(/not linked/i)).not.toBeInTheDocument();
+
+    save();
+    await waitFor(() => expect(mockApi.updatePart).toHaveBeenCalled());
+    expect(mockApi.updatePart.mock.calls[0][1]).not.toHaveProperty('customer_id');
   });
 
   it('omits customer_id when an already-linked part is saved untouched', async () => {

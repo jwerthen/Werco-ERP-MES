@@ -151,7 +151,6 @@ const ECO_TYPE_LABELS: Record<ECOType, string> = {
   cost_reduction: 'Cost Reduction',
   quality_improvement: 'Quality Improvement',
 };
-const typeLabel = ECO_TYPE_LABELS;
 const priorityBadge: Record<ECOPriority, string> = {
   low: 'bg-slate-800 text-slate-100',
   medium: 'bg-blue-500/20 text-blue-300',
@@ -192,7 +191,7 @@ const badge = (cls: string, label: string) => (
 );
 
 const typeChip = (eco: ECO) =>
-  badge(typeBadge[eco.eco_type] || 'bg-slate-800 text-slate-100', typeLabel[eco.eco_type] || eco.eco_type);
+  badge(typeBadge[eco.eco_type] || 'bg-slate-800 text-slate-100', ECO_TYPE_LABELS[eco.eco_type] || eco.eco_type);
 const priorityChip = (eco: ECO) =>
   badge(priorityBadge[eco.priority] || 'bg-slate-800 text-slate-100', priorityLabel[eco.priority] || eco.priority);
 // Status pills pull their color from the central statusColors map via StatusBadge.
@@ -283,7 +282,7 @@ function buildEcoColumns(h: RowActionHandlers): Array<DataTableColumn<ECO>> {
       key: 'eco_type',
       header: 'Type',
       sortable: true,
-      accessor: e => typeLabel[e.eco_type] || e.eco_type,
+      accessor: e => ECO_TYPE_LABELS[e.eco_type] || e.eco_type,
       render: typeChip,
     },
     {
@@ -717,7 +716,7 @@ export default function EngineeringChanges() {
             className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-werco-navy-600 focus:ring-werco-navy-600"
           >
             <option value="">All Types</option>
-            {Object.entries(typeLabel).map(([k, v]) => (
+            {Object.entries(ECO_TYPE_LABELS).map(([k, v]) => (
               <option key={k} value={k}>
                 {v}
               </option>
@@ -811,7 +810,7 @@ export default function EngineeringChanges() {
                   onChange={e => setCreateForm(f => ({ ...f, eco_type: e.target.value as ECOType }))}
                   className="mt-1 block w-full rounded-md border border-slate-600 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-indigo-500"
                 >
-                  {Object.entries(typeLabel).map(([k, v]) => (
+                  {Object.entries(ECO_TYPE_LABELS).map(([k, v]) => (
                     <option key={k} value={k}>
                       {v}
                     </option>

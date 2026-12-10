@@ -94,7 +94,7 @@ export function PartRevisionDialog({ open, part, onClose, onRevised }: PartRevis
             <input
               {...field}
               className="input tabular-nums"
-              maxLength={20}
+              maxLength={5}
               value={newRevision}
               onChange={e => setNewRevision(e.target.value)}
               autoComplete="off"

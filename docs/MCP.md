@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **807 tools** — 16 hand-written *convenience* tools plus
-**791 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **809 tools** — 16 hand-written *convenience* tools plus
+**793 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -247,6 +247,17 @@ replace writes joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_REPLACE_
 existing name shifted: 16 convenience + **791** generated, 17 shadowed, three more than the 788
 above. The three new tools are reads, so the read-only catalog is 8 convenience + **318** generated.
 None is on the AI-external allowlist. See [API.md → Laser Nests](API.md#laser-nests).
+
+**Re-checked again on 2026-12-10 after the unit change log foundations** (migration 139): two reads
+were added as tools — `list_part_revision_history` (`GET /parts/{part_id}/revisions`) and
+`list_customer_link_candidates` (`GET /parts/customer-link-candidates`). The existing
+`create_new_revision` (`POST /parts/{part_id}/revision`) keeps its name. Its JSON body fields are
+now arguments too: the new revision and reason appear with a body_ prefix (body_new_revision,
+body_reason), because the deprecated query parameters keep the unprefixed names, beside
+`source_document_id` and `eco_id`. Send the prefixed pair: it is the non-deprecated form and the
+only one that can carry a drawing or ECO. No existing name shifted: 16 convenience + **793** generated, 17 shadowed, two more than
+the 791 above. Both are reads, so the read-only catalog is 8 convenience + **320** generated. Neither
+is on the AI-external allowlist. See [API.md → Parts](API.md#parts).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -1153,7 +1164,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

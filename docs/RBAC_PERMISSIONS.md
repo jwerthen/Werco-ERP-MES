@@ -1277,6 +1277,9 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | View | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Create | ✓ | ✓ | ✓ | | | | |
 | Edit | ✓ | ✓ | ✓ | | | | |
+| **Change revision** (`POST /parts/{id}/revision`, reason required) | ✓ | ✓ | | | | | |
+| **Link a customer record** (`customer_id`) | ✓ | ✓ | ✓ | | | | |
+| View revision history / customer-link candidates | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Arm automatic BOM backflush** (`backflush_components`) | ✓ | ✓ | ✓ | | | | |
 | **Mark customer-supplied** (`customer_supplied`) | ✓ | ✓ | ✓ | | | | |
 | View backflush readiness / dry-run preview | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -1339,6 +1342,29 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > `backflush_components` it is absent from `PartBase` / `PartCreate` and from both CSV importers, so a
 > part is always created unflagged. Neither route refuses an API token: a full token bound to one of
 > those roles can set it, and a read-only or AI-external token is refused by the read-only gate.
+
+> **⚠️ Role narrowing (migration `139`): changing a part's revision is Admin / Manager only, through
+> one door.** `POST /parts/{id}/revision` has always been `require_role([ADMIN, MANAGER])`, but until
+> `139` a **Supervisor** could also change the revision as an ordinary field on `PUT /parts/{id}` (and
+> on `PUT /materials/{id}`, which writes the same `parts` rows). Both `PUT` doors now refuse a
+> **changed** `revision` with **409**, before the first `setattr`, pointing at the revision verb; an
+> unchanged value is accepted and ignored, so ordinary edit-form saves are unaffected. **A Supervisor
+> can no longer change a part's revision at all.** The verb now also requires a `reason`, appends an
+> immutable row to `part_revisions` and writes a required audit row (**503** and nothing saved if it
+> cannot be written). It is the same identity tier as renumber and deactivate. The client gates the
+> **New revision** button on the frontend-only `parts:revise` permission (`platform_admin`, `admin`,
+> `manager`), the `parts:renumber` pattern, so the hidden control and the refused call agree. The read
+> companion `GET /parts/{id}/revisions` is open to any authenticated user of the company and writes
+> nothing. Neither route refuses an API token: a full token bound to Admin or Manager can change a
+> revision, and a read-only or AI-external token is refused by the read-only gate. See `docs/API.md` →
+> Parts → "Part revision history".
+
+> **Linking a part to a customer record is the ordinary Edit row** (migration `139`). `customer_id` is
+> a field on `POST` / `PUT /parts` and `POST` / `PUT /materials`, so its tier is those routes' existing
+> gates, with no new role. What it adds is a **tenant check**, not a role check: the customer must be
+> a live customer of the active company, else **404** (the same answer for missing, deleted and another
+> company's). The candidate report `GET /parts/customer-link-candidates` is a pure read open to any
+> authenticated user of the company; it links nothing.
 
 > **Deactivate / reactivate a part — ADMIN / MANAGER, deliberately narrower than the Edit row.**
 > `POST /parts/{id}/deactivate` and `POST /parts/{id}/activate` (shipped with the Combine/Merge SKUs

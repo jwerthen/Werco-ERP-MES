@@ -255,3 +255,117 @@ class TestCustomerLink:
         assert res.status_code == 200, res.text
         got = {(row["part_id"], row["customer_id"], row["matched_on"]) for row in res.json()}
         assert got == {(by_name.id, customer.id, "name"), (by_code.id, customer.id, "code")}
+
+
+class TestReviewFollowUps:
+    """Review findings on PR 1: physical deletes that must respect the new plain FKs, and the
+    bump door's conflict answer when the row lock is not honored."""
+
+    @staticmethod
+    def _history(db: Session, part: Part) -> None:
+        db.add(
+            PartRevision(
+                company_id=part.company_id,
+                part_id=part.id,
+                revision="B",
+                previous_revision="A",
+                reason="Customer drawing rev B",
+            )
+        )
+        db.commit()
+
+    @pytest.mark.parametrize("door,part_type", [("parts", "manufactured"), ("materials", "raw_material")])
+    def test_hard_delete_refused_while_revision_history_exists(
+        self, client: TestClient, db_session: Session, admin_headers, door, part_type
+    ):
+        part = _part(db_session, "UNIT-200-A", part_type=part_type)
+        self._history(db_session, part)
+        audit_before = db_session.query(AuditLog).count()
+
+        res = client.delete(f"/api/v1/{door}/{part.id}?hard_delete=true", headers=admin_headers)
+
+        assert res.status_code == 400, res.text
+        assert "1 revision history row" in res.json()["detail"]
+        db_session.expire_all()
+        assert db_session.get(Part, part.id) is not None
+        assert db_session.query(PartRevision).filter(PartRevision.part_id == part.id).count() == 1
+        assert db_session.query(AuditLog).count() == audit_before
+
+    @pytest.mark.parametrize("door,part_type", [("parts", "manufactured"), ("materials", "raw_material")])
+    def test_hard_delete_without_history_still_works(
+        self, client: TestClient, db_session: Session, admin_headers, door, part_type
+    ):
+        part = _part(db_session, "UNIT-201-A", part_type=part_type)
+        res = client.delete(f"/api/v1/{door}/{part.id}?hard_delete=true", headers=admin_headers)
+        assert res.status_code == 200, res.text
+
+    def test_another_companys_history_does_not_block(self, client: TestClient, db_session: Session, admin_headers):
+        _ensure_company(db_session, 2)
+        part = _part(db_session, "UNIT-202-A")
+        # A row only outside the app could create; the probe reads the active company's rows only.
+        db_session.add(PartRevision(company_id=2, part_id=part.id, revision="B", reason="foreign"))
+        db_session.commit()
+        res = client.delete(f"/api/v1/parts/{part.id}?hard_delete=true", headers=admin_headers)
+        assert res.status_code == 200, res.text
+
+    def test_label_collision_at_the_unique_is_409_not_500(self, client: TestClient, db_session: Session, admin_headers):
+        """Where FOR UPDATE is not honored (SQLite) a concurrent bump meets the unique instead."""
+        part = _part(db_session, "UNIT-203-A")
+        self._history(db_session, part)
+        with patch("app.services.part_revision_service._history_labels", return_value=[]):
+            res = client.post(
+                f"/api/v1/parts/{part.id}/revision", json={"new_revision": "B", "reason": "x"}, headers=admin_headers
+            )
+        assert res.status_code == 409, res.text
+        assert "another request" in res.json()["detail"]
+        db_session.expire_all()
+        assert db_session.get(Part, part.id).revision == "A"
+
+    def test_customer_hard_delete_counts_linked_parts_after_rename(
+        self, client: TestClient, db_session: Session, admin_headers
+    ):
+        customer = _customer(db_session, "ACME Fabrication", code="ACMEF")
+        part = _part(db_session, "UNIT-204-A")
+        linked = client.put(
+            f"/api/v1/parts/{part.id}", json={"version": 0, "customer_id": customer.id}, headers=admin_headers
+        )
+        assert linked.status_code == 200, linked.text
+        customer.name = "ACME Renamed"
+        db_session.commit()
+
+        res = client.delete(f"/api/v1/customers/{customer.id}?hard_delete=true", headers=admin_headers)
+
+        assert res.status_code == 400, res.text
+        assert "1 associated parts" in res.json()["detail"]
+        db_session.expire_all()
+        assert db_session.get(Part, part.id).customer_id == customer.id
+
+    def test_unchanged_link_to_a_removed_customer_does_not_block_an_edit(
+        self, client: TestClient, db_session: Session, admin_headers
+    ):
+        customer = _customer(db_session, "ACME Fabrication", code="ACMEG")
+        part = _part(db_session, "UNIT-205-A")
+        assert (
+            client.put(
+                f"/api/v1/parts/{part.id}", json={"version": 0, "customer_id": customer.id}, headers=admin_headers
+            ).status_code
+            == 200
+        )
+        customer.is_deleted = True
+        db_session.commit()
+
+        res = client.put(
+            f"/api/v1/parts/{part.id}",
+            json={"version": 1, "customer_id": customer.id, "name": "Renamed bracket"},
+            headers=admin_headers,
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["customer_id"] == customer.id
+        assert res.json()["customer_name"] == "ACME Fabrication"
+
+        # Choosing the removed customer for a NEW link still 404s.
+        other = _part(db_session, "UNIT-206-A")
+        refused = client.put(
+            f"/api/v1/parts/{other.id}", json={"version": 0, "customer_id": customer.id}, headers=admin_headers
+        )
+        assert refused.status_code == 404

@@ -104,6 +104,19 @@ export default function PartEdit() {
     if (loading || offered.some(option => option.value === initialForm.part_type)) return offered;
     return [{ value: initialForm.part_type, label: partTypeLabel(initialForm.part_type) }, ...offered];
   }, [loading, initialForm.part_type]);
+  /**
+   * The customer picker's options, with the part's LOADED link pinned in when the list (live
+   * customers only) no longer carries it — a customer removed after the part was linked. Without
+   * the pin the ComboBox would render blank and hide the "Not linked" note too, reading as no
+   * customer at all. The pinned entry shows the stored snapshot name.
+   */
+  const linkedCustomerOptions = useMemo(() => {
+    const offered = customerOptions.map(c => ({ value: String(c.id), label: c.name }));
+    const linkedId = initialForm.customer_id;
+    if (loading || linkedId == null || offered.some(option => option.value === String(linkedId))) return offered;
+    const label = `${initialForm.customer_name || `Customer #${linkedId}`} (removed)`;
+    return [{ value: String(linkedId), label }, ...offered];
+  }, [loading, customerOptions, initialForm.customer_id, initialForm.customer_name]);
   const { confirmDiscard, markSaved } = useUnsavedChanges(isFormDirty);
 
   const handleCancel = () => {
@@ -139,10 +152,12 @@ export default function PartEdit() {
    * quietly start planning purchases for a part the customer furnishes.
    */
   const buildUpdatePayload = (): PartUpdate => {
-    // `revision` stays in the body UNCHANGED (read-only here): the server passes an unchanged
-    // revision and 409s a changed one — revisions move through PartDetail's New revision action.
+    // `revision` is never sent (read-only here): revisions move only through PartDetail's New
+    // revision action, the server ignores an unchanged one and 409s a changed one, and a legacy
+    // stored label that fails PartUpdate's pattern would otherwise 422 every save.
     // `customer_id` is sent only when the link changed (omit-when-unchanged, like customer_supplied).
-    const { part_type, customer_supplied, customer_id, ...rest } = form;
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { part_type, customer_supplied, customer_id, revision, ...rest } = form;
     const payload: PartUpdate = part_type === initialForm.part_type ? rest : { ...rest, part_type };
     if (customer_id !== initialForm.customer_id) {
       payload.customer_id = customer_id;
@@ -283,13 +298,18 @@ export default function PartEdit() {
               <label htmlFor={customerInputId} className="label">Customer</label>
               <ComboBox
                 id={customerInputId}
-                options={customerOptions.map(c => ({ value: String(c.id), label: c.name }))}
+                options={linkedCustomerOptions}
                 value={form.customer_id ? String(form.customer_id) : ''}
                 emptyOptionLabel="Not linked"
                 placeholder="Select customer"
                 className="input"
                 onChange={value => {
                   const picked = customerOptions.find(c => String(c.id) === value);
+                  if (!picked && value && value === String(initialForm.customer_id)) {
+                    // Re-selecting the pinned (removed) link puts the loaded link back unchanged.
+                    setForm(p => ({ ...p, customer_id: initialForm.customer_id, customer_name: initialForm.customer_name }));
+                    return;
+                  }
                   setForm(p => picked
                     // The server writes customer_name from the record; mirror it so the body agrees.
                     ? { ...p, customer_id: picked.id, customer_name: picked.name }
