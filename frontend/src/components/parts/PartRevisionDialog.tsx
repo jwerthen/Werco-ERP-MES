@@ -18,7 +18,7 @@ import { Modal, FormField, Button, LoadingButton, useToast } from '../ui';
 import api from '../../services/api';
 import { Part, PartRevisionHistoryEntry } from '../../types';
 import { toDisplayString } from '../../utils/apiError';
-import { formatCentralDate } from '../../utils/centralTime';
+import { PartRevisionHistoryList } from './PartRevisionHistoryList';
 
 interface PartRevisionDialogProps {
   open: boolean;
@@ -120,29 +120,7 @@ export function PartRevisionDialog({ open, part, onClose, onRevised }: PartRevis
         <h3 id="part-revision-history-title" className="text-xs font-semibold uppercase tracking-wide text-slate-400">
           Revision history
         </h3>
-        {historyError ? (
-          <p className="mt-2 text-xs text-slate-500">Revision history could not be loaded.</p>
-        ) : history === null ? (
-          <p className="mt-2 text-xs text-slate-500">Loading…</p>
-        ) : history.length === 0 ? (
-          <p className="mt-2 text-xs text-slate-500">No revision changes recorded yet.</p>
-        ) : (
-          <ul className="mt-2 max-h-48 divide-y divide-fd-line overflow-y-auto text-xs">
-            {history.map(entry => (
-              <li key={entry.id} className="py-1.5">
-                <div className="flex flex-wrap items-baseline gap-x-2 text-slate-300">
-                  <span className="font-semibold tabular-nums text-white">Rev {entry.revision}</span>
-                  {entry.previous_revision && (
-                    <span className="tabular-nums text-slate-500">from {entry.previous_revision}</span>
-                  )}
-                  <span className="text-slate-500">{formatCentralDate(entry.effective_at)}</span>
-                  {entry.created_by_name && <span className="text-slate-500">by {entry.created_by_name}</span>}
-                </div>
-                <p className="text-slate-400">{entry.reason}</p>
-              </li>
-            ))}
-          </ul>
-        )}
+        <PartRevisionHistoryList history={history} error={historyError} listClassName="max-h-48 overflow-y-auto" />
       </section>
     </Modal>
   );

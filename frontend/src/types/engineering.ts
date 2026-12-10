@@ -291,3 +291,45 @@ export interface BOMExploded {
   total_levels: number;
   items: BOMItem[];
 }
+
+// ── Part workspace (Related tab) ───────────────────────────────────────────
+
+/** One BOM line that uses the part — a row of `GET /parts/{id}/where-used` (single level). */
+export interface PartWhereUsedRow {
+  bom_item_id: number;
+  bom_id: number;
+  bom_revision: string;
+  bom_status: BOMStatus;
+  parent_part_id: number;
+  parent_part_number: string;
+  parent_part_name: string;
+  parent_part_revision: string;
+  find_number: string | null;
+  item_number: number;
+  splice_group: string | null;
+  sourcing: BOMSourcing;
+  quantity: number;
+  unit_of_measure: string | null;
+  item_type: ItemType | null;
+}
+
+/** `GET /parts/{id}/where-used`: rows sorted by parent part number, then find / item number. */
+export interface PartWhereUsedResponse {
+  part_id: number;
+  part_number: string;
+  used_in: PartWhereUsedRow[];
+}
+
+/**
+ * The fields of an ECO (`GET /eco/eco/?part_id=`) the part workspace reads. A summary on
+ * purpose: the tab never renders an ECO's affected documents.
+ */
+export interface PartEcoSummary {
+  id: number;
+  eco_number: string;
+  title: string;
+  status: string;
+  eco_type?: string;
+  priority?: string;
+  created_at?: string;
+}

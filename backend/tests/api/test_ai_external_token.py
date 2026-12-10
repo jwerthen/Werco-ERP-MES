@@ -1627,7 +1627,10 @@ REFUSED_QUERY_PARAMS: Dict[str, frozenset] = {
     # ``customer_id`` (migration 139): which parts a customer RECORD owns is the customer link the
     # redaction withholds for a controlled customer, so filtering on it is an oracle. Refused.
     "/parts/": frozenset({"search", "customer_id"}),
-    "/work-orders/": frozenset({"search"}),
+    # ``part_id`` / ``all_statuses`` (PR 3a, the Part workspace's Work Orders section) are left
+    # unclassified-as-allowed on purpose: fail closed until someone decides an AI connector needs
+    # them. ``status=`` already reaches history, and part linkage is not this PR's call to open.
+    "/work-orders/": frozenset({"search", "part_id", "all_statuses"}),
     "/work-orders/browse": frozenset({"search", "customer"}),
     "/shop-floor/operations": frozenset({"search"}),
     "/quotes/": frozenset({"customer", "search"}),

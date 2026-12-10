@@ -8,7 +8,7 @@ from typing import List, Optional, Set, Tuple
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_
-from sqlalchemy.orm import Session, joinedload, with_loader_criteria
+from sqlalchemy.orm import Session, aliased, joinedload, with_loader_criteria
 
 from app.api.audit_guard import REQUIRED_AUDIT_UNAVAILABLE_DETAIL, required_audit
 from app.api.deps import (
@@ -18,7 +18,9 @@ from app.api.deps import (
     require_role,
     require_role_or_engineering,
 )
+from app.core.config import settings
 from app.core.credentials import API_TOKEN_DOCUMENT_ACCESS_LEVEL, is_api_token_credential
+from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
 from app.db.database import get_db
 from app.db.tenant_filter import tenant_query
 from app.models.document import Document, DocumentAccessLevel, DocumentType
@@ -45,6 +47,7 @@ from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import (
     ACCESS_LEVEL_ORDER,
     export_authorized_user_count,
+    visible_access_levels,
     visible_document_or_404,
     visible_documents_clause,
 )
@@ -56,6 +59,7 @@ from app.services.document_revision_service import (
     record_document_publication,
     store_document_bytes,
 )
+from app.services.document_upload_policy import document_too_large_detail, ensure_allowed_document_file_name
 from app.services.engineering_access import passes_only_by_grant
 from app.services.erp_draft_commands import _audit_document, _audit_values, attach_document_command
 from app.services.operation_action_gates import operation_has_recorded_work
@@ -640,6 +644,11 @@ def list_documents(
     document_type: Optional[str] = None,
     access_level: Optional[str] = Query(None, description="standard, restricted or export_controlled"),
     search: Optional[str] = None,
+    latest_only: bool = Query(
+        False,
+        description="Only the newest revision of each document: rows no other document you may open "
+        "names as its previous revision",
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=5000),
     db: Session = Depends(get_db),
@@ -654,7 +663,10 @@ def list_documents(
     another tenant), whatever their role. An AI-external API token sees ``standard`` only. A
     document the caller may not open is simply absent.
     Filters: part, work order, vendor, document type, access level, and a free-text search over
-    number, title and description.
+    number, title and description. ``latest_only=true`` keeps one row per revision chain: a
+    document is dropped when another document the caller may open names it as its previous
+    revision. A newer revision the caller may not open is not counted, so the newest revision
+    they can open is the one listed.
     """
     query = _document_query(db, company_id, current_user)
     level_filter = _access_level_or_422(access_level)
@@ -676,6 +688,23 @@ def list_documents(
                 Document.document_number.ilike(search_filter),
                 Document.title.ilike(search_filter),
                 Document.description.ilike(search_filter),
+            )
+        )
+    if latest_only:
+        # The ``revision_chain_head`` rule (document_revision_service), judged among VISIBLE rows
+        # only: the successor must pass the same tenant and access-level clause as the rows
+        # listed, so a hidden newer revision is never counted -- it would otherwise both hide its
+        # visible predecessor and confirm that something newer exists.
+        successor = aliased(Document)
+        query = query.filter(
+            ~(
+                db.query(successor.id)
+                .filter(
+                    successor.previous_revision_id == Document.id,
+                    successor.company_id == company_id,
+                    successor.access_level.in_(visible_access_levels(current_user, company_id)),
+                )
+                .exists()
             )
         )
 
@@ -712,6 +741,10 @@ async def upload_document(
     stored ``export_controlled``. The response says what was asked for and why it was raised
     (``access_level_requested`` / ``access_level_raised`` / ``access_level_raised_because``).
     A predecessor the caller may not open is the same 404 as a missing one.
+
+    The file must be at most ``DOCUMENT_UPLOAD_MAX_BYTES`` (default 50 MB; 413 over it) and its
+    name must end in an accepted extension (drawings, CAD/CAM, images, spreadsheets, office
+    documents, mail, archives; 415 otherwise, and for a name with no extension).
     """
     # A caller who passes only by the Engineering grant may link a work order on a fresh upload (owner
     # decision 2026-12-10, the same verb as ``POST /documents/{id}/attach-work-order``, which the grant
@@ -720,6 +753,12 @@ async def upload_document(
     # otherwise), so an inherited vendor link is allowed.
     if not previous_revision_id and (vendor_id or 0) > 0 and passes_only_by_grant(current_user, DOCUMENT_WRITE_ROLES):
         raise HTTPException(status_code=403, detail=GRANT_UPLOAD_LINK_DETAIL)
+    # The library's file-type allow-list (415) and size cap (413), both judged before the chain lock is
+    # taken; the cap is read per request so ops can change it by env without a code change.
+    ensure_allowed_document_file_name(file.filename)
+    max_bytes = settings.DOCUMENT_UPLOAD_MAX_BYTES
+    too_large = document_too_large_detail(max_bytes)
+    ensure_upload_within_limit(file, max_bytes, detail=too_large)
     requested_access_level = _access_level_or_422(access_level)
     # Every validation, the chain lock, the stored level and the document number: the ONE
     # implementation the laser-nest replace verbs share (``document_revision_service``).
@@ -739,8 +778,9 @@ async def upload_document(
     stored_level = prepared.stored_level
     assert stored_level is not None
 
-    # Generate unique filename and persist through the configured storage backend.
-    content = await file.read()
+    # Generate unique filename and persist through the configured storage backend. The read is bounded
+    # (at most max_bytes + 1 bytes), so an upload whose size Starlette did not count is still refused 413.
+    content = await read_upload_within_limit(file, max_bytes, detail=too_large)
     storage = get_storage()
     file_path = store_document_bytes(
         storage, company_id=company_id, content=content, file_name=file.filename, local_dir=UPLOAD_DIR

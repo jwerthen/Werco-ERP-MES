@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
@@ -14,9 +14,15 @@ import { PartBackflushCard, showsBackflushCard } from '../components/parts/PartB
 import { PartBOMTab } from '../components/parts/PartBOMTab';
 import { PartRoutingTab } from '../components/parts/PartRoutingTab';
 import { PartRevisionDialog } from '../components/parts/PartRevisionDialog';
+import { PartDocumentsTab } from '../components/parts/PartDocumentsTab';
+import { PartRevisionsTab } from '../components/parts/PartRevisionsTab';
+import { PartRelatedTab } from '../components/parts/PartRelatedTab';
+import DocumentDetail from '../components/operations/DocumentDetail';
+import { usePermissions } from '../hooks/usePermissions';
+import { canAccessPath } from '../utils/routeAccess';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissions';
-import { canEngineer } from '../utils/recordWriteAccess';
+import { canEngineer, canUploadDocuments } from '../utils/recordWriteAccess';
 import { partTypeColors } from '../types/engineering';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ContextualAIStrip } from '../components/ai';
@@ -30,13 +36,25 @@ import {
   CurrencyDollarIcon,
   ClipboardDocumentCheckIcon,
   ArrowPathRoundedSquareIcon,
+  DocumentTextIcon,
+  ClockIcon,
+  ArrowsRightLeftIcon,
 } from '@heroicons/react/24/outline';
 
+// Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, (History — PR 3c),
+// Related. Where Used, Work Orders and ECOs are sections of the one Related tab.
 const TABS: Tab[] = [
   { id: 'overview', label: 'Overview', icon: CubeIcon },
   { id: 'bom', label: 'Bill of Materials', icon: ListBulletIcon },
   { id: 'routing', label: 'Routing', icon: WrenchScrewdriverIcon },
+  { id: 'documents', label: 'Documents', icon: DocumentTextIcon },
+  { id: 'revisions', label: 'Revisions', icon: ClockIcon },
+  { id: 'related', label: 'Related', icon: ArrowsRightLeftIcon },
 ];
+
+/** Tabs whose data is read on first activation (and then kept for this part), never eagerly. */
+type LazyTab = 'documents' | 'revisions' | 'related';
+const NO_TABS: ReadonlySet<string> = new Set();
 
 interface PartReadiness {
   ready: boolean;
@@ -74,6 +92,12 @@ export default function PartDetail() {
   // (+ platform_admin / superuser), or any role holding the per-user Engineering grant. Narrower
   // than parts:edit (supervisor) unless the grant is held.
   const canRevisePart = canEngineer(user);
+  // The Documents tab mirrors the /documents route gate (work_orders:view), which differs from
+  // /parts (parts:view): without it the tab would offer what the route refuses. What a visible
+  // tab LISTS is still the server's visibility rule.
+  const { can } = usePermissions();
+  const canViewDocuments = canAccessPath('/documents', can);
+  const canUploadPartDocuments = canUploadDocuments(user ?? {});
   const [revisionDialogOpen, setRevisionDialogOpen] = useState(false);
 
   const [part, setPart] = useState<Part | null>(null);
@@ -81,9 +105,48 @@ export default function PartDetail() {
   const [routing, setRouting] = useState<Routing | null>(null);
   const [readiness, setReadiness] = useState<PartReadiness | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'overview');
+  const [documentsReloadKey, setDocumentsReloadKey] = useState(0);
+  const [revisionsReloadKey, setRevisionsReloadKey] = useState(0);
 
   const partId = Number(id);
+
+  // The URL is the source of truth for the tab, so back/forward (and a where-used link to
+  // another part's ?tab=related) always lands on the tab the URL names.
+  const visibleTabs = useMemo(
+    () => TABS.filter(tab => tab.id !== 'documents' || canViewDocuments),
+    [canViewDocuments]
+  );
+  const requestedTab = searchParams.get('tab') || 'overview';
+  const activeTab = visibleTabs.some(tab => tab.id === requestedTab) ? requestedTab : 'overview';
+
+  // Lazy tabs mount on first activation and stay mounted (hidden) for this part, so switching
+  // back does not re-read. A different part id starts with none visited.
+  const [visited, setVisited] = useState<{ partId: number; tabs: ReadonlySet<string> }>(() => ({
+    partId,
+    tabs: new Set([activeTab]),
+  }));
+  useEffect(() => {
+    setVisited(prev => {
+      if (prev.partId !== partId) return { partId, tabs: new Set([activeTab]) };
+      if (prev.tabs.has(activeTab)) return prev;
+      const tabs = new Set(prev.tabs);
+      tabs.add(activeTab);
+      return { partId, tabs };
+    });
+  }, [partId, activeTab]);
+  const visitedTabs = visited.partId === partId ? visited.tabs : NO_TABS;
+  const isMounted = (tabId: LazyTab) => tabId === activeTab || visitedTabs.has(tabId);
+
+  const detailDocumentId = canViewDocuments ? Number(searchParams.get('document') || 0) : 0;
+  const selectDocument = useCallback(
+    (documentId: number) => {
+      const next = new URLSearchParams(searchParams);
+      if (documentId) next.set('document', String(documentId));
+      else next.delete('document');
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams]
+  );
 
   const loadPart = useCallback(async () => {
     try {
@@ -132,8 +195,10 @@ export default function PartDetail() {
   }, [loadPart, loadBOM, loadRouting, loadReadiness]);
 
   const handleTabChange = (tabId: string) => {
-    setActiveTab(tabId);
-    setSearchParams({ tab: tabId }, { replace: true });
+    // Copy the current params: `?document=` (and anything else) must survive a tab switch.
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tabId);
+    setSearchParams(next, { replace: true });
   };
 
   const handlePartUpdated = (updated: Part) => {
@@ -154,7 +219,7 @@ export default function PartDetail() {
 
   if (!part) return null;
 
-  const tabs: Tab[] = TABS.map(tab => {
+  const tabs: Tab[] = visibleTabs.map(tab => {
     if (tab.id === 'bom' && bom) return { ...tab, badge: bom.items.length };
     if (tab.id === 'routing' && routing) return { ...tab, badge: routing.operations.length };
     return tab;
@@ -220,9 +285,19 @@ export default function PartDetail() {
           onRevised={updated => {
             setRevisionDialogOpen(false);
             setPart(updated);
+            setRevisionsReloadKey(n => n + 1);
             // Re-read so every field (version included) reflects the server after the bump.
             void loadPart();
           }}
+        />
+      )}
+
+      {detailDocumentId > 0 && (
+        <DocumentDetail
+          id={detailDocumentId}
+          onClose={() => selectDocument(0)}
+          onSelect={selectDocument}
+          onSaved={() => setDocumentsReloadKey(n => n + 1)}
         />
       )}
 
@@ -324,6 +399,32 @@ export default function PartDetail() {
             routing={routing}
             onRoutingChanged={loadRouting}
           />
+        )}
+        {canViewDocuments && isMounted('documents') && (
+          <div hidden={activeTab !== 'documents'}>
+            <PartDocumentsTab
+              key={part.id}
+              part={part}
+              canUpload={canUploadPartDocuments}
+              onOpenDocument={selectDocument}
+              reloadKey={documentsReloadKey}
+            />
+          </div>
+        )}
+        {isMounted('revisions') && (
+          <div hidden={activeTab !== 'revisions'}>
+            <PartRevisionsTab
+              key={part.id}
+              partId={part.id}
+              reloadKey={revisionsReloadKey}
+              onOpenDocument={canViewDocuments ? selectDocument : undefined}
+            />
+          </div>
+        )}
+        {isMounted('related') && (
+          <div hidden={activeTab !== 'related'}>
+            <PartRelatedTab key={part.id} part={part} />
+          </div>
         )}
       </div>
     </div>

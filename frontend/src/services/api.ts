@@ -1,4 +1,4 @@
-import type { BOMExploded } from '../types/engineering';
+import type { BOMExploded, PartWhereUsedResponse } from '../types/engineering';
 import type {
   MaterialPriceHistoryParams,
   MaterialPriceHistoryResponse,
@@ -1438,8 +1438,14 @@ class ApiService {
     return response.data;
   }
 
-  async whereUsed(bomId: number) {
-    const response = await this.api.get(`/bom/${bomId}/where-used`);
+  /**
+   * Single-level where-used for ANY part (leaf and purchased parts included): every BOM line in
+   * the active company that names this part as its component, on a live BOM of a live parent.
+   * 404 for another tenant's or a deleted part. Replaces the unused BOM-keyed `whereUsed(bomId)`,
+   * which 404s for exactly the parts that need it.
+   */
+  async getPartWhereUsed(partId: number): Promise<PartWhereUsedResponse> {
+    const response = await this.api.get<PartWhereUsedResponse>(`/parts/${partId}/where-used`);
     return response.data;
   }
 
@@ -1458,6 +1464,10 @@ class ApiService {
     limit?: number;
     skip?: number;
     deleted_only?: boolean;
+    /** Only this part's work orders (404 when the part is not this company's). */
+    part_id?: number;
+    /** Keep COMPLETE / CLOSED / CANCELLED in the list when no `status` is given. */
+    all_statuses?: boolean;
   }) {
     if (params?.limit) {
       const response = await this.api.get('/work-orders/', {
@@ -4686,6 +4696,8 @@ class ApiService {
       search?: string;
       skip?: number;
       limit?: number;
+      /** One row per document: drop every row another VISIBLE row names as its predecessor. */
+      latest_only?: boolean;
     },
     signal?: AbortSignal
   ) {
@@ -6598,6 +6610,8 @@ class ApiService {
     priority?: string;
     eco_type?: string;
     requestor_id?: number;
+    /** Only ECOs whose `affected_parts` names this part (404 when the part is not this company's). */
+    part_id?: number;
     skip?: number;
     limit?: number;
   }) {

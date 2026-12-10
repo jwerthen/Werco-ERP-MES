@@ -4,12 +4,15 @@ from typing import List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func
+from sqlalchemy import and_, cast, func, literal, or_
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role_or_engineering
 from app.db.database import get_db
+from app.db.tenant_filter import tenant_query
 from app.models.engineering_change import (
     ECOApproval,
     ECOImplementationTask,
@@ -18,6 +21,7 @@ from app.models.engineering_change import (
     ECOType,
     EngineeringChangeOrder,
 )
+from app.models.part import Part
 from app.models.user import User, UserRole
 from app.schemas.base import UTCModel
 from app.services.audit_service import AuditService
@@ -458,11 +462,20 @@ def list_ecos(
     eco_type: Optional[ECOType] = None,
     priority: Optional[ECOPriority] = None,
     search: Optional[str] = None,
+    part_id: Optional[int] = Query(
+        None, description="Only ECOs whose affected parts include this part (a part in the active company, else 404)"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """List all ECOs with optional filters"""
+    """List the active company's engineering change orders, newest first, with optional filters.
+
+    Filters: status, type, priority, a free-text search over ECO number and title, and
+    ``part_id`` -- only ECOs that list that part among their affected parts (exact id match). A
+    ``part_id`` that is not a part in the active company is 404; a deleted part is accepted, so
+    the ECOs that changed it stay findable.
+    """
     query = (
         db.query(EngineeringChangeOrder)
         .filter(EngineeringChangeOrder.company_id == company_id)
@@ -486,8 +499,66 @@ def list_ecos(
         query = query.filter(
             (EngineeringChangeOrder.eco_number.ilike(search_term)) | (EngineeringChangeOrder.title.ilike(search_term))
         )
+    if part_id is not None:
+        # Resolved tenant-scoped first: a foreign part id is a flat 404, never an empty list.
+        if not tenant_query(db, Part, company_id).filter(Part.id == part_id).first():
+            raise HTTPException(status_code=404, detail="Part not found")
+        query = query.filter(_eco_affects_part_clause(db, company_id, part_id))
 
     return query.order_by(EngineeringChangeOrder.created_at.desc()).offset(skip).limit(limit).all()
+
+
+def _eco_affects_part_clause(db: Session, company_id: int, part_id: int) -> ColumnElement[bool]:
+    """SQL: the ECO's ``affected_parts`` JSON list contains ``part_id`` -- an exact id match.
+
+    ``affected_parts`` is a JSON list in a ``Text`` column, written only by ``json.dumps`` of a
+    validated ``List[int]``. Never a ``LIKE '%12%'``, which would also match 112 or 1200.
+
+    Postgres tests containment on the parsed value (``CAST(... AS jsonb) @> '[id]'``). Every
+    other dialect (SQLite in the test suite) parses the active company's lists in Python and
+    filters by the matching ids, so paging still happens in SQL; ECO volume is small.
+    """
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stored = cast(EngineeringChangeOrder.affected_parts, JSONB)
+        # The string form too, so both dialects match exactly the same rows (``_parsed_part_ids``).
+        return or_(
+            stored.op("@>")(cast(literal(json.dumps([part_id])), JSONB)),
+            stored.op("@>")(cast(literal(json.dumps([str(part_id)])), JSONB)),
+        )
+
+    matching: List[int] = []
+    candidates = (
+        db.query(EngineeringChangeOrder.id, EngineeringChangeOrder.affected_parts)
+        .filter(
+            EngineeringChangeOrder.company_id == company_id,
+            EngineeringChangeOrder.affected_parts.isnot(None),
+        )
+        .all()
+    )
+    for eco_id, raw in candidates:
+        if part_id in _parsed_part_ids(raw):
+            matching.append(eco_id)
+    return EngineeringChangeOrder.id.in_(matching)
+
+
+def _parsed_part_ids(raw: Optional[str]) -> Set[int]:
+    """The integer part ids a stored ``affected_parts`` JSON list names; empty when unreadable."""
+    try:
+        values = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(values, list):
+        return set()
+    ids: Set[int] = set()
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            ids.add(value)
+        elif isinstance(value, str) and value.isdigit() and value == str(int(value)):
+            ids.add(int(value))
+    return ids
 
 
 @router.get("/eco/{eco_id}", response_model=ECOResponse)

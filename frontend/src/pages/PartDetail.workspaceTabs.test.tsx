@@ -1,0 +1,289 @@
+/**
+ * PartDetail — the part workspace tabs (Unit Change Log PR 3a).
+ *
+ * - Tab order is the owner's: Overview, BOM, Routing, Documents, Revisions, Related.
+ * - Switching tabs keeps every other query param (`?document=` above all); the old handler
+ *   replaced the whole query string with `{ tab }`.
+ * - The URL is the tab's source of truth, so history navigation lands on the tab it names.
+ * - Documents / Revisions / Related read nothing until first opened, and keep their data for
+ *   the part after that (switching back does not re-read).
+ * - The Documents tab follows the /documents route gate (work_orders:view), not /parts.
+ */
+import React from 'react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
+import api from '../services/api';
+import { ToastProvider } from '../components/ui/Toast';
+import PartDetail from './PartDetail';
+import { Part } from '../types';
+import type { Permission } from '../utils/permissions';
+
+jest.mock('../services/api', () => ({
+  __esModule: true,
+  default: {
+    getPart: jest.fn(),
+    getBOMByPart: jest.fn(),
+    getRoutingByPart: jest.fn(),
+    getPartReadiness: jest.fn(),
+    getPartRevisions: jest.fn(),
+    getDocuments: jest.fn(),
+    getDocumentTypes: jest.fn(),
+    getPartWhereUsed: jest.fn(),
+    getWorkOrders: jest.fn(),
+    getECOs: jest.fn(),
+  },
+}));
+
+jest.mock('../components/operations/DocumentDetail', () => ({
+  __esModule: true,
+  default: ({ id }: { id: number }) => <div data-testid="document-detail">Document detail {id}</div>,
+}));
+
+jest.mock('../context/AuthContext', () => ({
+  useAuth: () => ({
+    user: { id: 1, role: 'manager', is_superuser: false, engineering_authorized: false, is_active: true },
+    isAuthenticated: true,
+    isLoading: false,
+  }),
+}));
+
+let mockDenied: Permission[] = [];
+jest.mock('../hooks/usePermissions', () => ({
+  usePermissions: () => ({ can: (permission: Permission) => !mockDenied.includes(permission) }),
+}));
+
+const mockedApi = api as jest.Mocked<typeof api>;
+
+const part: Part = {
+  id: 7,
+  part_number: 'ACME-100',
+  name: 'Frame',
+  part_type: 'purchased',
+  status: 'active',
+  revision: 'B',
+  unit_of_measure: 'EA',
+  is_critical: false,
+  requires_inspection: true,
+  backflush_components: false,
+  is_active: true,
+  standard_cost: 0,
+  version: 1,
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+};
+
+function LocationProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <output data-testid="search">{location.search}</output>
+      <button type="button" onClick={() => navigate(-1)}>
+        history back
+      </button>
+      <button type="button" onClick={() => navigate(1)}>
+        history forward
+      </button>
+      <button type="button" onClick={() => navigate('/parts/12?tab=related')}>
+        go to parent part
+      </button>
+    </>
+  );
+}
+
+const renderPage = (entries: string[] = ['/parts/7'], initialIndex?: number) =>
+  render(
+    <MemoryRouter initialEntries={entries} initialIndex={initialIndex}>
+      <ToastProvider>
+        <Routes>
+          <Route
+            path="/parts/:id"
+            element={
+              <>
+                <PartDetail />
+                <LocationProbe />
+              </>
+            }
+          />
+        </Routes>
+      </ToastProvider>
+    </MemoryRouter>
+  );
+
+const tabLabels = () => screen.getAllByRole('tab').map(tab => tab.textContent?.trim());
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockDenied = [];
+  mockedApi.getPart.mockResolvedValue(part);
+  mockedApi.getBOMByPart.mockRejectedValue(new Error('none'));
+  mockedApi.getRoutingByPart.mockRejectedValue(new Error('none'));
+  mockedApi.getPartReadiness.mockRejectedValue(new Error('none'));
+  mockedApi.getPartRevisions.mockResolvedValue([]);
+  mockedApi.getDocuments.mockResolvedValue([]);
+  mockedApi.getDocumentTypes.mockResolvedValue([]);
+  mockedApi.getPartWhereUsed.mockResolvedValue({ part_id: 7, part_number: 'ACME-100', used_in: [] });
+  mockedApi.getWorkOrders.mockResolvedValue([]);
+  mockedApi.getECOs.mockResolvedValue([]);
+});
+
+describe('PartDetail workspace tabs', () => {
+  it('shows the tabs in the owner-decided order', async () => {
+    renderPage();
+    await screen.findByRole('tab', { name: /overview/i });
+    expect(tabLabels()).toEqual(['Overview', 'Bill of Materials', 'Routing', 'Documents', 'Revisions', 'Related']);
+  });
+
+  it('keeps the other query params when switching tabs', async () => {
+    renderPage(['/parts/7?tab=overview&document=42&foo=bar']);
+    fireEvent.click(await screen.findByRole('tab', { name: /revisions/i }));
+    await screen.findByText(/no revision changes recorded yet/i);
+    const params = new URLSearchParams(screen.getByTestId('search').textContent || '');
+    expect(params.get('tab')).toBe('revisions');
+    expect(params.get('document')).toBe('42');
+    expect(params.get('foo')).toBe('bar');
+    expect(screen.getByTestId('document-detail')).toHaveTextContent('Document detail 42');
+  });
+
+  it('follows the URL on history navigation', async () => {
+    renderPage(['/parts/7?tab=related', '/parts/7?tab=revisions'], 1);
+    expect(await screen.findByRole('tab', { name: /revisions/i })).toHaveAttribute('aria-selected', 'true');
+    await screen.findByText(/no revision changes recorded yet/i);
+    fireEvent.click(screen.getByRole('button', { name: 'history back' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: /related/i })).toHaveAttribute('aria-selected', 'true'));
+    await screen.findByText('Not used on any BOM');
+    await screen.findByText('No engineering changes');
+    await screen.findByText('No work orders');
+  });
+
+  it('reads nothing for the new tabs until they are opened, then only once', async () => {
+    renderPage();
+    await screen.findByRole('tab', { name: /overview/i });
+    expect(mockedApi.getPartRevisions).not.toHaveBeenCalled();
+    expect(mockedApi.getDocuments).not.toHaveBeenCalled();
+    expect(mockedApi.getPartWhereUsed).not.toHaveBeenCalled();
+    expect(mockedApi.getWorkOrders).not.toHaveBeenCalled();
+    expect(mockedApi.getECOs).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: /revisions/i }));
+    await screen.findByText(/no revision changes recorded yet/i);
+    expect(mockedApi.getPartRevisions).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getPartRevisions).toHaveBeenCalledWith(7);
+
+    fireEvent.click(screen.getByRole('tab', { name: /related/i }));
+    await screen.findByText('No work orders');
+    await screen.findByText('Not used on any BOM');
+    await screen.findByText('No engineering changes');
+    expect(mockedApi.getPartWhereUsed).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getWorkOrders).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getECOs).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('tab', { name: /overview/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /revisions/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /related/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /documents/i }));
+    await waitFor(() => expect(mockedApi.getDocuments).toHaveBeenCalledTimes(1));
+    expect(mockedApi.getDocuments).toHaveBeenCalledWith({ part_id: 7, latest_only: true, limit: 200 });
+    expect(mockedApi.getPartRevisions).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getPartWhereUsed).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getWorkOrders).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getECOs).toHaveBeenCalledTimes(1);
+    await screen.findByText('No documents');
+  });
+
+  it('follows the URL forward again after going back', async () => {
+    renderPage(['/parts/7?tab=related', '/parts/7?tab=revisions'], 1);
+    await screen.findByText(/no revision changes recorded yet/i);
+    fireEvent.click(screen.getByRole('button', { name: 'history back' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: /related/i })).toHaveAttribute('aria-selected', 'true'));
+    fireEvent.click(screen.getByRole('button', { name: 'history forward' }));
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /revisions/i })).toHaveAttribute('aria-selected', 'true')
+    );
+    // Both lazy tabs were opened once each; the round trip re-reads neither.
+    expect(mockedApi.getPartRevisions).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getPartWhereUsed).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to Overview for an unknown ?tab= value and reads no lazy tab', async () => {
+    renderPage(['/parts/7?tab=history']);
+    expect(await screen.findByRole('tab', { name: /overview/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: /history/i })).not.toBeInTheDocument();
+    expect(mockedApi.getPartRevisions).not.toHaveBeenCalled();
+    expect(mockedApi.getPartWhereUsed).not.toHaveBeenCalled();
+    expect(mockedApi.getDocuments).not.toHaveBeenCalled();
+  });
+
+  it('starts fresh on another part: a where-used hop re-reads the Related tab for the new id', async () => {
+    const parent: Part = { ...part, id: 12, part_number: 'ACME-900', name: 'Frame assembly' };
+    mockedApi.getPart.mockImplementation(async (id: number) => (id === 12 ? parent : part));
+    mockedApi.getPartWhereUsed.mockImplementation(async (id: number) => ({
+      part_id: id,
+      part_number: id === 12 ? 'ACME-900' : 'ACME-100',
+      used_in: [],
+    }));
+    renderPage(['/parts/7?tab=revisions']);
+    await screen.findByText(/no revision changes recorded yet/i);
+    fireEvent.click(screen.getByRole('tab', { name: /related/i }));
+    await screen.findByText('Not used on any BOM');
+    expect(mockedApi.getPartWhereUsed).toHaveBeenLastCalledWith(7);
+
+    fireEvent.click(screen.getByRole('button', { name: 'go to parent part' }));
+    await waitFor(() => expect(mockedApi.getPartWhereUsed).toHaveBeenLastCalledWith(12));
+    expect(mockedApi.getWorkOrders).toHaveBeenLastCalledWith(expect.objectContaining({ part_id: 12 }));
+    expect(mockedApi.getECOs).toHaveBeenLastCalledWith({ part_id: 12 });
+    expect(screen.getByRole('tab', { name: /related/i })).toHaveAttribute('aria-selected', 'true');
+    // Part 7's visited Revisions tab is not carried over to part 12.
+    expect(mockedApi.getPartRevisions).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getPartRevisions).not.toHaveBeenCalledWith(12);
+  });
+
+  it("opens a revision's source drawing by id from the Revisions tab", async () => {
+    mockedApi.getPartRevisions.mockResolvedValue([
+      {
+        id: 2,
+        part_id: 7,
+        revision: 'C',
+        previous_revision: 'B',
+        reason: 'Hole pattern moved',
+        effective_at: '2026-04-02T15:00:00Z',
+        source_document_id: 55,
+      },
+    ]);
+    renderPage(['/parts/7?tab=revisions']);
+    fireEvent.click(await screen.findByRole('button', { name: 'Drawing #55' }));
+    await waitFor(() => expect(screen.getByTestId('document-detail')).toHaveTextContent('Document detail 55'));
+    const params = new URLSearchParams(screen.getByTestId('search').textContent || '');
+    expect(params.get('document')).toBe('55');
+    expect(params.get('tab')).toBe('revisions');
+  });
+
+  it('hides the Documents tab (and any ?document= detail) without /documents access', async () => {
+    mockDenied = ['work_orders:view'];
+    renderPage(['/parts/7?tab=documents&document=42']);
+    await screen.findByRole('tab', { name: /overview/i });
+    expect(screen.queryByRole('tab', { name: /documents/i })).not.toBeInTheDocument();
+    // A ?tab=documents deep link falls back to Overview, and nothing reads documents.
+    expect(screen.getByRole('tab', { name: /overview/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('document-detail')).not.toBeInTheDocument();
+    expect(mockedApi.getDocuments).not.toHaveBeenCalled();
+  });
+
+  it("shows a revision's drawing id as plain text without /documents access", async () => {
+    mockDenied = ['work_orders:view'];
+    mockedApi.getPartRevisions.mockResolvedValue([
+      {
+        id: 2,
+        part_id: 7,
+        revision: 'C',
+        previous_revision: 'B',
+        reason: 'Hole pattern moved',
+        effective_at: '2026-04-02T15:00:00Z',
+        source_document_id: 55,
+      },
+    ]);
+    renderPage(['/parts/7?tab=revisions']);
+    expect(await screen.findByText('Drawing #55')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Drawing #55' })).not.toBeInTheDocument();
+  });
+});

@@ -397,6 +397,20 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MAX_JSON_BODY_BYTES", "MAX_SANITIZED_JSON_BODY_BYTES"),
     )
 
+    # Size cap, in bytes, for one file sent to POST /documents/upload (the controlled-document
+    # library). Over it the route answers 413 before the upload's spool is read into memory
+    # (app/core/upload_limits.py). Default 50 MiB (owner decision 2026-12-10). Applies to that
+    # route only; other upload routes keep their own caps.
+    DOCUMENT_UPLOAD_MAX_BYTES: int = 50 * 1024 * 1024
+
+    @field_validator("DOCUMENT_UPLOAD_MAX_BYTES")
+    @classmethod
+    def validate_document_upload_max_bytes(cls, v: int) -> int:
+        """A positive byte count; a zero or negative cap would refuse every upload, so it fails boot."""
+        if v <= 0:
+            raise ValueError("DOCUMENT_UPLOAD_MAX_BYTES must be a positive number of bytes")
+        return v
+
     # MCP (Model Context Protocol) door -- app/mcp, docs/MCP.md. OFF by default: with
     # WERCO_MCP_HTTP_ENABLED false nothing is mounted and the API is byte-identical to
     # a build without the package. When on, a Streamable HTTP endpoint is served at

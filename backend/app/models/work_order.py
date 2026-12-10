@@ -73,6 +73,9 @@ class WorkOrder(Base, SoftDeleteMixin, TenantMixin):
         # deliberately not ``index=True`` on the column -- every dispatch read is
         # tenant-led, so a bare ``(dispatch_rank)`` index would be the wrong shape.
         Index("ix_work_orders_company_dispatch_rank", "company_id", "dispatch_rank"),
+        # Lock-step with migration 141_wo_company_part_idx: the part workspace's
+        # "work orders for this part" read (GET /work-orders/?part_id=), tenant-led.
+        Index("ix_work_orders_company_part", "company_id", "part_id"),
         # Lock-step with migration 080_restore_stamped_over_con (originally
         # migration 003, which the create_all+stamp bootstrap skipped). Names
         # and predicate text must stay byte-identical to the migration.

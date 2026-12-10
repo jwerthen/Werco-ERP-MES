@@ -36,6 +36,7 @@ from app.schemas.part_renumber import (
     SheetSpecDeltaSchema,
 )
 from app.schemas.part_revision import PartCustomerLinkCandidate, PartRevisionBumpRequest, PartRevisionResponse
+from app.schemas.part_where_used import PartWhereUsedResponse, PartWhereUsedRow
 from app.services.audit_service import AuditService
 from app.services.completion_inventory_service import (
     BACKFLUSH_BLOCKING,
@@ -1105,6 +1106,85 @@ def list_part_revision_history(
     which also records the revision the part carried before it as a baseline row).
     """
     return list_part_revisions(db, company_id, part_id)
+
+
+def _where_used_sort_key(row: PartWhereUsedRow):
+    """Parent part number, then the parent BOM, then the line's find number (numeric first), then item number."""
+    find = (row.find_number or "").strip()
+    find_key = (0, int(find), "") if find.isdigit() else (1, 0, find.upper())
+    return (row.parent_part_number.upper(), row.bom_id, find_key, row.item_number, row.bom_item_id)
+
+
+@router.get("/{part_id}/where-used", response_model=PartWhereUsedResponse)
+def get_part_where_used(
+    part_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Where a part is used: every live BOM in this company that lists it as a component. Pure read.
+
+    One level up only. Each row is one BOM line: the parent assembly (id, number, name,
+    revision), the parent BOM (id, revision, status) and the line itself (find number, item
+    number, splice group, sourcing, quantity, unit of measure, item type). Sorted by parent part
+    number, then find / item number. Works for any part, including leaf and purchased parts that
+    have no BOM of their own. To walk further up, call this again with a parent part id.
+
+    A part that is not in the active company, or is deleted, is 404. Deleted BOMs and deleted
+    parent parts are left out.
+    """
+    live = tenant_query(db, Part, company_id).filter(Part.id == part_id, Part.is_deleted == False)  # noqa: E712
+    part = live.first()
+    if not part:
+        raise HTTPException(status_code=404, detail="Part not found")
+
+    # Every predicate is tenant-scoped on its own: the BOM line, its BOM and the parent part
+    # each carry ``company_id``, and a mis-parented row must never surface another tenant's
+    # assembly. The parent part is joined (not resolved through ``BOM.part``, which carries no
+    # tenant predicate) and its tombstone filtered here -- ``tenant_parts_by_id``, which the
+    # BOM-keyed ``/bom/{bom_id}/where-used`` uses, does not filter ``is_deleted``.
+    rows = (
+        db.query(BOMItem, BOM, Part)
+        .join(BOM, BOMItem.bom_id == BOM.id)
+        .join(Part, BOM.part_id == Part.id)
+        .filter(
+            BOMItem.component_part_id == part_id,
+            BOMItem.company_id == company_id,
+            BOM.company_id == company_id,
+            BOM.is_deleted == False,  # noqa: E712
+            Part.company_id == company_id,
+            Part.is_deleted == False,  # noqa: E712
+        )
+        .all()
+    )
+
+    used_in = [
+        PartWhereUsedRow(
+            bom_item_id=item.id,
+            bom_id=bom.id,
+            bom_revision=bom.revision,
+            bom_status=_enum_text(bom.status),
+            parent_part_id=parent.id,
+            parent_part_number=parent.part_number,
+            parent_part_name=parent.name,
+            parent_part_revision=parent.revision,
+            find_number=item.find_number,
+            item_number=item.item_number,
+            splice_group=item.splice_group,
+            sourcing=_enum_text(item.sourcing),
+            quantity=item.quantity,
+            unit_of_measure=_enum_text(item.unit_of_measure),
+            item_type=_enum_text(item.item_type),
+        )
+        for item, bom, parent in rows
+    ]
+    used_in.sort(key=_where_used_sort_key)
+    return PartWhereUsedResponse(part_id=part.id, part_number=part.part_number, used_in=used_in)
+
+
+def _enum_text(value: Any) -> Any:
+    """A ``str``-backed enum column read back as an enum or a plain string: always the string."""
+    return value.value if isinstance(value, enum.Enum) else value
 
 
 def _live_part_or_404(db: Session, company_id: int, part_id: int) -> Part:

@@ -2356,11 +2356,25 @@ def list_work_orders(
         False,
         description="Return ONLY soft-deleted work orders (the restore view). Default false = live WOs only.",
     ),
+    part_id: Optional[int] = Query(
+        None, description="Only work orders for this part (a part in the active company, else 404)"
+    ),
+    all_statuses: bool = Query(
+        False,
+        description="With no ``status``, include complete, closed and cancelled work orders too "
+        "(by default they are hidden)",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
     """List work orders with summary info.
+
+    ``part_id`` narrows the list to one part's work orders (the Part workspace's Work Orders
+    section); a part that is not in the active company is 404. A deleted part is accepted, so
+    its job history stays readable. ``all_statuses=true`` keeps complete, closed and cancelled
+    work orders in the default (no ``status``) view, for history; an explicit ``status`` still
+    wins.
 
     ``deleted_only=true`` inverts the soft-delete filter and returns ONLY the
     company's soft-deleted work orders, each carrying ``is_deleted`` / ``deleted_at`` /
@@ -2435,9 +2449,19 @@ def list_work_orders(
     elif not include_deleted or current_user.role != UserRole.ADMIN:
         query = query.filter(WorkOrder.is_deleted == False)
 
+    if part_id is not None:
+        # Applied AFTER the tenant filter above, and resolved tenant-scoped first so a foreign
+        # part id is a flat 404 rather than an empty list that confirms nothing either way.
+        # Deliberately no ``is_deleted`` predicate: a deleted part's work orders are history.
+        if not tenant_query(db, Part, company_id).filter(Part.id == part_id).first():
+            # Literal 404, not ``status.HTTP_404_NOT_FOUND``: the ``status`` query param
+            # shadows the fastapi module in this function (see the archive gate above).
+            raise HTTPException(status_code=404, detail="Part not found")
+        query = query.filter(WorkOrder.part_id == part_id)
+
     if status:
         query = query.filter(WorkOrder.status == status)
-    elif not deleted_only:
+    elif not deleted_only and not all_statuses:
         # Default: exclude complete/closed/cancelled (only show active work orders)
         #
         # DELIBERATELY SKIPPED on the deleted view -- do not "tidy" this back into a plain
