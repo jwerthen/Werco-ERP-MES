@@ -391,6 +391,8 @@ export default function PartDetail() {
             part={part}
             bom={bom}
             onBOMChanged={loadBOM}
+            canUpload={canUploadPartDocuments}
+            onDocumentsUploaded={() => setDocumentsReloadKey(n => n + 1)}
           />
         )}
         {activeTab === 'routing' && (

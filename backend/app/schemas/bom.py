@@ -95,6 +95,9 @@ class ComponentPartInfo(BaseModel):
     revision: str
     part_type: str
     has_bom: bool = False
+    # The component's drawing number (``parts.drawing_number``), when it has one. The bulk
+    # "Attach files to BOM" matcher compares it to whole file-name tokens.
+    drawing_number: Optional[str] = None
 
     class Config:
         from_attributes = True

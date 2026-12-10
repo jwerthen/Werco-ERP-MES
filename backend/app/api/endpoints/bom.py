@@ -167,6 +167,7 @@ def component_part_info(part: Part, *, has_bom: bool) -> ComponentPartInfo:
         revision=part.revision or "A",
         part_type=part.part_type.value if part.part_type else "manufactured",
         has_bom=has_bom,
+        drawing_number=(part.drawing_number or "").strip() or None,
     )
 
 

@@ -40,7 +40,6 @@ is never easier to open than its chain" are one implementation. Nothing here com
 from __future__ import annotations
 
 import copy
-import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -85,6 +84,7 @@ from app.services.laser_nest_service import (
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
 from app.services.operation_action_gates import operation_has_recorded_work
+from app.services.revision_labels import next_revision_label as shared_next_revision_label
 from app.services.work_order_state_service import QTY_EPSILON, TERMINAL_WO_STATUSES
 
 NEST_REVISION_LABEL_MAX_LENGTH = 10
@@ -135,55 +135,18 @@ TEMPLATE_PLAN_UNREADABLE_DETAIL = (
     "order first."
 )
 
-_NUMBERED_SUFFIX = re.compile(r"^(.*)-(\d+)$")
-
-
 # --------------------------------------------------------------------------- #
 # Revision labels
 # --------------------------------------------------------------------------- #
 
 
 def next_revision_label(label: Optional[str], *, max_length: int = NEST_REVISION_LABEL_MAX_LENGTH) -> str:
-    """The label after ``label``. Pure.
+    """The label after ``label`` -- :func:`app.services.revision_labels.next_revision_label`.
 
-    * Letters only: the next in A, B, ... Z, AA, AB ... AZ, BA ... ZZ, AAA (case kept when all
-      lower case, else upper case).
-    * Digits only (a legacy label like ``1``): the next number, zero padding kept (``09`` -> ``10``).
-    * Anything else: a ``-2`` suffix, then ``-3`` ... (``X1`` -> ``X1-2`` -> ``X1-3``), the base
-      shortened if needed so the result fits ``max_length``.
-    * Blank / ``None`` reads as ``A`` (the column default), so its next is ``B``.
-
-    Raises ``ValueError`` when a letters-only or digits-only label has run out of room
-    (``ZZZZZZZZZZ``) -- the caller answers 409.
+    Kept here, with the nest column's 10-character default, so every existing caller and test is
+    unchanged; the rule itself lives in ``revision_labels`` (shared with the bulk BOM attach).
     """
-    current = (label or "").strip() or "A"
-    if current.isascii() and current.isalpha():
-        digits = [ord(char) - ord("A") + 1 for char in current.upper()]
-        index = len(digits) - 1
-        while index >= 0:
-            if digits[index] < 26:
-                digits[index] += 1
-                break
-            digits[index] = 1
-            index -= 1
-        else:
-            digits.insert(0, 1)
-        result = "".join(chr(ord("A") + digit - 1) for digit in digits)
-        if current.islower():
-            result = result.lower()
-    elif current.isascii() and current.isdigit():
-        result = str(int(current) + 1).zfill(len(current))
-    else:
-        match = _NUMBERED_SUFFIX.match(current)
-        if match and match.group(1):
-            base, number = match.group(1), int(match.group(2)) + 1
-        else:
-            base, number = current, 2
-        suffix = f"-{number}"
-        return base[: max(0, max_length - len(suffix))] + suffix
-    if len(result) > max_length:
-        raise ValueError(f"Revision label {current!r} has no next label within {max_length} characters")
-    return result
+    return shared_next_revision_label(label, max_length=max_length)
 
 
 def _next_label_or_409(label: Optional[str], *, max_length: int = NEST_REVISION_LABEL_MAX_LENGTH) -> str:
