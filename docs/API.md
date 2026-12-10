@@ -775,7 +775,7 @@ tokens" below), never wider.
 > not tell them apart either. If the check fails, the answer is **503**
 > `"Export-control check failed; nothing was sent."`.
 >
-> Global search (`GET /search/`) never returns `user` results to a read-only token. **Read-only
+> Global search (`GET /search/`) never returns `user` or `document` results to a read-only token. **Read-only
 > means read-only** (lead decision 2026-11-15): a read-only or AI-external token
 > (`app.core.credentials.is_narrowed_api_token`) never reconciles on read. Its `GET /work-orders/`,
 > `GET /work-orders/{id}`, `GET /shop-floor/dashboard`, `GET /shop-floor/operations` and
@@ -1164,6 +1164,40 @@ results screen at `/search` retains query and type filters in the URL. Employee
 directory results retain the existing Admin/Manager access restriction, and a **read-only API
 token** never gets them, whatever its user's role: the Users tag is denied to read-only tokens, and
 `user` results would expose names, emails and employee ids anyway.
+
+The `types` values are `part`, `work_order`, `customer`, `bom`, `bom_line`, `routing`, `user`,
+`vendor`, `purchase_order`, `quote` and `document`; any other value is **422**. Results are ordered
+by rank, case-insensitive title, type, id and finally a per-branch `sort_id` (the BOM item id for a
+`bom_line`, the record id elsewhere), so two rows that link to the same record still page
+deterministically.
+
+- **`part`** also matches `drawing_number` (an exact drawing number ranks with an exact part
+  number). When the drawing number is what matched, the subtitle reads `<name> · Dwg <drawing
+  number>`; otherwise it is the part name.
+- **`bom_line`** finds a BOM item by its find number, never by a substring: `29` returns line `29`
+  (exact) and its splice pieces `29-1`, `29-2`, … (a `find_number` starting `29-`, or a
+  `splice_group` of `29`), but not `290` or `129`. A query containing a space is also read as
+  `<parent part number> <find number>` (split at the last space), so `ACME-100 29-2` returns that
+  one line of ACME-100's BOM. An exact find number (or the parent + find form) ranks first; a
+  splice piece ranks just behind it, ahead of part-number prefixes. Only lines of an active,
+  non-deleted BOM whose parent part is not deleted and whose child part is active and not deleted
+  are returned, and every joined table is scoped to the active company. The title is the **child**
+  part number and the link opens the child part (`/parts/{id}`); the subtitle is
+  `Find #<find number> in <parent part number> Rev <parent part revision>` (the item number stands
+  in when a line has no find number).
+- **`document`** matches document number or title (not file name or description); a
+  document-number exact or prefix hit, or an exact title, ranks first. Every revision is its own
+  row, obsolete ones included, with subtitle `<title> · Rev <revision> · <status>`; the link is
+  `/documents?document=<id>`. **Only documents the caller may open are searched**: the
+  `access_level` rule (`visible_documents_clause`) sits inside the query, so a hidden document is
+  absent from `results`, `total`, `categories` and `has_more` alike, and the response is
+  byte-identical to one where it does not exist. A **read-only API token** gets no `document`
+  results at all (the Documents tag is denied to it, so `GET /documents` refuses it too). Hank's
+  `search_erp` tool uses the model-bound rule instead, which never includes an `export_controlled`
+  document, even for an export-authorized caller.
+
+`GET /search/` stays **off the AI-external allowlist**: an AI-external API token is refused **403**
+(a drawing-number, find-number or document-title search would be an oracle on withheld records).
 
 Customer responses include every editable contact, address, payment, shipping and
 note field. The customer editor sends only changed fields; an omitted field is
@@ -16420,7 +16454,7 @@ already gathered.
   external model latency never holds its audit-chain lock. If later narration fails or is
   stopped, the saved proposal remains recoverable through the task APIs; it remains unexecuted.
   Terminal SSE success is emitted only after the final chat transaction commits.
-- Prompt `copilot_chat` is version **1.8.0**. Saved intake extraction can be read
+- Prompt `copilot_chat` is version **1.9.0**. Saved intake extraction can be read
   through `hank_saved_work` with its source evidence; the general document-search
   tool still returns metadata only. Chat does not create handoffs, approve
   routines, advance steps or execute filing/actions.
@@ -16457,7 +16491,7 @@ already gathered.
 | `hank_document_evidence` | Paginated saved extraction fields/lines with page citations | Owned intake file, current document-intake role, ready analysis |
 | `hank_receiving_document` | Deterministic PDF-to-receiving draft | Same source gates plus current receiving-task authority |
 | `lookup_work_order` | Work-order context (`GET /work-orders/{id}` + AI context service) | Any authenticated |
-| `search_erp` | `GET /search` (shared core `run_global_search`) | Any authenticated; **employee (`user`-type) results are excluded entirely** (data minimization — employee names/emails never enter model prompts). The Admin/Manager-gated user results remain available on `GET /search` only |
+| `search_erp` | `GET /search` (shared core `run_global_search`, called model-bound) | Any authenticated; **employee (`user`-type) results are excluded entirely** (data minimization — employee names/emails never enter model prompts). The Admin/Manager-gated user results remain available on `GET /search` only. Covers parts (incl. drawing number), work orders, customers, BOMs, BOM lines (find number), routings, vendors, POs, quotes and documents; `document` results never include an `export_controlled` document, even for an export-authorized caller (`model_visible_documents_clause`) |
 | `list_blocked_work_orders` | `GET /work-order-blockers` (open + acknowledged) | Any authenticated |
 | `work_center_load` | `POST /scheduling/load-chart` | Any authenticated |
 | `schedule_conflicts` | `GET /scheduling/conflicts` | Any authenticated |

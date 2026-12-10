@@ -40,7 +40,7 @@ def test_all_eight_reviewed_schemas_are_deterministic_and_no_execute_tool_exists
         'prepare_hank_task',
     }
     assert not any(tool.name.startswith('execute') for tool in service.tool_specs_for_user())
-    assert COPILOT_CHAT_PROMPT.version == '1.8.0'
+    assert COPILOT_CHAT_PROMPT.version == '1.9.0'
     assert PROMPT_REGISTRY[HANK_INTAKE_PROMPT.id] is HANK_INTAKE_PROMPT
 
 

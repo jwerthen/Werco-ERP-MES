@@ -113,3 +113,16 @@ it('mentions drawings, BOM item numbers and documents in the empty state', async
   await typeQuery('nothing');
   expect(screen.getByText(/drawings, BOM item #s, documents/)).toBeInTheDocument();
 });
+
+it('lists a child used on two BOM lines twice without a duplicate-key warning', async () => {
+  const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const second: EntitySearchResult = { ...bomLine, subtitle: 'Find #7 in ACME-200 Rev A' };
+  search.mockResolvedValue({ ...response([bomLine, second]), categories: { bom_line: 2 } });
+  await typeQuery('ACME');
+  expect(screen.getByText('Find #3 in ACME-100 Rev B')).toBeInTheDocument();
+  expect(screen.getByText('Find #7 in ACME-200 Rev A')).toBeInTheDocument();
+  expect(document.getElementById('workspace-search-option-1')).not.toBeNull();
+  const keyWarnings = consoleError.mock.calls.filter(args => String(args[0]).includes('same key'));
+  expect(keyWarnings).toEqual([]);
+  consoleError.mockRestore();
+});

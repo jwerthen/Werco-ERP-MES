@@ -123,3 +123,30 @@ it('does not request documents when the user cannot open /documents', async () =
   expect(types).not.toContain('document');
   expect(screen.queryByRole('option', { name: 'Documents' })).not.toBeInTheDocument();
 });
+
+it('renders every BOM line of a child used on two lines without a duplicate-key warning', async () => {
+  const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const line = (subtitle: string) => ({
+    id: 42,
+    type: 'bom_line',
+    title: 'ACME-110',
+    subtitle,
+    url: '/parts/42',
+    icon: 'list',
+  });
+  search.mockResolvedValue(
+    fixture('unused', {
+      total: 2,
+      has_more: false,
+      categories: { bom_line: 2 },
+      results: [line('Find #3 in ACME-100 Rev B'), line('Find #7 in ACME-200 Rev A')],
+    })
+  );
+  renderPage();
+  await screen.findByText('Find #7 in ACME-200 Rev A');
+  expect(screen.getByText('Find #3 in ACME-100 Rev B')).toBeInTheDocument();
+  expect(screen.getAllByText('ACME-110')).toHaveLength(2);
+  const keyWarnings = consoleError.mock.calls.filter(args => String(args[0]).includes('same key'));
+  expect(keyWarnings).toEqual([]);
+  consoleError.mockRestore();
+});

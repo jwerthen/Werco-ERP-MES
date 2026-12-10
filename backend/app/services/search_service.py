@@ -346,6 +346,8 @@ def _add_bom_line_branch(add, company_id: int, q: str, needle: str, escaped: str
             child.company_id == company_id,
             BOM.is_active.is_(True),
             BOM.is_deleted.is_(False),
+            # Parent is filtered on is_deleted only, like the bom/routing branches: the BOM's own
+            # is_active is the "this structure is in use" switch, and the hit opens the child.
             parent.is_deleted.is_(False),
             child.is_deleted.is_(False),
             child.is_active.is_(True),

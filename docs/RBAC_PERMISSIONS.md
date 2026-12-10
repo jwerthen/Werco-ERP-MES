@@ -113,7 +113,7 @@ unchanged.
     Export are a floor the setting can never drop;
   - no file bytes (a non-JSON response becomes **403**), and a GET exporter that writes an
     `EXPORT` audit row refuses it **403** before writing that row;
-  - global search drops the `user` result type.
+  - global search drops the `user` and `document` result types.
 - **AI-external** (`ai_external = true`; always read-only): additionally refused unless the
   company's `allow_ai_egress` is on, limited to a fixed read allowlist, and served export-controlled
   and unlinkable records redacted. See [docs/EXPORT_CONTROL_AI_EGRESS.md](EXPORT_CONTROL_AI_EGRESS.md).
@@ -222,7 +222,7 @@ request:
 |---|---|---|
 | `is_interactive_person` | A long-lived **API token**, and any station- or badge-scoped (`kiosk`) token | A person signed in with their own access JWT |
 | `is_api_token_credential` (the write is refused when true) | A long-lived **API token** | An interactive session, and a crew-station badge token (a person standing at the kiosk) |
-| `is_read_only_api_token` (migration `119`) | An API token minted `scope = "read_only"` — and, failing closed, any API token whose scope is not exactly `full`. `get_current_user` refuses it every non-`GET` / `HEAD` / `OPTIONS` request and every route under a tag in `WERCO_MCP_READ_ONLY_DENY_TAGS` (**403**); global search drops its `user` results | A full API token, an interactive session, a badge token |
+| `is_read_only_api_token` (migration `119`) | An API token minted `scope = "read_only"` — and, failing closed, any API token whose scope is not exactly `full`. `get_current_user` refuses it every non-`GET` / `HEAD` / `OPTIONS` request and every route under a tag in `WERCO_MCP_READ_ONLY_DENY_TAGS` (**403**); global search drops its `user` and `document` results | A full API token, an interactive session, a badge token |
 | `is_ai_external_credential` (migration `119`) | An API token minted `ai_external = true` (failing closed: any value but exactly `false`). Refused while the company's AI egress is off and outside the fixed read allowlist (**403**), and served export-controlled records redacted ([EXPORT_CONTROL_AI_EGRESS.md](EXPORT_CONTROL_AI_EGRESS.md)) | Every other credential |
 | `is_narrowed_api_token` | The union of the two above (an AI-external row is read-only whatever its scope says). Its reconcile-on-read GETs (`GET /work-orders/`, `/work-orders/{id}`, `/shop-floor/dashboard`, `/shop-floor/operations`, `/shop-floor/operations/{id}`) skip the reconcile and serve the stored state — no status flip, audit row, event, notification, inventory movement or rollup (lead decision 2026-11-15, "read-only means read-only"); a GET exporter refuses it **403** before writing its `EXPORT` row | A full API token, an interactive session, a badge or display token — their reads reconcile as before |
 
@@ -3906,7 +3906,8 @@ and writes an `EXPORT` audit row through `AuditService`:
 > paths. The `search_erp` tool **excludes employee (`user`-type)
 > results entirely** — data minimization, so employee names/emails never enter model prompts
 > regardless of the caller's role; the **Admin/Manager-only** gate on user results inside global
-> search now applies to `GET /search` only. The tool registry
+> search now applies to `GET /search` only. Its `document` results are model-bound: never an
+> `export_controlled` document, even for an export-authorized caller. The tool registry
 > (`CopilotToolSpec.allowed_roles` in `app/services/copilot_service.py`) supports fully
 > role-restricted tools; the task preparation handler independently rechecks current
 > role/permission/company authority, even if the model attempts an unavailable action.

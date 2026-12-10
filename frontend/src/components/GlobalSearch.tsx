@@ -430,7 +430,7 @@ export default function GlobalSearch({ isOpen, onClose }: GlobalSearchProps) {
                         const isSelected = index === selectedIndex;
 
                         return (
-                          <li key={`${result.type}-${result.id}`} id={`workspace-search-option-${index}`}>
+                          <li key={`${result.type}-${result.id}-${index}`} id={`workspace-search-option-${index}`}>
                             <button
                               type="button"
                               className={`

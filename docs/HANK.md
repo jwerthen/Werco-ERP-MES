@@ -383,7 +383,7 @@ confirms it.
   deployment procedure.
 - `/api/v1/copilot/chat`, `Copilot*` contracts, the OpenAPI tag, `COPILOT_*` tuning
   variables, and `copilot_chat`/`copilot_panel` telemetry keys retain their names.
-  Prompt `copilot_chat` is version 1.8.0. Task workflows require additive migration
+  Prompt `copilot_chat` is version 1.9.0. Task workflows require additive migration
   108 for `hank_tasks`, with matching PostgreSQL RLS/grant guards in migration
   and model bootstrap. No new role or environment setting is introduced; see
   [deployment ordering](DEPLOYMENT.md#hank-task-storage).

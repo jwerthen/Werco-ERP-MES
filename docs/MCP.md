@@ -744,8 +744,8 @@ Shop Floor or Laser Nests, a CoC PDF, the printable CAR (`get_car_pdf`) and Fabr
 source files are refused even though their tags are not on the deny list. The quote PDF
 (`generate_quote_pdf`) is a `POST`, so the method gate refuses it first.
 
-**Global search** (`search`) never returns `user` results to a read-only token, whatever its
-user's role.
+**Global search** (`search`) never returns `user` or `document` results to a read-only token,
+whatever its user's role (Users and Documents are both on the deny floor).
 
 **Read-only means read-only — no write request, and no write caused by a read** (lead decision,
 2026-11-15). Some reads reconcile work-order and operation status as they run: `GET /work-orders/{id}`
@@ -1293,7 +1293,7 @@ with a 422 that names it, never accepted-and-ignored.
 
 | Tool | Route(s) | Arguments | Behaviour |
 |---|---|---|---|
-| `search` | `GET /search/` | `q` (required, 1–100 chars), `limit` (1–50, default 20), `types` (comma-separated) | Global search |
+| `search` | `GET /search/` | `q` (required, 1–100 chars), `limit` (1–50, default 20), `types` (comma-separated, singular names: `part`, `work_order`, `customer`, `bom`, `bom_line`, `routing`, `user`, `vendor`, `purchase_order`, `quote`, `document`; an unknown name is a 422) | Global search, run with the caller's own token. Omitting `types` searches every type, so BOM find numbers (`29-2`, `ACME-100 29-2`), drawing numbers and documents the caller may open are included. Matching rules: [API.md → Global search](API.md#global-search-and-customer-edits) |
 | `list_work_centers` | `GET /work-centers/` | `name` (case-insensitive substring over name **and** code), `active_only` (default `true`) | Fetches with `limit=5000` and filters client-side; returns `id`, `code`, `name`, `type`, `is_active` |
 | `create_work_order` | `POST /work-orders/` | `part_id`, `quantity_ordered` (required); `work_order_type`, `parent_work_order_id`, `priority`, `due_date`, `customer_name`, `customer_po`, `unit_number`, `notes`, `special_instructions`, `sequential_operations`, `serial_numbers`, `auto_routing` (query, default `true`). **No `status` argument** — passing one is a 422 | See [DRAFT guarantees](#9-draft-guarantees). Refuses `work_order_type: "laser_cutting"` **before** calling, with the API's own wording |
 | `add_operation` | `POST /work-orders/{id}/operations` | `work_order_id`, `name`, `work_center` (required; **int id or name/code string**); `sequence` (10–990, multiple of 10); passthrough `operation_number`, `description`, `setup_instructions`, `run_instructions`, `setup_time_hours`, `run_time_hours`, `run_time_per_piece`, `requires_inspection`, `inspection_type`, `component_part_id`, `component_quantity`, `operation_group`. No `change_reason`: the tool adds steps to a **DRAFT work order only**. `quantity` is accepted by the schema only to be **refused 422 with an explanation** | **Name guard** (below). **DRAFT only**: it reads the work order first and refuses **409** one that is not a DRAFT, before any write (a released job's routing is a person's change, with their reason, in the app; the route's own 422 for a missing reason also stands if the job is released in between). Work center by name: exact match on name or code → substring → refuses **404** on none, **409** naming the candidates on more than one ("Pass the id"). `sequence` omitted → the next multiple of 10 after the current maximum (10 on an empty plan). **An operation has no quantity of its own** — it runs the work order's `quantity_ordered`; `component_quantity` is the BOM component demand for the step (the per-operation piece target on a batch job), not an operation quantity, so the spec's `quantity` is not aliased to it. Not for laser WOs (the route refuses 400) |
