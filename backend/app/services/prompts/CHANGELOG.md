@@ -1,5 +1,16 @@
 # Prompt Registry Changelog
 
+## 2026-12-10 — BOM extraction keeps item numbers as printed (Unit Setup)
+
+- `bom_extraction` 1.0.0 → **1.1.0** — the BOM item schema now asks for `find_number` as the
+  ITEM / FIND number exactly as printed (a string: "18a", "29-2"), a part `name` (a PART NAME
+  column) and `material`; `line_number` is a purely numeric sequence or null. The user prompt
+  gained one line telling the model never to turn an item number into a number. Why: a drawing
+  BOM's item numbers such as `18a` / `29-2` were typed as an integer line number, and the
+  preview's `int()` returned a 500; the part name had nowhere to go but the description. The
+  importer now also tolerates a non-integer `line_number` from an older response (it becomes the
+  find number). System prompt text, model routing and telemetry keys are unchanged.
+
 ## 2026-12-10 — search_erp finds drawing numbers, BOM lines and documents
 
 - `copilot_chat` 1.8.0 → **1.9.0** — `search_erp` now also searches parts by drawing number,

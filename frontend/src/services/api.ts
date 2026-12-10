@@ -1,4 +1,10 @@
-import type { BOMExploded, PartWhereUsedResponse } from '../types/engineering';
+import type {
+  BOMExploded,
+  ImportCommitRequest,
+  ImportCommitResponse,
+  ImportPreview,
+  PartWhereUsedResponse,
+} from '../types/engineering';
 import type {
   MaterialPriceHistoryParams,
   MaterialPriceHistoryResponse,
@@ -1397,15 +1403,15 @@ class ApiService {
     return response.data;
   }
 
-  async previewBOMImport(formData: FormData) {
-    const response = await this.api.post('/bom/import/preview', formData, {
+  async previewBOMImport(formData: FormData): Promise<ImportPreview> {
+    const response = await this.api.post<ImportPreview>('/bom/import/preview', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return response.data;
   }
 
-  async commitBOMImport(data: any) {
-    const response = await this.api.post('/bom/import/commit', data);
+  async commitBOMImport(data: ImportCommitRequest): Promise<ImportCommitResponse> {
+    const response = await this.api.post<ImportCommitResponse>('/bom/import/commit', data);
     return response.data;
   }
 

@@ -1,12 +1,11 @@
 import logging
-from contextlib import contextmanager
+import re
 from datetime import datetime
-from typing import Any, Dict, Iterable, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import String, cast, func
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
@@ -15,7 +14,7 @@ from app.core.time_utils import to_utc_iso
 from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
 from app.db.database import get_db
 from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType, BOMSourcing
-from app.models.part import Part, PartType, UnitOfMeasure, uom_disagrees, uom_label
+from app.models.part import Part, UnitOfMeasure, uom_disagrees, uom_label
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.schemas.bom import (
@@ -40,8 +39,32 @@ from app.schemas.bom_import import (
     BOMImportItem,
     BOMImportPreviewResponse,
     BOMImportResponse,
+    parse_line_number,
 )
 from app.services.audit_service import AuditService
+
+# The importer's writer and helpers live in ``services/bom_import_service`` (Unit Change Log
+# PR 4b); imported back under their old names for the one-shot ``POST /bom/import`` path and
+# the other BOM verbs that share them.
+from app.services.bom_import_service import (
+    _classify_line_type,
+    _coerce_item_type,
+    _existing_bom_conflict_detail,
+    _flush_new_bom,
+    _generate_fallback_part_number,
+    _infer_part_type,
+    _normalize_uom,
+    _promote_existing_part_to_assembly,
+    _reject_deleted_part,
+    _reject_existing_bom,
+    _resolve_import_parent_part_type,
+    _resolve_line_uom,
+    _rollback_on_refusal,
+    _safe_part_number,
+    bom_identifier,
+    commit_bom_import,
+)
+from app.services.bom_import_service import ensure_import_part as _ensure_part
 from app.services.bom_line_sourcing import (
     assert_customer_supplied_consistent,
     assert_outsourced_is_buy,
@@ -64,9 +87,6 @@ from app.services.import_service import (
     ImportFileError,
 )
 from app.services.llm_service import extract_bom_data_with_llm
-from app.services.material_tie_part_gate import part_type_change_refusal
-from app.services.part_number_resolver import resolve_part_by_number
-from app.services.part_number_service import generate_werco_part_number
 from app.services.pdf_service import (
     SUPPORTED_EXTENSIONS,
     extract_text_from_document,
@@ -238,18 +258,6 @@ def _assert_bom_lines_editable(bom: BOM) -> None:
     raise HTTPException(status_code=400, detail=_BOM_NOT_DRAFT_MSG.format(status=bom.status))
 
 
-def bom_identifier(part_number: Optional[str], revision: Optional[str]) -> str:
-    """The human handle for a BOM HEADER, used as the audit row's ``resource_identifier``.
-
-    Same reasoning as ``bom_line_identifier``: an auditor reads the trail by part number
-    and revision, not by row id. The part number is resolved TENANT-SCOPED by the callers
-    (``_tenant_part_number``) -- never off ``BOM.part``, which carries no ``company_id``
-    predicate and on a mis-parented row would write a foreign part number into this
-    tenant's audit chain.
-    """
-    return f"{part_number or '?'} BOM rev {revision or '?'}"
-
-
 def bom_line_identifier(
     parent_part_number: Optional[str], item_number: Optional[int], component_part_number: Optional[str]
 ) -> str:
@@ -395,428 +403,12 @@ def build_bom_item_response(
     )
 
 
-def _normalize_uom(value: Optional[str]) -> str:
-    if not value:
-        return UnitOfMeasure.EACH.value
-    val = value.strip().lower()
-    mapping = {
-        "ea": "each",
-        "each": "each",
-        "pcs": "each",
-        "pc": "each",
-        "lb": "pounds",
-        "lbs": "pounds",
-        "pound": "pounds",
-        "ft": "feet",
-        "feet": "feet",
-        "in": "inches",
-        "inch": "inches",
-        "inches": "inches",
-        "gal": "gallons",
-        "gallon": "gallons",
-        "l": "liters",
-        "liter": "liters",
-    }
-    return mapping.get(val, val)
-
-
-def _component_default_uom(component: Optional[Part]) -> str:
-    """The unit a BOM line INHERITS when its author stated none: the component part's own.
-
-    Owner decision, 2026-07-27. The literal ``"each"`` this replaced was a default nobody
-    chose, and the BLOCKING ``unit_of_measure_mismatch`` diagnostic
-    (``completion_inventory_service``) reads a stored unit as a STATED CLAIM -- so on a
-    sheet-metal shop's data, where components are stocked in sheets / lbs / ft, the
-    automatic-backflush opt-in refused nearly every part over a value the shop never typed.
-
-    ``"each"`` survives only as the last resort: a component that cannot be resolved, or
-    one whose own ``unit_of_measure`` is NULL. Falling back to the column default keeps a
-    line's unit non-null the way it has always been, and a component with no stocking unit
-    is silent in ``uom_disagrees`` anyway, so this cannot manufacture a mismatch.
-    """
-    return uom_label(getattr(component, "unit_of_measure", None)) or UnitOfMeasure.EACH.value
-
-
-def _resolve_line_uom(stated: Optional[str], component: Optional[Part], *, normalize_stated: bool = False) -> str:
-    """The unit of measure to STORE on a BOM line: what the caller said, else the part's.
-
-    Used by all four BOM-line write paths (see the module note on ``add_bom_item``). A
-    stated value always wins -- this resolves an ABSENCE, it does not second-guess a human.
-
-    ``normalize_stated`` is the one difference between the doors and is intentional: the
-    two importer paths already ran free-text spreadsheet/LLM values through
-    ``_normalize_uom`` (``ea`` -> ``each``, ``lbs`` -> ``pounds``) before this change and
-    still do, while the two JSON API paths have always stored the client's string verbatim.
-    Turning normalisation on for the API paths would silently rewrite a value a client sent
-    on purpose, which is a bigger behaviour change than the default this fixes.
-    """
-    if stated is not None and str(stated).strip():
-        return _normalize_uom(stated) if normalize_stated else str(stated)
-    return _component_default_uom(component)
-
-
-def _coerce_item_type(value: Optional[str]) -> str:
-    if not value:
-        return BOMItemType.BUY.value
-    val = value.strip().lower()
-    if val in {BOMItemType.MAKE.value, BOMItemType.BUY.value, BOMItemType.PHANTOM.value}:
-        return val
-    return BOMItemType.BUY.value
-
-
-def _coerce_line_type(value: Optional[str]) -> str:
-    if not value:
-        return BOMLineType.COMPONENT.value
-    val = value.strip().lower()
-    if val in {
-        BOMLineType.COMPONENT.value,
-        BOMLineType.HARDWARE.value,
-        BOMLineType.CONSUMABLE.value,
-        BOMLineType.REFERENCE.value,
-    }:
-        return val
-    return BOMLineType.COMPONENT.value
-
-
-def _classify_line_type(description: str, explicit: Optional[str]) -> str:
-    if explicit:
-        return _coerce_line_type(explicit)
-    text = (description or "").lower()
-    hardware_keywords = [
-        "bolt",
-        "screw",
-        "washer",
-        "nut",
-        "fastener",
-        "pin",
-        "rivet",
-        "clip",
-        "stud",
-        "standoff",
-        "spacer",
-    ]
-    consumable_keywords = [
-        "adhesive",
-        "loctite",
-        "glue",
-        "epoxy",
-        "tape",
-        "oil",
-        "grease",
-        "lubricant",
-        "paint",
-        "primer",
-        "sealant",
-    ]
-    reference_keywords = ["reference", "ref only", "for reference", "ref."]
-    if any(k in text for k in hardware_keywords):
-        return BOMLineType.HARDWARE.value
-    if any(k in text for k in consumable_keywords):
-        return BOMLineType.CONSUMABLE.value
-    if any(k in text for k in reference_keywords):
-        return BOMLineType.REFERENCE.value
-    return BOMLineType.COMPONENT.value
-
-
-def _infer_part_type(line_type: str, item_type: str, description: str) -> str:
-    if line_type == BOMLineType.HARDWARE.value:
-        return PartType.HARDWARE.value
-    if line_type == BOMLineType.CONSUMABLE.value:
-        return PartType.CONSUMABLE.value
-    if line_type == BOMLineType.REFERENCE.value:
-        return PartType.PURCHASED.value
-    text = (description or "").lower()
-    if item_type == BOMItemType.PHANTOM.value:
-        return PartType.ASSEMBLY.value
-    if item_type == BOMItemType.MAKE.value:
-        if "assembly" in text or "assy" in text:
-            return PartType.ASSEMBLY.value
-        return PartType.MANUFACTURED.value
-    return PartType.PURCHASED.value
-
-
-def _part_type_value(value: Optional[Any]) -> Optional[str]:
+def _clean_text(value: Any) -> Optional[str]:
+    """An extracted cell as stripped text, ``None`` when blank. Never raises on a number."""
     if value is None:
         return None
-    if hasattr(value, "value"):
-        return str(value.value).strip().lower()
-    return str(value).strip().lower()
-
-
-def _promote_existing_part_to_assembly(
-    db: Session,
-    assembly_part: Part,
-    *,
-    doc_type: str,
-    company_id: int,
-    audit: AuditService,
-    warnings: List[str],
-) -> None:
-    """Reclassify the BOM's parent part as an ASSEMBLY — unless live material ties forbid it.
-
-    THE second conversion door (``PUT /parts/{id}`` is the first). Both importers resolve
-    an EXISTING part by part number with company scoping only, then promote it whenever the
-    document is a BOM, so before this the importer could reclassify a ``raw_material`` or
-    ``purchased`` part that LIVE work orders were still tying as material — landing exactly
-    the state ``material_tie_part_gate`` exists to prevent, since a tie DEPLETES its part at
-    completion and never auto-reverses (invariant 6b). Shared by
-    ``_create_from_import_payload`` and ``import_bom_or_part`` for the reason recorded all
-    over this codebase: a gate in one of two files is not a gate.
-
-    **Only UNFINISHED work orders refuse it.** A tie on a COMPLETE / CLOSED / CANCELLED job
-    can never consume, and since nothing ever closes a tie at completion, counting those
-    would make an import warn about every parent part the shop has ever consumed — and skip
-    a promotion nothing was standing in the way of. A ``warnings`` list that cries wolf on
-    routine imports is one planners stop reading, which is how the real refusals get missed.
-
-    **Refused promotions SKIP and WARN; they do not abort the import.** The conversion
-    gate's own verb is a 409, and on ``PUT /parts/{id}`` that is right — one record, one
-    decision. Here it would roll back an entire multi-record import (every component part
-    created, the BOM header, every line) over a step that is catalog hygiene rather than a
-    precondition: a BOM attaches by ``part_id`` and is perfectly valid on a parent that is
-    still typed ``purchased``. The importer's established channel for "this one thing could
-    not be done" is ``warnings``, which rides back in ``BOMImportResponse``, so the refusal
-    sentence — the same one the 409 carries, naming the part and the unfinished work orders
-    that still tie it — is appended there. What must never happen is a SILENT promotion, and
-    it cannot: the part is either promoted (with an audit row) or reported (with a warning).
-
-    Writes an audit row only when the class actually moved (invariant 2 — the chain records
-    what happened, and a refused promotion changed nothing).
-    """
-    if doc_type != "bom":
-        return
-    if _part_type_value(assembly_part.part_type) == PartType.ASSEMBLY.value:
-        return
-
-    refusal = part_type_change_refusal(db, assembly_part, PartType.ASSEMBLY.value, company_id=company_id)
-    if refusal:
-        warnings.append(f"{refusal} The BOM was imported and the part's type was left unchanged.")
-        return
-
-    old_part_type = _part_type_value(assembly_part.part_type)
-    assembly_part.part_type = PartType.ASSEMBLY.value
-    audit.log_update(
-        "part",
-        assembly_part.id,
-        assembly_part.part_number,
-        old_values={"part_type": old_part_type},
-        new_values={"part_type": PartType.ASSEMBLY.value},
-        extra_data={"source": "bom_import"},
-    )
-
-
-def _resolve_import_parent_part_type(doc_type: str, extracted_type: Optional[str]) -> str:
-    if doc_type == "bom":
-        return PartType.ASSEMBLY.value
-
-    normalized = (extracted_type or PartType.MANUFACTURED.value).strip().lower()
-    if normalized not in {p.value for p in PartType}:
-        return PartType.MANUFACTURED.value
-    return normalized
-
-
-def _safe_part_number(value: Optional[str]) -> Optional[str]:
-    if not value:
-        return None
-    return value.strip()
-
-
-def _generate_fallback_part_number(prefix: str, index: int) -> str:
-    timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
-    return f"{prefix}-{timestamp}-{index:03d}"
-
-
-def _reject_deleted_part(db: Session, part_number: str) -> NoReturn:
-    """Fail the import when a part number collides with a soft-deleted part.
-
-    ``uq_parts_company_part_number`` has no soft-delete carve-out, so the
-    deleted row still owns the number: silently reusing it would resurrect
-    deleted data, and creating fresh would raise IntegrityError. Mirror the
-    POST /parts precedent (400 + the /parts/{id}/restore recovery path). The
-    import is a single transaction — roll back anything already staged so a
-    partial BOM never persists.
-    """
-    db.rollback()
-    raise HTTPException(
-        status_code=400,
-        detail=(
-            f"Part '{part_number}' matches a deleted part. Restore it from Parts "
-            "(or use a different part number) and re-import."
-        ),
-    )
-
-
-@contextmanager
-def _rollback_on_refusal(db: Session) -> Iterator[None]:
-    """Roll back anything already staged when a line refusal is raised inside a multi-line write.
-
-    The importers and ``create_bom`` flush the header (and earlier lines) before a later line
-    is validated; like ``_reject_deleted_part``, a refused line must leave nothing staged.
-    """
-    try:
-        yield
-    except HTTPException:
-        db.rollback()
-        raise
-
-
-def _existing_bom_conflict_detail(
-    part_number: Optional[str], *, bom_is_deleted: bool, bom_is_active: bool, retry: str
-) -> str:
-    """The 400 body for "this assembly part already owns a BOM row", branched on its state.
-
-    Shared by the importer (``_reject_existing_bom``) and ``POST /bom/`` because they hit
-    the SAME wall: ``BOM.part_id`` is UNIQUE with no soft-delete/active carve-out, so a
-    probe that only looks for ``is_active == True`` rows cannot see the row that owns the
-    slot and the insert dies on the constraint with an IntegrityError 500. Now that
-    ``delete_bom`` is a SOFT delete that leaves the row in place, the deleted branch is the
-    common case rather than the theoretical one -- and both doors name the same recovery,
-    ``POST /bom/{bom_id}/restore``.
-    """
-    if bom_is_deleted:
-        return f"A deleted BOM exists for part '{part_number}' — restore it before {retry}."
-    if not bom_is_active:
-        return f"An inactive BOM exists for part '{part_number}' — reactivate or delete it before {retry}."
-    return f"A BOM already exists for assembly part '{part_number}'"
-
-
-def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int) -> None:
-    """Fail the import if ANY BOM row already occupies the assembly part.
-
-    ``BOM.part_id`` is unique with no soft-delete/active carve-out. The old
-    ``is_active == True`` lookup made soft-deleted or inactive BOM rows
-    invisible, so the import tried to create a second BOM and died with an
-    IntegrityError 500. Branch on the row's state instead and return an
-    actionable 400.
-
-    This is also why NO import path needs a released-BOM guard: it refuses *any*
-    pre-existing BOM row for the assembly part, so an importer can never reach a released
-    BOM's lines in the first place.
-    """
-    existing_bom = db.query(BOM).filter(BOM.part_id == assembly_part.id, BOM.company_id == company_id).first()
-    if existing_bom is None:
-        return
-    # Capture state before rollback expires the instances.
-    detail = _existing_bom_conflict_detail(
-        assembly_part.part_number,
-        bom_is_deleted=bool(existing_bom.is_deleted),
-        bom_is_active=bool(existing_bom.is_active),
-        retry="importing",
-    )
-    # Single-transaction import: discard anything already staged (e.g. the
-    # in-place part_type promotion and its audit row) before failing.
-    db.rollback()
-    raise HTTPException(status_code=400, detail=detail)
-
-
-def _flush_new_bom(db: Session, part_number: Optional[str], *, retry: str) -> None:
-    """Flush a freshly-added ``BOM``, turning the UNIQUE-slot collision into a 400.
-
-    The LAST line of defence behind ``_reject_existing_bom`` / ``create_bom``'s probe, not a
-    replacement for them: those give a specific, actionable body ("restore it", "reactivate
-    it") and this cannot, because the row it collided with is one this caller is not allowed
-    to see. ``BOM.part_id`` is UNIQUE **globally**, with no ``company_id`` in the
-    constraint, while both probes are correctly company-scoped -- so a residual row
-    belonging to ANOTHER tenant occupies the slot invisibly and the insert died on the
-    constraint as an uncaught IntegrityError 500. The body is deliberately flat and says
-    nothing about who owns the row or that one exists elsewhere (invariant #1: never
-    confirm existence across a tenant boundary); 400 because the caller genuinely cannot
-    create this BOM, and a 500 would page someone for a data condition no code path
-    produces any more.
-    """
-    try:
-        db.flush()
-    except IntegrityError:
-        db.rollback()
-        logger.warning("BOM insert collided with the unique part_id slot for part %r", part_number)
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot create a BOM for part '{part_number}' — the part already has one. Contact an administrator "
-            f"before {retry}.",
-        )
-
-
-def _ensure_part(
-    db: Session,
-    part_number: Optional[str],
-    name: str,
-    description: str,
-    part_type: str,
-    drawing_number: Optional[str],
-    unit_of_measure: Optional[str],
-    create_missing: bool,
-    fallback_index: int,
-    company_id: int,
-    audit: AuditService,
-    created_by: Optional[int] = None,
-    warnings: Optional[List[str]] = None,
-    line_label: Optional[str] = None,
-) -> Tuple[Optional[Part], Optional[str], bool]:
-    if part_number:
-        existing = db.query(Part).filter(Part.part_number == part_number, Part.company_id == company_id).first()
-        if existing:
-            if existing.is_deleted:
-                _reject_deleted_part(db, part_number)
-            return existing, None, False
-
-        # RETIRED NUMBER -> BIND AND WARN. This tier is the reason the whole alias
-        # feature ships before the renumber verb does: without it, re-importing a
-        # spreadsheet that still carries a part's OLD number falls through to the
-        # create below and mints a SECOND part under the retired number -- forking
-        # the catalog, splitting the stock, and pointing BOM lines at the duplicate.
-        # ``create_missing_parts`` defaults True, so that is the default path.
-        #
-        # Placed ABOVE the ``create_missing`` early return deliberately:
-        # ``create_missing_parts=False`` means "do not INVENT parts", not "do not
-        # FIND parts". Below the return, a stale line would still take the
-        # ``missing`` marker, which the caller turns into a 400 that rolls back the
-        # ENTIRE import -- so hoisting it converts a dead 200-line import into a
-        # live one.
-        #
-        # Bind-and-warn rather than bind-silently: this is a controlled engineering
-        # document, and "your spreadsheet is out of date" is a signal the importer
-        # should not swallow. Rather than refuse (which would cost a whole import
-        # for one stale line, on the exact path the alias exists to rescue) -- the
-        # refusal posture is right for a DELETED part above, where somebody decided
-        # the part should not be used, and wrong for a merely RENAMED one.
-        resolution = resolve_part_by_number(db, company_id, part_number)
-        if resolution and resolution.matched_alias:
-            if warnings is not None:
-                label = f"{line_label}: " if line_label else ""
-                warnings.append(
-                    f"{label}'{resolution.matched_alias}' is a retired number for "
-                    f"'{resolution.part.part_number}' — the line was bound to "
-                    f"{resolution.part.part_number}."
-                )
-            return resolution.part, None, False
-
-    if not create_missing:
-        return None, part_number or name, False
-
-    normalized_type = part_type if part_type in {p.value for p in PartType} else PartType.PURCHASED.value
-    candidate_number = part_number
-    if not candidate_number:
-        if normalized_type in {PartType.RAW_MATERIAL.value, PartType.HARDWARE.value, PartType.CONSUMABLE.value}:
-            candidate_number = generate_werco_part_number(description or name, normalized_type)
-        if not candidate_number:
-            candidate_number = _generate_fallback_part_number("AUTO", fallback_index)
-
-    part = Part(
-        part_number=candidate_number,
-        revision="A",
-        name=name or candidate_number,
-        description=description,
-        part_type=normalized_type,
-        unit_of_measure=_normalize_uom(unit_of_measure),
-        drawing_number=drawing_number,
-        company_id=company_id,
-        created_by=created_by,
-    )
-    db.add(part)
-    db.flush()
-    # Before the terminal commit so the audit row persists atomically with the part.
-    audit.log_create("part", part.id, part.part_number, new_values=part, extra_data={"source": "bom_import"})
-    return part, None, True
+    text = str(value).strip()
+    return text or None
 
 
 def _build_preview(extracted: Dict[str, Any]) -> Tuple[BOMImportAssembly, List[BOMImportItem], List[str], str]:
@@ -834,7 +426,11 @@ def _build_preview(extracted: Dict[str, Any]) -> Tuple[BOMImportAssembly, List[B
     )
 
     for idx, item in enumerate(extracted.get("items", []) or [], start=1):
-        line_number = int(item.get("line_number") or (idx * 10))
+        # An ITEM NO such as "18a" / "29-2" is a find number, not a sequence: keep it as the
+        # find number and sequence the line by position (``int()`` here used to 500).
+        sequence, leftover = parse_line_number(item.get("line_number"))
+        line_number = sequence or (idx * 10)
+        find_number = _clean_text(item.get("find_number")) or leftover
         description = (item.get("description") or "").strip()
         part_number = _safe_part_number(item.get("part_number"))
         line_type = _classify_line_type(description, item.get("line_type"))
@@ -856,10 +452,12 @@ def _build_preview(extracted: Dict[str, Any]) -> Tuple[BOMImportAssembly, List[B
                 item_type=item_type,
                 line_type=line_type,
                 reference_designator=item.get("reference_designator"),
-                find_number=item.get("find_number"),
+                find_number=find_number,
                 notes=item.get("notes"),
                 sourcing=item.get("sourcing"),
                 splice_group=item.get("splice_group"),
+                name=_clean_text(item.get("name")),
+                material=_clean_text(item.get("material")),
             )
         )
 
@@ -980,30 +578,85 @@ def _extract_excel_table(file_path: str, ext: str) -> Tuple[List[str], List[List
     return columns, rows
 
 
+# Header aliases, matched against ``_normalize_header`` output (lower-case, punctuation and
+# spaces stripped: "Find #" -> "find", "ITEM NO." -> "itemno", "P/N" -> "pn").
+#
+# EXACT matches are tried for every field before any SUBSTRING match, and a column is claimed
+# by at most one field. The old first-substring scan mis-mapped a drawing BOM's header
+# (``ITEM NO | QTY | SHEET DETAIL | PART NAME | MATERIAL | DESCRIPTION``): "part" landed
+# part_number on PART NAME, "sheet" landed description on SHEET DETAIL, and the item number
+# never reached find_number. So: no bare "part" / "name" / "sheet" / "material" substring
+# keys, and the trap substrings ("mb" is inside "number", "type" inside "itemtype") are
+# exact-only.
+_HEADER_EXACT: Dict[str, List[str]] = {
+    "find_number": ["find", "findno", "findnumber", "findnum"],
+    "line_number": ["item", "itemno", "itemnumber", "itemnum", "line", "lineno", "linenumber", "seq", "sequence"],
+    "part_number": ["partnumber", "partno", "partnum", "pn", "part", "partid"],
+    "name": ["partname", "name", "itemname", "componentname"],
+    "description": ["description", "desc", "itemdescription", "partdescription", "partnamedescription"],
+    "material": ["material", "matl", "materialtype", "matltype", "materialspec"],
+    "quantity": ["qty", "quantity", "quantityrequired", "reqqty", "qtyper", "qtyperunit", "qtyunit", "qtyea"],
+    "unit_of_measure": ["uom", "unit", "unitofmeasure", "units"],
+    "item_type": ["itemtype", "makebuy", "mb"],
+    "line_type": ["linetype", "type", "componenttype", "category"],
+    "sourcing": ["sourcing"],
+    "splice_group": ["splicegroup", "splice"],
+}
+_HEADER_SUBSTRING: Dict[str, List[str]] = {
+    "find_number": ["find"],
+    "line_number": ["itemno", "itemnumber", "lineno", "linenumber", "item", "line"],
+    "part_number": ["partnumber", "partno", "partnum"],
+    "name": ["partname", "itemname"],
+    "description": ["description", "desc"],
+    "material": ["material", "matl"],
+    "quantity": ["qty", "quantity"],
+    "unit_of_measure": ["uom", "unitofmeasure", "unit"],
+    "item_type": ["itemtype", "makebuy"],
+    "line_type": ["linetype", "componenttype", "category"],
+    "sourcing": ["sourcing"],
+    "splice_group": ["splicegroup", "splice"],
+}
+# A drawing BOM's ITEM NO *is* its find number (ASME Y14.34). When the sheet has no separate
+# find column, the item-number column maps to find_number instead of line_number, and the line
+# sequence is the row order.
+_ITEM_NUMBER_HEADERS = {"item", "itemno", "itemnumber", "itemnum"}
+
+
 def _suggest_mapping(columns: List[str]) -> Dict[str, Optional[int]]:
-    synonyms = {
-        "line_number": ["itemno", "itemnumber", "item", "lineno", "linenumber", "line", "item#", "itemno."],
-        "part_number": ["part#", "partnumber", "partno", "pn", "p/n", "part"],
-        "description": ["description", "desc", "partname", "name", "itemdescription", "material", "sheet"],
-        "quantity": ["qty", "quantity", "quantityrequired", "reqqty", "q'ty"],
-        "unit_of_measure": ["uom", "unit", "unitofmeasure", "units"],
-        "item_type": ["itemtype", "makebuy", "make/buy", "mb"],
-        "line_type": ["linetype", "type", "componenttype", "category"],
-        # Optional columns (migration 139); absent = the defaults.
-        # ``_normalize_header`` strips punctuation, so "Find #" arrives as "find": a "find#" key
-        # could never match. "find" is a substring of the longer spellings, so it covers them too.
-        "find_number": ["find"],
-        "sourcing": ["sourcing"],
-        "splice_group": ["splicegroup", "splice"],
-    }
     normalized = [_normalize_header(c) for c in columns]
-    mapping: Dict[str, Optional[int]] = {k: None for k in synonyms.keys()}
-    for field, keys in synonyms.items():
+    mapping: Dict[str, Optional[int]] = {k: None for k in _HEADER_EXACT}
+    claimed: Set[int] = set()
+
+    def claim(field: str, idx: int) -> None:
+        mapping[field] = idx
+        claimed.add(idx)
+
+    for field, keys in _HEADER_EXACT.items():
         for idx, name in enumerate(normalized):
-            if any(key.replace("/", "") in name for key in keys):
-                mapping[field] = idx
+            if idx not in claimed and name in keys:
+                claim(field, idx)
                 break
+    for field, keys in _HEADER_SUBSTRING.items():
+        if mapping[field] is not None:
+            continue
+        for idx, name in enumerate(normalized):
+            if idx not in claimed and name and any(key in name for key in keys):
+                claim(field, idx)
+                break
+    line_idx = mapping["line_number"]
+    if mapping["find_number"] is None and line_idx is not None and normalized[line_idx] in _ITEM_NUMBER_HEADERS:
+        mapping["find_number"], mapping["line_number"] = line_idx, None
     return mapping
+
+
+def _find_number_text(value: str) -> Optional[str]:
+    """A find-number cell as text: ``"5.0"`` (a spreadsheet float) reads as ``"5"``; never 0-stripped."""
+    text = value.strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d+\.0+", text):
+        return text.split(".", 1)[0]
+    return text
 
 
 def _items_from_table(
@@ -1021,12 +674,11 @@ def _items_from_table(
                 return ""
             return str(row[idx]).strip()
 
-        line_val = get_val("line_number")
-        try:
-            line_number = int(float(line_val)) if line_val else next_line
-        except Exception:
-            line_number = next_line
+        # A non-integer item number ("18a", "29-2") is a find number, not a sequence.
+        sequence, leftover = parse_line_number(get_val("line_number"))
+        line_number = sequence if sequence is not None else next_line
         next_line = line_number + 10
+        find_number = _find_number_text(get_val("find_number")) or leftover
 
         description = get_val("description")
         part_number = get_val("part_number")
@@ -1050,214 +702,15 @@ def _items_from_table(
                 unit_of_measure=_normalize_uom(uom),
                 item_type=item_type,
                 line_type=line_type,
-                find_number=get_val("find_number") or None,
+                find_number=find_number,
+                name=get_val("name") or None,
+                material=get_val("material") or None,
                 # Passed through as written; normalized and validated on commit.
                 sourcing=get_val("sourcing") or None,
                 splice_group=get_val("splice_group") or None,
             )
         )
     return items
-
-
-def _create_from_import_payload(
-    payload: BOMImportCommitRequest, db: Session, current_user: User, company_id: int, audit: AuditService
-) -> BOMImportResponse:
-    items = payload.items or []
-    doc_type = (payload.document_type or ("bom" if items else "part")).lower()
-    if items and doc_type != "bom":
-        doc_type = "bom"
-
-    warnings: List[str] = []
-    missing_parts: List[str] = []
-
-    assembly = payload.assembly
-    assembly_number = _safe_part_number(assembly.part_number) or _safe_part_number(assembly.drawing_number)
-    if not assembly_number:
-        assembly_number = (
-            _generate_fallback_part_number("ASSY", 1)
-            if doc_type == "bom"
-            else _generate_fallback_part_number("PART", 1)
-        )
-        warnings.append("Assembly/part number not found; generated a temporary number.")
-
-    assembly_name = (assembly.name or assembly.description or assembly_number).strip()
-    assembly_description = (assembly.description or assembly.name or "").strip()
-    assembly_revision = (assembly.revision or "A").strip()
-    assembly_drawing = _safe_part_number(assembly.drawing_number)
-    assembly_part_type = _resolve_import_parent_part_type(doc_type, assembly.part_type)
-
-    existing_part = db.query(Part).filter(Part.part_number == assembly_number, Part.company_id == company_id).first()
-    if existing_part is not None and existing_part.is_deleted:
-        _reject_deleted_part(db, assembly_number)
-    if existing_part:
-        assembly_part = existing_part
-        _promote_existing_part_to_assembly(
-            db, assembly_part, doc_type=doc_type, company_id=company_id, audit=audit, warnings=warnings
-        )
-    else:
-        assembly_part = Part(
-            part_number=assembly_number,
-            revision=assembly_revision,
-            name=assembly_name,
-            description=assembly_description,
-            part_type=assembly_part_type,
-            unit_of_measure=UnitOfMeasure.EACH.value,
-            drawing_number=assembly_drawing,
-            created_by=current_user.id,
-            company_id=company_id,
-        )
-        db.add(assembly_part)
-        db.flush()
-        audit.log_create(
-            "part",
-            assembly_part.id,
-            assembly_part.part_number,
-            new_values=assembly_part,
-            extra_data={"source": "bom_import"},
-        )
-
-    created_parts = 0 if existing_part else 1
-    created_bom_items = 0
-    bom_id: Optional[int] = None
-
-    if doc_type == "part" and not items:
-        db.commit()
-        return BOMImportResponse(
-            document_type="part",
-            assembly_part_id=assembly_part.id,
-            assembly_part_number=assembly_part.part_number,
-            bom_id=None,
-            created_parts=created_parts,
-            created_bom_items=0,
-            extraction_confidence="medium",
-            warnings=warnings,
-        )
-
-    _reject_existing_bom(db, assembly_part, company_id)
-
-    bom = BOM(
-        part_id=assembly_part.id,
-        revision=assembly_revision or "A",
-        description=assembly_description,
-        status="draft",
-        bom_type="standard",
-        created_by=current_user.id,
-        company_id=company_id,
-    )
-    db.add(bom)
-    _flush_new_bom(db, assembly_part.part_number, retry="retrying the import")
-    bom_id = bom.id
-
-    next_line = 10
-    component_part_numbers: List[str] = []
-    for idx, item in enumerate(items, start=1):
-        item_number = int(item.line_number or next_line)
-        next_line = item_number + 10
-        description = (item.description or "").strip()
-        item_part_number = _safe_part_number(item.part_number)
-        line_type = _classify_line_type(description, item.line_type)
-        item_type = _coerce_item_type(item.item_type)
-        part_type = _infer_part_type(line_type, item_type, description)
-        uom = item.unit_of_measure
-
-        part_name = description or item_part_number or f"Item {item_number}"
-        if not item_part_number:
-            warnings.append(f"Line {item_number}: missing part number; generated automatically.")
-
-        component_part, missing, was_created = _ensure_part(
-            db,
-            item_part_number,
-            part_name,
-            description,
-            part_type,
-            None,
-            uom,
-            payload.create_missing_parts,
-            idx,
-            company_id=company_id,
-            audit=audit,
-            created_by=current_user.id,
-            warnings=warnings,
-            line_label=f"Line {item_number}",
-        )
-        if missing:
-            missing_parts.append(missing)
-            continue
-        if was_created:
-            created_parts += 1
-        component_part_numbers.append(component_part.part_number)
-
-        # Optional sourcing / splice-group columns (migration 139): a missing or blank cell
-        # takes the default, a stated one is validated and refused 422 by line -- the whole
-        # import rolls back, as for any other refusal here.
-        line_label = f"Line {item_number}"
-        with _rollback_on_refusal(db):
-            line_sourcing = resolve_line_sourcing(item.sourcing, component_part, line_label=line_label)
-            line_splice_group = normalize_splice_group(item.splice_group, line_label=line_label)
-            validate_new_line(
-                sourcing=line_sourcing,
-                item_type=item_type,
-                splice_group=line_splice_group,
-                find_number=item.find_number,
-                component=component_part,
-                line_label=line_label,
-            )
-
-        quantity = float(item.quantity or 1)
-        bom_item = BOMItem(
-            bom_id=bom.id,
-            component_part_id=component_part.id,
-            item_number=item_number,
-            quantity=quantity if quantity > 0 else 1.0,
-            item_type=item_type,
-            line_type=line_type,
-            # BOM-LINE WRITE PATH 1 of 4 (review-commit importer). A row whose UOM column
-            # was blank / unmapped inherits the component part's unit, not "each".
-            unit_of_measure=_resolve_line_uom(uom, component_part, normalize_stated=True),
-            reference_designator=item.reference_designator,
-            find_number=item.find_number,
-            notes=item.notes,
-            sourcing=line_sourcing,
-            splice_group=line_splice_group,
-            company_id=company_id,
-        )
-        db.add(bom_item)
-        created_bom_items += 1
-
-    if missing_parts:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=f"Missing parts: {', '.join(missing_parts)}")
-
-    # One audit row for the BOM with the items summarized (house pattern: the
-    # WO import logs the parent and summarizes children in extra_data), before
-    # the terminal commit so it persists atomically with the import.
-    #
-    # ``bom_identifier``, NOT the bare part number -- see the note on the same call in
-    # ``import_bom_or_part``.
-    audit.log_create(
-        "bom",
-        bom.id,
-        bom_identifier(assembly_part.part_number, bom.revision),
-        new_values=bom,
-        extra_data={
-            "source": "bom_import",
-            "item_count": created_bom_items,
-            "component_part_numbers": component_part_numbers,
-        },
-    )
-
-    db.commit()
-
-    return BOMImportResponse(
-        document_type="bom",
-        assembly_part_id=assembly_part.id,
-        assembly_part_number=assembly_part.part_number,
-        bom_id=bom_id,
-        created_parts=created_parts,
-        created_bom_items=created_bom_items,
-        extraction_confidence="medium",
-        warnings=warnings,
-    )
 
 
 def _partial_read_messages(extraction_result: Any) -> List[str]:
@@ -1374,6 +827,7 @@ async def import_bom_preview(
 @router.post("/import/commit", response_model=BOMImportResponse, status_code=status.HTTP_201_CREATED)
 def import_bom_commit(
     payload: BOMImportCommitRequest,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
     company_id: int = Depends(get_current_company_id),
@@ -1388,8 +842,23 @@ def import_bom_commit(
     Conflicts are refused with actionable 400s and the whole import is rolled back: a part number
     matching a soft-deleted part, or a deleted / inactive / active BOM already occupying the
     assembly part.
+
+    Unit Setup mode (set `unit_setup`, `number_components_from_drawing`, `component_revision`,
+    `reconcile_existing_draft`, `assembly.customer_id` or an item's `customer_supplied`):
+    drawn components are numbered `{assembly drawing}-{find #}` server-side (hardware and
+    consumables keep shared numbers), a blank item type is `make`, new parts get the customer
+    link, drawing number and component revision, a NEW part may be flagged customer-supplied,
+    and every create is required audit evidence (extra_data.source = "unit_setup"; 503 and
+    nothing saved if it cannot be written). An existing part is reused unchanged and listed in
+    `reused_parts`; a customer or drawing mismatch is 409. The BOM stays draft.
+    `reconcile_existing_draft` appends only find numbers not yet on the assembly's DRAFT BOM
+    (a non-draft BOM is 409; nothing is updated or deleted). `dry_run` returns the plan with
+    status 200 and writes nothing.
     """
-    return _create_from_import_payload(payload, db, current_user, company_id, audit)
+    result = commit_bom_import(payload, db, current_user, company_id, audit)
+    if result.dry_run:
+        response.status_code = status.HTTP_200_OK
+    return result
 
 
 @router.post("/import", response_model=BOMImportResponse, status_code=status.HTTP_201_CREATED)
@@ -1542,8 +1011,11 @@ async def import_bom_or_part(
         next_line = 10
         component_part_numbers: List[str] = []
         for idx, item in enumerate(items, start=1):
-            item_number = int(item.get("line_number") or next_line)
+            # Same tolerance as the preview: a non-integer item number is the find number.
+            sequence, leftover = parse_line_number(item.get("line_number"))
+            item_number = sequence or next_line
             next_line = item_number + 10
+            find_number = _clean_text(item.get("find_number")) or leftover
             description = (item.get("description") or "").strip()
             item_part_number = _safe_part_number(item.get("part_number"))
             line_type = _classify_line_type(description, item.get("line_type"))
@@ -1551,7 +1023,7 @@ async def import_bom_or_part(
             part_type = _infer_part_type(line_type, item_type, description)
             uom = item.get("unit_of_measure")
 
-            part_name = description or item_part_number or f"Item {item_number}"
+            part_name = _clean_text(item.get("name")) or description or item_part_number or f"Item {item_number}"
             if not item_part_number:
                 warnings.append(f"Line {item_number}: missing part number; generated automatically.")
 
@@ -1588,7 +1060,7 @@ async def import_bom_or_part(
                     sourcing=line_sourcing,
                     item_type=item_type,
                     splice_group=line_splice_group,
-                    find_number=item.get("find_number"),
+                    find_number=find_number,
                     component=component_part,
                     line_label=line_label,
                 )
@@ -1605,7 +1077,7 @@ async def import_bom_or_part(
                 # as path 1: an unstated unit inherits the component part's.
                 unit_of_measure=_resolve_line_uom(uom, component_part, normalize_stated=True),
                 reference_designator=item.get("reference_designator"),
-                find_number=item.get("find_number"),
+                find_number=find_number,
                 notes=item.get("notes"),
                 sourcing=line_sourcing,
                 splice_group=line_splice_group,
