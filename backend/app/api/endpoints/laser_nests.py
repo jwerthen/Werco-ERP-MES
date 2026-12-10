@@ -96,6 +96,7 @@ logger = logging.getLogger(__name__)
 # RBAC: mutating laser-nest actions are limited to the same trio that may create
 # them. The inline PDF preview (GET .../document) is intentionally readable by
 # any authenticated user -- operators need to view the shop drawing.
+# Deliberately role-only (no Engineering grant, migration 140): nest replace has its own door and owner rulings.
 _NEST_WRITE_ROLES = require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])
 
 # Single-nest PDF cap for ``POST /laser-nests/extract`` (413 over it, checked before the body is read;
@@ -232,6 +233,7 @@ def get_work_order_nest_tie_summary(
 # Who may read the company-wide replacement log: the office roles that plan, run and
 # answer for the laser work. One nest's own history (``GET /{id}/revisions``) is open to
 # any signed-in user, like the nest PDF itself.
+# Deliberately role-only (no Engineering grant, migration 140), like the nest write gate above.
 _NEST_REVISION_LOG_ROLES = require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR, UserRole.QUALITY])
 NEST_REVISION_LOG_MAX_LIMIT = 200
 

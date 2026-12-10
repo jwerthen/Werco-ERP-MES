@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import { usePermissions } from '../hooks/usePermissions';
-import { canPublishDocuments, canDeleteDocuments, canManageDocumentAccess } from '../utils/recordWriteAccess';
+import { canUploadDocuments, canDeleteDocuments, canManageDocumentAccess } from '../utils/recordWriteAccess';
 import { useSearchParams } from 'react-router-dom';
 import DocumentDetail from '../components/operations/DocumentDetail';
 import { DocumentAccessBadge } from '../components/documents/DocumentAccessBadge';
@@ -106,9 +106,11 @@ const formatFileSize = (bytes?: number) => {
 };
 
 export default function Documents() {
-  const { role, isSuperuser } = usePermissions();
-  const actor = { role, is_superuser: isSuperuser };
-  const canPublish = canPublishDocuments(actor);
+  const { role, isSuperuser, engineeringAuthorized } = usePermissions();
+  const actor = { role, is_superuser: isSuperuser, engineering_authorized: engineeringAuthorized };
+  // Upload / new revision also opens to the per-user Engineering grant (POST /documents/upload is
+  // require_role_or_engineering); delete and access level stay role-only.
+  const canPublish = canUploadDocuments(actor);
   const canDelete = canDeleteDocuments(actor);
   const canManageAccess = canManageDocumentAccess(actor);
   const { showToast } = useToast();

@@ -84,6 +84,28 @@ class User(Base):
     export_authorized_at = Column(DateTime, nullable=True)
     export_authorized_by = Column(Integer, ForeignKey("users.id", name="fk_users_export_authorized_by"), nullable=True)
 
+    # Engineering authorization (migration 140, the "Engineering" grant): an Admin-given, per-user
+    # grant ON TOP of the user's role that opens the engineering writes (part revision bump, ECO
+    # writes, controlled-document upload / new revision) -- it only ever ADDS, no role loses
+    # anything, and it does NOT widen document visibility. Read at check time by
+    # ``app.services.engineering_access.has_engineering_grant`` (an interactive person in their own
+    # company; never an API token or kiosk credential), never copied into a JWT. Written only by
+    # ``PUT /users/{id}/engineering-authorization`` (Admin, a person in the app, required audit
+    # with a reason), which stamps ``_at`` / ``_by`` on a grant and clears them on a revoke;
+    # deactivation clears it too.
+    #
+    # ``server_default=false()``, NOT the plain string ``"false"``, for the same reason as
+    # ``export_authorized`` above: SQLite stores a string default as the TEXT 'false', which
+    # SQLAlchemy's Boolean reads as True, so a raw INSERT that omits the column would grant
+    # engineering authority (fail open on a permission flag). ``false()`` renders ``false`` on
+    # PostgreSQL and ``0`` on SQLite. Lock-step with migration 140's
+    # ``DEFAULT_ENGINEERING_AUTHORIZED``.
+    engineering_authorized = Column(Boolean, nullable=False, default=False, server_default=false())
+    engineering_authorized_at = Column(DateTime, nullable=True)
+    engineering_authorized_by = Column(
+        Integer, ForeignKey("users.id", name="fk_users_engineering_authorized_by"), nullable=True
+    )
+
     # Audit fields
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

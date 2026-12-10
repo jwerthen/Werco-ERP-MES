@@ -42,6 +42,7 @@ from app.services import llm_client
 from app.services.access_identity import require_active_company, resolve_access_identity
 from app.services.api_token_service import resolve_api_token_user
 from app.services.audit_service import AuditService
+from app.services.engineering_access import has_engineering_grant
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 SAFE_READ_ONLY_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -459,6 +460,30 @@ def require_role(allowed_roles: list[UserRole]):
         return current_user
 
     return role_checker
+
+
+def require_role_or_engineering(allowed_roles: list[UserRole]):
+    """``require_role(allowed_roles)``, widened by the per-user Engineering grant (migration 140).
+
+    The role path runs first and is exactly ``require_role``'s (superuser, Platform Admin, a
+    listed role). Otherwise the caller passes only with ``has_engineering_grant`` -- an active
+    person in their own session and own company; never an API token or a kiosk token -- else
+    the same 403 ``require_role`` answers. Used only at the engineering write gates; see
+    ``app.services.engineering_access``. ``require_role`` itself is deliberately untouched.
+    """
+
+    def role_or_engineering_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.is_superuser:
+            return current_user
+        if current_user.role == UserRole.PLATFORM_ADMIN:
+            return current_user
+        if current_user.role in allowed_roles:
+            return current_user
+        if has_engineering_grant(current_user):
+            return current_user
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+    return role_or_engineering_checker
 
 
 def require_platform_admin(current_user: User = Depends(get_current_user)) -> User:

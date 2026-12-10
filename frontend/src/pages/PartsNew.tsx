@@ -15,7 +15,7 @@ import { useToast } from '../components/ui/Toast';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useAuth } from '../context/AuthContext';
-import { canPublishDocuments } from '../utils/recordWriteAccess';
+import { canUploadDocuments } from '../utils/recordWriteAccess';
 import { hasPermission } from '../utils/permissions';
 import { BOMImportWizard } from '../components/parts/BOMImportWizard';
 import { SkeletonTable } from '../components/ui/Skeleton';
@@ -107,7 +107,8 @@ export default function PartsPage() {
   // reach this page -- was shown "New Part", could fill the whole modal in, and only
   // found out at submit, via a 403.
   const { user } = useAuth();
-  const canPublish = canPublishDocuments(user);
+  // The drawing PDF goes through POST /documents/upload, which the Engineering grant also opens.
+  const canPublish = canUploadDocuments(user);
   const canCreateParts = hasPermission(user?.role, 'parts:create') || !!user?.is_superuser;
   const [showImport, setShowImport] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);

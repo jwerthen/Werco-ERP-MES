@@ -93,6 +93,7 @@ const setupMocks = ({
     canApprove: isAdmin,
     permissions: [],
     role: isAuthenticated ? 'operator' : undefined,
+    engineeringAuthorized: false,
   });
 };
 

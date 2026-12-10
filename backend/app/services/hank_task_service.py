@@ -51,6 +51,9 @@ from app.services.work_order_duplicate_service import duplicate_work_order
 ACTION_ROLES = {
     'repeat_job': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'draft_purchase_order': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
+    # Deliberately role-only (no Engineering grant): this is POST /documents/{id}/attach-work-order
+    # through another door (attach_document_command), which stays role-only -- linking a production
+    # record, not engineering. Widening it here alone would make the two doors disagree.
     'attach_document': {UserRole.ADMIN, UserRole.MANAGER, UserRole.QUALITY},
     'receive_delivery': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'report_production': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR, UserRole.OPERATOR, UserRole.QUALITY},

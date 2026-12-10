@@ -24,6 +24,11 @@ jest.mock('../services/api', () => ({
   },
 }));
 
+// The ECO write buttons are gated on canEngineer (Admin / Manager or the Engineering grant).
+jest.mock('../hooks/usePermissions', () => ({
+  usePermissions: () => ({ role: 'manager', isSuperuser: false, engineeringAuthorized: false }),
+}));
+
 const mockApi = api as jest.Mocked<typeof api>;
 
 const BACKEND_ECO_TYPES = [

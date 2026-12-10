@@ -48,6 +48,25 @@ export interface User {
   export_authorized_at?: string | null;
   /** Id of the user who granted it; null when not authorized. */
   export_authorized_by?: number | null;
+  /**
+   * Engineering authorization: a per-user grant, on top of the role, to do engineering work —
+   * part revisions, ECO writes, document upload / new revision. It only ever adds; Admin and
+   * Manager already hold all of it. Set by an Admin with a reason
+   * (PUT /users/{id}/engineering-authorization); deactivation clears it. Optional because it
+   * rides UserResponse (and the login `Token.user`).
+   */
+  engineering_authorized?: boolean;
+  /** UTC ISO instant it was granted; null when not granted (a revoke clears it). */
+  engineering_authorized_at?: string | null;
+  /** Id of the user who granted it; null when not granted. */
+  engineering_authorized_by?: number | null;
+}
+
+/** Body of PUT /users/{id}/engineering-authorization (Admin only, never an API token). */
+export interface UserEngineeringAuthorizationRequest {
+  engineering_authorized: boolean;
+  /** Required. Recorded on the audit row. */
+  reason: string;
 }
 
 export type UserRole =

@@ -81,6 +81,12 @@ export function usePermissions() {
      * Is superuser
      */
     isSuperuser: user?.is_superuser ?? false,
+
+    /**
+     * Holds the per-user Engineering grant (and is not deactivated). Adds to the role; see
+     * `utils/recordWriteAccess.canEngineer` / `canUploadDocuments`.
+     */
+    engineeringAuthorized: user?.engineering_authorized === true && user?.is_active !== false,
   }), [user]);
 }
 

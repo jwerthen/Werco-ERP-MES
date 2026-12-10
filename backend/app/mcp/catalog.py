@@ -118,6 +118,19 @@ DOCUMENT_ACCESS_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And engineering authorization (migration 140, plan decision D17): granting or revoking a user's
+# per-user Engineering grant -- which widens part revisions, ECO writes and document upload past
+# the user's role -- is a person's judgment about who may change the engineering record. The route
+# refuses every API token (``app.core.credentials.API_TOKEN_ENGINEERING_AUTHORIZATION``), and a
+# person's own JWT would still reach it through a tool call -- an agent granting engineering to
+# itself or another user -- so it is not a tool. Reading the grant (the user record) stays a tool.
+# Named on its own so the credential tests walk exactly this route.
+ENGINEERING_AUTHORIZATION_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("PUT", "/api/v1/users/{user_id}/engineering-authorization"),
+    }
+)
+
 # And the comment / watcher WRITES (owner decision for work-order comments, 2026-11-16): a
 # comment is a person's own words and a watch a person's own preference. The routes refuse every
 # API token (``app.core.credentials.API_TOKEN_COMMENT_WRITE``), and a person's own JWT would still
@@ -272,6 +285,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | FLOOR_PIN_OPERATIONS
     | PASSWORD_OPERATIONS
     | DOCUMENT_ACCESS_OPERATIONS
+    | ENGINEERING_AUTHORIZATION_OPERATIONS
     | COMMENT_WRITE_OPERATIONS
     | INSPECTION_SIGN_OFF_OPERATIONS
     | LABOR_JUDGMENT_OPERATIONS

@@ -133,6 +133,19 @@ API_TOKEN_EXPORT_AUTHORIZATION = (
     "who may open export-controlled documents is a person's judgment."
 )
 
+# Engineering authorization (migration 140, plan decision D17): a per-user grant, on top of the
+# user's role, to do engineering work (part revisions, ECO writes, document upload / new document
+# revision) without the Manager role. Deciding who may change the engineering record is a
+# person's judgment, so ``PUT /users/{user_id}/engineering-authorization`` refuses ANY API token,
+# whatever its role or scope, with this text before it reads or writes anything. It is not an MCP
+# tool (``app.mcp.catalog.ENGINEERING_AUTHORIZATION_OPERATIONS``): a person's own JWT would
+# otherwise let an agent grant engineering. See docs/RBAC_PERMISSIONS.md -> Engineering
+# authorization and -> Credential policy for judgment writes.
+API_TOKEN_ENGINEERING_AUTHORIZATION = (
+    "Engineering authorization is granted or revoked by an Admin signed in to the app, not an API token: "
+    "deciding who may change the engineering record is a person's judgment."
+)
+
 # In-process inspection sign-off (``POST /shop-floor/operations/{operation_id}/inspection``,
 # AS9100D 8.6). Signing that an inspection was performed is quality evidence someone has to have
 # done, the same judgment as an FAI final disposition, so the route refuses ANY API token,

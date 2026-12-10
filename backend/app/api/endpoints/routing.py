@@ -53,6 +53,7 @@ from app.services.work_center_type_service import get_work_center_types, normali
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+# Deliberately role-only (no Engineering grant, migration 140): widening routing edits/release is a separate owner decision.
 
 # The per-operation fields an accepted AI routing's CREATE audit row snapshots (see
 # ``create_routing_from_generation``): identity, where it runs, the hours that cost and

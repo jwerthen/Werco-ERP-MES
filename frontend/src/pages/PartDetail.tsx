@@ -16,6 +16,7 @@ import { PartRoutingTab } from '../components/parts/PartRoutingTab';
 import { PartRevisionDialog } from '../components/parts/PartRevisionDialog';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissions';
+import { canEngineer } from '../utils/recordWriteAccess';
 import { partTypeColors } from '../types/engineering';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ContextualAIStrip } from '../components/ai';
@@ -69,9 +70,10 @@ export default function PartDetail() {
   // which is the same trio `PUT /parts/{id}` enforces server-side. This only
   // keeps the UI honest about what the server will allow — the gate is there.
   const canEditPart = hasPermission(user?.role, 'parts:edit') || !!user?.is_superuser;
-  // `parts:revise` = admin / manager (+ platform_admin), mirroring require_role([ADMIN, MANAGER])
-  // on POST /parts/{id}/revision — narrower than parts:edit, which reaches supervisor.
-  const canRevisePart = hasPermission(user?.role, 'parts:revise') || !!user?.is_superuser;
+  // POST /parts/{id}/revision is require_role_or_engineering([ADMIN, MANAGER]): admin / manager
+  // (+ platform_admin / superuser), or any role holding the per-user Engineering grant. Narrower
+  // than parts:edit (supervisor) unless the grant is held.
+  const canRevisePart = canEngineer(user);
   const [revisionDialogOpen, setRevisionDialogOpen] = useState(false);
 
   const [part, setPart] = useState<Part | null>(null);

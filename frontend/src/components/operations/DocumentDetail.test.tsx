@@ -5,6 +5,7 @@ import DocumentDetail from './DocumentDetail';
 import api from '../../services/api';
 import type { UserRole } from '../../types';
 let mockRole: UserRole = 'admin';
+let mockEngineering = false;
 jest.mock('../../services/api', () => ({
   __esModule: true,
   default: {
@@ -31,6 +32,7 @@ const props = { id: 2, onClose: jest.fn(), onSaved: jest.fn(), onSelect: jest.fn
 const mocked = api as jest.Mocked<typeof api>;
 beforeEach(() => {
   mockRole = 'admin';
+  mockEngineering = false;
   jest.clearAllMocks();
   URL.createObjectURL = jest.fn().mockReturnValue('blob:local-preview');
   URL.revokeObjectURL = jest.fn();
@@ -113,7 +115,7 @@ test('document close preserves the existing unsaved revision guard', async () =>
 });
 
 jest.mock('../../hooks/usePermissions', () => ({
-  usePermissions: () => ({ role: mockRole, isSuperuser: false }),
+  usePermissions: () => ({ role: mockRole, isSuperuser: false, engineeringAuthorized: mockEngineering }),
 }));
 
 
@@ -126,6 +128,20 @@ it.each<UserRole>(['admin', 'manager', 'platform_admin', 'quality', 'supervisor'
     expect(screen.getByRole('button', { name: 'Download file' })).toBeInTheDocument();
     const allowed = ['admin', 'manager', 'platform_admin', 'quality'].includes(role);
     expect(!!screen.queryByRole('button', { name: 'Upload new revision' })).toBe(allowed);
+    expect(mocked.uploadDocument).not.toHaveBeenCalled();
+  }
+);
+
+// A new revision is POST /documents/upload, which require_role_or_engineering also opens to the
+// per-user Engineering grant; the grant changes nothing about the access-level control.
+it.each<UserRole>(['supervisor', 'operator', 'shipping', 'viewer'])(
+  'a %s holding the Engineering grant can upload a new revision',
+  async role => {
+    mockRole = role;
+    mockEngineering = true;
+    render(view());
+    expect(await screen.findByTitle('Preview Fixture drawing revision B')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload new revision' })).toBeInTheDocument();
     expect(mocked.uploadDocument).not.toHaveBeenCalled();
   }
 );

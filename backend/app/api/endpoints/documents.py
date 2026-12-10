@@ -11,7 +11,13 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload, with_loader_criteria
 
 from app.api.audit_guard import REQUIRED_AUDIT_UNAVAILABLE_DETAIL, required_audit
-from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
+from app.api.deps import (
+    get_audit_service,
+    get_current_company_id,
+    get_current_user,
+    require_role,
+    require_role_or_engineering,
+)
 from app.core.credentials import API_TOKEN_DOCUMENT_ACCESS_LEVEL, is_api_token_credential
 from app.db.database import get_db
 from app.db.tenant_filter import tenant_query
@@ -685,7 +691,8 @@ async def upload_document(
     revision_notes: Optional[str] = Form(None),
     access_level: Optional[str] = Form(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role(DOCUMENT_WRITE_ROLES)),
+    # + the per-user Engineering grant (migration 140): upload is also the new-revision door.
+    current_user: User = Depends(require_role_or_engineering(DOCUMENT_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -790,6 +797,7 @@ def list_document_types(current_user: User = Depends(get_current_user)):
 @router.get("/access-review", response_model=DocumentAccessReviewResponse)
 def get_document_access_review(
     db: Session = Depends(get_db),
+    # Deliberately role-only (no Engineering grant): who may open a document is an access decision.
     current_user: User = Depends(require_role(DOCUMENT_ACCESS_ROLES)),
     company_id: int = Depends(get_current_company_id),
 ):
@@ -894,6 +902,7 @@ def attach_document_to_work_order(
     document_id: int,
     payload: WorkOrderDocumentAttachRequest,
     db: Session = Depends(get_db),
+    # Deliberately role-only (no Engineering grant): linking a production record, not engineering.
     current_user: User = Depends(require_role(DOCUMENT_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
@@ -925,6 +934,7 @@ def change_access_level(
     document_id: int,
     payload: DocumentAccessLevelChange,
     db: Session = Depends(get_db),
+    # Deliberately role-only (no Engineering grant): who may open a document is an access decision.
     current_user: User = Depends(require_role(DOCUMENT_ACCESS_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
@@ -978,6 +988,7 @@ def change_access_level(
 def delete_document(
     document_id: int,
     db: Session = Depends(get_db),
+    # Deliberately role-only (no Engineering grant): deleting controlled documents stays Admin/Manager.
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),

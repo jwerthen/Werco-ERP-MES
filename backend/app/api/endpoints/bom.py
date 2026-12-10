@@ -77,6 +77,7 @@ from app.services.pdf_service import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+# Deliberately role-only (no Engineering grant, migration 140): widening BOM edits/release is a separate owner decision.
 
 # Document upload cap for ``/import/preview`` and ``/import`` (413 over it, checked before the body
 # is read; see ``app.core.upload_limits``). Resolved at call time, so this constant is the one tunable.

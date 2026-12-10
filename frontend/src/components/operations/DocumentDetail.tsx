@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircleIcon, DocumentTextIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
-import { canManageDocumentAccess, canPublishDocuments } from '../../utils/recordWriteAccess';
+import { canManageDocumentAccess, canUploadDocuments } from '../../utils/recordWriteAccess';
 import useUnsavedChanges from '../../hooks/useUnsavedChanges';
 import { RecordHeader } from '../ui/PageHeader';
 import { Modal } from '../ui/Modal';
@@ -40,8 +40,9 @@ export default function DocumentDetail({
   onSaved: () => void;
   onSelect: (id: number) => void;
 }) {
-  const { role, isSuperuser } = usePermissions();
-  const canPublish = canPublishDocuments({ role, is_superuser: isSuperuser });
+  const { role, isSuperuser, engineeringAuthorized } = usePermissions();
+  // A new revision is POST /documents/upload, which the Engineering grant also opens.
+  const canPublish = canUploadDocuments({ role, is_superuser: isSuperuser, engineering_authorized: engineeringAuthorized });
   const canManageAccess = canManageDocumentAccess({ role, is_superuser: isSuperuser });
   const { showToast } = useToast();
   const [record, setRecord] = useState<any>(null);

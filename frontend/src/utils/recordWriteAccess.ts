@@ -1,6 +1,15 @@
 import type { UserRole } from '../types';
 
-type Actor = { role?: UserRole; is_superuser?: boolean } | null | undefined;
+type Actor =
+  | {
+      role?: UserRole;
+      is_superuser?: boolean;
+      /** The per-user Engineering grant (PUT /users/{id}/engineering-authorization). */
+      engineering_authorized?: boolean;
+      is_active?: boolean;
+    }
+  | null
+  | undefined;
 
 function hasWriteRole(actor: Actor, roles: UserRole[]): boolean {
   return (
@@ -15,6 +24,31 @@ function hasWriteRole(actor: Actor, roles: UserRole[]): boolean {
 // these financial/document verbs; the API also enforces active-company context.
 export const canWriteJobCosts = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager']);
 export const canPublishDocuments = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager', 'quality']);
+
+/**
+ * The per-user Engineering grant, as far as the browser can tell: the flag is set and the account
+ * is not deactivated. Mirrors `services/engineering_access.has_engineering_grant`, which also
+ * refuses the grant to every API token and outside the user's own company. This only keeps the UI
+ * honest; the server gate is the enforcement.
+ */
+export const hasEngineeringGrant = (actor: Actor): boolean =>
+  !!actor && actor.engineering_authorized === true && actor.is_active !== false;
+
+/**
+ * Engineering work (POST /parts/{id}/revision and every ECO write) — mirrors
+ * `engineering_access.can_engineer`: Admin / Manager / superuser / platform admin, or any role
+ * holding the Engineering grant. The grant only ever ADDS: no role loses anything.
+ */
+export const canEngineer = (actor: Actor): boolean =>
+  hasWriteRole(actor, ['admin', 'manager']) || hasEngineeringGrant(actor);
+
+/**
+ * Uploading a document or a new document revision (POST /documents/upload, which the backend
+ * widens with `require_role_or_engineering`). The other document verbs — delete, access level,
+ * attaching a document to a work order — stay role-only (`canPublishDocuments` / `canDeleteDocuments`
+ * / `canManageDocumentAccess`), and the grant never widens which documents a person can SEE.
+ */
+export const canUploadDocuments = (actor: Actor): boolean => canPublishDocuments(actor) || hasEngineeringGrant(actor);
 export const canDeleteDocuments = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager']);
 // Document access levels (POST /documents/{id}/access-level) and the access review
 // (GET /documents/access-review) are Admin / Quality. Manager publishes documents but does not

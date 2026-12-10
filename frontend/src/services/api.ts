@@ -65,6 +65,7 @@ import {
 } from '../types/api';
 import {
   User,
+  UserEngineeringAuthorizationRequest,
   Company,
   FloorPinPolicyResponse,
   Part,
@@ -5280,6 +5281,17 @@ class ApiService {
    */
   async setUserExportAuthorization(userId: number, data: UserExportAuthorizationRequest): Promise<User> {
     const response = await this.api.put<User>(`/users/${userId}/export-authorization`, data);
+    return response.data;
+  }
+
+  /**
+   * Grant or revoke a user's Engineering authorization: part revisions, every ECO write and
+   * document upload / new revision on top of the role. Admin only, with a required reason on the
+   * audit row; refused 403 to an API token, 409 when the flag already has the requested value.
+   * Granting stamps `engineering_authorized_at` / `_by`; revoking clears them. Returns the user.
+   */
+  async updateEngineeringAuthorization(userId: number, data: UserEngineeringAuthorizationRequest): Promise<User> {
+    const response = await this.api.put<User>(`/users/${userId}/engineering-authorization`, data);
     return response.data;
   }
 

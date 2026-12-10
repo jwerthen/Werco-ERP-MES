@@ -3,6 +3,9 @@
  * `parts:revise` (admin / manager / platform admin), mirroring require_role([ADMIN, MANAGER])
  * on POST /parts/{id}/revision. A supervisor keeps Edit Part but gets no revision action,
  * because PUT /parts/{id} now refuses a changed revision.
+ *
+ * Engineering authorization (PR 2) widens the route to require_role_or_engineering: any role
+ * holding the per-user grant gets the action too (canEngineer), and a deactivated grantee does not.
  */
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -28,9 +31,17 @@ jest.mock('../services/api', () => ({
 }));
 
 let mockRole = 'admin';
+let mockEngineering = false;
+let mockActive = true;
 jest.mock('../context/AuthContext', () => ({
   useAuth: () => ({
-    user: { id: 1, role: mockRole, is_superuser: false },
+    user: {
+      id: 1,
+      role: mockRole,
+      is_superuser: false,
+      engineering_authorized: mockEngineering,
+      is_active: mockActive,
+    },
     isAuthenticated: true,
     isLoading: false,
   }),
@@ -69,6 +80,8 @@ const renderPage = () =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockEngineering = false;
+  mockActive = true;
   mockedApi.getPart.mockResolvedValue(part);
   mockedApi.getBOMByPart.mockRejectedValue(new Error('none'));
   mockedApi.getRoutingByPart.mockRejectedValue(new Error('none'));
@@ -96,6 +109,25 @@ describe('PartDetail New revision action', () => {
 
   it('hides the action from a supervisor', async () => {
     mockRole = 'supervisor';
+    renderPage();
+    await screen.findByRole('button', { name: /edit part/i });
+    expect(screen.queryByRole('button', { name: /new revision/i })).not.toBeInTheDocument();
+  });
+
+  it.each(['supervisor', 'operator', 'quality'])(
+    'shows the action to a %s holding the Engineering grant',
+    async role => {
+      mockRole = role;
+      mockEngineering = true;
+      renderPage();
+      expect(await screen.findByRole('button', { name: /new revision/i })).toBeInTheDocument();
+    }
+  );
+
+  it('hides the action from a deactivated grantee', async () => {
+    mockRole = 'supervisor';
+    mockEngineering = true;
+    mockActive = false;
     renderPage();
     await screen.findByRole('button', { name: /edit part/i });
     expect(screen.queryByRole('button', { name: /new revision/i })).not.toBeInTheDocument();

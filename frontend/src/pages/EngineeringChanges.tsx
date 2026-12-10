@@ -17,6 +17,8 @@ import { useToast, DataTable, DataTableColumn, MobileDataCard, StatusBadge, Butt
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { formatCentralDate } from '../utils/centralTime';
+import { usePermissions } from '../hooks/usePermissions';
+import { canEngineer } from '../utils/recordWriteAccess';
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -204,12 +206,19 @@ interface RowActionHandlers {
   onImplement: (id: number) => void;
   onComplete: (id: number) => void;
   actionLoading: number | null;
+  /**
+   * Every ECO write is require_role_or_engineering([ADMIN, MANAGER]) server-side: Admin /
+   * Manager, or any role holding the per-user Engineering grant. Without it the workflow buttons
+   * are not rendered at all rather than shown only to 403.
+   */
+  canWrite: boolean;
 }
 
 // Renders the status-appropriate workflow buttons for an ECO. `compact` uses the
 // smaller table styling; the mobile card reuses the same set.
 function EcoRowActions({ eco, h }: { eco: ECO; h: RowActionHandlers }) {
   const busy = h.actionLoading === eco.id;
+  if (!h.canWrite) return null;
   return (
     <div className="flex items-center gap-1" role="presentation" onClick={e => e.stopPropagation()}>
       {eco.status === 'draft' && (
@@ -328,6 +337,9 @@ function buildEcoColumns(h: RowActionHandlers): Array<DataTableColumn<ECO>> {
 
 export default function EngineeringChanges() {
   const { showToast } = useToast();
+  // Engineering work: Admin / Manager, or the per-user Engineering grant (see RowActionHandlers).
+  const { role, isSuperuser, engineeringAuthorized } = usePermissions();
+  const canWrite = canEngineer({ role, is_superuser: isSuperuser, engineering_authorized: engineeringAuthorized });
   const [mutationError, setMutationError] = useState('');
 
   // Data
@@ -593,8 +605,9 @@ export default function EngineeringChanges() {
         onImplement: handleImplement,
         onComplete: handleComplete,
         actionLoading,
+        canWrite,
       }),
-    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading]
+    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading, canWrite]
   );
 
   const renderMobileCard = useCallback(
@@ -620,12 +633,13 @@ export default function EngineeringChanges() {
               onImplement: handleImplement,
               onComplete: handleComplete,
               actionLoading,
+              canWrite,
             }}
           />
         }
       />
     ),
-    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading]
+    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading, canWrite]
   );
 
   const hasFilters = !!(searchTerm || statusFilter || typeFilter || priorityFilter);
@@ -640,10 +654,12 @@ export default function EngineeringChanges() {
           <h1 className="text-2xl font-bold text-white">Engineering Changes</h1>
           <p className="text-sm text-slate-400 mt-1">Manage Engineering Change Orders (ECO/ECN)</p>
         </div>
-        <Button onClick={openCreateModal} className="inline-flex items-center gap-2">
-          <PlusIcon className="h-5 w-5" />
-          New ECO
-        </Button>
+        {canWrite && (
+          <Button onClick={openCreateModal} className="inline-flex items-center gap-2">
+            <PlusIcon className="h-5 w-5" />
+            New ECO
+          </Button>
+        )}
       </div>
 
       {/* Dashboard Cards */}
@@ -761,7 +777,7 @@ export default function EngineeringChanges() {
                 icon: DocumentTextIcon,
                 title: 'No engineering change orders',
                 description: 'Engineering change orders you create will appear here.',
-                action: { label: 'New ECO', onClick: openCreateModal },
+                ...(canWrite ? { action: { label: 'New ECO', onClick: openCreateModal } } : {}),
               }
         }
       />
@@ -775,7 +791,7 @@ export default function EngineeringChanges() {
 
       {/* ── Create ECO Modal ──────────────────────────────────────── */}
       <Modal
-        open={showCreateModal}
+        open={canWrite && showCreateModal}
         onClose={() => setShowCreateModal(false)}
         size="lg"
         scroll={false}
@@ -946,6 +962,7 @@ export default function EngineeringChanges() {
                     onImplement: handleImplement,
                     onComplete: handleComplete,
                     actionLoading,
+                    canWrite,
                   }}
                 />
                 <button onClick={() => setDetailEco(null)} aria-label="Close dialog">

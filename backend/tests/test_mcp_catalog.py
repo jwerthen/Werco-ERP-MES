@@ -32,6 +32,7 @@ from app.mcp.catalog import (
     COMMENT_WRITE_OPERATIONS,
     DOCUMENT_ACCESS_OPERATIONS,
     EGRESS_SWITCH_OPERATIONS,
+    ENGINEERING_AUTHORIZATION_OPERATIONS,
     EXCLUDED_OPERATIONS,
     EXCLUDED_TAGS,
     FLOOR_PIN_OPERATIONS,
@@ -198,6 +199,8 @@ class TestMembership:
             ("PUT", "/api/v1/companies/me/floor-pin-policy"),
             ("PUT", "/api/v1/users/{user_id}/export-authorization"),
             ("POST", "/api/v1/documents/{document_id}/access-level"),
+            # Engineering authorization (migration 140): who may change the engineering record.
+            ("PUT", "/api/v1/users/{user_id}/engineering-authorization"),
             ("POST", "/api/v1/users/change-password"),
             ("POST", "/api/v1/shop-floor/operations/{operation_id}/inspection"),
             # The labor judgments (Labor Review): approve, unapprove, set another person's clock-out.
@@ -231,6 +234,7 @@ class TestMembership:
         assert LABOR_AI_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert CLOCK_PROMPT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert DOCUMENT_ACCESS_OPERATIONS <= set(EXCLUDED_OPERATIONS)
+        assert ENGINEERING_AUTHORIZATION_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert COMMENT_WRITE_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert FLOOR_PIN_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert ROUTING_CHANGE_OPERATIONS <= set(EXCLUDED_OPERATIONS)

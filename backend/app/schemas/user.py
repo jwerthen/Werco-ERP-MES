@@ -7,6 +7,9 @@ from app.core.floor_pin import FloorPinInput
 from app.models.user import UserRole
 from app.schemas.base import UTCModel
 
+# Same bound as the export-authorization reason (``app.schemas.document_access.REASON_MAX_LENGTH``).
+ENGINEERING_REASON_MAX_LENGTH = 2000
+
 # Weak substrings rejected by the password-strength policy.
 #
 # This list is load-bearing. When the four character-class rules were dropped on
@@ -214,9 +217,42 @@ class UserResponse(UserBase):
     company_name: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    # Engineering authorization (migration 140): a per-user grant, on top of the role, to do
+    # engineering work. Carried on the login ``Token.user`` so the browser learns it without a
+    # role-permission reload; enforcement always re-reads the user row, never this payload.
+    engineering_authorized: bool = False
+    engineering_authorized_at: Optional[datetime] = None
+    engineering_authorized_by: Optional[int] = None
 
     class Config:
         from_attributes = True
+
+
+class EngineeringAuthorizationUpdate(BaseModel):
+    """``PUT /users/{user_id}/engineering-authorization``: grant or revoke, and why."""
+
+    engineering_authorized: bool = Field(
+        ...,
+        description=(
+            "True grants: on top of their role, the user may bump part revisions, write engineering "
+            "change orders and upload documents / new document revisions. It does NOT widen which "
+            "documents they may open. False revokes."
+        ),
+    )
+    reason: str = Field(
+        ...,
+        min_length=1,
+        max_length=ENGINEERING_REASON_MAX_LENGTH,
+        description="Why engineering authorization is granted or revoked (required; recorded on the audit trail).",
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("A reason is required")
+        return stripped
 
 
 class UserLogin(BaseModel):

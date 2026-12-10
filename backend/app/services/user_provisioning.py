@@ -272,7 +272,17 @@ def audit_user_update(
     ``extra_data`` is merged into the row's ``extra_data`` beside ``changes``: markers such as
     ``floor_pin_cleared_on_promotion``, or a reason. Never a credential value.
     """
-    fields = ("email", "first_name", "last_name", "role", "department", "phone", "is_active", "export_authorized")
+    fields = (
+        "email",
+        "first_name",
+        "last_name",
+        "role",
+        "department",
+        "phone",
+        "is_active",
+        "export_authorized",
+        "engineering_authorized",
+    )
     changed = [key for key in fields if key in old_values and old_values[key] != getattr(user, key)]
     if not changed:
         return
@@ -321,6 +331,49 @@ def revoke_export_authorization_for_deactivation(audit: AuditService, user: User
         description=f"Revoked export authorization for user {user.employee_id} on deactivation",
         extra_data={
             "reason": EXPORT_AUTHORIZATION_DEACTIVATION_REASON,
+            "source": "deactivation",
+            "revoked_grant": revoked_grant,
+        },
+    )
+    return True
+
+
+ENGINEERING_AUTHORIZATION_DEACTIVATION_REASON = "user deactivated"
+
+
+def revoke_engineering_authorization_for_deactivation(audit: AuditService, user: User) -> bool:
+    """Clear a deactivated user's engineering authorization, with its companion audit row; True if one was held.
+
+    The twin of ``revoke_export_authorization_for_deactivation``, called beside it by both
+    user-deactivation verbs inside their security transaction: deactivation RETIRES the grant, it
+    never pauses it, so a later reactivation restores the account and no engineering
+    authorization. The row is required evidence (``audit_user_update`` -> ``log_required``): if it
+    cannot be written the deactivation rolls back too.
+    """
+    if (
+        not user.engineering_authorized
+        and user.engineering_authorized_at is None
+        and user.engineering_authorized_by is None
+    ):
+        return False
+    old_values = {"engineering_authorized": bool(user.engineering_authorized)}
+    revoked_grant = {
+        "engineering_authorized_at": (
+            user.engineering_authorized_at.isoformat() + "Z" if user.engineering_authorized_at else None
+        ),
+        "engineering_authorized_by": user.engineering_authorized_by,
+    }
+    user.engineering_authorized = False
+    user.engineering_authorized_at = None
+    user.engineering_authorized_by = None
+    audit_user_update(
+        audit,
+        user,
+        old_values,
+        action="ENGINEERING_AUTHORIZATION_REVOKE",
+        description=f"Revoked engineering authorization for user {user.employee_id} on deactivation",
+        extra_data={
+            "reason": ENGINEERING_AUTHORIZATION_DEACTIVATION_REASON,
             "source": "deactivation",
             "revoked_grant": revoked_grant,
         },

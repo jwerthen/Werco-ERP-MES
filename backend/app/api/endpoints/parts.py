@@ -17,6 +17,7 @@ from app.api.deps import (
     get_current_company_id,
     get_current_user,
     require_role,
+    require_role_or_engineering,
 )
 from app.core.time_utils import to_utc_iso
 from app.db.database import atomic_transaction, get_db
@@ -1017,7 +1018,7 @@ def create_new_revision(
         description="Deprecated: send reason in the JSON body. Required with the new_revision query parameter.",
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
