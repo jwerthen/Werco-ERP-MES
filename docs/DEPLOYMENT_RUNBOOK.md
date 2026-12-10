@@ -294,6 +294,24 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Part workspace tabs and document upload limits.** Apply additive **141_wo_company_part_idx** after
+**140_engineering_authorization** through the normal API boot migration path. It adds one non-unique
+index, `ix_work_orders_company_part` on `work_orders(company_id, part_id)`, and nothing else: no
+column, table, constraint or row write. On PostgreSQL it is built `CREATE INDEX CONCURRENTLY IF NOT
+EXISTS` in an autocommit block, so it blocks neither reads nor writes; an INVALID leftover from an
+interrupted build is dropped and rebuilt on the next boot. One new optional setting,
+`DOCUMENT_UPLOAD_MAX_BYTES` (default 50 MiB), caps `POST /documents/upload`; leave it unset unless an
+existing document workflow uploads larger files, and see `docs/ENVIRONMENT_VARIABLES.md`. That route
+also starts refusing **415** a file whose extension is not on the allow-list (`docs/API.md` →
+Documents). No secret, cron or worker change. Deploy the API (runs the migration) before the
+frontend; the new Part workspace tabs call `GET /parts/{id}/where-used` and the new list filters, which
+an older API does not have.
+
+Rollback: the index is harmless to older code. To roll the schema back, `alembic downgrade
+140_engineering_authorization` drops it (`DROP INDEX CONCURRENTLY IF EXISTS`); otherwise
+`railway run --service werco-api alembic stamp 140_engineering_authorization` before redeploying a
+pre-141 API image and leave the index in place. See [API.md → Parts](API.md#parts).
+
 **Laser nest replacement.** Apply **138_laser_nest_revisions** after **137_labor_ai** through the
 normal API boot migration path. It adds `laser_nests.revision` (`String(10) NOT NULL`, server default
 `'A'`; no `UPDATE` is issued, so every existing nest reads `A`) under `SET LOCAL lock_timeout = '5s'`

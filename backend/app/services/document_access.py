@@ -120,14 +120,19 @@ def visible_access_levels(user: Optional[Any], company_id: Optional[int]) -> Tup
     return tuple(levels)
 
 
-def visible_documents_clause(user: Optional[Any], company_id: Optional[int]) -> ColumnElement[bool]:
+def visible_documents_clause(user: Optional[Any], company_id: Optional[int], entity: Any = None) -> ColumnElement[bool]:
     """SQL: the documents ``user`` may open in the active company ``company_id``. AND it into any query.
 
     A NULL or unknown ``access_level`` (impossible under the NOT NULL + CHECK, but SQLite tests
     do not enforce every CHECK) matches nothing: fail closed, the same answer as
     :func:`can_view_document`.
+
+    ``entity`` is the ``Document`` mapper to judge -- an ``aliased(Document)`` for a correlated
+    subquery over a second set of documents (``GET /documents/?latest_only=true`` judges the
+    successor with it) -- so a self-join never re-states the rule by hand. Default: ``Document``.
     """
-    return Document.access_level.in_(visible_access_levels(user, company_id))
+    target = Document if entity is None else entity
+    return target.access_level.in_(visible_access_levels(user, company_id))
 
 
 def model_visible_documents_clause(user: Optional[Any], company_id: Optional[int]) -> ColumnElement[bool]:

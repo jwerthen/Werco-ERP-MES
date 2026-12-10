@@ -27,6 +27,7 @@ import {
   type DocumentAccessLevel,
   type DocumentUploadResult,
 } from '../../types/documentAccess';
+import { DOCUMENT_UPLOAD_ACCEPT, documentUploadProblem } from '../../utils/documentUploadPolicy';
 
 export interface DocumentUploadPartChoice {
   id: number;
@@ -117,6 +118,12 @@ export function DocumentUploadModal({
       showToast('error', 'Please select a file');
       return;
     }
+    // Refuse what the server would refuse (415 / 413) before sending up to 50 MB for nothing.
+    const fileProblem = documentUploadProblem(uploadForm.file);
+    if (fileProblem) {
+      setActionError(fileProblem);
+      return;
+    }
     if (!locked && partRequiredPhrase && !partsById.has(uploadForm.part_id)) {
       setActionError(
         `Select the associated part before uploading ${partRequiredPhrase.this} so it can be found by part number.`
@@ -190,6 +197,7 @@ export function DocumentUploadModal({
             <input
               {...field}
               type="file"
+              accept={DOCUMENT_UPLOAD_ACCEPT}
               onChange={e => setUploadForm({ ...uploadForm, file: e.target.files?.[0] || null })}
               className="input"
               required

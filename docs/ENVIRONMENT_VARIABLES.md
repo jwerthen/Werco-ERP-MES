@@ -175,7 +175,7 @@ because that is the label the SPA's `navigator.sendBeacon` body carries (see
 [API.md → Request Size Limits](API.md#request-size-limits)). **`multipart/form-data` / `UploadFile`
 paths are untouched** — every CSV/XLSX bulk import, RFQ package, laser-nest ZIP/PDF and PO source
 document keeps its own per-endpoint limit (the 20 MB cap in `qms_standards.py`, the 50 MB
-`LASER_UPLOAD_MAX_BYTES` in `work_orders.py`). Inbound **carrier webhooks** are untouched too:
+`LASER_UPLOAD_MAX_BYTES` in `work_orders.py`, `DOCUMENT_UPLOAD_MAX_BYTES` below). Inbound **carrier webhooks** are untouched too:
 they skip this middleware entirely so their HMAC signature verifies against raw bytes.
 
 > **Raising it is the operational knob.** 256 KB clears the largest realistic bodies measured — a
@@ -185,6 +185,12 @@ they skip this middleware entirely so their HMAC signature verifies against raw 
 > without a deploy). Raising it raises the peak memory an unauthenticated request can make a worker
 > allocate, roughly linearly — the *quadratic* cost this warning used to carry was `bleach.clean`,
 > which no longer runs. Prefer splitting an oversized import over widening the cap globally.
+
+### Document Upload Size
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `DOCUMENT_UPLOAD_MAX_BYTES` | No | `52428800` | Maximum size in bytes of one file sent to `POST /api/v1/documents/upload` (the document library: Documents page, new revisions, part drawings, work-order / PO attachments, the manual laser-nest PDF, Hank chat attachments). Over it the route answers **413** (`File too large. Documents can be at most 50 MB.`, the figure following the setting) without reading the whole upload into memory. `52428800` = 50 MiB (owner decision 2026-12-10). Must be a positive integer; `0` or a negative value **fails boot**. Changing it needs a restart on the server; the upload dialogs also refuse an oversize file before sending, against a copy of the 50 MiB default (`DOCUMENT_UPLOAD_MAX_BYTES` in `frontend/src/utils/documentUploadPolicy.ts`), so changing the setting needs that constant changed and the frontend redeployed too. Applies to that route only; other upload routes keep their own caps. The same route also refuses a file whose extension is not on the allow-list (**415**), which is code, not configuration — see [API.md → Documents](API.md#documents) |
 
 ### MCP (Model Context Protocol) door and bridge
 

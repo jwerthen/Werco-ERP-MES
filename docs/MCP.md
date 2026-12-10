@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **809 tools** — 16 hand-written *convenience* tools plus
-**793 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **810 tools** — 16 hand-written *convenience* tools plus
+**794 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -258,6 +258,16 @@ body_reason), because the deprecated query parameters keep the unprefixed names,
 only one that can carry a drawing or ECO. No existing name shifted: 16 convenience + **793** generated, 17 shadowed, two more than
 the 791 above. Both are reads, so the read-only catalog is 8 convenience + **320** generated. Neither
 is on the AI-external allowlist. See [API.md → Parts](API.md#parts).
+
+**Re-checked again on 2026-12-10 after the Part workspace tabs** (PR 3a, migration 141): one read was
+added as a tool — `get_part_where_used` (`GET /parts/{part_id}/where-used`). Three existing list
+tools gained arguments and kept their names: `work_orders_list_work_orders` (`part_id`,
+`all_statuses`), `list_ecos` (`part_id`) and `list_documents` (`latest_only`); `upload_document` now
+meets the 50 MB cap (**413**) and the file-extension allow-list (**415**). No existing name shifted:
+16 convenience + **794** generated, 17 shadowed, one more than the 793 above. It is a read, so the
+read-only catalog is 8 convenience + **321** generated. It is not on the AI-external allowlist, and an
+AI-external token is refused **403** on the two new work-order list arguments. See
+[API.md → Parts](API.md#parts).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -918,7 +928,7 @@ pages are `frontend/src/pages/*.tsx`; routes are from `frontend/src/App.tsx`.
 | `OEE` (`/oee`) | OEE Tracking, Work Centers, Production Calendar | `get_oee_dashboard`, `list_oee_records`, `get_oee_trends`, `auto_calculate_oee`, `get_six_big_losses`, `get_production_calendar` (the shift choices: OEE writes name a defined shift by its id, and a record's date is a production day) |
 | `JobCosting` (`/job-costing`) | Job Costing, Work Orders | `list_job_costs`, `get_job_cost`, `get_summary`, `add_entry` (incl. subcontract entries), `calculate_costs`, `variance_report` |
 | `PartsNew` (`/parts`) | Parts, Bill of Materials, Customers, Documents | `list_parts`★, `create_part`, `generate_part_number`, `create_new_revision`, `import_parts_csv` |
-| `PartDetail` (`/parts/:id`) | Parts, Bill of Materials, Routing, Setup & Readiness | `get_part`, `get_part_by_number`, `get_bom_by_part`, `get_routing_by_part`, `get_part_readiness`, `get_part_backflush_readiness` |
+| `PartDetail` (`/parts/:id`) | Parts, Bill of Materials, Routing, Setup & Readiness | `get_part`, `get_part_by_number`, `get_bom_by_part`, `get_routing_by_part`, `get_part_readiness`, `get_part_backflush_readiness`, `get_part_where_used`, `list_part_revision_history` |
 | `PartEdit` (`/parts/:id/edit`) | Parts | `get_part`, `update_part`, `renumber_part`, `deactivate_part`, `activate_part` |
 | `BOM` (`/bom`) | Bill of Materials, Parts, Materials & Supplies | `list_boms`, `get_bom`, `create_bom`, `add_bom_item`, `release_bom`, `explode_bom`, `where_used` |
 | `BOMUomMismatches` (`/bom/uom-mismatches`) | Bill of Materials | `list_bom_uom_mismatches` |
@@ -1174,7 +1184,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

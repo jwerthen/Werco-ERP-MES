@@ -192,4 +192,24 @@ describe('PartRelatedTab', () => {
     expect(screen.queryByRole('link', { name: 'ACME-900' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /open engineering changes/i })).not.toBeInTheDocument();
   });
+
+  it('renders a where-used row whose BOM and parent carry no revision, status or name', async () => {
+    mockedApi.getPartWhereUsed.mockResolvedValue({
+      ...whereUsed,
+      used_in: [
+        {
+          ...whereUsed.used_in[0],
+          bom_revision: null,
+          bom_status: null,
+          parent_part_name: null,
+          parent_part_revision: null,
+        },
+      ],
+    });
+    renderTab();
+    const whereUsedSection = section(/where used/i);
+    expect(await within(whereUsedSection).findByText('ACME-900')).toBeInTheDocument();
+    expect(within(whereUsedSection).queryByText(/^Rev\s*$/)).not.toBeInTheDocument();
+    expect(within(whereUsedSection).getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  });
 });

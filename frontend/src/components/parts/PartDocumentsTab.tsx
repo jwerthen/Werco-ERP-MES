@@ -14,7 +14,7 @@
  * may then not see the document in this list.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpTrayIcon, DocumentTextIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
 import { Part } from '../../types';
@@ -56,16 +56,20 @@ export function PartDocumentsTab({ part, canUpload, onOpenDocument, reloadKey = 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [documentTypes, setDocumentTypes] = useState<DocumentUploadTypeChoice[]>([]);
 
+  // Newest request wins: a reload (upload, revision saved) can overlap an earlier one, and an
+  // older answer arriving last must not overwrite the newer list.
+  const requestSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(false);
     try {
       const data = await api.getDocuments({ part_id: part.id, latest_only: true, limit: PART_DOCUMENTS_LIMIT });
-      setRows(Array.isArray(data) ? data : []);
+      if (seq === requestSeq.current) setRows(Array.isArray(data) ? data : []);
     } catch {
-      setError(true);
+      if (seq === requestSeq.current) setError(true);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [part.id]);
 

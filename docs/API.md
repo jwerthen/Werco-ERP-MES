@@ -1313,7 +1313,7 @@ company-scoped.
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| GET | `/work-orders/` | List all work orders (`skip` ≥ 0, `limit` 1–5000 default 100 — the standard list tier, see [Pagination](#pagination)). `deleted_only=true` returns **only** this company's soft-deleted work orders — the restore view, **Admin / Manager**, and the only read in the API that can see one; see "Seeing a deleted work order" below | Yes (`deleted_only=true`: Admin / Manager) |
+| GET | `/work-orders/` | List all work orders (`skip` ≥ 0, `limit` 1–5000 default 100 — the standard list tier, see [Pagination](#pagination)). `deleted_only=true` returns **only** this company's soft-deleted work orders — the restore view, **Admin / Manager**, and the only read in the API that can see one; see "Seeing a deleted work order" below. `part_id` narrows to one part's work orders (**404** when the part is not in the active company; a soft-deleted part is accepted so its job history stays readable), and `all_statuses=true` keeps complete / closed / cancelled work orders in the default no-`status` view (an explicit `status` still wins). Both are refused **403** to an AI-external token. See "Work orders for one part" below | Yes (`deleted_only=true`: Admin / Manager) |
 | GET | `/work-orders/browse` | **The bounded, server-filtered page behind the Work Orders list screen.** Returns an **envelope**, not a bare array. Query: `skip` ≥ 0 (default 0; a `skip` past the last page is clamped to that page's start, and the response's `skip` reports the clamped value), `limit` **1–100** (default 50); `status` (one `WorkOrderStatus`; omitted = every status except complete / closed / cancelled); `search` (≤ 200 chars, a **literal** case-insensitive substring — `%` / `_` are not wildcards — over WO number, customer name, customer PO, lot, unit #, part number and part name); `customer` (≤ 255, exact customer name); `hide_cots` (default `true`: hides work orders whose part is purchased / hardware / raw material; part-less ones stay); `scope` (`overdue` \| `due_today`, open work orders by `due_date` against the **Central** date; or `late`, the daily `wo.late` summary's own rule: a released / in-progress / on-hold work order past its promise date — `must_ship_by`, else `due_date` — drafts never late); `work_order_type` (`production` \| `laser_cutting`, unknown → **422**; `laser_cutting` = nest packages — standalone laser work orders and the laser children a nest import hangs off a production job); `sort` (`work_order_number` \| `part` \| `customer` \| `due_date` \| `priority` (default) \| `status`, nulls last, ID tiebreaker) with `direction` (`asc` default \| `desc`); `group` (`none` default \| `customer` \| `part` \| `status`, rows ordered by group first). Response: `items` (`WorkOrderSummary` rows with operation progress), `total` (the full filtered count), `skip`, `limit`, `has_next`, `stats` (`overdue` / `in_progress` / `due_today` over the filtered set), `customers` (distinct customer names under every filter **except** `customer` — it honors `work_order_type` — capped at 1000, with `customers_truncated`), `group_totals` (full counts for only the groups on this page; `{}` when `group=none`), and `type_counts` (`{production, laser_cutting}`, both always present, zero-filled: rows per type under every **other** filter, `customer` included, deliberately **ignoring** `work_order_type` so each type chip shows its own count). A pure read sent `Cache-Control: no-store`: it **never reconciles on read** — no completion evidence, READY promotion or inventory effect — so loading the list does not heal a stranded work order the way `GET /work-orders/{id}` does (see "A read heals a stranded work order" below) | Effective `work_orders:view` in the active company (every role by default; **403** when a company role override removes it) |
 | GET | `/work-orders/due-dates` | **The read-only Due Dates views** (Calendar, Timeline, Due board on the `/due-dates` page). Every non-cancelled, non-deleted work order whose chosen date (`basis`: `promise` default \| `due` \| `ship`) falls in an inclusive company-local `start`–`end` window (both required, at most 120 days apart), plus, by default, the carryover rows dated outside it (every **late** work order on either side of the window, and every open, not-complete one dated before it); each row carries a server-computed `risk` (`late` / `at_risk` / `on_track` / `not_released` / `complete`) judged on the promise date. At most 2000 rows (`truncated`). A pure read sent `Cache-Control: no-store` that **never reconciles on read**. See "Due dates (`GET /work-orders/due-dates`)" below | Effective `work_orders:view` in the active company (every role by default; **403** when a company role override removes it). Not on the AI-external allowlist |
 | POST | `/work-orders/` | Create work order. `work_order_type` is validated against the `WorkOrderType` vocabulary (**422** on an unknown value), and `'laser_cutting'` is **refused on create** (422) — nest-dispatch WOs are minted only by the laser nest import paths (see note below). Body accepts `sequential_operations` (**default `true`** — a sequenced routing; see "READY promotion" below) and the optional `unit_number` (≤ 50 chars — see "Unit #" below). Each supplied `operations[]` row accepts an optional `routing_operation_id` that keeps that routing step's process sheet; a link that is not on the part's released routing is **409** `ROUTING_OPERATION_UNMATCHED`, and a create that leaves a sheet-bearing step off the job is **503** (nothing saved) when its required audit row cannot be written — see "Process sheets on supplied operations" below | Admin / Manager / Supervisor |
@@ -4175,6 +4175,16 @@ company-scoped.
 > …"*. The probe is tenant-scoped (`comment_service.comment_counts_for_record`). Soft delete is
 > untouched and keeps the thread. See [Comments and watchers](#comments-and-watchers).
 
+> **Work orders for one part: `GET /work-orders/?part_id=…&all_statuses=true`** (the Part
+> workspace's **Related** tab). `part_id` is applied after the tenant and soft-delete filters, and is
+> resolved against the active company's parts first, so another company's part id is a flat **404**
+> ("Part not found"), never an empty list. There is deliberately no `is_deleted` check on the part.
+> `all_statuses` only lifts the default terminal-status exclusion; it never widens tenant scope or
+> the soft-delete filter. Response shape is unchanged. The read is served by the
+> `ix_work_orders_company_part` index on `(company_id, part_id)` (migration `141`). Work orders that
+> consume the part as an operation component (`WorkOrderOperation.component_part_id`) are not
+> matched; only the work order's own `part_id` is.
+
 > **Seeing a deleted work order: `GET /work-orders/?deleted_only=true` (the restore view).**
 > The work-order twin of the vendor and PO restore views documented under Purchasing, and it exists
 > for the sharper of their two reasons: `POST /work-orders/{id}/restore` had shipped, been audited and
@@ -5515,11 +5525,36 @@ environment variable or deployment configuration change is needed.
 | GET | `/parts/{id}/bom` | Get BOM for part | Yes |
 | POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
+| GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
 | GET | `/parts/by-number/{part_number}` | Get a part by number, **including a number it used to carry**. Case-insensitive. A hit reached through a retired number sets the `X-Resolved-From-Alias` response header | Yes |
 | GET | `/parts/{id}/renumber-impact` | What renumbering this part would do — blockers, advisories, the sheet-spec before/after, and how many open operations still name it. Pure read (writes nothing). Optional `new_part_number` query param | Yes |
 | POST | `/parts/{id}/renumber` | Change a part's number **in place**, retiring the old one into `part_number_aliases` | **Admin / Manager** |
+
+<a id="part-where-used"></a>
+
+> **Part where-used: `GET /parts/{id}/where-used`** (the Part workspace's **Related** tab). One BOM
+> line per row, single level:
+>
+> ```json
+> {"part_id": 12, "part_number": "ACME-100", "used_in": [
+>   {"bom_item_id": 7, "bom_id": 3, "bom_revision": "A", "bom_status": "released",
+>    "parent_part_id": 9, "parent_part_number": "ACME-900", "parent_part_name": "Frame weldment",
+>    "parent_part_revision": "B", "find_number": "4", "item_number": 40, "splice_group": null,
+>    "sourcing": "in_house", "quantity": 2.0, "unit_of_measure": "each", "item_type": "make"}]}
+> ```
+>
+> - **Scoping.** A part that is not in the active company, or is soft-deleted, is a flat **404**
+>   ("Part not found"). The BOM line, its BOM and the parent part are each filtered on `company_id`;
+>   deleted BOMs (`BOM.is_deleted`) and deleted parent parts (`Part.is_deleted`) are left out.
+> - **Order.** Parent part number (case-insensitive), then BOM id, then find number (numeric find
+>   numbers first, in numeric order), then item number.
+> - **Walking up.** To go another level, call it again with a `parent_part_id`.
+> - **Known gap in the BOM-keyed twin.** `GET /bom/{id}/where-used` resolves parent parts through
+>   `tenant_parts_by_id`, which does not filter `is_deleted`, so it can still name a deleted parent
+>   assembly. The part-keyed route above filters it; the BOM-keyed one is unchanged and is a
+>   follow-up.
 
 <a id="part-revision-history"></a>
 > **Part revision history: one audited door (`POST /parts/{id}/revision`, migration `139`).** A part's
@@ -6072,7 +6107,7 @@ environment variable or deployment configuration change is needed.
 | GET | `/bom/{id}` | Get BOM by ID | Yes |
 | GET | `/bom/{id}/explode` | Multi-level explosion (`max_levels` **1–20**, default 10) — see tenant-scoping note below | Yes |
 | GET | `/bom/{id}/flatten` | Flattened multi-level view for reports/MRP (`max_levels` **1–20**, default 10) — same scoping | Yes |
-| GET | `/bom/{id}/where-used` | Parent assemblies using this BOM's part — same scoping | Yes |
+| GET | `/bom/{id}/where-used` | Parent assemblies using this BOM's part — same scoping. Keyed by BOM, so a part with no BOM of its own is **404** here; use [`GET /parts/{id}/where-used`](#part-where-used) for any part | Yes |
 | PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state) | Admin / Manager / Supervisor |
 | POST | `/bom/{id}/release` | Approve the BOM for production. Requires a draft with at least one line, else **400** | Admin / Manager |
 | POST | `/bom/{id}/unrelease` | Withdraw the approval back to draft, clearing `approved_by` / `approved_at` / `effective_date` | Admin / Manager |
@@ -10363,13 +10398,13 @@ new financial approval workflow; automatic work-order completion keeps its exist
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| GET | `/documents/` | List the tenant documents the caller may open; optional `access_level` filter (`standard` / `restricted` / `export_controlled`, anything else **422**) | Yes |
+| GET | `/documents/` | List the tenant documents the caller may open; optional `access_level` filter (`standard` / `restricted` / `export_controlled`, anything else **422**). `latest_only=true` keeps only the newest revision of each document — see "Latest revision only" below | Yes |
 | GET | `/documents/types/list` | List document types as `{value, label}` (`cad` is labelled "CAD / DXF") | Yes |
 | GET | `/documents/access-review` | Documents whose part's customer is export-controlled but whose level is not `export_controlled`, plus a count of documents with no part link | Admin / Quality |
 | GET | `/documents/{id}` | Read document metadata | Yes |
 | GET | `/documents/{id}/revisions` | Read retained revision history | Yes |
 | GET | `/documents/{id}/download` | Download the tenant document | Yes |
-| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (the grant never widens which documents the caller may open; a grant-only caller's **fresh** upload may set `work_order_id` — owner decision 2026-12-10 — but not `vendor_id`, **403**; a revision keeps its predecessor's links) |
+| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field. At most `DOCUMENT_UPLOAD_MAX_BYTES` (default 50 MB, **413** over it) and only an accepted file extension (**415** otherwise) — see "Upload size cap and accepted file types" below | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (the grant never widens which documents the caller may open; a grant-only caller's **fresh** upload may set `work_order_id` — owner decision 2026-12-10 — but not `vendor_id`, **403**; a revision keeps its predecessor's links) |
 | POST | `/documents/{id}/attach-work-order` | Body `{"work_order_id": id}`; attach an unlinked PDF. Raises it (and its revisions) to `export_controlled` when the work order's customer is export-controlled | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (owner decision 2026-12-10; never through an API token) |
 | POST | `/documents/{id}/access-level` | Body `{"access_level", "reason"}`; change who may open the document and every revision in its history. Refuses any API token **403**; not an MCP tool | Admin / Quality |
 | DELETE | `/documents/{id}` | Delete a document only when no retention reference protects it | Admin / Manager |
@@ -10377,6 +10412,46 @@ new financial approval workflow; automatic work-order completion keeps its exist
 Every read and write above is limited to the documents the caller may open: see
 [Restricted and export-controlled documents](#restricted-and-export-controlled-documents-as9100d-7531)
 below.
+
+**Latest revision only (`GET /documents/?latest_only=true`).** Every revision is its own
+`documents` row, so the plain list returns each one. With `latest_only=true` a row is dropped when
+another row the caller may open names it as its `previous_revision_id`. The successor is judged
+under the same tenant and access-level clause as the rows listed, so a newer revision the caller
+may not open is not counted: the newest revision they can open is the one listed, and nothing
+reveals that a hidden newer revision exists. Composes with every other filter (the Part
+workspace's **Documents** tab passes `part_id` with it). The successor is looked for across every
+document the caller may open, not only the rows the other filters keep, so with `part_id` an older
+revision is dropped even when its successor names a different part or none; revisions inherit
+their predecessor's part link, so today's write paths never produce that.
+
+**Upload size cap and accepted file types.** `POST /documents/upload` checks both before the
+revision chain lock is taken:
+
+- **Size.** At most `DOCUMENT_UPLOAD_MAX_BYTES` bytes (default 52428800 = 50 MB; see
+  `docs/ENVIRONMENT_VARIABLES.md`). Over it the answer is **413** with the plain detail
+  `File too large. Documents can be at most 50 MB.` (the figure follows the setting). The read is
+  bounded, so an upload whose declared size was missing or wrong is still refused.
+- **File type.** The file name's last suffix, compared case-insensitively (`drawing.PDF` is
+  `.pdf`, `a.tar.gz` is `.gz`), must be one of: `.pdf`; CAD `.dxf` `.dwg` `.step` `.stp` `.igs`
+  `.iges` `.x_t` `.x_b` `.sat` `.stl` `.sldprt` `.sldasm` `.slddrw` `.ipt` `.iam` `.idw` `.prt`
+  `.asm`; CNC/CAM `.nc` `.tap`; images `.png` `.jpg` `.jpeg` `.gif` `.bmp` `.tif` `.tiff` `.heic`
+  `.webp`; spreadsheets `.xlsx` `.xls` `.xlsm` `.csv`; office and text `.docx` `.doc` `.pptx`
+  `.txt` `.rtf`; mail `.msg` `.eml`; archives `.zip` `.7z`; data `.xml` `.json`. Anything else,
+  and a name with no extension (`README`, `.bashrc`), is **415** with a plain detail naming the
+  accepted categories. The list is `DOCUMENT_UPLOAD_EXTENSIONS` in
+  `app/services/document_upload_policy.py`. It is a name check only; content is not sniffed.
+- **Scope.** Only this route. Everything that sends a file through it is covered (the Documents
+  page, a new revision from the document detail panel, the Part workspace's Documents tab, the
+  part-create drawing, work-order and purchase-order attachments, the manual laser-nest PDF and the
+  Hank chat attachment). Routes that store bytes through the shared document helpers on their own
+  (the laser-nest replace verbs, Hank intake, PO upload, kiosk evidence) keep their own caps and
+  content rules.
+- **In the browser.** The **Upload Document** dialog and the document detail panel's revision
+  upload offer only these extensions in the file picker and refuse a disallowed type or an
+  oversize file with the same text before sending anything (`frontend/src/utils/documentUploadPolicy.ts`,
+  held to the Python list by `documentUploadPolicy.parity.test.ts`). The server stays the
+  enforcement. The browser copy of the cap is the setting's **default**, so a deployment that
+  changes `DOCUMENT_UPLOAD_MAX_BYTES` must change that constant too.
 
 `part_id` is optional on `POST /documents/upload`. The Documents page's **Upload Document**
 dialog requires a part only for the part-specific types `drawing`, `inspection_plan` and `fai`
@@ -11508,7 +11583,7 @@ the public paths are `/eco/eco/…`.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/eco/eco/dashboard` | ECO dashboard aggregates (counts by type/priority, cycle time) | Yes |
-| GET | `/eco/eco/` | List ECOs | Yes |
+| GET | `/eco/eco/` | List the active company's ECOs, newest first. Filters: `status`, `eco_type`, `priority`, `search` (ECO number and title), and `part_id`: only ECOs whose `affected_parts` list contains that part id, an exact id match (part 12 never matches an ECO that lists 112). A `part_id` that is not a part in the active company is **404**; a soft-deleted part is accepted. Returns ECO summaries; affected documents are not inlined | Yes |
 | GET | `/eco/eco/{id}` | Get an ECO | Yes |
 | POST | `/eco/eco/` | Create an ECO | Admin / Manager + Engineering |
 | PUT | `/eco/eco/{id}` | Update an ECO. **400** on a completed, rejected or cancelled ECO. An edit that changes a stored value is saved only with its audit row (**503**, nothing saved, otherwise) | Admin / Manager + Engineering |
@@ -17868,8 +17943,9 @@ parsed as JSON nor capped by this middleware.
 
 **Not affected:** `multipart/form-data` uploads, which keep their own per-endpoint caps (the AI
 document routes are listed under [AI document uploads](#ai-document-uploads) below; all of them
-return **413**), and inbound carrier tracking webhooks, which bypass this middleware entirely so
-their HMAC verifies against raw bytes.
+return **413**; the document library's `POST /documents/upload` is capped by
+`DOCUMENT_UPLOAD_MAX_BYTES`, default 50 MB, see [Documents](#documents)), and inbound carrier
+tracking webhooks, which bypass this middleware entirely so their HMAC verifies against raw bytes.
 
 The largest realistic JSON bodies fit — a 170-nest laser import is ~183 KB, a 1000-line-item BOM
 create ~201 KB. A BOM create above roughly **1300 line items** exceeds the cap; raise

@@ -465,6 +465,26 @@ def test_postgres_eco_part_match_is_jsonb_containment_never_like():
     db.query.assert_not_called()
 
 
+def test_latest_only_judges_the_successor_with_the_one_shared_visibility_rule():
+    """The successor subquery reuses ``visible_documents_clause`` on the alias, never a hand copy.
+
+    If the shared rule gains a condition, the successor must gain it too, or a row hidden by the
+    new condition would again hide its visible predecessor.
+    """
+    from sqlalchemy.orm import aliased
+
+    from app.models.document import Document
+    from app.services.document_access import visible_documents_clause
+
+    user = None  # no person: standard only; the rule, not the level set, is what is compared
+    successor = aliased(Document, name="successor")
+    on_alias = str(visible_documents_clause(user, COMPANY_A, entity=successor).compile())
+    on_base = str(visible_documents_clause(user, COMPANY_A).compile())
+    assert on_alias.startswith("successor.access_level IN")
+    assert on_base.startswith("documents.access_level IN")
+    assert on_alias.replace("successor.", "documents.") == on_base
+
+
 # ===========================================================================
 # Gap coverage (test-engineer pass): the edges the cases above leave open.
 # ===========================================================================

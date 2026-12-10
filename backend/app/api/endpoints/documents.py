@@ -47,7 +47,6 @@ from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import (
     ACCESS_LEVEL_ORDER,
     export_authorized_user_count,
-    visible_access_levels,
     visible_document_or_404,
     visible_documents_clause,
 )
@@ -666,7 +665,10 @@ def list_documents(
     number, title and description. ``latest_only=true`` keeps one row per revision chain: a
     document is dropped when another document the caller may open names it as its previous
     revision. A newer revision the caller may not open is not counted, so the newest revision
-    they can open is the one listed.
+    they can open is the one listed. The successor is looked for across every document, not only
+    the rows the other filters keep: combined with ``part_id`` (or any filter), an older revision
+    is dropped even when its successor names a different part, or none. Revisions inherit their
+    predecessor's part link, so on today's write paths that does not happen.
     """
     query = _document_query(db, company_id, current_user)
     level_filter = _access_level_or_422(access_level)
@@ -702,7 +704,7 @@ def list_documents(
                 .filter(
                     successor.previous_revision_id == Document.id,
                     successor.company_id == company_id,
-                    successor.access_level.in_(visible_access_levels(current_user, company_id)),
+                    visible_documents_clause(current_user, company_id, entity=successor),
                 )
                 .exists()
             )

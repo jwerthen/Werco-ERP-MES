@@ -250,3 +250,32 @@ describe('DocumentUploadModal — server refusals', () => {
     expect(await within(dialog()).findByRole('alert')).toHaveTextContent('title is required; revision is too long');
   });
 });
+
+describe('DocumentUploadModal — refuses before sending what the server would refuse', () => {
+  it('offers only the server allow-list in the file picker', () => {
+    renderModal({ lockedPartId: 7 });
+    const accept = within(dialog()).getByLabelText(/^file/i).getAttribute('accept') ?? '';
+    expect(accept.split(',')).toEqual(expect.arrayContaining(['.pdf', '.step', '.xlsx']));
+    expect(accept.split(',')).not.toContain('.exe');
+  });
+
+  it('refuses a disallowed type without uploading', async () => {
+    const { onUploaded } = renderModal({ lockedPartId: 7 });
+    fill('Installer', 'setup.exe');
+    submit();
+    expect(await within(dialog()).findByRole('alert')).toHaveTextContent(/This file type can't be uploaded/);
+    expect(mockedApi.uploadDocument).not.toHaveBeenCalled();
+    expect(onUploaded).not.toHaveBeenCalled();
+  });
+
+  it('refuses a file over the 50 MB cap without uploading', async () => {
+    renderModal({ lockedPartId: 7 });
+    const file = fill('Huge scan', 'scan.pdf');
+    Object.defineProperty(file, 'size', { value: 50 * 1024 * 1024 + 1 });
+    submit();
+    expect(await within(dialog()).findByRole('alert')).toHaveTextContent(
+      'File too large. Documents can be at most 50 MB.'
+    );
+    expect(mockedApi.uploadDocument).not.toHaveBeenCalled();
+  });
+});

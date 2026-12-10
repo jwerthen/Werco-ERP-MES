@@ -1375,6 +1375,20 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > company's). The candidate report `GET /parts/customer-link-candidates` is a pure read open to any
 > authenticated user of the company; it links nothing.
 
+> **Part workspace reads (PR 3a) add no new gate.** `GET /parts/{id}/where-used` is open to any
+> authenticated user of the company, like `GET /parts/{id}`, and writes nothing (another company's
+> or a deleted part is **404**). The `part_id` filters on `GET /work-orders/`, `GET /eco/eco/` and
+> `GET /documents/`, plus `all_statuses` on work orders and `latest_only` on documents, keep each
+> list's existing gate; `GET /documents/` still returns only the documents the caller may open, and
+> `latest_only` judges "newest" among those rows only. An AI-external token is refused **403** on
+> where-used and on the two new work-order list arguments (neither is on its allowlist). In the UI
+> the part page's **Documents** tab shows only when the user can open `/documents`
+> (`canAccessPath`, i.e. `work_orders:view`), and its upload button follows the existing
+> `canUploadDocuments` (Admin / Manager / Quality, or the Engineering grant); the **Related** tab's
+> links to work orders, parts and ECOs render as plain text when the user cannot open the target
+> page. `POST /documents/upload`'s new size cap (**413**) and file-type allow-list (**415**) apply
+> to every caller alike and change no role.
+
 > **Deactivate / reactivate a part — ADMIN / MANAGER, deliberately narrower than the Edit row.**
 > `POST /parts/{id}/deactivate` and `POST /parts/{id}/activate` (shipped with the Combine/Merge SKUs
 > feature, to retire the SKU a combine folded away) are `require_role([ADMIN, MANAGER])` — the same

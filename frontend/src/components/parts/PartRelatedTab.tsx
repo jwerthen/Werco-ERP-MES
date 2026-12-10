@@ -14,7 +14,7 @@
  * per-ECO deep link, so an ECO's number is plain text beside one link to the ECO list.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowsRightLeftIcon, ClipboardDocumentListIcon, DocumentDuplicateIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
@@ -48,16 +48,20 @@ function WhereUsedSection({ part, canOpenParts }: { part: Part; canOpenParts: bo
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
+  // Newest request wins: a page change can overlap an earlier read, and an older answer
+  // arriving last must not overwrite the newer rows.
+  const requestSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(false);
     try {
       const data = await api.getPartWhereUsed(part.id);
-      setRows(Array.isArray(data?.used_in) ? data.used_in : []);
+      if (seq === requestSeq.current) setRows(Array.isArray(data?.used_in) ? data.used_in : []);
     } catch {
-      setError(true);
+      if (seq === requestSeq.current) setError(true);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [part.id]);
 
@@ -82,9 +86,11 @@ function WhereUsedSection({ part, canOpenParts }: { part: Part; canOpenParts: bo
             ) : (
               <span className="font-mono text-sm font-semibold text-white">{row.parent_part_number}</span>
             )}
-            <div className="truncate text-xs text-slate-400" title={row.parent_part_name}>
-              {row.parent_part_name}
-            </div>
+            {row.parent_part_name && (
+              <div className="truncate text-xs text-slate-400" title={row.parent_part_name}>
+                {row.parent_part_name}
+              </div>
+            )}
           </div>
         ),
         csv: row => row.parent_part_number,
@@ -92,7 +98,7 @@ function WhereUsedSection({ part, canOpenParts }: { part: Part; canOpenParts: bo
       {
         key: 'parent_rev',
         header: 'Parent rev',
-        render: row => <span className="tabular-nums">{row.parent_part_revision}</span>,
+        render: row => <span className="tabular-nums">{row.parent_part_revision || '—'}</span>,
       },
       {
         key: 'find',
@@ -125,8 +131,8 @@ function WhereUsedSection({ part, canOpenParts }: { part: Part; canOpenParts: bo
         header: 'BOM',
         render: row => (
           <span className="inline-flex items-center gap-2">
-            <span className="tabular-nums text-slate-300">Rev {row.bom_revision}</span>
-            <StatusBadge status={row.bom_status} />
+            <span className="tabular-nums text-slate-300">{row.bom_revision ? `Rev ${row.bom_revision}` : '—'}</span>
+            {row.bom_status && <StatusBadge status={row.bom_status} />}
           </span>
         ),
       },
@@ -164,7 +170,9 @@ function WorkOrdersSection({ part, canOpenWorkOrders }: { part: Part; canOpenWor
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
+  const requestSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(false);
     try {
@@ -174,11 +182,11 @@ function WorkOrdersSection({ part, canOpenWorkOrders }: { part: Part; canOpenWor
         limit: PART_WORK_ORDERS_PAGE_SIZE,
         skip: (page - 1) * PART_WORK_ORDERS_PAGE_SIZE,
       });
-      setRows(Array.isArray(data) ? data : []);
+      if (seq === requestSeq.current) setRows(Array.isArray(data) ? data : []);
     } catch {
-      setError(true);
+      if (seq === requestSeq.current) setError(true);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [part.id, page]);
 
@@ -272,16 +280,18 @@ function EcosSection({ part, canOpenEcos }: { part: Part; canOpenEcos: boolean }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
+  const requestSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(false);
     try {
       const data = await api.getECOs({ part_id: part.id });
-      setRows(Array.isArray(data) ? data : []);
+      if (seq === requestSeq.current) setRows(Array.isArray(data) ? data : []);
     } catch {
-      setError(true);
+      if (seq === requestSeq.current) setError(true);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [part.id]);
 

@@ -8,6 +8,7 @@ import { RecordHeader } from '../ui/PageHeader';
 import { Modal } from '../ui/Modal';
 import { Button, EmptyState, ErrorState, FormField, useToast } from '../ui';
 import { apiErrorStatus } from '../../utils/apiError';
+import { DOCUMENT_UPLOAD_ACCEPT, documentUploadProblem } from '../../utils/documentUploadPolicy';
 import { DocumentAccessBadge } from '../documents/DocumentAccessBadge';
 import DocumentAccessDialog, { NOBODY_AUTHORIZED_WARNING, nobodyCanOpen } from '../documents/DocumentAccessDialog';
 import {
@@ -129,6 +130,12 @@ export default function DocumentDetail({
   const uploadRevision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canPublish || !file || uploading) return;
+    // Refuse what the server would refuse (415 / 413) before sending the file.
+    const fileProblem = documentUploadProblem(file);
+    if (fileProblem) {
+      setError(fileProblem);
+      return;
+    }
     setUploading(true);
     setError('');
     const data = new FormData();
@@ -322,7 +329,13 @@ export default function DocumentDetail({
               </FormField>
               <FormField label="Revision file" required>
                 {field => (
-                  <input {...field} type="file" required onChange={e => setFile(e.target.files?.[0] || null)} />
+                  <input
+                    {...field}
+                    type="file"
+                    accept={DOCUMENT_UPLOAD_ACCEPT}
+                    required
+                    onChange={e => setFile(e.target.files?.[0] || null)}
+                  />
                 )}
               </FormField>
               {error && (

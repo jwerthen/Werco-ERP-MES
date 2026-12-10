@@ -130,4 +130,26 @@ describe('PartDocumentsTab', () => {
     expect(await screen.findByText(/uploaded as export-controlled, not standard/i)).toBeInTheDocument();
     await waitFor(() => expect(mockedApi.getDocuments).toHaveBeenCalledTimes(2));
   });
+
+  it('keeps the newest list when an older read answers last', async () => {
+    let resolveFirst: (rows: PartDocumentRow[]) => void = () => undefined;
+    mockedApi.getDocuments
+      .mockImplementationOnce(() => new Promise(resolve => (resolveFirst = resolve)))
+      .mockResolvedValueOnce([{ ...drawing, id: 32, document_number: 'DOC-0032' }]);
+    const view = render(
+      <ToastProvider>
+        <PartDocumentsTab part={part} canUpload={false} onOpenDocument={jest.fn()} reloadKey={0} />
+      </ToastProvider>
+    );
+    view.rerender(
+      <ToastProvider>
+        <PartDocumentsTab part={part} canUpload={false} onOpenDocument={jest.fn()} reloadKey={1} />
+      </ToastProvider>
+    );
+    expect((await screen.findAllByText('DOC-0032')).length).toBeGreaterThan(0);
+    resolveFirst([drawing]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(screen.queryByText('DOC-0031')).not.toBeInTheDocument();
+    expect(screen.getAllByText('DOC-0032').length).toBeGreaterThan(0);
+  });
 });

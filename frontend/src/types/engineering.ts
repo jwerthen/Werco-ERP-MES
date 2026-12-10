@@ -298,12 +298,12 @@ export interface BOMExploded {
 export interface PartWhereUsedRow {
   bom_item_id: number;
   bom_id: number;
-  bom_revision: string;
-  bom_status: BOMStatus;
+  bom_revision: string | null;
+  bom_status: BOMStatus | null;
   parent_part_id: number;
   parent_part_number: string;
-  parent_part_name: string;
-  parent_part_revision: string;
+  parent_part_name: string | null;
+  parent_part_revision: string | null;
   find_number: string | null;
   item_number: number;
   splice_group: string | null;
