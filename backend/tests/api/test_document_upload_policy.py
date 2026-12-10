@@ -186,6 +186,13 @@ def test_allow_list_shape():
         assert kept in DOCUMENT_UPLOAD_EXTENSIONS
 
 
+def test_every_extension_already_stored_in_production_stays_allowed():
+    # Read-only production check on 2026-12-10: these are every extension on a live document.
+    # The cap must never refuse a file type the shop already uploads.
+    for in_use in (".pdf", ".doc", ".docx", ".xlsx", ".docm", ".xlsm"):
+        assert in_use in DOCUMENT_UPLOAD_EXTENSIONS
+
+
 # ---------------------------------------------------------------------------
 # Revision uploads (previous_revision_id) go through the same door
 # ---------------------------------------------------------------------------

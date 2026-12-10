@@ -50,6 +50,7 @@ export const DOCUMENT_UPLOAD_EXTENSIONS: ReadonlySet<string> = new Set([
   '.csv',
   '.docx',
   '.doc',
+  '.docm',
   '.pptx',
   '.txt',
   '.rtf',

@@ -76,6 +76,8 @@ DOCUMENT_UPLOAD_EXTENSIONS = frozenset(
         # Office documents and text
         ".docx",
         ".doc",
+        # Macro-enabled Word: in use in production (2026-12-10 read-only check).
+        ".docm",
         ".pptx",
         ".txt",
         ".rtf",

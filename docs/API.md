@@ -10435,7 +10435,7 @@ revision chain lock is taken:
   `.pdf`, `a.tar.gz` is `.gz`), must be one of: `.pdf`; CAD `.dxf` `.dwg` `.step` `.stp` `.igs`
   `.iges` `.x_t` `.x_b` `.sat` `.stl` `.sldprt` `.sldasm` `.slddrw` `.ipt` `.iam` `.idw` `.prt`
   `.asm`; CNC/CAM `.nc` `.tap`; images `.png` `.jpg` `.jpeg` `.gif` `.bmp` `.tif` `.tiff` `.heic`
-  `.webp`; spreadsheets `.xlsx` `.xls` `.xlsm` `.csv`; office and text `.docx` `.doc` `.pptx`
+  `.webp`; spreadsheets `.xlsx` `.xls` `.xlsm` `.csv`; office and text `.docx` `.doc` `.docm` `.pptx`
   `.txt` `.rtf`; mail `.msg` `.eml`; archives `.zip` `.7z`; data `.xml` `.json`. Anything else,
   and a name with no extension (`README`, `.bashrc`), is **415** with a plain detail naming the
   accepted categories. The list is `DOCUMENT_UPLOAD_EXTENSIONS` in
