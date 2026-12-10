@@ -269,6 +269,13 @@ read-only catalog is 8 convenience + **321** generated. It is not on the AI-exte
 AI-external token is refused **403** on the two new work-order list arguments. See
 [API.md → Parts](API.md#parts).
 
+**Re-checked again on 2026-12-10 after the Part History tab** (PR 3c, no migration): one read was
+added as a tool — `get_part_history` (`GET /parts/{part_id}/history`). It returns changed field
+NAMES only, never values. No existing name shifted: 16 convenience + **795** generated, 17 shadowed,
+one more than the 794 above. It is a read under the Parts tag, so the read-only catalog is 8
+convenience + **322** generated. It is not on the AI-external allowlist. See
+[API.md → Parts → Part history](API.md#part-history).
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`

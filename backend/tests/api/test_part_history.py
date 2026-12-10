@@ -939,3 +939,74 @@ class TestOrderingAndCategoryPaging:
     def test_overlong_cursor_is_422(self, client, world):
         response = _get(client, world["part"], user_headers(world["manager"]), "?cursor=" + "a" * 1001)
         assert response.status_code == 422
+
+
+class TestDeletedRowMatchingInSql:
+    """Review fix: a hard-deleted record is matched to this part IN SQL from its DELETE row's
+    ``old_values`` (compared as text, never CAST to an integer), and only the id plus the keys
+    needed to label it are selected -- a page read never loads the company's delete history."""
+
+    def test_old_value_text_compiles_a_text_json_accessor_per_dialect(self):
+        from app.services.part_history_service import _old_value_text
+
+        expression = _old_value_text("bom_id") == "7"
+        pg = str(expression.compile(dialect=postgresql.dialect()))
+        lite = str(expression.compile(dialect=sqlite.dialect()))
+        assert "old_values ->>" in pg and "AS INTEGER" not in pg
+        assert "CAST(JSON_EXTRACT(audit_logs.old_values" in lite and "AS VARCHAR" in lite
+
+    def test_delete_scans_select_no_whole_old_values_and_match_in_sql(self, client, world):
+        import re
+
+        from sqlalchemy import event
+
+        statements = []
+        engine = world["db"].get_bind()
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            items = _all_items(client, world["part"], user_headers(world["manager"]))
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert "BOM line removed" in _titles(items)  # positive control: the delete is still found
+        # The three DELETE scans (bom_line, routing_operation, document) open on the resource id.
+        scans = [s for s in statements if s.lstrip().startswith("SELECT audit_logs.resource_id")]
+        assert len(scans) == 3, statements
+        for sql in scans:
+            assert not re.search(r"audit_logs\.old_values\s+AS\s", sql), sql
+            assert "JSON_EXTRACT(audit_logs.old_values" in sql, sql
+
+    def test_unrelated_deleted_lines_are_not_enrolled(self, client, world):
+        db = world["db"]
+        other = _part(db, "ZX-HIST-UNREL-1")
+        audit = AuditService(db, user=world["manager"], company_id=1)
+        stranger = audit.log_delete(
+            "bom_line", 990001, "line", old_values={"id": 990001, "bom_id": 990002, "component_part_id": other.id}
+        )
+        db.commit()
+        ids = {item["id"] for item in _all_items(client, world["part"], user_headers(world["manager"]))}
+        assert f"audit:{stranger.id}" not in ids
+
+    def test_string_stored_component_id_still_matches(self, client, world):
+        db = world["db"]
+        audit = AuditService(db, user=world["manager"], company_id=1)
+        removed = audit.log_delete(
+            "bom_line", 990011, "line", old_values={"id": 990011, "component_part_id": str(world["part"].id)}
+        )
+        db.commit()
+        entry = _row_for(_all_items(client, world["part"], user_headers(world["operator"])), removed)
+        # No bom_id survived, but it matched as this part's COMPONENT line: another assembly's.
+        assert entry["title"] == "Used in another assembly: line removed"
+
+    def test_malformed_old_value_does_not_match_or_fail(self, client, world):
+        db = world["db"]
+        audit = AuditService(db, user=world["manager"], company_id=1)
+        odd = audit.log_delete(
+            "bom_line", 990021, "line", old_values={"id": 990021, "bom_id": "not-a-number", "component_part_id": "zz-1"}
+        )
+        db.commit()
+        ids = {item["id"] for item in _all_items(client, world["part"], user_headers(world["manager"]))}
+        assert f"audit:{odd.id}" not in ids

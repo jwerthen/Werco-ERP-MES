@@ -13,16 +13,19 @@ What a row may say (owner decision 2026-12-10: visible to anyone who can open th
 * a document row the reader may not open is DROPPED in SQL, before the limit (a deleted
   document by its last known level), so neither a page's size nor its cursor reveals one;
 * a line on another assembly's BOM that uses this part as a component reads
-  "Used in <parent part number>: ..." -- the same numbers Where Used shows the same readers.
+  "Used in <parent part number>: ..." -- the part numbers Where Used shows the same readers,
+  except that history also names a parent whose BOM or part has since been deleted (a
+  historical record keeps naming who it named; Where Used lists live parents only).
 
 One audit source, so the cursor is the shared engine's ``(timestamp, "audit", id)`` keyset and
 the category filter is a SQL ``CASE`` evaluated before the limit.
 """
 
+from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, false, literal, or_, select
+from sqlalchemy import String, and_, case, cast, false, literal, or_, select
 
 from app.db.tenant_filter import tenant_query
 from app.models.audit_log import AuditLog
@@ -174,24 +177,43 @@ def _as_id(value: Any) -> Optional[int]:
     return None
 
 
-def _deleted_rows(db, company_id: int, resource_type: str) -> Iterable[Tuple[int, Dict[str, Any]]]:
-    """(resource id, old values) of this company's successful hard-DELETE rows of one type.
+def _old_value_text(key: str):
+    """``old_values[key]`` as TEXT on every dialect: ``->>`` on Postgres, a CAST of
+    ``JSON_EXTRACT`` on SQLite. Compared to stringified ids, never CAST to an integer, so a
+    malformed historical value simply fails to match instead of aborting the query."""
+    return cast(AuditLog.old_values[key].as_string(), String)
 
-    After a hard delete the row's parent survives only in the audit row's ``old_values``; the
-    values are read here to MATCH a record to this part and never leave this module.
+
+def _id_texts(ids: Iterable[int]) -> List[str]:
+    return [str(value) for value in sorted(ids)]
+
+
+def _deleted_rows(db, company_id: int, resource_type: str, match: Any, keys: Tuple[str, ...] = ()) -> List[Tuple]:
+    """``(resource id, *old_values[key] as text)`` of this company's successful hard-DELETE rows
+    of one type whose old values point at this part.
+
+    After a hard delete the row's parent survives only in the audit row's ``old_values``. The
+    match runs IN SQL (``match`` is a predicate over ``_old_value_text``) and only the id plus the
+    named keys are selected, so a page read never loads the company's whole delete history; the
+    values are used to MATCH and label a record and never leave this module.
+
+    Matching is by ``resource_id`` alone downstream: Postgres sequences never reuse an id. (The
+    SQLite test/local engine can reuse one, which could enrol a later record's rows.)
     """
-    rows = (
-        db.query(AuditLog.resource_id, AuditLog.old_values)
+    columns = [AuditLog.resource_id] + [_old_value_text(key) for key in keys]
+    return [
+        tuple(row)
+        for row in db.query(*columns)
         .filter(
             AuditLog.company_id == company_id,
             AuditLog.resource_type == resource_type,
             AuditLog.action == "DELETE",
             AuditLog.success == "true",
             AuditLog.resource_id.isnot(None),
+            match,
         )
         .all()
-    )
-    return [(row.resource_id, row.old_values) for row in rows if isinstance(row.old_values, dict)]
+    ]
 
 
 def _changed_keys(row: AuditLog) -> List[str]:
@@ -256,8 +278,8 @@ def list_part_history(
     viewer: Any,
     category: Optional[str] = None,
     actor_id: Optional[int] = None,
-    start_at=None,
-    end_at=None,
+    start_at: Optional[datetime] = None,
+    end_at: Optional[datetime] = None,
     cursor: Optional[str] = None,
     limit: int = 30,
 ) -> Dict[str, Any]:
@@ -287,18 +309,31 @@ def list_part_history(
     document_ids_q = select(Document.id).where(Document.company_id == company_id, Document.part_id == part.id)
 
     # Hard-deleted children: their parent survives only in the DELETE row's old values.
-    deleted_lines: Dict[int, Tuple[Optional[int], Optional[int]]] = {}
-    for line_id, old in _deleted_rows(db, company_id, "bom_line"):
-        bom_id, component_id = _as_id(old.get("bom_id")), _as_id(old.get("component_part_id"))
-        if bom_id in own_bom_ids or component_id == part.id:
-            deleted_lines[line_id] = (bom_id, component_id)
-    deleted_operations = sorted(
-        op_id
-        for op_id, old in _deleted_rows(db, company_id, "routing_operation")
-        if _as_id(old.get("routing_id")) in own_routing_ids
+    part_text = str(part.id)
+    line_match = _old_value_text("component_part_id") == part_text
+    if own_bom_ids:
+        line_match = or_(_old_value_text("bom_id").in_(_id_texts(own_bom_ids)), line_match)
+    deleted_lines: Dict[int, Tuple[Optional[int], Optional[int]]] = {
+        line_id: (_as_id(bom_id), _as_id(component_id))
+        for line_id, bom_id, component_id in _deleted_rows(
+            db, company_id, "bom_line", line_match, ("bom_id", "component_part_id")
+        )
+    }
+    deleted_operations = (
+        sorted(
+            op_id
+            for (op_id,) in _deleted_rows(
+                db,
+                company_id,
+                "routing_operation",
+                _old_value_text("routing_id").in_(_id_texts(own_routing_ids)),
+            )
+        )
+        if own_routing_ids
+        else []
     )
     deleted_documents = sorted(
-        doc_id for doc_id, old in _deleted_rows(db, company_id, "document") if _as_id(old.get("part_id")) == part.id
+        doc_id for (doc_id,) in _deleted_rows(db, company_id, "document", _old_value_text("part_id") == part_text)
     )
 
     def ids_in(ids: List[int]):
@@ -339,7 +374,7 @@ def list_part_history(
     def finalize(entries: List[Dict[str, Any]]) -> None:
         for entry in entries:
             entry["title"] = _title(entry["_row"], entry["category"])
-        _label_component_lines(db, company_id, own_bom_ids, deleted_lines, entries)
+        _label_component_lines(db, company_id, part.id, own_bom_ids, deleted_lines, entries)
 
     source = TimelineSource(
         model=AuditLog,
@@ -370,6 +405,7 @@ def list_part_history(
 def _label_component_lines(
     db,
     company_id: int,
+    part_id: int,
     own_bom_ids: Set[int],
     deleted_lines: Dict[int, Tuple[Optional[int], Optional[int]]],
     entries: List[Dict[str, Any]],
@@ -394,8 +430,14 @@ def _label_component_lines(
     for entry in line_rows:
         row = entry["_row"]
         bom_id = bom_of.get(row.resource_id)
-        if bom_id is None or bom_id in own_bom_ids:
+        if bom_id in own_bom_ids:
             continue
+        if bom_id is None:
+            # A removed line whose DELETE row lost its bom_id matched only as this part's
+            # COMPONENT line, so it sits on another assembly (a part is never its own component).
+            removed = deleted_lines.get(row.resource_id)
+            if removed is None or removed[1] != part_id:
+                continue
         verb = COMPONENT_LINE_VERBS.get(row.action or "", "line changed")
         parent_number = numbers.get(parent_of.get(bom_id, -1))
         entry["title"] = f"Used in {parent_number}: {verb}" if parent_number else f"Used in another assembly: {verb}"
