@@ -22,7 +22,9 @@ from app.models.user import User, UserRole
 from app.schemas.part import PartCreate, PartResponse, PartUpdate
 from app.services.audit_service import AuditService
 from app.services.import_service import ImportFileError, parse_import_file
+from app.services.part_customer_link_service import apply_customer_link
 from app.services.part_number_resolver import find_part_number_conflict
+from app.services.part_revision_service import assert_revision_unchanged
 from app.services.supplier_approval_service import parse_scope
 
 router = APIRouter()
@@ -111,6 +113,9 @@ def create_material(
     data["part_type"] = part_type_val.value if hasattr(part_type_val, "value") else str(part_type_val).strip().lower()
     uom_val = data.get("unit_of_measure")
     data["unit_of_measure"] = uom_val.value if hasattr(uom_val, "value") else str(uom_val).strip().lower()
+    # Same customer-link rule as POST /parts/ (same table): a live same-company customer (404),
+    # customer_name written from it (422 on a mismatch).
+    apply_customer_link(db, company_id, data)
 
     material = Part(**data, created_by=current_user.id)
     material.company_id = company_id
@@ -300,6 +305,11 @@ def update_material(
     old_values = {c.key: getattr(material, c.key) for c in material.__table__.columns}
 
     update_data = material_in.model_dump(exclude_unset=True)
+    # The SAME two gates as ``parts.update_part``, imported, because this door writes the same
+    # rows: a CHANGED revision is 409 (POST /parts/{id}/revision is the one door; an unchanged one
+    # is dropped from the payload), and the customer link is validated like the parts door's.
+    assert_revision_unchanged(material, update_data)
+    apply_customer_link(db, company_id, update_data, part=material)
     # BEFORE the first setattr: a refusal must leave the row untouched. See the identical
     # call in ``parts.update_part`` for why that order is sound today and what would break
     # it (a ``PartUpdate`` field that readiness reads off the SUBJECT part).

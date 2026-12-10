@@ -4,7 +4,8 @@ import api from '../services/api';
 import { Part, PartType } from '../types';
 import { PartUpdate } from '../types/api';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
-import { FormField } from '../components/ui';
+import { ComboBox, FormField } from '../components/ui';
+import type { CustomerNameOption } from '../types/api';
 import { useToast } from '../components/ui/Toast';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import { ENGINEERING_PART_TYPE_OPTIONS, partTypeLabel } from '../utils/catalogGroups';
@@ -22,6 +23,8 @@ const EMPTY_FORM = {
   // then the checkbox is hidden and the key is never sent. See buildUpdatePayload.
   customer_supplied: undefined as boolean | undefined,
   customer_name: '',
+  // The linked customer record; null = unlinked (customer_name may still hold legacy free text).
+  customer_id: null as number | null,
   customer_part_number: '',
   drawing_number: '',
   version: 0,
@@ -40,6 +43,16 @@ export default function PartEdit() {
   // Snapshot of the values the form opened with, so an untouched edit form is not "dirty".
   const [initialForm, setInitialForm] = useState(EMPTY_FORM);
   const customerSuppliedHelpId = useId();
+  const revisionHelpId = useId();
+  const customerInputId = useId();
+  const [customerOptions, setCustomerOptions] = useState<CustomerNameOption[]>([]);
+
+  useEffect(() => {
+    // Live, same-company, non-deleted customers only — the picker can't offer one the server would 404.
+    api.getCustomerNames()
+      .then(rows => setCustomerOptions([...rows].sort((a, b) => a.name.localeCompare(b.name))))
+      .catch(() => setCustomerOptions([]));
+  }, []);
 
   useEffect(() => {
     api.getPart(partId)
@@ -55,6 +68,7 @@ export default function PartEdit() {
           requires_inspection: data.requires_inspection,
           customer_supplied: typeof data.customer_supplied === 'boolean' ? data.customer_supplied : undefined,
           customer_name: data.customer_name || '',
+          customer_id: data.customer_id ?? null,
           customer_part_number: data.customer_part_number || '',
           drawing_number: data.drawing_number || '',
           version: data.version,
@@ -125,8 +139,14 @@ export default function PartEdit() {
    * quietly start planning purchases for a part the customer furnishes.
    */
   const buildUpdatePayload = (): PartUpdate => {
-    const { part_type, customer_supplied, ...rest } = form;
+    // `revision` stays in the body UNCHANGED (read-only here): the server passes an unchanged
+    // revision and 409s a changed one — revisions move through PartDetail's New revision action.
+    // `customer_id` is sent only when the link changed (omit-when-unchanged, like customer_supplied).
+    const { part_type, customer_supplied, customer_id, ...rest } = form;
     const payload: PartUpdate = part_type === initialForm.part_type ? rest : { ...rest, part_type };
+    if (customer_id !== initialForm.customer_id) {
+      payload.customer_id = customer_id;
+    }
     if (typeof customer_supplied === 'boolean' && customer_supplied !== initialForm.customer_supplied) {
       payload.customer_supplied = customer_supplied;
     }
@@ -184,17 +204,21 @@ export default function PartEdit() {
                 />
               )}
             </FormField>
-            <FormField label="Revision" required>
+            <FormField label="Revision">
               {(field) => (
-                <input
-                  {...field}
-                  type="text"
-                  autoFocus
-                  value={form.revision}
-                  onChange={e => setForm(p => ({ ...p, revision: e.target.value }))}
-                  className="input"
-                  required
-                />
+                <>
+                  <input
+                    {...field}
+                    type="text"
+                    value={form.revision}
+                    readOnly
+                    aria-describedby={revisionHelpId}
+                    className="input bg-slate-800 text-slate-400"
+                  />
+                  <p id={revisionHelpId} className="mt-1 text-xs text-slate-500">
+                    Change the revision with New revision on the part page; it records a reason and history.
+                  </p>
+                </>
               )}
             </FormField>
             <FormField label="Name" required className="sm:col-span-2">
@@ -202,6 +226,7 @@ export default function PartEdit() {
                 <input
                   {...field}
                   type="text"
+                  autoFocus
                   value={form.name}
                   onChange={e => setForm(p => ({ ...p, name: e.target.value }))}
                   className="input"
@@ -254,17 +279,28 @@ export default function PartEdit() {
         <div className="card">
           <h2 className="text-base font-semibold text-white mb-4">Customer Information</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <FormField label="Customer">
-              {(field) => (
-                <input
-                  {...field}
-                  type="text"
-                  value={form.customer_name}
-                  onChange={e => setForm(p => ({ ...p, customer_name: e.target.value }))}
-                  className="input"
-                />
+            <div>
+              <label htmlFor={customerInputId} className="label">Customer</label>
+              <ComboBox
+                id={customerInputId}
+                options={customerOptions.map(c => ({ value: String(c.id), label: c.name }))}
+                value={form.customer_id ? String(form.customer_id) : ''}
+                emptyOptionLabel="Not linked"
+                placeholder="Select customer"
+                className="input"
+                onChange={value => {
+                  const picked = customerOptions.find(c => String(c.id) === value);
+                  setForm(p => picked
+                    // The server writes customer_name from the record; mirror it so the body agrees.
+                    ? { ...p, customer_id: picked.id, customer_name: picked.name }
+                    // Unlinking keeps the existing display name as free text.
+                    : { ...p, customer_id: null });
+                }}
+              />
+              {!form.customer_id && form.customer_name && (
+                <p className="mt-1 text-xs text-slate-500">Not linked (free text: {form.customer_name})</p>
               )}
-            </FormField>
+            </div>
             <FormField label="Customer Part #">
               {(field) => (
                 <input

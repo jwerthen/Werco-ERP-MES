@@ -4,7 +4,7 @@ import api from '../../services/api';
 import { Part, PartType } from '../../types';
 import { isMaterialSupplyPartType } from '../../utils/catalogGroups';
 import {
-  BOM, BOMItem, LineType, lineTypeColors, lineTypeLabels,
+  BOM, BOMItem, BOM_SOURCING_LABELS, LineType, lineTypeColors, lineTypeLabels,
 } from '../../types/engineering';
 import { useToast } from '../ui/Toast';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -1005,6 +1005,26 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
 
 // ── Row Components ─────────────────────────────────────────────────────────
 
+/** Compact sourcing / splice markers. In-house (the default) renders nothing to keep rows dense. */
+function SourcingTags({ item }: { item: BOMItem }) {
+  const sourcing = item.sourcing && item.sourcing !== 'in_house' ? item.sourcing : null;
+  if (!sourcing && !item.splice_group) return null;
+  return (
+    <span className="ml-1 inline-flex flex-wrap gap-1 align-middle">
+      {sourcing && (
+        <span className="inline-flex rounded-sm border border-fd-line px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-300">
+          {BOM_SOURCING_LABELS[sourcing]}
+        </span>
+      )}
+      {item.splice_group && (
+        <span className="inline-flex rounded-sm border border-fd-line px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400" title={`Splice piece of find # ${item.splice_group}`}>
+          Splice {item.splice_group}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate }: {
   item: BOMItem;
   isDraft: boolean;
@@ -1037,6 +1057,7 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate }: {
         <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
           {lineTypeLabels[item.line_type || 'component']}
         </span>
+        <SourcingTags item={item} />
       </td>
       <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
       <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
@@ -1086,6 +1107,7 @@ function ExplodedRow({ item, depth, expandedItems, onToggle }: {
           <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
             {lineTypeLabels[item.line_type || 'component']}
           </span>
+          <SourcingTags item={item} />
         </td>
         <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
         <td className="px-3 py-2 text-right text-sm">{item.extended_quantity?.toFixed(3) || item.quantity}</td>

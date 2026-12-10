@@ -14,6 +14,23 @@ class BOMItemType(str, enum.Enum):
     PHANTOM = "phantom"  # Sub-assembly that explodes into its components
 
 
+class BOMSourcing(str, enum.Enum):
+    """Where a BOM line's component comes from (migration 139, ``bom_items.sourcing``).
+
+    Stored as a plain ``String(20)`` with the ``ck_bom_items_sourcing`` CHECK, never a native
+    enum, so a new value is a CHECK swap rather than an ``ALTER TYPE``.
+    """
+
+    IN_HOUSE = "in_house"  # the default: every pre-139 line reads this
+    OUTSOURCED = "outsourced"  # bought finished (requires item_type 'buy'; validated in the service)
+    CUSTOMER_SUPPLIED = "customer_supplied"  # mirrors Part.customer_supplied (validated in the service)
+
+
+# The one spelling of ``ck_bom_items_sourcing``. Migration 139 carries its own frozen copy of this
+# text; change the two together.
+BOM_SOURCING_CHECK = "sourcing IN (" + ", ".join(f"'{value.value}'" for value in BOMSourcing) + ")"
+
+
 class BOMLineType(str, enum.Enum):
     """Line type for BOM items - determines how item is treated in production"""
 
@@ -73,6 +90,8 @@ class BOMItem(Base, TenantMixin):
     # migration 080's DELIBERATE EXCLUSIONS.
     __table_args__ = (
         CheckConstraint("scrap_factor >= 0 AND scrap_factor <= 1", name="chk_bom_items_scrap_factor_range"),
+        # Lock-step with migration 139.
+        CheckConstraint(BOM_SOURCING_CHECK, name="ck_bom_items_sourcing"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -101,6 +120,16 @@ class BOMItem(Base, TenantMixin):
 
     # Notes/instructions
     notes = Column(Text)
+
+    # Where the component comes from (migration 139): a ``BOMSourcing`` value. NOT NULL with a
+    # constant server default, so every pre-139 line reads ``in_house`` with no UPDATE. The
+    # consistency rules (customer_supplied <-> Part.customer_supplied, outsourced -> item_type
+    # 'buy') are validated in the BOM item service, never inferred or rewritten.
+    sourcing = Column(String(20), nullable=False, server_default="in_house", default=BOMSourcing.IN_HOUSE.value)
+    # Display grouping for spliced pieces on a FLAT unit BOM (migration 139): the parent find #
+    # a piece belongs to (``'27'`` for find #s ``27-1``..``27-4``). Each piece is its own Part.
+    # NOT a second hierarchy -- a real sub-assembly uses the existing multi-level BOM.
+    splice_group = Column(String(20), nullable=True)
 
     # For operations - which work center processes this
     work_center_id = Column(Integer, ForeignKey("work_centers.id"), nullable=True)

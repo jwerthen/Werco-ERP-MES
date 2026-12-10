@@ -1624,7 +1624,9 @@ class TestConditionalRequests:
 # filters (free text, or an exact customer name) over a field the redaction hides. Every
 # declared parameter must be here or in AI_EXTERNAL_QUERY_PARAMS -- the guard below.
 REFUSED_QUERY_PARAMS: Dict[str, frozenset] = {
-    "/parts/": frozenset({"search"}),
+    # ``customer_id`` (migration 139): which parts a customer RECORD owns is the customer link the
+    # redaction withholds for a controlled customer, so filtering on it is an oracle. Refused.
+    "/parts/": frozenset({"search", "customer_id"}),
     "/work-orders/": frozenset({"search"}),
     "/work-orders/browse": frozenset({"search", "customer"}),
     "/shop-floor/operations": frozenset({"search"}),

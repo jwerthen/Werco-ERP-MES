@@ -3,12 +3,13 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
 
+from app.api.audit_guard import required_audit
 from app.api.deps import get_current_active_user, get_current_company_id, get_current_user, require_role
 from app.core.time_utils import to_utc_iso
 from app.db.database import atomic_transaction, get_db
@@ -26,6 +27,7 @@ from app.schemas.part_renumber import (
     RenumberDiagnosticSchema,
     SheetSpecDeltaSchema,
 )
+from app.schemas.part_revision import PartCustomerLinkCandidate, PartRevisionBumpRequest, PartRevisionResponse
 from app.services.audit_service import AuditService
 from app.services.completion_inventory_service import (
     BACKFLUSH_BLOCKING,
@@ -35,9 +37,17 @@ from app.services.completion_inventory_service import (
 from app.services.import_service import ImportFileError, parse_import_file
 from app.services.inventory_combine_service import ACTIVE_PART_STATUS, OBSOLETE_PART_STATUS, part_total_on_hand
 from app.services.material_tie_part_gate import assert_part_type_change_allowed
+from app.services.part_customer_link_service import apply_customer_link, customer_link_candidates
 from app.services.part_number_resolver import find_part_number_conflict, resolve_part_by_number
 from app.services.part_number_service import generate_werco_part_number, normalize_description
 from app.services.part_renumber_service import audit_extra_data, build_renumber_impact, renumber_part
+from app.services.part_revision_service import REQUIRED_AUDIT_DETAIL as REVISION_REQUIRED_AUDIT_DETAIL
+from app.services.part_revision_service import (
+    assert_revision_unchanged,
+    bump_part_revision,
+    list_part_revisions,
+    lock_live_part_or_404,
+)
 
 router = APIRouter()
 
@@ -241,6 +251,7 @@ def _part_to_response(part: Part) -> Optional[PartResponse]:
             is_critical=part.is_critical or False,
             requires_inspection=part.requires_inspection if part.requires_inspection is not None else True,
             inspection_requirements=part.inspection_requirements,
+            customer_id=part.customer_id,
             customer_name=part.customer_name,
             customer_part_number=part.customer_part_number,
             drawing_number=part.drawing_number,
@@ -291,6 +302,7 @@ def list_parts(
     active_only: bool = Query(True, description="Only return active parts"),
     include_bom_components: bool = Query(True, description="Include parts used as active BOM components"),
     include_deleted: bool = Query(False, description="Include soft-deleted parts (admin only)"),
+    customer_id: Optional[int] = Query(None, ge=1, description="Only parts linked to this customer record"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -304,6 +316,8 @@ def list_parts(
     - **part_type**: Filter by type (manufactured, purchased, assembly, raw_material)
     - **active_only**: When true, only returns active parts (default: true)
     - **include_deleted**: Include soft-deleted parts (admin only, default: false)
+    - **customer_id**: Only parts linked to this customer record (``parts.customer_id``). Free-text
+      ``customer_name`` alone does not match; see ``GET /parts/customer-link-candidates``.
 
     Returns parts ordered by part number.
     """
@@ -329,6 +343,11 @@ def list_parts(
 
     if part_type:
         query = query.filter(Part.part_type == part_type)
+
+    if customer_id is not None:
+        # The query is already scoped to ``company_id``, so another company's customer id
+        # simply matches nothing.
+        query = query.filter(Part.customer_id == customer_id)
 
     if not include_bom_components:
         component_part_ids = (
@@ -419,6 +438,10 @@ def create_part(
         data["unit_of_measure"] = str(uom_val.value).strip().lower()
     elif isinstance(uom_val, str):
         data["unit_of_measure"] = uom_val.strip().lower()
+
+    # ``customer_id``: a live customer of this company (404), and the server writes
+    # ``customer_name`` from it (a disagreeing client name is 422). Before the row exists.
+    apply_customer_link(db, company_id, data)
 
     part = Part(**data, created_by=current_user.id)
     part.company_id = company_id
@@ -541,6 +564,27 @@ async def import_parts_csv(
         )
 
     return await run_in_threadpool(_run_import)
+
+
+@router.get(
+    "/customer-link-candidates",
+    response_model=List[PartCustomerLinkCandidate],
+    summary="Propose customer-record links for parts with free-text customer names",
+)
+def list_customer_link_candidates(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Unlinked parts whose free-text ``customer_name`` exactly matches a customer's name or code.
+
+    A one-off report for linking pre-139 parts to their customer records: every live part of
+    the active company with no ``customer_id`` whose ``customer_name`` equals a live customer's
+    ``name`` or ``code``, ignoring case and surrounding whitespace. ``matched_on`` says which.
+    Pure read: nothing is linked. Link a row with ``PUT /parts/{part_id}`` and ``customer_id``,
+    which is audited like any other part edit.
+    """
+    return customer_link_candidates(db, company_id)
 
 
 @router.get("/generate-number", summary="Generate Werco part number for raw material or hardware")
@@ -680,6 +724,12 @@ def update_part(
     old_values = {c.key: getattr(part, c.key) for c in part.__table__.columns}
 
     update_data = part_in.model_dump(exclude_unset=True)
+    # BEFORE the first setattr, like every gate below: a CHANGED revision is 409 (the revision
+    # moves only through ``POST /parts/{id}/revision``); an unchanged one is dropped from the
+    # payload, so this handler never writes ``parts.revision``. Then the customer link: a live
+    # same-company customer (404), with ``customer_name`` written from it (422 on a mismatch).
+    assert_revision_unchanged(part, update_data)
+    apply_customer_link(db, company_id, update_data, part=part)
     # BEFORE the first setattr: a refusal must leave the row untouched, and the readiness
     # check reads the part it is judging.
     #
@@ -944,28 +994,96 @@ def get_part_backflush_readiness(
     )
 
 
-@router.post("/{part_id}/revision")
+@router.post("/{part_id}/revision", response_model=PartResponse)
 def create_new_revision(
     part_id: int,
-    new_revision: str,
+    request: Request,
+    payload: Optional[PartRevisionBumpRequest] = Body(None),
+    new_revision: Optional[str] = Query(
+        None,
+        deprecated=True,
+        description="Deprecated: send new_revision in the JSON body. Accepted only when there is no body.",
+    ),
+    reason: Optional[str] = Query(
+        None,
+        deprecated=True,
+        description="Deprecated: send reason in the JSON body. Required with the new_revision query parameter.",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
     company_id: int = Depends(get_current_company_id),
 ):
-    """Create a new revision of a part (for AS9100D revision control)"""
-    part = db.query(Part).filter(Part.id == part_id, Part.company_id == company_id).first()
-    if not part:
-        raise HTTPException(status_code=404, detail="Part not found")
+    """Move a part to a new revision, with a required reason (AS9100D revision control).
 
-    old_revision = part.revision
-    part.revision = new_revision
-    db.commit()
+    **Required roles**: Admin or Manager. This is the ONLY way to change a part's revision:
+    ``PUT /parts/{part_id}`` and ``PUT /materials/{material_id}`` refuse a changed revision 409.
 
-    return {
-        "message": f"Part revision updated from {old_revision} to {new_revision}",
-        "part_number": part.part_number,
-        "new_revision": new_revision,
-    }
+    Body: ``{new_revision, reason, source_document_id?, eco_id?}``. ``new_revision`` is upper-cased
+    and must be 1-5 letters or digits (422). ``reason`` is required (422 without it).
+    ``source_document_id`` (the customer drawing at this revision) and ``eco_id`` must belong to
+    the active company (404; a document above your access level is 404 too).
+
+    The deprecated query form ``?new_revision=X`` still works when there is no body, but it also
+    needs ``reason`` -- a call that sends only ``new_revision`` answers 422 naming the missing
+    reason.
+
+    Refused **409**: the part is already at that revision, or has been at it before (a label is
+    never reused). **404**: no such live part in your company (restore a deleted part first).
+
+    The first change of a part with no recorded history also records its current revision as a
+    baseline row. Every change appends an immutable row to ``GET /parts/{part_id}/revisions`` and
+    a required audit row; if the audit row cannot be saved nothing changes (503).
+
+    **Returns**: the updated part.
+    """
+    if payload is not None:
+        if new_revision is not None and new_revision.strip().upper() != payload.new_revision.strip().upper():
+            raise HTTPException(
+                status_code=422,
+                detail="new_revision is in both the body and the query string with different values; send the body only",
+            )
+        target, why = payload.new_revision, payload.reason
+        source_document_id, eco_id = payload.source_document_id, payload.eco_id
+    else:
+        if new_revision is None:
+            raise HTTPException(status_code=422, detail="new_revision is required (send {new_revision, reason})")
+        target, why = new_revision, reason
+        source_document_id, eco_id = None, None
+
+    part = lock_live_part_or_404(db, company_id, part_id)
+    audit = AuditService(db, current_user, request)
+    with required_audit(db, REVISION_REQUIRED_AUDIT_DETAIL):
+        bump_part_revision(
+            db,
+            part,
+            target,
+            why or "",
+            current_user,
+            company_id=company_id,
+            audit=audit,
+            source_document_id=source_document_id,
+            eco_id=eco_id,
+        )
+        db.commit()
+    db.refresh(part)
+    return part
+
+
+@router.get("/{part_id}/revisions", response_model=List[PartRevisionResponse])
+def list_part_revision_history(
+    part_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """A part's revision history, newest first. Pure read.
+
+    One row per revision the part has been at, with the reason, who changed it, and the
+    drawing / ECO it named. A part whose revision has never been changed through
+    ``POST /parts/{part_id}/revision`` has no rows yet (history starts at the first change,
+    which also records the revision the part carried before it as a baseline row).
+    """
+    return list_part_revisions(db, company_id, part_id)
 
 
 def _live_part_or_404(db: Session, company_id: int, part_id: int) -> Part:

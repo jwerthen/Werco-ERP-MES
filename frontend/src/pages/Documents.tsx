@@ -64,6 +64,9 @@ interface DocumentType {
 
 const typeIcons: Record<string, string> = {
   drawing: '📐',
+  // CAD / DXF source (label comes from /documents/types/list). Never the floor's drawing:
+  // the shop-floor pick stays DRAWING-only because the kiosk renders PDFs only.
+  cad: '🧊',
   specification: '📋',
   work_instruction: '📝',
   inspection_plan: '🔍',

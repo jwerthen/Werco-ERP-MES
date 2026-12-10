@@ -175,6 +175,8 @@ export interface Part {
   is_active: boolean;
   status: string;
   customer_name?: string;
+  /** Linked customer record (null/absent = unlinked; customer_name may still carry free text). */
+  customer_id?: number | null;
   customer_part_number?: string;
   drawing_number?: string;
   created_at: string;
@@ -3533,4 +3535,27 @@ export interface PartActivationResult {
   is_active: boolean;
   status: string;
   no_op: boolean;
+}
+
+/** One row of a part's append-only revision history (GET /parts/{id}/revisions, newest first). */
+export interface PartRevisionHistoryEntry {
+  id: number;
+  part_id: number;
+  revision: string;
+  previous_revision: string | null;
+  reason: string;
+  effective_at: string;
+  source_document_id?: number | null;
+  eco_id?: number | null;
+  created_by?: number | null;
+  created_by_name?: string | null;
+  created_at?: string;
+}
+
+/** Body of POST /parts/{id}/revision. `reason` is required (422 without it). */
+export interface PartRevisionBumpRequest {
+  new_revision: string;
+  reason: string;
+  source_document_id?: number;
+  eco_id?: number;
 }

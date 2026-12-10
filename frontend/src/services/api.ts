@@ -68,6 +68,8 @@ import {
   Company,
   FloorPinPolicyResponse,
   Part,
+  PartRevisionBumpRequest,
+  PartRevisionHistoryEntry,
   PartRenumberImpact,
   PartRenumberResult,
   WorkCenter,
@@ -1147,6 +1149,22 @@ class ApiService {
 
   async updatePart(id: number, data: PartUpdate): Promise<Part> {
     const response = await this.api.put<Part>(`/parts/${id}`, data);
+    return response.data;
+  }
+
+  /**
+   * The one door that changes a part's revision (ADMIN/MANAGER). Writes an append-only
+   * history row and a required audit row; a same-value or already-used label is 409, a
+   * missing reason 422. `PUT /parts/{id}` refuses a changed revision (409).
+   */
+  async bumpPartRevision(id: number, data: PartRevisionBumpRequest): Promise<Part> {
+    const response = await this.api.post<Part>(`/parts/${id}/revision`, data);
+    return response.data;
+  }
+
+  /** A part's revision history, newest first. Pure read. */
+  async getPartRevisions(id: number): Promise<PartRevisionHistoryEntry[]> {
+    const response = await this.api.get<PartRevisionHistoryEntry[]>(`/parts/${id}/revisions`);
     return response.data;
   }
 

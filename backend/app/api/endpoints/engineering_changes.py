@@ -197,12 +197,22 @@ class DashboardResponse(BaseModel):
 # ============== Helper Functions ==============
 
 
-def generate_eco_number(db: Session) -> str:
+def generate_eco_number(db: Session, company_id: int) -> str:
+    """Next ``ECO-YYYYMMDD-NNN`` for THIS company.
+
+    Scoped to ``company_id`` (invariant 1). Migration 139 made ``eco_number`` unique per
+    company (``uq_engineering_change_orders_company_eco_number``) rather than globally, so the
+    sequence is per company too: an unscoped probe read another tenant's numbers, and would
+    both disclose their daily ECO volume and skip numbers this company never used.
+    """
     today = datetime.now().strftime("%Y%m%d")
     prefix = f"ECO-{today}-"
     last = (
         db.query(EngineeringChangeOrder)
-        .filter(EngineeringChangeOrder.eco_number.like(f"{prefix}%"))
+        .filter(
+            EngineeringChangeOrder.company_id == company_id,
+            EngineeringChangeOrder.eco_number.like(f"{prefix}%"),
+        )
         .order_by(EngineeringChangeOrder.eco_number.desc())
         .first()
     )
@@ -491,7 +501,7 @@ def create_eco(
     data = eco_in.model_dump(exclude={"affected_parts", "affected_work_orders", "affected_documents"})
 
     eco = EngineeringChangeOrder(
-        eco_number=generate_eco_number(db),
+        eco_number=generate_eco_number(db, company_id),
         **data,
         requested_by=current_user.id,
         affected_parts=json.dumps(eco_in.affected_parts) if eco_in.affected_parts else None,

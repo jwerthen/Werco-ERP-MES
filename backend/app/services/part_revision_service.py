@@ -1,0 +1,281 @@
+"""Changing a part's revision: the one audited door, with an append-only history (migration 139).
+
+``parts.revision`` is the part's CURRENT revision label. After a part is created, the ONLY code that
+writes it is :func:`bump_part_revision`, reached from ``POST /parts/{id}/revision``
+(ADMIN / MANAGER). The two generic edit doors that write the same ``parts`` rows --
+``PUT /parts/{id}`` and ``PUT /materials/{id}`` -- refuse a CHANGED revision **409** through
+:func:`assert_revision_unchanged`, before their first ``setattr``. An UNCHANGED revision passes:
+the edit forms send ``revision`` on every save, and that must not start failing.
+
+A bump:
+
+* refuses a label that is not 1-5 letters or digits (422 -- the shared ``Revision`` pattern),
+  a label equal to the current one (409), and a label the part has already been at (409);
+* on the first bump of a part with no history, writes a SEED row for the revision it already
+  carried (``previous_revision`` NULL, reason ``BASELINE_REASON``) before the bump row, so a
+  history always starts from a known value. Forward-only: nothing is ever backfilled;
+* writes the history row and the ``parts.revision`` change;
+* writes a REQUIRED audit row (``AuditService.log_required``) in the same transaction. The router
+  wraps the call in ``app.api.audit_guard.required_audit``, so a failed audit write rolls the whole
+  bump back and answers 503.
+
+Nothing here commits. The history rows are immutable (see ``app.models.part_revision``).
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from app.db.tenant_filter import tenant_query
+from app.models.engineering_change import EngineeringChangeOrder
+from app.models.part import Part
+from app.models.part_revision import BASELINE_REASON, PartRevision
+from app.models.user import User
+from app.schemas.part_revision import REASON_MAX_LENGTH, PartRevisionResponse
+from app.services.audit_service import AuditService
+from app.services.document_access import visible_document_or_404
+
+# The shared ``Revision`` annotated type (``app.core.validation``): 1-5 letters or digits.
+REVISION_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9]{1,5}$")
+
+PART_NOT_FOUND_DETAIL = "Part not found"
+USE_REVISION_DOOR_DETAIL = (
+    "A part's revision is changed only through POST /parts/{id}/revision, which records a reason and the "
+    "revision history. Use New revision on the part page."
+)
+REQUIRED_AUDIT_DETAIL = "The audit record for this revision change could not be saved; nothing was changed. Retry."
+
+
+def normalize_revision_label(raw: Optional[str]) -> str:
+    """``raw`` stripped and upper-cased, or **422** when it is not 1-5 letters or digits."""
+    label = (raw or "").strip().upper()
+    if not REVISION_LABEL_PATTERN.match(label):
+        raise HTTPException(status_code=422, detail="new_revision must be 1-5 letters or digits (for example B or 02)")
+    return label
+
+
+def normalize_reason(raw: Optional[str]) -> str:
+    """``raw`` stripped, or **422** naming the missing reason."""
+    reason = (raw or "").strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="reason is required: say why the part's revision changes (reason)")
+    if len(reason) > REASON_MAX_LENGTH:
+        raise HTTPException(status_code=422, detail=f"reason must be {REASON_MAX_LENGTH} characters or fewer")
+    return reason
+
+
+def _same_label(left: Optional[str], right: Optional[str]) -> bool:
+    return (left or "").strip().upper() == (right or "").strip().upper()
+
+
+def assert_revision_unchanged(part: Part, update_data: Dict[str, Any]) -> None:
+    """The ``PUT /parts/{id}`` and ``PUT /materials/{id}`` half of "one door for revisions".
+
+    Call BEFORE the first ``setattr``. Mutates ``update_data``:
+
+    * a ``revision`` equal to the stored one (case-insensitively) is DROPPED, so the generic
+      ``setattr`` loop cannot rewrite even its case -- this function's callers are then provably
+      not writers of ``parts.revision``;
+    * an explicit ``null`` is dropped too (the column is never cleared by an edit form);
+    * anything else is refused **409**, writing nothing.
+    """
+    if "revision" not in update_data:
+        return
+    sent = update_data["revision"]
+    if sent is None or _same_label(sent, part.revision):
+        update_data.pop("revision")
+        return
+    raise HTTPException(status_code=409, detail=USE_REVISION_DOOR_DETAIL)
+
+
+def lock_live_part_or_404(db: Session, company_id: int, part_id: int) -> Part:
+    """The active company's NON-deleted part ``part_id``, row-locked for the bump, else **404**.
+
+    A tombstoned part is not revised (invariant 3: a deleted record is not selected into new
+    work); restore it first. The lock serializes concurrent bumps of one part on Postgres, so the
+    lazily written seed row and the ``previous_revision`` each bump records cannot race; SQLite
+    ignores ``FOR UPDATE`` and the unique constraint is the backstop there.
+    """
+    part = (
+        tenant_query(db, Part, company_id)
+        .filter(Part.id == part_id, Part.is_deleted == False)  # noqa: E712
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if part is None:
+        raise HTTPException(status_code=404, detail=PART_NOT_FOUND_DETAIL)
+    return part
+
+
+def _history_labels(db: Session, company_id: int, part_id: int) -> List[str]:
+    rows = (
+        db.query(PartRevision.revision)
+        .filter(PartRevision.company_id == company_id, PartRevision.part_id == part_id)
+        .all()
+    )
+    return [label for (label,) in rows]
+
+
+def _validated_eco_id(db: Session, company_id: int, eco_id: Optional[int]) -> Optional[int]:
+    if eco_id is None:
+        return None
+    eco = tenant_query(db, EngineeringChangeOrder, company_id).filter(EngineeringChangeOrder.id == eco_id).first()
+    if eco is None:
+        raise HTTPException(status_code=404, detail="Engineering change order not found")
+    return eco.id
+
+
+def bump_part_revision(
+    db: Session,
+    part: Part,
+    new_revision: str,
+    reason: str,
+    actor: User,
+    *,
+    company_id: int,
+    audit: AuditService,
+    source_document_id: Optional[int] = None,
+    eco_id: Optional[int] = None,
+) -> PartRevision:
+    """Move ``part`` to ``new_revision``. THE only writer of ``parts.revision`` after create.
+
+    ``part`` must already be the active company's live part (``lock_live_part_or_404``). Raises
+    ``HTTPException`` (422 / 404 / 409) before any write, and ``AuditWriteError`` when the required
+    audit row cannot be written -- the caller rolls back (``required_audit``). Flushes; never
+    commits. Returns the new history row.
+    """
+    label = normalize_revision_label(new_revision)
+    reason_text = normalize_reason(reason)
+    current = (part.revision or "").strip()
+
+    if _same_label(label, current):
+        raise HTTPException(status_code=409, detail=f"Part {part.part_number} is already at revision {current}")
+
+    history = _history_labels(db, company_id, part.id)
+    if any(_same_label(label, used) for used in history):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Part {part.part_number} has already been at revision {label}; a revision label is never reused. "
+                "Choose a new label."
+            ),
+        )
+
+    # Referenced records: same company, and a drawing the caller may open -- the same 404 for
+    # "missing", "another company's" and "above your access", so nothing about it leaks.
+    document_id: Optional[int] = None
+    if source_document_id is not None:
+        document_id = visible_document_or_404(db, company_id, actor, source_document_id).id
+    linked_eco_id = _validated_eco_id(db, company_id, eco_id)
+
+    now = datetime.utcnow()
+    seeded = False
+    if not history:
+        # Lazy baseline: the revision the part already carried, so the history starts from a
+        # known value. ``current`` may be blank on a legacy row; the column default is 'A'.
+        db.add(
+            PartRevision(
+                company_id=company_id,
+                part_id=part.id,
+                revision=current or "A",
+                previous_revision=None,
+                effective_at=now,
+                reason=BASELINE_REASON,
+                created_by=actor.id,
+                created_at=now,
+            )
+        )
+        seeded = True
+
+    row = PartRevision(
+        company_id=company_id,
+        part_id=part.id,
+        revision=label,
+        previous_revision=current or "A",
+        effective_at=now,
+        reason=reason_text,
+        source_document_id=document_id,
+        eco_id=linked_eco_id,
+        created_by=actor.id,
+        created_at=now,
+    )
+    db.add(row)
+    part.revision = label
+    db.flush()
+
+    audit.log_required(
+        AuditService.ACTIONS["UPDATE"],
+        "part",
+        resource_id=part.id,
+        resource_identifier=part.part_number,
+        description=f"Part {part.part_number} revision changed from {current or 'A'} to {label}: {reason_text}",
+        old_values={"revision": current or None},
+        new_values={"revision": label},
+        extra_data={
+            "event": "part_revision_bump",
+            "reason": reason_text,
+            "part_revision_id": row.id,
+            "baseline_seeded": seeded,
+            "source_document_id": document_id,
+            "eco_id": linked_eco_id,
+        },
+        company_id=company_id,
+    )
+    return row
+
+
+def list_part_revisions(db: Session, company_id: int, part_id: int) -> List[PartRevisionResponse]:
+    """A part's history, newest first (``effective_at``, then insertion order). Pure read.
+
+    Resolves a SOFT-DELETED part too, deliberately: the history is a record, not a selection
+    (invariant 3's records-vs-selection line), and ``GET /parts/{id}`` resolves it as well. The
+    bump door is the half that refuses a tombstoned part. 404 for another company's part.
+    """
+    part = tenant_query(db, Part, company_id).filter(Part.id == part_id).first()
+    if part is None:
+        raise HTTPException(status_code=404, detail=PART_NOT_FOUND_DETAIL)
+    rows: List[Tuple[PartRevision, Optional[str], Optional[str]]] = (
+        db.query(PartRevision, User.first_name, User.last_name)
+        .outerjoin(User, User.id == PartRevision.created_by)
+        .filter(PartRevision.company_id == company_id, PartRevision.part_id == part.id)
+        .order_by(PartRevision.effective_at.desc(), PartRevision.id.desc())
+        .all()
+    )
+    result: List[PartRevisionResponse] = []
+    for revision, first_name, last_name in rows:
+        name = " ".join(piece for piece in (first_name, last_name) if piece) or None
+        result.append(
+            PartRevisionResponse(
+                id=revision.id,
+                part_id=revision.part_id,
+                revision=revision.revision,
+                previous_revision=revision.previous_revision,
+                reason=revision.reason,
+                effective_at=revision.effective_at,
+                source_document_id=revision.source_document_id,
+                eco_id=revision.eco_id,
+                created_by=revision.created_by,
+                created_by_name=name,
+                created_at=revision.created_at,
+            )
+        )
+    return result
+
+
+__all__ = [
+    "BASELINE_REASON",
+    "REQUIRED_AUDIT_DETAIL",
+    "USE_REVISION_DOOR_DETAIL",
+    "assert_revision_unchanged",
+    "bump_part_revision",
+    "list_part_revisions",
+    "lock_live_part_or_404",
+    "normalize_reason",
+    "normalize_revision_label",
+]

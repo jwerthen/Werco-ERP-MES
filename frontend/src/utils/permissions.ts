@@ -27,6 +27,10 @@ export type Permission =
   // controlled change, so it sits with revision/delete rather than with editing a
   // description. Mirrors require_role([ADMIN, MANAGER]) on POST /parts/{id}/renumber.
   | 'parts:renumber'
+  // Changing a part's revision (POST /parts/{id}/revision, with a required reason and
+  // append-only history). Mirrors require_role([ADMIN, MANAGER]) on that route; PUT
+  // /parts/{id} refuses a changed revision, so parts:edit (supervisor) cannot do it.
+  | 'parts:revise'
   | 'parts:delete'
   // BOMs
   | 'boms:view'
@@ -119,6 +123,7 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'parts:edit',
     'parts:delete',
     'parts:renumber',
+    'parts:revise',
     'boms:view',
     'boms:create',
     'boms:edit',
@@ -173,6 +178,7 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'parts:edit',
     'parts:delete',
     'parts:renumber',
+    'parts:revise',
     'boms:view',
     'boms:create',
     'boms:edit',
@@ -226,6 +232,7 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'parts:create',
     'parts:edit',
     'parts:renumber',
+    'parts:revise',
     'boms:view',
     'boms:create',
     'boms:edit',

@@ -3,6 +3,18 @@
 export type LineType = 'component' | 'hardware' | 'consumable' | 'reference';
 export type ItemType = 'make' | 'buy' | 'phantom';
 export type BOMStatus = 'draft' | 'released' | 'obsolete';
+/**
+ * Where a BOM line's part comes from. Mirrors the backend CHECK on `bom_items.sourcing`.
+ * `outsourced` = bought finished (requires item_type `buy`); `customer_supplied` must agree
+ * with the component part's `customer_supplied` flag — the server refuses a mismatch (422).
+ */
+export type BOMSourcing = 'in_house' | 'outsourced' | 'customer_supplied';
+
+export const BOM_SOURCING_LABELS: Record<BOMSourcing, string> = {
+  in_house: 'In-house',
+  outsourced: 'Outsourced',
+  customer_supplied: 'Customer-supplied',
+};
 
 export interface BOMItemPart {
   id: number;
@@ -23,6 +35,10 @@ export interface BOMItem {
   line_type: LineType;
   unit_of_measure: string;
   find_number?: string;
+  /** Display-only grouping: the parent find # a splice piece belongs to ('27' for 27-1..27-4). */
+  splice_group?: string | null;
+  /** Absent on responses from an API that predates the field; read as `in_house`. */
+  sourcing?: BOMSourcing;
   reference_designator?: string;
   notes?: string;
   torque_spec?: string;
@@ -139,6 +155,10 @@ export interface ImportItem {
   reference_designator?: string;
   find_number?: string;
   notes?: string;
+  /** Optional; omitted = the server default `in_house`. */
+  sourcing?: BOMSourcing;
+  /** Optional; must equal the find # prefix before the first `-` (server-validated). */
+  splice_group?: string;
 }
 
 export interface ImportPreview {

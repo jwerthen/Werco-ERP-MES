@@ -3,7 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import Column, Date, DateTime
 from sqlalchemy import Enum as SQLEnum
-from sqlalchemy import Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -42,9 +42,15 @@ class EngineeringChangeOrder(Base, TenantMixin):
     """Engineering Change Order (ECO/ECN) for AS9100D compliance"""
 
     __tablename__ = "engineering_change_orders"
+    __table_args__ = (
+        # Lock-step with migration 139: ECO numbers are minted PER COMPANY
+        # (``ECO-YYYYMMDD-NNN``), so the key is unique per company, never globally (the
+        # 115 / 116 shape). ``index=True`` on the column keeps a plain lookup index.
+        UniqueConstraint("company_id", "eco_number", name="uq_engineering_change_orders_company_eco_number"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    eco_number = Column(String(50), unique=True, index=True, nullable=False)
+    eco_number = Column(String(50), index=True, nullable=False)
 
     # Core fields
     title = Column(String(255), nullable=False)

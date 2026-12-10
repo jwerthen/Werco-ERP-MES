@@ -23,6 +23,12 @@ class BOMImportItem(BaseModel):
     reference_designator: Optional[str] = None
     find_number: Optional[str] = None
     notes: Optional[str] = None
+    # Optional columns (migration 139). Free text on purpose: a spreadsheet spelling
+    # ("Customer Supplied") is normalized on commit, and an unknown value is refused 422 by
+    # line rather than defaulted. Omitted / blank = the component's default (see
+    # ``services/bom_line_sourcing``).
+    sourcing: Optional[str] = None
+    splice_group: Optional[str] = None
 
 
 class BOMImportPreviewResponse(BaseModel):

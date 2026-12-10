@@ -51,6 +51,8 @@ export interface PartCreate {
   is_critical?: boolean;
   requires_inspection?: boolean;
   customer_name?: string;
+  /** Links the part to a live, same-company customer; the server then writes customer_name from it. */
+  customer_id?: number;
   customer_part_number?: string;
   drawing_number?: string;
   // No `customer_supplied`: the server's PartCreate does not carry it and silently drops
@@ -60,6 +62,10 @@ export interface PartCreate {
 export interface PartUpdate {
   name?: string;
   description?: string;
+  /**
+   * Must equal the stored revision: a different value is 409 — revisions change only
+   * through POST /parts/{id}/revision (api.bumpPartRevision), which records a reason.
+   */
   revision?: string;
   part_type?: PartType | string;
   unit_of_measure?: string;
@@ -75,6 +81,11 @@ export interface PartUpdate {
   // No `is_active` / `status`: the server's PartUpdate does not carry them. Retiring or
   // re-activating a part is POST /parts/{id}/deactivate | /activate (PartActivationDialog).
   customer_name?: string;
+  /**
+   * Link to a live, same-company customer (404 otherwise). When set, the server writes
+   * customer_name from the record, and a disagreeing customer_name in the same body is a 422.
+   */
+  customer_id?: number | null;
   customer_part_number?: string;
   drawing_number?: string;
   version?: number; // For optimistic locking

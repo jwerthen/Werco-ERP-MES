@@ -20,7 +20,15 @@ import { formatCentralDate } from '../utils/centralTime';
 
 // ── Types ────────────────────────────────────────────────────────
 
-type ECOType = 'design' | 'process' | 'material' | 'documentation' | 'other';
+// Must match backend app/models/engineering_change.py::ECOType exactly — any other value 422s.
+type ECOType =
+  | 'design_change'
+  | 'process_change'
+  | 'material_change'
+  | 'documentation'
+  | 'supplier_change'
+  | 'cost_reduction'
+  | 'quality_improvement';
 type ECOPriority = 'low' | 'medium' | 'high' | 'critical';
 type ECOStatus =
   | 'draft'
@@ -126,19 +134,24 @@ interface ECOCreateForm {
 // ── Helpers ──────────────────────────────────────────────────────
 
 const typeBadge: Record<ECOType, string> = {
-  design: 'bg-blue-500/20 text-blue-300',
-  process: 'bg-purple-500/20 text-purple-300',
-  material: 'bg-amber-500/20 text-amber-300',
+  design_change: 'bg-blue-500/20 text-blue-300',
+  process_change: 'bg-purple-500/20 text-purple-300',
+  material_change: 'bg-amber-500/20 text-amber-300',
   documentation: 'bg-slate-800 text-slate-100',
-  other: 'bg-slate-800/50 text-slate-100',
+  supplier_change: 'bg-teal-500/20 text-teal-300',
+  cost_reduction: 'bg-emerald-500/20 text-emerald-300',
+  quality_improvement: 'bg-rose-500/20 text-rose-300',
 };
-const typeLabel: Record<ECOType, string> = {
-  design: 'Design',
-  process: 'Process',
-  material: 'Material',
+const ECO_TYPE_LABELS: Record<ECOType, string> = {
+  design_change: 'Design Change',
+  process_change: 'Process Change',
+  material_change: 'Material Change',
   documentation: 'Documentation',
-  other: 'Other',
+  supplier_change: 'Supplier Change',
+  cost_reduction: 'Cost Reduction',
+  quality_improvement: 'Quality Improvement',
 };
+const typeLabel = ECO_TYPE_LABELS;
 const priorityBadge: Record<ECOPriority, string> = {
   low: 'bg-slate-800 text-slate-100',
   medium: 'bg-blue-500/20 text-blue-300',
@@ -340,7 +353,7 @@ export default function EngineeringChanges() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createForm, setCreateForm] = useState<ECOCreateForm>({
     title: '',
-    eco_type: 'design',
+    eco_type: 'design_change',
     priority: 'medium',
     description: '',
     reason_for_change: '',
@@ -508,7 +521,7 @@ export default function EngineeringChanges() {
   const openCreateModal = useCallback(() => {
     setCreateForm({
       title: '',
-      eco_type: 'design',
+      eco_type: 'design_change',
       priority: 'medium',
       description: '',
       reason_for_change: '',

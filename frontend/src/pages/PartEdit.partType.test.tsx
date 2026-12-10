@@ -38,6 +38,8 @@ jest.mock('../services/api', () => ({
   default: {
     getPart: jest.fn(),
     updatePart: jest.fn(),
+    // The Customer picker (Unit Change Log PR 1) loads the selectable customers on mount.
+    getCustomerNames: jest.fn(() => Promise.resolve([])),
   },
 }));
 

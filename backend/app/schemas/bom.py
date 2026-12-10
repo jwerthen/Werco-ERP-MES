@@ -4,7 +4,7 @@ from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.time_utils import ensure_utc
-from app.models.bom import BOMItemType, BOMLineType
+from app.models.bom import BOMItemType, BOMLineType, BOMSourcing
 from app.schemas.base import UTCModel
 
 
@@ -45,6 +45,14 @@ class BOMItemBase(UTCModel):
     is_optional: bool = False
     is_alternate: bool = False
     alternate_group: Optional[str] = None
+    # Migration 139. UNSET on input, like ``unit_of_measure``: an omitted sourcing resolves
+    # from the component part on the write path (``services/bom_line_sourcing``:
+    # ``customer_supplied`` when the part is flagged so, else ``in_house``); a stated value is
+    # validated there, never rewritten. ``BOMItemResponse`` re-tightens it on the way out.
+    sourcing: Optional[BOMSourcing] = None
+    # Display grouping for splice pieces on a flat BOM: the parent find # (``'27'`` for
+    # ``27-1``). When set it must equal ``find_number`` up to its first ``-`` (422).
+    splice_group: Optional[str] = Field(default=None, max_length=20)
 
     class Config:
         use_enum_values = True
@@ -72,6 +80,10 @@ class BOMItemUpdate(BaseModel):
     is_optional: Optional[bool] = None
     is_alternate: Optional[bool] = None
     alternate_group: Optional[str] = None
+    # Explicit ``null`` is refused for ``sourcing`` on the write path (the column is NOT NULL);
+    # an explicit ``null`` / blank ``splice_group`` clears it.
+    sourcing: Optional[BOMSourcing] = None
+    splice_group: Optional[str] = Field(default=None, max_length=20)
 
 
 class ComponentPartInfo(BaseModel):
@@ -98,6 +110,9 @@ class BOMItemResponse(BOMItemBase):
     # render a UOM column should not have to handle a null that the write paths cannot
     # produce.
     unit_of_measure: str = "each"
+    # Re-tightened like ``unit_of_measure``: a stored row always has one (NOT NULL, server
+    # default ``in_house``), so a response never carries a null.
+    sourcing: str = BOMSourcing.IN_HOUSE.value
     component_part: Optional[ComponentPartInfo] = None
     # Set only on the three BOM-LINE WRITE responses (add / update / delete), and only when
     # the edited BOM helps state demand for a part armed via ``Part.backflush_components``.
@@ -256,6 +271,8 @@ class BOMFlatItem(BaseModel):
     has_children: bool
     torque_spec: Optional[str] = None
     installation_notes: Optional[str] = None
+    sourcing: str = BOMSourcing.IN_HOUSE.value
+    splice_group: Optional[str] = None
 
 
 class BOMFlattened(BaseModel):

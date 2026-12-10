@@ -209,6 +209,13 @@ class Part(Base, SoftDeleteMixin, TenantMixin):
     is_active_before_delete = Column(Boolean, nullable=True, default=None)
 
     # Customer/Supplier info
+    # The customer this part is built for (migration 139). Nullable, NO backfill: a pre-139 part
+    # carries only the free-text ``customer_name`` until someone links it through the audited
+    # ``PUT``. When it is set, the server writes ``customer_name`` from the live, same-company
+    # customer record, so ``customer_name`` stays the display snapshot. Named FK, no ``ON
+    # DELETE`` (customers are soft-deleted). Lock-step with migration 139: the FK name and the
+    # ``ix_parts_customer_id`` index that ``index=True`` generates.
+    customer_id = Column(Integer, ForeignKey("customers.id", name="fk_parts_customer_id"), nullable=True, index=True)
     customer_name = Column(String(255), nullable=True)
     customer_part_number = Column(String(100))
     # Lineage FK mirrors migration 080 (originally 003; skipped by the

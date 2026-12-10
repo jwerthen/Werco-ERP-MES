@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { ImportPreview, ImportItem, ImportAssembly } from '../../types/engineering';
+import { normalizeSourcingCell } from '../../utils/bomSourcing';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
 import { FormField } from '../ui/FormField';
@@ -24,6 +25,9 @@ const COLUMN_FIELDS = [
   { key: 'unit_of_measure', label: 'UOM' },
   { key: 'item_type', label: 'Item Type' },
   { key: 'line_type', label: 'Line Type' },
+  { key: 'find_number', label: 'Find #' },
+  { key: 'sourcing', label: 'Sourcing' },
+  { key: 'splice_group', label: 'Splice Group' },
 ];
 
 export function BOMImportWizard({ onComplete, onClose }: Props) {
@@ -68,6 +72,9 @@ export function BOMImportWizard({ onComplete, onClose }: Props) {
         unit_of_measure: getVal('unit_of_measure') || undefined,
         item_type: getVal('item_type') || undefined,
         line_type: (getVal('line_type') as any) || undefined,
+        find_number: getVal('find_number') || undefined,
+        sourcing: normalizeSourcingCell(getVal('sourcing')),
+        splice_group: getVal('splice_group') || undefined,
       });
     });
     return items;

@@ -58,6 +58,7 @@ from app.services.storage_service import (
     open_ref_stream,
     ref_exists,
     resolve_upload_dir,
+    resolve_upload_mime_type,
 )
 
 router = APIRouter()
@@ -720,7 +721,7 @@ async def upload_document(
                 file_name=file.filename,
                 file_path=file_path,
                 file_size=len(content),
-                mime_type=file.content_type,
+                mime_type=resolve_upload_mime_type(file.filename, file.content_type),
             )
             # A chain moves together: a revision stored above its history lifts the history.
             lifted = record_document_publication(db, prepared=prepared, document=document, content=content, audit=audit)
@@ -751,7 +752,20 @@ async def upload_document(
 
 @router.get("/types/list")
 def list_document_types(current_user: User = Depends(get_current_user)):
-    return [{"value": t.value, "label": t.value.replace("_", " ").title()} for t in DocumentType]
+    """Every document type as ``{value, label}``.
+
+    ``cad`` (DXF / DWG / STEP source files) is labelled "CAD / DXF". It is never the shop
+    floor's controlled drawing: the floor's drawing pick reads ``drawing`` only, because the
+    kiosk viewer renders PDFs.
+    """
+    return [
+        {"value": t.value, "label": _DOCUMENT_TYPE_LABELS.get(t, t.value.replace("_", " ").title())}
+        for t in DocumentType
+    ]
+
+
+# Labels the generic ``snake_case -> Title Case`` rule gets wrong.
+_DOCUMENT_TYPE_LABELS = {DocumentType.CAD: "CAD / DXF"}
 
 
 @router.get("/access-review", response_model=DocumentAccessReviewResponse)

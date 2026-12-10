@@ -77,6 +77,27 @@ def sanitize_ext(filename: Optional[str]) -> str:
     return ext if _SAFE_EXT_RE.match(ext) else ""
 
 
+# CAD source formats (``DocumentType.CAD``). Browsers send these as ``application/octet-stream``
+# or nothing at all, and ``mimetypes`` knows neither STEP spelling, so the stored type is
+# pinned here rather than trusted from the client: ``model/step`` for STEP, and the
+# long-standing ``image/vnd.*`` vendor types for DXF / DWG.
+CAD_MIME_TYPES: Dict[str, str] = {
+    ".dxf": "image/vnd.dxf",
+    ".dwg": "image/vnd.dwg",
+    ".step": "model/step",
+    ".stp": "model/step",
+}
+
+
+def resolve_upload_mime_type(filename: Optional[str], client_type: Optional[str]) -> Optional[str]:
+    """The ``mime_type`` to store for an uploaded document.
+
+    A CAD extension (``.dxf`` / ``.dwg`` / ``.step`` / ``.stp``) always gets its fixed type;
+    anything else keeps what the client sent, exactly as before.
+    """
+    return CAD_MIME_TYPES.get(sanitize_ext(filename), client_type)
+
+
 def parse_s3_ref(ref: str) -> Tuple[str, str]:
     """Split ``s3://bucket/key`` into ``(bucket, key)``."""
     if not is_s3_ref(ref):

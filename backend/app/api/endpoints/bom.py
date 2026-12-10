@@ -1,6 +1,7 @@
 import logging
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, NoReturn, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
@@ -13,7 +14,7 @@ from app.core.parse_limits import holds_parse_slot
 from app.core.time_utils import to_utc_iso
 from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
 from app.db.database import get_db
-from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType
+from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType, BOMSourcing
 from app.models.part import Part, PartType, UnitOfMeasure, uom_disagrees, uom_label
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
@@ -41,6 +42,15 @@ from app.schemas.bom_import import (
     BOMImportResponse,
 )
 from app.services.audit_service import AuditService
+from app.services.bom_line_sourcing import (
+    assert_customer_supplied_consistent,
+    assert_outsourced_is_buy,
+    assert_splice_group_matches,
+    normalize_sourcing,
+    normalize_splice_group,
+    resolve_line_sourcing,
+    validate_new_line,
+)
 from app.services.completion_inventory_service import (
     armed_parts_affected_by_bom,
     backflush_armed_edit_warning,
@@ -375,6 +385,8 @@ def build_bom_item_response(
         is_optional=item.is_optional if item.is_optional is not None else False,
         is_alternate=item.is_alternate if item.is_alternate is not None else False,
         alternate_group=item.alternate_group,
+        sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
+        splice_group=item.splice_group,
         component_part=component_info,
         backflush_armed_warning=backflush_armed_warning,
         created_at=item.created_at,
@@ -633,6 +645,20 @@ def _reject_deleted_part(db: Session, part_number: str) -> NoReturn:
     )
 
 
+@contextmanager
+def _rollback_on_refusal(db: Session) -> Iterator[None]:
+    """Roll back anything already staged when a line refusal is raised inside a multi-line write.
+
+    The importers and ``create_bom`` flush the header (and earlier lines) before a later line
+    is validated; like ``_reject_deleted_part``, a refused line must leave nothing staged.
+    """
+    try:
+        yield
+    except HTTPException:
+        db.rollback()
+        raise
+
+
 def _existing_bom_conflict_detail(
     part_number: Optional[str], *, bom_is_deleted: bool, bom_is_active: bool, retry: str
 ) -> str:
@@ -831,6 +857,8 @@ def _build_preview(extracted: Dict[str, Any]) -> Tuple[BOMImportAssembly, List[B
                 reference_designator=item.get("reference_designator"),
                 find_number=item.get("find_number"),
                 notes=item.get("notes"),
+                sourcing=item.get("sourcing"),
+                splice_group=item.get("splice_group"),
             )
         )
 
@@ -960,6 +988,12 @@ def _suggest_mapping(columns: List[str]) -> Dict[str, Optional[int]]:
         "unit_of_measure": ["uom", "unit", "unitofmeasure", "units"],
         "item_type": ["itemtype", "makebuy", "make/buy", "mb"],
         "line_type": ["linetype", "type", "componenttype", "category"],
+        # Optional columns (migration 139); absent = the defaults.
+        # ``_normalize_header`` strips punctuation, so "Find #" arrives as "find": a "find#" key
+        # could never match. "find" is a substring of the longer spellings, so it covers them too.
+        "find_number": ["find"],
+        "sourcing": ["sourcing"],
+        "splice_group": ["splicegroup", "splice"],
     }
     normalized = [_normalize_header(c) for c in columns]
     mapping: Dict[str, Optional[int]] = {k: None for k in synonyms.keys()}
@@ -1015,6 +1049,10 @@ def _items_from_table(
                 unit_of_measure=_normalize_uom(uom),
                 item_type=item_type,
                 line_type=line_type,
+                find_number=get_val("find_number") or None,
+                # Passed through as written; normalized and validated on commit.
+                sourcing=get_val("sourcing") or None,
+                splice_group=get_val("splice_group") or None,
             )
         )
     return items
@@ -1148,6 +1186,22 @@ def _create_from_import_payload(
             created_parts += 1
         component_part_numbers.append(component_part.part_number)
 
+        # Optional sourcing / splice-group columns (migration 139): a missing or blank cell
+        # takes the default, a stated one is validated and refused 422 by line -- the whole
+        # import rolls back, as for any other refusal here.
+        line_label = f"Line {item_number}"
+        with _rollback_on_refusal(db):
+            line_sourcing = resolve_line_sourcing(item.sourcing, component_part, line_label=line_label)
+            line_splice_group = normalize_splice_group(item.splice_group, line_label=line_label)
+            validate_new_line(
+                sourcing=line_sourcing,
+                item_type=item_type,
+                splice_group=line_splice_group,
+                find_number=item.find_number,
+                component=component_part,
+                line_label=line_label,
+            )
+
         quantity = float(item.quantity or 1)
         bom_item = BOMItem(
             bom_id=bom.id,
@@ -1162,6 +1216,8 @@ def _create_from_import_payload(
             reference_designator=item.reference_designator,
             find_number=item.find_number,
             notes=item.notes,
+            sourcing=line_sourcing,
+            splice_group=line_splice_group,
             company_id=company_id,
         )
         db.add(bom_item)
@@ -1522,6 +1578,20 @@ async def import_bom_or_part(
                 created_parts += 1
             component_part_numbers.append(component_part.part_number)
 
+            # Same optional sourcing / splice-group handling as the review-commit importer.
+            line_label = f"Line {item_number}"
+            with _rollback_on_refusal(db):
+                line_sourcing = resolve_line_sourcing(item.get("sourcing"), component_part, line_label=line_label)
+                line_splice_group = normalize_splice_group(item.get("splice_group"), line_label=line_label)
+                validate_new_line(
+                    sourcing=line_sourcing,
+                    item_type=item_type,
+                    splice_group=line_splice_group,
+                    find_number=item.get("find_number"),
+                    component=component_part,
+                    line_label=line_label,
+                )
+
             quantity = float(item.get("quantity") or 1)
             bom_item = BOMItem(
                 bom_id=bom.id,
@@ -1536,6 +1606,8 @@ async def import_bom_or_part(
                 reference_designator=item.get("reference_designator"),
                 find_number=item.get("find_number"),
                 notes=item.get("notes"),
+                sourcing=line_sourcing,
+                splice_group=line_splice_group,
                 company_id=company_id,
             )
             db.add(bom_item)
@@ -1696,6 +1768,8 @@ def list_boms(
                             is_optional=item.is_optional if item.is_optional is not None else False,
                             is_alternate=item.is_alternate if item.is_alternate is not None else False,
                             alternate_group=item.alternate_group,
+                            sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
+                            splice_group=item.splice_group,
                             component_part=component_info,
                             created_at=item.created_at,
                             updated_at=item.updated_at,
@@ -1807,6 +1881,18 @@ def create_bom(
         # column default fires up to SQLAlchemy's insert-time treatment of it.
         line_values = item_data.model_dump()
         line_values["unit_of_measure"] = _resolve_line_uom(line_values.get("unit_of_measure"), component)
+        # Sourcing + splice group (migration 139): resolved and validated BEFORE the splat,
+        # through the one rule set every BOM-line write path shares.
+        with _rollback_on_refusal(db):
+            line_values["sourcing"] = resolve_line_sourcing(line_values.get("sourcing"), component)
+            line_values["splice_group"] = normalize_splice_group(line_values.get("splice_group"))
+            validate_new_line(
+                sourcing=line_values["sourcing"],
+                item_type=line_values.get("item_type"),
+                splice_group=line_values["splice_group"],
+                find_number=line_values.get("find_number"),
+                component=component,
+            )
 
         item = BOMItem(bom_id=bom.id, company_id=company_id, **line_values)
         db.add(item)
@@ -2589,6 +2675,17 @@ def add_bom_item(
         # the component part's rather than the literal "each" the schema used to supply.
         item_data['unit_of_measure'] = _resolve_line_uom(item_data.get('unit_of_measure'), component)
 
+        # Sourcing + splice group (migration 139) -- the shared rule set, before the insert.
+        item_data['sourcing'] = resolve_line_sourcing(item_data.get('sourcing'), component)
+        item_data['splice_group'] = normalize_splice_group(item_data.get('splice_group'))
+        validate_new_line(
+            sourcing=item_data['sourcing'],
+            item_type=item_data.get('item_type'),
+            splice_group=item_data['splice_group'],
+            find_number=item_data.get('find_number'),
+            component=component,
+        )
+
         item = BOMItem(bom_id=bom_id, company_id=company_id, **item_data)
         db.add(item)
         db.flush()  # assigns item.id for the audit row below
@@ -2639,6 +2736,8 @@ def add_bom_item(
             is_optional=item.is_optional or False,
             is_alternate=item.is_alternate or False,
             alternate_group=item.alternate_group,
+            sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
+            splice_group=item.splice_group,
             component_part=component_info,
             backflush_armed_warning=warning,
             created_at=item.created_at,
@@ -2649,6 +2748,48 @@ def add_bom_item(
     except Exception:
         logger.exception("Error adding BOM item to BOM %s", bom_id)
         raise HTTPException(status_code=500, detail="Error adding BOM item")
+
+
+def _apply_sourcing_update(item: BOMItem, update_data: Dict[str, Any], component: Optional[Part]) -> None:
+    """Normalize and validate the sourcing / splice-group half of a line update, in place.
+
+    Raises before the caller's first ``setattr``. A rule is checked only when the update
+    CHANGES a field it reads, so restating an existing line -- the BOM item editor sends its
+    whole form, and every pre-139 line reads ``in_house`` even when its component has since
+    been flagged customer-supplied -- never starts refusing an unrelated edit. No existing row
+    is rewritten.
+    """
+    if "sourcing" in update_data:
+        stated = normalize_sourcing(update_data["sourcing"])
+        if stated is None:
+            raise HTTPException(
+                status_code=422,
+                detail="sourcing cannot be cleared; use one of customer_supplied, in_house, outsourced.",
+            )
+        update_data["sourcing"] = stated
+    if "splice_group" in update_data:
+        update_data["splice_group"] = normalize_splice_group(update_data["splice_group"])
+
+    def _changed(field: str) -> bool:
+        if field not in update_data:
+            return False
+        new = update_data[field]
+        old = getattr(item, field)
+        return getattr(new, "value", new) != getattr(old, "value", old)
+
+    sourcing = update_data.get("sourcing", item.sourcing) or BOMSourcing.IN_HOUSE.value
+    item_type = update_data.get("item_type", item.item_type)
+    if _changed("sourcing"):
+        assert_customer_supplied_consistent(sourcing, component, component_part_id=item.component_part_id)
+    if _changed("sourcing") or _changed("item_type"):
+        assert_outsourced_is_buy(sourcing, item_type, component, component_part_id=item.component_part_id)
+    if _changed("splice_group") or _changed("find_number"):
+        assert_splice_group_matches(
+            update_data.get("splice_group", item.splice_group),
+            update_data.get("find_number", item.find_number),
+            component,
+            component_part_id=item.component_part_id,
+        )
 
 
 @router.put("/items/{item_id}", response_model=BOMItemResponse)
@@ -2716,6 +2857,8 @@ def update_bom_item(
             update_data.pop("unit_of_measure")
         else:
             update_data["unit_of_measure"] = _resolve_line_uom(stated, component)
+
+    _apply_sourcing_update(item, update_data, component)
 
     # Full-row snapshot BEFORE the setattr loop, so the diff is column-true rather than
     # whatever the request happened to name (mirrors ``update_work_center``).
@@ -2946,6 +3089,8 @@ def explode_bom_recursive(
             is_optional=item.is_optional or False,
             is_alternate=item.is_alternate or False,
             alternate_group=item.alternate_group,
+            sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
+            splice_group=item.splice_group,
             component_part=(
                 component_part_info(components_by_id[item.component_part_id], has_bom=component_bom is not None)
                 if item.component_part_id in components_by_id
@@ -3035,6 +3180,8 @@ def flatten_bom_items(items: List[BOMItemWithChildren], flat_list: List[BOMFlatI
             has_children=len(item.children) > 0,
             torque_spec=item.torque_spec,
             installation_notes=item.installation_notes,
+            sourcing=item.sourcing,
+            splice_group=item.splice_group,
         )
         flat_list.append(flat_item)
 

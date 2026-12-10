@@ -13,6 +13,7 @@ import { PartOverviewTab } from '../components/parts/PartOverviewTab';
 import { PartBackflushCard, showsBackflushCard } from '../components/parts/PartBackflushCard';
 import { PartBOMTab } from '../components/parts/PartBOMTab';
 import { PartRoutingTab } from '../components/parts/PartRoutingTab';
+import { PartRevisionDialog } from '../components/parts/PartRevisionDialog';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissions';
 import { partTypeColors } from '../types/engineering';
@@ -27,6 +28,7 @@ import {
   ExclamationTriangleIcon,
   CurrencyDollarIcon,
   ClipboardDocumentCheckIcon,
+  ArrowPathRoundedSquareIcon,
 } from '@heroicons/react/24/outline';
 
 const TABS: Tab[] = [
@@ -67,6 +69,10 @@ export default function PartDetail() {
   // which is the same trio `PUT /parts/{id}` enforces server-side. This only
   // keeps the UI honest about what the server will allow — the gate is there.
   const canEditPart = hasPermission(user?.role, 'parts:edit') || !!user?.is_superuser;
+  // `parts:revise` = admin / manager (+ platform_admin), mirroring require_role([ADMIN, MANAGER])
+  // on POST /parts/{id}/revision — narrower than parts:edit, which reaches supervisor.
+  const canRevisePart = hasPermission(user?.role, 'parts:revise') || !!user?.is_superuser;
+  const [revisionDialogOpen, setRevisionDialogOpen] = useState(false);
 
   const [part, setPart] = useState<Part | null>(null);
   const [bom, setBom] = useState<BOM | null>(null);
@@ -182,15 +188,41 @@ export default function PartDetail() {
             {part.drawing_number && <span className="min-w-0 truncate tabular-nums">Dwg: {part.drawing_number}</span>}
           </div>
         </div>
-        <Button
-          variant="secondary"
-          onClick={() => navigate(`/parts/${part.id}/edit`)}
-          className="flex items-center gap-2 shrink-0"
-        >
-          <PencilIcon className="h-4 w-4" />
-          Edit Part
-        </Button>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          {canRevisePart && (
+            <Button
+              variant="secondary"
+              onClick={() => setRevisionDialogOpen(true)}
+              className="flex items-center gap-2"
+            >
+              <ArrowPathRoundedSquareIcon className="h-4 w-4" />
+              New revision
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            onClick={() => navigate(`/parts/${part.id}/edit`)}
+            className="flex items-center gap-2"
+          >
+            <PencilIcon className="h-4 w-4" />
+            Edit Part
+          </Button>
+        </div>
       </div>
+
+      {canRevisePart && (
+        <PartRevisionDialog
+          open={revisionDialogOpen}
+          part={part}
+          onClose={() => setRevisionDialogOpen(false)}
+          onRevised={updated => {
+            setRevisionDialogOpen(false);
+            setPart(updated);
+            // Re-read so every field (version included) reflects the server after the bump.
+            void loadPart();
+          }}
+        />
+      )}
 
       <ContextualAIStrip entityType="part" entityId={part.id} title="AI for this part" onApplied={() => loadPart()} />
 
