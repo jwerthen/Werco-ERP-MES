@@ -100,6 +100,7 @@ from .operator_certification import (
     TrainingRecord,
 )
 from .part import Part, PartType, UnitOfMeasure
+from .part_change import PartChangeEntry, PartChangeEvent
 from .part_number_alias import PartNumberAlias, normalize_alias_key
 from .part_revision import PartRevision
 from .po_flowdown import POFlowdownProfile, POQualityClause
@@ -262,6 +263,8 @@ __all__ = [
     "Part",
     "PartNumberAlias",
     "PartRevision",
+    "PartChangeEntry",
+    "PartChangeEvent",
     "normalize_alias_key",
     "PartType",
     "UnitOfMeasure",

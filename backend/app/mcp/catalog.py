@@ -235,6 +235,27 @@ LASER_NEST_REPLACE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And the part change log writes (unit change log PR 4a, migration 142): recording a change against
+# a part, editing it, responding to or deciding a floor suggestion, marking one implemented,
+# verifying a change on a unit, withdrawing and superseding are each a person's judgment, attributed
+# to that person. Every route refuses every API token (``app.core.credentials.API_TOKEN_PART_CHANGE``),
+# and a person's own JWT would still reach them through a tool call -- an agent recording a deviation
+# or a verification nobody made -- so none is a tool. The reads (a part's change log, the
+# company-wide log, one entry with its events) stay tools under the ``Part Change Log`` tag, and are
+# deliberately NOT on the AI-external allowlist (entry text carries dimensions). Named on their own
+# so the credential tests walk exactly these routes.
+PART_CHANGE_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/part-change-log"),
+        ("PATCH", "/api/v1/part-change-log/{entry_id}"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/respond"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/implemented"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -293,6 +314,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | CLOCK_PROMPT_OPERATIONS
     | ROUTING_CHANGE_OPERATIONS
     | LASER_NEST_REPLACE_OPERATIONS
+    | PART_CHANGE_JUDGMENT_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

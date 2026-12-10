@@ -120,15 +120,28 @@ def hard_delete_history_refusal(db: Session, company_id: int, part_id: int, noun
     physical delete of a part with history would fail at flush on Postgres (a 500 that says nothing)
     and orphan the history on SQLite. Both hard-delete doors (``DELETE /parts/{id}`` and
     ``DELETE /materials/{id}``) ask this before writing anything. Scoped to the active company.
+
+    The part change log (migration 142) is the same kind of record: ``part_change_entries.part_id``
+    and ``component_part_id`` are plain FKs with no ``ON DELETE``, so a part an entry names -- as its
+    part or as the changed component -- is refused here too.
     """
+    from app.services.part_change_service import part_reference_count
+
     count = tenant_query(db, PartRevision, company_id).filter(PartRevision.part_id == part_id).count()
-    if not count:
-        return None
-    rows = "row" if count == 1 else "rows"
-    return (
-        f"Cannot hard delete: {noun} has {count} revision history {rows}. Revision history is append-only, "
-        "so the record must stay; soft delete it instead."
-    )
+    if count:
+        rows = "row" if count == 1 else "rows"
+        return (
+            f"Cannot hard delete: {noun} has {count} revision history {rows}. Revision history is append-only, "
+            "so the record must stay; soft delete it instead."
+        )
+    entries = part_reference_count(db, company_id, part_id)
+    if entries:
+        named = "entry names" if entries == 1 else "entries name"
+        return (
+            f"Cannot hard delete: {entries} part change-log {named} this {noun.lower()}. The change log is a "
+            "permanent record, so the record must stay; soft delete it instead."
+        )
+    return None
 
 
 def _history_labels(db: Session, company_id: int, part_id: int) -> List[str]:

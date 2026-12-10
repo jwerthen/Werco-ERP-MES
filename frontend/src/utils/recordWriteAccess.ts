@@ -2,6 +2,7 @@ import type { UserRole } from '../types';
 
 type Actor =
   | {
+      id?: number;
       role?: UserRole;
       is_superuser?: boolean;
       /** The per-user Engineering grant (PUT /users/{id}/engineering-authorization). */
@@ -81,3 +82,50 @@ export const canSyncWorkingCalendars = (actor: Actor): boolean =>
 // require_role([ADMIN, MANAGER]) on backend/app/api/endpoints/supplier_scorecards.py. The page is
 // also open to Quality (it owns the ASL tab), which reads these but cannot write them.
 export const canManageSupplierScorecards = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager']);
+
+// ── Part change log (Unit Change Log PR 4a) ─────────────────────────────────────────────────
+// Mirrors backend/app/services/part_change_service.py. The server is the enforcement on every
+// verb; these only keep the buttons honest.
+
+/**
+ * Recording an engineering change, and every decision on an entry (edit, respond / decide,
+ * implemented, withdraw, supersede): `require_role_or_engineering([ADMIN, MANAGER])` — the same
+ * gate as the part revision door (D4 / D17).
+ */
+export const canRecordPartChange = (actor: Actor): boolean => canEngineer(actor);
+export const canDecidePartChange = (actor: Actor): boolean => canEngineer(actor);
+
+/**
+ * A floor suggestion from the part page: any signed-in, active person (D3, owner decision Q5),
+ * Operator / Viewer / Shipping included. API tokens are refused by the server.
+ */
+export const canSuggestPartChange = (actor: Actor): boolean => !!actor && actor.is_active !== false;
+
+/**
+ * Who may mark an engineering change production-verified (owner decision Q4): Supervisor,
+ * Quality, Admin or Manager, by ROLE — mirrors `part_change_service.VERIFY_ROLES`, an explicit
+ * list rather than a bare `require_role`, so neither the superuser flag nor the Platform Admin
+ * role verifies unless the account's role is on the list. The Engineering grant does not add it.
+ */
+const VERIFY_ROLES: UserRole[] = ['admin', 'manager', 'supervisor', 'quality'];
+export const canVerifyPartChange = (actor: Actor): boolean =>
+  !!actor && actor.role !== undefined && VERIFY_ROLES.includes(actor.role);
+
+/**
+ * Why THIS person may not verify THIS entry even though their role may: the author, or anyone who
+ * wrote a `recorded` / `edited` event on it, never verifies it (owner decision Q4). Returns the
+ * sentence to show in place of the button, or null. The server answers 403 regardless.
+ */
+export function partChangeVerifyConflict(
+  actor: Actor,
+  entry: { author_id?: number | null; events?: Array<{ kind: string; actor_id?: number | null }> }
+): string | null {
+  if (!actor || actor.id === undefined) return null;
+  if (entry.author_id === actor.id) {
+    return 'You recorded this change; another Supervisor, Quality, Manager or Admin must verify it.';
+  }
+  const wrote = (entry.events ?? []).some(
+    event => (event.kind === 'recorded' || event.kind === 'edited') && event.actor_id === actor.id
+  );
+  return wrote ? 'You edited this change; someone who did not write it must verify it.' : null;
+}

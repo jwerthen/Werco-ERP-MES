@@ -1169,6 +1169,74 @@ class ApiService {
     return response.data;
   }
 
+  // ── Part change log (Unit Change Log PR 4a) ────────────────────────────────────────────────
+  // Reads: anyone who can open the part. Writes: server-gated per verb (role / Engineering grant /
+  // not-the-author / `expected_version` CAS → 409), and every write refuses API tokens. Callers are
+  // non-optimistic: each verb returns the SERVER's entry with its events.
+
+  /** One part's change log. `status` is a repeated query param (any of). */
+  async getPartChangeLog(
+    partId: number,
+    params: import('../types/partChange').PartChangeListParams = {}
+  ): Promise<import('../types/partChange').PartChangeListResponse> {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value === undefined || value === null || value === '') return;
+      if (Array.isArray(value)) value.forEach(item => query.append(key, String(item)));
+      else query.append(key, String(value));
+    });
+    return (await this.api.get(`/parts/${partId}/change-log`, { params: query })).data;
+  }
+
+  /** One entry with its events, oldest first. 404 when it is not this company's. */
+  async getPartChangeEntry(entryId: number): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.get(`/part-change-log/${entryId}`)).data;
+  }
+
+  async createPartChangeEntry(
+    payload: import('../types/partChange').PartChangeCreatePayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post('/part-change-log', payload)).data;
+  }
+
+  /** Respond to / decide a floor suggestion (Admin / Manager or the Engineering grant). */
+  async respondPartChangeEntry(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeRespondPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/part-change-log/${entryId}/respond`, payload)).data;
+  }
+
+  /** Production-verify an engineering change on a work order of this part (never by its author). */
+  async verifyPartChangeEntry(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeVerifyPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/part-change-log/${entryId}/verify`, payload)).data;
+  }
+
+  /** Close a floor suggestion by naming the engineering change that carried it out. */
+  async markPartChangeImplemented(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeImplementedPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/part-change-log/${entryId}/implemented`, payload)).data;
+  }
+
+  async withdrawPartChangeEntry(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeWithdrawPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/part-change-log/${entryId}/withdraw`, payload)).data;
+  }
+
+  async supersedePartChangeEntry(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeSupersedePayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/part-change-log/${entryId}/supersede`, payload)).data;
+  }
+
   async deletePart(id: number) {
     const response = await this.api.delete(`/parts/${id}`);
     return response.data;

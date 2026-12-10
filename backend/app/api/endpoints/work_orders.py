@@ -209,6 +209,7 @@ from app.services.operation_action_gates import (
 # different stories about one hold. Two queries for the whole held set, tenant-scoped.
 from app.services.operation_hold_view import HoldContext, hold_contexts_for_operations
 from app.services.operational_event_service import OperationalEventService
+from app.services.part_change_service import work_order_reference_refusal
 from app.services.production_reduction_service import (
     approved_produced_total,
     assert_reduction_credential_or_http,
@@ -5127,7 +5128,8 @@ def delete_work_order(
     A soft-deleted template still counts: its foreign key is just as real, and only
     Postgres would notice. Also refused **409** when the work
     order has comments (deleted ones included — their notification events still
-    reference it). Every refusal names a remedy, and all leave soft delete available:
+    reference it), or when the part change log names it (where a change was made or
+    verified). Every refusal names a remedy, and all leave soft delete available:
     soft-deleting a work order changes nothing a template produces and keeps its comment
     thread working.
     """
@@ -5215,6 +5217,14 @@ def delete_work_order(
                     "any template produces."
                 ),
             )
+
+        # The PART CHANGE LOG names this work order (where a change was made or verified).
+        # ``part_change_entries.work_order_id`` / ``verified_work_order_id`` and the immutable
+        # ``part_change_events.work_order_id`` are plain FKs with no ON DELETE, so the delete would
+        # hit a ForeignKeyViolation on Postgres (a 500). Refuse legibly, before the first mutation.
+        change_log_refusal = work_order_reference_refusal(db, company_id, wo_id)
+        if change_log_refusal is not None:
+            raise HTTPException(status_code=409, detail=change_log_refusal)
 
         # A COMMENT THREAD is on this work order. Comments and watchers name it polymorphically
         # (no foreign key), so a physical delete would orphan them silently -- but every comment's

@@ -196,6 +196,18 @@ API_TOKEN_NEST_REPLACE = (
     "a person's judgment and needs their reason: do it signed in to the app, not with an API token."
 )
 
+# The part change log (unit change log PR 4a, migration 142): recording a change against a part,
+# editing it, responding to or deciding a floor suggestion, marking one implemented, verifying a
+# change on a unit, withdrawing and superseding are each a person's judgment, attributed to the
+# person who made it. Every change-log WRITE (``app.services.part_change_service`` behind
+# ``/part-change-log``) refuses ANY API token 403 with this text before it reads or writes anything.
+# The reads stay open to a token the read gates admit. None of the writes is an MCP tool
+# (``app.mcp.catalog.PART_CHANGE_JUDGMENT_OPERATIONS``).
+API_TOKEN_PART_CHANGE = (
+    "The part change log records a person's judgment (a change, a decision, a verification): an API token cannot "
+    "write to it. Sign in to the app."
+)
+
 # Labor AI (owner ruling 2026-12-05): its settings turn on automation that writes labor records
 # under the system actor, and a clock prompt's answer is the operator's own word about their time.
 API_TOKEN_LABOR_AI_SETTINGS = (

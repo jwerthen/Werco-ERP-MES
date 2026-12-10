@@ -42,6 +42,7 @@ from app.mcp.catalog import (
     LABOR_JUDGMENT_OPERATIONS,
     MAX_DESCRIPTION_CHARS,
     MULTIPART_CONTENT_TYPE,
+    PART_CHANGE_JUDGMENT_OPERATIONS,
     PUBLIC_OPERATIONS,
     ROUTING_CHANGE_OPERATIONS,
     WITHHELD_BODY_FIELDS,
@@ -169,7 +170,8 @@ class TestMembership:
         # (its settings write and Run now: an Admin's judgment), issuing a Certificate of Conformance
         # (a person's conformance judgment) and the three routing changes on a released work order
         # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
-        # replacements (a new nest PDF with a person's reason) -- nothing else.
+        # replacements (a new nest PDF with a person's reason) and the seven part change-log writes
+        # (migration 142: a recorded change, a decision, a verification) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
             ("POST", "/api/v1/work-orders/import"),
             ("POST", "/api/v1/purchasing/purchase-orders/import"),
@@ -227,7 +229,17 @@ class TestMembership:
             # Laser nest replacement (migration 138), on a work order and inside a template.
             ("POST", "/api/v1/laser-nests/{laser_nest_id}/replace"),
             ("POST", "/api/v1/work-order-templates/{template_id}/nests/{nest_key}/replace"),
+            # The part change log writes (migration 142): a recorded change, a decision and a
+            # verification are each a person's judgment.
+            ("POST", "/api/v1/part-change-log"),
+            ("PATCH", "/api/v1/part-change-log/{entry_id}"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/respond"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/implemented"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
         }
+        assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert INSPECTION_SIGN_OFF_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert LABOR_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)

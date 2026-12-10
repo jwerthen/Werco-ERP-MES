@@ -52,6 +52,7 @@ from app.api.endpoints import (
     operational_events,
     operations_inbox,
     operator_certifications,
+    part_change_log,
     parts,
     platform,
     po_upload,
@@ -113,6 +114,8 @@ api_router.include_router(ai_usage.router, prefix="/ai-usage", tags=["AI Usage"]
 api_router.include_router(copilot.router, prefix="/copilot", tags=["Werco Copilot"])
 api_router.include_router(work_centers.router, prefix="/work-centers", tags=["Work Centers"])
 api_router.include_router(parts.router, prefix="/parts", tags=["Parts"])
+# The part change log: /parts/{part_id}/change-log and /part-change-log/... (migration 142).
+api_router.include_router(part_change_log.router, tags=["Part Change Log"])
 api_router.include_router(materials.router, prefix="/materials", tags=["Materials & Supplies"])
 api_router.include_router(bom.router, prefix="/bom", tags=["Bill of Materials"])
 api_router.include_router(routing.router, prefix="/routing", tags=["Routing"])

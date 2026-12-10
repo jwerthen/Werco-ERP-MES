@@ -62,6 +62,7 @@ from app.services.document_upload_policy import document_too_large_detail, ensur
 from app.services.engineering_access import passes_only_by_grant
 from app.services.erp_draft_commands import _audit_document, _audit_values, attach_document_command
 from app.services.operation_action_gates import operation_has_recorded_work
+from app.services.part_change_service import document_reference_refusal
 from app.services.storage_service import (
     delete_ref,
     get_storage,
@@ -236,6 +237,9 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
     - ``part_revisions.source_document_id``: the customer drawing of record at a part
       revision (migration 139). The revision history is append-only and is the
       drawing-at-revision traceability, so the drawing stays, a removed part included.
+    - ``part_change_entries.document_id``: the document (typically the CAD / DXF) a part
+      change-log entry names (migration 142). The change log is a permanent record of what
+      changed, so the document stays, a withdrawn or superseded entry included.
 
     Every writer of these columns either creates the document in the same transaction
     or flushes the link before its audit row, so it takes its key-share lock on the
@@ -338,7 +342,8 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
             f"This document is the drawing of record for {part_label} revision {part_revision.revision}. Part "
             "revision history is append-only, so it must remain available."
         )
-    return None
+
+    return document_reference_refusal(db, company_id, document_id)
 
 
 def _laser_nest_blockers(db: Session, company_id: int, document_id: int) -> Tuple[Optional[str], Optional[str]]:

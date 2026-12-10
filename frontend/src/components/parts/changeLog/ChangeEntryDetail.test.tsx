@@ -1,0 +1,154 @@
+/**
+ * ChangeEntryDetail — one change-log entry opened by id (`?entry=`), with the verbs this person
+ * and this status allow. The server is the authority; these tests pin that the buttons agree.
+ */
+import React from 'react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import api from '../../../services/api';
+import { ToastProvider } from '../../ui';
+import { ChangeEntryDetail, availableChangeActions } from './ChangeEntryDetail';
+import { makeEntry, makeEvent, makeSuggestion, makeUser } from '../../../test-utils/partChangeFixtures';
+import type { User } from '../../../types';
+
+jest.mock('../../../services/api', () => ({
+  __esModule: true,
+  default: {
+    getPartChangeEntry: jest.fn(),
+    getPartChangeLog: jest.fn(),
+    getWorkOrders: jest.fn(),
+    respondPartChangeEntry: jest.fn(),
+    verifyPartChangeEntry: jest.fn(),
+  },
+}));
+
+const mockApi = api as jest.Mocked<typeof api>;
+
+const renderDetail = (user: User, entryId = 11, onChanged = jest.fn()) => {
+  render(
+    <ToastProvider>
+      <ChangeEntryDetail entryId={entryId} user={user} onClose={jest.fn()} onChanged={onChanged} />
+    </ToastProvider>
+  );
+  return { onChanged };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockApi.getWorkOrders.mockResolvedValue([]);
+  mockApi.getPartChangeLog.mockResolvedValue({ items: [], total: 0, status_counts: {} });
+});
+
+describe('ChangeEntryDetail', () => {
+  it('reads the entry by id and shows its event history', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({ events: [makeEvent(), makeEvent({ id: 3, kind: 'edited', body: 'Slot width corrected' })] })
+    );
+    renderDetail(makeUser());
+    expect(await screen.findByText('Widen slot on item 7-1')).toBeInTheDocument();
+    expect(mockApi.getPartChangeEntry).toHaveBeenCalledWith(11);
+    const history = screen.getByRole('list', { name: /change history/i });
+    expect(history).toHaveTextContent('Recorded');
+    expect(history).toHaveTextContent('Edited');
+    expect(history).toHaveTextContent('Slot width corrected');
+  });
+
+  it('an unknown id renders an error state, not a blank modal', async () => {
+    mockApi.getPartChangeEntry.mockRejectedValue({ response: { status: 404, data: { detail: 'Not found' } } });
+    renderDetail(makeUser());
+    expect(await screen.findByText(/does not exist or you cannot open it/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+  });
+
+  it('the author does not see Mark verified and is told why', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry());
+    renderDetail(makeUser({ id: 5, role: 'supervisor' }));
+    await screen.findByText('Widen slot on item 7-1');
+    expect(screen.queryByRole('button', { name: /mark verified/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/you recorded this change/i)).toBeInTheDocument();
+  });
+
+  it('an editor of the entry does not see Mark verified', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({ events: [makeEvent(), makeEvent({ id: 3, kind: 'edited', actor_id: 9 })] })
+    );
+    renderDetail(makeUser({ id: 9, role: 'quality' }));
+    await screen.findByText('Widen slot on item 7-1');
+    expect(screen.queryByRole('button', { name: /mark verified/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/you edited this change/i)).toBeInTheDocument();
+  });
+
+  it('a Supervisor who did not write it sees Mark verified; an Operator does not', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry());
+    renderDetail(makeUser({ id: 9, role: 'supervisor' }));
+    expect(await screen.findByRole('button', { name: /mark verified/i })).toBeInTheDocument();
+
+    expect(availableChangeActions(makeEntry(), makeUser({ id: 9, role: 'operator' }))).not.toContain('verify');
+    expect(
+      availableChangeActions(makeEntry(), makeUser({ id: 9, role: 'operator', engineering_authorized: true }))
+    ).not.toContain('verify');
+  });
+
+  it('a verified or withdrawn change offers no verify', () => {
+    const supervisor = makeUser({ id: 9, role: 'supervisor' });
+    expect(availableChangeActions(makeEntry({ status: 'verified' }), supervisor)).not.toContain('verify');
+    expect(availableChangeActions(makeEntry({ status: 'withdrawn' }), supervisor)).toEqual([]);
+    // Re-confirmation is its own verb (PR 7); verify takes a recorded change only.
+    expect(availableChangeActions(makeEntry({ status: 'needs_reconfirmation' }), supervisor)).not.toContain('verify');
+    // The server's VERIFY_ROLES list: a superuser flag on a non-listed role adds nothing.
+    expect(availableChangeActions(makeEntry(), makeUser({ id: 9, role: 'operator', is_superuser: true }))).not.toContain(
+      'verify'
+    );
+  });
+
+  it('a grant-only Operator sees Respond on a suggestion; a Supervisor without the grant does not', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeSuggestion());
+    renderDetail(makeUser({ id: 9, role: 'operator', engineering_authorized: true }));
+    expect(await screen.findByRole('button', { name: /respond/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /mark implemented/i })).toBeInTheDocument();
+
+    expect(availableChangeActions(makeSuggestion(), makeUser({ id: 9, role: 'supervisor' }))).toEqual([]);
+  });
+
+  it('engineering decisions on a change: withdraw / supersede for the grant, never verify for it', () => {
+    const engineer = makeUser({ id: 9, role: 'operator', engineering_authorized: true });
+    expect(availableChangeActions(makeEntry(), engineer)).toEqual(['withdraw', 'supersede']);
+    expect(availableChangeActions(makeEntry({ status: 'verified' }), engineer)).toEqual(['withdraw', 'supersede']);
+    expect(availableChangeActions(makeSuggestion({ status: 'rejected' }), engineer)).toEqual(['respond']);
+    expect(availableChangeActions(makeSuggestion({ status: 'implemented' }), engineer)).toEqual([]);
+  });
+
+  it('after a verb, shows the SERVER entry and tells the page to re-read', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeSuggestion());
+    mockApi.respondPartChangeEntry.mockResolvedValue(
+      makeSuggestion({
+        status: 'approved',
+        version: 2,
+        events: [
+          makeEvent({ id: 2, entry_id: 12, to_status: 'open', actor_id: 6, actor_name: 'Lee Sample' }),
+          makeEvent({
+            id: 4,
+            entry_id: 12,
+            kind: 'responded',
+            from_status: 'open',
+            to_status: 'approved',
+            body: 'Good idea',
+            actor_id: 1,
+            actor_name: 'Pat Example',
+          }),
+        ],
+      })
+    );
+    const { onChanged } = renderDetail(makeUser({ id: 1, role: 'manager' }), 12);
+    fireEvent.click(await screen.findByRole('button', { name: /respond/i }));
+    fireEvent.change(screen.getByRole('combobox', { name: /decision/i }), { target: { value: 'approved' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /^response/i }), { target: { value: 'Good idea' } });
+    fireEvent.click(screen.getByRole('button', { name: /save response/i }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(mockApi.respondPartChangeEntry).toHaveBeenCalledWith(12, {
+      expected_version: 1,
+      response_text: 'Good idea',
+      decision: 'approved',
+    });
+    expect(await screen.findByText('Good idea', { selector: 'p' })).toBeInTheDocument();
+  });
+});

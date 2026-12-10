@@ -11,6 +11,11 @@ import {
   canAttachDocumentsToWorkOrder,
   canManageDocumentAccess,
   hasEngineeringGrant,
+  canRecordPartChange,
+  canDecidePartChange,
+  canSuggestPartChange,
+  canVerifyPartChange,
+  partChangeVerifyConflict,
 } from './recordWriteAccess';
 
 it('requires a signed-in actor and preserves explicit elevated server roles', () => {
@@ -100,5 +105,52 @@ describe('Engineering authorization (per-user grant)', () => {
     for (const role of ['admin', 'manager', 'platform_admin', 'quality'] as const)
       expect(canAttachDocumentsToWorkOrder({ role })).toBe(true);
     expect(canAttachDocumentsToWorkOrder(null)).toBe(false);
+  });
+});
+
+describe('Part change log (Unit Change Log PR 4a)', () => {
+  it('recording and deciding a change follow the engineering gate (role or grant)', () => {
+    for (const fn of [canRecordPartChange, canDecidePartChange]) {
+      expect(fn({ role: 'admin' })).toBe(true);
+      expect(fn({ role: 'manager' })).toBe(true);
+      expect(fn({ role: 'supervisor' })).toBe(false);
+      expect(fn({ role: 'quality' })).toBe(false);
+      expect(fn({ role: 'operator', engineering_authorized: true, is_active: true })).toBe(true);
+      expect(fn(null)).toBe(false);
+    }
+  });
+
+  it('any signed-in active person may suggest a change (owner decision Q5)', () => {
+    for (const role of ['operator', 'viewer', 'shipping', 'supervisor'] as const)
+      expect(canSuggestPartChange({ role })).toBe(true);
+    expect(canSuggestPartChange({ role: 'operator', is_active: false })).toBe(false);
+    expect(canSuggestPartChange(null)).toBe(false);
+  });
+
+  it('verification is Supervisor / Quality / Admin / Manager; the grant does not add it (Q4)', () => {
+    for (const role of ['admin', 'manager', 'supervisor', 'quality'] as const)
+      expect(canVerifyPartChange({ role })).toBe(true);
+    for (const role of ['operator', 'viewer', 'shipping'] as const)
+      expect(canVerifyPartChange({ role, engineering_authorized: true })).toBe(false);
+    // An explicit role list on the server: neither the superuser flag nor Platform Admin adds it.
+    expect(canVerifyPartChange({ role: 'platform_admin' })).toBe(false);
+    expect(canVerifyPartChange({ role: 'operator', is_superuser: true })).toBe(false);
+    expect(canVerifyPartChange({ role: 'admin', is_superuser: true })).toBe(true);
+  });
+
+  it('the author and anyone who wrote a recorded / edited event cannot verify', () => {
+    const entry = {
+      author_id: 5,
+      events: [
+        { kind: 'recorded', actor_id: 5 },
+        { kind: 'edited', actor_id: 6 },
+        { kind: 'responded', actor_id: 7 },
+      ],
+    };
+    expect(partChangeVerifyConflict({ id: 5, role: 'supervisor' }, entry)).toMatch(/you recorded this change/i);
+    expect(partChangeVerifyConflict({ id: 6, role: 'quality' }, entry)).toMatch(/you edited this change/i);
+    expect(partChangeVerifyConflict({ id: 7, role: 'quality' }, entry)).toBeNull();
+    // A legacy entry with no author: only the event writers are excluded.
+    expect(partChangeVerifyConflict({ id: 5, role: 'quality' }, { author_id: null, events: [] })).toBeNull();
   });
 });

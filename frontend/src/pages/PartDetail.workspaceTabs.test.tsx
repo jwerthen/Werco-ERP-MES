@@ -1,7 +1,8 @@
 /**
  * PartDetail — the part workspace tabs (Unit Change Log PR 3a).
  *
- * - Tab order is the owner's: Overview, BOM, Routing, Documents, Revisions, Related.
+ * - Tab order is the owner's: Overview, BOM, Routing, Documents, Revisions, Change Log, Related.
+ * - `?entry=<id>` opens one change-log entry by id from any tab (Unit Change Log PR 4a).
  * - Switching tabs keeps every other query param (`?document=` above all); the old handler
  *   replaced the whole query string with `{ tab }`.
  * - The URL is the tab's source of truth, so history navigation lands on the tab it names.
@@ -31,6 +32,8 @@ jest.mock('../services/api', () => ({
     getPartWhereUsed: jest.fn(),
     getWorkOrders: jest.fn(),
     getECOs: jest.fn(),
+    getPartChangeLog: jest.fn(),
+    getPartChangeEntry: jest.fn(),
   },
 }));
 
@@ -125,13 +128,23 @@ beforeEach(() => {
   mockedApi.getPartWhereUsed.mockResolvedValue({ part_id: 7, part_number: 'ACME-100', used_in: [] });
   mockedApi.getWorkOrders.mockResolvedValue([]);
   mockedApi.getECOs.mockResolvedValue([]);
+  mockedApi.getPartChangeLog.mockResolvedValue({ items: [], total: 0, status_counts: {} });
+  mockedApi.getPartChangeEntry.mockRejectedValue({ response: { status: 404, data: { detail: 'Not found' } } });
 });
 
 describe('PartDetail workspace tabs', () => {
   it('shows the tabs in the owner-decided order', async () => {
     renderPage();
     await screen.findByRole('tab', { name: /overview/i });
-    expect(tabLabels()).toEqual(['Overview', 'Bill of Materials', 'Routing', 'Documents', 'Revisions', 'Related']);
+    expect(tabLabels()).toEqual([
+      'Overview',
+      'Bill of Materials',
+      'Routing',
+      'Documents',
+      'Revisions',
+      'Change Log',
+      'Related',
+    ]);
   });
 
   it('keeps the other query params when switching tabs', async () => {
@@ -285,5 +298,74 @@ describe('PartDetail workspace tabs', () => {
     renderPage(['/parts/7?tab=revisions']);
     expect(await screen.findByText('Drawing #55')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Drawing #55' })).not.toBeInTheDocument();
+  });
+
+  describe('Change Log (Unit Change Log PR 4a)', () => {
+    const entry = {
+      id: 11,
+      label: 'CL-0011',
+      part_id: 7,
+      part_revision: 'B',
+      kind: 'engineering_change' as const,
+      status: 'recorded' as const,
+      title: 'Widen slot on item 7-1',
+      description: 'Customer 0.50; Werco 0.56',
+      scope: 'all_units' as const,
+      occurred_on: '2026-12-01',
+      source: 'app' as const,
+      created_at: '2026-12-01T15:00:00Z',
+      updated_at: '2026-12-01T15:00:00Z',
+      version: 1,
+      events: [],
+    };
+
+    it('reads only the counts on page open; the list waits for the tab', async () => {
+      renderPage();
+      await screen.findByRole('tab', { name: /overview/i });
+      await waitFor(() => expect(mockedApi.getPartChangeLog).toHaveBeenCalledWith(7, { limit: 1 }));
+      expect(mockedApi.getPartChangeLog).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('tab', { name: /change log/i }));
+      await screen.findByText('No changes recorded for this part');
+      expect(mockedApi.getPartChangeLog).toHaveBeenLastCalledWith(7, expect.objectContaining({ revision: 'B' }));
+    });
+
+    it('shows the open counts on Overview and the tab badge, and links to the filtered tab', async () => {
+      mockedApi.getPartChangeLog.mockResolvedValue({
+        items: [],
+        total: 4,
+        status_counts: { open: 1, under_review: 1, recorded: 2, verified: 3 },
+      });
+      renderPage();
+      const openSuggestions = await screen.findByRole('button', { name: 'Open suggestions: 2' });
+      expect(screen.getByRole('button', { name: 'Changes awaiting verification: 2' })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /change log/i })).toHaveTextContent('4');
+
+      fireEvent.click(openSuggestions);
+      await waitFor(() =>
+        expect(screen.getByRole('tab', { name: /change log/i })).toHaveAttribute('aria-selected', 'true')
+      );
+      const params = new URLSearchParams(screen.getByTestId('search').textContent || '');
+      expect(params.get('cl_status')).toBe('open,under_review');
+      expect(params.get('cl_rev')).toBe('all');
+    });
+
+    it('?entry= opens the entry BY ID and survives a tab switch', async () => {
+      mockedApi.getPartChangeEntry.mockResolvedValue(entry);
+      renderPage(['/parts/7?tab=overview&entry=11']);
+      expect(await screen.findByText('Widen slot on item 7-1')).toBeInTheDocument();
+      expect(mockedApi.getPartChangeEntry).toHaveBeenCalledWith(11);
+      fireEvent.click(screen.getByRole('tab', { name: /revisions/i, hidden: true }));
+      await screen.findByText(/no revision changes recorded yet/i);
+      const params = new URLSearchParams(screen.getByTestId('search').textContent || '');
+      expect(params.get('entry')).toBe('11');
+      expect(params.get('tab')).toBe('revisions');
+    });
+
+    it('an unknown ?entry= shows an error, not a blank', async () => {
+      renderPage(['/parts/7?entry=999']);
+      expect(await screen.findByText(/does not exist or you cannot open it/i)).toBeInTheDocument();
+      expect(mockedApi.getPartChangeEntry).toHaveBeenCalledWith(999);
+    });
   });
 });

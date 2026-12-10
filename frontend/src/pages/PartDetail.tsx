@@ -17,6 +17,11 @@ import { PartRevisionDialog } from '../components/parts/PartRevisionDialog';
 import { PartDocumentsTab } from '../components/parts/PartDocumentsTab';
 import { PartRevisionsTab } from '../components/parts/PartRevisionsTab';
 import { PartRelatedTab } from '../components/parts/PartRelatedTab';
+import { PartChangeLogTab } from '../components/parts/PartChangeLogTab';
+import { PartChangeSummaryCard } from '../components/parts/PartChangeSummaryCard';
+import { ChangeEntryDetail } from '../components/parts/changeLog/ChangeEntryDetail';
+import type { PartChangeStatus } from '../types/partChange';
+import { OPEN_SUGGESTION_STATUSES, UNVERIFIED_CHANGE_STATUSES, countStatuses } from '../utils/partChangeLabels';
 import DocumentDetail from '../components/operations/DocumentDetail';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -39,21 +44,23 @@ import {
   DocumentTextIcon,
   ClockIcon,
   ArrowsRightLeftIcon,
+  ClipboardDocumentListIcon,
 } from '@heroicons/react/24/outline';
 
-// Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, (History — PR 3c),
-// Related. Where Used, Work Orders and ECOs are sections of the one Related tab.
+// Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, Change Log (PR 4a, Q6:
+// right after Revisions), (History — PR 3c), Related. Where Used, Work Orders and ECOs are sections of the one Related tab.
 const TABS: Tab[] = [
   { id: 'overview', label: 'Overview', icon: CubeIcon },
   { id: 'bom', label: 'Bill of Materials', icon: ListBulletIcon },
   { id: 'routing', label: 'Routing', icon: WrenchScrewdriverIcon },
   { id: 'documents', label: 'Documents', icon: DocumentTextIcon },
   { id: 'revisions', label: 'Revisions', icon: ClockIcon },
+  { id: 'changes', label: 'Change Log', icon: ClipboardDocumentListIcon },
   { id: 'related', label: 'Related', icon: ArrowsRightLeftIcon },
 ];
 
 /** Tabs whose data is read on first activation (and then kept for this part), never eagerly. */
-type LazyTab = 'documents' | 'revisions' | 'related';
+type LazyTab = 'documents' | 'revisions' | 'changes' | 'related';
 const NO_TABS: ReadonlySet<string> = new Set();
 
 interface PartReadiness {
@@ -107,6 +114,11 @@ export default function PartDetail() {
   const [loading, setLoading] = useState(true);
   const [documentsReloadKey, setDocumentsReloadKey] = useState(0);
   const [revisionsReloadKey, setRevisionsReloadKey] = useState(0);
+  const [changesReloadKey, setChangesReloadKey] = useState(0);
+  // Change-log counts for the Overview card and the tab badge — one cheap read on page open; the
+  // tab itself stays lazy.
+  const [changeCounts, setChangeCounts] = useState<Partial<Record<PartChangeStatus, number>> | null>(null);
+  const [changeCountsError, setChangeCountsError] = useState(false);
 
   const partId = Number(id);
 
@@ -147,6 +159,43 @@ export default function PartDetail() {
     },
     [searchParams, setSearchParams]
   );
+
+  // `?entry=<id>` opens one change-log entry BY ID from any tab (a notification or a shared link).
+  const detailEntryId = Number(searchParams.get('entry') || 0);
+  const selectEntry = useCallback(
+    (entryId: number) => {
+      const next = new URLSearchParams(searchParams);
+      if (entryId) next.set('entry', String(entryId));
+      else next.delete('entry');
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const loadChangeCounts = useCallback(async () => {
+    try {
+      const result = await api.getPartChangeLog(partId, { limit: 1 });
+      setChangeCounts(result.status_counts ?? {});
+      setChangeCountsError(false);
+    } catch {
+      setChangeCounts(null);
+      setChangeCountsError(true);
+    }
+  }, [partId]);
+
+  useEffect(() => {
+    void loadChangeCounts();
+  }, [loadChangeCounts, changesReloadKey]);
+
+  const openChangeLog = (statuses: PartChangeStatus[]) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'changes');
+    next.set('cl_rev', 'all');
+    next.set('cl_status', statuses.join(','));
+    next.delete('cl_item');
+    next.delete('cl_kind');
+    setSearchParams(next);
+  };
 
   const loadPart = useCallback(async () => {
     try {
@@ -222,6 +271,11 @@ export default function PartDetail() {
   const tabs: Tab[] = visibleTabs.map(tab => {
     if (tab.id === 'bom' && bom) return { ...tab, badge: bom.items.length };
     if (tab.id === 'routing' && routing) return { ...tab, badge: routing.operations.length };
+    if (tab.id === 'changes') {
+      const pending =
+        countStatuses(changeCounts, OPEN_SUGGESTION_STATUSES) + countStatuses(changeCounts, UNVERIFIED_CHANGE_STATUSES);
+      return pending > 0 ? { ...tab, badge: pending } : tab;
+    }
     return tab;
   });
 
@@ -301,6 +355,17 @@ export default function PartDetail() {
         />
       )}
 
+      {detailEntryId > 0 && (
+        <ChangeEntryDetail
+          key={detailEntryId}
+          entryId={detailEntryId}
+          user={user}
+          onClose={() => selectEntry(0)}
+          onChanged={() => setChangesReloadKey(n => n + 1)}
+          onOpenDocument={canViewDocuments ? selectDocument : undefined}
+        />
+      )}
+
       <ContextualAIStrip entityType="part" entityId={part.id} title="AI for this part" onApplied={() => loadPart()} />
 
       {/* Quick Stats */}
@@ -367,6 +432,7 @@ export default function PartDetail() {
         {activeTab === 'overview' && (
           <div className="space-y-4">
             <PartOverviewTab part={part} onPartUpdated={handlePartUpdated} />
+            <PartChangeSummaryCard counts={changeCounts} error={changeCountsError} onOpen={openChangeLog} />
             {/* Automatic BOM backflush — a shop-wide policy switch on this part,
                 not a preference. Its own card rather than an inline
                 EditableField: that pattern PUTs `{field, version}` through
@@ -418,6 +484,19 @@ export default function PartDetail() {
               partId={part.id}
               reloadKey={revisionsReloadKey}
               onOpenDocument={canViewDocuments ? selectDocument : undefined}
+            />
+          </div>
+        )}
+        {isMounted('changes') && (
+          <div hidden={activeTab !== 'changes'}>
+            <PartChangeLogTab
+              key={part.id}
+              part={part}
+              bomItems={bom?.items ?? []}
+              user={user}
+              reloadKey={changesReloadKey}
+              onOpenEntry={selectEntry}
+              onChanged={() => void loadChangeCounts()}
             />
           </div>
         )}
