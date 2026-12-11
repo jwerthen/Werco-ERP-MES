@@ -231,6 +231,10 @@ class LaserNestPdfExtractionResponse(BaseModel):
     # Number of AI reads behind the result: 2 when the independent verification
     # pass ran and was merged, 1 when it was skipped (or the extraction degraded).
     passes: Optional[int] = None
+    # The PDF's parts table, read deterministically from its text layer (never by AI). No unit is
+    # known here, so no row carries a match: the Replace nest dialog only compares it with the
+    # nest's current rows. Advisory; the replace itself re-reads the stored PDF.
+    parts_table: Optional[NestPartsTablePreview] = None
 
 
 class SheetMatchDiagnostic(UTCModel):

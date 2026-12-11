@@ -117,6 +117,7 @@ from app.schemas.part_change import (
     PartChangeEntryUpdate,
     PartChangeEventResponse,
     PartChangeImplementedRequest,
+    PartChangeNestLink,
     PartChangeNestWorkOrder,
     PartChangeRespondRequest,
     PartChangeSupersedeRequest,
@@ -127,6 +128,7 @@ from app.services.audit_service import AuditService
 from app.services.company_time import company_today, company_window
 from app.services.document_access import visible_document_ids, visible_document_or_404
 from app.services.engineering_access import can_engineer
+from app.services.laser_nest_parts_read_service import change_entry_nest_links
 from app.services.part_revision_service import (
     RevisionBump,
     apply_part_revision_bump,
@@ -1706,6 +1708,7 @@ def _serialize(
         else {}
     )
     people = _user_names(db, company_id, [e.verified_by for e in entries] + [e.response_by for e in entries])
+    nest_links = change_entry_nest_links(db, company_id, entries)
     rows: List[PartChangeEntryResponse] = []
     for entry in entries:
         rows.append(
@@ -1727,6 +1730,7 @@ def _serialize(
                 bom_item_id=entry.bom_item_id,
                 laser_nest_id=entry.laser_nest_id,
                 laser_nest_revision_id=entry.laser_nest_revision_id,
+                laser_nest_link=(PartChangeNestLink(**nest_links[entry.id]) if entry.id in nest_links else None),
                 document_id=entry.document_id if entry.document_id in visible else None,
                 document_title=titles.get(entry.document_id) if entry.document_id else None,
                 work_order_id=entry.work_order_id,

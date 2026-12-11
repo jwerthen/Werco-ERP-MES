@@ -42,6 +42,7 @@ const BOM = lazyWithRetry(() => import('./pages/BOM'));
 const BOMUomMismatches = lazyWithRetry(() => import('./pages/BOMUomMismatches'));
 const UntiedLaserNests = lazyWithRetry(() => import('./pages/UntiedLaserNests'));
 const LaserNestPartsBackfill = lazyWithRetry(() => import('./pages/LaserNestPartsBackfill'));
+const UnmatchedNestParts = lazyWithRetry(() => import('./pages/UnmatchedNestParts'));
 const Routing = lazyWithRetry(() => import('./pages/Routing'));
 const ProcessSheets = lazyWithRetry(() => import('./pages/ProcessSheets'));
 const SetupWizard = lazyWithRetry(() => import('./pages/SetupWizard'));
@@ -554,6 +555,21 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <LaserNestPartsBackfill />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+        {/* Office worklist of laser nest parts-table rows with no confirmed part (PR 6b). Gated on
+          work_orders:edit by the '/laser-nests' prefix (routeAccess.ts), matching the endpoint's
+          ADMIN / MANAGER / SUPERVISOR gate. */}
+        <Route
+          path="/laser-nests/unmatched-parts"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <UnmatchedNestParts />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>

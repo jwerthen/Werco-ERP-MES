@@ -28,6 +28,22 @@ import { formatTieQty } from '../../utils/materialTie';
 import { isProductionPartType } from '../../utils/catalogGroups';
 import { deriveSheetSpec, isSheetLikePart, thicknessInches } from '../../utils/sheetPart';
 import { MAX_PLANNED_RUNS } from '../../validation/schemas';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import type { BOM } from '../../types/engineering';
+import type { NestPartCandidate, NestPartsTablePreview, NestPartUnit } from '../../types/nestParts';
+import {
+  NestPartsSubTable,
+  NestPartsToggle,
+  NestPartsUnitStrip,
+  acceptSuggestedParts,
+  bomLineCandidate,
+  countNestParts,
+  mergeRematchedParts,
+  nestPartUnitLabel,
+  partDecisions,
+  toEditableParts,
+  type EditableNestPart,
+} from './nestPartsReview';
 
 interface LaserNestImportWizardProps {
   open: boolean;
@@ -152,6 +168,13 @@ interface EditableRow {
   tie_source: TieSource;
   /** The server's suggestion for this nest, verbatim; null when it sent none. */
   sheet_suggestion: SheetPartSuggestion | null;
+  /**
+   * The PDF's parts table as the server read it (PR 6), or null when there is none to review
+   * (a CNC-file row, a skipped read, an older server). See `nestPartsReview.tsx`.
+   */
+  parts_table: NestPartsTablePreview | null;
+  /** The planner's working decisions on `parts_table.rows`. */
+  parts: EditableNestPart[];
 }
 
 /**
@@ -286,7 +309,35 @@ function toEditable(row: LaserNestPreviewRow): EditableRow {
     derived: {},
     tie_source: suggestedPartId != null ? 'suggested' : 'none',
     sheet_suggestion: suggestion,
+    parts_table: row.parts_table ?? null,
+    parts: toEditableParts(row.parts_table),
   };
+}
+
+/** The parts-table rows worth reviewing (a table the server actually read rows from). */
+function hasPartsTable(row: EditableRow): boolean {
+  return row.parts_table != null && row.parts_table.rows.length > 0;
+}
+
+/** A typed unit count, or null when blank / not a whole number >= 1 (blank skips the check). */
+function parseUnits(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return value >= 1 && value <= 9999 ? value : null;
+}
+
+/** Every unit the preview named (each nest's resolved unit and its candidates), deduped. */
+function previewUnits(rows: EditableRow[]): NestPartUnit[] {
+  const seen = new Map<number, NestPartUnit>();
+  for (const row of rows) {
+    const table = row.parts_table;
+    if (!table) continue;
+    for (const unit of [table.unit, ...table.unit_candidates]) {
+      if (unit && !seen.has(unit.part_id)) seen.set(unit.part_id, unit);
+    }
+  }
+  return Array.from(seen.values());
 }
 
 const workCenterLabel = (wc: WorkCenter) => wc.name || wc.code;
@@ -774,6 +825,26 @@ export default function LaserNestImportWizard({
    */
   const [confirmIntent, setConfirmIntent] = useState<'accept' | 'accept-and-import' | null>(null);
 
+  // --- Parts table (PR 6) ---------------------------------------------------
+  // The unit the find numbers are read against ('' = the server matches each nest by its Job),
+  // the unit count for the quantity cross-check ('' skips it — owner decision Q2), the
+  // package-wide quantity warnings, and which nests have their parts sub-table open.
+  const [partsUnitId, setPartsUnitId] = useState('');
+  const [partsUnitsText, setPartsUnitsText] = useState('');
+  const [partsQuantityWarnings, setPartsQuantityWarnings] = useState<string[]>([]);
+  const [expandedParts, setExpandedParts] = useState<ReadonlySet<string>>(() => new Set());
+  const [partsMatching, setPartsMatching] = useState(false);
+  const [partsMatchError, setPartsMatchError] = useState<string | null>(null);
+  const [partsAcceptAllOpen, setPartsAcceptAllOpen] = useState(false);
+  // Assembly parts offered by the unit picker, and the BOM lines of each unit in use, as picker
+  // candidates. Both are degradable side-loads: without them the picker offers the matcher's own.
+  const [assemblyUnits, setAssemblyUnits] = useState<NestPartUnit[]>([]);
+  const [unitLinesById, setUnitLinesById] = useState<ReadonlyMap<number, NestPartCandidate[]>>(() => new Map());
+  const partsMatchGenerationRef = useRef(0);
+  /** `unit|units` the current rows were matched with; a change re-runs the matcher. */
+  const partsMatchedKeyRef = useRef('|');
+  const debouncedPartsUnits = useDebouncedValue(partsUnitsText, 400);
+
   // Reset everything whenever the wizard (re)opens, then load the active work
   // centers for the dispatch picks. In standalone mode the package pick
   // defaults to the caller's workCenterId, else the preferred laser (Ermaksan
@@ -797,6 +868,15 @@ export default function LaserNestImportWizard({
     setDroppedTies(NO_DROPPED_TIES);
     setPendingTieDropImport(null);
     setConfirmIntent(null);
+    setPartsUnitId('');
+    setPartsUnitsText('');
+    setPartsQuantityWarnings([]);
+    setExpandedParts(new Set());
+    setPartsMatching(false);
+    setPartsMatchError(null);
+    setPartsAcceptAllOpen(false);
+    partsMatchGenerationRef.current += 1;
+    partsMatchedKeyRef.current = '|';
     // Supersede any tie pre-fill still in flight from the previous session, so
     // it cannot write the last package's ties onto a freshly opened wizard.
     previewGenerationRef.current += 1;
@@ -1084,6 +1164,16 @@ export default function LaserNestImportWizard({
       setTiePrefillCount(0);
       setDroppedTies(NO_DROPPED_TIES);
       setPendingTieDropImport(null);
+      // A fresh preview is matched by each nest's Job with no unit count: start the parts review
+      // from exactly what the server proposed.
+      partsMatchGenerationRef.current += 1;
+      partsMatchedKeyRef.current = '|';
+      setPartsUnitId('');
+      setPartsUnitsText('');
+      setPartsQuantityWarnings(result.parts_quantity_warnings ?? []);
+      setExpandedParts(new Set());
+      setPartsMatching(false);
+      setPartsMatchError(null);
       setStep('review');
       void prefillTiesFromExistingNests(editable, generation);
     } catch (err: any) {
@@ -1253,6 +1343,16 @@ export default function LaserNestImportWizard({
       ...(isTied(row)
         ? { material_part_id: row.material_part_id, qty_per_run: Number(row.qty_per_run) }
         : {}),
+      // The parts table rides along only for a nest whose PDF has one, so a CNC-file or text-less
+      // row stays byte-identical to a pre-PR-6 import. The server re-reads the rows from the PDF;
+      // only the planner's decisions are sent (a suggestion is sent as nothing and stays proposed).
+      ...(hasPartsTable(row)
+        ? {
+            parts: partDecisions(row.parts),
+            ...(partsUnitId ? { unit_part_id: Number(partsUnitId) } : {}),
+            ...(parseUnits(partsUnitsText) != null ? { units: parseUnits(partsUnitsText) } : {}),
+          }
+        : {}),
     }));
 
     // How each COMMITTED tie came to be, in the server's closed vocabulary
@@ -1299,6 +1399,218 @@ export default function LaserNestImportWizard({
       setLoading(false); // keep the wizard open so the planner can retry
     }
   };
+
+  // --- Parts table (PR 6) ---------------------------------------------------
+
+  const partsRowsPresent = rows.some(hasPartsTable);
+
+  // The unit picker's assembly options: loaded once the review shows a parts table. Degradable.
+  useEffect(() => {
+    if (step !== 'review' || !partsRowsPresent || assemblyUnits.length > 0) return;
+    let cancelled = false;
+    void loadOrEmpty<Part>(() => api.getParts({ part_type: 'assembly', active_only: true, limit: 500 })).then(
+      (parts) => {
+        if (cancelled) return;
+        setAssemblyUnits(
+          parts.map((part) => ({
+            part_id: part.id,
+            part_number: part.part_number,
+            part_name: part.name,
+            drawing_number: (part as Part & { drawing_number?: string | null }).drawing_number ?? null,
+          }))
+        );
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [step, partsRowsPresent, assemblyUnits.length]);
+
+  // Each unit in use: its BOM lines become every row's manual-pick options. Degradable.
+  const unitIdsKey = rows
+    .map((row) => row.parts_table?.unit?.part_id)
+    .filter((id): id is number => id != null)
+    .sort((a, b) => a - b)
+    .join(',');
+  useEffect(() => {
+    const ids = Array.from(new Set(unitIdsKey ? unitIdsKey.split(',').map(Number) : []));
+    const missing = ids.filter((id) => !unitLinesById.has(id));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      missing.map(async (unitId) => {
+        try {
+          const bom = (await api.getBOMByPart(unitId)) as BOM | null;
+          const lines = (bom?.items ?? [])
+            .map(bomLineCandidate)
+            .filter((line): line is NestPartCandidate => line !== null);
+          return [unitId, lines] as const;
+        } catch {
+          return [unitId, [] as NestPartCandidate[]] as const;
+        }
+      })
+    ).then((loaded) => {
+      if (cancelled) return;
+      setUnitLinesById((prev) => {
+        const next = new Map(prev);
+        for (const [unitId, lines] of loaded) next.set(unitId, lines);
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [unitIdsKey, unitLinesById]);
+
+  // A picked unit or a typed unit count re-runs the matcher (a pure read on the server). Only an
+  // exact, unique find # is ever proposed; a planner's own decisions survive a units-only change.
+  useEffect(() => {
+    if (step !== 'review') return;
+    const units = parseUnits(debouncedPartsUnits);
+    const key = `${partsUnitId}|${units ?? ''}`;
+    if (key === partsMatchedKeyRef.current) return;
+    const targets = rows.filter(hasPartsTable);
+    if (targets.length === 0) {
+      partsMatchedKeyRef.current = key;
+      return;
+    }
+    const unitChanged = partsMatchedKeyRef.current.split('|')[0] !== partsUnitId;
+    const generation = ++partsMatchGenerationRef.current;
+    // Claimed before the request so a re-render while it is in flight does not send it twice.
+    partsMatchedKeyRef.current = key;
+    setPartsMatching(true);
+    setPartsMatchError(null);
+    api
+      .matchLaserNestParts({
+        unit_part_id: partsUnitId ? Number(partsUnitId) : null,
+        units,
+        nests: targets.map((row) => ({
+          key: row.source_file,
+          job: row.parts_table?.job ?? null,
+          runs: row.parts_table?.runs ?? null,
+          rows: (row.parts_table?.rows ?? []).map((part) => ({
+            row_index: part.row_index,
+            reference_raw: part.reference_raw,
+            sheet_qty: part.sheet_qty,
+            total_qty: part.total_qty,
+            missing_qty: part.missing_qty,
+          })),
+        })),
+      })
+      .then((result) => {
+        if (generation !== partsMatchGenerationRef.current) return;
+        const byKey = new Map(result.nests.map((nest) => [nest.key, nest]));
+        setRows((prev) =>
+          prev.map((row) => {
+            const matched = row.parts_table ? byKey.get(row.source_file) : undefined;
+            if (!matched || !row.parts_table) return row;
+            const table: NestPartsTablePreview = {
+              ...row.parts_table,
+              rows: matched.rows,
+              unit: matched.unit ?? null,
+              unit_candidates: matched.unit_candidates,
+              warnings: matched.warnings,
+            };
+            return { ...row, parts_table: table, parts: mergeRematchedParts(row.parts, table, !unitChanged) };
+          })
+        );
+        setPartsQuantityWarnings(result.quantity_warnings);
+      })
+      .catch((err: unknown) => {
+        if (generation !== partsMatchGenerationRef.current) return;
+        // The key stays claimed so one refusal is not retried on every render; changing the
+        // unit or the count tries again.
+        setPartsMatchError(
+          toDisplayString((err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail) ||
+            'Could not match the parts.'
+        );
+      })
+      .finally(() => {
+        if (generation === partsMatchGenerationRef.current) setPartsMatching(false);
+      });
+  }, [step, partsUnitId, debouncedPartsUnits, rows]);
+
+  const updateRowParts = (sourceFile: string, change: (parts: EditableNestPart[]) => EditableNestPart[]) => {
+    setRows((prev) =>
+      prev.map((row) => (row.source_file === sourceFile ? { ...row, parts: change(row.parts) } : row))
+    );
+  };
+
+  /** A planner's pick (null clears the row on purpose: stored unmatched, never re-proposed). */
+  const pickNestPart = (sourceFile: string, rowIndex: number, partId: number | null) => {
+    updateRowParts(sourceFile, (parts) =>
+      parts.map((part) =>
+        part.row.row_index === rowIndex
+          ? { ...part, part_id: partId, source: partId == null ? 'cleared' : 'picked' }
+          : part
+      )
+    );
+  };
+
+  const acceptNestPart = (sourceFile: string, rowIndex: number) => {
+    updateRowParts(sourceFile, (parts) =>
+      parts.map((part) =>
+        part.row.row_index === rowIndex && part.source === 'suggested' ? { ...part, source: 'accepted' } : part
+      )
+    );
+  };
+
+  const toggleNestParts = (sourceFile: string) => {
+    setExpandedParts((prev) => {
+      const next = new Set(prev);
+      if (next.has(sourceFile)) next.delete(sourceFile);
+      else next.add(sourceFile);
+      return next;
+    });
+  };
+
+  const handleConfirmAcceptAllParts = () => {
+    setRows((prev) => prev.map((row) => ({ ...row, parts: acceptSuggestedParts(row.parts) })));
+    setPartsAcceptAllOpen(false);
+  };
+
+  const partsCounts = useMemo(() => countNestParts(rows.flatMap((row) => row.parts)), [rows]);
+
+  /** The accept-all confirm, rolled up by distinct part. */
+  const partsAcceptAllMessage = useMemo(() => {
+    const byPart = new Map<number, { label: string; rows: number }>();
+    for (const row of rows) {
+      for (const part of row.parts) {
+        if (part.source !== 'suggested' || part.part_id == null) continue;
+        const label =
+          [part.row.find_number ? `#${part.row.find_number}` : null, part.row.part_number, part.row.part_name]
+            .filter(Boolean)
+            .join(' — ') || `Part ${part.part_id}`;
+        const entry = byPart.get(part.part_id) ?? { label, rows: 0 };
+        entry.rows += 1;
+        byPart.set(part.part_id, entry);
+      }
+    }
+    const lines = Array.from(byPart.values()).map(
+      (entry) => `${entry.label}${entry.rows > 1 ? ` (${entry.rows} nests)` : ''}`
+    );
+    const shown = lines.slice(0, 10);
+    const more = lines.length - shown.length;
+    return (
+      `Each of these is an exact, unique find-number match on the unit's BOM. Confirming records you as the ` +
+      `person who accepted them.\n\n${shown.join('\n')}${more > 0 ? `\n…and ${more} more` : ''}`
+    );
+  }, [rows]);
+
+  const unitOptions: ComboBoxOption[] = useMemo(() => {
+    const seen = new Set<number>();
+    const options: ComboBoxOption[] = [];
+    for (const unit of previewUnits(rows)) {
+      seen.add(unit.part_id);
+      options.push({ value: String(unit.part_id), label: nestPartUnitLabel(unit), group: 'Matched by job' });
+    }
+    for (const unit of assemblyUnits) {
+      if (seen.has(unit.part_id)) continue;
+      seen.add(unit.part_id);
+      options.push({ value: String(unit.part_id), label: nestPartUnitLabel(unit), group: 'Assemblies' });
+    }
+    return options;
+  }, [rows, assemblyUnits]);
 
   const lowConfidenceCount = rows.filter((r) => r.confidence === 'low').length;
   const runsNotReadCount = rows.filter(runsNotRead).length;
@@ -1582,6 +1894,24 @@ export default function LaserNestImportWizard({
               </div>
             )}
 
+            {/* The nest PDFs' parts tables (PR 6): which parts each nest cuts. Shown only when a
+                PDF carried one; a CNC-file package has nothing to review here. */}
+            {partsRowsPresent && (
+              <NestPartsUnitStrip
+                unitOptions={unitOptions}
+                unitPartId={partsUnitId}
+                onUnitChange={setPartsUnitId}
+                unitsText={partsUnitsText}
+                onUnitsChange={setPartsUnitsText}
+                counts={partsCounts}
+                onAcceptAll={() => setPartsAcceptAllOpen(true)}
+                matching={partsMatching}
+                matchError={partsMatchError}
+                quantityWarnings={partsQuantityWarnings}
+                disabled={loading}
+              />
+            )}
+
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded-none border border-fd-line bg-fd-sunken px-2 py-1 font-semibold text-fd-body">
                 {rows.length} {rows.length === 1 ? 'nest' : 'nests'}
@@ -1760,8 +2090,12 @@ export default function LaserNestImportWizard({
                     const droppedTie = isTied(row) ? undefined : droppedTies.get(row.source_file);
                     const droppedTieNoticeId = `${noticeIdPrefix}-dropped-tie-${index}`;
 
+                    const partsOpen = expandedParts.has(row.source_file);
+                    const partsPanelId = `${noticeIdPrefix}-parts-${index}`;
+                    const partsSourceLabel = pageRange ?? row.source_file;
                     return (
-                      <tr key={row.source_file} className="border-b border-fd-line align-top">
+                      <React.Fragment key={row.source_file}>
+                      <tr className="border-b border-fd-line align-top">
                         <td className="sticky left-0 z-10 bg-fd-panel px-2 py-2 text-xs text-fd-mute">
                           {/* For PDF uploads the generated file name is noise — show the
                               page range and keep the file name as the tooltip. */}
@@ -1797,6 +2131,24 @@ export default function LaserNestImportWizard({
                                   <ExclamationTriangleIcon className="h-3.5 w-3.5" aria-hidden="true" />
                                 </span>
                               )}
+                            </span>
+                          )}
+                          {hasPartsTable(row) && (
+                            <NestPartsToggle
+                              parts={row.parts}
+                              expanded={partsOpen}
+                              controls={partsPanelId}
+                              sourceLabel={partsSourceLabel}
+                              onToggle={() => toggleNestParts(row.source_file)}
+                            />
+                          )}
+                          {row.parts_table?.cnc_mismatch && (
+                            <span
+                              data-testid="nest-parts-cnc-mismatch"
+                              className="mt-1 block text-[11px] font-semibold text-fd-amber"
+                              title={row.parts_table.warnings[0] ?? undefined}
+                            >
+                              Report prints CNC {row.parts_table.cnc_number} — check
                             </span>
                           )}
                         </td>
@@ -1988,6 +2340,25 @@ export default function LaserNestImportWizard({
                           </button>
                         </td>
                       </tr>
+                      {partsOpen && row.parts_table && (
+                        <tr className="border-b border-fd-line">
+                          <td colSpan={10} className="p-0">
+                            <NestPartsSubTable
+                              id={partsPanelId}
+                              sourceLabel={partsSourceLabel}
+                              table={row.parts_table}
+                              parts={row.parts}
+                              unitLines={
+                                row.parts_table.unit ? (unitLinesById.get(row.parts_table.unit.part_id) ?? []) : []
+                              }
+                              onPick={(rowIndex, partId) => pickNestPart(row.source_file, rowIndex, partId)}
+                              onAccept={(rowIndex) => acceptNestPart(row.source_file, rowIndex)}
+                              onAcceptAll={() => updateRowParts(row.source_file, acceptSuggestedParts)}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -2053,6 +2424,18 @@ export default function LaserNestImportWizard({
           pending={loading}
           onConfirm={handleConfirmSuggestedTies}
           onCancel={() => setConfirmIntent(null)}
+        />
+
+        {/* Accept every exact find-number match in the package, rolled up by distinct part. A
+            client-side commitment only: nothing is written until Import. */}
+        <ConfirmDialog
+          open={partsAcceptAllOpen && partsCounts.suggested > 0}
+          variant="warning"
+          title={`Confirm ${partsCounts.suggested} exact part ${partsCounts.suggested === 1 ? 'match' : 'matches'}?`}
+          message={partsAcceptAllMessage}
+          confirmLabel="Confirm matches"
+          onConfirm={handleConfirmAcceptAllParts}
+          onCancel={() => setPartsAcceptAllOpen(false)}
         />
 
         {/* The COMMIT-moment half of the dropped-tie surface. Importing cancels

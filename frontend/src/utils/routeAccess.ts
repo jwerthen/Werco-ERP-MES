@@ -77,7 +77,8 @@ const routeAccessRequirements: RouteAccessRequirement[] = [
   { prefix: '/dispatch', permission: 'work_orders:edit' },
   // Untied laser nests: every /laser-nests/untied* read is require_role([ADMIN,
   // MANAGER, SUPERVISOR]) — the same trio that may tie a sheet — which is exactly
-  // the work_orders:edit set.
+  // the work_orders:edit set. The PR 6b /laser-nests/unmatched-parts worklist reads
+  // the same trio.
   { prefix: '/laser-nests', permission: 'work_orders:edit' },
   { prefix: '/documents', permission: 'work_orders:view' },
   { prefix: '/downtime', permission: 'work_orders:view' },

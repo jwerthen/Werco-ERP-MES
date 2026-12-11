@@ -786,3 +786,148 @@ def carry_plan_nest_parts(
         },
     )
     return changes
+
+
+# --------------------------------------------------------------------------- #
+# A planner's decision on one stored row (PUT /laser-nests/parts/{nest_part_id})
+# --------------------------------------------------------------------------- #
+NEST_PART_NOT_FOUND_DETAIL = "Laser nest parts row not found."
+NEST_PART_STALE_DETAIL = (
+    "This laser nest parts row was changed by someone else since you loaded it. Reload the list and decide again."
+)
+NEST_PART_CONFIRMED_DETAIL = (
+    "This laser nest parts row is already confirmed. A confirmed link changes only when the nest is replaced or "
+    "re-imported, so its record is kept."
+)
+
+
+def assign_nest_part(
+    db: Session,
+    *,
+    nest_part_id: int,
+    company_id: int,
+    user_id: Optional[int],
+    part_id: Optional[int],
+    confirm: bool,
+    version: int,
+    audit: AuditService,
+) -> tuple[LaserNest, LaserNestPart]:
+    """Record a planner's decision on one stored parts-table row. Flushes, never commits.
+
+    Refusals, all before the first write: **404** when the row is not on a live nest of a live work
+    order of the company, or when ``part_id`` is not a live part of the company; **409** when the
+    row is already CONFIRMED (un-confirming would destroy a confirmed link with no ledger event to
+    record it -- a replacement or re-import is the door) or when ``version`` is stale.
+
+    ``part_id`` null -> ``unmatched``; a part -> ``proposed``, or ``confirmed`` with ``confirm``
+    (stamped, plus a ``confirmed`` ledger row). Like the import, any live part of the company may
+    be picked (the planner decides; nothing is matched by number or description); ``bom_item_id``
+    is the unit's one BOM line for that part, else null. A pick equal to the row's current part
+    keeps its ``match_source``; any other pick is ``manual``. An unchanged decision writes nothing.
+
+    Lock order: the row lock first, then the ledger insert (key-share locks on part / document /
+    user rows), and the REQUIRED audit row (the global chain lock) last.
+    """
+    from app.services.laser_nest_parts_read_service import live_nest_or_none
+
+    located = (
+        db.query(LaserNestPart.laser_nest_id)
+        .filter(LaserNestPart.company_id == company_id, LaserNestPart.id == nest_part_id)
+        .first()
+    )
+    nest = live_nest_or_none(db, company_id, located.laser_nest_id) if located is not None else None
+    if nest is None:
+        raise HTTPException(status_code=404, detail=NEST_PART_NOT_FOUND_DETAIL)
+    row = (
+        db.query(LaserNestPart)
+        .filter(
+            LaserNestPart.company_id == company_id,
+            LaserNestPart.id == nest_part_id,
+            LaserNestPart.laser_nest_id == nest.id,
+        )
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail=NEST_PART_NOT_FOUND_DETAIL)
+    if row.status == NestPartStatus.CONFIRMED.value:
+        raise HTTPException(status_code=409, detail=NEST_PART_CONFIRMED_DETAIL)
+    if row.version != version:
+        raise HTTPException(status_code=409, detail=NEST_PART_STALE_DETAIL)
+    if part_id is not None and _live_part(db, company_id, part_id) is None:
+        raise HTTPException(status_code=404, detail=PART_NOT_FOUND_DETAIL)
+
+    if part_id is None:
+        new_status = NestPartStatus.UNMATCHED.value
+    elif confirm:
+        new_status = NestPartStatus.CONFIRMED.value
+    else:
+        new_status = NestPartStatus.PROPOSED.value
+    if part_id == row.part_id and new_status == row.status:
+        return nest, row
+
+    old_values = {
+        "part_id": row.part_id,
+        "bom_item_id": row.bom_item_id,
+        "status": row.status,
+        "match_source": row.match_source,
+        "version": row.version,
+    }
+    if part_id is None:
+        bom_item_id, source = None, NestPartMatchSource.MANUAL.value
+    else:
+        if part_id == row.part_id:
+            bom_item_id, source = row.bom_item_id, row.match_source
+        else:
+            lines = unit_bom_lines(db, company_id, row.unit_part_id) if row.unit_part_id is not None else []
+            line = _line_for_part(lines, part_id)
+            bom_item_id, source = (line.id if line is not None else None), NestPartMatchSource.MANUAL.value
+    now = datetime.utcnow()
+    row.part_id = part_id
+    row.bom_item_id = bom_item_id
+    row.match_source = source
+    row.status = new_status
+    if new_status == NestPartStatus.CONFIRMED.value:
+        row.confirmed_by = user_id
+        row.confirmed_at = now
+    row.version = (row.version or 1) + 1
+    row.updated_at = now
+    db.flush()
+
+    if new_status == NestPartStatus.CONFIRMED.value:
+        record_new_confirmations(db, [row], nest=nest, company_id=company_id, created_by=user_id)
+
+    label = nest.cnc_number or nest.nest_name or f"#{nest.id}"
+    audit.log_required(
+        action="UPDATE",
+        resource_type=NEST_PART_AUDIT_RESOURCE,
+        resource_id=row.id,
+        resource_identifier=f"{label} row {row.row_index}",
+        description=f"Set laser nest {label} parts row {row.row_index} to {new_status}",
+        old_values=old_values,
+        new_values={
+            "part_id": row.part_id,
+            "bom_item_id": row.bom_item_id,
+            "status": row.status,
+            "match_source": row.match_source,
+            "version": row.version,
+        },
+        extra_data={
+            "source": "worklist",
+            "laser_nest_id": nest.id,
+            "row_index": row.row_index,
+            "find_number": row.find_number,
+        },
+    )
+    return nest, row
+
+
+def nest_has_parts_rows(db: Session, laser_nest_id: int, company_id: int) -> bool:
+    """True when the nest carries any ``laser_nest_parts`` row (any status)."""
+    return (
+        db.query(LaserNestPart.id)
+        .filter(LaserNestPart.company_id == company_id, LaserNestPart.laser_nest_id == laser_nest_id)
+        .first()
+        is not None
+    )

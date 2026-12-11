@@ -18,6 +18,15 @@ import type {
   ChangeLogImportResponse,
 } from '../types/partChangeImport';
 import type { LowStockAlert } from '../types/lowStock';
+import type {
+  LaserNestPartRow,
+  LaserNestPartUpdate,
+  NestPartsMatchRequest,
+  NestPartsMatchResponse,
+  PartNestList,
+  UnmatchedNestPartListParams,
+  UnmatchedNestPartListResponse,
+} from '../types/nestParts';
 import type { UserDepartments } from '../types/userDepartments';
 import type {
   CustomReportRequest,
@@ -53,8 +62,8 @@ import type {
   NestPartsBackfillCommitResponse,
   NestPartsBackfillPreviewRequest,
   NestPartsBackfillPreviewResponse,
-  NestPartsMatchRequest,
-  NestPartsMatchResponse,
+  NestPartsMatchRequest as BackfillNestPartsMatchRequest,
+  NestPartsMatchResponse as BackfillNestPartsMatchResponse,
 } from '../types/laserNestPartsBackfill';
 import {
   normalizeDocumentAccessReview,
@@ -402,7 +411,6 @@ const CACHE_TTL = 5 * 60 * 1000;
 // legitimate max-size commit can run past 120s — aborting the client while the server keeps
 // importing would misreport an in-flight import as a failure. Allow commits up to 10 minutes.
 const importTimeout = (dryRun: boolean): number => (dryRun ? 120_000 : 600_000);
-
 
 /** Append the replace `values` JSON field only when at least one field changed (absent = unchanged). */
 function appendReplaceValues(formData: FormData, values?: LaserNestReplaceValues): void {
@@ -2191,6 +2199,47 @@ class ApiService {
     return response.data;
   }
 
+  // --- Laser nest parts (PR 6) -------------------------------------------------
+  // `laser_nest_parts` is THE nest <-> part link. Matching is a planner's judgment, so every write
+  // here is server-gated (required audit; any API token is refused 403) and the UI stays
+  // non-optimistic: it shows only what the server returns and re-reads after a success.
+
+  /** Re-run the parts matcher for a picked unit / typed unit count. A pure read: nothing is written. */
+  async matchLaserNestParts(payload: NestPartsMatchRequest): Promise<NestPartsMatchResponse> {
+    const response = await this.api.post<NestPartsMatchResponse>('/laser-nests/parts/match', payload);
+    return response.data;
+  }
+
+  /** Office worklist: stored nest parts with no confirmed part (Admin/Manager/Supervisor). Pure read. */
+  async getUnmatchedNestParts(params: UnmatchedNestPartListParams = {}): Promise<UnmatchedNestPartListResponse> {
+    const response = await this.api.get<UnmatchedNestPartListResponse>('/laser-nests/parts/unmatched', { params });
+    return response.data;
+  }
+
+  /** One live nest's parts rows (office read). */
+  async getLaserNestParts(laserNestId: number): Promise<LaserNestPartRow[]> {
+    const response = await this.api.get<LaserNestPartRow[] | { items: LaserNestPartRow[] }>(
+      `/laser-nests/${laserNestId}/parts`
+    );
+    const data = response.data;
+    return Array.isArray(data) ? data : (data?.items ?? []);
+  }
+
+  /** Assign, confirm or clear one nest parts row (version-guarded; 409 when stale). */
+  async updateLaserNestPart(nestPartId: number, payload: LaserNestPartUpdate): Promise<LaserNestPartRow> {
+    const response = await this.api.put<LaserNestPartRow>(`/laser-nests/parts/${nestPartId}`, payload);
+    this.invalidateCache('/laser-nests');
+    this.invalidateCache('/parts');
+    return response.data;
+  }
+
+  /** The nests that cut a part: live links plus the ledger of confirmed links whose nest is gone. */
+  async getPartNests(partId: number, params: { limit?: number; offset?: number } = {}): Promise<PartNestList> {
+    // Readable by anyone who can open the part; a PDF the caller may not open is reported as none.
+    const response = await this.api.get<PartNestList>(`/parts/${partId}/nests`, { params });
+    return response.data;
+  }
+
   /** Per company-local month: completed nests and how many carried a sheet tie. */
   async getLaserNestTieCoverage(months?: number): Promise<NestTieCoverageResponse> {
     const response = await this.api.get<NestTieCoverageResponse>('/laser-nests/untied/coverage', {
@@ -2245,8 +2294,8 @@ class ApiService {
   }
 
   /** Re-run the matcher after a unit pick / unit count (PR 6a's pure-read match). */
-  async matchBackfillNestParts(payload: NestPartsMatchRequest): Promise<NestPartsMatchResponse> {
-    const response = await this.api.post<NestPartsMatchResponse>('/laser-nests/parts/match', payload);
+  async matchBackfillNestParts(payload: BackfillNestPartsMatchRequest): Promise<BackfillNestPartsMatchResponse> {
+    const response = await this.api.post<BackfillNestPartsMatchResponse>('/laser-nests/parts/match', payload);
     return response.data;
   }
 
@@ -2738,10 +2787,7 @@ class ApiService {
    * omitted, the server derives it from the credential.
    */
   async getMyActiveJob(surface?: ClockPromptSurface) {
-    const response = await this.api.get(
-      '/shop-floor/my-active-job',
-      surface ? { params: { surface } } : undefined
-    );
+    const response = await this.api.get('/shop-floor/my-active-job', surface ? { params: { surface } } : undefined);
     return response.data;
   }
 
@@ -2845,10 +2891,9 @@ class ApiService {
    * clock prompt ("still working" / "I already stopped"). Never sets a clock-out time.
    */
   async answerClockPrompt(timeEntryId: number, answer: ClockPromptAnswerValue): Promise<ClockPromptAnswerResponse> {
-    const response = await this.api.post<ClockPromptAnswerResponse>(
-      `/shop-floor/clock-prompts/${timeEntryId}/answer`,
-      { answer }
-    );
+    const response = await this.api.post<ClockPromptAnswerResponse>(`/shop-floor/clock-prompts/${timeEntryId}/answer`, {
+      answer,
+    });
     this.invalidateCache('/shop-floor/my-active-job');
     this.invalidateCache('/shop-floor/time-entries');
     return response.data;
@@ -3284,9 +3329,7 @@ class ApiService {
       })
     ).data;
   }
-  async getHankRoutines(
-    signal?: AbortSignal
-  ): Promise<{
+  async getHankRoutines(signal?: AbortSignal): Promise<{
     routines: HankRoutine[];
     templates: HankRoutineValues[];
     can_manage: boolean;
