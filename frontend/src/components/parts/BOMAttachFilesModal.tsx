@@ -248,7 +248,10 @@ export function BOMAttachFilesModal({ bom, onClose }: BOMAttachFilesModalProps) 
   sharedNoteRef.current = sharedNote;
   const docChecksRef = useRef(docChecks);
   docChecksRef.current = docChecks;
+  // Replaced by the mount effect below; the initial value only covers the first render.
   const abortRef = useRef(new AbortController());
+  // Guards both start verbs synchronously (state from a render closure can lag a fast double click).
+  const runningRef = useRef(false);
   const batchIdRef = useRef(newUploadKey());
   const startedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -268,9 +271,12 @@ export function BOMAttachFilesModal({ bom, onClose }: BOMAttachFilesModalProps) 
     );
   }, []);
 
-  // Abort anything still in flight when the modal goes away (route change included).
+  // Abort anything still in flight when the modal goes away (route change included). The controller
+  // is created INSIDE the effect: StrictMode's mount → cleanup → mount would otherwise leave the ref
+  // holding the controller the first cleanup already aborted, and every request would die at once.
   useEffect(() => {
-    const controller = abortRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
     return () => controller.abort();
   }, []);
 
@@ -293,6 +299,8 @@ export function BOMAttachFilesModal({ bom, onClose }: BOMAttachFilesModalProps) 
     if (itemsRef.current === items) return;
     itemsRef.current = items;
     if (step === 'upload' || rowsRef.current.length === 0) return;
+    // Existing-document lists are re-read too, so the re-match really starts from scratch.
+    setDocChecks({});
     setRows(current => current.map(row => (row.problem ? row : rematch(row, items, lines))));
     setNotice('The BOM changed while this was open, so every file was matched again. Check the matches.');
   }, [items, lines, step]);
@@ -528,7 +536,11 @@ export function BOMAttachFilesModal({ bom, onClose }: BOMAttachFilesModalProps) 
         }
         const status = apiErrorStatus(err);
         if (status === 409) {
-          const message = predecessorOf(row) ? NEWER_REVISION_MESSAGE : apiErrorDetail(err, NEWER_REVISION_MESSAGE);
+          // A revision row's 409 is the newer-revision refusal, unless the server says it is about
+          // the idempotency key (reused for another upload, or its document deleted): show that.
+          const detail = apiErrorDetail(err, '');
+          const message =
+            predecessorOf(row) && !detail.includes('idempotency_key') ? NEWER_REVISION_MESSAGE : detail || NEWER_REVISION_MESSAGE;
           updateRow(key, { status: 'conflict', message });
           return;
         }
@@ -554,6 +566,7 @@ export function BOMAttachFilesModal({ bom, onClose }: BOMAttachFilesModalProps) 
   const runPool = async (keys: string[]) => {
     const signal = abortRef.current.signal;
     const queue = [...keys];
+    runningRef.current = true;
     setRunning(true);
     const worker = async () => {
       for (;;) {
@@ -568,6 +581,7 @@ export function BOMAttachFilesModal({ bom, onClose }: BOMAttachFilesModalProps) 
         Array.from({ length: Math.min(BOM_ATTACH_UPLOAD_CONCURRENCY, queue.length) }, () => worker())
       );
     } finally {
+      runningRef.current = false;
       if (!signal.aborted) setRunning(false);
     }
   };
@@ -583,7 +597,7 @@ export function BOMAttachFilesModal({ bom, onClose }: BOMAttachFilesModalProps) 
   };
 
   const retryFailed = () => {
-    if (running) return;
+    if (runningRef.current) return;
     const keys = rowsRef.current
       .filter(row => row.problem === null && (row.status === 'error' || row.status === 'rate_limited'))
       .map(row => row.key);

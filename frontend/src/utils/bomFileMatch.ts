@@ -27,8 +27,9 @@
  *
  * Phrase deletion treats "_" as a separator (the regex word boundary `\b` does not, so
  * `BRKT_REV B` would otherwise keep its revision phrase), and a `PER <word>` tail stops at "_" so
- * `QTY 1 PER UNIT_ITEM 5` cannot swallow the item token. Both only ever REMOVE text from
- * consideration; neither can create a match.
+ * `QTY 1 PER UNIT_ITEM 5` cannot swallow the item token. A removed phrase is replaced by a
+ * break (`PHRASE_BREAK`) that neither the item regex nor a token run can cross, so removal never
+ * joins the text on either side of it into an item or a part number that was not there.
  */
 
 export interface BomFileMatchLine {
@@ -64,6 +65,13 @@ const QTY_PHRASE = new RegExp(`${SEPARATOR_BEFORE}QTY\\s*[:#-]?\\s*\\d+(?:\\s*PE
 const REV_PHRASE = new RegExp(`${SEPARATOR_BEFORE}REV(?:ISION)?\\s*[-_ ]?[A-Z0-9]{1,3}${SEPARATOR_AFTER}`, 'g');
 const ITEM_TOKEN = /(?<![A-Z0-9])(?:ITEM|FIND\s*#?|FN)[\s_#.:]*-?\s*(\d+(?:-\d+)?)(?![0-9])(?!-\d)/g;
 const TOKEN_SPLIT = /[\s_]+/;
+/**
+ * What a removed phrase is replaced with. Neither the item regex (its gap class has no "|") nor a
+ * token run (runs are built per "|"-separated segment) can cross it, so deleting a phrase can never
+ * join what it separated: `ITEM_QTY 3_5` reads no item, and `ABC REV 1 DEF` is never `ABC_DEF`.
+ */
+const PHRASE_BREAK = ' | ';
+const SEGMENT_SPLIT = '|';
 /** A part number longer than this many tokens is not looked for (names are short). */
 const MAX_RUN_TOKENS = 12;
 
@@ -76,7 +84,7 @@ export function fileStem(fileName: string): string {
 
 /** Rule 1: the stem, upper-cased, with quantity and revision phrases removed. "-" is kept. */
 export function normalizeStem(fileName: string): string {
-  return fileStem(fileName).toUpperCase().replace(QTY_PHRASE, ' ').replace(REV_PHRASE, ' ');
+  return fileStem(fileName).toUpperCase().replace(QTY_PHRASE, PHRASE_BREAK).replace(REV_PHRASE, PHRASE_BREAK);
 }
 
 /** A find # compared segment by segment, leading zeros dropped: ` 029-02 ` → `29-2`. */
@@ -99,13 +107,16 @@ function itemValues(stem: string): string[] {
 
 /** Every token and contiguous run of tokens, rejoined by "_" and by " ". */
 function tokenRuns(stem: string): Set<string> {
-  const tokens = stem.split(TOKEN_SPLIT).filter(Boolean);
   const runs = new Set<string>();
-  for (let start = 0; start < tokens.length; start += 1) {
-    for (let end = start + 1; end <= Math.min(tokens.length, start + MAX_RUN_TOKENS); end += 1) {
-      const run = tokens.slice(start, end);
-      runs.add(run.join('_'));
-      runs.add(run.join(' '));
+  // A run never crosses a removed phrase (PHRASE_BREAK): each segment between them is its own name.
+  for (const segment of stem.split(SEGMENT_SPLIT)) {
+    const tokens = segment.split(TOKEN_SPLIT).filter(Boolean);
+    for (let start = 0; start < tokens.length; start += 1) {
+      for (let end = start + 1; end <= Math.min(tokens.length, start + MAX_RUN_TOKENS); end += 1) {
+        const run = tokens.slice(start, end);
+        runs.add(run.join('_'));
+        runs.add(run.join(' '));
+      }
     }
   }
   return runs;

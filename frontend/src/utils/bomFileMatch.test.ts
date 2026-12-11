@@ -47,9 +47,9 @@ describe('matchFileToBomLine — the brief examples', () => {
     });
   });
 
-  it('36PF-J FD-ITEM -32-1_x.dxf → matched 32-1', () => {
+  it('99XX-J FD-ITEM -32-1_x.dxf → matched 32-1', () => {
     const target = line('32-1');
-    expect(matchFileToBomLine('36PF-J FD-ITEM -32-1_x.dxf', [line('32'), target, line('36')])).toMatchObject({
+    expect(matchFileToBomLine('99XX-J FD-ITEM -32-1_x.dxf', [line('32'), target, line('36')])).toMatchObject({
       status: 'matched',
       lineId: target.id,
     });
@@ -296,7 +296,18 @@ describe('normalizers', () => {
   });
 
   it('normalizeStem keeps "-" and removes qty and revision phrases', () => {
-    expect(normalizeStem('wp-1001_rev b_qty 2.dxf').replace(/\s+/g, ' ').trim()).toBe('WP-1001_ _');
-    expect(normalizeStem('PANEL REVISION-C.pdf').trim()).toBe('PANEL');
+    expect(normalizeStem('wp-1001_rev b_qty 2.dxf').replace(/\s+/g, ' ').trim()).toBe('WP-1001_ | _ |');
+    expect(normalizeStem('PANEL REVISION-C.pdf').replace(/\s+/g, ' ').trim()).toBe('PANEL |');
+  });
+
+  it.each(['ITEM_QTY 3_5.dxf', 'ITEM_REV B_7.dxf'])('a removed phrase never creates an item token: %s', name => {
+    const lines = [line('3'), line('5'), line('7')];
+    expect(matchFileToBomLine(name, lines)).toMatchObject({ status: 'unmatched' });
+  });
+
+  it('a removed phrase never joins the tokens it separated into a part number', () => {
+    const lines = [line('10', { part_number: 'ABC_DEF' })];
+    expect(matchFileToBomLine('ABC REV 1 DEF.pdf', lines)).toMatchObject({ status: 'unmatched' });
+    expect(matchFileToBomLine('ABC_DEF REV 1.pdf', lines)).toMatchObject({ status: 'matched', lineId: lines[0].id });
   });
 });

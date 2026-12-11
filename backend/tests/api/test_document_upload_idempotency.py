@@ -9,6 +9,8 @@ Pins:
 - a malformed key or batch id is 422 with nothing written;
 - a replayed REVISION answers 200 again rather than the 409 "newer revision exists";
 - a replay of a document stored above what the uploader may open still echoes it;
+- a replay of a row someone else has since put out of the uploader's reach echoes the ORIGINAL
+  answer (the CREATE row's ``new_values``), never its current state; a still-visible row is echoed as now;
 - a key whose document was since deleted is 409;
 - a failed (rolled-back) attempt leaves no key, so its retry publishes;
 - the per-key lock is taken BEFORE the lookup (the concurrency guarantee on Postgres);
@@ -263,6 +265,47 @@ def test_a_replay_still_echoes_a_document_raised_above_what_the_uploader_may_ope
     assert body["access_level_raised_because"] == ["export_controlled_customer"]
     db_session.expire_all()
     assert db_session.query(Document).filter(Document.part_id == part.id).count() == 1
+
+
+def test_a_replay_after_someone_else_restricts_the_document_echoes_the_original_not_the_change(
+    client, db_session, people
+):
+    headers = user_headers(people["quality"])  # not export-authorized
+    key = str(uuid.uuid4())
+    first = _upload(client, headers, idempotency_key=key, description="as uploaded")
+    assert first.status_code == 200, first.text
+    assert first.json()["access_level"] == "standard"
+    # Someone else raises the level afterwards (stands in for POST /documents/{id}/access-level)
+    # and the row changes in other ways too; the uploader can no longer open it.
+    db_session.query(Document).filter(Document.id == first.json()["id"]).update(
+        {"access_level": "export_controlled", "status": "obsolete", "description": "changed later"}
+    )
+    db_session.commit()
+    assert client.get(f"{API}/documents/{first.json()['id']}", headers=headers).status_code == 404
+
+    retry = _upload(client, headers, idempotency_key=key, description="as uploaded")
+
+    assert retry.status_code == 200, retry.text
+    body = retry.json()
+    assert body["id"] == first.json()["id"]
+    # The original answer, never the later change to a row the uploader is no longer cleared for.
+    for field_name in ("access_level", "status", "description", "title", "revision", "document_number"):
+        assert body[field_name] == first.json()[field_name], field_name
+    assert body["access_level_raised"] is False
+
+
+def test_a_replay_of_a_still_visible_document_returns_it_as_it_is_now(client, db_session, people):
+    headers = user_headers(people["quality"])
+    key = str(uuid.uuid4())
+    first = _upload(client, headers, idempotency_key=key)
+    assert first.status_code == 200, first.text
+    db_session.query(Document).filter(Document.id == first.json()["id"]).update({"status": "obsolete"})
+    db_session.commit()
+
+    retry = _upload(client, headers, idempotency_key=key)
+
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["status"] == "obsolete"
 
 
 def test_a_key_whose_document_was_deleted_is_409(client, db_session, people):

@@ -269,6 +269,14 @@ read-only catalog is 8 convenience + **321** generated. It is not on the AI-exte
 AI-external token is refused **403** on the two new work-order list arguments. See
 [API.md → Parts](API.md#parts).
 
+**Re-checked again on 2026-12-10 after bulk "Attach files to BOM"** (PR 3d, no migration): no tool
+was added or renamed. `upload_document` gained two optional arguments, `idempotency_key` and
+`upload_batch_id` (UUID strings, **422** otherwise): an agent that retries an upload should send the
+same `idempotency_key` so the retry returns the original document instead of publishing a second
+one (see [API.md → Documents](API.md#documents)). The BOM read tools (`get_bom`, `explode_bom` and
+the rest) now carry `component_part.drawing_number`. Counts unchanged: 16 convenience + **794**
+generated, 17 shadowed.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`

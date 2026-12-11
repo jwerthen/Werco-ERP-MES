@@ -131,3 +131,13 @@ def replay_or_409(prior: AuditLog, *, fingerprint: str, content_sha256: str) -> 
         access_level_raised_because=raised_because,
         access_level_lifted_document_ids=[int(i) for i in extra.get("access_level_lifted_document_ids") or []],
     )
+
+
+def replay_original_values(prior: AuditLog, response_model: Any) -> dict:
+    """The fields the original upload answered with, from its ``CREATE`` row's ``new_values``.
+
+    Limited to the response model's own fields, so a replay echoes exactly what the uploader
+    was shown when the upload committed, never anything recorded beside it.
+    """
+    fields = set(getattr(response_model, "model_fields", {}))
+    return {k: v for k, v in (prior.new_values or {}).items() if k in fields}

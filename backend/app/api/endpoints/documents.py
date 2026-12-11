@@ -68,6 +68,7 @@ from app.services.document_upload_idempotency import (
     lock_idempotency_key,
     parse_upload_uuid,
     replay_or_409,
+    replay_original_values,
     upload_request_fingerprint,
 )
 from app.services.document_upload_policy import document_too_large_detail, ensure_allowed_document_file_name
@@ -816,11 +817,19 @@ async def upload_document(
         prior = find_prior_upload(db, company_id, current_user.id, canonical_key)
         if prior is not None:
             replay = replay_or_409(prior, fingerprint=fingerprint, content_sha256=hashlib.sha256(content).hexdigest())
-            # Echoed like the original answer: the uploader supplied this row, whatever its level now.
             original = _written_document_query(db, company_id).filter(Document.id == replay.document_id).first()
             if original is None:
                 raise HTTPException(status_code=409, detail=IDEMPOTENCY_KEY_DOCUMENT_GONE_DETAIL)
             replayed = DocumentUploadResponse.model_validate(original)
+            still_visible = (
+                _document_query(db, company_id, current_user).filter(Document.id == replay.document_id).first()
+                is not None
+            )
+            if not still_visible:
+                # Someone has since put the row out of the uploader's reach (a raised access level).
+                # Echo what the ORIGINAL answer said -- the values its CREATE audit row recorded --
+                # never the row's current state, which would disclose the later change.
+                replayed = replayed.model_copy(update=replay_original_values(prior, DocumentUploadResponse))
             replayed.access_level_requested = replay.access_level_requested
             replayed.access_level_raised = replay.access_level_raised
             replayed.access_level_raised_because = replay.access_level_raised_because

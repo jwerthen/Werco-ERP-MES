@@ -356,6 +356,21 @@ describe('BOMAttachFilesModal — upload', () => {
     expect(mockedApi.uploadDocument).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the server's idempotency-key 409 on a revision row, not the newer-revision text", async () => {
+    const detail = 'This idempotency_key was already used for a different upload (another file or other fields).';
+    mockedApi.getDocuments.mockResolvedValue([existingDoc()]);
+    mockedApi.uploadDocument.mockRejectedValue(httpError(409, detail));
+    renderModal();
+    addFiles([file('ITEM 10.pdf')]);
+    toReview();
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Revision note for ITEM 10.pdf' }), {
+      target: { value: 'n' },
+    });
+    await startUpload();
+    expect(await screen.findByText(detail)).toBeInTheDocument();
+    expect(screen.queryByText('Someone uploaded a newer revision. Refresh and re-match.')).not.toBeInTheDocument();
+  });
+
   it.each([413, 415, 422, 503])('shows the server detail for a %i', async status => {
     mockedApi.uploadDocument.mockRejectedValue(httpError(status, `Server says ${status}`));
     renderModal();
@@ -624,5 +639,24 @@ describe('BOMAttachFilesModal — unsaved changes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(second.onClose).toHaveBeenCalledWith(true);
+  });
+});
+
+describe('BOMAttachFilesModal — React.StrictMode', () => {
+  it('still checks existing documents and uploads under the dev double mount', async () => {
+    const onClose = jest.fn();
+    render(
+      <React.StrictMode>
+        <BOMAttachFilesModal bom={makeBom()} onClose={onClose} />
+      </React.StrictMode>
+    );
+    addFiles([file('ITEM 20.pdf')]);
+    toReview();
+    // Would stay "Checking existing documents…" forever with an already-aborted controller.
+    await waitFor(() => expect(uploadButton()).toBeEnabled());
+    expect(screen.queryByText(/Checking existing documents/)).not.toBeInTheDocument();
+    await startUpload();
+    await waitFor(() => expect(mockedApi.uploadDocument).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Uploaded')).toBeInTheDocument();
   });
 });

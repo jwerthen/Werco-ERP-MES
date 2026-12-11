@@ -6365,6 +6365,54 @@ MRP does not read `sourcing`. It still decides demand from the part's own `custo
 has a **Sourcing** select and a **Splice group** field, and the part's BOM tab tags
 outsourced, customer-supplied and splice-group lines.
 
+#### Component part `drawing_number`
+
+Every BOM response that embeds a line's `component_part` (`GET /bom/`, `GET /bom/{id}`,
+`/by-part`, `/explode`, `/flatten`, and the line write responses) now carries the component's
+`drawing_number` (`parts.drawing_number`, trimmed; `null` when blank). Additive; the other
+`component_part` fields are unchanged. The **Attach files to BOM** matcher compares it to whole
+file-name tokens.
+
+#### Attaching files to a BOM
+
+In the app, a part's **BOM** tab has an **Attach files to BOM** button for anyone who may upload
+documents (Admin / Manager / Quality, or the Engineering grant). It shows on draft **and**
+released BOMs and is hidden when the BOM has no lines. There is no dedicated endpoint: each file
+goes to `POST /documents/upload` on the matched line's **component** part.
+
+1. **Add files.** Drop or pick up to 50 files per batch (more is refused before any row is built).
+   A file over 50 MB, an empty file or a type off the [accepted list](#documents) is refused on its
+   own row; the server stays the enforcement.
+2. **Review matches.** Each file is matched against the **direct lines of the BOM being viewed**,
+   never its sub-assemblies' lines, because sub-BOMs restart their numbering. The matcher
+   (`frontend/src/utils/bomFileMatch.ts`) never guesses:
+   - an item token in the file name (`ITEM 29-2`, `ITEM -19-1`, `FIND # 7`, `FN 4`, `ITEM29`;
+     leading zeros ignored per segment) must **equal** exactly one line's find number. Two
+     different item tokens, a duplicated find number, or an item that exists only as splice pieces
+     (`ITEM 27` against `27-1` … `27-4`) is **ambiguous**;
+   - otherwise a whole file-name token (split on spaces and underscores only) must equal one
+     component's part number or drawing number;
+   - quantity and revision phrases (`QTY 1 PER UNIT`, `REV B`) are ignored; there is no substring,
+     prefix or fuzzy matching, and the line's `item_number` is never used;
+   - item and part number pointing at different lines is ambiguous.
+
+   An ambiguous or unmatched row must be assigned by hand from a picker of the BOM's lines before
+   Upload is enabled. For each component the dialog reads its latest documents; a file whose name
+   or stem matches an existing document's file name or title (case-insensitive) defaults to a **new
+   revision** of it (next label pre-filled and editable, revision note required, title and links
+   taken from the existing document) and can be switched to a new document. A new document takes
+   type `drawing` for `.pdf`, `cad` for `.dxf` / `.dwg` / `.step` / `.stp` / `.igs` / `.iges`, else
+   `other`; title = file stem; revision = the component part's current revision (else `A`).
+3. **Upload.** After a confirmation naming the file and part counts, files upload two at a time.
+   Every row carries its own `idempotency_key` (made once, reused on retry) and the batch shares
+   one `upload_batch_id`. A 409 "newer revision exists" is shown as a conflict and never retried;
+   413 / 415 / 422 / 503 show the server's detail; 429 waits for `Retry-After` and resumes. **Retry
+   failed** resends only failed rows, with the same keys, so a retry cannot duplicate a document.
+
+There is no bulk undo: a wrong attach is fixed through the normal document delete path. A file may
+duplicate a document the uploader cannot open (owner decision; no notice is shown about hidden
+documents).
+
 #### BOM line unit of measure
 
 > ⚠️ **BEHAVIOUR CHANGE on shipped endpoints, 2026-07-27 (owner decision).** What the server
@@ -10438,7 +10486,7 @@ new financial approval workflow; automatic work-order completion keeps its exist
 | GET | `/documents/{id}` | Read document metadata | Yes |
 | GET | `/documents/{id}/revisions` | Read retained revision history | Yes |
 | GET | `/documents/{id}/download` | Download the tenant document | Yes |
-| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field. At most `DOCUMENT_UPLOAD_MAX_BYTES` (default 50 MB, **413** over it) and only an accepted file extension (**415** otherwise) — see "Upload size cap and accepted file types" below | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (the grant never widens which documents the caller may open; a grant-only caller's **fresh** upload may set `work_order_id` — owner decision 2026-12-10 — but not `vendor_id`, **403**; a revision keeps its predecessor's links) |
+| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field. At most `DOCUMENT_UPLOAD_MAX_BYTES` (default 50 MB, **413** over it) and only an accepted file extension (**415** otherwise) — see "Upload size cap and accepted file types" below. Optional `idempotency_key` and `upload_batch_id` form fields (UUIDs) — see "Retrying an upload" below | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (the grant never widens which documents the caller may open; a grant-only caller's **fresh** upload may set `work_order_id` — owner decision 2026-12-10 — but not `vendor_id`, **403**; a revision keeps its predecessor's links) |
 | POST | `/documents/{id}/attach-work-order` | Body `{"work_order_id": id}`; attach an unlinked PDF. Raises it (and its revisions) to `export_controlled` when the work order's customer is export-controlled | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (owner decision 2026-12-10; never through an API token) |
 | POST | `/documents/{id}/access-level` | Body `{"access_level", "reason"}`; change who may open the document and every revision in its history. Refuses any API token **403**; not an MCP tool | Admin / Quality |
 | DELETE | `/documents/{id}` | Delete a document only when no retention reference protects it | Admin / Manager |
@@ -10486,6 +10534,45 @@ revision chain lock is taken:
   held to the Python list by `documentUploadPolicy.parity.test.ts`). The server stays the
   enforcement. The browser copy of the cap is the setting's **default**, so a deployment that
   changes `DOCUMENT_UPLOAD_MAX_BYTES` must change that constant too.
+
+**Retrying an upload (`idempotency_key`) and grouping a batch (`upload_batch_id`).** Two optional
+form fields on `POST /documents/upload`, both UUID strings (anything else is **422**
+`<field> must be a UUID`; blank is the same as absent). Without them the route behaves exactly as
+before: every call publishes a new document.
+
+- **`idempotency_key`** makes a retry safe. Generate one per file, once, and resend it unchanged on
+  every retry of that file. It is bound to `(active company, acting user, key)`:
+  - The same key from the same user in the same company returns the **original** upload's
+    `DocumentUploadResponse` and publishes nothing (no new row, no blob, no audit row). While the
+    uploader can still open the document it is returned as it is now; once they cannot (it was
+    stored, or later raised, above their access), the replay echoes the values the original
+    answer carried, read from its `CREATE` audit row's `new_values`, never the row's current state,
+    so a replay cannot disclose a later change to a document the uploader is not cleared for.
+    `access_level_raised` / `access_level_raised_because` always report what the original upload
+    did. A replay does not re-run the revision checks, so it answers 200 even if a newer revision
+    has been uploaded since.
+  - The key lives as long as its audit row: if audit rows are ever archived or dropped
+    (`docs/AUDIT_LOG_RETENTION_RUNBOOK.md`), a retry of an upload that old publishes again.
+  - The same key with a different file (by SHA-256) or any different form field (title, type,
+    links, revision, previous revision, notes, access level, `upload_batch_id`) is **409**
+    `This idempotency_key was already used for a different upload …`. Use a new key for a new
+    upload.
+  - A key whose document has since been deleted is **409** `This idempotency_key was already used
+    for an upload whose document has since been deleted …`.
+  - Another user's or another company's key is never found, so it publishes a fresh document.
+  - Two concurrent requests with the same key are serialized on a transaction-scoped advisory lock
+    taken before the lookup, so exactly one document is published (a no-op on SQLite, like every
+    generator lock).
+
+  No table or migration stores the key: it is written to the upload's required `CREATE` audit row
+  (`extra_data.idempotency_key` and `extra_data.idempotency_fingerprint`, beside the
+  `content_sha256` that row already carries), in the same transaction as the document, so a failed
+  attempt leaves no key behind and its retry publishes normally. Implementation:
+  `app/services/document_upload_idempotency.py`.
+- **`upload_batch_id`** is recorded on the upload's `CREATE` audit row as
+  `extra_data.upload_batch_id`, so the files of one bulk upload can be found together. It changes
+  nothing else. The **Attach files to BOM** dialog sends one per batch (see
+  [Attaching files to a BOM](#attaching-files-to-a-bom)).
 
 `part_id` is optional on `POST /documents/upload`. The Documents page's **Upload Document**
 dialog requires a part only for the part-specific types `drawing`, `inspection_plan` and `fai`
