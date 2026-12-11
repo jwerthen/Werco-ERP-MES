@@ -214,3 +214,43 @@ export interface PartChangeSupersedePayload {
   /** The engineering change that replaces it (optional). */
   superseded_by_entry_id?: number | null;
 }
+
+/**
+ * The optional revision bump that rides on `POST /parts/{id}/change-log` (PR 4c). It moves the
+ * BOM line's COMPONENT to a new revision — never the unit, whose revision is the customer's. The
+ * server resolves the component from the line; the client never names it.
+ */
+export interface PartChangeComponentBump {
+  /** 1-5 letters / digits; a label the component used before is 409. */
+  new_revision: string;
+  /** Required and separate from the entry's summary — it is the revision's own record. */
+  reason: string;
+  /** The component revision the user saw; anything else on the server is 409 (no blind bump). */
+  expected_current_revision: string;
+  /**
+   * The where-used confirmation: every OTHER assembly (part id) that uses this component, as the
+   * user saw and confirmed it. One missing is 409 naming it, so a new user of the component since
+   * the dialog opened is never bumped unseen.
+   */
+  confirm_used_on_part_ids?: number[];
+}
+
+/**
+ * `POST /parts/{part_id}/change-log` — record an engineering change from one line of this unit's
+ * BOM (released BOMs included), optionally bumping the component's revision in the same server
+ * transaction. `kind` is fixed to `engineering_change` and `part_id` is the path, so neither is
+ * sent. Without `bump` the result equals a plain `POST /part-change-log`.
+ */
+export interface PartChangeFromBomPayload {
+  bom_item_id: number;
+  title?: string | null;
+  description: string;
+  document_id?: number | null;
+  work_order_id?: number | null;
+  unit_number?: string | null;
+  eco_id?: number | null;
+  scope?: PartChangeScope;
+  occurred_on?: string | null;
+  request_key?: string | null;
+  bump?: PartChangeComponentBump | null;
+}

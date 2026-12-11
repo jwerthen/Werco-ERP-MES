@@ -136,6 +136,8 @@ describe('DocumentUploadModal — unlocked (Documents page)', () => {
     expect(form.get('access_level')).toBe('restricted');
     expect(form.get('part_id')).toBe('8');
     await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(1));
+    // The saved document reaches the caller (PR 4c preselects it in the record-change dialog).
+    expect(onUploaded).toHaveBeenCalledWith(saved);
     expect(onClose).toHaveBeenCalled();
     expect(await screen.findByText('Document uploaded')).toBeInTheDocument();
   });
@@ -277,5 +279,28 @@ describe('DocumentUploadModal — refuses before sending what the server would r
       'File too large. Documents can be at most 50 MB.'
     );
     expect(mockedApi.uploadDocument).not.toHaveBeenCalled();
+  });
+});
+
+describe('DocumentUploadModal — onBusyChange (PR 4c)', () => {
+  it('reports the upload starting and ending, so a host form can wait for it', async () => {
+    const onBusyChange = jest.fn();
+    render(
+      <ToastProvider>
+        <DocumentUploadModal
+          open
+          onClose={jest.fn()}
+          parts={parts}
+          documentTypes={documentTypes}
+          lockedPartId={7}
+          onUploaded={jest.fn()}
+          onBusyChange={onBusyChange}
+        />
+      </ToastProvider>
+    );
+    fill();
+    submit();
+    await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(false));
+    expect(onBusyChange.mock.calls).toEqual([[true], [false]]);
   });
 });

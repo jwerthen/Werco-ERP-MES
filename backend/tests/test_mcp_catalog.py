@@ -232,6 +232,8 @@ class TestMembership:
             # The part change log writes (migration 142): a recorded change, a decision and a
             # verification are each a person's judgment.
             ("POST", "/api/v1/part-change-log"),
+            # PR 4c: the same judgment, recorded from a BOM line with an optional component bump.
+            ("POST", "/api/v1/parts/{part_id}/change-log"),
             ("PATCH", "/api/v1/part-change-log/{entry_id}"),
             ("POST", "/api/v1/part-change-log/{entry_id}/respond"),
             ("POST", "/api/v1/part-change-log/{entry_id}/implemented"),

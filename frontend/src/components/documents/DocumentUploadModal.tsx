@@ -86,8 +86,13 @@ interface DocumentUploadModalProps {
   documentTypes: DocumentUploadTypeChoice[];
   /** Pin the upload to this part: the picker is disabled and the id is always sent. */
   lockedPartId?: number;
-  /** Called after a successful upload, once the form has reset and the toast is shown. */
-  onUploaded: () => void;
+  /**
+   * Called after a successful upload, once the form has reset and the toast is shown, with the
+   * SERVER's saved document (so a caller can preselect it; the record-change dialog does).
+   */
+  onUploaded: (saved: DocumentUploadResult) => void;
+  /** Told when an upload starts and ends, so a host form can refuse to submit in between. */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export function DocumentUploadModal({
@@ -97,6 +102,7 @@ export function DocumentUploadModal({
   documentTypes,
   lockedPartId,
   onUploaded,
+  onBusyChange,
 }: DocumentUploadModalProps) {
   const { showToast } = useToast();
   const [actionBusy, setActionBusy] = useState(false);
@@ -148,6 +154,7 @@ export function DocumentUploadModal({
 
     if (actionBusy) return;
     setActionBusy(true);
+    onBusyChange?.(true);
     setActionError('');
     try {
       const saved = (await api.uploadDocument(formData)) as DocumentUploadResult;
@@ -160,7 +167,7 @@ export function DocumentUploadModal({
       } else {
         showToast('success', 'Document uploaded');
       }
-      onUploaded();
+      onUploaded(saved);
     } catch (err: any) {
       const detail = err.response?.data?.detail;
       setActionError(
@@ -173,6 +180,7 @@ export function DocumentUploadModal({
       showToast('error', err.response?.data?.detail || 'Failed to upload document');
     } finally {
       setActionBusy(false);
+      onBusyChange?.(false);
     }
   };
 

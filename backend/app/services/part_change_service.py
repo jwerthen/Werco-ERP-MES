@@ -69,7 +69,7 @@ from sqlalchemy.orm import Session
 from app.core.credentials import API_TOKEN_PART_CHANGE, is_api_token_credential, is_interactive_person
 from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem
+from app.models.bom import BOM, BOMItem, BOMSourcing
 from app.models.document import Document
 from app.models.engineering_change import EngineeringChangeOrder
 from app.models.laser_nest import LaserNest, LaserNestPackage
@@ -105,9 +105,11 @@ from app.models.part_change import (
     PartChangeEvent,
     entry_label,
 )
+from app.models.part_revision import PartRevision
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.schemas.part_change import (
+    PartBomChangeCreate,
     PartChangeEntryCreate,
     PartChangeEntryDetail,
     PartChangeEntryList,
@@ -125,6 +127,14 @@ from app.services.audit_service import AuditService
 from app.services.company_time import company_today, company_window
 from app.services.document_access import visible_document_ids, visible_document_or_404
 from app.services.engineering_access import can_engineer
+from app.services.part_revision_service import (
+    RevisionBump,
+    apply_part_revision_bump,
+    lock_live_part_or_404,
+    log_part_revision_bump,
+    normalize_reason,
+    normalize_revision_label,
+)
 
 RESOURCE_TYPE = "part_change_entry"
 REQUIRED_AUDIT_DETAIL = "The audit record for this change-log entry could not be saved; nothing was changed. Retry."
@@ -137,6 +147,18 @@ BADGE_ONLY_DETAIL = "Sign in with your PIN or password to do this."
 REQUEST_KEY_CONFLICT_DETAIL = "This request key was already used for a different submission. Refresh the change log."
 FINISHED_BEFORE_DETAIL = "This work order finished before the change was recorded."
 REQUEST_KEY_LOCK_NAMESPACE = "part_change_request_key"
+BOM_CHANGE_SELF_DETAIL = (
+    "This BOM line's component is the part itself. Record a change to the part on its Change Log tab, and change "
+    "its revision on the Revisions tab."
+)
+BOM_CHANGE_NO_COMPONENT_DETAIL = "This BOM line names no component part, so a change cannot be recorded against it."
+BOM_CHANGE_DOCUMENT_DETAIL = (
+    "That document belongs to a different part. Link a document of this part, of the line's component, or one that "
+    "is not linked to any part."
+)
+REVISION_RACE_DETAIL = (
+    "This part's revision was changed by another request at the same time; nothing was saved. Reload and retry."
+)
 
 # Verify is by ROLE, spelled out (see the module docstring).
 VERIFY_ROLES = frozenset({UserRole.SUPERVISOR, UserRole.QUALITY, UserRole.ADMIN, UserRole.MANAGER})
@@ -675,6 +697,65 @@ def _component_revision(db: Session, company_id: int, component_part_id: Optiona
     return _clean(component.revision) if component is not None else None
 
 
+class _Prepared(NamedTuple):
+    """A create's resolved inputs: the live part, its revision snapshot and the link values to write."""
+
+    part: Part
+    revision: str
+    values: Dict[str, Any]
+
+
+def _prepare_entry(db: Session, payload: PartChangeEntryCreate, user: Any, *, company_id: int) -> _Prepared:
+    """Read the live part and resolve every link (404 / 409 / 422) -- reads only, nothing written."""
+    part = _live_part_or_404(db, company_id, payload.part_id)
+    revision = (part.revision or "").strip()
+    if not revision:
+        # The snapshot is a traceability record: never invent a revision the part does not carry.
+        raise HTTPException(status_code=409, detail="Set the part's revision before recording a change against it.")
+    sent = payload.model_dump(include=set(LINK_FIELDS), exclude_unset=True)
+    sent["description"] = payload.description
+    sent.setdefault("occurred_on", None)
+    sent.setdefault("scope", SCOPE_ALL_UNITS)
+    values = _resolve_links(db, company_id, user, part, sent, {})
+    return _Prepared(part, revision, values)
+
+
+def _insert_entry(
+    db: Session,
+    payload: PartChangeEntryCreate,
+    user: Any,
+    prepared: _Prepared,
+    *,
+    company_id: int,
+    component_part_revision_id: Optional[int] = None,
+) -> PartChangeEntry:
+    """Add the entry and its ``recorded`` event, flushing both. The component revision is read NOW."""
+    now = datetime.utcnow()
+    status = STATUS_RECORDED if payload.kind == KIND_ENGINEERING_CHANGE else STATUS_OPEN
+    entry = PartChangeEntry(
+        company_id=company_id,
+        part_id=prepared.part.id,
+        part_revision=prepared.revision,
+        kind=payload.kind,
+        status=status,
+        component_revision=_component_revision(db, company_id, prepared.values.get("component_part_id")),
+        component_part_revision_id=component_part_revision_id,
+        author_id=user.id,
+        author_name=user.full_name,
+        source=SOURCE_APP,
+        request_key=payload.request_key,
+        created_by=user.id,
+        created_at=now,
+        updated_by=user.id,
+        updated_at=now,
+        **prepared.values,
+    )
+    db.add(entry)
+    db.flush()
+    _record_event(db, entry, user, kind=EVENT_RECORDED, to_status=status, changes=_snapshot(entry), now=now)
+    return entry
+
+
 def build_entry(db: Session, payload: PartChangeEntryCreate, user: Any, *, company_id: int) -> RecordResult:
     """Gates, replay lookup, link resolution, the row and its ``recorded`` event -- everything but the audit.
 
@@ -688,48 +769,21 @@ def build_entry(db: Session, payload: PartChangeEntryCreate, user: Any, *, compa
         existing = replayed_entry(db, company_id, user, payload)
         if existing is not None:
             return RecordResult(existing, False)
-    part = _live_part_or_404(db, company_id, payload.part_id)
-    revision = (part.revision or "").strip()
-    if not revision:
-        # The snapshot is a traceability record: never invent a revision the part does not carry.
-        raise HTTPException(status_code=409, detail="Set the part's revision before recording a change against it.")
-    sent = payload.model_dump(include=set(LINK_FIELDS), exclude_unset=True)
-    sent["description"] = payload.description
-    sent.setdefault("occurred_on", None)
-    sent.setdefault("scope", SCOPE_ALL_UNITS)
-    values = _resolve_links(db, company_id, user, part, sent, {})
-
-    now = datetime.utcnow()
-    status = STATUS_RECORDED if payload.kind == KIND_ENGINEERING_CHANGE else STATUS_OPEN
-    entry = PartChangeEntry(
-        company_id=company_id,
-        part_id=part.id,
-        part_revision=revision,
-        kind=payload.kind,
-        status=status,
-        component_revision=_component_revision(db, company_id, values.get("component_part_id")),
-        author_id=user.id,
-        author_name=user.full_name,
-        source=SOURCE_APP,
-        request_key=payload.request_key,
-        created_by=user.id,
-        created_at=now,
-        updated_by=user.id,
-        updated_at=now,
-        **values,
-    )
-    db.add(entry)
-    db.flush()
-    _record_event(db, entry, user, kind=EVENT_RECORDED, to_status=status, changes=_snapshot(entry), now=now)
-    return RecordResult(entry, True)
+    prepared = _prepare_entry(db, payload, user, company_id=company_id)
+    return RecordResult(_insert_entry(db, payload, user, prepared, company_id=company_id), True)
 
 
 def _snapshot(entry: PartChangeEntry) -> Dict[str, Any]:
     return {field: getattr(entry, field) for field in SNAPSHOT_FIELDS if getattr(entry, field) is not None}
 
 
-def log_entry_recorded(db: Session, audit: AuditService, entry: PartChangeEntry) -> None:
-    """The REQUIRED audit row for an entry :func:`build_entry` just created (reads its event and part)."""
+def log_entry_recorded(
+    db: Session, audit: AuditService, entry: PartChangeEntry, *, extra: Optional[Dict[str, Any]] = None
+) -> None:
+    """The REQUIRED audit row for an entry :func:`build_entry` just created (reads its event and part).
+
+    ``extra`` is merged into the row's ``extra_data`` (the BOM-row verb names the component bump there).
+    """
     event = (
         tenant_query(db, PartChangeEvent, entry.company_id)
         .filter(PartChangeEvent.entry_id == entry.id, PartChangeEvent.kind == EVENT_RECORDED)
@@ -752,7 +806,7 @@ def log_entry_recorded(db: Session, audit: AuditService, entry: PartChangeEntry)
         action="CREATE",
         description=f"Recorded {noun} {entry_label(entry.id)} on part {part_number} rev {entry.part_revision}",
         new_values={"status": entry.status, **_snapshot(entry)},
-        extra={"request_key": entry.request_key} if entry.request_key else None,
+        extra={**({"request_key": entry.request_key} if entry.request_key else {}), **(extra or {})} or None,
     )
 
 
@@ -1020,6 +1074,248 @@ def log_entry_imported(
         },
         extra={"source": "change_log_import", **extra},
     )
+
+
+# --------------------------------------------------------------------------- record from a BOM line (PR 4c)
+
+
+def _bom_change_as_create(part_id: int, payload: PartBomChangeCreate) -> PartChangeEntryCreate:
+    """The ``POST /part-change-log`` body this BOM-row change is: an engineering change with the same links.
+
+    Only the fields the caller SENT are set, so the replay comparison (``_same_submission``) treats
+    an omitted field exactly as the plain create does.
+    """
+    sent = payload.model_dump(exclude_unset=True, exclude={"bump"})
+    sent["description"] = payload.description
+    sent["bom_item_id"] = payload.bom_item_id
+    return PartChangeEntryCreate(kind=KIND_ENGINEERING_CHANGE, part_id=part_id, **sent)
+
+
+def replayed_bom_change(
+    db: Session, company_id: int, user: Any, part_id: int, payload: PartBomChangeCreate
+) -> Optional[PartChangeEntry]:
+    """The entry ``payload.request_key`` already created for ``user`` from this BOM line, or None.
+
+    The plain create's replay rules (409 for another author, part, kind or content), plus: the earlier
+    submission must have bumped the component exactly when this one asks to, and to the same label.
+    """
+    existing = replayed_entry(db, company_id, user, _bom_change_as_create(part_id, payload))
+    if existing is None:
+        return None
+    revision_id = existing.component_part_revision_id
+    if (payload.bump is None) != (revision_id is None):
+        raise HTTPException(status_code=409, detail=REQUEST_KEY_CONFLICT_DETAIL)
+    if payload.bump is not None:
+        row = tenant_query(db, PartRevision, company_id).filter(PartRevision.id == revision_id).first()
+        label = (payload.bump.new_revision or "").strip().upper()
+        if row is None or row.revision != label:
+            raise HTTPException(status_code=409, detail=REQUEST_KEY_CONFLICT_DETAIL)
+    return existing
+
+
+def _assert_document_on_unit_or_component(
+    db: Session, company_id: int, document_id: Optional[int], unit_id: int, component_id: int
+) -> None:
+    """A linked document must belong to the unit, to the line's component, or to no part (422).
+
+    ``_resolve_links`` has already proved it is the company's and visible to the caller; this only
+    keeps a third part's drawing from being recorded -- and, with a bump, cited -- as this change's.
+    """
+    if document_id is None:
+        return
+    owner = tenant_query(db, Document, company_id).filter(Document.id == document_id).with_entities(Document.part_id)
+    owner_id = owner.scalar()
+    if owner_id is not None and owner_id not in (unit_id, component_id):
+        raise HTTPException(status_code=422, detail=BOM_CHANGE_DOCUMENT_DETAIL)
+
+
+def assemblies_using_component(db: Session, company_id: int, component_id: int, *, excluding: int) -> List[Part]:
+    """Every OTHER live assembly whose live BOM lists ``component_id`` -- what ``GET /parts/{id}/where-used`` shows.
+
+    Each predicate is tenant-scoped on its own (the line, its BOM and the parent part), and deleted
+    BOMs and deleted parents are left out, the same rows the where-used read returns.
+    """
+    return (
+        db.query(Part)
+        .join(BOM, BOM.part_id == Part.id)
+        .join(BOMItem, BOMItem.bom_id == BOM.id)
+        .filter(
+            BOMItem.component_part_id == component_id,
+            BOMItem.company_id == company_id,
+            BOM.company_id == company_id,
+            BOM.is_deleted == False,  # noqa: E712
+            Part.company_id == company_id,
+            Part.is_deleted == False,  # noqa: E712
+            Part.id != excluding,
+        )
+        .distinct()
+        .order_by(Part.part_number)
+        .all()
+    )
+
+
+def _assert_where_used_confirmed(
+    db: Session, company_id: int, component: Part, unit_id: int, confirmed: Sequence[int]
+) -> None:
+    """Owner decision 2026-12-10: a shared component is bumped only after a where-used confirmation (409).
+
+    Every other assembly using it must be in ``confirmed``. Read after the component's row lock is
+    taken, so a usage COMMITTED after the caller looked is caught. It is not serialized against a BOM
+    line still being written: adding a BOM line does not lock the component's part row, so a line a
+    concurrent transaction commits after this read is not seen (accepted -- the bump's own audit row
+    and ``part_revisions`` history still record it). An id the caller listed that no longer uses the
+    component is ignored (confirming more than needed is harmless).
+    """
+    confirmed_ids = set(confirmed)
+    missing = [
+        other
+        for other in assemblies_using_component(db, company_id, component.id, excluding=unit_id)
+        if other.id not in confirmed_ids
+    ]
+    if missing:
+        names = ", ".join(other.part_number for other in missing)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Component {component.part_number} is also used on {names}. Its revision changes for every "
+                "assembly that uses it: confirm each one (confirm_used_on_part_ids) and retry."
+            ),
+        )
+
+
+def record_bom_change(
+    db: Session,
+    part_id: int,
+    payload: PartBomChangeCreate,
+    user: Any,
+    *,
+    company_id: int,
+    audit: AuditService,
+) -> RecordResult:
+    """Record an engineering change from a line of ``part_id``'s BOM and, optionally, bump the line's COMPONENT.
+
+    The entry stays on the unit (``part_id``) at the unit's unchanged revision; the bump, when asked
+    for, moves ``bom_item.component_part_id`` -- resolved here from the line, never sent -- through
+    the one revision writer (:func:`apply_part_revision_bump`). Without ``bump`` this is exactly
+    ``POST /part-change-log`` for an engineering change on that line.
+
+    Order (all in the caller's one transaction; nothing commits here):
+
+    1. gates -- every API token and non-person 403, a badge-only session 403, Admin / Manager or the
+       Engineering grant -- before anything is read;
+    2. the bump label and reason are normalized (422) before any lock;
+    3. ``request_key``: advisory lock, then a same-author replay returns the entry (``created=False``);
+    4. the unit is read live (404) and every link resolved (404 / 422); the line must be on the
+       unit's live BOM (404); its component must not be the unit (422); a linked document must be
+       the unit's, the component's or no part's (422);
+    5. with a bump: the component is row-locked live (404), refused when customer-supplied -- the part
+       flag or the line's ``sourcing`` (422) -- or
+       when its revision is not ``expected_current_revision`` (409) or when another assembly using
+       it was not confirmed (409); then the bump is written and flushed, citing the entry's
+       document and ECO;
+    6. the entry and its ``recorded`` event are written and flushed, snapshotting the component's
+       revision (the new one, after a bump) and the bump row;
+    7. the REQUIRED audit rows last -- the bump's, then the entry's -- so the global audit-chain lock
+       is never held while a row lock is awaited.
+    """
+    assert_person_writer(user)
+    assert_not_badge_only(user)
+    _require_engineering(user)
+    if payload.bump is not None:
+        label = normalize_revision_label(payload.bump.new_revision)
+        reason = normalize_reason(payload.bump.reason)
+    create = _bom_change_as_create(part_id, payload)
+    if payload.request_key:
+        acquire_generator_lock(db, f"{REQUEST_KEY_LOCK_NAMESPACE}:{payload.request_key}", company_id)
+        existing = replayed_bom_change(db, company_id, user, part_id, payload)
+        if existing is not None:
+            return RecordResult(existing, False)
+
+    prepared = _prepare_entry(db, create, user, company_id=company_id)
+    unit = prepared.part
+    component_id = prepared.values.get("component_part_id")
+    if component_id is None:
+        raise HTTPException(status_code=422, detail=BOM_CHANGE_NO_COMPONENT_DETAIL)
+    if component_id == unit.id:
+        raise HTTPException(status_code=422, detail=BOM_CHANGE_SELF_DETAIL)
+    _assert_document_on_unit_or_component(db, company_id, prepared.values.get("document_id"), unit.id, component_id)
+
+    bump: Optional[RevisionBump] = None
+    component: Optional[Part] = None
+    if payload.bump is not None:
+        component = lock_live_part_or_404(db, company_id, component_id)
+        # Either half says "customer-furnished": the part flag, or this assembly's own line. The two
+        # agree when a line is written, but clearing the part flag later leaves the line as it was.
+        line_sourcing = (
+            tenant_query(db, BOMItem, company_id)
+            .filter(BOMItem.id == prepared.values.get("bom_item_id"))
+            .with_entities(BOMItem.sourcing)
+            .scalar()
+        )
+        if component.customer_supplied or line_sourcing == BOMSourcing.CUSTOMER_SUPPLIED.value:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Component {component.part_number} is customer-supplied: its revision is the customer's, so it "
+                    "is not changed here. Record the change without a revision bump."
+                ),
+            )
+        # A blank legacy revision reads as 'A', exactly as the revision writer records it as previous.
+        current = (component.revision or "").strip() or "A"
+        if current.upper() != payload.bump.expected_current_revision.strip().upper():
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Component {component.part_number} is now at revision {current}, not "
+                    f"{payload.bump.expected_current_revision.strip()}. Refresh and retry."
+                ),
+            )
+        _assert_where_used_confirmed(db, company_id, component, unit.id, payload.bump.confirm_used_on_part_ids)
+        bump = apply_part_revision_bump(
+            db,
+            component,
+            label,
+            reason,
+            user,
+            company_id=company_id,
+            source_document_id=prepared.values.get("document_id"),
+            eco_id=prepared.values.get("eco_id"),
+        )
+
+    entry = _insert_entry(
+        db,
+        create,
+        user,
+        prepared,
+        company_id=company_id,
+        component_part_revision_id=bump.row.id if bump is not None else None,
+    )
+
+    if bump is not None and component is not None:
+        log_part_revision_bump(
+            audit,
+            component,
+            bump,
+            company_id=company_id,
+            extra_data={
+                "part_change_entry_id": entry.id,
+                "unit_part_id": unit.id,
+                "bom_item_id": entry.bom_item_id,
+            },
+        )
+        log_entry_recorded(
+            db,
+            audit,
+            entry,
+            extra={
+                "part_revision_id": bump.row.id,
+                "component_revision_from": bump.previous,
+                "component_revision_to": bump.label,
+            },
+        )
+    else:
+        log_entry_recorded(db, audit, entry)
+    return RecordResult(entry, True)
 
 
 def edit_entry(

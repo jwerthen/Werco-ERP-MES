@@ -200,7 +200,8 @@ API_TOKEN_NEST_REPLACE = (
 # editing it, responding to or deciding a floor suggestion, marking one implemented, verifying a
 # change on a unit, withdrawing and superseding are each a person's judgment, attributed to the
 # person who made it. Every change-log WRITE (``app.services.part_change_service`` behind
-# ``/part-change-log``) refuses ANY API token 403 with this text before it reads or writes anything.
+# ``/part-change-log`` and, PR 4c, ``POST /parts/{id}/change-log``) refuses ANY API token 403 with this
+# text before it reads or writes anything.
 # The reads stay open to a token the read gates admit. None of the writes is an MCP tool
 # (``app.mcp.catalog.PART_CHANGE_JUDGMENT_OPERATIONS``).
 API_TOKEN_PART_CHANGE = (

@@ -64,6 +64,64 @@ class PartChangeEntryCreate(_Links):
     )
 
 
+class PartBomChangeBump(_Body):
+    """The optional component bump of ``POST /parts/{part_id}/change-log``.
+
+    It moves the BOM line's COMPONENT (never the unit) to ``new_revision``. ``expected_current_revision``
+    is the component revision the caller saw (409 when it moved). When other live assemblies also use
+    the component, every one of them must be listed in ``confirm_used_on_part_ids`` (409 naming the
+    ones missing) -- the where-used confirmation.
+    """
+
+    new_revision: str = Field(..., min_length=1, max_length=20, description="The component's new revision label")
+    reason: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="Why the component's revision changes. Required, and separate from the change description.",
+    )
+    expected_current_revision: str = Field(
+        ..., min_length=1, max_length=20, description="The component's revision as you saw it (409 if it changed)"
+    )
+    confirm_used_on_part_ids: List[int] = Field(
+        default_factory=list,
+        max_length=500,
+        description="The OTHER assemblies (part ids) using this component that you confirmed the bump for",
+    )
+
+
+class PartBomChangeCreate(_Body):
+    """Body of ``POST /parts/{part_id}/change-log``: an engineering change recorded from a line of the part's BOM.
+
+    The line's find number and component are taken from the line (never sent). ``bump`` optionally
+    moves that component to a new revision in the same transaction.
+    """
+
+    bom_item_id: int = Field(..., ge=1, description="A line of this part's live BOM (released BOMs included)")
+    description: str = Field(..., min_length=1, max_length=TEXT_MAX_LENGTH)
+    title: Optional[str] = Field(None, max_length=TITLE_MAX_LENGTH)
+    laser_nest_id: Optional[int] = Field(None, ge=1)
+    laser_nest_revision_id: Optional[int] = Field(None, ge=1, description="A revision of the linked laser nest")
+    document_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="A document you can open, linked to this part, to the line's component, or to no part (422 else)",
+    )
+    work_order_id: Optional[int] = Field(None, ge=1)
+    unit_number: Optional[str] = Field(None, max_length=50)
+    eco_id: Optional[int] = Field(None, ge=1)
+    scope: Optional[EntryScope] = Field(None, description="all_units (default) or this_unit_only (needs unit_number)")
+    occurred_on: Optional[date] = Field(None, description="The day the change happened; defaults to today")
+    request_key: Optional[str] = Field(
+        None,
+        min_length=8,
+        max_length=80,
+        pattern=REQUEST_KEY_PATTERN,
+        description="Optional idempotency key, as on POST /part-change-log (a same-author retry returns 200)",
+    )
+    bump: Optional[PartBomChangeBump] = Field(None, description="Also move the line's component to a new revision")
+
+
 class PartChangeEntryUpdate(_Links):
     """Body of ``PATCH /part-change-log/{id}``: only the fields sent change; ``null`` clears a link."""
 

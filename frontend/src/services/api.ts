@@ -1210,6 +1210,18 @@ class ApiService {
     return (await this.api.post('/part-change-log', payload)).data;
   }
 
+  /**
+   * Record an engineering change from one line of the unit's BOM (`POST /parts/{id}/change-log`),
+   * optionally bumping the line's COMPONENT revision in the same transaction. Engineering only
+   * (role or grant), never an API token; non-optimistic like every change-log write.
+   */
+  async recordPartChangeFromBom(
+    partId: number,
+    payload: import('../types/partChange').PartChangeFromBomPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/parts/${partId}/change-log`, payload)).data;
+  }
+
   /** Respond to / decide a floor suggestion (Admin / Manager or the Engineering grant). */
   async respondPartChangeEntry(
     entryId: number,

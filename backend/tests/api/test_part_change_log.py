@@ -994,6 +994,11 @@ def _writer_calls(entry_id: int, part_id: int):
             LOG,
             {"kind": "floor_suggestion", "part_id": part_id, "description": "x"},
         ),
+        ("POST", "/api/v1/parts/{part_id}/change-log"): (
+            "post",
+            f"{API}/parts/{part_id}/change-log",
+            {"bom_item_id": 1, "description": "x"},
+        ),
         ("PATCH", "/api/v1/part-change-log/{entry_id}"): (
             "patch",
             f"{LOG}/{entry_id}",

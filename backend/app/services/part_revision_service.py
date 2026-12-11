@@ -1,8 +1,10 @@
 """Changing a part's revision: the one audited door, with an append-only history (migration 139).
 
 ``parts.revision`` is the part's CURRENT revision label. After a part is created, the ONLY code that
-writes it is :func:`bump_part_revision`, reached from ``POST /parts/{id}/revision``
-(ADMIN / MANAGER). The two generic edit doors that write the same ``parts`` rows --
+writes it is :func:`apply_part_revision_bump` -- reached through :func:`bump_part_revision` from
+``POST /parts/{id}/revision`` (ADMIN / MANAGER), and directly from ``POST /parts/{id}/change-log``
+when an engineering change recorded from a BOM line bumps that line's COMPONENT
+(``part_change_service.record_bom_change``). The two generic edit doors that write the same ``parts`` rows --
 ``PUT /parts/{id}`` and ``PUT /materials/{id}`` -- refuse a CHANGED revision **409** through
 :func:`assert_revision_unchanged`, before their first ``setattr``. An UNCHANGED revision passes:
 the edit forms send ``revision`` on every save, and that must not start failing.
@@ -26,7 +28,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -162,7 +164,20 @@ def _validated_eco_id(db: Session, company_id: int, eco_id: Optional[int]) -> Op
     return eco.id
 
 
-def bump_part_revision(
+class RevisionBump(NamedTuple):
+    """What :func:`apply_part_revision_bump` wrote: the new history row and what the audit row needs."""
+
+    row: PartRevision
+    stored: str  # ``parts.revision`` as it was, stripped (may be blank on a legacy row)
+    previous: str  # what the bump row records as its previous revision (blank reads as 'A')
+    label: str
+    reason: str
+    baseline_seeded: bool
+    source_document_id: Optional[int]
+    eco_id: Optional[int]
+
+
+def apply_part_revision_bump(
     db: Session,
     part: Part,
     new_revision: str,
@@ -170,16 +185,19 @@ def bump_part_revision(
     actor: User,
     *,
     company_id: int,
-    audit: AuditService,
     source_document_id: Optional[int] = None,
     eco_id: Optional[int] = None,
-) -> PartRevision:
-    """Move ``part`` to ``new_revision``. THE only writer of ``parts.revision`` after create.
+) -> RevisionBump:
+    """Validate and WRITE a bump of ``part`` to ``new_revision`` -- everything but the audit row.
 
-    ``part`` must already be the active company's live part (``lock_live_part_or_404``). Raises
-    ``HTTPException`` (422 / 404 / 409) before any write, and ``AuditWriteError`` when the required
-    audit row cannot be written -- the caller rolls back (``required_audit``). Flushes; never
-    commits. Returns the new history row.
+    ``part`` must already be the active company's live part, row-locked (``lock_live_part_or_404``).
+    Raises ``HTTPException`` (422 / 404 / 409) before any write. Writes the lazy baseline row (first
+    bump only), the bump row and ``parts.revision``, then flushes. Never commits.
+
+    The caller MUST follow with :func:`log_part_revision_bump` in the same transaction (invariant 2).
+    It is split from the audit so a composite verb (``POST /parts/{id}/change-log`` with a bump) can
+    write and flush every row it adds -- taking each row's FK locks -- BEFORE the global audit-chain
+    lock is taken (``audit_service``), so it never holds that lock while waiting on a row lock.
     """
     label = normalize_revision_label(new_revision)
     reason_text = normalize_reason(reason)
@@ -239,26 +257,84 @@ def bump_part_revision(
     db.add(row)
     part.revision = label
     db.flush()
+    return RevisionBump(
+        row=row,
+        stored=current,
+        previous=current or "A",
+        label=label,
+        reason=reason_text,
+        baseline_seeded=seeded,
+        source_document_id=document_id,
+        eco_id=linked_eco_id,
+    )
 
+
+def log_part_revision_bump(
+    audit: AuditService,
+    part: Part,
+    bump: RevisionBump,
+    *,
+    company_id: int,
+    extra_data: Optional[Dict[str, Any]] = None,
+) -> None:
+    """The REQUIRED audit row for a bump :func:`apply_part_revision_bump` just wrote.
+
+    ``extra_data`` is merged into the row's ``extra_data`` (a composite verb names its own record
+    there). Raises ``AuditWriteError`` when the row cannot be written; the caller rolls back.
+    """
     audit.log_required(
         AuditService.ACTIONS["UPDATE"],
         "part",
         resource_id=part.id,
         resource_identifier=part.part_number,
-        description=f"Part {part.part_number} revision changed from {current or 'A'} to {label}: {reason_text}",
-        old_values={"revision": current or None},
-        new_values={"revision": label},
+        description=f"Part {part.part_number} revision changed from {bump.previous} to {bump.label}: {bump.reason}",
+        old_values={"revision": bump.stored or None},
+        new_values={"revision": bump.label},
         extra_data={
             "event": "part_revision_bump",
-            "reason": reason_text,
-            "part_revision_id": row.id,
-            "baseline_seeded": seeded,
-            "source_document_id": document_id,
-            "eco_id": linked_eco_id,
+            "reason": bump.reason,
+            "part_revision_id": bump.row.id,
+            "baseline_seeded": bump.baseline_seeded,
+            "source_document_id": bump.source_document_id,
+            "eco_id": bump.eco_id,
+            **(extra_data or {}),
         },
         company_id=company_id,
     )
-    return row
+
+
+def bump_part_revision(
+    db: Session,
+    part: Part,
+    new_revision: str,
+    reason: str,
+    actor: User,
+    *,
+    company_id: int,
+    audit: AuditService,
+    source_document_id: Optional[int] = None,
+    eco_id: Optional[int] = None,
+) -> PartRevision:
+    """Move ``part`` to ``new_revision``. THE only writer of ``parts.revision`` after create.
+
+    :func:`apply_part_revision_bump` followed by :func:`log_part_revision_bump`. ``part`` must
+    already be the active company's live part (``lock_live_part_or_404``). Raises
+    ``HTTPException`` (422 / 404 / 409) before any write, and ``AuditWriteError`` when the required
+    audit row cannot be written -- the caller rolls back (``required_audit``). Flushes; never
+    commits. Returns the new history row.
+    """
+    bump = apply_part_revision_bump(
+        db,
+        part,
+        new_revision,
+        reason,
+        actor,
+        company_id=company_id,
+        source_document_id=source_document_id,
+        eco_id=eco_id,
+    )
+    log_part_revision_bump(audit, part, bump, company_id=company_id)
+    return bump.row
 
 
 def list_part_revisions(db: Session, company_id: int, part_id: int) -> List[PartRevisionResponse]:
@@ -303,10 +379,13 @@ __all__ = [
     "BASELINE_REASON",
     "REQUIRED_AUDIT_DETAIL",
     "USE_REVISION_DOOR_DETAIL",
+    "RevisionBump",
+    "apply_part_revision_bump",
     "assert_revision_unchanged",
     "bump_part_revision",
     "list_part_revisions",
     "lock_live_part_or_404",
+    "log_part_revision_bump",
     "normalize_reason",
     "normalize_revision_label",
 ]
