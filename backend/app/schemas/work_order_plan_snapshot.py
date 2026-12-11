@@ -127,6 +127,11 @@ class PlanLaserNestPart(_SnapshotModel):
     status: str
     # The PDF the row was read from (the nest's ``document_id`` at capture).
     document_id: Optional[int] = None
+    # Who confirmed the link at capture (NULL on a row that was not confirmed, or on a snapshot
+    # captured before this field existed). Never re-applied: a build that carries the confirmation
+    # re-stamps it as the builder's and keeps this on its audit row as provenance.
+    confirmed_by: Optional[int] = None
+    confirmed_at: Optional[datetime] = None
 
 
 class PlanLaserNest(_SnapshotModel):

@@ -1241,6 +1241,8 @@ def _capture_laser_nests(
                     match_source=row.match_source,
                     status=row.status,
                     document_id=nest.document_id,
+                    confirmed_by=row.confirmed_by if row.status == "confirmed" else None,
+                    confirmed_at=row.confirmed_at if row.status == "confirmed" else None,
                 )
                 for row in nest.parts
             ],

@@ -3378,9 +3378,17 @@ company-scoped.
 >   ],
 >   "skipped_material_allocations": [
 >     {"source_allocation_id": 44, "part_id": 91, "source_work_order_operation_id": 812, "reason": "part_not_available"}
->   ]
+>   ],
+>   "nest_part_changes": []
 > }
 > ```
+>
+> `nest_part_changes` (migration `143`) lists the nest parts-table links that did not carry as
+> captured — a confirmed link that landed `proposed`, a part that is gone — with `source_nest_id`,
+> `nest_label`, `row_index`, `find_number`, `part_id`, `status` and an open `reason`
+> (`pdf_changed`, `bom_changed`, `unit_not_available`, `part_not_available`, `api_token`,
+> `pdf_not_visible`); see Laser Nests → "Nest parts table" → "Duplicates and templates". The work-order `log_create` row carries
+> the same list as `extra_data.nest_part_changes` when it is non-empty.
 >
 > **Copied (the plan):** every operation with its setup/run instructions, work center, inspection
 > flags and component fields; the live laser nests (CNC number, material, thickness, sheet size,
@@ -3715,7 +3723,7 @@ company-scoped.
 > rework work order legitimately re-uses the unit it is rebuilding.
 >
 > **`POST …/use` returns a strict SUPERSET of the `POST /work-orders/{id}/duplicate` envelope** —
-> `work_order` plus `skipped_operations` / `skipped_material_allocations`, same entry shapes and the
+> `work_order` plus `skipped_operations` / `skipped_material_allocations` / `nest_part_changes`, same entry shapes and the
 > same open reason vocabulary (see "Duplicating a work order" above), **plus `created_count` and
 > `work_orders`**:
 >
@@ -3725,7 +3733,8 @@ company-scoped.
 >   "work_orders": [ { "…": "every created draft, in creation order" } ],
 >   "created_count": 5,
 >   "skipped_operations": [],
->   "skipped_material_allocations": []
+>   "skipped_material_allocations": [],
+>   "nest_part_changes": []
 > }
 > ```
 >
@@ -4578,11 +4587,12 @@ mixed**:
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| POST | `/work-orders/{id}/laser-nest-packages/preview` | Preview nests detected from a zipped package, a bare nest-report PDF (single- or multi-page), or a server folder (writes nothing). PDF uploads run AI extraction per sheet; every row carries an advisory `sheet_suggestion` | Admin / Manager / Supervisor |
-| POST | `/work-orders/{id}/laser-nest-packages/import` | Import a package — creates/rebuilds the child laser WO (or rebuilds the addressed WO directly when it is itself `laser_cutting`), one nest operation per CNC file (or per confirmed PDF row). Sets the laser WO RELEASED and records the release as the caller's when it was a draft or unstamped; an **on-hold** laser WO stays on hold (see "Package import replaces everything"). `child_work_order.status` can therefore come back `on_hold`. Optional `sheet_match_provenance`. **403** (`Re-importing a nest package replaces nests that already have recorded work …`) for a standing API token when any nest operation the import would replace has recorded good, scrap, a start or any labor, or the laser work order's header already carries good or scrap — before anything is unpacked or written (this PR's extension of the 2026-11-07 decision; see Work Orders → "Short count at completion"); a person's re-import is unchanged. **409** (`This record was modified by someone else. Refresh and try again.`, the app-wide optimistic-lock text) on a concurrent edit to the job (the laser work order saved by someone else mid-import), when another writer keeps the laser work order locked through the import's three tries, or when the import loses a lock race with another writer and Postgres rolls it back (deadlock `40P01`, serialization failure `40001`): nothing of the import commits, so refresh and retry. The import row-locks the operations it replaces before the work order, the same order the floor's completion and clock-out verbs lock in, and never waits for the work order while it holds them; in exchange, hold, shop-floor start, resume and a clock-in by an operator with no skill-matrix entry, which take the audit-chain lock first, can now meet the import at that lock, where Postgres rolls one side back (the side it rolls back commits nothing and answers the app-wide 409, or a floor verb's 503 if its loss lands inside a required audit write; see "Package import replaces everything") | Admin / Manager / Supervisor |
+| POST | `/work-orders/{id}/laser-nest-packages/preview` | Preview nests detected from a zipped package, a bare nest-report PDF (single- or multi-page), or a server folder (writes nothing). PDF uploads run AI extraction per sheet; every row carries an advisory `sheet_suggestion`, and a PDF row an advisory `parts_table` (see "Nest parts table") | Admin / Manager / Supervisor |
+| POST | `/work-orders/{id}/laser-nest-packages/import` | Import a package — creates/rebuilds the child laser WO (or rebuilds the addressed WO directly when it is itself `laser_cutting`), one nest operation per CNC file (or per confirmed PDF row). Sets the laser WO RELEASED and records the release as the caller's when it was a draft or unstamped; an **on-hold** laser WO stays on hold (see "Package import replaces everything"). `child_work_order.status` can therefore come back `on_hold`. Optional `sheet_match_provenance`. **403** (`Re-importing a nest package replaces nests that already have recorded work …`) for a standing API token when any nest operation the import would replace has recorded good, scrap, a start or any labor, or the laser work order's header already carries good or scrap — before anything is unpacked or written (this PR's extension of the 2026-11-07 decision; see Work Orders → "Short count at completion"); a person's re-import is unchanged. Also **403** for a standing API token: `API_TOKEN_NEST_PART_REIMPORT` when a nest the import would replace carries a **confirmed** part link (owner decision Q4, migration `143`, checked at the same two points), and `API_TOKEN_NEST_PART_CONFIRM` when a row's `parts` decision sets `confirm: true` (before the upload is read). Optional per-row `unit_part_id`, `units` and `parts` (see "Nest parts table"). **409** (`This record was modified by someone else. Refresh and try again.`, the app-wide optimistic-lock text) on a concurrent edit to the job (the laser work order saved by someone else mid-import), when another writer keeps the laser work order locked through the import's three tries, or when the import loses a lock race with another writer and Postgres rolls it back (deadlock `40P01`, serialization failure `40001`): nothing of the import commits, so refresh and retry. The import row-locks the operations it replaces before the work order, the same order the floor's completion and clock-out verbs lock in, and never waits for the work order while it holds them; in exchange, hold, shop-floor start, resume and a clock-in by an operator with no skill-matrix entry, which take the audit-chain lock first, can now meet the import at that lock, where Postgres rolls one side back (the side it rolls back commits nothing and answers the app-wide 409, or a floor verb's 503 if its loss lands inside a required audit write; see "Package import replaces everything") | Admin / Manager / Supervisor |
 | POST | `/work-orders/laser-nest-packages/standalone/preview` | Same preview with **no work order in the path** — used before a standalone import (same `sheet_suggestion` on every row) | Admin / Manager / Supervisor |
 | POST | `/work-orders/laser-nest-packages/standalone/import` | Import a package into a **fresh standalone laser WO** — creates a released, part-less `laser_cutting` work order with the release recorded as the importer's (`released_by` / `released_at`) (no parent; quantity = total planned sheet runs; optional `due_date`, optional `sheet_match_provenance`) | Admin / Manager / Supervisor |
 | POST | `/laser-nests/extract` | Auto-extract nest fields (CNC #, material, size) from a single uploaded nest PDF. Stateless — no DB write, no audit | Admin / Manager / Supervisor |
+| POST | `/laser-nests/parts/match` | Re-run the nest **parts matcher** after the planner picks a unit or types the unit count (migration `143`). Pure read: writes nothing, no audit row, no event. Body `NestPartsMatchRequest`; `unit_part_id` not a live part of this company is **404**. See "Nest parts table" below | Admin / Manager / Supervisor |
 | POST | `/work-orders/{id}/laser-nests/manual` | Manually add **one** nest to a work order (child laser WO of an assembly, or the addressed `laser_cutting` WO directly). Creates a clock-in-able `LASER` operation; sets the laser WO RELEASED the same way the import does (release recorded when it was a draft or unstamped; an **on-hold** laser WO stays on hold, so the new nest cannot be started until the hold is lifted). `planned_runs` must be 1–9,999 (**422** otherwise) | Admin / Manager / Supervisor |
 | PATCH | `/laser-nests/{id}` | Edit a manual nest (all fields optional). `planned_runs` outside 1–9,999 is **422**. Raising `planned_runs` on a COMPLETE nest or a finished laser work order is **409**; a standing API token lowering it once work is recorded on the nest is **403** | Admin / Manager / Supervisor |
 | POST | `/laser-nests/{id}/attach-document` | Attach an already-uploaded PDF Document to the nest (PDF-only) | Admin / Manager / Supervisor |
@@ -4672,6 +4682,16 @@ environment variable or deployment configuration change is needed.
 > lock first too. Postgres rolls one side back, and that side commits nothing: the import answers the
 > 409; the floor verb answers the same app-wide 409 (its 503 instead if the loss lands inside one of
 > its required audit writes), so it can be retried after a refresh.
+>
+> **A re-import also replaces the nests' part links (migration `143`).** The wipe deletes every
+> nest's parts-table rows with the nest. Before it does, in the same transaction, each **confirmed**
+> link is written to the append-only `laser_nest_part_records` ledger (event
+> `superseded_by_import`); proposed and unmatched rows are not history and go with their nests. A
+> standing API token is refused **403** `API_TOKEN_NEST_PART_REIMPORT` (`Re-importing a nest
+> package replaces nests whose parts a person confirmed …`) when any nest the import would replace
+> carries a confirmed link (`laser_nest_service.import_would_wipe_confirmed_part_links`), checked
+> at the same two points as the recorded-work refusal (owner decision Q4, 2026-12-10). See "Nest
+> parts table" below.
 >
 > **The import records the release it performs, and keeps a hold.** Moving the laser WO into
 > RELEASED stamps `released_by` (the caller) and `released_at` when the WO was DRAFT or carried no
@@ -5403,7 +5423,9 @@ environment variable or deployment configuration change is needed.
 > byte-identical PDF and mints a second document number for one drawing, which is worse for
 > traceability than a shared reference. A nest that was **soft-deleted** on the source is not copied,
 > and its operation is skipped and reported in the duplicate's response envelope (`reason:
-> "laser_nest_deleted"`) rather than arriving as a nest task with no nest.
+> "laser_nest_deleted"`) rather than arriving as a nest task with no nest. Each nest's **parts-table
+> rows** are copied too, re-resolved against live master data — see "Nest parts table" → "Duplicates
+> and templates".
 >
 > **Soft delete (`DELETE /laser-nests/{id}`).** Soft-deletes the nest (`SoftDeleteMixin`; never a
 > hard delete) and sets its operation to **`ON_HOLD`**, which removes it from the operator/work-center
@@ -5524,6 +5546,131 @@ environment variable or deployment configuration change is needed.
 > that is gone (**404** only when the company has neither the nest nor any record of it), and
 > `DELETE /documents/{id}` refuses **409** a PDF a change record names (see Documents).
 >
+> **Nest parts table (migration `143`, Unit Change Log PR 6a).** A nest report PDF prints a parts
+> table — one row per DXF the program cuts. The server reads it **deterministically** from the
+> PDF's text layer (`services/laser_nest_parts_table.py`, through the bounded PDF child process in
+> pypdf layout mode; never AI, never in-process) and proposes which unit BOM line each row cuts
+> (`services/laser_nest_parts_matcher.py`). The result is stored in **`laser_nest_parts`**, THE
+> nest ↔ part link (one row per parts-table row; there is no second link). Column meanings, as read:
+> `#` is the balloon label on the nest picture, **not** a find number; `Reference` is a DXF file name
+> cut at 40 characters, whose `ITEM <n>` token is the find number (a leading dash, `ITEM -7`, is
+> dropped and flagged `dash_prefixed`); `Sheet` is the pieces this program makes **across all its
+> runs** (per run only when it divides exactly by the report's `Quantity`); `Total` is the whole
+> job's count, repeated on every nest that cuts the part (never summed across nests); `Missing` is
+> pieces the program could not place. At most 200 rows are read; a PDF with no text layer or no
+> table yields a warning and no rows — there is no AI fallback today (owner decision Q5), so those
+> nests are linked by hand.
+>
+> *Matching — only an exact, unique find number is ever proposed.* The unit is the live part whose
+> `drawing_number` is the **longest** prefix of the report's `Job` followed by `-` (no suffix
+> pattern is assumed; zero or several equal candidates means no unit, and the planner picks one).
+> Each row's find number is looked up on that unit's live BOM (trimmed, upper-cased). Only an
+> exact, unique hit on a row whose find number is not possibly truncated is `proposed`; every other
+> row is `unmatched` with a `reason` and `candidates` (≤ 12) the planner can pick from:
+> `ambiguous` (two BOM lines carry the find number), `splice_pieces` (a bare `27` against pieces
+> `27-1` … `27-4`: the pieces are offered, never one picked), `maybe_truncated` (a 40-character
+> reference whose find token runs to its end), `no_find_number`, `not_on_bom`, `no_unit`. A hit on a
+> hardware or customer-supplied line is still proposed but flagged `not_laser_cut`. Nothing is ever
+> matched by part number or description.
+>
+> *Quantity cross-check (advisory).* Per job per part, `Total ÷ units` is compared with the BOM
+> line's quantity per unit, and two nests of one job printing different Totals for one part warn.
+> It runs only when the planner types the unit count (`units`); blank skips it (owner decision Q2).
+> It is an amber warning, never a block.
+>
+> *Preview.* Every PDF row of both preview endpoints carries `parts_table`
+> (`NestPartsTablePreview`: `text_found`, `table_found`, `job`, `cnc_number`, `runs`, `sheet_x` /
+> `sheet_y` / `thickness`, `cnc_mismatch`, `rows`, `warnings`, `unit`, `unit_candidates`); each row
+> (`NestPartRowPreview`) carries what was read (`row_index`, `label_no`, `reference_raw`,
+> `find_number`, `flags`, `sheet_qty`, `total_qty`, `missing_qty`, `qty_per_run`, …) and the
+> proposal (`status`, `part_id`, `bom_item_id`, `part_number`, `part_name`, `reason`,
+> `candidates`). `cnc_mismatch` is `true` when the CNC number printed in the table differs from the
+> row's CNC number (AI or filename): it is a warning, and the row's value is never silently
+> replaced. The response also carries `parts_quantity_warnings`. `parts_table` is `null` for CNC-file
+> rows and whenever the read was skipped; a read or match failure never fails the preview.
+> `POST /laser-nests/parts/match` re-runs the matcher for the review screen after the planner
+> picks a unit or types the unit count: body `unit_part_id` (optional), `units` (optional, 1–9,999),
+> `nests` (1–50, each `key`, `job`, `runs`, `rows` of `row_index` / `reference_raw` / `sheet_qty` /
+> `total_qty` / `missing_qty`); the find number is re-derived from `reference_raw` on the server.
+> Response `{nests: [{key, unit, unit_candidates, rows, warnings}], quantity_warnings}`. It writes
+> nothing. A repeated nest `key`, or a repeated `row_index` within one nest, is **422** (the response
+> is keyed by `key`, so a repeat would otherwise overwrite a nest silently).
+>
+> *Import.* Each confirmed import row may carry `unit_part_id` (the unit to read find numbers
+> against; omitted = the job-prefix unit; not a live part of this company → **404** `The unit part
+> was not found.`), `units` (recorded on the audit row only) and `parts`, a list of the planner's
+> per-row decisions (`row_index`, `part_id`, `confirm`): `part_id` + `confirm: true` confirms the
+> part, `part_id` + `confirm: false` stores a proposal, `part_id: null` stores the row unmatched, and
+> a row with no decision keeps the server's own proposal. **`parts` omitted** = the parts table is
+> not read and nothing is stored, byte-identical to a pre-`143` import; **present (even empty)** =
+> the server **re-reads the table from the PDF being stored** and stores every row — row data never
+> comes from the request. A decision for a row the PDF does not have, or a row decided twice, is
+> **400**; a picked part that is not a live part of this company is **404**; both before the
+> transaction, with nothing persisted. A **confirmed** part is read again inside the transaction: one
+> soft-deleted in between is **409** `A part confirmed for a laser nest parts row was deleted while the
+> import ran. Preview the package again.`, and nothing is persisted. A standing API token sending any `confirm: true` is **403**
+> `API_TOKEN_NEST_PART_CONFIRM` before the upload is read; its unconfirmed decisions still import.
+> Each nest with stored rows gets one `CREATE` audit row (`resource_type` `laser_nest_parts`,
+> `extra_data.source` `pdf_import` / `cnc_file_import`, row and confirmed counts, `unit_part_id`,
+> `units`), and each confirmed row a `confirmed` ledger record. When any row is confirmed that audit
+> row is **required**: if it cannot be written the whole import rolls back, uploaded files are
+> removed, and the answer is **503**. An all-proposed table's audit row is best-effort.
+>
+> *Status rules (DB CHECKs).* `status` is `proposed`, `confirmed` or `unmatched`; `part_id` is NULL
+> exactly when `unmatched`; a confirmed row carries `confirmed_by` / `confirmed_at`. `match_source`
+> is `parsed`, `manual`, `copied` (`ai` and `backfill` are reserved for later work and written by
+> nothing today). `row_index` is unique per nest; `part_id` is not (one part may be cut from two DXFs).
+> `bom_item_id` is `ON DELETE SET NULL`, with `find_number` kept as the snapshot of what the row
+> named. A soft-deleted nest keeps its rows.
+>
+> *The ledger — `laser_nest_part_records`.* A confirmed link is a traceability record (which program
+> cut this part, for which job and unit). Every confirmation writes a `confirmed` record, and before
+> anything removes a **confirmed** live row — a package re-import (`superseded_by_import`), a nest
+> replacement (`replaced`), or `DELETE /work-orders/{id}?hard_delete=true` (`work_order_deleted`) — a
+> record is written in the same transaction, before the delete. A work-order hard delete also
+> removes the job's nests' live parts rows (the nest itself survives with no operation, and a live
+> link there would contradict the ledger); its `DELETE` audit row carries `nest_part_rows_removed`,
+> `nest_part_links_recorded` and `nest_part_link_part_ids` when it removed any. A re-import's
+> per-nest `DELETE` audit rows (`reason` `superseded_by_reimport`) carry
+> `nest_part_links_superseded` and `nest_part_link_part_ids` for the nests that had confirmed links.
+> The re-import writes these records before it takes the audit-chain lock (lock order: each insert
+> key-shares the document, part and user rows it names). Each record snapshots the work-order
+> and unit numbers, CNC number, nest label and revision, find number, quantities, planned and
+> completed runs, and who confirmed the link when. Same posture as `laser_nest_revisions`: the nest and
+> work order are plain integers (no FK, so the record outlives both and blocks neither delete), the
+> part, unit part and document are FKs with no `ON DELETE`, the model refuses an ORM update or
+> delete, and on Postgres triggers refuse `UPDATE` / `DELETE` / `TRUNCATE` (RLS on, zero policies).
+> `DELETE /documents/{id}` refuses **409** a nest PDF a record names (see Documents). No read route
+> exposes the ledger yet (Unit Change Log PR 6b).
+>
+> *Replacing a nest.* `POST /laser-nests/{id}/replace` records the nest's confirmed links
+> (`replaced`), clears every parts row, and reads the new PDF's table as **proposals only** — a
+> replacement is a new program, and only a person confirms what it cuts. The unit is the one the
+> cleared rows named when that was a single live part, else the job-prefix unit. When rows were
+> cleared, `warnings` says how many new rows are proposed and how many confirmed links were kept in
+> the history; the nest's `UPDATE` audit row carries `parts_rows_cleared`,
+> `parts_confirmed_links_recorded` and `parts_rows_proposed`. A template nest replacement re-reads an
+> uploaded PDF the same way; one that applies a work-order replacement copies the live nest's rows
+> (confirmations demoted to proposals) only when that nest still carries the applied PDF, else none.
+>
+> *Duplicates and templates (owner decision Q3).* A duplicate, a template capture and a template
+> build carry each nest's parts rows as **plan** (`PlanLaserNest.parts`; a snapshot stored before
+> `143` reads as no rows, with no schema bump). At build each row is re-resolved on the unit's
+> **live** BOM, with `match_source` `copied`: a captured **confirmed** link stays confirmed — re-stamped
+> as the builder's confirmation, with its own `confirmed` ledger record and a **required** audit row
+> (`extra_data.source` `work_order_duplicate`) — only when the new nest carries the same PDF the row
+> was read from **and** its find number still resolves exactly and uniquely to the same component.
+> Otherwise it lands `proposed`; a captured part that is no longer a live part lands `unmatched`. A
+> standing API token's build never confirms, and neither does a builder who may not open the nest's
+> PDF (document access level): a person who cannot see the program is never recorded as confirming
+> what it cuts (`pdf_not_visible`). A carried confirmation's audit row keeps the captured confirmer
+> as `extra_data.carried_confirmations` (`row_index`, `source_confirmed_by`, `source_confirmed_at`;
+> null for a plan captured before the snapshot recorded them). Each such row is reported in the response's
+> `nest_part_changes` (`POST /work-orders/{id}/duplicate`; `POST /work-order-templates/{id}/use`,
+> deduped across the batch) and on the audit row: `source_nest_id`, `nest_label`, `row_index`,
+> `find_number`, `part_id`, `status`, and `reason` — `pdf_changed`, `bom_changed`,
+> `unit_not_available`, `part_not_available`, `api_token` or `pdf_not_visible` (treat the set as open).
+>
 > **Compliance.** All of these writes are **tenant-scoped** by `company_id` (a cross-tenant or
 > soft-deleted id returns **404**) and recorded in the tamper-evident audit trail (`GET /audit/`)
 > via `AuditService` — create/edit/attach/detach as updates, delete as a soft-delete record.
@@ -5552,7 +5699,7 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/` | Create part | Yes |
 | GET | `/parts/{id}` | Get part by ID | Yes |
 | PUT | `/parts/{id}` | Update part — resolves **any** part in the company, engineering or material/supply. (**409** when it turns `backflush_components` on and the part's readiness check reports blockers, and **409** when it reclassifies a material part into a produced one while an **unfinished** work order still ties it — see below). Also sets `supply_scope`, `customer_supplied` and `customer_id` (see [Part Schema](#part-schema)). **409** when `revision` differs from the stored value — the revision moves only through `POST /parts/{id}/revision`; an unchanged `revision` is accepted and ignored (see [Part revision history](#part-revision-history)) | Admin / Manager / Supervisor |
-| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check), or while the part has revision history (`Cannot hard delete: Part has N revision history row(s). Revision history is append-only, so the record must stay; soft delete it instead.`; the materials door says `Material`), or while a part change-log entry names it as its part or its changed component (`Cannot hard delete: N part change-log entries name this part. The change log is a permanent record, so the record must stay; soft delete it instead.`; migration `142`, both doors). `part_revisions` and `part_change_entries` carry no `ON DELETE`, so this is checked before anything is written | Admin |
+| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check), or while the part has revision history (`Cannot hard delete: Part has N revision history row(s). Revision history is append-only, so the record must stay; soft delete it instead.`; the materials door says `Material`), or while a part change-log entry names it as its part or its changed component (`Cannot hard delete: N part change-log entries name this part. The change log is a permanent record, so the record must stay; soft delete it instead.`; migration `142`, both doors), or while a laser nest parts-table ledger row (`Cannot hard delete: N laser nest part ledger entries name this part. …`) or a live laser nest parts-table row (`Cannot hard delete: N laser nest parts-table rows name this part. …`) names it as the cut part or the unit (migration `143`, both doors). `part_revisions`, `part_change_entries`, `laser_nest_parts` and `laser_nest_part_records` carry no `ON DELETE`, so this is checked before anything is written | Admin |
 | POST | `/parts/{id}/restore` | Restore a soft-deleted part, **returning it to the `is_active` it had when it was deleted** — not an unconditional re-activate, and an unknowable prior value comes back **inactive**. **400** if it is not actually deleted. See note below | Admin / Manager |
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
@@ -11190,6 +11337,7 @@ included, and there is no verb that lets go of it:
 | `laser_nest_revisions.old_document_id` / `new_document_id` (migration `138`) | *"This document is a nest PDF named in the change record of laser nest CNC-… on work order WO-… (rev B). Nest change records are append-only and keep both the old and the new PDF, so it must remain available."* | the nest is detached, removed or re-imported away (the record is append-only and has no release verb) |
 | `part_revisions.source_document_id` (migration `139`) | *"This document is the drawing of record for part P-… revision B. Part revision history is append-only, so it must remain available."* | the part is removed (the history is append-only and has no release verb) |
 | `part_change_entries.document_id` (migration `142`) | *"This document is linked to part change-log entry CL-0001. The change log is a permanent record of what changed, so the document must remain available."* | the entry is withdrawn, superseded or rejected (no verb deletes an entry or clears its link once retired; only `PATCH` while it is still `recorded` / `open` can change it) |
+| `laser_nest_part_records.document_id` (migration `143`) | *"This document is the nest PDF of laser nest CNC-… on work order WO-…, named in the record of which parts that nest cut. That record is append-only, so it must remain available."* | the nest is re-imported away, replaced or deleted with its work order (the ledger is append-only and has no release verb) |
 
 A receipt reprint stores a new label document and points the receipt at it, so only the label the
 receipt currently names is protected by this check; an earlier print is no longer referenced.

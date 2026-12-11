@@ -115,6 +115,15 @@ class NestPartsMatchNest(BaseModel):
     runs: Optional[int] = Field(None, ge=1)
     rows: List[NestPartsMatchRow] = Field(default_factory=list, max_length=MAX_ROWS)
 
+    @model_validator(mode="after")
+    def _unique_row_indexes(self) -> "NestPartsMatchNest":
+        seen: set[int] = set()
+        for row in self.rows:
+            if row.row_index in seen:
+                raise ValueError(f"nest {self.key!r}: row_index {row.row_index} appears more than once")
+            seen.add(row.row_index)
+        return self
+
 
 class NestPartsMatchRequest(BaseModel):
     """``POST /laser-nests/parts/match`` -- re-run the matcher after the planner picks a unit or types
@@ -123,6 +132,16 @@ class NestPartsMatchRequest(BaseModel):
     unit_part_id: Optional[int] = Field(None, gt=0)
     units: Optional[int] = Field(None, ge=1, le=MAX_UNITS)
     nests: List[NestPartsMatchNest] = Field(..., min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def _unique_keys(self) -> "NestPartsMatchRequest":
+        # The response is keyed by ``key``; a repeated key would silently overwrite a nest.
+        seen: set[str] = set()
+        for nest in self.nests:
+            if nest.key in seen:
+                raise ValueError(f"nest key {nest.key!r} appears more than once")
+            seen.add(nest.key)
+        return self
 
 
 class NestPartsMatchNestResult(BaseModel):

@@ -20,7 +20,6 @@ from app.core.credentials import is_api_token_credential
 from app.core.upload_limits import format_byte_limit
 from app.models.document import Document, DocumentType
 from app.models.laser_nest import MAX_PLANNED_RUNS, LaserNest, LaserNestPackage
-from app.models.laser_nest_part import NestPartRecordEvent
 from app.models.part import Part
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderType
@@ -28,7 +27,10 @@ from app.models.work_order_material import AllocationSource, AllocationStatus, W
 from app.services.audit_service import AuditService
 from app.services.document_access import can_view_document
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
-from app.services.laser_nest_parts_service import has_confirmed_links_on_work_order, record_confirmed_links
+from app.services.laser_nest_parts_service import (
+    has_confirmed_links_on_work_order,
+    record_import_superseded_links,
+)
 from app.services.laser_nest_text import (
     normalize_material,
     normalize_nest_descriptors,
@@ -827,8 +829,14 @@ def build_laser_nest_child_work_order(
     row_work_centers: Optional[dict[int, WorkCenter]] = None,
     row_material_parts: Optional[dict[int, Part]] = None,
     audit: AuditService,
+    superseded_links_recorded: bool = False,
 ) -> LaserNestPackage:
     """Replace a laser WO's nest tasks with the supplied package plan.
+
+    ``superseded_links_recorded`` is True when the caller already ledgered the confirmed nest
+    <-> part links this wipe destroys (``record_import_superseded_links``) -- the import route
+    does, before it takes the audit-chain lock. Otherwise this records them, before its own
+    first audit row.
 
     ``parent_work_order`` is the assembly WO in the classic child-laser-WO flow.
     It is ``None`` for a STANDALONE nest WO (part-less laser-cutting WO with no
@@ -886,14 +894,6 @@ def build_laser_nest_child_work_order(
     # route's API-token refusal reads (``import_would_wipe_recorded_work``), so the set
     # it judges is exactly the set this wipe deletes.
     wipe_operation_ids = laser_import_wipe_operation_ids(db, child_work_order=child_work_order, company_id=company_id)
-    cancel_allocations_for_operations(
-        db,
-        work_order=child_work_order,
-        operation_ids=wipe_operation_ids,
-        company_id=company_id,
-        audit=audit,
-    )
-
     existing_packages = (
         db.query(LaserNestPackage)
         .filter(
@@ -906,14 +906,23 @@ def build_laser_nest_child_work_order(
     # ``LaserNest.parts``, every parts-table row. A CONFIRMED nest <-> part link is a traceability
     # record, so it is written to the append-only ledger first, in this transaction (migration
     # 143). Proposed and unmatched rows are not history and go with their nests.
-    record_confirmed_links(
+    #
+    # Lock order: these ledger inserts take key-share locks on documents / parts / users rows this
+    # transaction did not create, so they run BEFORE the first audit row (the tie cancellation's
+    # below, or the route's), never after it -- the audit chain lock is global, and a concurrent
+    # delete that locks the row and then audits would otherwise deadlock against this import.
+    if not superseded_links_recorded:
+        record_import_superseded_links(
+            db, child_work_order=child_work_order, company_id=company_id, created_by=created_by
+        )
+    cancel_allocations_for_operations(
         db,
-        [nest for package in existing_packages for nest in package.nests],
-        event=NestPartRecordEvent.SUPERSEDED_BY_IMPORT,
-        company_id=company_id,
-        created_by=created_by,
         work_order=child_work_order,
+        operation_ids=wipe_operation_ids,
+        company_id=company_id,
+        audit=audit,
     )
+
     for package in existing_packages:
         db.delete(package)
     db.flush()

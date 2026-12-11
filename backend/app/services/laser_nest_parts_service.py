@@ -13,7 +13,9 @@ Every function here flushes and never commits; callers own the transaction. The 
 * **A confirmed link is never destroyed without a record.** Before a re-import wipes, a
   replacement clears, or a work order hard delete orphans a nest, every CONFIRMED row it carries
   is written to the ledger (:func:`record_confirmed_links`) in the same transaction, before the
-  delete. Proposed and unmatched rows are not history and are dropped silently.
+  delete. Proposed and unmatched rows are not history and are dropped silently. A work order hard
+  delete also removes the live rows (:func:`clear_nest_parts`): the nest survives with no
+  operation, and a live link there would contradict the ``work_order_deleted`` ledger row.
 """
 
 from __future__ import annotations
@@ -195,6 +197,32 @@ def plan_nest_parts(
     )
 
 
+PART_GONE_SINCE_PLAN_DETAIL = (
+    "A part confirmed for a laser nest parts row was deleted while the import ran. Preview the package again."
+)
+
+
+def assert_confirmed_parts_still_live(db: Session, planned: PlannedNestParts, *, company_id: int) -> None:
+    """409 when a part the planner CONFIRMED stopped being live after :func:`plan_nest_parts` ran.
+
+    The plan is validated before the import's transaction; this re-reads, inside it, the parts
+    the confirmations name, so a part soft-deleted in between is never linked as confirmed.
+    """
+    part_ids = {
+        row.part_id for row in planned.rows if row.status == NestPartStatus.CONFIRMED.value and row.part_id is not None
+    }
+    if not part_ids:
+        return
+    live = {
+        part_id
+        for (part_id,) in db.query(Part.id)
+        .filter(Part.company_id == company_id, Part.id.in_(part_ids), Part.is_deleted == False)  # noqa: E712
+        .all()
+    }
+    if part_ids - live:
+        raise HTTPException(status_code=409, detail=PART_GONE_SINCE_PLAN_DETAIL)
+
+
 def write_nest_parts(
     db: Session,
     *,
@@ -330,11 +358,47 @@ def record_confirmed_links(
     return records
 
 
+def record_import_superseded_links(
+    db: Session, *, child_work_order: Any, company_id: int, created_by: Optional[int]
+) -> List[LaserNestPartRecord]:
+    """Ledger every CONFIRMED link on the nests a package re-import of ``child_work_order`` will
+    wipe (``superseded_by_import``). Flushes. The import route calls this BEFORE it takes the
+    global audit-chain lock: each ledger insert takes key-share locks on document / part / user
+    rows this transaction did not create, and taking those while holding the chain lock would
+    deadlock against a concurrent delete that locks the row first and then audits."""
+    from app.models.laser_nest import LaserNestPackage
+
+    packages = (
+        db.query(LaserNestPackage)
+        .filter(
+            LaserNestPackage.company_id == company_id,
+            LaserNestPackage.child_work_order_id == child_work_order.id,
+        )
+        .all()
+    )
+    return record_confirmed_links(
+        db,
+        [nest for package in packages for nest in package.nests],
+        event=NestPartRecordEvent.SUPERSEDED_BY_IMPORT,
+        company_id=company_id,
+        created_by=created_by,
+        work_order=child_work_order,
+    )
+
+
 def clear_nest_parts(
-    db: Session, nest: LaserNest, *, event: NestPartRecordEvent, company_id: int, created_by: Optional[int]
+    db: Session,
+    nest: LaserNest,
+    *,
+    event: NestPartRecordEvent,
+    company_id: int,
+    created_by: Optional[int],
+    work_order: Any = None,
 ) -> tuple[List[LaserNestPartRecord], int]:
     """Record the nest's confirmed links (``event``), then delete every row. Returns ``(records, removed)``."""
-    records = record_confirmed_links(db, [nest], event=event, company_id=company_id, created_by=created_by)
+    records = record_confirmed_links(
+        db, [nest], event=event, company_id=company_id, created_by=created_by, work_order=work_order
+    )
     rows = db.query(LaserNestPart).filter(
         LaserNestPart.company_id == company_id, LaserNestPart.laser_nest_id == nest.id
     )
@@ -561,6 +625,7 @@ CARRY_BOM_CHANGED = "bom_changed"
 CARRY_UNIT_GONE = "unit_not_available"
 CARRY_PART_GONE = "part_not_available"
 CARRY_API_TOKEN = "api_token"
+CARRY_PDF_NOT_VISIBLE = "pdf_not_visible"
 
 
 def _exact_line(lines: Sequence[BOMItem], find_number: Optional[str]) -> Optional[BOMItem]:
@@ -595,13 +660,25 @@ def carry_plan_nest_parts(
     (``match_source`` ``copied``), gets its own ``confirmed`` ledger row and a REQUIRED audit row.
     Otherwise it lands ``proposed`` and is reported. A captured part that is no longer live
     lands ``unmatched`` and is reported. A standing API token never confirms, so its builds
-    land every confirmed row ``proposed`` (reported as ``api_token``).
+    land every confirmed row ``proposed`` (reported as ``api_token``). A builder who may not open
+    the nest's PDF (document visibility) never becomes the recorded confirmer of what it cuts, so
+    those rows land ``proposed`` too (reported as ``pdf_not_visible``). The captured confirmer
+    (when the snapshot carries one) is kept on the audit row as ``carried_confirmations``.
     """
     from app.core.credentials import is_api_token_credential
+    from app.models.document import Document
     from app.schemas.work_order import WorkOrderDuplicateNestPartChange
+    from app.services.document_access import can_view_document
 
     label = (plan_nest.cnc_number or plan_nest.nest_name or f"#{plan_nest.source_nest_id}")[:255]
-    token_builder = is_api_token_credential(getattr(audit, "user", None))
+    builder = getattr(audit, "user", None)
+    token_builder = is_api_token_credential(builder)
+    nest_document = getattr(new_nest, "document", None)
+    if nest_document is None and new_nest.document_id is not None:
+        nest_document = (
+            db.query(Document).filter(Document.company_id == company_id, Document.id == new_nest.document_id).first()
+        )
+    pdf_visible = can_view_document(builder, nest_document)
     unit_ids = {row.unit_part_id for row in plan_nest.parts if row.unit_part_id is not None}
     live_units = {unit_id for unit_id in unit_ids if resolve_unit(db, company_id, unit_id) is not None}
     lines_by_unit = {unit_id: unit_bom_lines(db, company_id, unit_id) for unit_id in live_units}
@@ -614,6 +691,7 @@ def carry_plan_nest_parts(
     }
     now = datetime.utcnow()
     changes: List[Any] = []
+    carried: List[Dict[str, Any]] = []
     rows: List[LaserNestPart] = []
     for captured in sorted(plan_nest.parts, key=lambda row: row.row_index):
         unit_id = captured.unit_part_id if captured.unit_part_id in live_units else None
@@ -629,6 +707,8 @@ def carry_plan_nest_parts(
                 reason = CARRY_API_TOKEN
             elif captured.document_id is None or captured.document_id != new_nest.document_id:
                 reason = CARRY_PDF_CHANGED
+            elif not pdf_visible:
+                reason = CARRY_PDF_NOT_VISIBLE
             elif captured.unit_part_id is not None and unit_id is None:
                 reason = CARRY_UNIT_GONE
             elif line is None or line.component_part_id != part_id:
@@ -667,6 +747,14 @@ def carry_plan_nest_parts(
         )
         db.add(link)
         rows.append(link)
+        if confirmed:
+            carried.append(
+                {
+                    "row_index": captured.row_index,
+                    "source_confirmed_by": captured.confirmed_by,
+                    "source_confirmed_at": captured.confirmed_at.isoformat() if captured.confirmed_at else None,
+                }
+            )
         if reason is not None:
             changes.append(
                 WorkOrderDuplicateNestPartChange(
@@ -692,6 +780,7 @@ def carry_plan_nest_parts(
             "source_nest_id": plan_nest.source_nest_id,
             "work_order_id": getattr(new_work_order, "id", None),
             "changes": [change.model_dump() for change in changes],
+            "carried_confirmations": carried,
         },
     )
     return changes

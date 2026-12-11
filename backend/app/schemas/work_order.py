@@ -1372,8 +1372,9 @@ class WorkOrderDuplicateNestPartChange(UTCModel):
     reason: str = Field(
         ...,
         description="Machine-readable reason: 'pdf_changed', 'bom_changed', 'unit_not_available', "
-        "'part_not_available' or 'api_token' (a standing API token built the work order; only a person "
-        "confirms). Treat the set as open.",
+        "'part_not_available', 'api_token' (a standing API token built the work order; only a person "
+        "confirms) or 'pdf_not_visible' (the builder may not open the nest's PDF, so cannot be its "
+        "recorded confirmer). Treat the set as open.",
     )
 
 

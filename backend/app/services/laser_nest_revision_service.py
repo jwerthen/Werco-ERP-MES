@@ -844,6 +844,9 @@ def _repropose_nest_parts(
         label=nest.cnc_number or nest.nest_name or f"#{nest.id}",
     )
     rows = write_nest_parts(db, nest=nest, planned=plan.rows, runs=plan.runs, company_id=company_id, user_id=user_id)
+    # write_nest_parts adds by FK; drop the in-session ``nest.parts`` (emptied by the clear) so the
+    # next read in this request loads the new rows.
+    db.expire(nest, ["parts"])
     return len(rows)
 
 

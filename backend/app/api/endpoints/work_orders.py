@@ -129,10 +129,12 @@ from app.services.labor_estimate_fill_service import fill_after_route_write
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf, segment_nest_pdf
 from app.services.laser_nest_parts_service import (
     annotate_preview_parts,
+    assert_confirmed_parts_still_live,
     audit_nest_parts,
+    clear_nest_parts,
     parts_table_preview_dict,
     plan_nest_parts,
-    record_confirmed_links,
+    record_import_superseded_links,
     record_new_confirmations,
     write_nest_parts,
 )
@@ -3921,6 +3923,12 @@ async def _run_laser_nest_import(
                 # writes just made. Before the first audit row, so a header someone else saved
                 # mid-import answers the 409 below rather than the 400 -- see the helper.
                 _check_laser_header_before_audit(db, work_order=child_work_order, company_id=company_id)
+                # PR 6: ledger the confirmed nest <-> part links the wipe below destroys, BEFORE the
+                # chain lock and the first audit row (the inserts take key-share locks on document /
+                # part / user rows -- lock order, see ``record_import_superseded_links``).
+                superseded_link_records = record_import_superseded_links(
+                    db, child_work_order=child_work_order, company_id=company_id, created_by=current_user.id
+                )
                 # The global audit-chain lock as this import's OWN statement, once its row locks
                 # are held and before the first audit row -- but only when it is replacing existing
                 # operations, i.e. holds their row locks. This is lock ORDER (invariant 4): a writer
@@ -3960,6 +3968,9 @@ async def _run_laser_nest_import(
                     )
                     .all()
                 )
+                superseded_by_nest: dict = {}
+                for link_record in superseded_link_records:
+                    superseded_by_nest.setdefault(link_record.laser_nest_id, []).append(link_record)
                 for nest in superseded_nests:
                     audit.log_delete(
                         resource_type="laser_nest",
@@ -3982,6 +3993,18 @@ async def _run_laser_nest_import(
                             "reason": "superseded_by_reimport",
                             "parent_work_order_id": parent_work_order_id,
                             "child_work_order_id": child_work_order.id,
+                            # PR 6: the confirmed part links this nest carried, ledgered as
+                            # superseded above. Absent when it carried none.
+                            **(
+                                {
+                                    "nest_part_links_superseded": len(nest_link_records),
+                                    "nest_part_link_part_ids": sorted(
+                                        {r.part_id for r in nest_link_records if r.part_id is not None}
+                                    ),
+                                }
+                                if (nest_link_records := superseded_by_nest.get(nest.id))
+                                else {}
+                            ),
                         },
                     )
 
@@ -3999,6 +4022,7 @@ async def _run_laser_nest_import(
                     row_work_centers=row_work_centers,
                     row_material_parts=row_material_parts,
                     audit=audit,
+                    superseded_links_recorded=True,
                 )
                 # The rebuild re-derives quantity_ordered (and, for a classic child, the parent
                 # link) after its last flush. Flush it HERE, before the work-order audit row below
@@ -4111,6 +4135,7 @@ async def _run_laser_nest_import(
                     plan = planned_parts.get(nest.cnc_file_path or "")
                     if plan is None:
                         continue
+                    assert_confirmed_parts_still_live(db, plan, company_id=company_id)
                     part_rows = write_nest_parts(
                         db,
                         nest=nest,
@@ -5380,25 +5405,32 @@ def delete_work_order(
 
         # PR 6 (migration 143): a CONFIRMED nest <-> part link on this job's nests is a
         # traceability record, so it goes to the append-only ledger before the job is removed --
-        # the ledger names the work order by number, not by FK, so it outlives the row.
-        record_confirmed_links(
-            db,
-            (
-                db.query(LaserNest)
-                .join(WorkOrderOperation, LaserNest.work_order_operation_id == WorkOrderOperation.id)
-                .filter(
-                    LaserNest.company_id == company_id,
-                    WorkOrderOperation.company_id == company_id,
-                    WorkOrderOperation.work_order_id == wo_id,
-                )
-                .order_by(LaserNest.id)
-                .all()
-            ),
-            event=NestPartRecordEvent.WORK_ORDER_DELETED,
-            company_id=company_id,
-            created_by=current_user.id,
-            work_order=work_order,
-        )
+        # the ledger names the work order by number, not by FK, so it outlives the row. The live
+        # rows go too: the nest itself survives the delete with no operation, and a live
+        # (confirmed) link on it would contradict the ``work_order_deleted`` ledger row.
+        nest_link_records: list = []
+        nest_link_rows_removed = 0
+        for job_nest in (
+            db.query(LaserNest)
+            .join(WorkOrderOperation, LaserNest.work_order_operation_id == WorkOrderOperation.id)
+            .filter(
+                LaserNest.company_id == company_id,
+                WorkOrderOperation.company_id == company_id,
+                WorkOrderOperation.work_order_id == wo_id,
+            )
+            .order_by(LaserNest.id)
+            .all()
+        ):
+            job_records, job_removed = clear_nest_parts(
+                db,
+                job_nest,
+                event=NestPartRecordEvent.WORK_ORDER_DELETED,
+                company_id=company_id,
+                created_by=current_user.id,
+                work_order=work_order,
+            )
+            nest_link_records.extend(job_records)
+            nest_link_rows_removed += job_removed
 
         for tie in tie_rows:
             audit.log_delete(
@@ -5419,7 +5451,22 @@ def delete_work_order(
 
         # Audit BEFORE the terminal commit so the audit row commits atomically with the
         # delete — AuditService.log() only flushes and the session never commits on teardown.
-        audit.log_delete("work_order", wo_id, wo_number)
+        audit.log_delete(
+            "work_order",
+            wo_id,
+            wo_number,
+            # PR 6: the nest parts-table rows removed with the job and the confirmed links the
+            # ledger recorded for them. Absent when the job carried none.
+            extra_data=(
+                {
+                    "nest_part_rows_removed": nest_link_rows_removed,
+                    "nest_part_links_recorded": len(nest_link_records),
+                    "nest_part_link_part_ids": sorted({r.part_id for r in nest_link_records if r.part_id is not None}),
+                }
+                if nest_link_rows_removed
+                else None
+            ),
+        )
         db.commit()
         safe_broadcast(
             broadcast_dashboard_update,
