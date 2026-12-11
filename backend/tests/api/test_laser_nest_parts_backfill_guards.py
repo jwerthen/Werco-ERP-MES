@@ -445,3 +445,97 @@ class TestWhoMay:
         resp = client.post(COMMIT, json=commit_body(nest, [(1, unit.part_for("7").id)]), headers=headers_for(user))
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert db_session.query(LaserNestPart).count() == 0
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes: stale-session CAS, badge-only sessions, audit provenance, race narrowing
+# --------------------------------------------------------------------------- #
+class TestReviewFixes:
+    def test_a_pdf_swapped_between_plan_and_lock_is_409_and_nothing_is_saved(self, client, db_session, monkeypatch):
+        """The plan already loaded the nest; the locked re-read must see the row as it is NOW, not
+        the session's cached plan-time ``document_id`` (populate_existing)."""
+        from sqlalchemy import update
+
+        admin = make_user(db_session)
+        unit = Unit(db_session)
+        nest = legacy_nest(client, db_session, admin)
+        other = legacy_nest(client, db_session, admin)
+        swapped_to = other.document_id
+        real_plan = laser_nests_endpoint.plan_backfill
+
+        def plan_then_swap(db, **kwargs):
+            planned = real_plan(db, **kwargs)
+            # A Core UPDATE that does not touch the identity map -- like another request's commit.
+            db.execute(
+                update(LaserNest)
+                .where(LaserNest.id == nest.id)
+                .values(document_id=swapped_to)
+                .execution_options(synchronize_session=False)
+            )
+            return planned
+
+        monkeypatch.setattr(laser_nests_endpoint, "plan_backfill", plan_then_swap)
+        resp = client.post(COMMIT, json=commit_body(nest, [(1, unit.part_for("7").id)]), headers=headers_for(admin))
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "different PDF" in resp.json()["detail"]
+        db_session.expire_all()
+        assert db_session.query(LaserNestPart).count() == 0
+        assert db_session.query(LaserNestPartRecord).count() == 0
+
+    def test_a_badge_only_session_is_refused_on_both_routes(self, client, db_session):
+        from app.core.security import create_access_token
+        from app.services.part_change_service import BADGE_ONLY_DETAIL
+
+        admin = make_user(db_session)
+        unit = Unit(db_session)
+        nest = legacy_nest(client, db_session, admin)
+        supervisor = make_user(db_session, role=UserRole.SUPERVISOR)
+        token = create_access_token(subject=supervisor.id, company_id=COMPANY_A, auth_methods=["badge"])
+        badge = {"Authorization": f"Bearer {token}", "X-Requested-With": "XMLHttpRequest"}
+        preview = client.post(PREVIEW, json={}, headers=badge)
+        assert preview.status_code == status.HTTP_403_FORBIDDEN
+        assert preview.json()["detail"] == BADGE_ONLY_DETAIL
+        resp = client.post(COMMIT, json=commit_body(nest, [(1, unit.part_for("7").id)]), headers=badge)
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.json()["detail"] == BADGE_ONLY_DETAIL
+        assert db_session.query(LaserNestPart).count() == 0
+
+    def test_a_badge_and_pin_session_is_not_refused_as_badge_only(self):
+        from types import SimpleNamespace
+
+        laser_nests_endpoint.refuse_non_person_nest_part_backfill(
+            SimpleNamespace(_api_token_id=None, _auth_methods=["badge", "pin"])
+        )
+
+    def test_the_audit_row_tells_an_accepted_proposal_from_a_hand_pick(self, client, db_session):
+        admin = make_user(db_session)
+        unit = Unit(db_session)
+        nest = legacy_nest(client, db_session, admin)
+        picked = unit.part_for("27-1")  # the matcher proposed TU-1000-12 for row 3
+        body = commit_body(nest, [(1, unit.part_for("7").id), (3, picked.id)])
+        resp = client.post(COMMIT, json=body, headers=headers_for(admin))
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        audit = db_session.query(AuditLog).filter(AuditLog.resource_type == "laser_nest_parts").one()
+        assert audit.extra_data["manual_pick_row_indexes"] == [3]
+        assert audit.extra_data["accepted_proposal_count"] == 1
+        db_session.expire_all()
+        assert {link.match_source for link in db_session.query(LaserNestPart).all()} == {"backfill"}
+
+    def test_only_the_row_unique_is_treated_as_a_race(self):
+        from sqlalchemy.exc import IntegrityError
+
+        race_pg = IntegrityError(
+            "INSERT", {}, Exception('violates unique constraint "uq_laser_nest_parts_company_nest_row"')
+        )
+        race_sqlite = IntegrityError(
+            "INSERT",
+            {},
+            Exception(
+                "UNIQUE constraint failed: laser_nest_parts.company_id, laser_nest_parts.laser_nest_id, "
+                "laser_nest_parts.row_index"
+            ),
+        )
+        check = IntegrityError("INSERT", {}, Exception('violates check constraint "ck_laser_nest_parts_confirmed"'))
+        assert laser_nests_endpoint._is_nest_part_row_race(race_pg)
+        assert laser_nests_endpoint._is_nest_part_row_race(race_sqlite)
+        assert not laser_nests_endpoint._is_nest_part_row_race(check)

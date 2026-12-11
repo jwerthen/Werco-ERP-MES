@@ -29,7 +29,7 @@ Every function flushes and never commits; the route owns the transaction.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
@@ -241,6 +241,9 @@ class _PlannedNest:
     nest_id: int
     document_id: int
     plan: PlannedNestParts
+    # Accepted rows whose part the planner picked by hand rather than the exact find-number proposal.
+    # Every stored row's match_source is ``backfill``, so the audit row is where this distinction lives.
+    manual_row_indexes: List[int] = field(default_factory=list)
 
 
 def _visible_nest_or_404(db: Session, *, company_id: int, user: Any, nest_id: int, lock: bool = False) -> LaserNest:
@@ -254,7 +257,13 @@ def _visible_nest_or_404(db: Session, *, company_id: int, user: Any, nest_id: in
     )
     if lock:
         # Lock the nest row only (joined eager loads would widen FOR UPDATE to every joined table).
-        tenant_query(db, LaserNest, company_id).filter(LaserNest.id == nest_id).with_for_update().first()
+        # populate_existing: plan_backfill already loaded this nest, and without it the session hands
+        # back the plan-time attributes, so the compare-and-swap would read document_id from BEFORE
+        # the lock (a PDF swapped in between would go unnoticed).
+        tenant_query(db, LaserNest, company_id).filter(
+            LaserNest.id == nest_id
+        ).with_for_update().populate_existing().first()
+        query = query.populate_existing()
     nest = query.first()
     work_order = _work_order(nest) if nest is not None else None
     if (
@@ -277,6 +286,16 @@ def _has_parts(db: Session, company_id: int, nest_id: int) -> bool:
         .first()
         is not None
     )
+
+
+def _manual_row_indexes(plan: PlannedNestParts) -> List[int]:
+    """Accepted rows the planner picked by hand (not the exact find-number proposal). Read BEFORE
+    ``_accepted_only`` overwrites every row's match_source with ``backfill``."""
+    return [
+        row.row.row_index
+        for row in plan.rows
+        if row.status == NestPartStatus.CONFIRMED.value and row.match_source == NestPartMatchSource.MANUAL.value
+    ]
 
 
 def _accepted_only(plan: PlannedNestParts) -> PlannedNestParts:
@@ -318,7 +337,15 @@ def plan_backfill(db: Session, *, company_id: int, user: Any, nests: Sequence[An
             units=request.units,
             label=label,
         )
-        planned.append(_PlannedNest(nest_id=nest.id, document_id=nest.document_id, plan=_accepted_only(plan)))
+        manual = _manual_row_indexes(plan)
+        planned.append(
+            _PlannedNest(
+                nest_id=nest.id,
+                document_id=nest.document_id,
+                plan=_accepted_only(plan),
+                manual_row_indexes=manual,
+            )
+        )
     return planned
 
 
@@ -379,6 +406,8 @@ def write_backfill(
                 "work_order_id": work_order.id if work_order is not None else None,
                 "unit_part_id": item.plan.unit_part_id,
                 "units": item.plan.units,
+                "manual_pick_row_indexes": item.manual_row_indexes,
+                "accepted_proposal_count": confirmed - len(item.manual_row_indexes),
             },
         )
         results.append(

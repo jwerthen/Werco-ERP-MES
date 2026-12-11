@@ -4593,6 +4593,8 @@ mixed**:
 | POST | `/work-orders/laser-nest-packages/standalone/import` | Import a package into a **fresh standalone laser WO** — creates a released, part-less `laser_cutting` work order with the release recorded as the importer's (`released_by` / `released_at`) (no parent; quantity = total planned sheet runs; optional `due_date`, optional `sheet_match_provenance`) | Admin / Manager / Supervisor |
 | POST | `/laser-nests/extract` | Auto-extract nest fields (CNC #, material, size) from a single uploaded nest PDF. Stateless — no DB write, no audit | Admin / Manager / Supervisor |
 | POST | `/laser-nests/parts/match` | Re-run the nest **parts matcher** after the planner picks a unit or types the unit count (migration `143`). Pure read: writes nothing, no audit row, no event. Body `NestPartsMatchRequest`; `unit_part_id` not a live part of this company is **404**. See "Nest parts table" below | Admin / Manager / Supervisor |
+| POST | `/laser-nests/parts/backfill/preview` | List nests imported before the parts table was read, with the parts table **re-read from each nest's stored PDF** and the matcher's advisory proposals (Unit Change Log PR 6c, no migration). Pure read: writes nothing, no audit row, no event. Body `work_order_id`, `unit_part_id`, `units` (all optional), `limit` (1–25, default 10), `offset`. **403** for any API token, any crew-station badge or station token, and a badge-only session (badge, no PIN). See "Nest parts table" → *Backfill* | Admin / Manager / Supervisor |
+| POST | `/laser-nests/parts/backfill/commit` | Record the rows a planner accepted on nests that have **no parts rows yet** — all or nothing, up to 25 nests. Accepted rows are stored `confirmed`, every other row `unmatched`. **409** when a nest already has parts rows, carries a different PDF than previewed, or its PDF has no readable table; **503** (nothing saved) when the required audit row cannot be written. **403** for any API token, any crew-station badge or station token, and a badge-only session (badge, no PIN). See "Nest parts table" → *Backfill* | Admin / Manager / Supervisor |
 | POST | `/work-orders/{id}/laser-nests/manual` | Manually add **one** nest to a work order (child laser WO of an assembly, or the addressed `laser_cutting` WO directly). Creates a clock-in-able `LASER` operation; sets the laser WO RELEASED the same way the import does (release recorded when it was a draft or unstamped; an **on-hold** laser WO stays on hold, so the new nest cannot be started until the hold is lifted). `planned_runs` must be 1–9,999 (**422** otherwise) | Admin / Manager / Supervisor |
 | PATCH | `/laser-nests/{id}` | Edit a manual nest (all fields optional). `planned_runs` outside 1–9,999 is **422**. Raising `planned_runs` on a COMPLETE nest or a finished laser work order is **409**; a standing API token lowering it once work is recorded on the nest is **403** | Admin / Manager / Supervisor |
 | POST | `/laser-nests/{id}/attach-document` | Attach an already-uploaded PDF Document to the nest (PDF-only) | Admin / Manager / Supervisor |
@@ -5616,10 +5618,61 @@ environment variable or deployment configuration change is needed.
 > row is **required**: if it cannot be written the whole import rolls back, uploaded files are
 > removed, and the answer is **503**. An all-proposed table's audit row is best-effort.
 >
+> *Backfill (Unit Change Log PR 6c, no migration).* A nest imported before `143` has a stored nest
+> PDF (`LaserNest.document_id`) but no parts rows. The backfill re-reads **that stored document**
+> (through storage, never a file path the caller names) with the same deterministic reader and the
+> same matcher as the import — **no AI** (owner decision Q5: a PDF with no text layer or no table is
+> listed with `can_commit: false` and its parts are entered by hand).
+> `POST /laser-nests/parts/backfill/preview` lists, oldest nest first, one page of **live** nests on
+> **live** work orders that have **no** parts rows and whose PDF the caller may open (document access
+> level; a hidden PDF's nest is simply not listed). Body: `work_order_id` (narrow to one job),
+> `unit_part_id` (the unit to read find numbers against, applied to every nest on the page; not a
+> live part of this company → **404**), `units` (1–9,999; the quantity check runs only when typed —
+> owner decision Q2, blank skips it), `limit` (1–25, default 10), `offset`. Response
+> `{nests, total, limit, offset, quantity_warnings}`; each nest carries `laser_nest_id`,
+> `document_id` (send it back on commit), `document_file_name`, `nest_name`, `cnc_number`,
+> `revision`, `planned_runs`, `work_order_id` / `work_order_number` / `work_order_status`,
+> `unit_number`, `can_commit` and `parts_table` (the same `NestPartsTablePreview` as the import
+> preview). As everywhere, only an exact, unique find number is `proposed`. A stored blob that is
+> missing, unreadable or over 25 MB is a row warning, never a 500. The preview writes nothing — no
+> row, no ledger record, no audit row, no event — and is safe to re-run.
+> `POST /laser-nests/parts/backfill/commit` takes `nests` (1–25), each `laser_nest_id`,
+> `document_id`, optional `unit_part_id` / `units` (recorded on the audit row only) and `accepted`, a
+> list of `row_index` + `part_id` pairs. The rows themselves are **re-read from the stored PDF on the
+> server**; the request carries only the planner's acceptances. Accepted rows are stored `confirmed`
+> (the caller's confirmation, a `confirmed` ledger record each; a pick other than the proposal is
+> still the planner's confirmation); **every other row is stored `unmatched`** with no part, so it
+> reaches the unmatched worklist — the matcher's proposal is never stored as if someone had reviewed
+> it. Every row carries `match_source` `backfill`. The whole request is validated before the first
+> write, and is all or nothing: a nest not found, on a deleted work order, or whose PDF the caller
+> may not open is **404** `Laser nest not found`; a picked part that is not a live part of this
+> company is **404**; a row the PDF does not have is **400**; a repeated nest or a repeated
+> `row_index` within a nest in the body is **422**. Compare-and-swap, checked while planning and
+> again under each nest's row lock (ascending id): **409** `Laser nest <label> already has parts
+> rows, so it cannot be backfilled. Refresh the backfill list.` and **409** `Laser nest <label>
+> carries a different PDF than the one previewed. Preview the backfill again.`; a PDF with no
+> readable table is **409** (`… Its parts need a manual entry.`); an accepted part soft-deleted in
+> between is the import's **409** `A part confirmed for a laser nest parts row was deleted …`; a
+> concurrent writer that slips past the lock meets the unique `(company_id, laser_nest_id,
+> row_index)` and is **409** `A laser nest was given parts rows while this backfill ran. Refresh the
+> backfill list.` (only that unique; any other integrity failure is not reported as a race) Each nest gets one **required** `CREATE` audit row (`resource_type`
+> `laser_nest_parts`, `extra_data.source` `backfill`, `row_count`, `confirmed_count`, `document_id`,
+> `work_order_id`, `unit_part_id`, `units`, plus `manual_pick_row_indexes` — the accepted rows whose
+> part the planner picked by hand rather than the exact find-number proposal — and
+> `accepted_proposal_count`; every stored row's `match_source` is `backfill`, so the audit row is where
+> that distinction lives) — required even when nothing was accepted, since every
+> backfill is a planner's decision — written after every parts and ledger row; if it cannot be
+> written nothing is saved and the answer is **503**. Response `{nests: [{laser_nest_id,
+> rows_written, confirmed, unmatched}]}`. Both routes refuse every API token (any scope) and every
+> crew-station badge or station token **403** `API_TOKEN_NEST_PART_BACKFILL` before anything is
+> read, and a **badge-only session** (a person's own app session signed in with a badge and no PIN)
+> **403** `Sign in with your PIN or password to do this.`, and neither is an MCP tool (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`). The SPA page is
+> Production → **Nest Parts Backfill** (`/laser-nests/parts-backfill`, `work_orders:edit`).
+>
 > *Status rules (DB CHECKs).* `status` is `proposed`, `confirmed` or `unmatched`; `part_id` is NULL
 > exactly when `unmatched`; a confirmed row carries `confirmed_by` / `confirmed_at`. `match_source`
-> is `parsed`, `manual`, `copied` (`ai` and `backfill` are reserved for later work and written by
-> nothing today). `row_index` is unique per nest; `part_id` is not (one part may be cut from two DXFs).
+> is `parsed`, `manual`, `copied` or `backfill` (the backfill commit, above; `ai` is reserved for the
+> deferred text-less-PDF fallback and written by nothing today). `row_index` is unique per nest; `part_id` is not (one part may be cut from two DXFs).
 > `bom_item_id` is `ON DELETE SET NULL`, with `find_number` kept as the snapshot of what the row
 > named. A soft-deleted nest keeps its rows.
 >

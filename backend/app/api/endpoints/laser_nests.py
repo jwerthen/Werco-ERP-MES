@@ -92,6 +92,7 @@ from app.services.laser_nest_service import (
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
 from app.services.operation_action_gates import API_TOKEN_NEST_PART_BACKFILL
+from app.services.part_change_service import assert_not_badge_only
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.untied_nest_service import (
     DEFAULT_COVERAGE_MONTHS,
@@ -563,9 +564,24 @@ BACKFILL_RACE_DETAIL = "A laser nest was given parts rows while this backfill ra
 
 def refuse_non_person_nest_part_backfill(user: User) -> None:
     """403 for an API token and for a crew-station badge token, before anything is read: the
-    backfill records which parts a planner accepted, a person's judgment in their own session."""
+    backfill records which parts a planner accepted, a person's judgment in their own session.
+    A badge-only sign-in (badge, no PIN) is refused too, with the part change log's text (owner
+    ruling 2026-12-10: a badge alone may raise a floor suggestion, nothing more)."""
     if is_api_token_credential(user) or not is_interactive_person(user):
         raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_BACKFILL)
+    assert_not_badge_only(user)
+
+
+_NEST_PART_ROW_UNIQUE = "uq_laser_nest_parts_company_nest_row"
+
+
+def _is_nest_part_row_race(exc: IntegrityError) -> bool:
+    """True only for the (company, nest, row_index) unique: Postgres names the constraint, SQLite
+    names its columns. Any other integrity failure (a CHECK, an FK) is not a race and re-raises."""
+    text = str(getattr(exc, "orig", exc))
+    return _NEST_PART_ROW_UNIQUE in text or (
+        "UNIQUE constraint failed: laser_nest_parts.company_id, laser_nest_parts.laser_nest_id" in text
+    )
 
 
 @router.post("/parts/backfill/preview", response_model=LaserNestPartsBackfillPreviewResponse)
@@ -623,6 +639,8 @@ def commit_laser_nest_parts_backfill(
     except IntegrityError as exc:
         # The unique (company, nest, row_index) caught a concurrent backfill or import.
         db.rollback()
+        if not _is_nest_part_row_race(exc):
+            raise
         raise HTTPException(status_code=409, detail=BACKFILL_RACE_DETAIL) from exc
     except HTTPException:
         db.rollback()
