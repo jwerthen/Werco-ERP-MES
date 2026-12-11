@@ -3,7 +3,7 @@
 Two halves:
 
 * :func:`load_change_log_sheet` -- the one database read: the part (a soft-deleted one included;
-  the log is a record), its live BOM's lines with their component names, the entries (optionally
+  the log is a record), its live BOM's lines (the requested revision's BOM, PR 7c) with their component names, the entries (optionally
   one revision's) and the latest ``verified`` / ``responded`` event per entry, all tenant-scoped.
   Withdrawn and superseded entries are left off the sheet (it shows the live log; the ERP keeps
   the full history). Over :data:`MAX_EXPORT_ENTRIES` entries is a 400, never a truncated file.
@@ -240,13 +240,7 @@ def load_change_log_sheet(db: Session, company_id: int, part: Part, *, revision:
         rows.append(row)
 
     lines: List[LineRow] = []
-    # The active revision's BOM when a part holds several (migration 143).
-    bom = (
-        tenant_query(db, BOM, company_id)
-        .filter(BOM.part_id == part.id, BOM.is_deleted == False)  # noqa: E712
-        .order_by(*live_active_bom_first())
-        .first()
-    )
+    bom = sheet_bom(db, company_id, part, revision=revision)
     if bom is not None:
         items = (
             tenant_query(db, BOMItem, company_id)
@@ -289,6 +283,25 @@ def load_change_log_sheet(db: Session, company_id: int, part: Part, *, revision:
         lines=lines,
         entries=rows,
     )
+
+
+def sheet_bom(db: Session, company_id: int, part: Part, *, revision: Optional[str]) -> Optional[BOM]:
+    """The BOM whose lines the sheet lays out (PR 7c: by revision).
+
+    With a ``revision``, the part's live BOM at that label (trimmed, case-insensitive), so an
+    export of rev 0 lists rev 0's lines once rev 1 is active. Without one -- or when no BOM carries
+    the label (a pre-143 BOM labelled ``A`` against part revision ``0``) -- the active BOM, else the
+    newest live one (migration 143), exactly as before.
+    """
+    live = tenant_query(db, BOM, company_id).filter(BOM.part_id == part.id, BOM.is_deleted == False)  # noqa: E712
+    label = (revision or "").strip().upper()
+    if label:
+        at_revision = (
+            live.filter(func.upper(func.trim(BOM.revision)) == label).order_by(*live_active_bom_first()).first()
+        )
+        if at_revision is not None:
+            return at_revision
+    return live.order_by(*live_active_bom_first()).first()
 
 
 def sheet_title(drawing_number: str, revision: str) -> str:

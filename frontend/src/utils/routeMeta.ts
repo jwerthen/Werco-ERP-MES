@@ -185,6 +185,12 @@ const detailRoutes: DetailRoute[] = [
     parent: { label: 'Work Orders', href: '/work-orders' },
   },
   {
+    // PR 7c: the two-column BOM revision diff.
+    pattern: /^\/parts\/[^/]+\/bom-compare$/,
+    title: 'Compare BOM Revisions',
+    parent: { label: 'Parts', href: '/parts' },
+  },
+  {
     pattern: /^\/parts\/[^/]+\/edit$/,
     title: 'Edit Part',
     parent: { label: 'Parts', href: '/parts' },

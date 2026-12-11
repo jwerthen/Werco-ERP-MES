@@ -398,7 +398,8 @@ def export_part_change_log(
     refused 403. One row per BOM line (columns A-R, the four column groups), a second change or
     suggestion on the same item on its own continuation row; withdrawn and superseded entries
     are left off. MATL THK / MATL TYPE carry only "Hardware" / "SUPPLIED". The export is audited.
-    A soft-deleted part's log still exports; 404 for a part not in your company.
+    A soft-deleted part's log still exports; 404 for a part not in your company. With ``revision``
+    the rows are that revision's BOM lines (the active BOM when no BOM carries the label).
     """
     part = service.part_for_read_or_404(db, company_id, part_id)
     sheet = exporter.load_change_log_sheet(db, company_id, part, revision=revision)

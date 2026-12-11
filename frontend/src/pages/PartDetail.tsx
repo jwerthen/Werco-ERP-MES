@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
@@ -12,6 +12,7 @@ import { useToast } from '../components/ui/Toast';
 import { PartOverviewTab } from '../components/parts/PartOverviewTab';
 import { PartBackflushCard, showsBackflushCard } from '../components/parts/PartBackflushCard';
 import { PartBOMTab } from '../components/parts/PartBOMTab';
+import { BOMRevisionBar } from '../components/parts/BOMRevisionBar';
 import { PartRoutingTab } from '../components/parts/PartRoutingTab';
 import { PartRevisionDialog } from '../components/parts/PartRevisionDialog';
 import { PartDocumentsTab } from '../components/parts/PartDocumentsTab';
@@ -29,7 +30,7 @@ import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissions';
-import { canEngineer, canRecordPartChange, canUploadDocuments } from '../utils/recordWriteAccess';
+import { canEngineer, canExportRecords, canRecordPartChange, canUploadDocuments } from '../utils/recordWriteAccess';
 import { partTypeColors } from '../types/engineering';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ContextualAIStrip } from '../components/ai';
@@ -214,7 +215,27 @@ export default function PartDetail() {
     }
   }, [partId, navigate, showToast]);
 
+  // PR 7c: `?bom_id=<id>` shows another BOM revision of this part on the BOM tab; absent = the
+  // active BOM (what new work orders resolve). Read through a ref so changing it re-reads only the
+  // BOM, not the whole page.
+  const selectedBomId = Number(searchParams.get('bom_id') || 0) || null;
+  const selectedBomIdRef = useRef(selectedBomId);
+  selectedBomIdRef.current = selectedBomId;
+
   const loadBOM = useCallback(async () => {
+    const wanted = selectedBomIdRef.current;
+    if (wanted) {
+      try {
+        const data: BOM = await api.getBOM(wanted);
+        // A `bom_id` naming another part's BOM is ignored, never rendered under this part.
+        if (data && data.part_id === partId) {
+          setBom(data);
+          return;
+        }
+      } catch {
+        // Fall through to the active BOM.
+      }
+    }
     try {
       const data = await api.getBOMByPart(partId);
       setBom(data);
@@ -222,6 +243,23 @@ export default function PartDetail() {
       setBom(null);
     }
   }, [partId]);
+
+  const previousSelectedBomId = useRef(selectedBomId);
+  useEffect(() => {
+    if (previousSelectedBomId.current === selectedBomId) return;
+    previousSelectedBomId.current = selectedBomId;
+    void loadBOM();
+  }, [selectedBomId, loadBOM]);
+
+  const selectBomRevision = useCallback(
+    (bomId: number | null) => {
+      const next = new URLSearchParams(searchParams);
+      if (bomId) next.set('bom_id', String(bomId));
+      else next.delete('bom_id');
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
 
   const loadRouting = useCallback(async () => {
     try {
@@ -481,6 +519,14 @@ export default function PartDetail() {
               <PartBackflushCard part={part} canEdit={canEditPart} onPartUpdated={setPart} />
             )}
           </div>
+        )}
+        {activeTab === 'bom' && (
+          <BOMRevisionBar
+            partId={part.id}
+            currentBom={bom}
+            onSelectBom={selectBomRevision}
+            canExport={canExportRecords(user)}
+          />
         )}
         {activeTab === 'bom' && (
           <PartBOMTab

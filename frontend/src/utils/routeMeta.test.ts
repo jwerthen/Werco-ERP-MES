@@ -124,6 +124,11 @@ describe('getRouteTitle', () => {
     expect(getRouteTitle(loc('/parts/9/edit'))).toBe('Edit Part');
   });
 
+  it('titles the BOM revision compare page and crumbs it back to Parts (PR 7c)', () => {
+    expect(getRouteTitle(loc('/parts/9/bom-compare'))).toBe('Compare BOM Revisions');
+    expect(getBreadcrumbParent('/parts/9/bom-compare')).toEqual({ label: 'Parts', href: '/parts' });
+  });
+
   it('falls back to the app name for an unknown route', () => {
     expect(getRouteTitle(loc('/totally-unknown'))).toBe('Werco ERP');
     expect(getRouteTitle(loc('/work-orders/4/extra/segments'))).toBe('Werco ERP');

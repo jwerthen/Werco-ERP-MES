@@ -19,6 +19,7 @@ from app.models.part import Part, UnitOfMeasure, uom_disagrees, uom_label
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.schemas.bom import (
+    BOMCompareResponse,
     BOMCreate,
     BOMExploded,
     BOMFlatItem,
@@ -43,6 +44,7 @@ from app.schemas.bom_import import (
     parse_line_number,
 )
 from app.services.audit_service import AuditService
+from app.services.bom_compare_service import compare_boms
 
 # The importer's writer and helpers live in ``services/bom_import_service`` (Unit Change Log
 # PR 4b); imported back under their old names for the one-shot ``POST /bom/import`` path and
@@ -1555,6 +1557,33 @@ def list_bom_uom_mismatches(
         )
 
     return BOMUomMismatchReport(total=len(passing), returned=len(rows), truncated=truncated, items=rows)
+
+
+# DECLARED BEFORE ``@router.get("/{bom_id}")`` for the same reason as ``/uom-mismatches``.
+@router.get(
+    "/compare",
+    response_model=BOMCompareResponse,
+    summary="Compare two BOM revisions of one part, line by line",
+)
+def compare_bom_revisions(
+    from_bom_id: int = Query(..., gt=0, description="The older BOM (the left column)"),
+    to_bom_id: int = Query(..., gt=0, description="The newer BOM (the right column)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Compare two BOMs of the same part (two revisions), line by line. A pure read; writes nothing.
+
+    Lines pair on the find # (trimmed, upper-cased), then on the item number when the find # is
+    blank, then on find # + component when a find # repeats. Lines the compare cannot tell apart
+    are returned in ``unmatched``, never paired silently. Each row is ``added``, ``removed``,
+    ``changed`` (with ``changed_fields``: component, quantity, unit of measure, sourcing, splice
+    group, item type, line type, reference designator, optional) or ``unchanged``.
+
+    404 when either BOM is not a live BOM in your company; 422 when they are the same BOM or
+    belong to different parts. Open to anyone who can read a BOM.
+    """
+    return compare_boms(db, company_id, from_bom_id=from_bom_id, to_bom_id=to_bom_id)
 
 
 @router.get("/{bom_id}", response_model=BOMResponse)

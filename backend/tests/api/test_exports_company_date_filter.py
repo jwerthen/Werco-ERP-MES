@@ -371,6 +371,8 @@ DATETIME_COLUMN_BY_EXPORT = {
 EXPORTS_WITHOUT_A_DATETIME_COLUMN = {
     "/api/v1/exports/purchase-orders/lines/export",
     "/api/v1/exports/fai/export",
+    # One BOM revision's lines (PR 7c): no column is a datetime (bom_export_service.BOM_EXPORT_COLUMNS).
+    "/api/v1/exports/bom/export",
 }
 
 

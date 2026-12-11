@@ -37,6 +37,7 @@ const WorkCenters = lazyWithRetry(() => import('./pages/WorkCenters'));
 const HankEngineering = React.lazy(() => import('./pages/HankEngineering'));
 const Parts = lazyWithRetry(() => import('./pages/PartsNew'));
 const PartDetail = lazyWithRetry(() => import('./pages/PartDetail'));
+const BOMCompare = lazyWithRetry(() => import('./pages/BOMCompare'));
 const PartEdit = lazyWithRetry(() => import('./pages/PartEdit'));
 const BOM = lazyWithRetry(() => import('./pages/BOM'));
 const BOMUomMismatches = lazyWithRetry(() => import('./pages/BOMUomMismatches'));
@@ -487,6 +488,19 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <PartDetail />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+        {/* PR 7c: two BOM revisions of one part side by side (inherits /parts → parts:view). */}
+        <Route
+          path="/parts/:id/bom-compare"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <BOMCompare />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>

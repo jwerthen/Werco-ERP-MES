@@ -1459,7 +1459,7 @@ class ApiService {
   }
 
   // BOM (Bill of Materials)
-  async getBOMs(params?: { status?: string; active_only?: boolean; skip?: number; limit?: number }) {
+  async getBOMs(params?: { status?: string; active_only?: boolean; part_id?: number; skip?: number; limit?: number }) {
     if (params?.limit) {
       const response = await this.api.get('/bom/', { params });
       return response.data;
@@ -1489,6 +1489,42 @@ class ApiService {
   async getBOMByPart(partId: number) {
     const response = await this.api.get(`/bom/by-part/${partId}`);
     return response.data;
+  }
+
+  /**
+   * Every live BOM of one part, one per revision, active or not (Unit Change Log PR 7c — the
+   * revision picker). Soft-deleted BOMs never appear. The result is filtered to `partId` here as
+   * well, so a server that ignores the `part_id` filter still yields only this part's BOMs.
+   */
+  async getBOMsForPart(partId: number): Promise<import('../types/engineering').BOM[]> {
+    const rows: import('../types/engineering').BOM[] = await this.getBOMs({ part_id: partId, active_only: false });
+    return rows.filter(row => row.part_id === partId);
+  }
+
+  /**
+   * Two BOM revisions side by side (PR 7c). A pure read: the server pairs the lines and returns
+   * unmatched (blank / ambiguous key) lines separately; the client never re-diffs.
+   */
+  async compareBOMs(fromBomId: number, toBomId: number): Promise<import('../types/bomCompare').BOMCompareResult> {
+    const response = await this.api.get('/bom/compare', {
+      params: { from_bom_id: fromBomId, to_bom_id: toBomId },
+    });
+    return response.data;
+  }
+
+  /**
+   * One BOM revision as a spreadsheet (PR 7c; ADMIN / MANAGER — the `/exports/*` roles). The
+   * export is audited server-side and written through export_safety.
+   */
+  async exportBOM(bomId: number, format: 'xlsx' | 'csv' = 'xlsx'): Promise<{ blob: Blob; filename: string }> {
+    const response = await this.api.get('/exports/bom/export', {
+      params: { bom_id: bomId, format },
+      responseType: 'blob',
+    });
+    return {
+      blob: response.data,
+      filename: downloadFilename(response.headers?.['content-disposition'], `bom-${bomId}.${format}`),
+    };
   }
 
   async createBOM(data: any) {

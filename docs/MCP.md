@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **815 tools** — 16 hand-written *convenience* tools plus
-**799 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **817 tools** — 16 hand-written *convenience* tools plus
+**801 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -312,6 +312,14 @@ and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
 (`catalog.PART_CHANGE_IMPORT_OPERATIONS`, §6.1). No existing name shifted: 16 convenience +
 **799** generated, 17 shadowed; the read-only catalog is 8 convenience + **326** generated. The
 export is not on the AI-external allowlist.
+
+**Re-checked again on 2026-12-11 after BOM revision compare and exports** (PR 7c, no migration): two
+reads were added as tools, `compare_bom_revisions` (`GET /bom/compare`, two BOM revisions of one part
+line by line; a pure read) and `export_bom` (`GET /exports/bom/export`, one BOM revision's lines as
+CSV / XLSX, Admin / Manager, audited; a read-only or AI-external token is refused the file **403**).
+No existing name shifted: 16 convenience + **801** generated, 17 shadowed. The read-only catalog is
+8 convenience + **327** generated: `compare_bom_revisions` is among them, `export_bom` is not (its
+`Data Export` tag is denied to read-only tokens). Neither is on the AI-external allowlist.
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -1243,7 +1251,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 BOM revision compare and the BOM export (PR 7c) added two reads: **801**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

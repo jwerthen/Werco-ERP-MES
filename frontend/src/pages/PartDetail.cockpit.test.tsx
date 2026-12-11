@@ -34,6 +34,8 @@ jest.mock('../services/api', () => ({
   default: {
     getPart: jest.fn(),
     getBOMByPart: jest.fn(),
+    // PR 7c: the BOM tab's revision picker lists the part's BOMs.
+    getBOMsForPart: jest.fn(() => Promise.resolve([])),
     getRoutingByPart: jest.fn(),
     getPartReadiness: jest.fn(),
     updatePart: jest.fn(),
