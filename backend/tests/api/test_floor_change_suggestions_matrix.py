@@ -249,6 +249,20 @@ class TestLinkDerivationEdges:
         assert body["bom_item_id"] is None
         assert body["find_number"] is None
 
+    @pytest.mark.parametrize("field, value", [("status", "obsolete"), ("is_active", False)])
+    def test_a_line_on_an_obsolete_or_inactive_bom_does_not_count(self, client, db_session, field, value):
+        operator = make_user(db_session)
+        part = _part(db_session)
+        component = _part(db_session)
+        stale = _bom_line(db_session, part, component, find_number="F-4")
+        setattr(db_session.get(BOM, stale.bom_id), field, value)
+        db_session.commit()
+        operation = _job(db_session, part, component=component)
+        body = _suggest(client, _badge_token(operator), operation.id).json()
+        assert body["component_part_id"] == component.id
+        assert body["bom_item_id"] is None
+        assert body["find_number"] is None
+
     def test_a_part_less_laser_job_with_a_deleted_component_is_409(self, client, db_session):
         operator = make_user(db_session)
         operation = _job(db_session, None, component=_part(db_session, deleted=True), unit=None)

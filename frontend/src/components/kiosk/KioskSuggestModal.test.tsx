@@ -204,14 +204,37 @@ describe('KioskSuggestModal — crew station (badge at submit)', () => {
       />
     );
     expect(screen.getByRole('alert')).toHaveTextContent('Badge not recognized');
-    // A second badge re-sends the same key.
-    await userEvent.keyboard('9002{Enter}');
-    expect(onBadge.mock.calls[1][0]).toBe('9002');
+    // The same badge again re-sends the same key (a lost 201 replays as the same entry).
+    await userEvent.keyboard('9001{Enter}');
+    expect(onBadge.mock.calls[1][0]).toBe('9001');
     expect(onBadge.mock.calls[1][1].request_key).toBe(onBadge.mock.calls[0][1].request_key);
 
     await userEvent.click(screen.getByRole('button', { name: /^back$/i }));
     expect(screen.getByLabelText(/your suggestion/i)).toHaveValue('Add a gusset');
+    // The badge step's refusal does not follow the operator back to the text.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('mints a NEW key when a different badge signs the same words (the server binds a key to its author)', async () => {
+    const { onBadge, rerender, onCancel } = renderCrew();
+    await userEvent.type(screen.getByLabelText(/your suggestion/i), 'Add a gusset');
+    await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
+    await userEvent.keyboard('9001{Enter}');
+    rerender(
+      <KioskSuggestModal
+        jobLabel="WO-TEST-0001 · Op 10 Weld"
+        busy={false}
+        online
+        error="Could not send the suggestion. Try again."
+        onCancel={onCancel}
+        onBadge={onBadge}
+      />
+    );
+    await userEvent.keyboard('9002{Enter}');
+    expect(onBadge.mock.calls[1][0]).toBe('9002');
+    expect(onBadge.mock.calls[1][1].request_key).toMatch(KEY_PATTERN);
+    expect(onBadge.mock.calls[1][1].request_key).not.toBe(onBadge.mock.calls[0][1].request_key);
   });
 
   it('does not capture a badge while offline', async () => {

@@ -162,7 +162,7 @@ describe('CrewStationKiosk — Suggest', () => {
     expect(mocked.completeOperation).not.toHaveBeenCalled();
   });
 
-  it('keeps the overlay up with the refusal verbatim; a re-scan mints again and re-sends the same key', async () => {
+  it('keeps the overlay up with the refusal verbatim; a re-scan of the same badge mints again and re-sends the same key', async () => {
     mocked.mintBadgeToken.mockResolvedValueOnce(BADGE_A).mockResolvedValueOnce(BADGE_B);
     mocked.suggestPartChange
       .mockRejectedValueOnce(new kioskClient.KioskApiError(409, NO_PART_DETAIL, NO_PART_DETAIL))
@@ -174,7 +174,8 @@ describe('CrewStationKiosk — Suggest', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(NO_PART_DETAIL);
     expect(screen.getByRole('dialog', { name: /suggest a change/i })).toBeInTheDocument();
 
-    await userEvent.keyboard('9002{Enter}');
+    // A fresh token for the same badge (a different badge would take a fresh key; see the modal test).
+    await userEvent.keyboard('9001{Enter}');
     await waitFor(() => expect(mocked.suggestPartChange).toHaveBeenCalledTimes(2));
     expect(mocked.mintBadgeToken).toHaveBeenCalledTimes(2);
     expect(mocked.suggestPartChange.mock.calls[1][0]).toBe('operator-token-b');

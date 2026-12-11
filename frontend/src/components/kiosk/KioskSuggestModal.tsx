@@ -47,9 +47,11 @@ interface KioskSuggestModalProps {
  *
  * Non-optimistic: the host reports success only from the server's answer. A refusal arrives as
  * `error` and the overlay stays up with the text the operator typed, so nothing has to be re-keyed.
- * One idempotency key is minted per open and re-sent on every retry of the same words, so a re-tap
- * after an ambiguous failure returns the suggestion already recorded instead of filing a second one.
- * Editing the words after a failed send mints a new key (the server would 409 the old one).
+ * One idempotency key is minted per open and re-sent on every retry of the same words by the same
+ * person, so a re-tap after an ambiguous failure returns the suggestion already recorded instead of
+ * filing a second one. Editing the words after a failed send mints a new key, and so does a
+ * different badge on the crew station: the server binds a key to its author, so another person
+ * re-sending it would only get a 409 and their suggestion would not be saved.
  *
  * Two hosts: the single kiosk (`onSubmit`, the session is the author) and the crew station
  * (`onBadge`: text first, then a badge scan inside the overlay — the same reason-first → badge
@@ -69,20 +71,24 @@ export default function KioskSuggestModal({
   const [description, setDescription] = useState('');
   const [step, setStep] = useState<'compose' | 'badge'>('compose');
   const [badge, setBadge] = useState('');
-  // One key per submission, kept across retries of the SAME words (a lost 201 replays as the
-  // same entry). The server treats a key re-sent with different words as a different submission
-  // (409), so an edit after a failed send takes a fresh key instead.
+  // One key per submission, kept across retries of the SAME words by the SAME badge (a lost 201
+  // replays as the same entry). The server treats a key re-sent with different words, or by a
+  // different person, as a different submission (409), so either change takes a fresh key.
   const requestKey = useRef<string>(newSuggestionRequestKey());
   const lastSent = useRef<string | null>(null);
+  // The refusal the operator walked away from with Back: hidden until the next send.
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const shownError = error !== null && error !== dismissedError ? error : null;
 
   const badgeMode = onBadge !== undefined;
   const blocked = busy || !online;
   const trimmedDescription = description.trim();
   const canSend = !blocked && trimmedDescription.length > 0;
 
-  const payload = (): FloorSuggestionPayload => {
+  const payload = (badgeId: string | null = null): FloorSuggestionPayload => {
     const words = { title: title.trim() || null, description: trimmedDescription };
-    const signature = JSON.stringify(words);
+    const signature = JSON.stringify({ ...words, badgeId });
+    setDismissedError(null);
     if (lastSent.current !== null && lastSent.current !== signature) {
       requestKey.current = newSuggestionRequestKey();
     }
@@ -94,7 +100,7 @@ export default function KioskSuggestModal({
     const id = raw.trim();
     if (!id || blocked || !onBadge || !trimmedDescription) return;
     setBadge('');
-    onBadge(id, payload());
+    onBadge(id, payload(id));
   };
 
   // Scanner capture only on the badge step: the compose step holds text fields, and the hook
@@ -176,13 +182,13 @@ export default function KioskSuggestModal({
             </span>
           </div>
 
-          {error && (
+          {shownError && (
             <div
               role="alert"
               data-testid="kiosk-suggest-error"
               className="rounded-[4px] border border-fd-red bg-fd-red/10 px-3.5 py-2.5 font-mono text-[13px] font-semibold text-fd-red"
             >
-              {error}
+              {shownError}
             </div>
           )}
         </div>
@@ -207,13 +213,13 @@ export default function KioskSuggestModal({
               </span>
             )}
           </div>
-          {error && (
+          {shownError && (
             <div
               role="alert"
               data-testid="kiosk-suggest-error"
               className="mt-3 w-full rounded border border-fd-red bg-fd-red/10 px-4 py-3 text-center text-xl font-semibold text-fd-red"
             >
-              {error}
+              {shownError}
             </div>
           )}
           <div className="mt-3">
@@ -234,6 +240,7 @@ export default function KioskSuggestModal({
             type="button"
             onClick={() => {
               setBadge('');
+              setDismissedError(error);
               setStep('compose');
             }}
             disabled={busy}

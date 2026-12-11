@@ -905,6 +905,8 @@ def single_bom_line_id(db: Session, company_id: int, part_id: int, component_par
     """The one line of ``part_id``'s live BOM whose component is ``component_part_id``, or None.
 
     None when no line matches AND when more than one does: the find number is never guessed.
+    An obsolete or deactivated BOM is not "live": its find numbers may be stale, and this link is
+    derived for the operator rather than chosen by them, so it is left unlinked instead.
     """
     ids = [
         row[0]
@@ -914,6 +916,8 @@ def single_bom_line_id(db: Session, company_id: int, part_id: int, component_par
             BOM.company_id == company_id,
             BOM.part_id == part_id,
             BOM.is_deleted == False,  # noqa: E712
+            or_(BOM.is_active.is_(None), BOM.is_active == True),  # noqa: E712
+            or_(BOM.status.is_(None), BOM.status != "obsolete"),
             BOMItem.component_part_id == component_part_id,
         )
         .with_entities(BOMItem.id)
