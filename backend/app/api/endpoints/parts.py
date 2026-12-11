@@ -22,7 +22,7 @@ from app.api.deps import (
 from app.core.time_utils import to_utc_iso
 from app.db.database import atomic_transaction, get_db
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem
+from app.models.bom import BOM, BOMItem, representative_bom_ids
 from app.models.part import ENGINEERING_PART_TYPES, Part, PartType, UnitOfMeasure, is_engineering_part_type
 from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
@@ -333,11 +333,9 @@ def list_parts(
 
     Returns parts ordered by part number.
     """
-    query = (
-        db.query(Part)
-        .filter(Part.company_id == company_id)
-        .options(selectinload(Part.bom), selectinload(Part.inventory_items))
-    )
+    # ``Part.boms`` is deliberately NOT eager-loaded: nothing in the response reads it, and a part
+    # can hold one BOM per revision (migration 143).
+    query = db.query(Part).filter(Part.company_id == company_id).options(selectinload(Part.inventory_items))
 
     # Filter out soft-deleted unless explicitly requested by admin
     if not (include_deleted and current_user.role == UserRole.ADMIN):
@@ -1197,6 +1195,7 @@ def get_part_where_used(
         .all()
     )
 
+    listed_bom_ids = representative_bom_ids(bom for _, bom, _ in rows)
     used_in = [
         PartWhereUsedRow(
             bom_item_id=item.id,
@@ -1216,6 +1215,9 @@ def get_part_where_used(
             item_type=_enum_text(item.item_type),
         )
         for item, bom, parent in rows
+        # One BOM per parent assembly (its active revision, else its newest; migration 143), so a
+        # parent holding a BOM per revision is listed once, under that row's ``bom_revision``.
+        if bom.id in listed_bom_ids
     ]
     used_in.sort(key=_where_used_sort_key)
     return PartWhereUsedResponse(part_id=part.id, part_number=part.part_number, used_in=used_in)

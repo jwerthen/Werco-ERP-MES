@@ -188,19 +188,14 @@ class MRPService:
             .all()
         )
 
+        # Lazy: the endpoints module imports services at load time.
+        from app.api.endpoints.work_orders import bom_for_work_order
+
         for wo in work_orders:
-            # Get the BOM for this work order's part (scoped to this tenant)
-            bom = (
-                self.db.query(BOM)
-                .filter(
-                    BOM.company_id == self.company_id,
-                    BOM.part_id == wo.part_id,
-                    BOM.is_active == True,
-                    # Invariant 3 — MRP must not plan demand off a BOM the shop deleted.
-                    BOM.is_deleted == False,
-                )
-                .first()
-            )
+            # The BOM this work order was BUILT from (migration 143; NULL pin = the part's
+            # active BOM), scoped to this tenant. Invariant 3 -- MRP must not plan demand off a
+            # BOM the shop deleted: the resolver's default excludes soft-deleted rows.
+            bom = bom_for_work_order(self.db, wo, self.company_id)
 
             if not bom:
                 continue

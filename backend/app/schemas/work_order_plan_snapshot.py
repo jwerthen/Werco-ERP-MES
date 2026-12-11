@@ -168,6 +168,12 @@ class WorkOrderPlanSnapshot(_SnapshotModel):
     sequential_operations: bool
     estimated_hours: Optional[float] = None
     estimated_cost: Optional[float] = None
+    # The BOM the source job was built from (``work_orders.bom_id``, migration 143) -- an id
+    # like every master-data reference here, checked against live rows at build time. A
+    # duplicate / template use keeps building from it (owner decision 2026-12-11). ``None`` (a
+    # pre-143 source, or a snapshot stored before 143) pins the part's ACTIVE BOM at build,
+    # like any create door. Added with a default, so ``schema_version`` stays 1.
+    bom_id: Optional[int] = None
 
     # In source ``(sequence, id)`` order — the order the copy walks.
     operations: List[PlanOperation] = Field(default_factory=list)

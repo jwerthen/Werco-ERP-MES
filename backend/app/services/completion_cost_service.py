@@ -310,9 +310,10 @@ def _estimated_bom_material_cost(db: Session, work_order: WorkOrder, company_id:
         return 0.0
     # Lazy import to avoid an import cycle with the endpoints module (same pattern the
     # completion_inventory_service uses for backflush BOM resolution).
-    from app.api.endpoints.work_orders import _collect_bom_components, _get_active_bom
+    from app.api.endpoints.work_orders import _collect_bom_components, bom_for_work_order
 
-    bom = _get_active_bom(db, work_order.part_id, company_id)
+    # The BOM the job was BUILT from (migration 143), not whatever revision is active today.
+    bom = bom_for_work_order(db, work_order, company_id)
     if not bom:
         return 0.0
     total = 0.0

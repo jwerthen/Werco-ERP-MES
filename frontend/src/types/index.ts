@@ -230,6 +230,12 @@ export interface WorkOrder {
    * as `?? false` — parallel is what a work order without the column behaves as.
    */
   sequential_operations?: boolean;
+  /**
+   * The BOM this work order was built from, pinned at creation (migration 143).
+   * NULL on work orders that predate the pin — those follow the part's active
+   * BOM. Optional: absent from a response served by an older API.
+   */
+  bom_id?: number | null;
   quantity_ordered: number;
   quantity_complete: number;
   quantity_scrapped: number;

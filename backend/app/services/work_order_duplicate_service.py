@@ -158,6 +158,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.db.tenant_filter import tenant_query
+from app.models.bom import BOM
 from app.models.document import Document
 from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.part import Part
@@ -368,6 +369,7 @@ def capture_work_order_plan(db: Session, *, source: WorkOrder, company_id: int) 
         sequential_operations=bool(source.sequential_operations),
         estimated_hours=source.estimated_hours,
         estimated_cost=source.estimated_cost,
+        bom_id=source.bom_id,
         operations=operations,
         laser_nests=nests,
         laser_nest_package_name=package_name,
@@ -932,6 +934,12 @@ def _copy_header(
     ``sequential_operations`` carries (081): it is an instruction about how the route
     unlocks, not something the source job earned by running.
 
+    ``bom_id`` carries (143, owner decision 2026-12-11): the BOM the source job was built
+    from is plan, and its operations' ``component_quantity`` were derived from it, so the copy
+    keeps building from it even after a newer revision is activated. Checked against live rows
+    (this company, this part, not deleted); anything else -- including a pre-143 source with no
+    pin -- pins the part's ACTIVE BOM, exactly as every create door does.
+
     ``part_id`` and ``work_order_type`` are copied as a PAIR, which is what keeps
     ``ck_work_orders_part_required_unless_laser`` satisfied by construction: a
     part-less source can only be a ``laser_cutting`` work order, and the duplicate
@@ -967,9 +975,27 @@ def _copy_header(
         estimated_cost=plan.estimated_cost or 0.0,
         created_by=user_id,
     )
+    _carry_bom_pin(db, new_work_order=new_work_order, plan=plan, company_id=company_id)
     db.add(new_work_order)
     db.flush()
     return new_work_order
+
+
+def _carry_bom_pin(db: Session, *, new_work_order: WorkOrder, plan: WorkOrderPlanSnapshot, company_id: int) -> None:
+    """Set the copy's ``bom_id`` (migration 143) before its INSERT. See ``_copy_header``."""
+    # Local import for the same cycle reason as ``generate_work_order_number``.
+    from app.api.endpoints.work_orders import pin_work_order_bom
+
+    if plan.bom_id is not None and plan.part_id is not None:
+        carried = (
+            tenant_query(db, BOM, company_id)
+            .filter(BOM.id == plan.bom_id, BOM.part_id == plan.part_id, BOM.is_deleted == False)  # noqa: E712
+            .first()
+        )
+        if carried is not None:
+            new_work_order.bom_id = carried.id
+            return
+    pin_work_order_bom(db, new_work_order, company_id)
 
 
 def _remint_component_prefix(operation: WorkOrderOperation, company_id: int, db: Session) -> str:

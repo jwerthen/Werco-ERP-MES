@@ -50,7 +50,7 @@ from sqlalchemy.orm import Session
 
 from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem
+from app.models.bom import BOM, BOMItem, live_active_bom_first
 from app.models.part import Part
 from app.models.part_change import (
     KIND_ENGINEERING_CHANGE,
@@ -887,8 +887,12 @@ def _bom_lines(db: Session, company_id: int, bom: Optional[BOM]) -> Dict[str, BO
 
 
 def _live_bom(db: Session, company_id: int, part_id: int) -> Optional[BOM]:
+    # The active revision's BOM when a part holds several (migration 143).
     return (
-        tenant_query(db, BOM, company_id).filter(BOM.part_id == part_id, BOM.is_deleted == False).first()  # noqa: E712
+        tenant_query(db, BOM, company_id)
+        .filter(BOM.part_id == part_id, BOM.is_deleted == False)  # noqa: E712
+        .order_by(*live_active_bom_first())
+        .first()
     )
 
 

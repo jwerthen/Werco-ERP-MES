@@ -35,7 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.audit_guard import required_audit
-from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType, BOMSourcing
+from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType, BOMSourcing, live_active_bom_first
 from app.models.part import Part, PartType, UnitOfMeasure, uom_label
 from app.models.user import User
 from app.schemas.bom_import import BOMImportCommitRequest, BOMImportItem, BOMImportResponse, ReusedPart
@@ -347,10 +347,10 @@ def _existing_bom_conflict_detail(
 ) -> str:
     """The 400 body for "this assembly part already owns a BOM row", branched on its state.
 
-    Shared by the importer (``_reject_existing_bom``) and ``POST /bom/`` because they hit
-    the SAME wall: ``BOM.part_id`` is UNIQUE with no soft-delete/active carve-out, so a
-    probe that only looks for ``is_active == True`` rows cannot see the row that owns the
-    slot and the insert dies on the constraint with an IntegrityError 500. Now that
+    Shared by the importer (``_reject_existing_bom``) and ``POST /bom/`` because they hold the
+    SAME rule: those doors create a part's FIRST BOM only, so any existing row of the part --
+    deleted or inactive included -- refuses (a second revision's BOM is PR 7b's verb, though
+    the schema allows one per (company, part, revision) since migration 143). Now that
     ``delete_bom`` is a SOFT delete that leaves the row in place, the deleted branch is the
     common case rather than the theoretical one -- and both doors name the same recovery,
     ``POST /bom/{bom_id}/restore``.
@@ -365,11 +365,11 @@ def _existing_bom_conflict_detail(
 def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int, *, rollback: bool = True) -> None:
     """Fail the import if ANY BOM row already occupies the assembly part.
 
-    ``BOM.part_id`` is unique with no soft-delete/active carve-out. The old
-    ``is_active == True`` lookup made soft-deleted or inactive BOM rows
-    invisible, so the import tried to create a second BOM and died with an
-    IntegrityError 500. Branch on the row's state instead and return an
-    actionable 400.
+    The import creates a part's FIRST BOM only (see ``_existing_bom_conflict_detail``). The
+    old ``is_active == True`` lookup made soft-deleted or inactive BOM rows invisible, so the
+    import tried to create a second BOM and died with an IntegrityError 500. Branch on the
+    row's state instead and return an actionable 400. With several rows (a BOM per revision,
+    migration 143) the ACTIVE live one is the one described.
 
     Without ``reconcile_existing_draft`` (the legacy import and a plain Unit Setup) this
     refuses *any* pre-existing BOM row, so that path can never reach a released BOM's lines.
@@ -379,7 +379,12 @@ def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int, *, r
     ``POST /bom/{id}/unrelease``) and only ever APPENDS lines -- it never updates or deletes
     one. Do not drop either guard on the assumption that the other covers it.
     """
-    existing_bom = db.query(BOM).filter(BOM.part_id == assembly_part.id, BOM.company_id == company_id).first()
+    existing_bom = (
+        db.query(BOM)
+        .filter(BOM.part_id == assembly_part.id, BOM.company_id == company_id)
+        .order_by(*live_active_bom_first())
+        .first()
+    )
     if existing_bom is None:
         return
     # Capture state before rollback expires the instances.
@@ -397,26 +402,23 @@ def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int, *, r
 
 
 def _flush_new_bom(db: Session, part_number: Optional[str], *, retry: str, rollback: bool = True) -> None:
-    """Flush a freshly-added ``BOM``, turning the UNIQUE-slot collision into a 400.
+    """Flush a freshly-added ``BOM``, turning a unique collision into a 400.
 
     The LAST line of defence behind ``_reject_existing_bom`` / ``create_bom``'s probe, not a
     replacement for them: those give a specific, actionable body ("restore it", "reactivate
-    it") and this cannot, because the row it collided with is one this caller is not allowed
-    to see. ``BOM.part_id`` is UNIQUE **globally**, with no ``company_id`` in the
-    constraint, while both probes are correctly company-scoped -- so a residual row
-    belonging to ANOTHER tenant occupies the slot invisibly and the insert died on the
-    constraint as an uncaught IntegrityError 500. The body is deliberately flat and says
-    nothing about who owns the row or that one exists elsewhere (invariant #1: never
-    confirm existence across a tenant boundary); 400 because the caller genuinely cannot
-    create this BOM, and a 500 would page someone for a data condition no code path
-    produces any more.
+    it"). Until migration 143, ``BOM.part_id`` was UNIQUE **globally** while both probes are
+    company-scoped, so ANOTHER tenant's row could occupy the slot invisibly; the keys are now
+    per company (``uq_boms_company_part_revision``, ``uq_boms_company_part_active``), so what
+    remains is a same-company race past the probe. The body stays deliberately flat and says
+    nothing about any other row (invariant #1: never confirm existence across a tenant
+    boundary); 400 because the caller cannot create this BOM, and a 500 would page someone.
     """
     try:
         db.flush()
     except IntegrityError:
         if rollback:
             db.rollback()
-        logger.warning("BOM insert collided with the unique part_id slot for part %r", part_number)
+        logger.warning("BOM insert collided with a boms unique key for part %r", part_number)
         raise HTTPException(
             status_code=400,
             detail=f"Cannot create a BOM for part '{part_number}' — the part already has one. Contact an administrator "
@@ -950,8 +952,16 @@ def _existing_bom_for_reconcile(
     The explicit released-BOM guard ``_reject_existing_bom``'s docstring points at: a
     deleted / inactive row keeps the importer's 400; anything but a draft is 409 naming the
     unrelease verb. Locked FOR UPDATE on commit so two re-runs cannot append the same find #.
+
+    The part's ACTIVE live BOM is the one probed (``live_active_bom_first``): once a part holds
+    a BOM per revision (migration 143), a re-run must never append to whichever row happens to
+    come back first. With no active live row the first remaining one keeps today's 400.
     """
-    query = db.query(BOM).filter(BOM.part_id == assembly_part.id, BOM.company_id == company_id)
+    query = (
+        db.query(BOM)
+        .filter(BOM.part_id == assembly_part.id, BOM.company_id == company_id)
+        .order_by(*live_active_bom_first())
+    )
     if lock:
         query = query.with_for_update()
     bom = query.first()

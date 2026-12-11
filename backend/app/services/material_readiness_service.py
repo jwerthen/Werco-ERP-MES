@@ -12,6 +12,8 @@ from dataclasses import asdict
 from datetime import date, datetime
 from types import SimpleNamespace
 
+from sqlalchemy import or_
+
 from app.db.ledger_filter import work_order_ledger_filter
 from app.models.bom import BOM, BOMItem
 from app.models.inventory import InventoryItem, InventoryTransaction, TransactionType
@@ -146,11 +148,19 @@ def material_readiness(db, company_id: int, orders: list, today: date) -> dict:
     # parents which disappear from the final purchased-material demand.
     dependency_parts = set(part_ids) | {wo.part_id for wo in orders if wo.part_id}
     frontier = {wo.part_id for wo in orders if wo.part_id}
+    # The BOM headers the resolver can actually read: every ACTIVE one (the NULL-pin and
+    # child-descent rule, soft-deleted-but-active rows included for the backflush's
+    # ``include_deleted`` top level) plus each job's PINNED one (migration 143), which may no
+    # longer be active. A part's inactive, unpinned revisions are never read, so they are not
+    # dependencies -- before 143 this took every BOM row of the part, which once a part holds a
+    # BOM per revision would lock and walk every revision.
+    pinned_bom_ids = {wo.bom_id for wo in orders if getattr(wo, "bom_id", None) is not None}
+    readable_bom = or_(BOM.is_active == True, BOM.id.in_(pinned_bom_ids))  # noqa: E712
     bom_ids = set()
     visited_parts = set()
     for _ in range(21):
         visited_parts.update(frontier)
-        headers = db.query(BOM).filter(BOM.company_id == company_id, BOM.part_id.in_(frontier)).all()
+        headers = db.query(BOM).filter(BOM.company_id == company_id, BOM.part_id.in_(frontier), readable_bom).all()
         new_ids = {row.id for row in headers} - bom_ids
         if not new_ids:
             break

@@ -734,7 +734,7 @@ def convert_to_work_order(
     unlinked = [line for line in quote.lines if not line.part_id]
     if unlinked and not request.acknowledge_unlinked:
         raise HTTPException(status_code=422, detail="Review quote-only items: they do not create work orders")
-    from app.api.endpoints.work_orders import generate_work_order_number
+    from app.api.endpoints.work_orders import generate_work_order_number, pin_work_order_bom
 
     previous_links = _line_work_order_links(quote)
     previous_work_order_id = quote.work_order_id
@@ -753,6 +753,8 @@ def convert_to_work_order(
             notes=f"Converted from quote {quote.quote_number}, line {line.line_number}: {line.description}",
             created_by=current_user.id,
         )
+        # The BOM this job is built from (migration 143), in the INSERT itself.
+        pin_work_order_bom(db, wo, company_id)
         db.add(wo)
         db.flush()  # Makes this number visible to the next line in this transaction.
         line.work_order_id = wo.id

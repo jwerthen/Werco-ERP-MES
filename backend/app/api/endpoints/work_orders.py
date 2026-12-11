@@ -787,6 +787,66 @@ def _get_active_bom(db: Session, part_id: int, company_id: int, *, include_delet
     return query.first()
 
 
+def bom_for_work_order(
+    db: Session, work_order: Any, company_id: int, *, include_deleted: bool = False
+) -> Optional[BOM]:
+    """THE "which BOM does this work order build from" lookup (migration 143, D18).
+
+    The BOM the job was BUILT from -- ``work_order.bom_id``, stamped at every create door by
+    ``pin_work_order_bom`` -- so activating a newer revision's BOM never re-derives an
+    in-flight job's component quantities (the GET reconcile), its material requirements, its
+    job cost, its backflush demand or its MRP demand underneath it. Every reader that holds a
+    work order goes through here; part-scoped readers (preview, readiness, planning a NEW job)
+    keep ``_get_active_bom``.
+
+    * ``bom_id`` NULL (every pre-143 row, a job whose part had no active BOM at creation, a
+      part-less laser job) -> ``_get_active_bom`` with the same arguments: the pre-143
+      behavior byte-for-byte.
+    * A pin that does not resolve to a BOM of THIS company and THIS work order's part (it
+      cannot happen through any verb; ``part_id`` is never rewritten) -> fail toward the
+      pre-143 behavior, the active BOM, rather than trust it.
+    * The pinned BOM is returned whether or not it is still the ACTIVE one -- that is the
+      point. ``include_deleted`` keeps ``_get_active_bom``'s exact semantics for a tombstoned
+      pin: a soft-deleted pinned BOM resolves only for an ``include_deleted`` caller and only
+      while its ``is_active`` is still set (the script/fixture shape the backflush header
+      diagnostic names); ``DELETE /bom/{id}`` clears ``is_active``, so a BOM deleted through
+      the product resolves to None here exactly as it does there.
+
+    Known limit: only the TOP-level BOM is pinned. A sub-assembly's child BOM is still the
+    child part's active BOM on every descent (``_collect_bom_components``, the backflush
+    explosion, MRP).
+
+    ``work_order`` may be a ``SimpleNamespace`` replica (``material_readiness``), so the pin
+    is read with ``getattr``.
+    """
+    part_id = getattr(work_order, "part_id", None)
+    if part_id is None:
+        return None
+    pinned_id = getattr(work_order, "bom_id", None)
+    if pinned_id is not None:
+        pinned = db.query(BOM).filter(BOM.id == pinned_id, BOM.company_id == company_id, BOM.part_id == part_id).first()
+        if pinned is not None:
+            if not pinned.is_deleted:
+                return pinned
+            return pinned if include_deleted and pinned.is_active else None
+    return _get_active_bom(db, part_id, company_id, include_deleted=include_deleted)
+
+
+def pin_work_order_bom(db: Session, work_order: WorkOrder, company_id: int) -> Optional[int]:
+    """Stamp ``work_order.bom_id`` with the part's ACTIVE BOM (or NULL when there is none).
+
+    Called by every door that creates a work order for a part, before its first flush so the
+    INSERT carries the pin (no extra UPDATE, no ``version`` bump). Duplicates and template uses
+    carry their source's pin instead (``work_order_duplicate_service``). Returns the pin.
+    """
+    if work_order.part_id is None:
+        work_order.bom_id = None
+        return None
+    bom = _get_active_bom(db, work_order.part_id, company_id)
+    work_order.bom_id = bom.id if bom is not None else None
+    return work_order.bom_id
+
+
 def _collect_bom_components(
     db: Session,
     bom: BOM,
@@ -861,7 +921,9 @@ def _bom_required_quantities_by_component(
     work_order: WorkOrder,
     company_id: int,
 ) -> tuple[dict[int, float], dict[str, int], dict[int, Part]]:
-    bom = _get_active_bom(db, work_order.part_id, company_id)
+    # The BOM the job was BUILT from (migration 143) -- this is the GET reconcile's input, so an
+    # activated newer revision must never re-derive an in-flight job's component quantities.
+    bom = bom_for_work_order(db, work_order, company_id)
     if not bom:
         return {}, {}, {}
 
@@ -1487,6 +1549,9 @@ def _ensure_laser_child_work_order(
         customer_name=parent_work_order.customer_name,
         customer_po=parent_work_order.customer_po,
         notes=f"Laser cutting child work order for {parent_work_order.work_order_number}",
+        # Same part as the parent, so the same BOM pin (migration 143): a NULL parent pin stays
+        # NULL and both follow the active BOM together.
+        bom_id=parent_work_order.bom_id,
     )
     db.add(child)
     db.flush()
@@ -2821,6 +2886,8 @@ def create_work_order(
     if work_order_in.serial_numbers is not None:
         work_order.serial_numbers = json.dumps(work_order_in.serial_numbers)
     work_order.company_id = company_id
+    # The BOM this job is built from (migration 143), in the INSERT itself.
+    pin_work_order_bom(db, work_order, company_id)
     db.add(work_order)
     db.flush()  # Get the work order ID
 
@@ -3129,7 +3196,9 @@ def _create_assembly_routing_operations(
     sequence = 10
     company_id = company_id or work_order.company_id
     operation_sheet_pairs: list[tuple[WorkOrderOperation, Optional[int]]] = []
-    bom = _get_active_bom(db, work_order.part_id, company_id)
+    # The pinned BOM (stamped before this runs at every create door), so the explosion and the
+    # pin can never name two different BOMs.
+    bom = bom_for_work_order(db, work_order, company_id)
 
     if bom:
         component_items = _collect_bom_components(db, bom, company_id)
@@ -3260,7 +3329,7 @@ def create_routing_operations_for_work_order(
     released revision raises ``ProcessSheetUnavailableError`` (409) and the whole
     creation rolls back. Returns the snapshot summary for the WO-creation audit row.
     """
-    has_bom = _get_active_bom(db, part.id, company_id) is not None
+    has_bom = bom_for_work_order(db, work_order, company_id) is not None
     if part.part_type == PartType.ASSEMBLY or has_bom:
         operation_sheet_pairs = _create_assembly_routing_operations(
             db, work_order, float(quantity), company_id=company_id
@@ -5815,7 +5884,8 @@ def get_material_requirements(
     # Get BOM for the part, through THE shared lookup: this hand-rolled query filtered
     # neither ``company_id`` (invariant 1 — it could resolve another tenant's BOM for the
     # same part id) nor ``is_deleted`` (invariant 3).
-    bom = _get_active_bom(db, work_order.part_id, company_id)
+    # The BOM the job was BUILT from (migration 143), not whatever revision is active today.
+    bom = bom_for_work_order(db, work_order, company_id)
 
     if not bom:
         return {

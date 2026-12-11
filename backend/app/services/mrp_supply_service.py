@@ -435,7 +435,11 @@ class MRPSupplyService:
         return po
 
     def _manufacture(self, payload, part, notes, review, user, audit):
-        from app.api.endpoints.work_orders import create_routing_operations_for_work_order, generate_work_order_number
+        from app.api.endpoints.work_orders import (
+            create_routing_operations_for_work_order,
+            generate_work_order_number,
+            pin_work_order_bom,
+        )
 
         operations = []
         if not review['routing'] and not payload.work_center_id:
@@ -478,6 +482,8 @@ class MRPSupplyService:
             status=WorkOrderStatus.DRAFT,
             **data.model_dump(exclude={'operations', 'serial_numbers'}),
         )
+        # The BOM this job is built from (migration 143), in the INSERT itself.
+        pin_work_order_bom(self.db, wo, self.company_id)
         self.db.add(wo)
         self.db.flush()
         snapshots = []

@@ -3,7 +3,7 @@ from typing import Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, or_
+from sqlalchemy import distinct, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_company_id, get_current_user
@@ -225,15 +225,18 @@ def get_setup_health(
                 ~Part.id.in_(component_part_ids),
             ),
         ),
+        # Counted as DISTINCT parts, not BOM rows: a part holds one BOM per revision (migration
+        # 143). ``uq_boms_company_part_active`` already allows one active row per part, so this
+        # is the same number -- stated so it cannot drift if that ever loosens.
         "boms": _count(
             db,
-            db.query(func.count(BOM.id)).filter(
+            db.query(func.count(distinct(BOM.part_id))).filter(
                 BOM.company_id == company_id, BOM.is_active == True, BOM.is_deleted == False
             ),
         ),
         "released_boms": _count(
             db,
-            db.query(func.count(BOM.id)).filter(
+            db.query(func.count(distinct(BOM.part_id))).filter(
                 BOM.company_id == company_id,
                 BOM.is_active == True,
                 BOM.is_deleted == False,

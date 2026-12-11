@@ -37,7 +37,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem, BOMSourcing
+from app.models.bom import BOM, BOMItem, BOMSourcing, live_active_bom_first
 from app.models.part import Part
 from app.models.part_change import (
     EVENT_RESPONDED,
@@ -240,8 +240,12 @@ def load_change_log_sheet(db: Session, company_id: int, part: Part, *, revision:
         rows.append(row)
 
     lines: List[LineRow] = []
+    # The active revision's BOM when a part holds several (migration 143).
     bom = (
-        tenant_query(db, BOM, company_id).filter(BOM.part_id == part.id, BOM.is_deleted == False).first()  # noqa: E712
+        tenant_query(db, BOM, company_id)
+        .filter(BOM.part_id == part.id, BOM.is_deleted == False)  # noqa: E712
+        .order_by(*live_active_bom_first())
+        .first()
     )
     if bom is not None:
         items = (
