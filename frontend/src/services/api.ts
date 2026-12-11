@@ -5859,6 +5859,14 @@ class ApiService {
     return (await this.api.get(`/work-orders/${workOrderId}/timeline`, { params })).data;
   }
 
+  /** Part History tab: audited changes to the part, its BOM, routings and visible documents. */
+  async getPartHistory(
+    partId: number,
+    params: import('../types/jobPlanning').TimelineQuery<import('../types/jobPlanning').PartHistoryCategory> = {}
+  ): Promise<import('../types/jobPlanning').PartHistoryResponse> {
+    return (await this.api.get(`/parts/${partId}/history`, { params })).data;
+  }
+
   async predictDelivery(workOrderId: number): Promise<import('../types/jobPlanning').DeliveryPrediction> {
     const response = await this.api.get(`/analytics/predict/delivery/${workOrderId}`);
     return response.data;

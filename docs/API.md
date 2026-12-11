@@ -5560,6 +5560,7 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
+| GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, and its documents. Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
 | GET | `/parts/by-number/{part_number}` | Get a part by number, **including a number it used to carry**. Case-insensitive. A hit reached through a retired number sets the `X-Resolved-From-Alias` response header | Yes |
@@ -5589,6 +5590,70 @@ environment variable or deployment configuration change is needed.
 >   `tenant_parts_by_id`, which does not filter `is_deleted`, so it can still name a deleted parent
 >   assembly. The part-keyed route above filters it; the BOM-keyed one is unchanged and is a
 >   follow-up.
+
+<a id="part-history"></a>
+
+> **Part history: `GET /parts/{id}/history`** (the Part workspace's **History** tab, PR 3c; no
+> migration). A pure read over `audit_logs` that writes nothing. Shape:
+>
+> ```json
+> {"items": [
+>   {"id": "audit:4182", "occurred_at": "2026-12-10T15:04:05Z", "category": "part", "evidence": "audit",
+>    "title": "Part updated", "detail": "Updated name, revision", "actor_id": 7, "actor_name": "Pat Example",
+>    "source_label": "Part", "source_url": "/parts/12?tab=history#event-audit:4182"}],
+>  "next_cursor": "…", "coverage": "Audit history of this part, …"}
+> ```
+>
+> - **Access.** The same lookup as `GET /parts/{id}`: any authenticated user of the company, and a
+>   **soft-deleted part is served** (parity with the detail page); another company's part is a flat
+>   **404** ("Part not found"). Owner decision 2026-12-10: visible to anyone who can open the part.
+>   A read-only full API token is served (it is a GET under the Parts tag); an AI-external token is
+>   refused **403** (the route is not on its allowlist).
+> - **Field names only.** `detail` is "Updated a, b" built from a reviewed per-record allowlist of
+>   field **labels** (never the raw column). The response never carries an old or new value, a
+>   reason, a description or note, the audit row's `resource_identifier` (it embeds part and
+>   document numbers and reasons), an email, an IP or user agent, or any `extra_data` value. Cost,
+>   price, rate, outside cost, customer name, customer part number, inspection requirements, notes,
+>   installation notes and instructions are never listed, **not even by name**; a change touching
+>   only those fields shows a title with no `detail`. A customer-link change reads "customer link"
+>   with no customer named.
+> - **Where the names come from.** For an UPDATE, the keys of `extra_data.changes` — `log_update`
+>   stores **full** model dicts in `old_values` / `new_values`, so their keys would list every
+>   column. `new_values` keys are read only for the small explicit writers (status change, restore,
+>   access-level change, revision bump). CREATE and DELETE rows carry no `detail`.
+> - **What is in scope** (each row type resolved by its own `company_id`-scoped subselect):
+>   `part` / `material` rows for this part; its BOM header rows (soft-deleted BOMs included); BOM
+>   line rows on its BOM **and** lines on other assemblies' BOMs that use it as a component; its
+>   routings and their steps; its documents. **Hard-deleted** BOM lines, routing steps and documents
+>   are matched through the DELETE audit row's own `old_values` (their parent survives only there),
+>   in SQL as text, selecting only the id; those values are read to match and never returned.
+> - **Titles** are fixed text: Part created / updated / deleted / restored, Revision changed (a
+>   revision bump: no document, ECO or reason), Part renumbered (neither number shown), Part
+>   deactivated / reactivated; BOM created / updated / released / unreleased / status changed /
+>   deleted / restored; BOM line added / changed / removed; Routing created / released / status
+>   changed; Routing step added / changed /
+>   removed; Document uploaded / attached to a work order / access level changed / deleted. A line on
+>   another assembly reads "Used in `<parent part number>`: line added / changed / removed" — the
+>   part numbers Where Used shows the same readers, except that history also names a parent whose
+>   BOM or part has since been deleted (Where Used lists live parents only). A removed line whose
+>   DELETE row kept no `bom_id` reads "Used in another assembly: line removed". Anything unmapped is "Recorded change". A
+>   document row's `source_label` is the plain word "Document", never a number or title.
+> - **Documents you cannot open are dropped, not placeholdered,** in SQL **before** the limit (a
+>   deleted document is judged by its last known access level), so neither a page's size nor
+>   `next_cursor` reveals that one exists.
+> - **Categories** (`category` query param; anything else is **422**): `revision` (part rows tagged
+>   as a revision bump), `part` (other part rows), `bom` (BOM and BOM-line rows), `routing` (routing
+>   and routing-step rows), `document`. The filter is a SQL `CASE` applied before the limit.
+> - **Paging and filters.** Keyset cursor on `(timestamp, id)`, opaque, ≤ 1000 chars; an unreadable
+>   one is **422** "Invalid timeline cursor", `start_at` after `end_at` is **422** "Start must
+>   precede end". `actor_id` (≥ 1) naming a user outside the company returns an empty page.
+>   `actor_name` is the user's full name; a missing or foreign actor is `null`. Only successful
+>   audit rows are read.
+> - **Known gap.** Routing header edits, routing deletion and step reorders write no audit rows
+>   today, so they do not appear (the response's `coverage` text says so).
+> - **Shared engine.** The route and `GET /work-orders/{id}/timeline` run on one timeline engine,
+>   `backend/app/services/entity_timeline.py` (cursor, window check, keyset merge, actor names); the
+>   work-order timeline's output is unchanged.
 
 <a id="part-revision-history"></a>
 > **Part revision history: one audited door (`POST /parts/{id}/revision`, migration `139`).** A part's

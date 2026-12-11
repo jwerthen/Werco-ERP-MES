@@ -1287,6 +1287,7 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | **Change revision** (`POST /parts/{id}/revision`, reason required) — any other role with the [Engineering grant](#engineering-authorization) too | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
 | **Link a customer record** (`customer_id`) | ✓ | ✓ | ✓ | | | | |
 | View revision history / customer-link candidates | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| View part history (`GET /parts/{id}/history`, the **History** tab; field names only, documents the viewer cannot open dropped) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Arm automatic BOM backflush** (`backflush_components`) | ✓ | ✓ | ✓ | | | | |
 | **Mark customer-supplied** (`customer_supplied`) | ✓ | ✓ | ✓ | | | | |
 | View backflush readiness / dry-run preview | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -1388,6 +1389,24 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > links to work orders, parts and ECOs render as plain text when the user cannot open the target
 > page. `POST /documents/upload`'s new size cap (**413**) and file-type allow-list (**415**) apply
 > to every caller alike and change no role.
+
+> **Part history (PR 3c) adds no new gate; its protection is redaction, not role.** By **owner
+> decision 2026-12-10**, `GET /parts/{id}/history` and the part page's **History** tab are visible
+> to **anyone who can open the part**: any authenticated user of the company, with the same tenant
+> **404** as `GET /parts/{id}` and the same service of a soft-deleted part. The tab carries no role
+> gate in the UI. Because every role sees it, what a row may say is fixed server-side:
+> - **field names only** — never an old or new value, a reason, a description or note, an email, an
+>   IP, or the audit row's `resource_identifier`; cost / price / rate fields, customer name,
+>   customer part number, inspection requirements, notes, installation notes and instructions are
+>   never listed even by name, and a customer-link change names no customer;
+> - **document rows the viewer may not open are dropped, not placeholdered**, using the same
+>   access-level rule as audit search (a deleted document by its last known level), applied in SQL
+>   **before** pagination so page sizes and cursors cannot reveal a hidden document;
+> - a line on another assembly reads "Used in `<parent part number>`", the numbers Where Used
+>   already shows the same readers.
+>
+> A read-only full API token is served; an AI-external token is refused **403** (not on its
+> allowlist). It writes nothing. See `docs/API.md` → Parts → "Part history".
 
 > **Deactivate / reactivate a part — ADMIN / MANAGER, deliberately narrower than the Edit row.**
 > `POST /parts/{id}/deactivate` and `POST /parts/{id}/activate` (shipped with the Combine/Merge SKUs
