@@ -18,6 +18,7 @@ from app.models.work_order import OperationStatus, WorkOrderStatus, WorkOrderTyp
 from app.schemas.base import UTCModel
 from app.schemas.laser_nest_part import MAX_UNITS as MAX_NEST_PART_UNITS
 from app.schemas.laser_nest_part import LaserNestImportPartDecision, NestPartsTablePreview
+from app.services.laser_nest_parts_ai_service import TOKEN_MAX_CHARS
 from app.services.laser_nest_parts_table import MAX_ROWS as MAX_NEST_PART_ROWS
 
 # Answered (422) to a generic operation update that sends ``inspection_complete``.
@@ -487,7 +488,7 @@ class LaserNestImportRow(BaseModel):
     ai_read_token: Optional[str] = Field(
         None,
         min_length=1,
-        max_length=65_536,
+        max_length=TOKEN_MAX_CHARS,
         description="PR 6d: the token from POST /laser-nests/parts/ai-read for this row, when its PDF has no text "
         "layer. Its rows are read from the token (verified against this exact uploaded package and row), go through "
         "the same matcher, and are stored as proposals with match_source 'ai'; a decision may not confirm one "

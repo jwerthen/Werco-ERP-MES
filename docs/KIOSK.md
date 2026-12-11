@@ -591,8 +591,9 @@ else the pieces across all runs, plus the job total). The data is the `parts` li
   panel draws nothing. An unattended crew-station tablet on its station token sees `standard` PDFs
   only, so it shows the lines of those nests only.
 
-A text-less (scanned) nest PDF has no parts table and so no lines; there is no AI fallback today
-(owner decision Q5). See `docs/API.md` → Shop Floor → "Laser-nest payload on operator reads".
+A text-less (scanned) nest PDF has no parts table and so no lines, unless a planner ran the explicit
+AI read of it (PR 6d) — its rows are stored only as proposals, so they reach this panel only after a
+planner confirms each one. See `docs/API.md` → Shop Floor → "Laser-nest payload on operator reads".
 
 ## Short count (owner ruling 1, 2026-11-05)
 

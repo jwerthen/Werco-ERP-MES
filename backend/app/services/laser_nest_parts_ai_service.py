@@ -10,9 +10,10 @@ screen -- and this module asks the model to TRANSCRIBE the table. The rules:
 * **Fail-closed egress.** ``llm_client.ai_egress_allowed`` is checked FIRST: with the company's
   ``allow_ai_egress`` off nothing is read and nothing is sent (403, ``AI_EGRESS_OFF_DETAIL``).
   ``run_llm_task`` checks the switch again on its own.
-* **Only a PDF with no readable table.** The bounded child reader runs first; when it finds rows
-  the PDF is never sent (409, ``TEXT_LAYER_DETAIL``). A PDF the reader cannot open safely is not
-  sent either. Bytes and pages are capped (``AI_MAX_PDF_BYTES``, ``AI_MAX_PAGES``); the PDF goes to
+* **Only a PDF with no text layer.** The bounded child reader runs first; when it finds rows
+  the PDF is never sent (409, ``TEXT_LAYER_DETAIL``), and neither is one whose text layer holds no
+  parseable table (409, ``TEXT_LAYER_NO_TABLE_DETAIL``) -- the same rule the UI offers the action
+  under. A PDF the reader cannot open safely is not sent either. Bytes and pages are capped (``AI_MAX_PDF_BYTES``, ``AI_MAX_PAGES``); the PDF goes to
   the model as a native ``document`` block, the same bounded path the nest field extraction uses.
 * **The AI reads text; it never picks a part.** The reply is a forced tool call validated against
   :class:`AiPartsTable`. Each row is rebuilt through ``laser_nest_parts_table.row_from_fields``, so
@@ -44,7 +45,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.services import llm_client
-from app.services.laser_nest_parts_table import MAX_ROWS, NestReportParse, parse_nest_report_text, row_from_fields
+from app.services.laser_nest_parts_table import NestReportParse, parse_nest_report_text, row_from_fields
 from app.services.llm_model_router import LLMTaskContext
 from app.services.prompts.laser_nest_parts import (
     LASER_NEST_PARTS_AI_READ_PROMPT,
@@ -78,6 +79,10 @@ AI_EGRESS_OFF_DETAIL = (
 TEXT_LAYER_DETAIL = (
     "This nest PDF's parts table can be read from its text, so it is not sent to the AI. "
     "Use the parts table already shown."
+)
+TEXT_LAYER_NO_TABLE_DETAIL = (
+    "This nest PDF has a text layer, so it is not sent to the AI, but no parts table was found in its "
+    "text. Link its parts by hand."
 )
 TOO_LARGE_DETAIL = "This nest PDF is larger than {mb} MB, so it is not sent to the AI. Enter its parts by hand."
 TOO_MANY_PAGES_DETAIL = "This nest PDF has {pages} pages; AI reading takes at most {cap}. Enter its parts by hand."
@@ -281,9 +286,14 @@ def text_layer_parse(content: bytes) -> Tuple[NestReportParse, int]:
 
 
 def assert_no_text_table(parse: NestReportParse) -> None:
-    """409 when the text layer already gave rows: a text PDF never calls the AI."""
+    """409 for any PDF with a text layer: only a PDF with NO usable text (scanned / image-only) is
+    ever sent. Rows from the text read is the plain case; a text layer the 6a reader could not turn
+    into rows is refused too, so a broken text parse is never papered over with AI rows, and the
+    server holds exactly the rule the UI offers the action under (``canOfferAiRead``)."""
     if parse.rows:
         raise HTTPException(status_code=409, detail=TEXT_LAYER_DETAIL)
+    if parse.text_found:
+        raise HTTPException(status_code=409, detail=TEXT_LAYER_NO_TABLE_DETAIL)
 
 
 def read_parts_table_with_ai(content: bytes, *, company_id: int) -> AiTableReply:
@@ -312,7 +322,7 @@ def parse_from_ai_table(table: AiPartsTable) -> NestReportParse:
         parse.warn(AI_NO_TABLE_WARNING)
         return parse
     parse.table_found = True
-    for index, row in enumerate(table.rows[:MAX_ROWS], start=1):
+    for index, row in enumerate(table.rows, start=1):  # AiPartsTable caps rows at AI_MAX_ROWS
         parse.rows.append(
             row_from_fields(
                 row_index=index,

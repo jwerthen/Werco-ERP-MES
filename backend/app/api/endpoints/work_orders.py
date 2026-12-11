@@ -1348,6 +1348,10 @@ AI_READ_NEEDS_UPLOAD_DETAIL = (
     "A nest row read by AI can only be imported from an uploaded package (the AI read is bound to the uploaded "
     "file). Upload the package instead of naming a server folder."
 )
+AI_READ_NO_PDF_DETAIL = (
+    "Nest {label} was read by AI, but no nest PDF was stored for it in this package, so its AI rows cannot be "
+    "checked against the PDF. Re-run the import preview, or enter its parts by hand."
+)
 
 
 def _file_sha256(path: str) -> str:
@@ -3852,6 +3856,13 @@ async def _run_laser_nest_import(
         rows_by_source = {row.source_file.strip(): row for row in confirmed_rows}
         for nest in nests:
             row = rows_by_source.get(nest.cnc_file_path or "")
+            if row is not None and row.ai_read_token and not nest.pdf_source_path:
+                # An AI read is bound to a PDF; with none stored for this nest its rows cannot be
+                # verified, and dropping them without a word would hide the planner's AI read.
+                raise HTTPException(
+                    status_code=400,
+                    detail=AI_READ_NO_PDF_DETAIL.format(label=nest.cnc_number or nest.nest_name or row.source_file),
+                )
             if row is None or (row.parts is None and not row.ai_read_token) or not nest.pdf_source_path:
                 continue
             report = await run_in_threadpool(read_nest_report_file, nest.pdf_source_path)

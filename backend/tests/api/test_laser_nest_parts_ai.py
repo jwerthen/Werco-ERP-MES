@@ -16,6 +16,7 @@ The rules under test:
 * neither route is an MCP tool.
 """
 
+import dataclasses
 import io
 import json
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from reportlab.pdfgen import canvas
 from sqlalchemy.orm import Session
 
 import app.services.llm_client as llm_client
+from app.api.endpoints import work_orders as work_orders_endpoint
 from app.core.security import create_access_token
 from app.mcp.catalog import EXCLUDED_OPERATIONS, LASER_NEST_PART_AI_READ_OPERATIONS
 from app.models.audit_log import AuditLog
@@ -73,6 +75,16 @@ def scanned_pdf() -> bytes:
     buf = io.BytesIO()
     pdf = canvas.Canvas(buf, pagesize=letter)
     pdf.rect(100, 100, 200, 200)
+    pdf.showPage()
+    pdf.save()
+    return buf.getvalue()
+
+
+def text_pdf_without_table() -> bytes:
+    """A one-page PDF WITH a text layer but no parts table (a cover note, say)."""
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=letter)
+    pdf.drawString(72, 720, "Cover note for nest package xyz -- see attached drawings.")
     pdf.showPage()
     pdf.save()
     return buf.getvalue()
@@ -298,6 +310,22 @@ class TestGates:
         assert resp.status_code == 409 and resp.json()["detail"] == ai_service.TEXT_LAYER_DETAIL
         assert llm.calls == []
 
+    def test_a_text_layer_with_no_parseable_table_is_never_sent(self, client, db_session, llm):
+        """The server holds the UI's rule (``canOfferAiRead`` needs ``!text_found``): a PDF whose text
+        reads but whose table the 6a reader misses is refused too, on both routes and at the seam."""
+        admin = make_user(db_session)
+        Unit(db_session)
+        nest = legacy_nest(client, db_session, admin, pdf=text_pdf_without_table())
+        resp = client.post(stored_read(nest.id), json={}, headers=headers_for(admin))
+        assert resp.status_code == 409 and resp.json()["detail"] == ai_service.TEXT_LAYER_NO_TABLE_DETAIL
+        files = {"file": ("nests.zip", io.BytesIO(_zip(**{"99001.pdf": text_pdf_without_table()})), "application/zip")}
+        resp = client.post(PACKAGE_READ, data={"source_file": "99001.pdf"}, files=files, headers=headers_for(admin))
+        assert resp.status_code == 409 and resp.json()["detail"] == ai_service.TEXT_LAYER_NO_TABLE_DETAIL
+        with pytest.raises(HTTPException) as caught:
+            ai_service.read_parts_table_with_ai(text_pdf_without_table(), company_id=COMPANY_A)
+        assert caught.value.status_code == 409 and caught.value.detail == ai_service.TEXT_LAYER_NO_TABLE_DETAIL
+        assert llm.calls == []
+
     def test_an_api_token_a_kiosk_badge_and_a_badge_only_sign_in_are_refused(self, client, db_session, llm):
         admin = make_user(db_session)
         Unit(db_session)
@@ -452,6 +480,26 @@ class TestImportReview:
             client, api_token_headers(client, admin), parent.id, package, {**row(parts=[]), "ai_read_token": token}
         )
         assert resp.status_code == 403 and resp.json()["detail"] == API_TOKEN_NEST_PART_AI_READ
+
+    def test_an_ai_row_whose_nest_has_no_stored_pdf_is_400_not_silently_dropped(
+        self, client, db_session, llm, monkeypatch
+    ):
+        admin = make_user(db_session)
+        Unit(db_session)
+        make_laser_work_center(db_session)
+        parent = make_parent(db_session)
+        package = self._package()
+        token = self._read(client, admin, package).json()["ai_read_token"]
+        real_build = work_orders_endpoint._build_confirmed_pdf_nests
+
+        def build_without_pdf(package_dir, rows):
+            return [dataclasses.replace(nest, pdf_source_path=None) for nest in real_build(package_dir, rows)]
+
+        monkeypatch.setattr(work_orders_endpoint, "_build_confirmed_pdf_nests", build_without_pdf)
+        resp = self._import(client, headers_for(admin), parent.id, package, {**row(parts=[]), "ai_read_token": token})
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == work_orders_endpoint.AI_READ_NO_PDF_DETAIL.format(label="99001")
+        assert _counts(db_session)[:2] == (0, 0)
 
     def test_a_row_not_in_the_package_is_400(self, client, db_session, llm):
         admin = make_user(db_session)
