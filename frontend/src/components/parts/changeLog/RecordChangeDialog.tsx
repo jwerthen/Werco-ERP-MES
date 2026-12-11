@@ -191,6 +191,9 @@ export function RecordChangeDialog({
       onSaved(saved);
     } catch (err: any) {
       // The dialog stays open on every refusal (incl. the badge-only 403): the server's own words.
+      // A 409 from the BOM door means the component's revision or its where-used list moved since the
+      // dialog opened: re-read both so the next submit is not the same stale request.
+      if (fromBom && err?.response?.status === 409) bomChange.refreshAfterConflict();
       showToast(
         'error',
         toDisplayString(err?.response?.data?.detail) ||

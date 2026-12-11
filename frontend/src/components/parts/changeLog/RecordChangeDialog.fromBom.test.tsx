@@ -404,6 +404,63 @@ describe('RecordChangeDialog — from a BOM row', () => {
     expect(await screen.findByText(/TU-1000-A-29-2 now Rev C/)).toBeInTheDocument();
   });
 
+  it('a 409 re-reads the component and where-used, and a new user clears the confirmation', async () => {
+    mockApi.getPartWhereUsed
+      .mockResolvedValueOnce({
+        part_id: 129,
+        part_number: 'TU-1000-A-29-2',
+        used_in: [usedOn(1, 'TU-1000-A'), usedOn(2, 'TU-2000-B')],
+      })
+      .mockResolvedValue({
+        part_id: 129,
+        part_number: 'TU-1000-A-29-2',
+        used_in: [usedOn(1, 'TU-1000-A'), usedOn(2, 'TU-2000-B'), usedOn(3, 'TU-3000-C')],
+      });
+    mockApi.recordPartChangeFromBom.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: 'Component TU-1000-A-29-2 is also used on TU-3000-C.' } },
+    });
+    renderDialog();
+    await waitForLoaded();
+    fillChange();
+    fireEvent.click(within(mainDialog()).getByRole('checkbox', { name: /also move/i }));
+    fireEvent.change(within(mainDialog()).getByRole('textbox', { name: /^revision reason/i }), {
+      target: { value: 'Slot widened' },
+    });
+    fireEvent.click(within(mainDialog()).getByRole('checkbox', { name: /i confirm the new revision/i }));
+    fireEvent.click(submitButton());
+    expect(await screen.findByText(/also used on TU-3000-C/)).toBeInTheDocument();
+
+    // Both reads run again, the new unit is listed, and the earlier tick no longer covers it.
+    await waitFor(() => expect(mockApi.getPartWhereUsed).toHaveBeenCalledTimes(2));
+    expect(mockApi.getPart).toHaveBeenCalledTimes(2);
+    const list = await within(mainDialog()).findByRole('list', { name: 'Other units using this component' });
+    await waitFor(() => expect(list).toHaveTextContent('TU-3000-C'));
+    expect(within(mainDialog()).getByRole('checkbox', { name: /i confirm the new revision/i })).not.toBeChecked();
+    expect(submitButton()).toBeDisabled();
+
+    fireEvent.click(within(mainDialog()).getByRole('checkbox', { name: /i confirm the new revision/i }));
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(mockApi.recordPartChangeFromBom).toHaveBeenCalledTimes(2));
+    expect(mockApi.recordPartChangeFromBom.mock.calls[1][1].bump?.confirm_used_on_part_ids).toEqual([2, 3]);
+  });
+
+  it('treats a blank component revision as A, as the server does', async () => {
+    mockApi.getPart.mockResolvedValue(makeComponent({ revision: '' }));
+    renderDialog();
+    await waitForLoaded();
+    fillChange();
+    fireEvent.click(within(mainDialog()).getByRole('checkbox', { name: /also move/i }));
+    fireEvent.change(within(mainDialog()).getByRole('textbox', { name: /^new revision/i }), {
+      target: { value: 'B' },
+    });
+    fireEvent.change(within(mainDialog()).getByRole('textbox', { name: /^revision reason/i }), {
+      target: { value: 'Slot widened' },
+    });
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(mockApi.recordPartChangeFromBom).toHaveBeenCalledTimes(1));
+    expect(mockApi.recordPartChangeFromBom.mock.calls[0][1].bump?.expected_current_revision).toBe('A');
+  });
+
   it('refuses a new revision equal to the current one', async () => {
     renderDialog();
     await waitForLoaded();

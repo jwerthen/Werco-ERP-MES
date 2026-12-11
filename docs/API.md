@@ -5557,9 +5557,10 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
 | GET | `/parts/{id}/bom` | Get BOM for part | Yes |
-| POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
+| POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. With `POST /parts/{id}/change-log`'s `bump` (which moves a BOM line's component), the only doors that change `parts.revision` after create; both go through the one revision writer. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
+| POST | `/parts/{id}/change-log` | Record an engineering change from a line of the part's BOM (released BOMs included), optionally bumping that line's **component** to a new revision in the same transaction. **201**; **200** on a `request_key` replay. See [Recording a change from a BOM line](#part-change-log-bom-line) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin). Never an API token or a badge-only session (**403**); not an MCP tool |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, its documents, and its part change-log events (entries whose part or component is this part; category `change_log`). Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
@@ -5669,8 +5670,12 @@ environment variable or deployment configuration change is needed.
 
 <a id="part-revision-history"></a>
 > **Part revision history: one audited door (`POST /parts/{id}/revision`, migration `139`).** A part's
-> `revision` changes through this verb and nowhere else after create. Each change appends a row to the
-> append-only `part_revisions` table and writes a required audit row in the same transaction.
+> `revision` changes through this verb and nowhere else after create — except that, since PR 4c, an
+> engineering change recorded from a BOM line may move that line's **component** in the same request
+> (`POST /parts/{id}/change-log` with `bump`, see [Recording a change from a BOM line](#part-change-log-bom-line)).
+> Both doors go through the one writer (`part_revision_service.apply_part_revision_bump`) with the same
+> label, reuse and race rules below. Each change appends a row to the append-only `part_revisions`
+> table and writes a required audit row in the same transaction.
 >
 > **Role: Admin / Manager** (`require_role([ADMIN, MANAGER])`), unchanged. ⚠️ **Behaviour change:
 > before `139`, a Supervisor could also change the revision through `PUT /parts/{id}`.** That door
@@ -5767,6 +5772,7 @@ environment variable or deployment configuration change is needed.
 > | GET | `/part-change-log` | Company-wide log, same filters plus `part_id` and `search` (title, description or find number; `%` and `_` match literally) | Any authenticated user |
 > | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first | Any authenticated user |
 > | POST | `/part-change-log` | Record an entry. Body `{kind, part_id, description, title?, bom_item_id?, find_number?, component_part_id?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?}`. **201**; **200** with the existing entry when `request_key` replays (below) | `engineering_change`: Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session. `floor_suggestion`: any person signed in to the app, a badge-only session included |
+> | POST | `/parts/{part_id}/change-log` | Record an **engineering change** from a line of this part's BOM, optionally bumping the line's component (PR 4c, [below](#part-change-log-bom-line)). Body `{bom_item_id, description, title?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?, bump?}`. **201**; **200** on a `request_key` replay | Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session |
 > | PATCH | `/part-change-log/{entry_id}` | Edit text / links while `recorded` or `open`. Only fields sent change; `null` clears a link; an unchanged submit writes nothing. Needs `expected_version` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/respond` | Respond to a floor suggestion, optionally deciding it. Body `{expected_version, response_text, decision?}` (`under_review` / `approved` / `rejected`) | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/implemented` | Close a floor suggestion as implemented. Body `{expected_version, implemented_by_entry_id, note?}` — an engineering change on the **same part** that is not withdrawn or superseded | Admin / Manager or Engineering grant |
@@ -5789,9 +5795,9 @@ environment variable or deployment configuration change is needed.
 > component's `parts.revision` when the entry was recorded (null with no component), so the record
 > keeps naming the drawing revision the change was made against after the component moves on; an edit
 > that changes `component_part_id` re-snapshots it — and `component_part_revision_id`, the component's
-> append-only `part_revisions` row the change produced (a plain FK; set only by the BOM-row change verb
-> of PR 4c, so null on every entry the verbs above write, and cleared when an edit changes the
-> component). `source` is `app`, `import` (the workbook importer, PR 4d) or `kiosk` (a floor suggestion
+> append-only `part_revisions` row the change produced (a plain FK; set only by `POST
+> /parts/{part_id}/change-log` when it bumps the component, so null on every other entry, and cleared
+> when an edit changes the component). `source` is `app`, `import` (the workbook importer, PR 4d) or `kiosk` (a floor suggestion
 > raised from a kiosk screen, PR 5a; no shipped verb writes it yet, and the detail view reads it as
 > "from the kiosk"). None of these can be sent: the request bodies forbid unknown fields (**422**).
 >
@@ -5869,7 +5875,7 @@ environment variable or deployment configuration change is needed.
 > linked record is a separate **409**, *"…a linked record changed at the same time. Try again."*); writes one event and one required audit row
 > (`resource_type="part_change_entry"`, `resource_identifier` the `CL-` label, `extra_data.event`
 > `part_change_<event kind>`) in the same transaction, **503** and nothing saved when the audit row
-> cannot be written. None of the seven writes is an MCP tool; the three reads are
+> cannot be written. None of the eight writes (the seven above plus `POST /parts/{part_id}/change-log`) is an MCP tool; the three reads are
 > (`list_part_change_log`, `list_change_log`, `get_change_log_entry`), under the `Part Change Log` tag,
 > and none is on the AI-external allowlist, since entry text carries dimensions. See
 > `docs/RBAC_PERMISSIONS.md` → Parts and → Credential policy, and `docs/MCP.md`.
@@ -5884,8 +5890,67 @@ environment variable or deployment configuration change is needed.
 > entry's detail from any tab. The Overview shows counts of open floor suggestions and changes not yet
 > verified, and the tab badge shows their sum. Buttons follow the server's gates
 > (`frontend/src/utils/recordWriteAccess.ts`); every verb waits for the server's answer (no optimistic
-> UI). The workbook importer and the spreadsheet export come later (PR 4d); recording a change from a
-> BOM row is PR 4c.
+> UI). The workbook importer and the spreadsheet export come later (PR 4d).
+
+<a id="part-change-log-bom-line"></a>
+> **Recording a change from a BOM line (`POST /parts/{part_id}/change-log`, Unit Change Log PR 4c; no
+> migration).** Records an `engineering_change` on **this part** (the unit), at its current, unchanged
+> revision, from one line of its BOM, and can move that line's **component** — never the unit, whose
+> revision is the customer's drawing revision — to a new revision in the same transaction. Without
+> `bump` it is exactly `POST /part-change-log` for an engineering change on that line: same gates,
+> link checks, event and required audit row.
+>
+> - **The line.** `bom_item_id` must be a line of this part's live BOM — a **released** BOM included,
+>   since the line itself is not changed (**404** otherwise, and **404** for a part not live in the
+>   company). The find number and component are taken from the line; `kind`, `part_id`, `find_number`
+>   and `component_part_id` cannot be sent (unknown fields are **422**). A line with no component
+>   part, or whose component is this part, is **422**.
+> - **The document.** `document_id` must be a document of the company the caller may open (**404**)
+>   and must belong to this part, to the line's component, or to no part (**422** *"That document
+>   belongs to a different part…"*), so a third part's drawing is never recorded — or cited by a bump —
+>   as this change's.
+> - **`bump`** (optional): `{new_revision, reason, expected_current_revision, confirm_used_on_part_ids?}`.
+>   `new_revision` follows the revision door's rule (trimmed, upper-cased, 1–5 letters or digits,
+>   **422**; never the current label or one the component has had, **409**); `reason` is required and
+>   separate from the entry's description (**422** when blank). The component is row-locked live
+>   (**404** when deleted) and refused **422** when it is **customer-supplied** — the part's
+>   `customer_supplied` flag **or** this line's `sourcing = customer_supplied`, since clearing the part
+>   flag later leaves the line as it was (its revision is the customer's: record the change without a
+>   bump), **409** when its revision is no longer `expected_current_revision` (case-insensitive; a blank
+>   legacy revision reads as `A`, as the revision writer records it; *"Component … is now at revision …,
+>   not …. Refresh and retry."*), and **409** when another live assembly whose live BOM lists the component is not in
+>   `confirm_used_on_part_ids` (*"Component … is also used on …. Its revision changes for every
+>   assembly that uses it: confirm each one (confirm_used_on_part_ids) and retry."*). That is the
+>   where-used confirmation (owner decision 2026-12-10): it is re-read after the component's row lock
+>   is taken, so a usage committed after the caller looked is caught (a BOM line a concurrent request
+>   is still writing is not: adding a line does not lock the component); listing an assembly that no
+>   longer uses the component is harmless. The bump row cites the entry's `document_id` (as `source_document_id`) and `eco_id`, and
+>   the entry's `component_revision` snapshots the **new** label and `component_part_revision_id` the
+>   bump row. A concurrent bump of the same component is **409** *"This part's revision was changed by
+>   another request at the same time; nothing was saved. Reload and retry."*
+> - **Audit.** Two required rows, written last: the component's `part_revision_bump` row (as on
+>   `POST /parts/{id}/revision`, with `extra_data` also naming `part_change_entry_id`, `unit_part_id` and
+>   `bom_item_id`), then the entry's `part_change_recorded` row (with `extra_data` `part_revision_id`,
+>   `component_revision_from`, `component_revision_to`). If either cannot be saved, nothing is (**503**).
+> - **`request_key`** works as on `POST /part-change-log` and shares its key space; a replay must also
+>   match on whether a bump was asked for and to which label (**409** otherwise); the bump's reason,
+>   `expected_current_revision` and confirmation list are not compared, so a retyped reason replays
+>   the first entry and writes nothing.
+> - **Who**: Admin / Manager or the Engineering grant, never a badge-only session, never an API token —
+>   even a full token that may use `POST /parts/{id}/revision` (**403** `API_TOKEN_PART_CHANGE`). Not an
+>   MCP tool.
+>
+> **In the app**, each line of the part's BOM tab carries **Record change** for users who may record
+> (`canRecordPartChange`), released BOMs included; in the multi-level view only the part's own lines
+> carry it (a sub-assembly's lines are recorded from that sub-assembly's page). The dialog shows the
+> line, lets the user pick or upload a drawing (an upload is its own request and is re-used on retry),
+> and offers **Also move `<component>` to a new revision**: never for a customer-supplied component; with a
+> warning for a sub-assembly (the new revision does not create a new BOM); and, when other assemblies
+> use the component, only after each one is ticked in the where-used list (a where-used read that
+> failed or is still loading blocks the bump). When the server answers **409** the dialog stays open
+> and re-reads the component's revision and where-used list; a change in the list of other units
+> clears the confirmation tick, so a newly added assembly is seen before it is confirmed. A splice
+> piece is recorded on the piece only.
 
 > **Renumbering a part (`POST /parts/{id}/renumber`).** Changes the number ON THE PART. Everything
 > pointing at it follows automatically — stock, open work orders, BOM lines, POs, material ties and

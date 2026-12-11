@@ -428,6 +428,29 @@ class TestRefusals:
         # The change itself can still be recorded, without the bump.
         assert _ok(client, user_headers(people["admin"]), unit, item)["component_revision"] == "A"
 
+    def test_a_customer_supplied_line_is_never_bumped_even_when_the_part_flag_was_cleared(
+        self, client, db_session, people
+    ):
+        # The line was written customer-supplied (the part flagged); the part flag was cleared later.
+        # The line still lists the component as customer-furnished, so the server refuses the bump.
+        unit, item, component = _unit_with_line(db_session)
+        item.sourcing = "customer_supplied"
+        component.customer_supplied = False
+        db_session.commit()
+        detail = self._refused(client, db_session, people, unit, component, 422, item_id=item.id, bump=_bump())
+        assert "customer-supplied" in detail
+        assert _ok(client, user_headers(people["admin"]), unit, item)["component_part_revision_id"] is None
+
+    def test_a_blank_component_revision_reads_as_a(self, client, db_session, people):
+        # The revision writer records a blank legacy revision as previous 'A'; the CAS reads it the same way.
+        unit, item, component = _unit_with_line(db_session)
+        component.revision = ""
+        db_session.commit()
+        body = _ok(client, user_headers(people["admin"]), unit, item, bump=_bump(expected="A", new_revision="B"))
+        assert body["component_revision"] == "B"
+        bump_row = [row for row in _history(db_session, component.id) if row.revision == "B"][0]
+        assert bump_row.previous_revision == "A"
+
     def test_a_stale_expected_revision_is_409(self, client, db_session, people):
         unit, item, component = _unit_with_line(db_session)
         detail = self._refused(

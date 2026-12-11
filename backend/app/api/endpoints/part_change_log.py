@@ -52,7 +52,10 @@ def _is_request_key_collision(exc: IntegrityError) -> bool:
 def _is_part_revision_collision(exc: IntegrityError) -> bool:
     """``uq_part_revisions_company_part_revision``: two bumps of one part met (Postgres names it, SQLite its columns)."""
     text = str(getattr(exc, "orig", exc))
-    return "uq_part_revisions_company_part_revision" in text or "part_revisions.company_id" in text
+    return (
+        "uq_part_revisions_company_part_revision" in text
+        or "part_revisions.company_id, part_revisions.part_id, part_revisions.revision" in text
+    )
 
 
 def _commit(

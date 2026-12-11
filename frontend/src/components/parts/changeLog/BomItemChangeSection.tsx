@@ -89,6 +89,7 @@ export function useBomItemChange({
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [whereUsedReload, setWhereUsedReload] = useState(0);
+  const [componentReload, setComponentReload] = useState(0);
 
   // A fresh open (or another line) starts blank.
   useEffect(() => {
@@ -120,6 +121,14 @@ export function useBomItemChange({
       .getPart(componentId)
       .then(data => !cancelled && setComponent(data))
       .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [active, componentId, componentReload]);
+
+  useEffect(() => {
+    if (!active || !componentId) return;
+    let cancelled = false;
     const unitEcos = api.getECOs({ part_id: unitPartId });
     const componentEcos = api.getECOs({ part_id: componentId });
     Promise.allSettled([unitEcos, componentEcos]).then(results => {
@@ -175,7 +184,8 @@ export function useBomItemChange({
     if (active) void loadDocuments();
   }, [active, loadDocuments]);
 
-  const currentRevision = component?.revision ?? item?.component_part?.revision ?? '';
+  // A blank legacy revision reads as 'A' -- what the server's CAS and the revision writer both use.
+  const currentRevision = (component?.revision ?? item?.component_part?.revision ?? '').trim() || 'A';
   const customerSupplied = item?.sourcing === 'customer_supplied' || component?.customer_supplied === true;
   const isSubAssembly = item?.component_part?.has_bom === true;
   const canBump = !customerSupplied && !!item && item.component_part_id !== unitPartId;
@@ -188,6 +198,19 @@ export function useBomItemChange({
     });
     return Array.from(seen.values());
   }, [whereUsed, unitPartId]);
+
+  // A confirmation covers exactly the units the user saw: a reload that changes the set clears it,
+  // so an assembly that started using the component since cannot ride on an earlier tick.
+  const otherUnitsKey = otherUnits.map(row => row.parent_part_id).join(',');
+  useEffect(() => {
+    setSharedConfirmed(false);
+  }, [otherUnitsKey]);
+
+  /** After the server refuses the bump (409: stale revision or an unconfirmed unit), re-read both. */
+  const refreshAfterConflict = useCallback(() => {
+    setComponentReload(n => n + 1);
+    setWhereUsedReload(n => n + 1);
+  }, []);
 
   const toggleBump = (next: boolean) => {
     setBump(next);
@@ -204,7 +227,6 @@ export function useBomItemChange({
     if (!canBump) bumpBlocker = 'This component cannot be moved to a new revision here.';
     else if (whereUsedError) bumpBlocker = 'Where-used could not be loaded; the bump needs it confirmed.';
     else if (whereUsed === null) bumpBlocker = 'Loading where-used…';
-    else if (!currentRevision.trim()) bumpBlocker = "The component's current revision is not known.";
     else if (!PART_REVISION_LABEL.test(trimmedRevision)) bumpBlocker = 'New revision: 1-5 letters or digits.';
     else if (trimmedRevision.toUpperCase() === currentRevision.trim().toUpperCase())
       bumpBlocker = 'The new revision must differ from the current one.';
@@ -249,6 +271,7 @@ export function useBomItemChange({
     whereUsed,
     whereUsedError,
     retryWhereUsed: () => setWhereUsedReload(n => n + 1),
+    refreshAfterConflict,
     otherUnits,
     documents,
     documentsError,

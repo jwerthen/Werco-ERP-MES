@@ -59,7 +59,7 @@ from sqlalchemy.orm import Session
 from app.core.credentials import API_TOKEN_PART_CHANGE, is_api_token_credential, is_interactive_person
 from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem
+from app.models.bom import BOM, BOMItem, BOMSourcing
 from app.models.document import Document
 from app.models.engineering_change import EngineeringChangeOrder
 from app.models.laser_nest import LaserNest, LaserNestPackage
@@ -887,14 +887,18 @@ def _assert_where_used_confirmed(
 ) -> None:
     """Owner decision 2026-12-10: a shared component is bumped only after a where-used confirmation (409).
 
-    Every other assembly using it must be in ``confirmed``. Checked under the component's row lock,
-    so a usage added after the caller looked is caught; an id the caller listed that no longer uses
-    the component is ignored (confirming more than needed is harmless).
+    Every other assembly using it must be in ``confirmed``. Read after the component's row lock is
+    taken, so a usage COMMITTED after the caller looked is caught. It is not serialized against a BOM
+    line still being written: adding a BOM line does not lock the component's part row, so a line a
+    concurrent transaction commits after this read is not seen (accepted -- the bump's own audit row
+    and ``part_revisions`` history still record it). An id the caller listed that no longer uses the
+    component is ignored (confirming more than needed is harmless).
     """
+    confirmed_ids = set(confirmed)
     missing = [
         other
         for other in assemblies_using_component(db, company_id, component.id, excluding=unit_id)
-        if other.id not in set(confirmed)
+        if other.id not in confirmed_ids
     ]
     if missing:
         names = ", ".join(other.part_number for other in missing)
@@ -932,7 +936,8 @@ def record_bom_change(
     4. the unit is read live (404) and every link resolved (404 / 422); the line must be on the
        unit's live BOM (404); its component must not be the unit (422); a linked document must be
        the unit's, the component's or no part's (422);
-    5. with a bump: the component is row-locked live (404), refused when customer-supplied (422) or
+    5. with a bump: the component is row-locked live (404), refused when customer-supplied -- the part
+       flag or the line's ``sourcing`` (422) -- or
        when its revision is not ``expected_current_revision`` (409) or when another assembly using
        it was not confirmed (409); then the bump is written and flushed, citing the entry's
        document and ECO;
@@ -967,7 +972,15 @@ def record_bom_change(
     component: Optional[Part] = None
     if payload.bump is not None:
         component = lock_live_part_or_404(db, company_id, component_id)
-        if component.customer_supplied:
+        # Either half says "customer-furnished": the part flag, or this assembly's own line. The two
+        # agree when a line is written, but clearing the part flag later leaves the line as it was.
+        line_sourcing = (
+            tenant_query(db, BOMItem, company_id)
+            .filter(BOMItem.id == prepared.values.get("bom_item_id"))
+            .with_entities(BOMItem.sourcing)
+            .scalar()
+        )
+        if component.customer_supplied or line_sourcing == BOMSourcing.CUSTOMER_SUPPLIED.value:
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -975,12 +988,13 @@ def record_bom_change(
                     "is not changed here. Record the change without a revision bump."
                 ),
             )
-        current = (component.revision or "").strip()
+        # A blank legacy revision reads as 'A', exactly as the revision writer records it as previous.
+        current = (component.revision or "").strip() or "A"
         if current.upper() != payload.bump.expected_current_revision.strip().upper():
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"Component {component.part_number} is now at revision {current or '(none)'}, not "
+                    f"Component {component.part_number} is now at revision {current}, not "
                     f"{payload.bump.expected_current_revision.strip()}. Refresh and retry."
                 ),
             )
