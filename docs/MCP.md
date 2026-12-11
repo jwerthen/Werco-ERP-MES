@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **816 tools** — 16 hand-written *convenience* tools plus
-**800 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **818 tools** — 16 hand-written *convenience* tools plus
+**802 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -314,6 +314,15 @@ and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
 export is not on the AI-external allowlist. Laser nest parts (migration 143) add one generated
 tool, `match_laser_nest_parts` (`POST /laser-nests/parts/match`, a pure read of the nest parts
 matcher, so it is in no read-only or AI-external listing): **800** generated.
+
+**Re-checked again on 2026-12-11 after the laser nest parts reads** (PR 6b, no migration): two reads
+were added as tools — `get_part_nests` (`GET /parts/{part_id}/nests`, the laser nests that cut a
+part: live parts-table links, then ledger history) and `list_unmatched_laser_nest_parts`
+(`GET /laser-nests/parts/unmatched`, the planner worklist; Admin / Manager / Supervisor). No
+existing name shifted: 16 convenience + **802** generated, 17 shadowed, two more than the 800 above.
+Both are reads, so the read-only catalog is 8 convenience + **328** generated. Neither is on the
+AI-external allowlist (the rows carry PDF reference text and quantities). Change-log entry reads
+(`list_part_change_log`, `list_change_log`, `get_change_log_entry`) now carry `laser_nest_link`.
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.

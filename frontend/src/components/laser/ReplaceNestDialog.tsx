@@ -66,6 +66,13 @@ import {
   type LaserNestReplaceFormData,
   type LaserNestReplaceFormInput,
 } from '../../validation/laserNestReplace';
+import {
+  diffNestParts,
+  nestPartsDiffIsEmpty,
+  nestPartsDiffLineText,
+  type NestPartsDiffLine,
+} from '../../utils/nestPartsDiff';
+import type { NestPartsTablePreview } from '../../types/nestParts';
 import type {
   LaserNestReplaceResult,
   LaserNestRevision,
@@ -78,6 +85,11 @@ export interface ReplaceNestCurrent extends NestFieldValues {
   revision?: string | null;
   has_document?: boolean;
   document_file_name?: string | null;
+  /**
+   * The nest's current parts lines, when the caller already has them (e.g. a template's stored
+   * plan). A work-order nest's are read by the dialog itself. Absent = unknown.
+   */
+  parts?: NestPartsDiffLine[] | null;
 }
 
 export type ReplaceNestTarget =
@@ -175,6 +187,10 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
   const [reloading, setReloading] = useState(false);
   const [pending, setPending] = useState(false);
   const extractRequestRef = useRef(0);
+  // PR 6b parts diff: the new PDF's parts table (null until read / when none came back) and the
+  // nest's current parts lines (null = unknown: no diff is claimed, only the new list is shown).
+  const [newPartsTable, setNewPartsTable] = useState<NestPartsTablePreview | null>(null);
+  const [currentParts, setCurrentParts] = useState<NestPartsDiffLine[] | null>(null);
   /** Fields the planner typed into since the dialog opened on this nest. */
   const typedRef = useRef<Set<NestReplaceField>>(new Set());
   /** The Current values the New column was last based on (for the reload re-base). */
@@ -225,8 +241,38 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
     setSubmitError(null);
     setStaleTemplate(false);
     setPending(false);
+    setNewPartsTable(null);
+    setCurrentParts(current.parts ?? null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, [targetKey, reset]);
+
+  // A work-order nest's current parts, read once per nest. Degradable: on any failure the dialog
+  // shows the new PDF's parts without claiming a difference.
+  const workOrderNestId = target?.kind === 'work_order' ? target.laserNestId : null;
+  useEffect(() => {
+    if (workOrderNestId == null) return;
+    let cancelled = false;
+    api
+      .getLaserNestParts(workOrderNestId)
+      .then(rows => {
+        if (cancelled) return;
+        setCurrentParts(
+          rows.map(row => ({
+            find_number: row.find_number ?? null,
+            reference: row.reference_raw ?? null,
+            label: row.part_number ?? null,
+            sheet_qty: row.sheet_qty ?? null,
+            total_qty: row.total_qty ?? null,
+          }))
+        );
+      })
+      .catch(() => {
+        // Keep whatever the caller supplied (or unknown).
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workOrderNestId]);
 
   // A reload that hands the SAME nest fresher Current values re-bases every field the
   // planner left alone (not typed, still equal to the old Current) onto the new value,
@@ -280,6 +326,19 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
   );
 
   const currentRevision = nestRevisionLabel(current?.revision);
+
+  const newPartLines: NestPartsDiffLine[] | null = newPartsTable
+    ? newPartsTable.rows.map(row => ({
+        find_number: row.find_number ?? null,
+        reference: row.reference_raw,
+        label: row.part_number ?? null,
+        sheet_qty: row.sheet_qty,
+        total_qty: row.total_qty,
+      }))
+    : null;
+  const partsDiff = newPartLines && currentParts ? diffNestParts(currentParts, newPartLines) : null;
+  const partsChanged = partsDiff !== null && !nestPartsDiffIsEmpty(partsDiff);
+  const reasonCode = formValues.reason_code;
   const partlyCutKnown =
     target?.kind === 'work_order' && (target.completedRuns > 0 || target.operationStatus === 'in_progress');
   const ackRequired = target?.kind === 'work_order' && (partlyCutKnown || serverRequiresAck);
@@ -296,6 +355,7 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
     extractRequestRef.current = request;
     setExtractionNote(null);
     setFileError(null);
+    setNewPartsTable(null);
     if (!chosen) {
       setFile(null);
       setExtracting(false);
@@ -333,6 +393,7 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
         setValue(field, value, { shouldDirty: true, shouldValidate: false });
       }
       if (extraction.warning) setExtractionNote(extraction.warning);
+      setNewPartsTable(extraction.parts_table ?? null);
     } catch {
       if (request !== extractRequestRef.current) return;
       setExtractionNote(
@@ -583,6 +644,66 @@ export default function ReplaceNestDialog({ target, onClose, onReplaced, onReloa
               <p data-testid="replace-nest-extraction-note" className="text-xs text-fd-amber">
                 {extractionNote}
               </p>
+            )}
+
+            {newPartsTable && (
+              <section
+                aria-labelledby={`${fieldIdBase}-parts-title`}
+                data-testid="replace-nest-parts"
+                className="rounded-sm border border-fd-line px-3 py-2"
+              >
+                <h4 id={`${fieldIdBase}-parts-title`} className="text-xs font-semibold uppercase tracking-wide text-fd-mute">
+                  Parts
+                </h4>
+                {newPartLines && newPartLines.length === 0 ? (
+                  <p className="mt-1 text-xs text-fd-mute">
+                    {newPartsTable.text_found
+                      ? 'No parts table was found in the new PDF.'
+                      : 'The new PDF has no text layer, so its parts table cannot be read.'}
+                  </p>
+                ) : partsDiff === null ? (
+                  <p className="mt-1 text-xs text-fd-mute" data-testid="replace-nest-parts-new-only">
+                    The new PDF lists {newPartLines?.length ?? 0} {newPartLines?.length === 1 ? 'part' : 'parts'}. The
+                    nest&apos;s current parts could not be read, so no difference is shown.
+                  </p>
+                ) : !partsChanged ? (
+                  <p className="mt-1 text-xs text-fd-mute" data-testid="replace-nest-parts-same">
+                    Same parts and quantities as the current nest.
+                  </p>
+                ) : (
+                  <ul className="mt-1 space-y-0.5 text-xs" data-testid="replace-nest-parts-diff">
+                    {partsDiff.added.map(line => (
+                      <li key={`a-${nestPartsDiffLineText(line)}`} className="text-fd-green">
+                        Added {nestPartsDiffLineText(line)}
+                        {line.sheet_qty != null ? ` · ${line.sheet_qty} this nest` : ''}
+                      </li>
+                    ))}
+                    {partsDiff.removed.map(line => (
+                      <li key={`r-${nestPartsDiffLineText(line)}`} className="text-fd-red">
+                        Removed {nestPartsDiffLineText(line)}
+                      </li>
+                    ))}
+                    {partsDiff.changed.map(change => (
+                      <li key={`c-${change.key}`} className="text-fd-amber">
+                        Qty changed {nestPartsDiffLineText(change.after)}: {change.before.sheet_qty ?? '—'} →{' '}
+                        {change.after.sheet_qty ?? '—'} this nest
+                        {(change.before.total_qty ?? null) !== (change.after.total_qty ?? null)
+                          ? `, job total ${change.before.total_qty ?? '—'} → ${change.after.total_qty ?? '—'}`
+                          : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {partsChanged && reasonCode !== 'part_change' && (
+                  <p className="mt-1 text-xs text-fd-amber" data-testid="replace-nest-parts-reason-hint">
+                    The parts changed — the reason &ldquo;Parts added/removed&rdquo; may fit better.
+                  </p>
+                )}
+                <p className="mt-1 text-[11px] text-fd-faint">
+                  Replacing clears the nest&apos;s part links and proposes them again from the new PDF; confirmed links
+                  stay on the nest&apos;s record.
+                </p>
+              </section>
             )}
 
             <div className="grid gap-4 sm:grid-cols-3">

@@ -6,11 +6,13 @@ decisions per row (``LaserNestImportPartDecision``): the row data itself is re-r
 on the server, never taken from the request.
 """
 
-from typing import List, Optional
+from datetime import datetime
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
 from app.models.laser_nest_part import FIND_NUMBER_MAX, REFERENCE_MAX
+from app.schemas.base import UTCModel
 from app.services.laser_nest_parts_table import MAX_ROWS
 
 MAX_UNITS = 9_999
@@ -157,8 +159,136 @@ class NestPartsMatchResponse(BaseModel):
     quantity_warnings: List[str] = Field(default_factory=list)
 
 
+# --------------------------------------------------------------------------- #
+# PR 6b reads: a part's Nests tab, the unmatched worklist, the floor line.
+# --------------------------------------------------------------------------- #
+PartNestEntrySource = Literal["live", "record"]
+UnmatchedNestPartStatus = Literal["unmatched", "proposed"]
+
+
+class PartNestEntry(UTCModel):
+    """One nest that cuts (or cut) the part.
+
+    ``source`` ``live`` is a current ``laser_nest_parts`` row on a live nest of a live work order
+    (``status`` proposed or confirmed); ``record`` is the newest ledger record for a nest with no
+    such live row -- the nest was re-imported, replaced without this part, deleted, or its work
+    order hard-deleted (``event`` says which). ``nest_exists`` is false when the nest is no longer
+    live. A PDF the caller may not open is reported as no PDF: ``document_id`` and
+    ``reference_raw`` null, ``has_document`` false.
+    """
+
+    source: PartNestEntrySource
+    laser_nest_id: Optional[int] = None
+    nest_exists: bool
+    nest_label: str
+    nest_name: Optional[str] = None
+    cnc_number: Optional[str] = None
+    revision: Optional[str] = None
+    status: Optional[str] = Field(None, description="live rows: proposed / confirmed")
+    event: Optional[str] = Field(
+        None, description="record rows: confirmed / replaced / superseded_by_import / work_order_deleted"
+    )
+    match_source: Optional[str] = None
+    row_index: Optional[int] = None
+    find_number: Optional[str] = None
+    reference_raw: Optional[str] = None
+    sheet_qty: Optional[int] = Field(None, description="Pieces this program makes across all its runs (not per sheet)")
+    qty_per_run: Optional[int] = Field(None, description="sheet_qty / runs when it divides exactly (live rows only)")
+    total_qty: Optional[int] = Field(None, description="The whole job's pieces, repeated on every nest of the job")
+    missing_qty: Optional[int] = None
+    planned_runs: Optional[int] = None
+    completed_runs: Optional[float] = None
+    work_order_id: Optional[int] = None
+    work_order_number: Optional[str] = None
+    work_order_status: Optional[str] = None
+    unit_number: Optional[str] = None
+    unit_part_id: Optional[int] = None
+    unit_part_number: Optional[str] = None
+    document_id: Optional[int] = None
+    has_document: bool = False
+    confirmed_by: Optional[int] = None
+    confirmed_by_name: Optional[str] = None
+    confirmed_at: Optional[datetime] = None
+    recorded_at: Optional[datetime] = Field(None, description="record rows: when the ledger row was written")
+
+
+class PartNestListResponse(UTCModel):
+    items: List[PartNestEntry]
+    total: int
+    live_count: int
+    record_count: int
+
+
+class UnmatchedNestPartRow(UTCModel):
+    """One parts-table row a planner still has to decide (``status`` unmatched or proposed).
+
+    ``reason`` / ``candidates`` are the matcher re-run on the unit's LIVE BOM at read time
+    (advisory, nothing written); ``version`` is the row's optimistic-lock value.
+    """
+
+    id: int
+    laser_nest_id: int
+    row_index: int
+    status: str
+    match_source: str
+    version: int
+    nest_label: str
+    nest_name: Optional[str] = None
+    cnc_number: Optional[str] = None
+    revision: Optional[str] = None
+    work_order_id: int
+    work_order_number: str
+    work_order_status: Optional[str] = None
+    parent_work_order_id: Optional[int] = None
+    unit_number: Optional[str] = None
+    unit_part_id: Optional[int] = None
+    unit_part_number: Optional[str] = None
+    unit_part_name: Optional[str] = None
+    find_number: Optional[str] = None
+    flags: List[str] = Field(default_factory=list)
+    reference_raw: Optional[str] = Field(None, description="Null when the caller may not open the nest PDF")
+    sheet_qty: Optional[int] = None
+    total_qty: Optional[int] = None
+    missing_qty: Optional[int] = None
+    runs_at_parse: Optional[int] = None
+    part_id: Optional[int] = None
+    part_number: Optional[str] = None
+    part_name: Optional[str] = None
+    reason: Optional[str] = None
+    candidates: List[NestPartCandidate] = Field(default_factory=list)
+    has_document: bool = False
+    created_at: Optional[datetime] = None
+
+
+class UnmatchedNestPartListResponse(UTCModel):
+    items: List[UnmatchedNestPartRow]
+    total: int
+    limit: int
+    offset: int
+    # The unit BOM lines a picker offers, once per unit on the page (keyed by unit part id as a string).
+    unit_lines: Dict[str, List[NestPartCandidate]] = Field(default_factory=dict)
+
+
+class FloorNestPartLine(BaseModel):
+    """One CONFIRMED parts line on a floor (kiosk / crew station) nest payload. Controlled part
+    identity and quantities only -- never the raw PDF reference text."""
+
+    find_number: Optional[str] = None
+    part_id: int
+    part_number: str
+    part_name: Optional[str] = None
+    sheet_qty: Optional[int] = None
+    qty_per_run: Optional[int] = None
+    total_qty: Optional[int] = None
+
+
 __all__ = [
     "FIND_NUMBER_MAX",
+    "FloorNestPartLine",
+    "PartNestEntry",
+    "PartNestListResponse",
+    "UnmatchedNestPartListResponse",
+    "UnmatchedNestPartRow",
     "LaserNestImportPartDecision",
     "MAX_UNITS",
     "NestPartCandidate",

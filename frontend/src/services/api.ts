@@ -18,6 +18,15 @@ import type {
   ChangeLogImportResponse,
 } from '../types/partChangeImport';
 import type { LowStockAlert } from '../types/lowStock';
+import type {
+  LaserNestPartRow,
+  LaserNestPartUpdate,
+  NestPartsMatchRequest,
+  NestPartsMatchResponse,
+  PartNestList,
+  UnmatchedNestPartListParams,
+  UnmatchedNestPartListResponse,
+} from '../types/nestParts';
 import type { UserDepartments } from '../types/userDepartments';
 import type {
   CustomReportRequest,
@@ -2180,6 +2189,48 @@ class ApiService {
   /** The untied-nest worklist: open nests, plus nests completed in the window. */
   async getUntiedLaserNests(params: UntiedNestListParams = {}): Promise<UntiedNestListResponse> {
     const response = await this.api.get<UntiedNestListResponse>('/laser-nests/untied', { params });
+    return response.data;
+  }
+
+  // --- Laser nest parts (PR 6) -------------------------------------------------
+  // `laser_nest_parts` is THE nest <-> part link. Matching is a planner's judgment, so every write
+  // here is server-gated (required audit; any API token is refused 403) and the UI stays
+  // non-optimistic: it shows only what the server returns and re-reads after a success.
+
+  /** Re-run the parts matcher for a picked unit / typed unit count. A pure read: nothing is written. */
+  async matchLaserNestParts(payload: NestPartsMatchRequest): Promise<NestPartsMatchResponse> {
+    const response = await this.api.post<NestPartsMatchResponse>('/laser-nests/parts/match', payload);
+    return response.data;
+  }
+
+  /** Office worklist: stored nest parts with no confirmed part (Admin/Manager/Supervisor). Pure read. */
+  async getUnmatchedNestParts(params: UnmatchedNestPartListParams = {}): Promise<UnmatchedNestPartListResponse> {
+    const response = await this.api.get<UnmatchedNestPartListResponse>('/laser-nests/parts/unmatched', { params });
+    return response.data;
+  }
+
+  /** One live nest's parts rows (office read). */
+  async getLaserNestParts(laserNestId: number): Promise<LaserNestPartRow[]> {
+    const response = await this.api.get<LaserNestPartRow[] | { items: LaserNestPartRow[] }>(
+      `/laser-nests/${laserNestId}/parts`
+    );
+    const data = response.data;
+    return Array.isArray(data) ? data : (data?.items ?? []);
+  }
+
+  /** Assign, confirm or clear one nest parts row (version-guarded; 409 when stale). */
+  async updateLaserNestPart(nestPartId: number, payload: LaserNestPartUpdate): Promise<LaserNestPartRow> {
+    const response = await this.api.put<LaserNestPartRow>(`/laser-nest-parts/${nestPartId}`, payload);
+    this.invalidateCache('/laser-nests');
+    this.invalidateCache('/laser-nest-parts');
+    this.invalidateCache('/parts');
+    return response.data;
+  }
+
+  /** The nests that cut a part: live links plus the ledger of confirmed links whose nest is gone. */
+  async getPartNests(partId: number, params: { limit?: number; offset?: number } = {}): Promise<PartNestList> {
+    // Readable by anyone who can open the part; a PDF the caller may not open is reported as none.
+    const response = await this.api.get<PartNestList>(`/parts/${partId}/nests`, { params });
     return response.data;
   }
 

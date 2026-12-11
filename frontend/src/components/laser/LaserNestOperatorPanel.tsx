@@ -73,6 +73,32 @@ export default function LaserNestOperatorPanel({
         </div>
       )}
 
+      {/* The parts this program cuts (PR 6, owner decision Q1): CONFIRMED lines only, the controlled
+          part number / name plus quantities. The server never sends the raw PDF reference text or an
+          unmatched line to a floor screen, and sends none at all when this viewer may not open the
+          nest PDF — so nothing here filters; an empty or absent list renders nothing. */}
+      {nest.parts && nest.parts.length > 0 && (
+        <ul
+          data-testid="laser-nest-operator-parts"
+          aria-label="Parts cut by this nest"
+          className={`mt-2 space-y-0.5 border-t border-fd-red/20 pt-1.5 ${kiosk ? 'text-base' : 'text-xs'}`}
+        >
+          {nest.parts.map((line) => (
+            <li key={`${line.part_id}-${line.find_number ?? ''}`} className="flex flex-wrap items-baseline gap-x-2">
+              {line.find_number && (
+                <span className="font-mono text-fd-faint">#{line.find_number}</span>
+              )}
+              <span className="font-mono font-semibold text-fd-ink">{line.part_number}</span>
+              {line.part_name && <span className="min-w-0 truncate text-fd-mute">{line.part_name}</span>}
+              <span className="ml-auto font-mono tabular-nums text-fd-body">
+                {line.qty_per_run != null ? `×${line.qty_per_run}/sheet` : line.sheet_qty != null ? `×${line.sheet_qty}` : ''}
+                {line.total_qty != null && <span className="text-fd-faint"> · {line.total_qty} job total</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
       {canPreview && (
         <button
           type="button"

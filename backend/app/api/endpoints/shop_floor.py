@@ -53,6 +53,7 @@ from app.models.audit_log import AuditLog
 from app.models.document import Document, DocumentType
 from app.models.kiosk_station import KioskStation
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import LaserNestPart
 from app.models.scrap_reason import ScrapReasonCode
 from app.models.spc import SPCCharacteristic
 from app.models.time_entry import TimeEntry, TimeEntrySource, TimeEntryType
@@ -159,6 +160,7 @@ from app.services.labor_review_service import (
     LABOR_REVIEW_ROLES,
     SET_CLOCK_OUT_ROLES,
 )
+from app.services.laser_nest_parts_read_service import floor_nest_part_lines
 from app.services.laser_nest_service import active_laser_nest, sync_laser_nest_from_operation
 from app.services.material_tie_view import MaterialTieView, tie_views_for_operations
 from app.services.operation_action_gates import (
@@ -747,6 +749,11 @@ def _laser_nest_payload(operation: WorkOrderOperation, viewer: Optional[User]) -
         "document_id": nest.document_id if document_visible else None,
         "has_document": document_visible,
         "document_file_name": nest.document.file_name if document_visible else None,
+        # PR 6b (owner decision Q1, 2026-12-10): the parts this program cuts -- CONFIRMED links
+        # only, controlled part number / name and the printed quantities, never the raw PDF
+        # reference text, and only when this viewer may open the nest PDF they were read from
+        # (``document_visible`` above). [] otherwise. See KIOSK.md -> "Nest parts lines".
+        "parts": floor_nest_part_lines(nest, document_visible),
     }
 
 
@@ -1598,6 +1605,7 @@ def get_operation_documents(
         .options(
             joinedload(WorkOrderOperation.work_order).joinedload(WorkOrder.part),
             joinedload(WorkOrderOperation.laser_nest).joinedload(LaserNest.document),
+            joinedload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         )
         .filter(
             WorkOrderOperation.id == operation_id,
@@ -3146,6 +3154,7 @@ def get_work_center_queue(
         # Eager-load the nest + its reference PDF so _laser_nest_payload below
         # doesn't issue per-row SELECTs (N+1) for each queued laser operation.
         joinedload(WorkOrderOperation.laser_nest).joinedload(LaserNest.document),
+        joinedload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         # The component part, for the LIVE component_part_number on the job card.
         # Without this every card on every station poll issues its own SELECT.
         joinedload(WorkOrderOperation.component_part),
@@ -4279,6 +4288,7 @@ def get_all_operations(
             .selectinload(WorkOrderOperation.laser_nest),
             joinedload(WorkOrderOperation.work_center),
             selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document),
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         )
         # Onclause pinned -- two FK paths to work_orders since migration 080.
         .join(WorkOrder, WorkOrderOperation.work_order_id == WorkOrder.id)
@@ -5680,6 +5690,7 @@ def get_operation_details(
             joinedload(WorkOrderOperation.work_order).joinedload(WorkOrder.part),
             joinedload(WorkOrderOperation.work_center),
             selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document),
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         )
         .filter(
             WorkOrderOperation.id == operation_id,
@@ -5697,7 +5708,10 @@ def get_operation_details(
     # Get all operations for this work order
     all_ops = (
         db.query(WorkOrderOperation)
-        .options(selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document))
+        .options(
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document),
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
+        )
         .filter(
             WorkOrderOperation.work_order_id == wo.id,
             WorkOrderOperation.company_id == company_id,

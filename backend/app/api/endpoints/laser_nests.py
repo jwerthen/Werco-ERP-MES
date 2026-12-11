@@ -35,7 +35,12 @@ from app.models.document import Document
 from app.models.laser_nest import LaserNest
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder
-from app.schemas.laser_nest_part import NestPartsMatchRequest, NestPartsMatchResponse
+from app.schemas.laser_nest_part import (
+    NestPartsMatchRequest,
+    NestPartsMatchResponse,
+    UnmatchedNestPartListResponse,
+    UnmatchedNestPartStatus,
+)
 from app.schemas.laser_nest_revision import (
     LaserNestReplaceResponse,
     LaserNestReplaceValues,
@@ -61,6 +66,7 @@ from app.services.document_access import can_view_document, visible_document_or_
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
 from app.services.laser_nest_parts_matcher import NestMatchInput, match_nests
 from app.services.laser_nest_parts_matcher import resolve_unit as resolve_nest_unit
+from app.services.laser_nest_parts_read_service import UnmatchedNestPartFilters, list_unmatched_nest_parts
 from app.services.laser_nest_parts_service import UNIT_NOT_FOUND_DETAIL as NEST_UNIT_NOT_FOUND_DETAIL
 from app.services.laser_nest_parts_service import merge_matches as merge_nest_matches
 from app.services.laser_nest_parts_service import rows_from_dicts as nest_rows_from_dicts
@@ -541,6 +547,49 @@ def match_laser_nest_parts(
             }
         )
     return {"nests": nests, "quantity_warnings": result["quantity_warnings"]}
+
+
+@router.get("/parts/unmatched", response_model=UnmatchedNestPartListResponse)
+def list_unmatched_laser_nest_parts(
+    status: UnmatchedNestPartStatus = Query(
+        "unmatched", description="'unmatched' (no part yet) or 'proposed' (a suggestion nobody has confirmed)"
+    ),
+    work_order_id: Optional[int] = Query(
+        None, ge=1, description="Only this laser job's nests, or the nests of this assembly job's laser children"
+    ),
+    unit_part_id: Optional[int] = Query(None, ge=1, description="Only rows read against this unit (assembly) part"),
+    laser_nest_id: Optional[int] = Query(None, ge=1, description="Only this nest's rows"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_UNTIED_NEST_READ_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Laser nest parts-table rows a planner still has to decide: the unmatched-parts worklist.
+
+    Rows on live nests of live work orders whose ``status`` is ``unmatched`` (the default) or
+    ``proposed``, ordered by work order, nest and row. Each row carries what the PDF printed
+    (find number, flags, Sheet / Total / Missing), the unit it was read against, and the matcher
+    re-run on that unit's live BOM: ``reason`` (why nothing was proposed) and ``candidates`` (the
+    lines it would offer, never a pick). ``unit_lines`` lists each unit's BOM lines once, for a
+    picker. Only an exact, unique find number is ever proposed; nothing is matched by part number
+    or description. The raw reference text is null when you may not open the nest PDF.
+
+    Admin / Manager / Supervisor. Pure read: writes no link, ledger row, audit row or event.
+    """
+    return list_unmatched_nest_parts(
+        db,
+        company_id,
+        current_user,
+        UnmatchedNestPartFilters(
+            status=status,
+            work_order_id=work_order_id,
+            unit_part_id=unit_part_id,
+            laser_nest_id=laser_nest_id,
+            limit=limit,
+            offset=offset,
+        ),
+    )
 
 
 @router.patch("/{laser_nest_id}", response_model=LaserNestManualResponse)
