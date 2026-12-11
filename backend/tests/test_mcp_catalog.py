@@ -238,6 +238,10 @@ class TestMembership:
             ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
             ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
             ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
+            # The change-log workbook import (PR 4d): creates unit parts / BOM lines and attributes
+            # entries to people -- Admin / Manager only.
+            ("POST", "/api/v1/part-change-log/import/preview"),
+            ("POST", "/api/v1/part-change-log/import/commit"),
         }
         assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)

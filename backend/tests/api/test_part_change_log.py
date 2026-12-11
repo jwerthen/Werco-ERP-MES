@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.core.credentials import API_TOKEN_PART_CHANGE
 from app.main import app
-from app.mcp.catalog import EXCLUDED_OPERATIONS, PART_CHANGE_JUDGMENT_OPERATIONS
+from app.mcp.catalog import EXCLUDED_OPERATIONS, PART_CHANGE_IMPORT_OPERATIONS, PART_CHANGE_JUDGMENT_OPERATIONS
 from app.models.audit_log import AuditLog
 from app.models.bom import BOM, BOMItem
 from app.models.document import Document, DocumentType
@@ -1037,7 +1037,9 @@ class TestApiTokensAndMcp:
             for method in item
             if method.upper() != "GET"
         }
-        assert writers == set(PART_CHANGE_JUDGMENT_OPERATIONS)
+        # The workbook import routes (PR 4d) are refused to tokens and excluded in their own set,
+        # pinned in tests/api/test_part_change_log_import.py.
+        assert writers == set(PART_CHANGE_JUDGMENT_OPERATIONS) | set(PART_CHANGE_IMPORT_OPERATIONS)
         assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert set(_writer_calls(1, 1)) == set(PART_CHANGE_JUDGMENT_OPERATIONS)
 

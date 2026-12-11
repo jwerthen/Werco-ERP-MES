@@ -20,7 +20,14 @@ jest.mock('../../services/api', () => ({
     getPartRevisions: jest.fn(),
     getWorkOrders: jest.fn(),
     createPartChangeEntry: jest.fn(),
+    exportPartChangeLog: jest.fn(),
+    getCustomerNames: jest.fn(),
   },
+}));
+
+jest.mock('../imports/RecoverableImport', () => ({
+  __esModule: true,
+  saveImportDownload: jest.fn(),
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
@@ -179,5 +186,67 @@ describe('PartChangeLogTab', () => {
     fireEvent.change(screen.getByRole('textbox', { name: /^what should change/i }), { target: { value: 'Bend' } });
     fireEvent.click(screen.getByRole('button', { name: /send suggestion/i }));
     await waitFor(() => expect(onOpenEntry).toHaveBeenCalledWith(44));
+  });
+
+  describe('workbook export and import (PR 4d)', () => {
+    const exportButton = () => screen.queryByRole('button', { name: /export sheet/i });
+    const importButton = () => screen.queryByRole('button', { name: /import workbook/i });
+
+    it.each([
+      ['admin', false, true, true],
+      ['manager', false, true, true],
+      ['quality', false, true, false],
+      ['operator', true, true, false],
+      ['supervisor', false, false, false],
+      ['operator', false, false, false],
+      ['viewer', false, false, false],
+    ] as const)('%s (grant %s): export %s, import %s', async (role, grant, canExport, canImport) => {
+      renderTab(makeUser({ role, engineering_authorized: grant }));
+      await screen.findByText('Widen slot on item 7-1');
+      expect(!!exportButton()).toBe(canExport);
+      expect(!!importButton()).toBe(canImport);
+    });
+
+    it('the Engineering grant never opens the import (it creates parts)', async () => {
+      renderTab(makeUser({ role: 'supervisor', engineering_authorized: true }));
+      await screen.findByText('Widen slot on item 7-1');
+      expect(exportButton()).toBeInTheDocument();
+      expect(importButton()).not.toBeInTheDocument();
+    });
+
+    it('exports the revision on screen and saves the server-named file', async () => {
+      const { saveImportDownload } = jest.requireMock('../imports/RecoverableImport');
+      const blob = new Blob(['x']);
+      mockApi.exportPartChangeLog.mockResolvedValue({ blob, filename: 'TU-1000-A-RevA-change-log.xlsx' });
+      renderTab(makeUser({ role: 'quality' }));
+      fireEvent.click(await screen.findByRole('button', { name: /export sheet/i }));
+      await waitFor(() => expect(saveImportDownload).toHaveBeenCalledWith(blob, 'TU-1000-A-RevA-change-log.xlsx'));
+      expect(mockApi.exportPartChangeLog).toHaveBeenCalledWith(7, { revision: 'A' });
+    });
+
+    it('All revisions exports without a revision filter', async () => {
+      mockApi.exportPartChangeLog.mockResolvedValue({ blob: new Blob(['x']), filename: 'f.xlsx' });
+      renderTab(makeUser({ role: 'admin' }), '/parts/7?tab=changes&cl_rev=all');
+      fireEvent.click(await screen.findByRole('button', { name: /export sheet/i }));
+      await waitFor(() => expect(mockApi.exportPartChangeLog).toHaveBeenCalledWith(7, { revision: undefined }));
+    });
+
+    it('a refused export shows the server detail, not a download', async () => {
+      const { saveImportDownload } = jest.requireMock('../imports/RecoverableImport');
+      mockApi.exportPartChangeLog.mockRejectedValue({
+        response: { status: 403, data: { detail: 'Not allowed here' } },
+      });
+      renderTab(makeUser({ role: 'admin' }));
+      fireEvent.click(await screen.findByRole('button', { name: /export sheet/i }));
+      expect(await screen.findByText('Not allowed here')).toBeInTheDocument();
+      expect(saveImportDownload).not.toHaveBeenCalled();
+    });
+
+    it('Import workbook opens the importer', async () => {
+      mockApi.getCustomerNames.mockResolvedValue([]);
+      renderTab(makeUser({ role: 'manager' }));
+      fireEvent.click(await screen.findByRole('button', { name: /import workbook/i }));
+      expect(await screen.findByRole('heading', { name: /import change log workbook/i })).toBeInTheDocument();
+    });
   });
 });

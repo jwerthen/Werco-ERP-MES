@@ -8,12 +8,16 @@
  *
  * Record change (Admin / Manager / Engineering grant) and Suggest a change (any signed-in person)
  * are plain creates; the server gates and snapshots, and the list re-reads after each save.
+ *
+ * PR 4d: Export sheet (Admin / Manager / Quality / Engineering grant) downloads the audited XLSX in
+ * the legacy workbook's layout; Import workbook (Admin / Manager only, owner decision Q1) opens the
+ * preview-then-commit importer for the legacy workbook.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { DocumentMagnifyingGlassIcon } from '@heroicons/react/24/outline';
-import { DataTable, StatusBadge, ComboBox, Button, type DataTableColumn } from '../ui';
+import { ArrowDownTrayIcon, ArrowUpTrayIcon, DocumentMagnifyingGlassIcon } from '@heroicons/react/24/outline';
+import { DataTable, StatusBadge, ComboBox, Button, LoadingButton, useToast, type DataTableColumn } from '../ui';
 import api from '../../services/api';
 import type { Part, User } from '../../types';
 import type { BOMItem } from '../../types/engineering';
@@ -31,11 +35,19 @@ import {
   changeItemLabel,
   formatChangeDate,
 } from '../../utils/partChangeLabels';
-import { canRecordPartChange, canSuggestPartChange } from '../../utils/recordWriteAccess';
+import {
+  canExportPartChangeLog,
+  canImportPartChangeLog,
+  canRecordPartChange,
+  canSuggestPartChange,
+} from '../../utils/recordWriteAccess';
+import { toDisplayString } from '../../utils/apiError';
+import { saveImportDownload } from '../imports/RecoverableImport';
 import { RecordChangeDialog } from './changeLog/RecordChangeDialog';
+import { ChangeLogImportDialog } from './changeLog/ChangeLogImportDialog';
 
 interface PartChangeLogTabProps {
-  part: Pick<Part, 'id' | 'part_number' | 'revision'>;
+  part: Pick<Part, 'id' | 'part_number' | 'revision'> & Partial<Pick<Part, 'customer_id'>>;
   bomItems: BOMItem[];
   user: User | null | undefined;
   /** Bumped by the page after a verb elsewhere (the entry modal), to re-read. */
@@ -91,6 +103,27 @@ export function PartChangeLogTab({
   const [attempt, setAttempt] = useState(0);
   const [revisions, setRevisions] = useState<string[]>([]);
   const [createKind, setCreateKind] = useState<PartChangeKind | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const { showToast } = useToast();
+
+  // The workbook-layout XLSX for the revision on screen (every revision when "All" is chosen).
+  // Audited server-side; a refusal (403 for a read-only token, 404) is shown verbatim.
+  const exportWorkbook = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const { blob, filename } = await api.exportPartChangeLog(part.id, {
+        revision: revisionFilter === ALL ? undefined : revisionFilter,
+      });
+      saveImportDownload(blob, filename);
+    } catch (err) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      showToast('error', toDisplayString(detail) || 'The change log could not be exported.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const setFilter = useCallback(
     (key: string, value: string | null) => {
@@ -358,6 +391,25 @@ export function PartChangeLogTab({
         </Button>
       )}
       <div className="ml-auto flex gap-2">
+        {canExportPartChangeLog(user) && (
+          <LoadingButton
+            size="sm"
+            variant="ghost"
+            onClick={() => void exportWorkbook()}
+            loading={exporting}
+            loadingText="Exporting…"
+            className="inline-flex items-center"
+          >
+            <ArrowDownTrayIcon className="mr-1 h-4 w-4" aria-hidden="true" />
+            Export sheet
+          </LoadingButton>
+        )}
+        {canImportPartChangeLog(user) && (
+          <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)} className="inline-flex items-center">
+            <ArrowUpTrayIcon className="mr-1 h-4 w-4" aria-hidden="true" />
+            Import workbook
+          </Button>
+        )}
         {canSuggestPartChange(user) && (
           <Button size="sm" variant="secondary" onClick={() => setCreateKind('floor_suggestion')}>
             Suggest a change
@@ -416,6 +468,17 @@ export function PartChangeLogTab({
           onOpenEntry(saved.id);
         }}
       />
+      {canImportPartChangeLog(user) && (
+        <ChangeLogImportDialog
+          open={importOpen}
+          defaultCustomerId={part.customer_id ?? null}
+          onClose={() => setImportOpen(false)}
+          onCommitted={() => {
+            setAttempt(n => n + 1);
+            onChanged?.();
+          }}
+        />
+      )}
     </section>
   );
 }

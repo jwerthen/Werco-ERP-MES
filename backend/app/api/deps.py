@@ -468,7 +468,8 @@ def require_role_or_engineering(allowed_roles: list[UserRole]):
     The role path runs first and is exactly ``require_role``'s (superuser, Platform Admin, a
     listed role). Otherwise the caller passes only with ``has_engineering_grant`` -- an active
     person in their own session and own company; never an API token or a kiosk token -- else
-    the same 403 ``require_role`` answers. Used only at the engineering write gates; see
+    the same 403 ``require_role`` answers. Used at the engineering write gates and at one read, the
+    part change-log sheet export (``GET /parts/{part_id}/change-log/export``, owner ruling Q7); see
     ``app.services.engineering_access``. ``require_role`` itself is deliberately untouched.
     """
 

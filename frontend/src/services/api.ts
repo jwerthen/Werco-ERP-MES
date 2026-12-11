@@ -1243,6 +1243,60 @@ class ApiService {
     return (await this.api.post(`/part-change-log/${entryId}/supersede`, payload)).data;
   }
 
+  /**
+   * The unit's change log as an XLSX in the legacy workbook's own layout (PR 4d). Admin / Manager /
+   * Quality or the Engineering grant; audited server-side before the file is built.
+   */
+  async exportPartChangeLog(
+    partId: number,
+    params: { revision?: string } = {}
+  ): Promise<{ blob: Blob; filename: string }> {
+    const response = await this.api.get(`/parts/${partId}/change-log/export`, {
+      params: params.revision ? { revision: params.revision } : undefined,
+      responseType: 'blob',
+    });
+    return {
+      blob: response.data,
+      filename: downloadFilename(response.headers?.['content-disposition'], `part-${partId}-change-log.xlsx`),
+    };
+  }
+
+  /**
+   * Change-log workbook import (PR 4d), Admin / Manager only. The preview writes nothing and
+   * returns `source_hash` + a `plan_hash` per sheet; the commit echoes both for the sheets chosen
+   * (409 when the file, the initials map or the database changed since — preview again).
+   */
+  async previewPartChangeLogImport(
+    request: import('../types/partChangeImport').ChangeLogImportPreviewRequest
+  ): Promise<import('../types/partChangeImport').ChangeLogImportResponse> {
+    const formData = new FormData();
+    formData.append('file', request.file);
+    formData.append('customer_id', String(request.customer_id));
+    formData.append('initials_map', JSON.stringify(request.initials_map));
+    const response = await this.api.post('/part-change-log/import/preview', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: importTimeout(true),
+    });
+    return response.data;
+  }
+
+  async commitPartChangeLogImport(
+    request: import('../types/partChangeImport').ChangeLogImportCommitRequest
+  ): Promise<import('../types/partChangeImport').ChangeLogImportResponse> {
+    const formData = new FormData();
+    formData.append('file', request.file);
+    formData.append('customer_id', String(request.customer_id));
+    formData.append('initials_map', JSON.stringify(request.initials_map));
+    formData.append('sheet_names', JSON.stringify(request.sheet_names));
+    formData.append('expected_source_hash', request.expected_source_hash);
+    formData.append('expected_plan_hashes', JSON.stringify(request.expected_plan_hashes));
+    const response = await this.api.post('/part-change-log/import/commit', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: importTimeout(false),
+    });
+    return response.data;
+  }
+
   async deletePart(id: number) {
     const response = await this.api.delete(`/parts/${id}`);
     return response.data;

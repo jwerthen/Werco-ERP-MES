@@ -102,6 +102,21 @@ export const canDecidePartChange = (actor: Actor): boolean => canEngineer(actor)
 export const canSuggestPartChange = (actor: Actor): boolean => !!actor && actor.is_active !== false;
 
 /**
+ * Importing the legacy unit change log workbook (PR 4d, owner decision Q1): Admin / Manager only,
+ * by role. The import creates unit parts and BOM lines as well as entries, so the Engineering grant
+ * alone does not open it. API tokens are refused by the server on preview and commit.
+ */
+export const canImportPartChangeLog = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager']);
+
+/**
+ * Exporting a unit's change log as the workbook-layout XLSX (PR 4d, owner decision Q7): Admin /
+ * Manager / Quality, or the Engineering grant — `require_role_or_engineering([ADMIN, MANAGER,
+ * QUALITY])`. Wider than the `/exports/*` roles on purpose. The server audits every export.
+ */
+export const canExportPartChangeLog = (actor: Actor): boolean =>
+  hasWriteRole(actor, ['admin', 'manager', 'quality']) || hasEngineeringGrant(actor);
+
+/**
  * Who may mark an engineering change production-verified (owner decision Q4): Supervisor,
  * Quality, Admin or Manager, by ROLE — mirrors `part_change_service.VERIFY_ROLES`, an explicit
  * list rather than a bare `require_role`, so neither the superuser flag nor the Platform Admin

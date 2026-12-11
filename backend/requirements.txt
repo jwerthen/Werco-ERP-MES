@@ -89,6 +89,9 @@ cryptography>=46.0.4
 
 # Data Export
 openpyxl>=3.1.5
+# openpyxl parses workbook XML with defusedxml when it is installed (entity-expansion /
+# external-entity hardening for uploaded .xlsx files, e.g. the change-log workbook import).
+defusedxml>=0.7.1
 xlrd>=2.0.2
 pandas>=3.0.0
 reportlab>=4.4.9

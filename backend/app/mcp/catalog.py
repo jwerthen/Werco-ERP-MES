@@ -256,6 +256,19 @@ PART_CHANGE_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And the change-log workbook import (PR 4d): loading the retired unit change log workbook creates
+# unit parts and BOM lines and records change-log entries attributed to the people the importer maps
+# initials to -- a person's judgment, Admin / Manager only. Both routes refuse every API token
+# (``API_TOKEN_PART_CHANGE``), and the preview goes with its commit (it exists only to feed one) and
+# is a multipart upload besides. The sheet export (``GET /parts/{part_id}/change-log/export``) stays a
+# tool (read-only and AI-external tokens are refused the file by ``log_export``).
+PART_CHANGE_IMPORT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/part-change-log/import/preview"),
+        ("POST", "/api/v1/part-change-log/import/commit"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -315,6 +328,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | ROUTING_CHANGE_OPERATIONS
     | LASER_NEST_REPLACE_OPERATIONS
     | PART_CHANGE_JUDGMENT_OPERATIONS
+    | PART_CHANGE_IMPORT_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

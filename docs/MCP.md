@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **814 tools** — 16 hand-written *convenience* tools plus
-**798 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **815 tools** — 16 hand-written *convenience* tools plus
+**799 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -294,6 +294,17 @@ and refuses every API token, so they are in `EXCLUDED_OPERATIONS`
 **798** generated, 17 shadowed, three more than the 795 above (PR 3c's `get_part_history` included).
 All three are reads, so the read-only catalog is 8 convenience + **325** generated. None is on the AI-external allowlist (entry text carries
 dimensions).
+
+**Re-checked again on 2026-12-10 after the change-log workbook import and export** (PR 4d, no
+migration): one read was added as a tool, `export_part_change_log`
+(`GET /parts/{part_id}/change-log/export`, the part's change log as an .xlsx in the retired
+workbook's layout; a read-only or AI-external token is refused the file **403**). The two import
+routes (`POST /part-change-log/import/preview` and `…/import/commit`) are NOT tools: loading the
+workbook creates unit parts and BOM lines and attributes entries to people, Admin / Manager only,
+and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
+(`catalog.PART_CHANGE_IMPORT_OPERATIONS`, §6.1). No existing name shifted: 16 convenience +
+**799** generated, 17 shadowed; the read-only catalog is 8 convenience + **326** generated. The
+export is not on the AI-external allowlist.
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -1024,7 +1035,7 @@ minus two further, named sets:
   They are listed **by name** rather than skipped silently, so a new route that forgets its
   `security` dependency — even under a tag that already has tools — fails the coverage guard
   (`catalog.unaccounted_operations`, §14) until it is either secured or named there.
-- **`EXCLUDED_OPERATIONS`** — forty-nine operations, none with a convenience twin:
+- **`EXCLUDED_OPERATIONS`** — fifty-one operations, none with a convenience twin:
   - The two Excel-cutover loaders, `POST /work-orders/import` and
     `POST /purchasing/purchase-orders/import` (`migration_import_service`). They record a *past*
     system's state rather than perform a user action: the work-order loader mints work orders
@@ -1192,6 +1203,12 @@ minus two further, named sets:
     (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a person's own
     JWT would leave open. The reads stay tools: `list_part_change_log`, `list_change_log` and
     `get_change_log_entry`.
+  - The two **change-log workbook import** routes (`catalog.PART_CHANGE_IMPORT_OPERATIONS`, PR 4d):
+    `POST /part-change-log/import/preview` and `POST /part-change-log/import/commit`. The import
+    creates unit parts and BOM lines and records entries attributed to the people the initials map
+    names: Admin / Manager only, and every API token is refused **403**
+    (`app.core.credentials.API_TOKEN_PART_CHANGE`). The preview goes with its commit. The sheet
+    export stays a tool: `export_part_change_log`.
 
 The `Import Batches` tag also excludes the recoverable Import Center review, receipt,
 correction and commit routes. These wrap the same cutover loaders, including their
@@ -1218,7 +1235,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. The same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-one): **799**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

@@ -16,6 +16,8 @@ import {
   canSuggestPartChange,
   canVerifyPartChange,
   partChangeVerifyConflict,
+  canImportPartChangeLog,
+  canExportPartChangeLog,
 } from './recordWriteAccess';
 
 it('requires a signed-in actor and preserves explicit elevated server roles', () => {
@@ -152,5 +154,31 @@ describe('Part change log (Unit Change Log PR 4a)', () => {
     expect(partChangeVerifyConflict({ id: 7, role: 'quality' }, entry)).toBeNull();
     // A legacy entry with no author: only the event writers are excluded.
     expect(partChangeVerifyConflict({ id: 5, role: 'quality' }, { author_id: null, events: [] })).toBeNull();
+  });
+});
+
+describe('Change-log workbook import / export (Unit Change Log PR 4d)', () => {
+  it('import is Admin / Manager only, mirroring require_role([ADMIN, MANAGER]); the grant does not open it (Q1)', () => {
+    for (const role of ['admin', 'manager', 'platform_admin'] as const)
+      expect(canImportPartChangeLog({ role })).toBe(true);
+    expect(canImportPartChangeLog({ role: 'viewer', is_superuser: true })).toBe(true);
+    for (const role of ['supervisor', 'quality', 'operator', 'shipping', 'viewer'] as const) {
+      expect(canImportPartChangeLog({ role })).toBe(false);
+      expect(canImportPartChangeLog({ role, engineering_authorized: true, is_active: true })).toBe(false);
+    }
+    expect(canImportPartChangeLog(null)).toBe(false);
+    expect(canImportPartChangeLog(undefined)).toBe(false);
+  });
+
+  it('export is Admin / Manager / Quality or the Engineering grant (require_role_or_engineering)', () => {
+    for (const role of ['admin', 'manager', 'quality', 'platform_admin'] as const)
+      expect(canExportPartChangeLog({ role })).toBe(true);
+    expect(canExportPartChangeLog({ role: 'viewer', is_superuser: true })).toBe(true);
+    for (const role of ['supervisor', 'operator', 'shipping', 'viewer'] as const) {
+      expect(canExportPartChangeLog({ role })).toBe(false);
+      expect(canExportPartChangeLog({ role, engineering_authorized: true, is_active: true })).toBe(true);
+    }
+    expect(canExportPartChangeLog({ role: 'operator', engineering_authorized: true, is_active: false })).toBe(false);
+    expect(canExportPartChangeLog(null)).toBe(false);
   });
 });

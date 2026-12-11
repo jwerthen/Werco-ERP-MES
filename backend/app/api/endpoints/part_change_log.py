@@ -5,6 +5,10 @@ write is wrapped in ``required_audit`` (503, nothing saved, when the audit row c
 and translates a lost version race to 409. Every write refuses an API token 403 before it reads
 anything. Reads are open to anyone who can open the part.
 
+PR 4d adds the workbook import (``POST /part-change-log/import/preview`` and ``/commit``, Admin /
+Manager, ``services/part_change_import_service.py``) and the sheet export
+(``GET /parts/{part_id}/change-log/export``, ``services/part_change_export_service.py``).
+
 ``POST /part-change-log`` takes an optional ``request_key``: a replay by the same author answers 200
 with the entry it created (nothing written), anyone else 409 -- including when two requests race
 past the service's lookup and the partial unique index catches the second one.
@@ -12,16 +16,23 @@ past the service's lookup and the partial unique index catches the second one.
 
 from typing import Callable, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.audit_guard import required_audit
-from app.api.deps import get_audit_service, get_current_company_id, get_current_user
+from app.api.deps import (
+    get_audit_service,
+    get_current_company_id,
+    get_current_user,
+    require_role,
+    require_role_or_engineering,
+)
 from app.db.database import get_db
 from app.models.part_change import REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.part_change import (
     EntryKind,
     PartChangeEntryCreate,
@@ -34,12 +45,24 @@ from app.schemas.part_change import (
     PartChangeVerifyRequest,
     PartChangeWithdrawRequest,
 )
+from app.schemas.part_change_import import ChangeLogImportResponse
+from app.services import part_change_export_service as exporter
+from app.services import part_change_import_service as importer
 from app.services import part_change_service as service
 from app.services.audit_service import AuditService
+from app.services.export_audit import log_export
+from app.services.export_safety import attachment_content_disposition
+from app.services.import_service import MAX_IMPORT_FILE_BYTES, ImportFileError
 
 router = APIRouter()
 
 BASE = "/part-change-log"
+# Owner decision Q1 (2026-12-10): the workbook import creates parts and BOM lines, so Admin / Manager
+# only -- the Engineering grant alone does not reach it.
+IMPORT_ROLES = [UserRole.ADMIN, UserRole.MANAGER]
+# Owner ruling Q7: the sheet export is Admin / Manager / Quality, or the Engineering grant.
+EXPORT_ROLES = [UserRole.ADMIN, UserRole.MANAGER, UserRole.QUALITY]
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _is_request_key_collision(exc: IntegrityError) -> bool:
@@ -200,6 +223,147 @@ def list_change_log(
         search=search,
         skip=skip,
         limit=limit,
+    )
+
+
+def _read_upload(file: UploadFile) -> bytes:
+    # Bounded read: one byte past the cap is enough for the import to refuse the file.
+    return file.file.read(MAX_IMPORT_FILE_BYTES + 1)
+
+
+# DECLARED BEFORE ``/part-change-log/{entry_id}`` (keep every literal path above the parameterized ones).
+@router.post(BASE + "/import/preview", response_model=ChangeLogImportResponse)
+def preview_change_log_import(
+    file: UploadFile = File(...),
+    customer_id: int = Form(..., ge=1),
+    initials_map: Optional[str] = Form(None, max_length=20_000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(IMPORT_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Preview a unit change log workbook (.xlsx) import. WRITES NOTHING.
+
+    Admin / Manager only; never an API token (403). Reads every visible sheet by position
+    (columns A-R) and returns, per sheet, the unit part and BOM lines the import would create or
+    find, one row per change / suggestion with its outcome (``new``, ``already_imported``,
+    ``already_recorded``), the skipped "log it" reminders, flags for a person to judge (identical
+    splice-piece sizes, sub-items not marked SPLICED, cell comments, blank statuses), unmapped
+    initials, warnings and errors, plus ``plan_hash``. ``customer_id`` is the unit's customer.
+    ``initials_map`` is a JSON object mapping the sheet's initials to an active user of your
+    company (``{"xyz": 12}``); initials left unmapped are kept as written. The response's
+    ``source_hash`` and each sheet's ``plan_hash`` are what the commit echoes back.
+    """
+    service.assert_person_writer(current_user)
+    content = _read_upload(file)
+    try:
+        result = importer.preview_import(
+            db,
+            company_id=company_id,
+            filename=file.filename,
+            content=content,
+            customer_id=customer_id,
+            initials_map=importer.parse_initials_map(initials_map),
+        )
+    except ImportFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        db.rollback()  # a preview writes nothing; end its read transaction
+    return result
+
+
+@router.post(BASE + "/import/commit", response_model=ChangeLogImportResponse)
+def commit_change_log_import(
+    file: UploadFile = File(...),
+    customer_id: int = Form(..., ge=1),
+    sheet_names: str = Form(..., max_length=20_000, description="JSON list of the sheets to import"),
+    expected_source_hash: str = Form(..., min_length=64, max_length=64),
+    expected_plan_hashes: str = Form(..., max_length=20_000, description="JSON object: sheet name -> plan_hash"),
+    initials_map: Optional[str] = Form(None, max_length=20_000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(IMPORT_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Import the selected sheets of a previewed unit change log workbook. ALL-OR-NOTHING.
+
+    Admin / Manager only; never an API token (403). The file, the customer and the initials map
+    must be the preview's: ``expected_source_hash`` is the preview's ``source_hash`` and
+    ``expected_plan_hashes`` each selected sheet's ``plan_hash`` -- a different file, a changed
+    initials map or anything the ERP changed since is 409 (preview again). Any error on a selected
+    sheet is 409 and nothing is written. Creates the unit part and the BOM lines it is missing
+    (left DRAFT; a BOM that already has every item is never touched, released or not), then one
+    change-log entry per new change / suggestion with its events, each with a required audit row,
+    plus one summary row. A re-run writes nothing, not even an audit row.
+    """
+    service.assert_person_writer(current_user)
+    names, plan_hashes = importer.parse_sheet_selection(sheet_names, expected_plan_hashes)
+    mapping = importer.parse_initials_map(initials_map)
+    content = _read_upload(file)
+    try:
+        with required_audit(db, importer.REQUIRED_AUDIT_DETAIL):
+            result = importer.commit_import(
+                db,
+                company_id=company_id,
+                user=current_user,
+                filename=file.filename,
+                content=content,
+                customer_id=customer_id,
+                initials_map=mapping,
+                sheet_names=names,
+                expected_source_hash=expected_source_hash,
+                expected_plan_hashes=plan_hashes,
+                audit=audit,
+            )
+            db.commit()
+    except ImportFileError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        db.rollback()
+        raise
+    except (StaleDataError, IntegrityError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=service.CONFLICT_DETAIL) from exc
+    return result
+
+
+@router.get("/parts/{part_id}/change-log/export")
+def export_part_change_log(
+    part_id: int,
+    revision: Optional[str] = Query(None, max_length=20, description="Only entries recorded at this part revision"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role_or_engineering(EXPORT_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Download one part's change log as an .xlsx in the unit change log workbook's layout.
+
+    Admin / Manager / Quality or the Engineering grant; a read-only or AI-external API token is
+    refused 403. One row per BOM line (columns A-R, the four column groups), a second change or
+    suggestion on the same item on its own continuation row; withdrawn and superseded entries
+    are left off. MATL THK / MATL TYPE carry only "Hardware" / "SUPPLIED". The export is audited.
+    A soft-deleted part's log still exports; 404 for a part not in your company.
+    """
+    part = service.part_for_read_or_404(db, company_id, part_id)
+    sheet = exporter.load_change_log_sheet(db, company_id, part, revision=revision)
+    log_export(
+        db,
+        audit,
+        dataset="part_change_log",
+        label="change log entry",
+        row_count=len(sheet.entries),
+        export_format="xlsx",
+        columns=exporter.EXPORT_COLUMNS,
+        filters={"revision": revision},
+        resource_id=part.id,
+        resource_identifier=part.part_number,
+    )
+    content = exporter.build_change_log_workbook(sheet)
+    filename = exporter.export_filename(part.part_number, sheet.revision)
+    return StreamingResponse(
+        iter([content]),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": attachment_content_disposition(filename)},
     )
 
 

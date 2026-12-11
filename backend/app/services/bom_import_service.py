@@ -25,7 +25,7 @@ that would be reused, with any conflict -- and writes nothing.
 """
 
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, NoReturn, Optional, Tuple
@@ -304,7 +304,7 @@ def _generate_fallback_part_number(prefix: str, index: int) -> str:
     return f"{prefix}-{timestamp}-{index:03d}"
 
 
-def _reject_deleted_part(db: Session, part_number: str) -> NoReturn:
+def _reject_deleted_part(db: Session, part_number: str, *, rollback: bool = True) -> NoReturn:
     """Fail the import when a part number collides with a soft-deleted part.
 
     ``uq_parts_company_part_number`` has no soft-delete carve-out, so the
@@ -312,9 +312,11 @@ def _reject_deleted_part(db: Session, part_number: str) -> NoReturn:
     deleted data, and creating fresh would raise IntegrityError. Mirror the
     POST /parts precedent (400 + the /parts/{id}/restore recovery path). The
     import is a single transaction — roll back anything already staged so a
-    partial BOM never persists.
+    partial BOM never persists. ``rollback=False`` (the change-log workbook import, which owns
+    its transaction) raises without rolling back; the caller's rollback discards the stage.
     """
-    db.rollback()
+    if rollback:
+        db.rollback()
     raise HTTPException(
         status_code=400,
         detail=(
@@ -325,16 +327,18 @@ def _reject_deleted_part(db: Session, part_number: str) -> NoReturn:
 
 
 @contextmanager
-def _rollback_on_refusal(db: Session) -> Iterator[None]:
+def _rollback_on_refusal(db: Session, *, rollback: bool = True) -> Iterator[None]:
     """Roll back anything already staged when a line refusal is raised inside a multi-line write.
 
     The importers and ``create_bom`` flush the header (and earlier lines) before a later line
     is validated; like ``_reject_deleted_part``, a refused line must leave nothing staged.
+    ``rollback=False`` leaves that to a caller that owns the transaction.
     """
     try:
         yield
     except HTTPException:
-        db.rollback()
+        if rollback:
+            db.rollback()
         raise
 
 
@@ -358,7 +362,7 @@ def _existing_bom_conflict_detail(
     return f"A BOM already exists for assembly part '{part_number}'"
 
 
-def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int) -> None:
+def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int, *, rollback: bool = True) -> None:
     """Fail the import if ANY BOM row already occupies the assembly part.
 
     ``BOM.part_id`` is unique with no soft-delete/active carve-out. The old
@@ -387,11 +391,12 @@ def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int) -> N
     )
     # Single-transaction import: discard anything already staged (e.g. the
     # in-place part_type promotion and its audit row) before failing.
-    db.rollback()
+    if rollback:
+        db.rollback()
     raise HTTPException(status_code=400, detail=detail)
 
 
-def _flush_new_bom(db: Session, part_number: Optional[str], *, retry: str) -> None:
+def _flush_new_bom(db: Session, part_number: Optional[str], *, retry: str, rollback: bool = True) -> None:
     """Flush a freshly-added ``BOM``, turning the UNIQUE-slot collision into a 400.
 
     The LAST line of defence behind ``_reject_existing_bom`` / ``create_bom``'s probe, not a
@@ -409,7 +414,8 @@ def _flush_new_bom(db: Session, part_number: Optional[str], *, retry: str) -> No
     try:
         db.flush()
     except IntegrityError:
-        db.rollback()
+        if rollback:
+            db.rollback()
         logger.warning("BOM insert collided with the unique part_id slot for part %r", part_number)
         raise HTTPException(
             status_code=400,
@@ -438,6 +444,7 @@ def ensure_import_part(
     customer_id: Optional[int] = None,
     customer_supplied: bool = False,
     required_audit_extra: Optional[Dict[str, Any]] = None,
+    rollback: bool = True,
 ) -> Tuple[Optional[Part], Optional[str], bool]:
     """Bind an existing component part by number (or retired alias), else create one.
 
@@ -457,12 +464,14 @@ def ensure_import_part(
     * ``required_audit_extra`` -- when given, the create row is REQUIRED evidence
       (``log_required``; the caller holds ``required_audit``) with this ``extra_data``. ``None``
       keeps the legacy best-effort ``log_create`` with ``source: bom_import``.
+    * ``rollback`` -- ``False`` raises a refusal without rolling back (a caller that owns its
+      transaction, the change-log workbook import).
     """
     if part_number:
         existing = db.query(Part).filter(Part.part_number == part_number, Part.company_id == company_id).first()
         if existing:
             if existing.is_deleted:
-                _reject_deleted_part(db, part_number)
+                _reject_deleted_part(db, part_number, rollback=rollback)
             return existing, None, False
 
         # RETIRED NUMBER -> BIND AND WARN. This tier is the reason the whole alias
@@ -933,7 +942,9 @@ def _bind_conflicts(
     return f"{label}: existing part {part.part_number} cannot be reused for this unit -- " + " and ".join(reasons) + "."
 
 
-def _existing_bom_for_reconcile(db: Session, assembly_part: Part, company_id: int, *, lock: bool) -> Optional[BOM]:
+def _existing_bom_for_reconcile(
+    db: Session, assembly_part: Part, company_id: int, *, lock: bool, rollback: bool = True
+) -> Optional[BOM]:
     """The assembly's BOM a reconcile may APPEND to: a live draft, else None (no BOM yet).
 
     The explicit released-BOM guard ``_reject_existing_bom``'s docstring points at: a
@@ -953,11 +964,13 @@ def _existing_bom_for_reconcile(db: Session, assembly_part: Part, company_id: in
             bom_is_active=bool(bom.is_active),
             retry="importing",
         )
-        db.rollback()
+        if rollback:
+            db.rollback()
         raise HTTPException(status_code=400, detail=detail)
     if bom.status != "draft":
         bom_id, status_value = bom.id, bom.status
-        db.rollback()
+        if rollback:
+            db.rollback()
         raise HTTPException(
             status_code=409,
             detail=(
@@ -968,11 +981,14 @@ def _existing_bom_for_reconcile(db: Session, assembly_part: Part, company_id: in
     return bom
 
 
-def _plan_unit_setup(payload: BOMImportCommitRequest, db: Session, company_id: int, *, lock: bool) -> _UnitPlan:
+def _plan_unit_setup(
+    payload: BOMImportCommitRequest, db: Session, company_id: int, *, lock: bool, rollback: bool = True
+) -> _UnitPlan:
     """Validate a Unit Setup payload and resolve every part it names. READS ONLY.
 
     Shared by ``dry_run`` (returned as the plan) and the commit (which refuses 409 on any
     conflict before its first write), so what the wizard shows is what the commit does.
+    ``rollback=False`` raises every refusal without rolling back (see :func:`plan_unit_setup`).
     """
     items = payload.items or []
     if not items:
@@ -1119,7 +1135,7 @@ def _plan_unit_setup(payload: BOMImportCommitRequest, db: Session, company_id: i
     # The assembly part.
     existing_assembly = _live_or_deleted_part(db, company_id, assembly_number)
     if existing_assembly is not None and existing_assembly.is_deleted:
-        _reject_deleted_part(db, assembly_number)
+        _reject_deleted_part(db, assembly_number, rollback=rollback)
     plan.existing_assembly = existing_assembly
     if existing_assembly is not None:
         conflict = _bind_conflicts(
@@ -1134,9 +1150,11 @@ def _plan_unit_setup(payload: BOMImportCommitRequest, db: Session, company_id: i
         if conflict:
             plan.conflicts.append(conflict)
         if payload.reconcile_existing_draft:
-            plan.existing_bom = _existing_bom_for_reconcile(db, existing_assembly, company_id, lock=lock)
+            plan.existing_bom = _existing_bom_for_reconcile(
+                db, existing_assembly, company_id, lock=lock, rollback=rollback
+            )
         else:
-            _reject_existing_bom(db, existing_assembly, company_id)
+            _reject_existing_bom(db, existing_assembly, company_id, rollback=rollback)
 
     # Reconcile: lines already on the draft are reported and left alone; the rest append.
     if plan.existing_bom is not None:
@@ -1183,7 +1201,7 @@ def _plan_unit_setup(payload: BOMImportCommitRequest, db: Session, company_id: i
             continue
         found = _live_or_deleted_part(db, company_id, line.requested_number)
         if found is not None and found.is_deleted:
-            _reject_deleted_part(db, line.requested_number)
+            _reject_deleted_part(db, line.requested_number, rollback=rollback)
         if found is None:
             resolution = resolve_part_by_number(db, company_id, line.requested_number)
             if resolution is not None:
@@ -1249,6 +1267,19 @@ def _reused(
     )
 
 
+def plan_unit_setup(
+    payload: BOMImportCommitRequest, db: Session, company_id: int, *, lock: bool, rollback: bool = True
+) -> _UnitPlan:
+    """The Unit Setup plan: every validation and part resolution, READS ONLY (the seam PR 4d uses).
+
+    ``lock`` takes the existing draft BOM ``FOR UPDATE`` (a commit). ``rollback=False`` raises
+    every refusal without rolling back the session, for a caller that owns its transaction
+    (the change-log workbook import plans several units inside one request and refuses as a
+    whole). Hand the plan to :func:`apply_unit_setup`.
+    """
+    return _plan_unit_setup(payload, db, company_id, lock=lock, rollback=rollback)
+
+
 def _commit_unit_setup(
     payload: BOMImportCommitRequest, db: Session, current_user: User, company_id: int, audit: AuditService
 ) -> BOMImportResponse:
@@ -1270,8 +1301,32 @@ def _commit_unit_setup(
             reused_parts=plan.reused,
             skipped_find_numbers=plan.skipped_find_numbers,
         )
+    return apply_unit_setup(payload, db, current_user, company_id, audit, plan=plan, commit=True)
+
+
+def apply_unit_setup(
+    payload: BOMImportCommitRequest,
+    db: Session,
+    current_user: User,
+    company_id: int,
+    audit: AuditService,
+    *,
+    plan: _UnitPlan,
+    commit: bool = True,
+) -> BOMImportResponse:
+    """Write a :func:`plan_unit_setup` plan: the unit part, its BOM and the lines it is missing.
+
+    ``commit=True`` (``POST /bom/import/commit``) holds its own ``required_audit``, rolls back on
+    a refusal and commits. ``commit=False`` (PR 4d's workbook import) only flushes: it raises
+    every refusal WITHOUT rolling back and writes its required audit rows into the caller's
+    transaction, which the caller commits (or rolls back) inside its own ``required_audit``.
+    A reconcile that appends no line writes no BOM audit row (a re-run that changed nothing
+    leaves nothing on the chain).
+    """
+    rollback = commit
     if plan.conflicts:
-        db.rollback()
+        if rollback:
+            db.rollback()
         raise HTTPException(status_code=409, detail=" ".join(plan.conflicts))
 
     warnings: List[str] = list(plan.warnings)
@@ -1285,7 +1340,7 @@ def _commit_unit_setup(
     component_part_numbers: List[str] = []
     missing_parts: List[str] = []
 
-    with required_audit(db, UNIT_SETUP_AUDIT_UNAVAILABLE):
+    with required_audit(db, UNIT_SETUP_AUDIT_UNAVAILABLE) if commit else nullcontext():
         assembly_part = plan.existing_assembly
         if assembly_part is not None:
             _promote_existing_part_to_assembly(
@@ -1340,7 +1395,7 @@ def _commit_unit_setup(
                 company_id=company_id,
             )
             db.add(bom)
-            _flush_new_bom(db, assembly_part.part_number, retry="retrying the import")
+            _flush_new_bom(db, assembly_part.part_number, retry="retrying the import", rollback=rollback)
 
         added_find_numbers: List[str] = []
         for line in plan.lines:
@@ -1363,6 +1418,7 @@ def _commit_unit_setup(
                 customer_id=None if line.shared else plan.customer_id,
                 customer_supplied=line.customer_supplied,
                 required_audit_extra={**audit_base, "find_number": line.find_number, "line_type": line.line_type},
+                rollback=rollback,
             )
             if missing:
                 missing_parts.append(missing)
@@ -1372,7 +1428,7 @@ def _commit_unit_setup(
                 created_parts += 1
             component_part_numbers.append(component_part.part_number)
 
-            with _rollback_on_refusal(db):
+            with _rollback_on_refusal(db, rollback=rollback):
                 stated_sourcing = line.item.sourcing
                 if not (stated_sourcing or "").strip() and line.customer_supplied:
                     stated_sourcing = BOMSourcing.CUSTOMER_SUPPLIED.value
@@ -1410,26 +1466,28 @@ def _commit_unit_setup(
                 added_find_numbers.append(line.find_number)
 
         if missing_parts:
-            db.rollback()
+            if rollback:
+                db.rollback()
             raise HTTPException(status_code=400, detail=f"Missing parts: {', '.join(missing_parts)}")
 
         db.flush()
         identifier = bom_identifier(assembly_part.part_number, bom.revision)
         if reconciling:
-            audit.log_required(
-                AuditService.ACTIONS["UPDATE"],
-                "bom",
-                resource_id=bom.id,
-                resource_identifier=identifier,
-                description=f"Unit setup re-run appended {created_bom_items} line(s) to {identifier}",
-                extra_data={
-                    **audit_base,
-                    "reconcile": True,
-                    "added_find_numbers": added_find_numbers,
-                    "skipped_find_numbers": plan.skipped_find_numbers,
-                    "component_part_numbers": component_part_numbers,
-                },
-            )
+            if created_bom_items:
+                audit.log_required(
+                    AuditService.ACTIONS["UPDATE"],
+                    "bom",
+                    resource_id=bom.id,
+                    resource_identifier=identifier,
+                    description=f"Unit setup re-run appended {created_bom_items} line(s) to {identifier}",
+                    extra_data={
+                        **audit_base,
+                        "reconcile": True,
+                        "added_find_numbers": added_find_numbers,
+                        "skipped_find_numbers": plan.skipped_find_numbers,
+                        "component_part_numbers": component_part_numbers,
+                    },
+                )
         else:
             audit.log_required(
                 AuditService.ACTIONS["CREATE"],
@@ -1445,7 +1503,8 @@ def _commit_unit_setup(
                 },
             )
 
-    db.commit()
+    if commit:
+        db.commit()
     return BOMImportResponse(
         document_type="bom",
         assembly_part_id=assembly_part.id,

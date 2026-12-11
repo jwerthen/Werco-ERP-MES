@@ -45,11 +45,21 @@ the route maps the same way when two requests race past the lookup.
 :func:`record_entry` is :func:`build_entry` (gates, replay lookup, links, the row, the ``recorded``
 event; no audit) followed by :func:`log_entry_recorded` (the required audit row), so a composite
 verb (PR 4c's BOM-row change + component bump) can order its own locks between the two.
+
+Workbook import (PR 4d)
+-----------------------
+:func:`record_imported_entry` is the import's writer (``source='import'``, the sheet's author --
+a mapped user or the initials as written -- the sheet's dates and status, an ``imported`` event
+plus ``verified`` / ``responded`` events carrying the sheet's person and date), and
+:func:`log_entry_imported` its required audit row; ``part_change_import_service`` calls both and
+writes every audit row after its last flush.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+from datetime import date, datetime, time
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from fastapi import HTTPException
@@ -67,6 +77,7 @@ from app.models.laser_nest_revision import LaserNestRevision
 from app.models.part import Part
 from app.models.part_change import (
     EVENT_EDITED,
+    EVENT_IMPORTED,
     EVENT_RECORDED,
     EVENT_RESPONDED,
     EVENT_STATUS_CHANGED,
@@ -78,6 +89,7 @@ from app.models.part_change import (
     SCOPE_ALL_UNITS,
     SCOPE_THIS_UNIT_ONLY,
     SOURCE_APP,
+    SOURCE_IMPORT,
     STATUS_APPROVED,
     STATUS_IMPLEMENTED,
     STATUS_NEEDS_RECONFIRMATION,
@@ -502,7 +514,17 @@ def _record_event(
     unit_number: Optional[str] = None,
     changes: Optional[Dict[str, Any]] = None,
     now: datetime,
+    actor: Optional["ImportedPerson"] = None,
+    occurred_on: Optional[date] = None,
 ) -> PartChangeEvent:
+    """Append one event. ``actor`` / ``occurred_on`` override the signed-in user and the default date
+    (the workbook import: the sheet's person -- a user or legacy initials -- and the sheet's date)."""
+    if actor is not None:
+        actor_id, actor_name, initials = actor.user_id, actor.name, actor.initials
+    else:
+        actor_id, actor_name, initials = user.id, user.full_name, None
+    if occurred_on is None:
+        occurred_on = entry.occurred_on if kind == EVENT_RECORDED else company_today(db, entry.company_id)
     event = PartChangeEvent(
         company_id=entry.company_id,
         entry_id=entry.id,
@@ -513,9 +535,10 @@ def _record_event(
         decision=decision,
         work_order_id=work_order_id,
         unit_number=unit_number,
-        actor_id=user.id,
-        actor_name=user.full_name,
-        occurred_on=entry.occurred_on if kind == EVENT_RECORDED else company_today(db, entry.company_id),
+        actor_id=actor_id,
+        actor_name=actor_name,
+        legacy_initials=initials,
+        occurred_on=occurred_on,
         changes={key: _json(value) for key, value in (changes or {}).items()},
         created_at=now,
     )
@@ -748,6 +771,227 @@ def record_entry(
 ) -> PartChangeEntry:
     """Record an engineering change or raise a floor suggestion. Gate by ``kind`` (module docstring)."""
     return record_entry_result(db, payload, user, company_id=company_id, audit=audit).entry
+
+
+# --------------------------------------------------------------------------- workbook import (PR 4d)
+
+
+@dataclass(frozen=True)
+class ImportedPerson:
+    """Who a workbook cell names: a mapped user (``user_id`` + ``name``) and/or the initials as written.
+
+    At least one of ``user_id`` / ``initials`` is set (the entry's ``AUTHOR_CHECK`` and the event's
+    ``EVENT_ACTOR_CHECK``). The import keeps the sheet's initials even when they are mapped, so the
+    record still says what the workbook said (D14).
+    """
+
+    user_id: Optional[int]
+    name: Optional[str]
+    initials: Optional[str]
+
+
+@dataclass(frozen=True)
+class ImportedVerification:
+    on: date
+    by: ImportedPerson
+
+
+@dataclass(frozen=True)
+class ImportedResponse:
+    text: str
+    on: date
+    by: ImportedPerson
+    decision: Optional[str]
+
+
+@dataclass(frozen=True)
+class ImportedEntrySpec:
+    """One workbook group the importer resolved: everything :func:`record_imported_entry` writes.
+
+    ``import_source_ref`` is the importer's stable key (``ucl1|{drawing}|{find}|{group}|{occ}``);
+    ``provenance`` (sheet, row, source hash, ...) is snapshotted onto the ``imported`` event.
+    """
+
+    part_id: int
+    kind: str
+    status: str
+    description: str
+    occurred_on: date
+    author: ImportedPerson
+    import_source_ref: str
+    find_number: Optional[str] = None
+    component_part_id: Optional[int] = None
+    bom_item_id: Optional[int] = None
+    implemented_by_entry_id: Optional[int] = None
+    verification: Optional[ImportedVerification] = None
+    response: Optional[ImportedResponse] = None
+    provenance: Dict[str, Any] = dataclass_field(default_factory=dict)
+
+
+IMPORTED_STATUSES = {
+    KIND_ENGINEERING_CHANGE: frozenset({STATUS_RECORDED, STATUS_VERIFIED}),
+    KIND_FLOOR_SUGGESTION: frozenset(
+        {STATUS_OPEN, STATUS_UNDER_REVIEW, STATUS_APPROVED, STATUS_REJECTED, STATUS_IMPLEMENTED}
+    ),
+}
+
+
+def record_imported_entry(db: Session, spec: ImportedEntrySpec, user: Any, *, company_id: int) -> PartChangeEntry:
+    """Write one entry from the change-log workbook (``source='import'``) with its events. No audit row.
+
+    The import's own writer, beside :func:`build_entry` (which always writes ``source='app'``, the
+    signed-in author and today's event dates). Here the author is the sheet's person (a mapped
+    user or legacy initials), every date is the sheet's, and the status is the sheet's: an
+    engineering change ``recorded`` or ``verified`` (the import-only ``VERIFIED_CHECK`` waiver --
+    the workbook names no work order or unit), a floor suggestion in any of its five statuses
+    (``implemented`` needs ``implemented_by_entry_id``, an engineering change on the same part).
+    Events: one ``imported`` (actor = the person running the import), then ``verified`` and
+    ``responded`` with the sheet's person and date when the sheet carries them.
+
+    The caller (``part_change_import_service``) has already validated every value, resolved the
+    part, BOM line and people against the active company and refused a duplicate ref; the
+    ``(company_id, import_source_ref)`` unique is the backstop. The caller MUST follow with
+    :func:`log_entry_imported` in the same transaction (invariant 2).
+    """
+    assert_person_writer(user)
+    assert_not_badge_only(user)
+    if spec.status not in IMPORTED_STATUSES.get(spec.kind, ()):
+        raise HTTPException(status_code=422, detail=f"An imported {spec.kind} cannot be {spec.status}.")
+    if (spec.status == STATUS_VERIFIED) != (spec.verification is not None):
+        raise HTTPException(
+            status_code=422, detail="An imported change is verified exactly when it carries a verification."
+        )
+    if spec.response is not None and spec.kind != KIND_FLOOR_SUGGESTION:
+        raise HTTPException(status_code=422, detail="Only a floor suggestion carries an engineering response.")
+    if spec.author.user_id is None and not spec.author.initials:
+        raise HTTPException(status_code=422, detail="An imported entry needs an author or the initials as written.")
+    part = tenant_query(db, Part, company_id).filter(Part.id == spec.part_id).first()
+    if part is None:
+        raise HTTPException(status_code=404, detail=PART_NOT_FOUND)
+    revision = (part.revision or "").strip()
+    if not revision:
+        raise HTTPException(status_code=409, detail="Set the part's revision before recording a change against it.")
+    if spec.status == STATUS_IMPLEMENTED:
+        change = (
+            tenant_query(db, PartChangeEntry, company_id)
+            .filter(PartChangeEntry.id == spec.implemented_by_entry_id)
+            .first()
+        )
+        if change is None or change.part_id != part.id or change.kind != KIND_ENGINEERING_CHANGE:
+            raise HTTPException(
+                status_code=422, detail="An implemented suggestion needs an engineering change on its part."
+            )
+
+    now = datetime.utcnow()
+    verification, response = spec.verification, spec.response
+    entry = PartChangeEntry(
+        company_id=company_id,
+        part_id=part.id,
+        part_revision=revision,
+        kind=spec.kind,
+        status=spec.status,
+        description=_required_text(spec.description, "description"),
+        find_number=_clean(spec.find_number),
+        component_part_id=spec.component_part_id,
+        component_revision=_component_revision(db, company_id, spec.component_part_id),
+        bom_item_id=spec.bom_item_id,
+        implemented_by_entry_id=spec.implemented_by_entry_id if spec.status == STATUS_IMPLEMENTED else None,
+        scope=SCOPE_ALL_UNITS,
+        author_id=spec.author.user_id,
+        author_name=spec.author.name,
+        legacy_initials=spec.author.initials,
+        occurred_on=spec.occurred_on,
+        verified_by=verification.by.user_id if verification else None,
+        verified_at=datetime.combine(verification.on, time.min) if verification else None,
+        response_text=response.text if response else None,
+        response_by=response.by.user_id if response else None,
+        response_on=response.on if response else None,
+        source=SOURCE_IMPORT,
+        import_source_ref=spec.import_source_ref,
+        created_by=user.id,
+        created_at=now,
+        updated_by=user.id,
+        updated_at=now,
+    )
+    db.add(entry)
+    db.flush()
+    _record_event(
+        db,
+        entry,
+        user,
+        kind=EVENT_IMPORTED,
+        to_status=entry.status,
+        changes={
+            **_snapshot(entry),
+            "import_source_ref": spec.import_source_ref,
+            "legacy_initials": spec.author.initials,
+            **spec.provenance,
+        },
+        now=now,
+        occurred_on=spec.occurred_on,
+    )
+    if verification is not None:
+        _record_event(
+            db,
+            entry,
+            user,
+            kind=EVENT_VERIFIED,
+            from_status=STATUS_RECORDED,
+            to_status=STATUS_VERIFIED,
+            now=now,
+            actor=verification.by,
+            occurred_on=verification.on,
+        )
+    if response is not None:
+        _record_event(
+            db,
+            entry,
+            user,
+            kind=EVENT_RESPONDED,
+            from_status=STATUS_OPEN,
+            to_status=entry.status,
+            body=response.text,
+            decision=response.decision,
+            now=now,
+            actor=response.by,
+            occurred_on=response.on,
+        )
+    return entry
+
+
+def log_entry_imported(db: Session, audit: AuditService, entry: PartChangeEntry, *, extra: Dict[str, Any]) -> None:
+    """The REQUIRED audit row for an entry :func:`record_imported_entry` just wrote (``extra``: sheet, row, ...)."""
+    event = (
+        tenant_query(db, PartChangeEvent, entry.company_id)
+        .filter(PartChangeEvent.entry_id == entry.id, PartChangeEvent.kind == EVENT_IMPORTED)
+        .order_by(PartChangeEvent.id)
+        .first()
+    )
+    if event is None:  # pragma: no cover - record_imported_entry always writes it
+        raise RuntimeError(f"{entry_label(entry.id)} has no imported event")
+    part_number = (
+        tenant_query(db, Part, entry.company_id)
+        .filter(Part.id == entry.part_id)
+        .with_entities(Part.part_number)
+        .scalar()
+    )
+    noun = "engineering change" if entry.kind == KIND_ENGINEERING_CHANGE else "floor suggestion"
+    _audit(
+        audit,
+        entry,
+        event,
+        action="CREATE",
+        description=f"Imported {noun} {entry_label(entry.id)} on part {part_number} rev {entry.part_revision}",
+        new_values={
+            "status": entry.status,
+            "source": entry.source,
+            "import_source_ref": entry.import_source_ref,
+            "legacy_initials": entry.legacy_initials,
+            "author_id": entry.author_id,
+            **_snapshot(entry),
+        },
+        extra={"source": "change_log_import", **extra},
+    )
 
 
 def edit_entry(
@@ -1423,7 +1667,13 @@ __all__ = [
     "BADGE_ONLY_DETAIL",
     "FINISHED_BEFORE_DETAIL",
     "REQUEST_KEY_CONFLICT_DETAIL",
+    "ImportedEntrySpec",
+    "ImportedPerson",
+    "ImportedResponse",
+    "ImportedVerification",
     "RecordResult",
+    "log_entry_imported",
+    "record_imported_entry",
     "VERIFY_ROLES",
     "assert_not_badge_only",
     "assert_person_writer",
