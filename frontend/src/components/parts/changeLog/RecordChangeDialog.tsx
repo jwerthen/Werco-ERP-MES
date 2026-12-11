@@ -12,6 +12,11 @@
  *
  * IDEMPOTENT: each open of the dialog mints one `request_key` and sends it on every submit, so a
  * retry after a lost response returns the entry the first attempt created instead of a second one.
+ *
+ * FROM A BOM ROW (PR 4c, `fromBomItem`): the item is locked to that line, the kind is an
+ * engineering change, and the form gains the component's document, an ECO and an optional bump of
+ * the COMPONENT's revision (`BomItemChangeSection`). It then posts `POST /parts/{id}/change-log`,
+ * where the entry and the bump commit together or not at all.
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -24,6 +29,7 @@ import { toDisplayString } from '../../../utils/apiError';
 import { getCentralTodayISODate } from '../../../utils/centralTime';
 import { useUnsavedChanges } from '../../../hooks/useUnsavedChanges';
 import { WorkOrderForPartPicker } from '../../workorders/WorkOrderForPartPicker';
+import { BomItemChangeFields, BomItemHeader, BomItemUploadModal, useBomItemChange } from './BomItemChangeSection';
 
 interface RecordChangeDialogProps {
   open: boolean;
@@ -36,15 +42,22 @@ interface RecordChangeDialogProps {
   onClose: () => void;
   /** Receives the SERVER's entry. */
   onSaved: (entry: PartChangeEntryDetail) => void;
+  /**
+   * Opened from a BOM row (PR 4c): lock the item to this line of the unit's own BOM and offer the
+   * component's document, an ECO and a component revision bump. Only with `kind` engineering_change.
+   */
+  fromBomItem?: BOMItem | null;
+  /** Show the document picker (the `/documents` route gate). */
+  canViewDocuments?: boolean;
+  /** Offer "Upload new" next to the document picker (`canUploadDocuments`). */
+  canUploadDocuments?: boolean;
 }
 
 const TITLE_MAX = 200;
 
 /** A fresh idempotency key: a UUID, or a same-charset fallback where `randomUUID` is missing. */
 export function newChangeRequestKey(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() || `change-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
-  );
+  return globalThis.crypto?.randomUUID?.() || `change-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export function bomItemOptions(items: BOMItem[]) {
@@ -66,9 +79,20 @@ export function RecordChangeDialog({
   initialBomItemId = null,
   onClose,
   onSaved,
+  fromBomItem = null,
+  canViewDocuments = false,
+  canUploadDocuments = false,
 }: RecordChangeDialogProps) {
   const { showToast } = useToast();
+  const fromBom = !!fromBomItem && kind === 'engineering_change';
   const isEngineering = kind === 'engineering_change';
+  const bomChange = useBomItemChange({
+    open,
+    unitPartId: part.id,
+    item: fromBom ? fromBomItem : null,
+    canViewDocuments,
+    canUploadDocuments,
+  });
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [bomItemId, setBomItemId] = useState('');
@@ -80,7 +104,8 @@ export function RecordChangeDialog({
   // One key per open: kept across retries (a lost 201 replays as 200), replaced on the next open.
   const requestKey = useRef<string>('');
 
-  const initialItem = initialBomItemId ? String(initialBomItemId) : '';
+  const initialItem =
+    fromBom && fromBomItem ? String(fromBomItem.id) : initialBomItemId ? String(initialBomItemId) : '';
   useEffect(() => {
     if (!open) return;
     requestKey.current = newChangeRequestKey();
@@ -101,7 +126,8 @@ export function RecordChangeDialog({
       bomItemId !== initialItem ||
       scope !== 'all_units' ||
       workOrderId !== '' ||
-      unitNumber.trim() !== '');
+      unitNumber.trim() !== '' ||
+      bomChange.isDirty);
   const { confirmDiscard, markSaved } = useUnsavedChanges(isDirty);
 
   const itemOptions = useMemo(() => bomItemOptions(bomItems), [bomItems]);
@@ -111,10 +137,15 @@ export function RecordChangeDialog({
   const trimmedUnit = unitNumber.trim();
   const unitRequired = isEngineering && scope === 'this_unit_only';
   const canSubmit =
-    !!trimmedTitle && !!trimmedDescription && (!unitRequired || !!trimmedUnit) && !pending;
+    !!trimmedTitle &&
+    !!trimmedDescription &&
+    (!unitRequired || !!trimmedUnit) &&
+    !pending &&
+    // From a BOM row: never while a stacked upload is running, never with a half-filled bump.
+    (!fromBom || (!bomChange.uploadBusy && !bomChange.bumpBlocker));
 
   const requestClose = () => {
-    if (pending) return;
+    if (pending || (fromBom && bomChange.uploadBusy)) return;
     if (confirmDiscard()) onClose();
   };
 
@@ -124,20 +155,39 @@ export function RecordChangeDialog({
     setPending(true);
     if (!requestKey.current) requestKey.current = newChangeRequestKey();
     try {
-      const saved = await api.createPartChangeEntry({
-        part_id: part.id,
-        kind,
-        title: trimmedTitle,
-        description: trimmedDescription,
-        bom_item_id: bomItemId ? Number(bomItemId) : null,
-        work_order_id: workOrderId ? Number(workOrderId) : null,
-        unit_number: trimmedUnit || null,
-        scope: isEngineering ? scope : 'all_units',
-        occurred_on: isEngineering ? occurredOn || null : null,
-        request_key: requestKey.current,
-      });
+      const saved =
+        fromBom && fromBomItem
+          ? await api.recordPartChangeFromBom(part.id, {
+              bom_item_id: fromBomItem.id,
+              title: trimmedTitle,
+              description: trimmedDescription,
+              document_id: bomChange.documentId ? Number(bomChange.documentId) : null,
+              eco_id: bomChange.ecoId ? Number(bomChange.ecoId) : null,
+              work_order_id: workOrderId ? Number(workOrderId) : null,
+              unit_number: trimmedUnit || null,
+              scope,
+              occurred_on: occurredOn || null,
+              request_key: requestKey.current,
+              bump: bomChange.bumpPayload,
+            })
+          : await api.createPartChangeEntry({
+              part_id: part.id,
+              kind,
+              title: trimmedTitle,
+              description: trimmedDescription,
+              bom_item_id: bomItemId ? Number(bomItemId) : null,
+              work_order_id: workOrderId ? Number(workOrderId) : null,
+              unit_number: trimmedUnit || null,
+              scope: isEngineering ? scope : 'all_units',
+              occurred_on: isEngineering ? occurredOn || null : null,
+              request_key: requestKey.current,
+            });
       markSaved();
-      showToast('success', isEngineering ? `${saved.label} recorded` : `${saved.label} sent to engineering`);
+      const bumped =
+        fromBom && bomChange.bumpPayload && saved.component_revision
+          ? ` · ${saved.component_part_number ?? 'component'} now Rev ${saved.component_revision}`
+          : '';
+      showToast('success', isEngineering ? `${saved.label} recorded${bumped}` : `${saved.label} sent to engineering`);
       onSaved(saved);
     } catch (err: any) {
       // The dialog stays open on every refusal (incl. the badge-only 403): the server's own words.
@@ -165,20 +215,24 @@ export function RecordChangeDialog({
           : 'Engineering reviews the suggestion and decides it; you can follow it on this tab.'}
       </p>
       <form onSubmit={handleSubmit} className="mt-4 space-y-3">
-        <FormField label="Item" help="The BOM line it concerns. Leave empty for the whole unit.">
-          {field => (
-            <ComboBox
-              id={field.id}
-              ariaDescribedBy={field['aria-describedby']}
-              options={itemOptions}
-              value={bomItemId}
-              onChange={setBomItemId}
-              emptyOptionLabel="Whole unit"
-              placeholder="Search by find # or part number…"
-              noResultsLabel="No BOM line matches"
-            />
-          )}
-        </FormField>
+        {fromBom ? (
+          <BomItemHeader state={bomChange} />
+        ) : (
+          <FormField label="Item" help="The BOM line it concerns. Leave empty for the whole unit.">
+            {field => (
+              <ComboBox
+                id={field.id}
+                ariaDescribedBy={field['aria-describedby']}
+                options={itemOptions}
+                value={bomItemId}
+                onChange={setBomItemId}
+                emptyOptionLabel="Whole unit"
+                placeholder="Search by find # or part number…"
+                noResultsLabel="No BOM line matches"
+              />
+            )}
+          </FormField>
+        )}
         <FormField label="Summary" required>
           {field => (
             <input
@@ -267,6 +321,7 @@ export function RecordChangeDialog({
             )}
           </FormField>
         </div>
+        {fromBom && <BomItemChangeFields state={bomChange} disabled={pending} />}
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="secondary" type="button" onClick={requestClose} disabled={pending}>
             Cancel
@@ -276,6 +331,7 @@ export function RecordChangeDialog({
           </LoadingButton>
         </div>
       </form>
+      {fromBom && <BomItemUploadModal state={bomChange} />}
     </Modal>
   );
 }

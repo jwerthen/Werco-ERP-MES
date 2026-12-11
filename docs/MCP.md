@@ -295,6 +295,13 @@ and refuses every API token, so they are in `EXCLUDED_OPERATIONS`
 All three are reads, so the read-only catalog is 8 convenience + **325** generated. None is on the AI-external allowlist (entry text carries
 dimensions).
 
+**Re-checked on 2026-12-10 after PR 4c** (record a change from a BOM line, no migration): the one new
+route, `POST /parts/{part_id}/change-log` (record an engineering change from a line of the part's BOM,
+optionally bumping the line's component revision), is a write and a person's judgment, so it joined
+`EXCLUDED_OPERATIONS` with the other change-log writes (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, now
+eight, §6.1) and adds no tool. Counts unchanged: 16 convenience + **798** generated, 17 shadowed; no
+existing name shifted.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`
@@ -1184,8 +1191,9 @@ minus two further, named sets:
     refuse every API token **403** (`app.core.credentials.API_TOKEN_NEST_REPLACE`), and the exclusion
     closes the door a person's own JWT would leave open. The change-record reads stay tools:
     `list_laser_nest_revisions`, `get_laser_nest_revisions` and `list_work_order_template_nests`.
-  - The seven **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
-    `POST /part-change-log`, `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`
+  - The eight **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
+    `POST /part-change-log`, `POST /parts/{part_id}/change-log` (from a BOM line, with an optional
+    component revision bump), `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`
     `respond`, `…/implemented`, `…/verify`, `…/withdraw` and `…/supersede`. Recording a change against a
     part, deciding a floor suggestion and verifying a change on a unit are each a person's judgment,
     attributed to that person. The routes refuse every API token **403**

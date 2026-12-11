@@ -24,6 +24,7 @@ from app.models.part_change import REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry
 from app.models.user import User
 from app.schemas.part_change import (
     EntryKind,
+    PartBomChangeCreate,
     PartChangeEntryCreate,
     PartChangeEntryDetail,
     PartChangeEntryList,
@@ -48,13 +49,17 @@ def _is_request_key_collision(exc: IntegrityError) -> bool:
     return REQUEST_KEY_UNIQUE_INDEX in text or "part_change_entries.request_key" in text
 
 
+def _is_part_revision_collision(exc: IntegrityError) -> bool:
+    """``uq_part_revisions_company_part_revision``: two bumps of one part met (Postgres names it, SQLite its columns)."""
+    text = str(getattr(exc, "orig", exc))
+    return "uq_part_revisions_company_part_revision" in text or "part_revisions.company_id" in text
+
+
 def _commit(
     db: Session,
-    company_id: int,
-    user: User,
     operation: Callable[[], service.RecordResult],
     *,
-    replay: Optional[PartChangeEntryCreate] = None,
+    replay: Optional[Callable[[], Optional[PartChangeEntry]]] = None,
 ) -> Tuple[PartChangeEntry, bool]:
     try:
         with required_audit(db, service.REQUIRED_AUDIT_DETAIL):
@@ -68,9 +73,13 @@ def _commit(
         if replay is not None and _is_request_key_collision(exc):
             # A concurrent create with the same key won the race: answer as its replay (same author)
             # or 409 (anyone else) -- never a second row.
-            existing = service.replayed_entry(db, company_id, user, replay)
+            existing = replay()
             if existing is not None:
                 return existing, False
+        if _is_part_revision_collision(exc):
+            # A component bump met a concurrent bump of the same part (the row lock serializes them
+            # on Postgres; SQLite ignores it). Nothing was saved.
+            raise HTTPException(status_code=409, detail=service.REVISION_RACE_DETAIL) from exc
         # A constraint the service's pre-checks did not catch (usually a concurrent write on a linked
         # record): "refresh the entry" would be the wrong advice, so say what actually happened.
         raise HTTPException(status_code=409, detail=service.CONFLICT_DETAIL) from exc
@@ -78,7 +87,7 @@ def _commit(
 
 
 def _write(db: Session, company_id: int, user: User, operation: Callable[[], PartChangeEntry]) -> PartChangeEntryDetail:
-    entry, _ = _commit(db, company_id, user, lambda: service.RecordResult(operation(), True))
+    entry, _ = _commit(db, lambda: service.RecordResult(operation(), True))
     return service.entry_detail(db, company_id, user, entry.id)
 
 
@@ -162,6 +171,50 @@ def list_part_change_log(
     )
 
 
+@router.post("/parts/{part_id}/change-log", response_model=PartChangeEntryDetail, status_code=201)
+def record_part_bom_change(
+    part_id: int,
+    payload: PartBomChangeCreate,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Record an engineering change from a line of this part's BOM, optionally bumping that line's component.
+
+    Admin / Manager or the Engineering grant. Works on a released BOM too (the BOM line itself is not
+    changed). The entry is recorded on THIS part at its current revision, with the line's find number
+    and component taken from the line (``bom_item_id``; 404 when the line is not on this part's live
+    BOM, 422 when its component is this part). ``document_id`` must be a document you can open (404)
+    and belong to this part, to the line's component or to no part (422).
+
+    ``bump`` moves the line's COMPONENT -- never this part -- to ``new_revision`` (1-5 letters or
+    digits, never one it has had: 422 / 409), with its own required ``reason``, citing the entry's
+    document and ECO. Refused when the component's revision is no longer ``expected_current_revision``
+    (409), when it is customer-supplied (422), and when another assembly also uses it and is not in
+    ``confirm_used_on_part_ids`` (409 naming them). Without ``bump`` this is ``POST /part-change-log``
+    for an engineering change on that line.
+
+    Everything commits together: if either required audit row cannot be saved, nothing is (503).
+    ``request_key`` makes a retry safe (the same person gets the same entry back with 200, nothing
+    written twice). Not available to API tokens (403) or a badge-only kiosk session (403), and not an
+    MCP tool.
+    """
+    entry, created = _commit(
+        db,
+        lambda: service.record_bom_change(db, part_id, payload, current_user, company_id=company_id, audit=audit),
+        replay=(
+            (lambda: service.replayed_bom_change(db, company_id, current_user, part_id, payload))
+            if payload.request_key
+            else None
+        ),
+    )
+    if not created:
+        response.status_code = 200
+    return service.entry_detail(db, company_id, current_user, entry.id)
+
+
 @router.get(BASE, response_model=PartChangeEntryList)
 def list_change_log(
     part_id: Optional[int] = Query(None, ge=1),
@@ -237,10 +290,8 @@ def record_change_log_entry(
     """
     entry, created = _commit(
         db,
-        company_id,
-        current_user,
         lambda: service.record_entry_result(db, payload, current_user, company_id=company_id, audit=audit),
-        replay=payload if payload.request_key else None,
+        replay=(lambda: service.replayed_entry(db, company_id, current_user, payload)) if payload.request_key else None,
     )
     if not created:
         response.status_code = 200

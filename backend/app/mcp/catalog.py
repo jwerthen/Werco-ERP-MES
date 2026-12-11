@@ -236,7 +236,7 @@ LASER_NEST_REPLACE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
 )
 
 # And the part change log writes (unit change log PR 4a, migration 142): recording a change against
-# a part, editing it, responding to or deciding a floor suggestion, marking one implemented,
+# a part (or from a line of its BOM, with an optional component revision bump -- PR 4c), editing it, responding to or deciding a floor suggestion, marking one implemented,
 # verifying a change on a unit, withdrawing and superseding are each a person's judgment, attributed
 # to that person. Every route refuses every API token (``app.core.credentials.API_TOKEN_PART_CHANGE``),
 # and a person's own JWT would still reach them through a tool call -- an agent recording a deviation
@@ -247,6 +247,8 @@ LASER_NEST_REPLACE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
 PART_CHANGE_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     {
         ("POST", "/api/v1/part-change-log"),
+        # PR 4c: an engineering change recorded from a BOM line, optionally bumping the line's component.
+        ("POST", "/api/v1/parts/{part_id}/change-log"),
         ("PATCH", "/api/v1/part-change-log/{entry_id}"),
         ("POST", "/api/v1/part-change-log/{entry_id}/respond"),
         ("POST", "/api/v1/part-change-log/{entry_id}/implemented"),

@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
-import { BOM, Routing } from '../types/engineering';
+import { BOM, BOMItem, Routing } from '../types/engineering';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
 import { getBreadcrumbParent } from '../utils/routeMeta';
 import { Tabs, Tab } from '../components/ui/Tabs';
@@ -20,6 +20,7 @@ import { PartRelatedTab } from '../components/parts/PartRelatedTab';
 import { PartChangeLogTab } from '../components/parts/PartChangeLogTab';
 import { PartChangeSummaryCard } from '../components/parts/PartChangeSummaryCard';
 import { ChangeEntryDetail } from '../components/parts/changeLog/ChangeEntryDetail';
+import { RecordChangeDialog } from '../components/parts/changeLog/RecordChangeDialog';
 import type { PartChangeStatus } from '../types/partChange';
 import { OPEN_SUGGESTION_STATUSES, UNVERIFIED_CHANGE_STATUSES, countStatuses } from '../utils/partChangeLabels';
 import { PartHistoryTab } from '../components/parts/PartHistoryTab';
@@ -28,7 +29,7 @@ import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissions';
-import { canEngineer, canUploadDocuments } from '../utils/recordWriteAccess';
+import { canEngineer, canRecordPartChange, canUploadDocuments } from '../utils/recordWriteAccess';
 import { partTypeColors } from '../types/engineering';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ContextualAIStrip } from '../components/ai';
@@ -112,6 +113,9 @@ export default function PartDetail() {
   const canViewDocuments = canAccessPath('/documents', can);
   const canUploadPartDocuments = canUploadDocuments(user ?? {});
   const [revisionDialogOpen, setRevisionDialogOpen] = useState(false);
+  // PR 4c: "Record change" on a BOM row (role or the Engineering grant; the server gate decides).
+  const canRecordChange = canRecordPartChange(user);
+  const [recordFromItem, setRecordFromItem] = useState<BOMItem | null>(null);
 
   const [part, setPart] = useState<Part | null>(null);
   const [bom, setBom] = useState<BOM | null>(null);
@@ -349,6 +353,29 @@ export default function PartDetail() {
         />
       )}
 
+      {canRecordChange && (
+        <RecordChangeDialog
+          open={recordFromItem !== null}
+          kind="engineering_change"
+          part={part}
+          bomItems={bom?.items ?? []}
+          fromBomItem={recordFromItem}
+          canViewDocuments={canViewDocuments}
+          canUploadDocuments={canUploadPartDocuments}
+          onClose={() => setRecordFromItem(null)}
+          onSaved={() => {
+            setRecordFromItem(null);
+            setChangesReloadKey(n => n + 1);
+            setRevisionsReloadKey(n => n + 1);
+            setDocumentsReloadKey(n => n + 1);
+            // A component bump moves the BOM line's component revision (the unit's own never moves);
+            // re-read both so every tab reflects the server.
+            void loadBOM();
+            void loadPart();
+          }}
+        />
+      )}
+
       {detailDocumentId > 0 && (
         <DocumentDetail
           id={detailDocumentId}
@@ -462,6 +489,7 @@ export default function PartDetail() {
             onBOMChanged={loadBOM}
             canUpload={canUploadPartDocuments}
             onDocumentsUploaded={() => setDocumentsReloadKey(n => n + 1)}
+            onRecordChange={canRecordChange ? setRecordFromItem : undefined}
           />
         )}
         {activeTab === 'routing' && <PartRoutingTab part={part} routing={routing} onRoutingChanged={loadRouting} />}
