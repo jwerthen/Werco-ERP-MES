@@ -12,7 +12,7 @@
  * - The Documents tab follows the /documents route gate (work_orders:view), not /parts.
  */
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { ToastProvider } from '../components/ui/Toast';
@@ -36,6 +36,9 @@ jest.mock('../services/api', () => ({
     getPartChangeLog: jest.fn(),
     getPartChangeEntry: jest.fn(),
     getPartHistory: jest.fn(),
+    listComments: jest.fn(),
+    getWatchState: jest.fn(),
+    searchMentionableUsers: jest.fn(),
   },
 }));
 
@@ -133,6 +136,9 @@ beforeEach(() => {
   mockedApi.getPartChangeLog.mockResolvedValue({ items: [], total: 0, status_counts: {} });
   mockedApi.getPartChangeEntry.mockRejectedValue({ response: { status: 404, data: { detail: 'Not found' } } });
   mockedApi.getPartHistory.mockResolvedValue({ items: [], next_cursor: null, coverage: '' });
+  mockedApi.listComments.mockResolvedValue([]);
+  mockedApi.getWatchState.mockResolvedValue({ watching: false, watcher_count: 0 });
+  mockedApi.searchMentionableUsers.mockResolvedValue([]);
 });
 
 describe('PartDetail workspace tabs', () => {
@@ -394,6 +400,27 @@ describe('PartDetail workspace tabs', () => {
       const params = new URLSearchParams(screen.getByTestId('search').textContent || '');
       expect(params.get('entry')).toBe('11');
       expect(params.get('tab')).toBe('revisions');
+    });
+
+    it('a notification link (?tab=changes&entry=) opens the entry and highlights its row, also after close', async () => {
+      const other = { ...entry, id: 12, label: 'CL-0012', title: 'Add chamfer to bracket' };
+      mockedApi.getPartChangeEntry.mockResolvedValue(entry);
+      mockedApi.getPartChangeLog.mockResolvedValue({ items: [entry, other], total: 2, status_counts: { recorded: 2 } });
+      renderPage(['/parts/7?tab=changes&entry=11']);
+      const dialog = await screen.findByRole('dialog');
+      expect(await within(dialog).findByText('Widen slot on item 7-1')).toBeInTheDocument();
+      await screen.findByText('Add chamfer to bracket');
+      const highlighted = () => Array.from(document.querySelectorAll('tr.part-change-row-highlight'));
+      await waitFor(() => expect(highlighted()).toHaveLength(1));
+      expect(highlighted()[0]).toHaveTextContent('CL-0011');
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /^close$/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      const params = new URLSearchParams(screen.getByTestId('search').textContent || '');
+      expect(params.get('entry')).toBeNull();
+      expect(params.get('tab')).toBe('changes');
+      expect(highlighted()).toHaveLength(1);
+      expect(highlighted()[0]).toHaveTextContent('CL-0011');
     });
 
     it('an unknown ?entry= shows an error, not a blank', async () => {

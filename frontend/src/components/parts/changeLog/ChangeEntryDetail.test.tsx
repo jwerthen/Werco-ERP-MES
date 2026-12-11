@@ -18,6 +18,12 @@ jest.mock('../../../services/api', () => ({
     getWorkOrders: jest.fn(),
     respondPartChangeEntry: jest.fn(),
     verifyPartChangeEntry: jest.fn(),
+    listComments: jest.fn(),
+    getWatchState: jest.fn(),
+    createComment: jest.fn(),
+    watchRecord: jest.fn(),
+    unwatchRecord: jest.fn(),
+    searchMentionableUsers: jest.fn(),
   },
 }));
 
@@ -36,6 +42,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockApi.getWorkOrders.mockResolvedValue([]);
   mockApi.getPartChangeLog.mockResolvedValue({ items: [], total: 0, status_counts: {} });
+  mockApi.listComments.mockResolvedValue([]);
+  mockApi.getWatchState.mockResolvedValue({ watching: false, watcher_count: 0 });
+  mockApi.searchMentionableUsers.mockResolvedValue([]);
 });
 
 describe('ChangeEntryDetail', () => {
@@ -167,5 +176,77 @@ describe('ChangeEntryDetail', () => {
       decision: 'approved',
     });
     expect(await screen.findByText('Good idea', { selector: 'p' })).toBeInTheDocument();
+  });
+
+  it('shows a kiosk suggestion photo as its own evidence link, apart from the CAD document', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeSuggestion({ source: 'kiosk', photo_document_id: 77, photo_document_title: 'Floor photo QR-0077' })
+    );
+    renderDetail(makeUser(), 12);
+    expect(await screen.findByText('Floor photo QR-0077')).toBeInTheDocument();
+    expect(screen.getByText('Floor photo', { selector: 'dt' })).toBeInTheDocument();
+    expect(screen.queryByText('Document', { selector: 'dt' })).not.toBeInTheDocument();
+  });
+
+  describe('comments (PR 5c, office)', () => {
+    it('mounts the thread for THIS entry once it has loaded', async () => {
+      mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ id: 11 }));
+      mockApi.listComments.mockResolvedValue([
+        {
+          id: 70,
+          entity_type: 'part_change_entry',
+          entity_id: 11,
+          author: { id: 4, display_name: 'Pat Example' },
+          body: 'Checked the slot on TU-1000-A unit 1.',
+          created_at: '2026-12-10T15:00:00Z',
+          edited_at: null,
+          mentions: [],
+          can_edit: false,
+          can_delete: false,
+        },
+      ]);
+      renderDetail(makeUser());
+      expect(await screen.findByText('Checked the slot on TU-1000-A unit 1.')).toBeInTheDocument();
+      expect(mockApi.listComments).toHaveBeenCalledWith('part_change_entry', 11);
+      expect(mockApi.getWatchState).toHaveBeenCalledWith('part_change_entry', 11);
+      expect(screen.getByText(/discuss this change-log entry/i)).toBeInTheDocument();
+    });
+
+    it('posts a comment against the entry, non-optimistically', async () => {
+      mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ id: 11 }));
+      mockApi.createComment.mockResolvedValue({
+        id: 71,
+        entity_type: 'part_change_entry',
+        entity_id: 11,
+        author: { id: 1, display_name: 'Pat Example' },
+        body: 'Verify on the next unit, please.',
+        created_at: '2026-12-10T16:00:00Z',
+        edited_at: null,
+        mentions: [],
+        can_edit: true,
+        can_delete: true,
+      });
+      renderDetail(makeUser());
+      const composer = await screen.findByRole('combobox', { name: /add a comment/i });
+      fireEvent.change(composer, { target: { value: 'Verify on the next unit, please.' } });
+      fireEvent.click(screen.getByRole('button', { name: /post comment/i }));
+      await waitFor(() =>
+        expect(mockApi.createComment).toHaveBeenCalledWith({
+          entity_type: 'part_change_entry',
+          entity_id: 11,
+          body: 'Verify on the next unit, please.',
+          mentioned_user_ids: [],
+        })
+      );
+      expect(await screen.findByText('Verify on the next unit, please.', { selector: 'p' })).toBeInTheDocument();
+    });
+
+    it('shows no thread for an entry that could not be opened', async () => {
+      mockApi.getPartChangeEntry.mockRejectedValue({ response: { status: 404 } });
+      renderDetail(makeUser(), 999);
+      expect(await screen.findByText(/does not exist or you cannot open it/i)).toBeInTheDocument();
+      expect(mockApi.listComments).not.toHaveBeenCalled();
+      expect(screen.queryByText(/discuss this change-log entry/i)).not.toBeInTheDocument();
+    });
   });
 });

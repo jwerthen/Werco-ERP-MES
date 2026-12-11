@@ -1235,6 +1235,24 @@ class ApiService {
     return (await this.api.post(`/shop-floor/operations/${operationId}/change-suggestions`, payload)).data;
   }
 
+  /**
+   * PR 5c: upload the optional evidence photo for a floor suggestion, BEFORE the suggestion itself
+   * (`POST /shop-floor/operations/{id}/change-suggestions/photo`, multipart `file`). The in-fence
+   * upload — kiosk tokens are 403 on /documents/upload. Send the returned `document_id` as the
+   * suggestion's `photo_document_id`.
+   */
+  async uploadFloorSuggestionPhoto(
+    operationId: number,
+    file: File
+  ): Promise<import('../types/partChange').FloorSuggestionPhotoResult> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await this.api.post(`/shop-floor/operations/${operationId}/change-suggestions/photo`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  }
+
   /** Respond to / decide a floor suggestion (Admin / Manager or the Engineering grant). */
   async respondPartChangeEntry(
     entryId: number,

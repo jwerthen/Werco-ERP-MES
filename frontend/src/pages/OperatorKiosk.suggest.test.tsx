@@ -31,6 +31,7 @@ jest.mock('../services/api', () => ({
     reduceOperationProduction: jest.fn(),
     holdOperation: jest.fn(),
     suggestPartChangeFromOperation: jest.fn(),
+    uploadFloorSuggestionPhoto: jest.fn(),
   },
 }));
 
@@ -196,6 +197,62 @@ describe('OperatorKiosk — Suggest', () => {
 
       expect(await screen.findByText(/actions are disabled until the connection is restored/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /^suggest$/i })).toBeDisabled();
+    });
+  });
+
+  describe('optional photo (PR 5c)', () => {
+    const PHOTO = new File(['jpeg'], 'tab.jpg', { type: 'image/jpeg', lastModified: 1 });
+
+    it('uploads the photo FIRST and sends its id as photo_document_id', async () => {
+      mockedApi.uploadFloorSuggestionPhoto.mockResolvedValue({ document_id: 77 });
+      mockedApi.suggestPartChangeFromOperation.mockResolvedValue(ENTRY);
+      renderKiosk();
+      const dialog = await openSuggest();
+      await userEvent.type(within(dialog).getByLabelText(/your suggestion/i), 'Move the tab inboard');
+      await userEvent.upload(within(dialog).getByLabelText(/take photo/i), PHOTO);
+      await userEvent.click(within(dialog).getByTestId('kiosk-suggest-send'));
+
+      await waitFor(() => expect(mockedApi.suggestPartChangeFromOperation).toHaveBeenCalledTimes(1));
+      expect(mockedApi.uploadFloorSuggestionPhoto).toHaveBeenCalledWith(31, PHOTO);
+      expect(mockedApi.uploadFloorSuggestionPhoto.mock.invocationCallOrder[0]).toBeLessThan(
+        mockedApi.suggestPartChangeFromOperation.mock.invocationCallOrder[0]
+      );
+      expect(mockedApi.suggestPartChangeFromOperation.mock.calls[0][1]).toEqual(
+        expect.objectContaining({ description: 'Move the tab inboard', photo_document_id: 77 })
+      );
+    });
+
+    it('a refused upload sends no suggestion and stays in the overlay', async () => {
+      mockedApi.uploadFloorSuggestionPhoto.mockRejectedValue({
+        response: { status: 413, data: { detail: 'Attachment exceeds the 10 MB limit' } },
+      });
+      renderKiosk();
+      const dialog = await openSuggest();
+      await userEvent.type(within(dialog).getByLabelText(/your suggestion/i), 'Add a gusset');
+      await userEvent.upload(within(dialog).getByLabelText(/take photo/i), PHOTO);
+      await userEvent.click(within(dialog).getByTestId('kiosk-suggest-send'));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Attachment exceeds the 10 MB limit');
+      expect(mockedApi.suggestPartChangeFromOperation).not.toHaveBeenCalled();
+    });
+
+    it('a retry after a refused suggestion reuses the uploaded photo (one upload, same id and key)', async () => {
+      mockedApi.uploadFloorSuggestionPhoto.mockResolvedValue({ document_id: 77 });
+      mockedApi.suggestPartChangeFromOperation
+        .mockRejectedValueOnce({ response: { status: 409, data: { detail: NO_PART_DETAIL } } })
+        .mockResolvedValueOnce(ENTRY);
+      renderKiosk();
+      const dialog = await openSuggest();
+      await userEvent.type(within(dialog).getByLabelText(/your suggestion/i), 'Add a gusset');
+      await userEvent.upload(within(dialog).getByLabelText(/take photo/i), PHOTO);
+      await userEvent.click(within(dialog).getByTestId('kiosk-suggest-send'));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(NO_PART_DETAIL);
+
+      await userEvent.click(within(dialog).getByTestId('kiosk-suggest-send'));
+      await waitFor(() => expect(mockedApi.suggestPartChangeFromOperation).toHaveBeenCalledTimes(2));
+      expect(mockedApi.uploadFloorSuggestionPhoto).toHaveBeenCalledTimes(1);
+      const [first, second] = mockedApi.suggestPartChangeFromOperation.mock.calls.map(([, p]) => p);
+      expect(second.photo_document_id).toBe(77);
+      expect(second.request_key).toBe(first.request_key);
     });
   });
 });

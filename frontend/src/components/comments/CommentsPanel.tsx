@@ -23,7 +23,7 @@ import {
 import MentionTextarea from './MentionTextarea';
 
 /**
- * The comment thread on a record (v1: a work order), with @mentions and a
+ * The comment thread on a record (a work order or a part change-log entry), with @mentions and a
  * Watch toggle.
  *
  * Writes are NON-optimistic: a posted, edited or deleted comment changes the
@@ -78,7 +78,10 @@ function focusIdleOrWithin(area: HTMLElement | null): boolean {
   return !active || active === document.body || (area !== null && area.contains(active));
 }
 
-const RECORD_NOUN: Record<CommentEntityType, string> = { work_order: 'work order' };
+const RECORD_NOUN: Record<CommentEntityType, string> = {
+  work_order: 'work order',
+  part_change_entry: 'change-log entry',
+};
 
 export function CommentsPanel({ entityType, entityId, className }: CommentsPanelProps) {
   const { showToast } = useToast();

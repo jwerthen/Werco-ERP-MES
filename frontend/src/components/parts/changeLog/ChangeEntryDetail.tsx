@@ -5,6 +5,11 @@
  *
  * The footer offers only the verbs this person and this status allow (`recordWriteAccess`); the
  * server stays the authority, and each verb re-reads the server's entry (non-optimistic).
+ *
+ * PR 5c: the entry carries an office comment thread (`entity_type="part_change_entry"`). It is
+ * mounted only once the entry itself has loaded, so a refused or unknown id never shows a thread;
+ * the comment routes re-check the entry's tenancy and visibility on their own. A comment
+ * notification links back here (`/parts/{id}?tab=changes&entry={id}`), never to the work order.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -25,6 +30,7 @@ import {
 import { canDecidePartChange, canVerifyPartChange, partChangeVerifyConflict } from '../../../utils/recordWriteAccess';
 import { ChangeEventHistory } from './ChangeEventHistory';
 import { ChangeActionDialog, type ChangeAction } from './ChangeActionDialog';
+import CommentsPanel from '../../comments/CommentsPanel';
 import type { User } from '../../../types';
 
 interface ChangeEntryDetailProps {
@@ -186,6 +192,21 @@ export function ChangeEntryDetail({ entryId, user, onClose, onChanged, onOpenDoc
                 )}
               </Field>
             )}
+            {entry.photo_document_id && (
+              <Field label="Floor photo">
+                {onOpenDocument ? (
+                  <button
+                    type="button"
+                    className="text-left text-blue-300 underline-offset-2 hover:underline"
+                    onClick={() => onOpenDocument(entry.photo_document_id as number)}
+                  >
+                    {entry.photo_document_title || `Photo ${entry.photo_document_id}`}
+                  </button>
+                ) : (
+                  entry.photo_document_title || `Photo ${entry.photo_document_id}`
+                )}
+              </Field>
+            )}
             {entry.eco_number && <Field label="ECO">{entry.eco_number}</Field>}
             {entry.implemented_by_entry_id && (
               <Field label="Implemented by">{changeEntryLabel(entry.implemented_by_entry_id)}</Field>
@@ -215,6 +236,13 @@ export function ChangeEntryDetail({ entryId, user, onClose, onChanged, onOpenDoc
             </h3>
             <ChangeEventHistory events={entry.events} />
           </section>
+
+          <CommentsPanel
+            key={`comments-${entry.id}`}
+            entityType="part_change_entry"
+            entityId={entry.id}
+            className="mt-4"
+          />
 
           {verifyConflict && (
             <p className="mt-3 border border-fd-amber/30 bg-fd-amber/10 px-3 py-2 text-xs text-fd-amber">

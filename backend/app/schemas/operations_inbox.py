@@ -6,7 +6,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.base import UTCModel
 
 SourceKind = Literal[
-    'late_work_order', 'blocker', 'low_stock', 'quality_ncr', 'overdue_po_line', 'mrp_shortage', 'supplier_follow_up'
+    'late_work_order',
+    'blocker',
+    'low_stock',
+    'quality_ncr',
+    'overdue_po_line',
+    'mrp_shortage',
+    'supplier_follow_up',
+    'part_change_suggestion',
+    'part_change_verification',
 ]
 
 

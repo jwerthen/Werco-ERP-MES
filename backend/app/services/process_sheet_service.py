@@ -1777,6 +1777,71 @@ def gated_operation_ids(db: Session, operations: Sequence[WorkOrderOperation]) -
 # ---------- PR 3: PHOTO/FILE evidence upload ----------
 
 
+def store_evidence_document(
+    db: Session,
+    company_id: int,
+    *,
+    content: bytes,
+    filename: Optional[str],
+    content_type: Optional[str],
+    allowed_types: Iterable[str],
+    unsupported_for: str,
+    storage_folder: str,
+    title: str,
+    description: Optional[str],
+    work_order_id: int,
+    user: User,
+) -> Document:
+    """Validate and persist one piece of floor evidence as a released QUALITY_RECORD Document. Flushes only.
+
+    The in-fence evidence path shared by step evidence (:func:`store_step_attachment`) and the kiosk's
+    change-suggestion photo (``POST /shop-floor/operations/{id}/change-suggestions/photo``): kiosk-scoped
+    operator tokens are path-fenced to ``/shop-floor`` and cannot reach ``/documents/upload``. Empty is
+    400, above :data:`MAX_STEP_ATTACHMENT_BYTES` 413, a type outside ``allowed_types`` 400
+    ("... for ``unsupported_for``"). The caller writes the audit row and commits.
+    """
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(content) > MAX_STEP_ATTACHMENT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Attachment exceeds the {MAX_STEP_ATTACHMENT_BYTES // (1024 * 1024)} MB limit",
+        )
+    normalized_type = (content_type or "").split(";")[0].strip().lower()
+    if normalized_type not in set(allowed_types):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported attachment type '{normalized_type or 'unknown'}' for {unsupported_for}",
+        )
+
+    storage = get_storage()
+    unique_name = f"{uuid.uuid4()}{sanitize_ext(filename)}"
+    if storage.is_remote:
+        key = f"{company_id}/{storage_folder}/{unique_name}"
+    else:
+        key = os.path.join(resolve_upload_dir(), unique_name)
+    file_path = storage.save(content, key=key)
+
+    document = Document(
+        document_number=generate_document_number(db, DocumentType.QUALITY_RECORD.value),
+        revision="A",
+        title=title,
+        description=description,
+        document_type=DocumentType.QUALITY_RECORD,
+        work_order_id=work_order_id,
+        file_name=filename,
+        file_path=file_path,
+        file_size=len(content),
+        mime_type=normalized_type,
+        status="released",
+        created_by=user.id,
+    )
+    document.company_id = company_id
+    db.add(document)
+    db.flush()
+    return document
+
+
 def store_step_attachment(
     db: Session,
     company_id: int,
@@ -1798,46 +1863,21 @@ def store_step_attachment(
     """
     if step.step_type not in (StepType.PHOTO.value, StepType.FILE.value):
         raise HTTPException(status_code=400, detail="Only PHOTO and FILE steps take attachments")
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    if len(content) > MAX_STEP_ATTACHMENT_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Attachment exceeds the {MAX_STEP_ATTACHMENT_BYTES // (1024 * 1024)} MB limit",
-        )
     allowed = ALLOWED_PHOTO_MIME_TYPES if step.step_type == StepType.PHOTO.value else ALLOWED_FILE_MIME_TYPES
-    normalized_type = (content_type or "").split(";")[0].strip().lower()
-    if normalized_type not in allowed:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported attachment type '{normalized_type or 'unknown'}' for a {step.step_type} step",
-        )
-
-    storage = get_storage()
-    unique_name = f"{uuid.uuid4()}{sanitize_ext(filename)}"
-    if storage.is_remote:
-        key = f"{company_id}/step-evidence/{unique_name}"
-    else:
-        key = os.path.join(resolve_upload_dir(), unique_name)
-    file_path = storage.save(content, key=key)
-
-    document = Document(
-        document_number=generate_document_number(db, DocumentType.QUALITY_RECORD.value),
-        revision="A",
+    document = store_evidence_document(
+        db,
+        company_id,
+        content=content,
+        filename=filename,
+        content_type=content_type,
+        allowed_types=allowed,
+        unsupported_for=f"a {step.step_type} step",
+        storage_folder="step-evidence",
         title=f"Step evidence — {_record_identifier(work_order, operation, step)}",
         description=step.label,
-        document_type=DocumentType.QUALITY_RECORD,
         work_order_id=work_order.id,
-        file_name=filename,
-        file_path=file_path,
-        file_size=len(content),
-        mime_type=normalized_type,
-        status="released",
-        created_by=user.id,
+        user=user,
     )
-    document.company_id = company_id
-    db.add(document)
-    db.flush()
     audit.log_create(
         "document",
         document.id,
@@ -1848,8 +1888,8 @@ def store_step_attachment(
             "work_order_id": work_order.id,
             "work_order_operation_id": operation.id,
             "wo_operation_step_id": step.id,
-            "file_size": len(content),
-            "mime_type": normalized_type,
+            "file_size": document.file_size,
+            "mime_type": document.mime_type,
         },
     )
     db.commit()

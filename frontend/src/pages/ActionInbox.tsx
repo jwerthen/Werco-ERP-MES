@@ -94,6 +94,8 @@ const operationalLabels: Record<OperationalSource, string> = {
   overdue_po_line: 'Overdue purchase order',
   supplier_follow_up: 'Supplier follow-up',
   mrp_shortage: 'Projected material shortage',
+  part_change_suggestion: 'Floor suggestion awaiting response',
+  part_change_verification: 'Part change awaiting verification',
 };
 
 const operationalSeverityOrder = { high: 0, medium: 1, low: 2 } as const;

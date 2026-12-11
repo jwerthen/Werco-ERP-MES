@@ -33,6 +33,7 @@ import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskReportModal from '../components/kiosk/KioskReportModal';
 import KioskHoldModal from '../components/kiosk/KioskHoldModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
+import { resolveSuggestionPhoto, type UploadedSuggestionPhoto } from '../components/kiosk/suggestionPhoto';
 import KioskCompleteModal from '../components/kiosk/KioskCompleteModal';
 import type { KioskCompleteMode } from '../components/kiosk/KioskCompleteModal';
 import KioskDocViewer, { KioskDocTab, KioskDocTransport } from '../components/kiosk/KioskDocViewer';
@@ -322,6 +323,8 @@ export default function OperatorKiosk() {
   const [correctError, setCorrectError] = useState<string | null>(null);
   // The Suggest overlay's server refusal, shown verbatim inside it (non-optimistic).
   const [suggestError, setSuggestError] = useState<string | null>(null);
+  // PR 5c: the suggestion photo already uploaded for this open overlay, reused on a retry.
+  const suggestPhotoRef = useRef<UploadedSuggestionPhoto | null>(null);
   // A clock-out the server refused from the COMPLETE / KEEP OPEN overlay — nothing
   // landed, so the refusal renders INLINE in the overlay and the entry stays editable.
   const [completeError, setCompleteError] = useState<string | null>(null);
@@ -1203,14 +1206,25 @@ export default function OperatorKiosk() {
    * operation. Unlike HOLD nothing about production changes, so there is no
    * refresh. A refusal (a part-less job's 409, a 403) stays in the overlay
    * verbatim with the operator's text intact.
+   *
+   * PR 5c: an optional photo is uploaded FIRST (in-fence route) and its id sent
+   * as `photo_document_id`; a retry reuses that upload instead of a second one.
    */
   const handleSuggest = useCallback(
-    async (job: ActiveJob, payload: FloorSuggestionPayload) => {
+    async (job: ActiveJob, payload: FloorSuggestionPayload, photo: File | null) => {
       if (!job.operation_id) return;
+      const operationId = job.operation_id;
       setBusy(true);
       setSuggestError(null);
       try {
-        const entry = await api.suggestPartChangeFromOperation(job.operation_id, payload);
+        const photoDocumentId = await resolveSuggestionPhoto(suggestPhotoRef, photo, 'session', operationId, file =>
+          api.uploadFloorSuggestionPhoto(operationId, file)
+        );
+        const entry = await api.suggestPartChangeFromOperation(
+          operationId,
+          photoDocumentId ? { ...payload, photo_document_id: photoDocumentId } : payload
+        );
+        suggestPhotoRef.current = null;
         showToast('success', entry?.label ? `Suggestion ${entry.label} sent to engineering` : 'Suggestion sent to engineering');
         setView({ name: 'queue' });
       } catch (err) {
@@ -2383,9 +2397,10 @@ export default function OperatorKiosk() {
           error={suggestError}
           onCancel={() => {
             setSuggestError(null);
+            suggestPhotoRef.current = null;
             setView({ name: 'queue' });
           }}
-          onSubmit={(payload) => void handleSuggest(view.job, payload)}
+          onSubmit={(payload, photo) => void handleSuggest(view.job, payload, photo)}
         />
       )}
 

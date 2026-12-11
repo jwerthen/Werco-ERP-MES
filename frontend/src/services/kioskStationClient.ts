@@ -21,7 +21,7 @@
  *    the station token really is dead the next 10s queue poll 401s and locks.
  */
 
-import type { FloorSuggestionPayload, PartChangeEntryDetail } from '../types/partChange';
+import type { FloorSuggestionPayload, FloorSuggestionPhotoResult, PartChangeEntryDetail } from '../types/partChange';
 import type {
   DispatchNotice,
   OperationDocumentsResponse,
@@ -471,6 +471,32 @@ export async function suggestPartChange(
     `/shop-floor/operations/${operationId}/change-suggestions`,
     data
   );
+}
+
+/**
+ * POST /shop-floor/operations/{id}/change-suggestions/photo — the optional evidence
+ * photo for a floor suggestion (Unit Change Log PR 5c), multipart `file`. Uploaded
+ * with the SAME badge token as the suggestion that names it (the server links only
+ * the same person's photo from the same job), then sent as `photo_document_id`.
+ * No Content-Type header — the browser sets the multipart boundary.
+ */
+export async function uploadSuggestionPhoto(
+  operatorToken: string,
+  operationId: number,
+  file: File
+): Promise<FloorSuggestionPhotoResult> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const response = await fetch(`${API_BASE_URL}/shop-floor/operations/${operationId}/change-suggestions/photo`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${operatorToken}`,
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: formData,
+  });
+  if (!response.ok) await throwOnError(response);
+  return (await response.json()) as FloorSuggestionPhotoResult;
 }
 
 /**

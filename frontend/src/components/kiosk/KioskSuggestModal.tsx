@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { IdentificationIcon } from '@heroicons/react/24/solid';
 import KioskModal, { KioskModalClose } from './KioskModal';
 import KioskKeypad from './KioskKeypad';
+import KioskPhotoInput from './KioskPhotoInput';
 import { useBadgeCapture } from './useBadgeCapture';
 import type { FloorSuggestionPayload } from '../../types/partChange';
 
@@ -27,14 +28,15 @@ interface KioskSuggestModalProps {
   onCancel: () => void;
   /**
    * Single-operator kiosk: the signed-in session is the author, so Send fires the call directly.
-   * Leave undefined on the crew station.
+   * Leave undefined on the crew station. `photo` is the optional evidence picture (PR 5c); the
+   * host uploads it first and adds its `photo_document_id` to the payload.
    */
-  onSubmit?: (payload: FloorSuggestionPayload) => void;
+  onSubmit?: (payload: FloorSuggestionPayload, photo: File | null) => void;
   /**
    * Crew station: the station token cannot write, so Send moves to a badge step and the badge
    * scanned there is minted into the credential (and the author) for this one suggestion.
    */
-  onBadge?: (badgeId: string, payload: FloorSuggestionPayload) => void;
+  onBadge?: (badgeId: string, payload: FloorSuggestionPayload, photo: File | null) => void;
 }
 
 /**
@@ -42,8 +44,10 @@ interface KioskSuggestModalProps {
  * engineering. It is NOT a hold: production keeps running, so the host never flips the
  * operation's status or closes a clock-in.
  *
- * Only words are captured here (an optional title and the suggestion itself). The server derives
- * the part, component, work order, unit #, nest and find # from the operation. No photo (PR 5c).
+ * Captured here: an optional title, the suggestion itself and (PR 5c) an optional photo. The server
+ * derives the part, component, work order, unit #, nest and find # from the operation. The photo is
+ * handed to the host as a File; the host uploads it with the same credential as the suggestion and
+ * sends the returned id as a separate evidence link (`photo_document_id`).
  *
  * Non-optimistic: the host reports success only from the server's answer. A refusal arrives as
  * `error` and the overlay stays up with the text the operator typed, so nothing has to be re-keyed.
@@ -71,6 +75,7 @@ export default function KioskSuggestModal({
   const [description, setDescription] = useState('');
   const [step, setStep] = useState<'compose' | 'badge'>('compose');
   const [badge, setBadge] = useState('');
+  const [photo, setPhoto] = useState<File | null>(null);
   // One key per submission, kept across retries of the SAME words by the SAME badge (a lost 201
   // replays as the same entry). The server treats a key re-sent with different words, or by a
   // different person, as a different submission (409), so either change takes a fresh key.
@@ -87,7 +92,9 @@ export default function KioskSuggestModal({
 
   const payload = (badgeId: string | null = null): FloorSuggestionPayload => {
     const words = { title: title.trim() || null, description: trimmedDescription };
-    const signature = JSON.stringify({ ...words, badgeId });
+    // A different picture is a different submission too (it is a different evidence document).
+    const photoId = photo ? [photo.name, photo.size, photo.lastModified] : null;
+    const signature = JSON.stringify({ ...words, badgeId, photoId });
     setDismissedError(null);
     if (lastSent.current !== null && lastSent.current !== signature) {
       requestKey.current = newSuggestionRequestKey();
@@ -100,7 +107,7 @@ export default function KioskSuggestModal({
     const id = raw.trim();
     if (!id || blocked || !onBadge || !trimmedDescription) return;
     setBadge('');
-    onBadge(id, payload(id));
+    onBadge(id, payload(id), photo);
   };
 
   // Scanner capture only on the badge step: the compose step holds text fields, and the hook
@@ -175,6 +182,15 @@ export default function KioskSuggestModal({
             className="w-full resize-none rounded-[4px] border border-fd-line bg-fd-sunken px-3.5 py-3 font-mono text-[13px] text-fd-ink placeholder:text-fd-mute focus:border-fd-cyan focus:outline-none disabled:opacity-40"
           />
 
+          <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-fd-mute">Photo — optional</span>
+          <KioskPhotoInput
+            stepType="photo"
+            value={photo}
+            onChange={setPhoto}
+            disabled={busy}
+            idPrefix="kiosk-suggest"
+          />
+
           <div className="flex items-center gap-2.5 rounded-[4px] border border-fd-cyan/30 bg-fd-cyan/5 px-3.5 py-2.5">
             <span aria-hidden="true" className="h-2 w-2 rounded-full bg-fd-cyan" />
             <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-fd-cyan">
@@ -195,7 +211,8 @@ export default function KioskSuggestModal({
       ) : (
         <div className="flex flex-col p-5">
           <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-fd-mute">
-            {title.trim() ? title.trim() : 'Suggestion'} · signed by the badge you scan
+            {title.trim() ? title.trim() : 'Suggestion'}
+            {photo ? ' · with photo' : ''} · signed by the badge you scan
           </p>
           <p className="mt-4 text-center font-mono text-sm font-bold uppercase tracking-[0.25em] text-fd-mute">
             Scan badge to send — or type ID
@@ -281,7 +298,7 @@ export default function KioskSuggestModal({
                 setStep('badge');
                 return;
               }
-              onSubmit?.(payload());
+              onSubmit?.(payload(), photo);
             }}
             className="h-[60px] flex-1 rounded-[4px] bg-fd-cyan font-mono text-[15px] font-bold uppercase tracking-[0.1em] text-[#03141a] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >

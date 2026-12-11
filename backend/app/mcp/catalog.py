@@ -277,6 +277,8 @@ PART_CHANGE_IMPORT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
 PART_CHANGE_FLOOR_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     {
         ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
+        # Its photo (PR 5c) goes with it: a multipart upload that exists only to feed one suggestion.
+        ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions/photo"),
     }
 )
 

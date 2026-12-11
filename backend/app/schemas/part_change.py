@@ -83,6 +83,15 @@ class PartChangeFloorSuggestionCreate(_Body):
             "the suggestion it created (200) instead of a second one; a key another person used is 409."
         ),
     )
+    photo_document_id: Optional[int] = Field(
+        None,
+        gt=0,
+        description=(
+            "Optional photo, uploaded first by the same person to "
+            "POST /shop-floor/operations/{operation_id}/change-suggestions/photo on the same job (404 otherwise). "
+            "Kept as separate evidence on the suggestion, never as its drawing link."
+        ),
+    )
 
 
 class PartBomChangeBump(_Body):
@@ -268,6 +277,9 @@ class PartChangeNestWorkOrder(UTCModel):
 
 class PartChangeEntryDetail(PartChangeEntryResponse):
     events: List[PartChangeEventResponse] = Field(default_factory=list)
+    # A kiosk suggestion's photo (PR 5c): both only when the caller may open it.
+    photo_document_id: Optional[int] = None
+    photo_document_title: Optional[str] = None
     nest_work_orders: List[PartChangeNestWorkOrder] = Field(
         default_factory=list,
         description="The live laser work order(s) carrying the entry's nest (verify may name one); empty without a nest.",
@@ -293,6 +305,16 @@ class PartChangeWorkOrderUnverified(UTCModel):
     # independence rule (never the author or an editor) is still the verb's, answered 403 there.
     can_verify: bool = False
     items: List[PartChangeEntryResponse] = Field(default_factory=list)
+
+
+class PartChangeFloorPhotoResponse(UTCModel):
+    """``POST /shop-floor/operations/{operation_id}/change-suggestions/photo``: the stored photo document."""
+
+    document_id: int
+    document_number: str
+    file_name: Optional[str] = None
+    mime_type: Optional[str] = None
+    file_size: Optional[int] = None
 
 
 class PartChangeFloorFlag(UTCModel):

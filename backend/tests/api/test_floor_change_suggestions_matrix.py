@@ -15,7 +15,7 @@
   and a deleted BOM do not make "two matches"); a part-less laser job with a deleted component is
   409; a part-less laser job links its nest; a job whose part is deleted is 404; a component equal
   to the job's part is not linked; no link, kind or source can be sent.
-* **No floor notice yet** -- 5a emits no OperationalEvent and no Notification (that is 5c).
+* **The 5c notice** -- one text-free ``part_change_suggestion_created`` event per suggestion.
 * **Request-key race** -- a send that races past the lookup and hits the partial unique index is
   answered as the replay (same person) or 409 (anyone else), with nothing written twice.
 
@@ -33,7 +33,6 @@ from app.core.credentials import API_TOKEN_PART_CHANGE
 from app.core.floor_pin import floor_pin_stamp, hash_floor_pin
 from app.core.security import create_access_token
 from app.models.bom import BOM
-from app.models.notification import Notification
 from app.models.operational_event import OperationalEvent
 from app.models.part import Part
 from app.models.part_change import PartChangeEntry
@@ -82,11 +81,6 @@ def _badge_pin_session(db: Session, user: User) -> dict:
             pin_set_stamp=floor_pin_stamp(user.floor_pin_set_at),
         )
     )
-
-
-def _side_tables(db: Session):
-    db.expire_all()
-    return db.query(OperationalEvent).count(), db.query(Notification).count()
 
 
 # --------------------------------------------------------------------------- machine credentials
@@ -328,18 +322,26 @@ class TestLinkDerivationEdges:
         assert _suggest(client, _badge_token(operator), second.id).json()["unit_number"] == "TU-1001-A"
 
 
-# --------------------------------------------------------------------------- no notice yet (5c)
+# --------------------------------------------------------------------------- the 5c notice
 
 
-class TestNoNoticeIn5a:
-    def test_a_floor_suggestion_emits_no_operational_event_and_no_notification(self, client, db_session):
+class TestFloorSuggestionNotice:
+    def test_a_floor_suggestion_emits_one_text_free_suggestion_event(self, client, db_session):
+        """5a emitted nothing; 5c emits exactly one ``part_change_suggestion_created`` event, text-free."""
         make_user(db_session, role=UserRole.ADMIN)
         make_user(db_session, role=UserRole.MANAGER)
         operator = make_user(db_session, employee_id="9001")
         operation = _job(db_session, _part(db_session))
-        before = _side_tables(db_session)
-        assert _suggest(client, _badge_token(operator), operation.id).status_code == 201
-        assert _side_tables(db_session) == before
+        before = db_session.query(OperationalEvent).count()
+        response = _suggest(client, _badge_token(operator), operation.id, title="Weld prep note")
+        assert response.status_code == 201
+        db_session.expire_all()
+        events = db_session.query(OperationalEvent).order_by(OperationalEvent.id).all()[before:]
+        assert [event.event_type for event in events] == ["part_change_suggestion_created"]
+        payload = events[0].event_payload
+        assert payload["entry_id"] == response.json()["id"]
+        assert "Weld prep note" not in str(payload)
+        assert "chamfer" not in str(payload)
 
 
 # --------------------------------------------------------------------------- request-key race

@@ -31,7 +31,19 @@ WERCO_RESTRICTED_EVENTS = frozenset({"wo.completed", "receipt.created"})
 # before this exclusion (``comment.mention`` was listed while it was dormant) is ignored:
 # ``email_recipient_ids`` returns None (the automatic audience) for any key not in EMAIL_EVENTS.
 # ``comment.added`` has no email channel today; it is listed so gaining one cannot re-admit it.
-EMAIL_RECIPIENT_EXCLUDED_EVENTS = frozenset({"comment.mention", "comment.added"})
+# The part change log's three addressed events (PR 5c) join them: a response and a verification are
+# addressed to the entry's author, and the verify prompt's audience must EXCLUDE the change's author
+# and editors (independence), which a saved list could re-admit. ``change_log.suggestion_created``
+# is a role audience and stays configurable.
+EMAIL_RECIPIENT_EXCLUDED_EVENTS = frozenset(
+    {
+        "comment.mention",
+        "comment.added",
+        "change_log.response_posted",
+        "change_log.needs_verification",
+        "change_log.verified",
+    }
+)
 # Account/security messages with a mandatory email channel keep their recipient.
 EMAIL_EVENTS = {
     key: entry

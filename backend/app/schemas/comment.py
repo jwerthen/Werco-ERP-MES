@@ -76,7 +76,7 @@ class _CommentContent(BaseModel):
 
 class CommentCreate(_CommentContent):
     """``POST /comments``. ``entity_type`` is checked against the enabled record types by the
-    service (v1: ``work_order`` only; anything else is a 422)."""
+    service (``work_order`` or ``part_change_entry``; anything else is a 422)."""
 
     model_config = ConfigDict(extra="forbid")
 

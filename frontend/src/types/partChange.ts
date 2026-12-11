@@ -67,6 +67,10 @@ export interface PartChangeEntry {
   laser_nest_revision_id?: number | null;
   document_id?: number | null;
   document_title?: string | null;
+  /** PR 5c: the floor suggestion's evidence photo (a separate link from the CAD `document_id`). */
+  photo_document_id?: number | null;
+  /** Only when the caller may open the photo document. */
+  photo_document_title?: string | null;
   work_order_id?: number | null;
   work_order_number?: string | null;
   unit_number?: string | null;
@@ -254,6 +258,21 @@ export interface FloorSuggestionPayload {
    * retries, so a re-tap after an ambiguous failure returns the entry already created (200).
    */
   request_key: string;
+  /**
+   * PR 5c: an optional photo, uploaded FIRST through
+   * `POST /shop-floor/operations/{id}/change-suggestions/photo` by the same person on the same job.
+   * A separate evidence link — never the entry's CAD `document_id` slot.
+   */
+  photo_document_id?: number | null;
+}
+
+/** `POST /shop-floor/operations/{id}/change-suggestions/photo` (PR 5c) — the stored evidence photo. */
+export interface FloorSuggestionPhotoResult {
+  document_id: number;
+  document_number?: string;
+  file_name?: string | null;
+  file_size?: number;
+  mime_type?: string | null;
 }
 
 /**

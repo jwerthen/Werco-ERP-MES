@@ -35,6 +35,7 @@ jest.mock('../services/kioskStationClient', () => {
     completeOperation: jest.fn(),
     holdOperation: jest.fn(),
     suggestPartChange: jest.fn(),
+    uploadSuggestionPhoto: jest.fn(),
   };
 });
 
@@ -206,5 +207,64 @@ describe('CrewStationKiosk — Suggest', () => {
     expect(await screen.findByRole('region', { name: /job detail/i })).toBeInTheDocument();
     expect(mocked.mintBadgeToken).not.toHaveBeenCalled();
     expect(mocked.suggestPartChange).not.toHaveBeenCalled();
+  });
+
+  describe('optional photo (PR 5c)', () => {
+    const PHOTO = new File(['jpeg'], 'gusset.jpg', { type: 'image/jpeg', lastModified: 1 });
+
+    async function composeWithPhotoAndReachBadge() {
+      await userEvent.click(await screen.findByRole('button', { name: /WO-TEST-0001/i }));
+      const detail = await screen.findByRole('region', { name: /job detail/i });
+      await userEvent.click(within(detail).getByRole('button', { name: /^suggest$/i }));
+      const dialog = await screen.findByRole('dialog', { name: /suggest a change/i });
+      await userEvent.type(within(dialog).getByLabelText(/your suggestion/i), 'Add a gusset');
+      await userEvent.upload(within(dialog).getByLabelText(/take photo/i), PHOTO);
+      await userEvent.click(within(dialog).getByTestId('kiosk-suggest-send'));
+      await within(dialog).findByTestId('kiosk-suggest-badge-display');
+      return dialog;
+    }
+
+    it('uploads under the SCANNED badge token, then links it on the suggestion', async () => {
+      mocked.mintBadgeToken.mockResolvedValue(BADGE_A);
+      mocked.uploadSuggestionPhoto.mockResolvedValue({ document_id: 88 });
+      mocked.suggestPartChange.mockResolvedValue(ENTRY);
+      renderKiosk();
+      await composeWithPhotoAndReachBadge();
+      expect(mocked.uploadSuggestionPhoto).not.toHaveBeenCalled();
+
+      await userEvent.keyboard('9001{Enter}');
+      await waitFor(() => expect(mocked.suggestPartChange).toHaveBeenCalledTimes(1));
+      expect(mocked.uploadSuggestionPhoto).toHaveBeenCalledWith('operator-token-a', 31, PHOTO);
+      const [token, , payload] = mocked.suggestPartChange.mock.calls[0];
+      expect(token).toBe('operator-token-a');
+      expect(payload).toEqual(expect.objectContaining({ description: 'Add a gusset', photo_document_id: 88 }));
+    });
+
+    it('a re-scan of the same badge after a refusal reuses the upload; a different badge uploads its own', async () => {
+      mocked.mintBadgeToken
+        .mockResolvedValueOnce(BADGE_A)
+        .mockResolvedValueOnce(BADGE_A)
+        .mockResolvedValueOnce(BADGE_B);
+      mocked.uploadSuggestionPhoto.mockResolvedValueOnce({ document_id: 88 }).mockResolvedValueOnce({ document_id: 89 });
+      mocked.suggestPartChange
+        .mockRejectedValueOnce(new kioskClient.KioskApiError(409, NO_PART_DETAIL, NO_PART_DETAIL))
+        .mockRejectedValueOnce(new kioskClient.KioskApiError(409, NO_PART_DETAIL, NO_PART_DETAIL))
+        .mockResolvedValueOnce(ENTRY);
+      renderKiosk();
+      const dialog = await composeWithPhotoAndReachBadge();
+
+      await userEvent.keyboard('9001{Enter}');
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(NO_PART_DETAIL);
+      await userEvent.keyboard('9001{Enter}');
+      await waitFor(() => expect(mocked.suggestPartChange).toHaveBeenCalledTimes(2));
+      expect(mocked.uploadSuggestionPhoto).toHaveBeenCalledTimes(1);
+      expect(mocked.suggestPartChange.mock.calls[1][2].photo_document_id).toBe(88);
+
+      await userEvent.keyboard('9002{Enter}');
+      await waitFor(() => expect(mocked.suggestPartChange).toHaveBeenCalledTimes(3));
+      expect(mocked.uploadSuggestionPhoto).toHaveBeenCalledTimes(2);
+      expect(mocked.uploadSuggestionPhoto.mock.calls[1][0]).toBe('operator-token-b');
+      expect(mocked.suggestPartChange.mock.calls[2][2].photo_document_id).toBe(89);
+    });
   });
 });

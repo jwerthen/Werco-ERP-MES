@@ -1,5 +1,8 @@
 """Floor suggestions from the kiosk (PR 5a): ``POST /shop-floor/operations/{operation_id}/change-suggestions``.
 
+PR 5c adds the optional photo: ``POST /shop-floor/operations/{operation_id}/change-suggestions/photo``
+stores it (the step-evidence path, same gate), and the suggestion names it as ``photo_document_id``.
+
 The kiosk's door into the part change log. It sits under ``/shop-floor`` so the crew station's
 5-minute badge token (``scope="kiosk"``), whose path fence keeps it off ``/part-change-log``, can
 reach it; the single-operator ``/kiosk`` session uses it too. Thin: the gate, the link derivation
@@ -11,7 +14,7 @@ words, and every API token is refused 403 (``API_TOKEN_PART_CHANGE``) before any
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,9 +23,14 @@ from app.api.deps import get_audit_service, get_current_company_id, get_current_
 from app.db.database import get_db
 from app.models.part_change import REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry
 from app.models.user import User
-from app.schemas.part_change import PartChangeEntryDetail, PartChangeFloorSuggestionCreate
+from app.schemas.part_change import (
+    PartChangeEntryDetail,
+    PartChangeFloorPhotoResponse,
+    PartChangeFloorSuggestionCreate,
+)
 from app.services import part_change_service as service
 from app.services.audit_service import AuditService
+from app.services.process_sheet_service import MAX_STEP_ATTACHMENT_BYTES
 
 router = APIRouter()
 
@@ -86,3 +94,51 @@ def suggest_part_change_from_the_floor(
     if not result.created:
         response.status_code = 200
     return service.entry_detail(db, company_id, current_user, result.entry.id)
+
+
+PHOTO_AUDIT_DETAIL = "The audit record for this photo could not be saved; nothing was stored. Retry."
+
+
+@router.post(
+    "/operations/{operation_id}/change-suggestions/photo",
+    response_model=PartChangeFloorPhotoResponse,
+    status_code=201,
+)
+async def upload_change_suggestion_photo(
+    operation_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Upload a photo for a change suggestion on this operation's job, from the kiosk.
+
+    The same people as the suggestion itself (a kiosk session, a badge alone included, or a
+    crew-station badge token; every API token 403). An image (JPEG, PNG, WebP, GIF, HEIC) up to 10 MB;
+    empty or another type is 400, larger is 413, an operation outside your company 404. The photo is
+    stored as a quality record on the work order with a required audit row (503 and nothing stored
+    if that fails). Send the returned ``document_id`` as ``photo_document_id`` on the suggestion: only
+    the person who uploaded it can attach it, and only to a suggestion from the same job. Not an MCP
+    tool.
+    """
+    content = await file.read(MAX_STEP_ATTACHMENT_BYTES + 1)
+    with required_audit(db, PHOTO_AUDIT_DETAIL):
+        document = service.store_floor_suggestion_photo(
+            db,
+            operation_id,
+            content=content,
+            filename=file.filename,
+            content_type=file.content_type,
+            user=current_user,
+            company_id=company_id,
+            audit=audit,
+        )
+        db.commit()
+    return PartChangeFloorPhotoResponse(
+        document_id=document.id,
+        document_number=document.document_number,
+        file_name=document.file_name,
+        mime_type=document.mime_type,
+        file_size=document.file_size,
+    )

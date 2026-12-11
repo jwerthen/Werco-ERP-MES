@@ -6,13 +6,25 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, tuple_
+from sqlalchemy import and_, exists, func, or_, tuple_
 
 from app.db.locks import acquire_generator_lock
 from app.models.company import Company
 from app.models.mrp import MRPAction, MRPRun, MRPRunStatus, PlanningAction
 from app.models.operations_inbox import OperationalInboxState
 from app.models.part import Part
+from app.models.part_change import (
+    EVENT_EDITED,
+    EVENT_RECORDED,
+    KIND_ENGINEERING_CHANGE,
+    KIND_FLOOR_SUGGESTION,
+    SCOPE_THIS_UNIT_ONLY,
+    STATUS_OPEN,
+    STATUS_RECORDED,
+    STATUS_UNDER_REVIEW,
+    PartChangeEntry,
+    PartChangeEvent,
+)
 from app.models.purchasing import POStatus, PurchaseOrder, PurchaseOrderLine
 from app.models.quality import NCRStatus, NonConformanceReport
 from app.models.role_permission import ALL_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, RolePermission
@@ -21,7 +33,10 @@ from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.models.work_order_blocker import WorkOrderBlocker
 from app.schemas.operations_inbox import InboxAssignee, OperationalInboxItem, OperationalInboxResponse
 from app.schemas.work_order_blocker import WorkOrderBlockerUpdate
+from app.services import notification_links as links
+from app.services.engineering_access import ENGINEERING_ROLES, can_engineer, passes_by_role
 from app.services.low_stock_service import low_stock_query
+from app.services.part_change_service import VERIFY_ROLES
 from app.services.work_order_blocker_service import WorkOrderBlockerService
 
 # Every category is gated by the same module permission used by ERP navigation.
@@ -33,6 +48,10 @@ SOURCE_ACCESS = {
     'overdue_po_line': ('purchasing:view', 'purchasing:create'),
     'supplier_follow_up': ('purchasing:view', 'purchasing:create'),
     'mrp_shortage': ('inventory:view', 'inventory:adjust'),
+    # The part change log (PR 5c). Both are also gated by who may ACT, not only by the permission
+    # (every role holds parts:view): see ``can_view``.
+    'part_change_suggestion': ('parts:view', 'parts:view'),
+    'part_change_verification': ('parts:view', 'parts:view'),
 }
 SOURCE_ROLES = {
     'late_work_order': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
@@ -42,7 +61,13 @@ SOURCE_ROLES = {
     'overdue_po_line': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'supplier_follow_up': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'mrp_shortage': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
+    # Engineering is Admin / Manager OR the Engineering grant (``_engineer``), never a role set alone.
+    'part_change_suggestion': set(ENGINEERING_ROLES),
+    'part_change_verification': set(VERIFY_ROLES),
 }
+# Suggestions still waiting on engineering's response, and changes waiting on a verification.
+CHANGE_SUGGESTION_STATUSES = (STATUS_OPEN, STATUS_UNDER_REVIEW)
+CHANGE_VERIFICATION_STATUSES = (STATUS_RECORDED,)
 SOURCE_LIMIT = 1000
 
 
@@ -77,11 +102,30 @@ class OperationalInboxService:
             return set(ALL_PERMISSIONS)
         return self.overrides.get(user.role, set(DEFAULT_ROLE_PERMISSIONS.get(user.role, [])))
 
+    def _engineer(self, user):
+        """Who answers a suggestion: ``engineering_access.can_engineer`` for the caller (the grant needs an
+        interactive session in its own company); for an ASSIGNEE row read from the database, Admin /
+        Manager by role or the grant column -- they are this company's active members already."""
+        if user is self.user:
+            return can_engineer(user)
+        return passes_by_role(user, ENGINEERING_ROLES) or getattr(user, 'engineering_authorized', False) is True
+
     def can_view(self, kind, user=None):
-        return SOURCE_ACCESS[kind][0] in self.permissions(user or self.user)
+        target = user or self.user
+        if SOURCE_ACCESS[kind][0] not in self.permissions(target):
+            return False
+        if kind == 'part_change_suggestion':
+            return self._engineer(target)
+        if kind == 'part_change_verification':
+            # By ROLE, spelled out, exactly the verify verb's list (no superuser / Platform Admin wave-through).
+            return target.role in VERIFY_ROLES
+        return True
 
     def can_manage(self, kind):
         user = self.user
+        if kind in ('part_change_suggestion', 'part_change_verification'):
+            # Triage only (owner / next action / snooze); the answer itself is the change log's own verb.
+            return not getattr(user, '_read_only_company_context', False) and self.can_view(kind)
         return (
             not getattr(user, '_read_only_company_context', False)
             and self.can_view(kind)
@@ -109,7 +153,40 @@ class OperationalInboxService:
             .correlate(None)
             .scalar_subquery()
         )
+        live_part = and_(Part.company_id == cid, Part.is_deleted.is_(False))
+        # Never the caller's own change, nor one the caller wrote or edited (the verify verb's
+        # independence rule), filtered in SQL so the list is exactly what the caller may verify.
+        wrote_it = exists().where(
+            PartChangeEvent.company_id == cid,
+            PartChangeEvent.entry_id == PartChangeEntry.id,
+            PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
+            PartChangeEvent.actor_id == self.user.id,
+        )
         return {
+            'part_change_suggestion': (
+                PartChangeEntry,
+                self.db.query(PartChangeEntry, Part)
+                .join(Part, Part.id == PartChangeEntry.part_id)
+                .filter(
+                    PartChangeEntry.company_id == cid,
+                    live_part,
+                    PartChangeEntry.kind == KIND_FLOOR_SUGGESTION,
+                    PartChangeEntry.status.in_(CHANGE_SUGGESTION_STATUSES),
+                ),
+            ),
+            'part_change_verification': (
+                PartChangeEntry,
+                self.db.query(PartChangeEntry, Part)
+                .join(Part, Part.id == PartChangeEntry.part_id)
+                .filter(
+                    PartChangeEntry.company_id == cid,
+                    live_part,
+                    PartChangeEntry.kind == KIND_ENGINEERING_CHANGE,
+                    PartChangeEntry.status.in_(CHANGE_VERIFICATION_STATUSES),
+                    or_(PartChangeEntry.author_id.is_(None), PartChangeEntry.author_id != self.user.id),
+                    ~wrote_it,
+                ),
+            ),
             'mrp_shortage': (
                 MRPAction,
                 self.db.query(MRPAction, MRPRun, Part)
@@ -208,7 +285,12 @@ class OperationalInboxService:
         }
 
     def _item(self, kind, row):
-        record = row[0] if kind in ('low_stock', 'overdue_po_line', 'mrp_shortage') else row
+        record = (
+            row[0]
+            if kind
+            in ('low_stock', 'overdue_po_line', 'mrp_shortage', 'part_change_suggestion', 'part_change_verification')
+            else row
+        )
         facts = [kind, record.id, getattr(record, 'updated_at', None)]
         owner = getattr(record, 'assigned_to', None) if kind in ('blocker', 'quality_ncr') else None
         severity = 'medium'
@@ -256,6 +338,21 @@ class OperationalInboxService:
                 if record.required_date < self.today or record.action_type == PlanningAction.EXPEDITE
                 else 'medium'
             )
+        elif kind in ('part_change_suggestion', 'part_change_verification'):
+            _, part = row
+            label = record.label
+            named = f'{label} {record.title}' if record.title else label
+            if kind == 'part_change_suggestion':
+                title = f'{part.part_number}: suggestion {named} awaits a response'
+                action = "Respond on the part's Change Log"
+            else:
+                title = f'{part.part_number}: verify change {named}'
+                action = 'Verify the change on a unit built after it was recorded'
+            detail = record.description
+            if kind == 'part_change_verification' and record.unit_number and record.scope == SCOPE_THIS_UNIT_ONLY:
+                detail = f'Unit {record.unit_number} only. {detail}'
+            href = links.part_change_entry(part.id, record.id)
+            facts += [record.status, record.version]
         elif kind == 'late_work_order':
             title = f'{record.work_order_number} is late'
             detail = f'Due {record.due_date}. {float(record.quantity_complete or 0):g} of {record.quantity_ordered:g} completed.'

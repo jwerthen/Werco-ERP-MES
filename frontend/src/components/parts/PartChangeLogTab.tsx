@@ -53,11 +53,19 @@ interface PartChangeLogTabProps {
   /** Bumped by the page after a verb elsewhere (the entry modal), to re-read. */
   reloadKey?: number;
   onOpenEntry: (entryId: number) => void;
+  /**
+   * The entry a deep link (`?entry=`) named, or the one last opened: its row is highlighted
+   * so closing the modal leaves the reader on that line.
+   */
+  highlightEntryId?: number;
   /** After a create, so the page can refresh its counts. */
   onChanged?: () => void;
 }
 
 const ALL = 'all';
+/** The deep-linked / last-opened entry's row: a navy wash and a hairline accent, no shadow. */
+export const HIGHLIGHT_ROW_CLASS =
+  'part-change-row-highlight bg-werco-navy-500/20 outline outline-1 -outline-offset-1 outline-blue-400/60';
 const LIST_LIMIT = 200; // the server cap (`le=200`)
 
 /** Status filter presets: the two the Overview links to, then each status. */
@@ -88,6 +96,7 @@ export function PartChangeLogTab({
   user,
   reloadKey = 0,
   onOpenEntry,
+  highlightEntryId,
   onChanged,
 }: PartChangeLogTabProps) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -434,6 +443,7 @@ export function PartChangeLogTab({
         data={rows}
         rowKey={row => row.id}
         onRowClick={row => onOpenEntry(row.id)}
+        rowClassName={row => (highlightEntryId && row.id === highlightEntryId ? HIGHLIGHT_ROW_CLASS : '')}
         loading={loading}
         error={error ? 'Unable to load the change log.' : false}
         onRetry={() => setAttempt(n => n + 1)}

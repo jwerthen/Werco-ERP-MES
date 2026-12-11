@@ -55,6 +55,7 @@ import KioskModal from '../components/kiosk/KioskModal';
 import KioskReasonGrid from '../components/kiosk/KioskReasonGrid';
 import KioskCompleteConfirmModal from '../components/kiosk/KioskCompleteConfirmModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
+import { resolveSuggestionPhoto, type UploadedSuggestionPhoto } from '../components/kiosk/suggestionPhoto';
 import KioskNcrFiledScreen from '../components/kiosk/KioskNcrFiledScreen';
 import KioskStepsPanel, { StepsTransport } from '../components/kiosk/KioskStepsPanel';
 import KioskDocViewer, { KioskDocTransport } from '../components/kiosk/KioskDocViewer';
@@ -318,6 +319,8 @@ export default function CrewStationKiosk() {
   const [holdReason, setHoldReason] = useState<string | null>(null);
   const [joinEntryType, setJoinEntryType] = useState<'run' | 'setup'>('run');
   const [badgeError, setBadgeError] = useState<string | null>(null);
+  // PR 5c: the suggestion photo already uploaded (per badge) for this open overlay, reused on a retry.
+  const suggestPhotoRef = useRef<UploadedSuggestionPhoto | null>(null);
   // JOIN on a single-job machine where the badge's operator still has a clock open: the question is up.
   const [joinConflict, setJoinConflict] = useState<{
     operator: OperatorSession;
@@ -1446,14 +1449,24 @@ export default function CrewStationKiosk() {
    * production changes, so there is no queue refresh and the job view returns.
    */
   const handleSuggestBadge = useCallback(
-    async (badgeId: string, payload: FloorSuggestionPayload) => {
+    async (badgeId: string, payload: FloorSuggestionPayload, photo: File | null) => {
       const item = view.name === 'suggest' ? findItem(view.operationId) : null;
       if (!item || mutationsBlocked) return;
       setBusy(true);
       setBadgeError(null);
       try {
         const minted = await mintBadge(badgeId);
-        const entry = await kioskClient.suggestPartChange(minted.access_token, item.operation_id, payload);
+        // PR 5c: the optional photo goes up under the SAME badge token first (the server links only
+        // that person's photo from this job); a retry by the same badge reuses the upload.
+        const photoDocumentId = await resolveSuggestionPhoto(suggestPhotoRef, photo, badgeId, item.operation_id, file =>
+          kioskClient.uploadSuggestionPhoto(minted.access_token, item.operation_id, file)
+        );
+        const entry = await kioskClient.suggestPartChange(
+          minted.access_token,
+          item.operation_id,
+          photoDocumentId ? { ...payload, photo_document_id: photoDocumentId } : payload
+        );
+        suggestPhotoRef.current = null;
         showToast('success', entry?.label ? `Suggestion ${entry.label} sent to engineering` : 'Suggestion sent to engineering');
         setView({ name: 'job', operationId: item.operation_id });
       } catch (err) {
@@ -2861,9 +2874,10 @@ export default function CrewStationKiosk() {
           error={badgeError}
           onCancel={() => {
             setBadgeError(null);
+            suggestPhotoRef.current = null;
             setView({ name: 'job', operationId: viewItem.operation_id });
           }}
-          onBadge={(id, payload) => void handleSuggestBadge(id, payload)}
+          onBadge={(id, payload, photo) => void handleSuggestBadge(id, payload, photo)}
         />
       )}
 

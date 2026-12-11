@@ -172,7 +172,7 @@ class TestMembership:
         # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
         # replacements (a new nest PDF with a person's reason) and the seven part change-log writes
         # (migration 142: a recorded change, a decision, a verification) and the kiosk floor-suggestion
-        # door (PR 5a: a person's own words) -- nothing else.
+        # door (PR 5a: a person's own words) with its photo (PR 5c) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
             ("POST", "/api/v1/work-orders/import"),
             ("POST", "/api/v1/purchasing/purchase-orders/import"),
@@ -247,6 +247,8 @@ class TestMembership:
             ("POST", "/api/v1/part-change-log/import/commit"),
             # PR 5a: the kiosk's floor-suggestion door -- a person's own words.
             ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
+            # ... and its photo upload (PR 5c), which exists only to feed one suggestion.
+            ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions/photo"),
         }
         assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)

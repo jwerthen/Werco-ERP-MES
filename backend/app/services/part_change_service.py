@@ -60,6 +60,20 @@ BOM carries the operation's component -- never a guess). A part-less work order 
 job) falls back to the operation's component part, else 409 :data:`FLOOR_NO_PART_DETAIL` (owner
 ruling Q3). It never touches the operation's status or any labor record.
 
+Notifications (PR 5c)
+---------------------
+A created suggestion (floor or office), a recorded engineering change, a response and a verification
+each emit one change-log event through :mod:`app.services.part_change_notifications` -- after the
+entry and its immutable event are flushed, BEFORE the required audit row, best-effort in a savepoint
+(a notification never fails the write). Payloads carry the label, statuses and ids only. A replay,
+an edit, mark-implemented, withdraw, supersede and the workbook import emit nothing.
+
+A kiosk suggestion may name a photo (``photo_document_id``) uploaded first through
+``POST /shop-floor/operations/{operation_id}/change-suggestions/photo``: a separate evidence link,
+kept in the ``recorded`` event's snapshot -- never the entry's CAD ``document_id`` slot -- and only
+when that photo is the same person's floor-suggestion photo from the same job
+(:func:`_floor_photo_or_404`).
+
 Workbook import (PR 4d)
 -----------------------
 :func:`record_imported_entry` is the import's writer (``source='import'``, the sheet's author --
@@ -89,7 +103,7 @@ from app.core.credentials import (
 from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
 from app.models.bom import BOM, BOMItem, BOMSourcing
-from app.models.document import Document
+from app.models.document import Document, DocumentType
 from app.models.engineering_change import EngineeringChangeOrder
 from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.laser_nest_revision import LaserNestRevision
@@ -145,6 +159,7 @@ from app.schemas.part_change import (
     PartChangeWithdrawRequest,
     PartChangeWorkOrderUnverified,
 )
+from app.services import part_change_notifications as notifications
 from app.services.audit_service import AuditService
 from app.services.company_time import company_today, company_window
 from app.services.document_access import visible_document_ids, visible_document_or_404
@@ -158,6 +173,7 @@ from app.services.part_revision_service import (
     normalize_reason,
     normalize_revision_label,
 )
+from app.services.process_sheet_service import ALLOWED_PHOTO_MIME_TYPES, store_evidence_document
 
 RESOURCE_TYPE = "part_change_entry"
 REQUIRED_AUDIT_DETAIL = "The audit record for this change-log entry could not be saved; nothing was changed. Retry."
@@ -171,6 +187,11 @@ REQUEST_KEY_CONFLICT_DETAIL = "This request key was already used for a different
 FINISHED_BEFORE_DETAIL = "This work order finished before the change was recorded."
 REQUEST_KEY_LOCK_NAMESPACE = "part_change_request_key"
 OPERATION_NOT_FOUND = "Operation not found"
+FLOOR_PHOTO_NOT_FOUND = "Photo not found"
+# The kiosk suggestion's photo: a key of the ``recorded`` event's snapshot, never an entry column.
+PHOTO_EVIDENCE_FIELD = "photo_document_id"
+# Event ``changes`` keys that name a document (redacted for a reader who may not open it).
+DOCUMENT_CHANGE_KEYS: Tuple[str, ...] = ("document_id", PHOTO_EVIDENCE_FIELD)
 FLOOR_NO_PART_DETAIL = (
     "This job has no part to suggest a change against, so the suggestion was not saved. Tell a supervisor."
 )
@@ -780,8 +801,13 @@ def _insert_entry(
     company_id: int,
     component_part_revision_id: Optional[int] = None,
     source: str = SOURCE_APP,
+    evidence: Optional[Dict[str, Any]] = None,
 ) -> PartChangeEntry:
-    """Add the entry and its ``recorded`` event, flushing both. The component revision is read NOW."""
+    """Add the entry and its ``recorded`` event, flushing both. The component revision is read NOW.
+
+    ``evidence`` (the kiosk's ``photo_document_id``) joins the ``recorded`` event's snapshot only --
+    a separate evidence link, not an entry column.
+    """
     now = datetime.utcnow()
     status = STATUS_RECORDED if payload.kind == KIND_ENGINEERING_CHANGE else STATUS_OPEN
     entry = PartChangeEntry(
@@ -804,7 +830,28 @@ def _insert_entry(
     )
     db.add(entry)
     db.flush()
-    _record_event(db, entry, user, kind=EVENT_RECORDED, to_status=status, changes=_snapshot(entry), now=now)
+    event = _record_event(
+        db,
+        entry,
+        user,
+        kind=EVENT_RECORDED,
+        to_status=status,
+        changes={**_snapshot(entry), **(evidence or {})},
+        now=now,
+    )
+    notifications.emit_change_event(
+        db,
+        event_type=(
+            notifications.SUGGESTION_CREATED_EVENT_TYPE
+            if entry.kind == KIND_FLOOR_SUGGESTION
+            else notifications.RECORDED_EVENT_TYPE
+        ),
+        entry=entry,
+        event=event,
+        actor=user,
+        work_order_id=entry.work_order_id,
+        status=status,
+    )
     return entry
 
 
@@ -1004,6 +1051,7 @@ def replayed_floor_suggestion(
         or recorded.get("work_order_id") != operation.work_order_id
         or recorded.get("description") != _clean(payload.description)
         or recorded.get("title") != _clean(payload.title)
+        or recorded.get(PHOTO_EVIDENCE_FIELD) != payload.photo_document_id
     ):
         raise HTTPException(status_code=409, detail=REQUEST_KEY_CONFLICT_DETAIL)
     return existing
@@ -1034,9 +1082,14 @@ def record_floor_suggestion(
         if existing is not None:
             return RecordResult(existing, False)
     operation = _floor_operation_or_404(db, company_id, operation_id)
+    evidence: Dict[str, Any] = {}
+    if payload.photo_document_id is not None:
+        evidence[PHOTO_EVIDENCE_FIELD] = _floor_photo_or_404(
+            db, company_id, user, operation, payload.photo_document_id
+        ).id
     create = floor_suggestion_create(db, company_id, operation, payload)
     prepared = _prepare_entry(db, create, user, company_id=company_id)
-    entry = _insert_entry(db, create, user, prepared, company_id=company_id, source=SOURCE_KIOSK)
+    entry = _insert_entry(db, create, user, prepared, company_id=company_id, source=SOURCE_KIOSK, evidence=evidence)
     log_entry_recorded(
         db,
         audit,
@@ -1045,9 +1098,88 @@ def record_floor_suggestion(
             "channel": SOURCE_KIOSK,
             "operation_id": operation.id,
             "credential_scope": getattr(user, "_token_scope", None) or "session",
+            **evidence,
         },
     )
     return RecordResult(entry, True)
+
+
+def _floor_photo_or_404(
+    db: Session, company_id: int, user: Any, operation: WorkOrderOperation, document_id: int
+) -> Document:
+    """The photo a kiosk suggestion may name: the SAME person's image evidence on the SAME job, else 404.
+
+    Visibility first (:func:`visible_document_or_404`, so nothing about another document leaks),
+    then: uploaded by ``user``, a QUALITY_RECORD on the operation's work order, an image type. One
+    404 for every miss -- the suggestion door never links somebody else's document.
+    """
+    document = visible_document_or_404(db, company_id, user, document_id)
+    if (
+        document.created_by != user.id
+        or document.work_order_id != operation.work_order_id
+        or document.document_type != DocumentType.QUALITY_RECORD
+        or (document.mime_type or "") not in ALLOWED_PHOTO_MIME_TYPES
+    ):
+        raise HTTPException(status_code=404, detail=FLOOR_PHOTO_NOT_FOUND)
+    return document
+
+
+def store_floor_suggestion_photo(
+    db: Session,
+    operation_id: int,
+    *,
+    content: bytes,
+    filename: Optional[str],
+    content_type: Optional[str],
+    user: Any,
+    company_id: int,
+    audit: AuditService,
+) -> Document:
+    """Store a photo for a kiosk suggestion on the operation's job (the step-evidence path). Nothing commits.
+
+    Same gate as the suggestion (:func:`assert_floor_person`); the operation must be the active
+    company's on a live work order (404). The photo is a released QUALITY_RECORD document on the
+    work order, written through ``process_sheet_service.store_evidence_document`` (no new storage),
+    with a REQUIRED audit row. Its id is then sent as ``photo_document_id`` on the suggestion.
+    """
+    assert_floor_person(user)
+    operation = _floor_operation_or_404(db, company_id, operation_id)
+    work_order: WorkOrder = operation.work_order
+    where = f"{work_order.work_order_number} op {operation.operation_number or operation.sequence}"
+    document = store_evidence_document(
+        db,
+        company_id,
+        content=content,
+        filename=filename,
+        content_type=content_type,
+        allowed_types=ALLOWED_PHOTO_MIME_TYPES,
+        unsupported_for="a suggestion photo",
+        storage_folder="suggestion-photos",
+        title=f"Suggestion photo — {where}",
+        description="Photo for a floor change suggestion",
+        work_order_id=work_order.id,
+        user=user,
+    )
+    audit.log_required(
+        AuditService.ACTIONS["CREATE"],
+        "document",
+        resource_id=document.id,
+        resource_identifier=document.document_number,
+        description=f"Uploaded a floor suggestion photo for {where}",
+        new_values={
+            "document_type": DocumentType.QUALITY_RECORD.value,
+            "work_order_id": work_order.id,
+            "file_size": document.file_size,
+            "mime_type": document.mime_type,
+        },
+        extra_data={
+            "channel": SOURCE_KIOSK,
+            "operation_id": operation.id,
+            "credential_scope": getattr(user, "_token_scope", None) or "session",
+        },
+        company_id=company_id,
+    )
+    return document
 
 
 # --------------------------------------------------------------------------- workbook import (PR 4d)
@@ -1633,6 +1765,15 @@ def respond(
         now=now,
     )
     changed = entry.status != previous
+    notifications.emit_change_event(
+        db,
+        event_type=notifications.RESPONDED_EVENT_TYPE,
+        entry=entry,
+        event=event,
+        actor=user,
+        work_order_id=entry.work_order_id,
+        **({"old_status": previous, "new_status": entry.status} if changed else {"status": entry.status}),
+    )
     _audit(
         audit,
         entry,
@@ -1767,6 +1908,15 @@ def verify(
         work_order_id=work_order.id,
         unit_number=unit,
         now=now,
+    )
+    notifications.emit_change_event(
+        db,
+        event_type=notifications.VERIFIED_EVENT_TYPE,
+        entry=entry,
+        event=event,
+        actor=user,
+        work_order_id=work_order.id,
+        status=STATUS_VERIFIED,
     )
     _audit(
         audit,
@@ -1982,24 +2132,32 @@ def _serialize(
 
 
 def _document_ids_in_changes(changes: Any) -> List[Any]:
-    """The ``document_id`` value(s) an event's ``changes`` names: a snapshot value or an edit's ``[old, new]``."""
-    if not isinstance(changes, dict) or "document_id" not in changes:
+    """The document id(s) an event's ``changes`` names (:data:`DOCUMENT_CHANGE_KEYS`): a snapshot value or an
+    edit's ``[old, new]``."""
+    if not isinstance(changes, dict):
         return []
-    value = changes["document_id"]
-    return list(value) if isinstance(value, list) else [value]
+    ids: List[Any] = []
+    for key in DOCUMENT_CHANGE_KEYS:
+        if key in changes:
+            value = changes[key]
+            ids.extend(value if isinstance(value, list) else [value])
+    return ids
 
 
 def _redact_document_changes(changes: Dict[str, Any], visible: Set[int]) -> Dict[str, Any]:
-    """``changes`` with any ``document_id`` the caller may not open replaced by None (the event row is untouched)."""
-    if "document_id" not in changes:
+    """``changes`` with any document id the caller may not open replaced by None (the event row is untouched)."""
+    if not any(key in changes for key in DOCUMENT_CHANGE_KEYS):
         return changes
 
     def shown(value: Any) -> Any:
         return value if value is None or (isinstance(value, int) and value in visible) else None
 
-    value = changes["document_id"]
-    redacted = [shown(item) for item in value] if isinstance(value, list) else shown(value)
-    return {**changes, "document_id": redacted}
+    redacted = dict(changes)
+    for key in DOCUMENT_CHANGE_KEYS:
+        if key in changes:
+            value = changes[key]
+            redacted[key] = [shown(item) for item in value] if isinstance(value, list) else shown(value)
+    return redacted
 
 
 def entry_detail(db: Session, company_id: int, user: Any, entry_id: int) -> PartChangeEntryDetail:
@@ -2047,8 +2205,18 @@ def entry_detail(db: Session, company_id: int, user: Any, entry_id: int) -> Part
         if nest_wo_ids
         else []
     )
+    recorded = next((event for event in events if event.kind == EVENT_RECORDED), None)
+    photo_id = (recorded.changes or {}).get(PHOTO_EVIDENCE_FIELD) if recorded is not None else None
+    photo_id = photo_id if isinstance(photo_id, int) and photo_id in visible_documents else None
+    photo_title = (
+        tenant_query(db, Document, company_id).filter(Document.id == photo_id).with_entities(Document.title).scalar()
+        if photo_id is not None
+        else None
+    )
     return PartChangeEntryDetail(
         **base.model_dump(),
+        photo_document_id=photo_id,
+        photo_document_title=photo_title,
         nest_work_orders=nest_work_orders,
         events=[
             PartChangeEventResponse(

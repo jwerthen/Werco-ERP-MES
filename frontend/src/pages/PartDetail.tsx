@@ -178,6 +178,14 @@ export default function PartDetail() {
     },
     [searchParams, setSearchParams]
   );
+  // The Change Log row of the entry a deep link named (or the one last opened) stays highlighted
+  // after its modal closes, so a notification lands the reader on that line. Remembered per part:
+  // the "adjust state during render" pattern, so a by-id link highlights on its first paint.
+  const [lastEntry, setLastEntry] = useState<{ partId: number; id: number } | null>(null);
+  if (detailEntryId > 0 && (lastEntry?.partId !== partId || lastEntry.id !== detailEntryId)) {
+    setLastEntry({ partId, id: detailEntryId });
+  }
+  const highlightEntryId = detailEntryId || (lastEntry?.partId === partId ? lastEntry.id : 0);
 
   const loadChangeCounts = useCallback(async () => {
     try {
@@ -523,6 +531,7 @@ export default function PartDetail() {
               user={user}
               reloadKey={changesReloadKey}
               onOpenEntry={selectEntry}
+              highlightEntryId={highlightEntryId || undefined}
               onChanged={() => void loadChangeCounts()}
             />
           </div>

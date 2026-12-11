@@ -62,6 +62,10 @@ HANK_TASK = "/?hank_task={task_id}"
 HANK_HANDOFF = "/?hank_work=handoff&hank_id={handoff_id}"
 WORK_ORDER_DETAIL = "/work-orders/{work_order_id}"
 PART_DETAIL = "/parts/{part_id}"
+# One part change-log entry, opened BY ID: ``PartDetail.tsx`` reads ``?entry=`` from any tab and
+# fetches the entry itself (``GET /part-change-log/{id}``), so rule 2 holds; ``/parts`` needs
+# ``parts:view``, which every role holds, so rule 4 holds for every change-log audience.
+PART_CHANGE_ENTRY = "/parts/{part_id}?tab=changes&entry={entry_id}"
 PURCHASE_ORDER = "/purchasing?po={po_id}"
 QUOTE = "/quotes?id={quote_id}"
 QUALITY_FAI_DETAIL = "/quality?tab=fai&fai={fai_id}"
@@ -120,6 +124,7 @@ ALL_LINK_TEMPLATES: tuple[str, ...] = (
     HANK_TASK,
     WORK_ORDER_DETAIL,
     PART_DETAIL,
+    PART_CHANGE_ENTRY,
     PURCHASE_ORDER,
     QUOTE,
     QUALITY_FAI_DETAIL,
@@ -170,6 +175,11 @@ def work_order_detail(work_order_id: int) -> str:
 def part_detail(part_id: int) -> str:
     """Deep link to the part detail page (a genuine by-id route)."""
     return PART_DETAIL.format(part_id=part_id)
+
+
+def part_change_entry(part_id: int, entry_id: int) -> str:
+    """Deep link to one change-log entry on its part (the Change Log tab, entry open)."""
+    return PART_CHANGE_ENTRY.format(part_id=part_id, entry_id=entry_id)
 
 
 def purchase_order(po_id: int) -> str:

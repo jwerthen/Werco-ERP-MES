@@ -256,3 +256,49 @@ describe('KioskSuggestModal — crew station (badge at submit)', () => {
     expect(screen.getByTestId('kiosk-suggest-badge-confirm')).toHaveTextContent(/^offline$/i);
   });
 });
+
+describe('KioskSuggestModal — optional photo (PR 5c)', () => {
+  const photo = (name = 'tab.jpg', body = 'x') => new File([body], name, { type: 'image/jpeg', lastModified: 1 });
+
+  it('sends no photo by default, and hands a picked photo to the host as a File', async () => {
+    const { onSubmit } = renderModal();
+    await userEvent.type(screen.getByLabelText(/your suggestion/i), 'Chamfer the edge');
+    await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
+    expect(onSubmit.mock.calls[0][1]).toBeNull();
+
+    const picked = photo();
+    await userEvent.upload(screen.getByLabelText(/take photo/i), picked);
+    expect(screen.getByText('tab.jpg')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
+    expect(onSubmit.mock.calls[1][1]).toBe(picked);
+    // The payload itself never carries a file or an id: the host uploads and links it.
+    expect(Object.keys(onSubmit.mock.calls[1][0]).sort()).toEqual(['description', 'request_key', 'title']);
+  });
+
+  it('a different photo after a refusal is a different submission (new key); the same photo keeps the key', async () => {
+    const { onSubmit } = renderModal();
+    await userEvent.type(screen.getByLabelText(/your suggestion/i), 'Chamfer the edge');
+    await userEvent.upload(screen.getByLabelText(/take photo/i), photo('one.jpg'));
+    await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
+    await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
+    await userEvent.click(screen.getByRole('button', { name: /retake/i }));
+    await userEvent.upload(screen.getByLabelText(/take photo/i), photo('two.jpg', 'yy'));
+    await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
+
+    const keys = onSubmit.mock.calls.map(([p]) => p.request_key);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
+  });
+
+  it('crew station: the badge step says a photo is attached and passes it with the badge', async () => {
+    const onBadge = jest.fn();
+    renderModal({ onSubmit: undefined, onBadge });
+    await userEvent.type(screen.getByLabelText(/your suggestion/i), 'Add a gusset');
+    const picked = photo();
+    await userEvent.upload(screen.getByLabelText(/take photo/i), picked);
+    await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
+    expect(screen.getByText(/with photo · signed by the badge you scan/i)).toBeInTheDocument();
+    await userEvent.keyboard('9001{Enter}');
+    expect(onBadge).toHaveBeenCalledWith('9001', expect.objectContaining({ description: 'Add a gusset' }), picked);
+  });
+});
