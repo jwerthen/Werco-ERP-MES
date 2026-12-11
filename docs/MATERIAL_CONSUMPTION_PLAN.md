@@ -555,6 +555,32 @@ Five more, smaller, from the same reviews and also closed on the branch: **`miss
 
 A **re-audit of the fixes above** then returned PASS with seven residuals, five of which were closed in turn: **a sixth stale "the leg is dark" comment**, sitting fifteen lines above the `BACKFLUSH_BLOCKING` constant and still saying the completion-time refusal was *"deliberately NOT part of this change"* — the first thing a reader hits when working out what `blocking` means, rewritten to state that `severity` is now load-bearing on the write path; **`refused_quantity` was double-counted on the hash chain** when several blocking diagnostics named one component (one BOM line can raise three), so an auditor summing `BACKFLUSH_DEMAND_REFUSED` read more than actually failed to move — the quantity is now attributed to the **first** row per refused scope and `0` thereafter, matching what the structural tier already did and what `_record_backflush_demand_suppressed` already documents about false chain figures; **the refusal emitted no `OperationalEvent`**, leaving it strictly quieter than the shortage it is worse than and, because a refused part is *already armed* and nothing disarms it, silently under-issuing on every subsequent job — now `material.backflush_demand_refused` (Purchasing / warning / in-app + email, once per refused scope, under its own savepoint like PR 4.4's two failure recorders); **`BackflushPreviewLine`'s docstring listed four `suppression_reason` values where the code emits five**, the missing one being `blocking_diagnostic`; and **two disclosure inconsistencies** — the raw `component_part_id` on `alternate_group_without_primary` and the routing diagnostics now follows the same resolve-or-withhold rule `missing_component_part` established (`_disclosable_component_id`), and `deleted_part` no longer glosses the **subject** part as if it were a component of itself. The sixth and seventh residuals are recorded rather than fixed: the audit-trail discontinuity (`resource_type` `"material"` → `"part"` on update) is now called out in `docs/API.md` → Audit Log where an auditor filtering by resource type will actually meet it, and the unit-of-measure default is the ⚠️ callout at the top of this section.
 
+### Which BOM the leg reads: the work-order pin (migration 143)
+
+**Shipped in Unit Change Log PR 7a.** A part may now hold one BOM per revision (at most one
+active), and each work order records the BOM it was built from in `work_orders.bom_id`, stamped
+at creation. `_resolve_backflush_demand` no longer calls `_get_active_bom` directly: it calls
+`bom_for_work_order(db, work_order, company_id, include_deleted=True)`, so the completion-time
+explosion uses the job's **pinned** BOM even after a newer revision has been made active. Job
+cost, material requirements, the GET reconcile of `component_quantity` and MRP demand from open
+work orders use the same resolver, so the leg and its neighbours agree on one BOM.
+
+- **A NULL pin is the pre-143 behavior, byte-for-byte.** Every work order created before the
+  migration, a job whose part had no active BOM at creation, and every part-less laser job
+  resolve through `_get_active_bom` with the same arguments as before.
+- **The `deleted_active_bom` diagnostic is unchanged.** A soft-deleted pinned BOM resolves only
+  for the `include_deleted` caller and only while its `is_active` is still set, exactly as
+  `_get_active_bom` treats a deleted active row; `DELETE /bom/{id}` clears `is_active`, so a BOM
+  deleted through the product resolves to nothing here as it does there.
+- **The opt-in gate still reads the active BOM.** `GET /parts/{id}/backflush-readiness` and the
+  arming check in `assert_backflush_change_allowed` are part-scoped and keep `_get_active_bom`.
+  An in-flight job pinned to an older revision is therefore not covered by the readiness check
+  run against the newer one; the completion-time refusal (`BACKFLUSH_DEMAND_REFUSED`) still runs
+  against the pinned BOM. With one BOM per part, which is all the creation doors allow until
+  PR 7b, the two are always the same BOM.
+- **Only the top-level BOM is pinned.** A sub-assembly's child BOM is still the child part's
+  active BOM on every descent of the explosion.
+
 ### Deliberately deferred
 
 - **Reservations.** Bringing `quantity_allocated` to life changes `quantity_available` platform-wide — the receipt-void guard would start refusing voids for merely-tied stock — and makes MRP double-count, since it nets `on_hand − allocated` while separately exploding the same work-order demand. When it lands, MRP tied-demand deduplication and a re-audit of every `quantity_available` guard are in-scope requirements of that same PR.

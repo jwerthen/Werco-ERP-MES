@@ -1353,7 +1353,7 @@ company-scoped.
 | POST | `/work-orders/` | Create work order. `work_order_type` is validated against the `WorkOrderType` vocabulary (**422** on an unknown value), and `'laser_cutting'` is **refused on create** (422) — nest-dispatch WOs are minted only by the laser nest import paths (see note below). Body accepts `sequential_operations` (**default `true`** — a sequenced routing; see "READY promotion" below) and the optional `unit_number` (≤ 50 chars — see "Unit #" below). Each supplied `operations[]` row accepts an optional `routing_operation_id` that keeps that routing step's process sheet; a link that is not on the part's released routing is **409** `ROUTING_OPERATION_UNMATCHED`, and a create that leaves a sheet-bearing step off the job is **503** (nothing saved) when its required audit row cannot be written — see "Process sheets on supplied operations" below | Admin / Manager / Supervisor |
 | GET | `/work-orders/preview-operations/{part_id}` | The operations `POST /work-orders/` would copy from the part's released routing (query `quantity`, default 1). `operations_preview` rows carry `routing_operation_id`, the `sequence` / `operation_number` the routed create would assign, and `process_sheet_id` / `process_sheet_number` / `process_sheet_released` (`false` = creating from this routing would be **409** `PROCESS_SHEET_UNAVAILABLE`; `null` = no sheet). Rows are returned for every part type, not only parts with a BOM. **404** for a part outside the active company. Pure read. See "Process sheets on supplied operations" below | Yes |
 | GET | `/work-orders/process-sheet-gaps` | **Quality's Sheet Gaps list** — live work orders whose part's released routing (or a BOM component's) carries process sheets but whose operations hold no snapshotted process-sheet step. Query `limit` 1–500 (default 200); response `{total, items}` with `total` counting every match. Pure read, writes nothing. MCP tool `list_process_sheet_gaps`. See "Process sheets on supplied operations" below | Admin / Manager / Quality |
-| GET | `/work-orders/{id}` | Get work order by ID. Also carries the job's cost by element (`job_cost_actuals`), the inventory-ledger material figure (`issued_material_cost`) and, per operation, where its actual hours come from (`hours_source`, `recorded_setup_hours`, `recorded_run_hours`, `hours_include_backfill`) — see "Cost and actual hours on the work-order read" below | Yes |
+| GET | `/work-orders/{id}` | Get work order by ID. Its reconcile re-derives operations' `component_quantity` from the BOM the job was built from (its pin, else the part's active BOM — see [BOM per revision](#bom-per-revision)). Also carries the job's cost by element (`job_cost_actuals`), the inventory-ledger material figure (`issued_material_cost`) and, per operation, where its actual hours come from (`hours_source`, `recorded_setup_hours`, `recorded_run_hours`, `hours_include_backfill`) — see "Cost and actual hours on the work-order read" below | Yes |
 | GET | `/work-orders/by-number/{wo_number}` | Get work order by number: the **same body** as by ID (every computed field included). A soft-deleted work order is **404**, as by ID. Unlike the read by ID it does **not** reconcile on read — it writes nothing | Yes |
 | GET | `/work-orders/{id}/timeline` | Chronological job history with category, actor and time filters; opaque cursor, `limit` 1–100 (default 30). Returns business events and source links, not raw audit payloads. Each item a single operation owns (its start / finish, production receipts, process-step evidence, labor, a blocker filed against it) carries `operation_id`; the job's own items carry `null` | Yes |
 | PUT | `/work-orders/{id}` | Update work order (an absent, other-company **or soft-deleted** work order is **404** `Work order not found` — restore is its own verb; body requires the WO's current `version` — stale → 409; also 409 if it moves a terminal WO back to a non-terminal status, **or sets `status` to COMPLETE/CLOSED from any status other than COMPLETE/CLOSED** — see "Terminal-state lock" below). **`due_date` is the one non-`status` field that IS status-gated: changing it on a COMPLETE/CLOSED/CANCELLED work order returns 409** (see "Due date on a finished job" below). Other non-`status` fields such as `notes` / `special_instructions` / `unit_number` carry **no status gate**: they are editable at any status, including terminal ones (send `unit_number: null` — or `""`, which is trimmed to NULL — to clear it). **The flip verb for `sequential_operations`** — turning it *on* returns **409** on a laser nest WO, and **409 naming the operations** when work is already under way out of sequence; otherwise it demotes un-worked blocked operations READY → PENDING, one audit row each (see "READY promotion" below). **`status: on_hold` on a DRAFT work order returns 409** (a draft has nothing on the floor to hold — release it first); this `PUT` is the "Hold Work Order" write for a released / in-progress job, and the door that puts a held job back on the floor is `POST /work-orders/{id}/resume` (this `PUT` can still move a held job to `draft` or `cancelled`, which keeps it off the floor; its blind move to `released` / `in_progress` is a known gap — see "Draft and on-hold work orders refuse every start" below). **Any move to `draft`** (from released / in progress / on hold) returns every un-worked READY operation — laser nests included — to PENDING with one **required** audit row each; **503**, nothing changed, when those rows cannot be written (see "Returning a job to draft" below). **Lowering `quantity_ordered` below what a whole-order operation has already accounted for (its good + scrap) returns 409** naming the operation, before any field is written — lower the order only by units no operation has started; **raising** it once a whole-order or component operation has completed returns 409 too; whole-order targets restated as `component_quantity` move with the order (audited); an API token lowering it once work is recorded gets 403, as does an API token raising the header's `quantity_scrapped` (only a person declares scrap — owner decision 2026-11-07), changing `scrap_reason`, or changing the header's `quantity_complete` / `quantity_scrapped` in either direction (this PR's extension); and a `sequential_operations` flip that would re-interpret a declared short returns 409 (see "Short count at completion" below) | Admin / Manager / Supervisor |
@@ -3384,8 +3384,11 @@ company-scoped.
 >
 > **Copied (the plan):** every operation with its setup/run instructions, work center, inspection
 > flags and component fields; the live laser nests (CNC number, material, thickness, sheet size,
-> planned runs, work center) onto **one** new package; the **open** material ties; and a re-snapshot of
-> the process-sheet steps. **Not copied (the production record):** `quantity_complete` /
+> planned runs, work center) onto **one** new package; the **open** material ties; a re-snapshot of
+> the process-sheet steps; and the source's **BOM pin** (migration `143`), so a duplicate of a job
+> built from an older BOM keeps building from it — unless the pinned BOM is deleted or no longer
+> the part's, in which case the copy pins the part's active BOM (see
+> [BOM per revision](#bom-per-revision)). **Not copied (the production record):** `quantity_complete` /
 > `quantity_scrapped` and their scrap reasons, actual dates / hours / cost, lot and serial numbers,
 > release info, `current_operation_id`, scheduled dates, and time entries — copying any of it would
 > fabricate history on a job that has not run, which an AS9100D reader would take for a real record.
@@ -6552,18 +6555,64 @@ environment variable or deployment configuration change is needed.
 | GET | `/bom/{id}` | Get BOM by ID | Yes |
 | GET | `/bom/{id}/explode` | Multi-level explosion (`max_levels` **1–20**, default 10) — see tenant-scoping note below | Yes |
 | GET | `/bom/{id}/flatten` | Flattened multi-level view for reports/MRP (`max_levels` **1–20**, default 10) — same scoping | Yes |
-| GET | `/bom/{id}/where-used` | Parent assemblies using this BOM's part — same scoping. Keyed by BOM, so a part with no BOM of its own is **404** here; use [`GET /parts/{id}/where-used`](#part-where-used) for any part | Yes |
-| PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state) | Admin / Manager / Supervisor |
+| GET | `/bom/{id}/where-used` | Parent assemblies using this BOM's part — same scoping. Keyed by BOM, so a part with no BOM of its own is **404** here; use [`GET /parts/{id}/where-used`](#part-where-used) for any part. Each row also carries `bom_revision`, and a parent is listed from **one** of its BOMs (its active one, else its newest) — see [BOM per revision](#bom-per-revision) | Yes |
+| PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state). Renaming a draft's `revision` to a label another BOM of the same part already uses (deleted ones included) is **409** `This part already has a BOM at revision '…' — a BOM revision label is used once per part.`, before anything is written | Admin / Manager / Supervisor |
 | POST | `/bom/{id}/release` | Approve the BOM for production. Requires a draft with at least one line, else **400** | Admin / Manager |
 | POST | `/bom/{id}/unrelease` | Withdraw the approval back to draft, clearing `approved_by` / `approved_at` / `effective_date` | Admin / Manager |
 | DELETE | `/bom/{id}` | **Soft**-delete a draft BOM; its lines are retained. Returns `{"message": "BOM deleted", "can_restore": true}` | Admin / Manager |
-| POST | `/bom/{id}/restore` | Restore a soft-deleted BOM (**400** if it is not deleted) | Admin / Manager |
+| POST | `/bom/{id}/restore` | Restore a soft-deleted BOM (**400** if it is not deleted). It comes back **active** unless another BOM of the same part is already active, in which case it comes back **inactive** (`{"message": "BOM restored as inactive — another BOM of this part is active", "bom_id": …, "is_active": false}`); a concurrent activation between the check and the commit is **409**. See [BOM per revision](#bom-per-revision) | Admin / Manager |
 | POST | `/bom/{id}/items` | Add a line to a BOM. ⚠️ **`unit_of_measure` changed behaviour on 2026-07-27** — see [below](#bom-line-unit-of-measure) | Admin / Manager / Supervisor |
 | PUT | `/bom/items/{id}` | Update a BOM line. ⚠️ Same — an omitted `unit_of_measure` is left alone; an explicit clear re-inherits | Admin / Manager / Supervisor |
 | DELETE | `/bom/items/{id}` | Remove a BOM line | Admin / Manager |
 
 `POST /bom/` also accepts its lines inline, so it is a BOM-line write path too and carries the
 same `unit_of_measure` change.
+
+<a id="bom-per-revision"></a>
+> **BOM per revision, and the work-order BOM pin (migration `143`, Unit Change Log PR 7a).** The
+> schema now allows a part one BOM per customer revision; the verbs that create and activate a second
+> revision's BOM are not built yet, so **no endpoint's visible behavior changes except the pin**.
+>
+> - **Keys.** The global unique on `boms.part_id` is gone. In its place: `uq_boms_company_part_revision`
+>   (`UNIQUE (company_id, part_id, revision)`, deleted rows included) and `uq_boms_company_part_active`,
+>   a partial unique index on `(company_id, part_id) WHERE is_active` — at most **one active BOM per
+>   part**. "The BOM" of a part is still the active one. NULL `revision` labels are left as they are
+>   (no backfill).
+> - **Creation is unchanged.** `POST /bom/`, `POST /bom/import`, `POST /bom/import/commit` and the Unit Setup BOM import
+>   still refuse when **any** BOM row of the part exists, with the same bodies as before.
+> - **Restore** comes back inactive when another BOM of the part is already active (a restore returns
+>   the record, not the permission to build from it); while creation refuses a second row this branch
+>   cannot be reached through the API.
+> - **`PUT /bom/{id}`** refuses **409** a draft `revision` rename onto a label the part already uses.
+> - **Where-used.** `GET /bom/{id}/where-used` and `GET /parts/{id}/where-used` list each parent
+>   assembly from one of its BOMs (the active one, else the newest), and `GET /bom/{id}/where-used`
+>   rows now carry `bom_revision`. With one BOM per part this returns exactly what it did before.
+> - **Setup health** counts BOMs as distinct parts with an active BOM (`boms`, `released_boms`); with
+>   one active BOM per part the numbers are unchanged.
+> - **The work-order pin.** `work_orders.bom_id` (nullable, indexed, FK to `boms`) records the BOM a
+>   job was **built from**. It is stamped with the part's active BOM, in the INSERT, at every door that
+>   creates a work order for a part: `POST /work-orders/`, quote conversion
+>   (`POST /quotes/{quote_id}/convert`), the open-work-order loader
+>   (`POST /work-orders/import`), an MRP manufacture draft
+>   (`POST /mrp/actions/{action_id}/supply-draft`), and a laser child work order (which takes its parent's pin). `POST /work-orders/{id}/duplicate`
+>   and template use **carry the source's pin** when it still names a live BOM of the same part,
+>   otherwise they pin the active BOM like any create. It is server-maintained: no request schema
+>   accepts it, and `WorkOrderResponse` does not serve it.
+> - **Who reads the pin.** The `GET /work-orders/{id}` reconcile (which re-derives operations'
+>   `component_quantity`), `GET /work-orders/{id}/material-requirements` (its `bom_id` is the pinned
+>   BOM), job cost at completion, the BOM backflush at completion, MRP demand from open work orders,
+>   material readiness, and routing creation at work-order create all resolve the BOM through
+>   `bom_for_work_order`. Part-scoped reads (`GET /work-orders/preview-operations/{part_id}`,
+>   `GET /parts/{id}/backflush-readiness`, the BOM screens) keep reading the active BOM. The
+>   scheduling apply's material-readiness **lock** scope is unchanged: it still locks every BOM row
+>   of the part (inactive and deleted ones included), so a concurrent restore or activation of any
+>   revision waits on the lock.
+> - **A NULL pin follows the active BOM**, exactly as before migration `143`. Every work order that
+>   existed before the migration stays NULL (nothing is backfilled), as does a job whose part had no
+>   active BOM when it was created and every part-less laser job, so their behavior is byte-identical.
+>   A pin that does not resolve to a BOM of the same company and part falls back to the active BOM.
+> - **Known limit.** Only the top-level BOM is pinned. A sub-assembly's child BOM is still that child
+>   part's active BOM on every descent (explosion, backflush, MRP).
 
 <a id="bom-controlled-document-state"></a>
 > **Controlled-document state: what each verb refuses, and why.** A BOM's `status` is either
@@ -6603,14 +6652,17 @@ same `unit_of_measure` change.
 >   and a genuine effectivity change on a released BOM is still refused.
 > - **`unrelease` refuses only an already-`draft` BOM**, so it doubles as the de-corruption door for
 >   any row the removed free-string field left holding a junk status — otherwise every verb would
->   refuse it and `BOM.part_id` being UNIQUE would strand the part with a permanently unusable BOM.
+>   refuse it and, since the create doors refuse a second BOM row for the part, strand the part with a permanently unusable BOM.
 >   Its audit row records the *actual* prior status, not a hardcoded `"released"`.
 > - **`POST /bom/` refuses when any BOM row already occupies the part** — active, inactive **or
->   soft-deleted** — because `BOM.part_id` is UNIQUE with no carve-out. The body names the recovery:
+>   soft-deleted**. The body names the recovery:
 >   *"A deleted BOM exists for part 'X' — restore it before creating a new one."* The same probe and
 >   bodies guard the import paths. Previously the probe looked only for active rows and the insert
->   then died on the constraint as an uncaught **500**; a residual row belonging to another tenant is
->   invisible to the (correctly company-scoped) probe and now yields a flat 400 rather than a 500.
+>   then died on the constraint as an uncaught **500**. Since migration `143` the schema allows one
+>   BOM per (company, part, revision), but these doors still create a part's **first** BOM only, so
+>   the refusal is unchanged (see [BOM per revision](#bom-per-revision)). The keys are now per
+>   company, so another tenant's row can no longer occupy a part's slot; a same-company race past
+>   the probe still yields the flat 400 rather than a 500.
 
 <a id="bom-header-writes"></a>
 > **BOM header writes are audited, and the delete is soft.** `create` / `update` / `release` /
@@ -6630,10 +6682,12 @@ same `unit_of_measure` change.
 > physically intact** and reported as `extra_data.retained_line_count`, with no per-line DELETE audit
 > rows: writing them for rows that still exist would be a false record, and `restore` would otherwise
 > bring back an empty BOM. `POST /bom/{id}/restore` is a **prerequisite** of that conversion rather
-> than a convenience — the UNIQUE `part_id` means a soft-deleted BOM permanently occupies its part's
-> only BOM slot. Every BOM read path now filters `BOM.is_deleted`, including the shared
+> than a convenience — `POST /bom/` and the importers refuse any existing BOM row of the part,
+> deleted ones included, so a soft-deleted BOM occupies its part's slot. Every BOM read path now filters `BOM.is_deleted`, including the shared
 > `_get_active_bom` lookup that work-order release readiness, material requirements, job costing and
-> MRP all resolve through, so a deleted structure stops driving production. Retention is only safe
+> MRP all resolve through (since migration `143`, through `bom_for_work_order` for a work order that
+> carries a BOM pin — see [BOM per revision](#bom-per-revision)), so a deleted structure stops
+> driving production. Retention is only safe
 > while **every** `BOMItem` reader reaches its lines through a header filtered on `is_deleted`; the
 > two deliberate exceptions are the "is this part referenced anywhere" probes behind
 > `DELETE /parts/{id}?hard_delete` and `DELETE /materials/{id}?hard_delete`, which must not filter

@@ -1740,8 +1740,10 @@ def update_bom(
 
     # A draft's revision label is unique per (company, part) (migration 143). Probed before the
     # first setattr, so a clash is a clean 409 naming the label rather than an IntegrityError
-    # 500 at the flush -- and it counts deleted rows too, because the constraint does.
-    if "revision" in changed_fields:
+    # 500 at the flush -- and it counts deleted rows too, because the constraint does. A NULL
+    # label is skipped: NULLs are distinct under the unique, so ``revision IS NULL`` matching
+    # another NULL-labelled row would be a false 409 the constraint itself allows.
+    if "revision" in changed_fields and update_data["revision"] is not None:
         clash = (
             db.query(BOM.id)
             .filter(
@@ -2108,18 +2110,43 @@ def restore_bom(
 
     try:
         db.commit()
-    except IntegrityError:
-        # A concurrent verb activated another BOM of this part between the probe and the commit.
+    except IntegrityError as exc:
         db.rollback()
+        if not _is_active_bom_clash(exc):
+            # Some other constraint (the audit row's own insert, say): rolled back together with
+            # the restore, but not misreported as an activation race.
+            raise
+        # A concurrent verb activated another BOM of this part between the probe and the commit.
         raise HTTPException(
             status_code=409,
             detail="Another BOM of this part was activated while restoring this one. Reload and retry.",
         )
+    # The success body stays exactly the pre-143 shape; ``is_active`` appears only on the
+    # (7a-unreachable) inactive branch, which is the one a caller needs told.
     response = {"message": "BOM restored", "bom_id": bom.id}
     if not restore_active:
         response["message"] = "BOM restored as inactive — another BOM of this part is active"
         response["is_active"] = False
     return response
+
+
+# SQLite names the columns, never the index; ``uq_boms_company_part_revision`` adds
+# ``boms.revision`` to the list, so the two keys stay distinguishable.
+_ACTIVE_BOM_CLASH_SQLITE = "UNIQUE constraint failed: boms.company_id, boms.part_id"
+
+
+def _is_active_bom_clash(exc: IntegrityError) -> bool:
+    """True only when ``exc`` is the partial unique ``uq_boms_company_part_active`` refusing.
+
+    Postgres reports the constraint name on ``orig.diag``; SQLite (the test engine) reports
+    the column list. Anything else is not the activation race and must not be answered as one.
+    """
+    orig = getattr(exc, "orig", None)
+    name = getattr(getattr(orig, "diag", None), "constraint_name", None)
+    if name:
+        return bool(name == "uq_boms_company_part_active")
+    text = str(orig if orig is not None else exc).strip()
+    return "uq_boms_company_part_active" in text or text == _ACTIVE_BOM_CLASH_SQLITE
 
 
 # BOM Item operations

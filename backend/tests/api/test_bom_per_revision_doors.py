@@ -352,14 +352,19 @@ def test_change_log_workbook_with_one_bom_per_part_is_unchanged(db_session, worl
 # --------------------------------------------------------------------------- material readiness
 
 
-def test_material_readiness_does_not_read_an_unpinned_inactive_revision(db_session, world):
+def test_material_readiness_still_locks_every_bom_row_of_the_part(db_session, world):
+    """The apply-lock scope is the pre-143 one: every BOM row of the part, inactive and deleted
+    included, so a concurrent restore/activation of any revision is held off by the lock rather
+    than slipping between the two readiness reads. Narrowing it is a PR 7b decision."""
     db = db_session
     wo = _job(db, world, bom_id=None, component_quantity=2.0 * QTY)
     rev1 = _activate_rev1(db, world)
+    deleted = _bom(db, world["assembly"], "9", [(world["c"], 1.0)], is_active=False, status="draft")
+    deleted.is_deleted = True
+    db.commit()
 
     bom_ids = material_readiness(db, 1, [db.get(WorkOrder, wo.id)], date.today())["bom_ids"]
-    assert rev1.id in bom_ids
-    assert world["rev0"].id not in bom_ids
+    assert {rev1.id, world["rev0"].id, deleted.id} <= set(bom_ids)
 
 
 def test_material_readiness_tenant_scope_holds_with_a_foreign_pin(db_session, world):
@@ -375,3 +380,49 @@ def test_material_readiness_tenant_scope_holds_with_a_foreign_pin(db_session, wo
     bom_ids = material_readiness(db, 1, [db.get(WorkOrder, wo.id)], date.today() + timedelta(days=1))["bom_ids"]
     assert theirs.id not in bom_ids
     assert world["rev0"].id in bom_ids
+
+
+# --------------------------------------------------------------------------- review follow-ups
+
+
+def test_draft_revision_rename_to_null_is_not_a_false_clash(client, db_session, admin_headers, world):
+    """NULLs are distinct under ``uq_boms_company_part_revision``; the probe must not refuse one."""
+    db = db_session
+    world["rev0"].is_active = False
+    world["rev0"].revision = None
+    db.flush()
+    draft = _bom(db, world["assembly"], "1", [(world["b"], 1.0)], status="draft")
+    db.commit()
+
+    response = client.put(f"/api/v1/bom/{draft.id}", json={"revision": None}, headers=admin_headers)
+    # Only the probe is under test: before 143 there was no probe, and a NULL label still reaches
+    # the pre-existing handling unchanged (``BOMResponse.revision`` is a required str, so that is a
+    # 500 at serialization -- a pre-143 defect outside this slice, not this probe's answer).
+    assert response.status_code != 409, response.text
+    assert "BOM at revision" not in response.text
+
+
+def test_restore_409_is_reserved_for_the_active_bom_constraint():
+    from sqlalchemy.exc import IntegrityError
+
+    from app.api.endpoints.bom import _is_active_bom_clash
+
+    class _Diag:
+        def __init__(self, name):
+            self.constraint_name = name
+
+    class _PgError(Exception):
+        def __init__(self, name):
+            super().__init__(name)
+            self.diag = _Diag(name)
+
+    def _err(orig):
+        return IntegrityError("INSERT", {}, orig)
+
+    assert _is_active_bom_clash(_err(_PgError("uq_boms_company_part_active")))
+    assert not _is_active_bom_clash(_err(_PgError("uq_audit_log_sequence_number")))
+    assert _is_active_bom_clash(_err(Exception("UNIQUE constraint failed: boms.company_id, boms.part_id")))
+    assert not _is_active_bom_clash(
+        _err(Exception("UNIQUE constraint failed: boms.company_id, boms.part_id, boms.revision"))
+    )
+    assert not _is_active_bom_clash(_err(Exception("UNIQUE constraint failed: audit_log.sequence_number")))

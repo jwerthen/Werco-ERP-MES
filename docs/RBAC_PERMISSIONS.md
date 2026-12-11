@@ -1593,8 +1593,8 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > **`unrelease` is also the de-corruption door.** It refuses only a BOM that is *already* `draft`;
 > anything else it withdraws to `draft`, audited with the actual prior status. That matters because
 > the removed free-string field could have written junk (`"RELEASED"`, `"obsolete"`, anything), and
-> every other verb requires a draft — without this, `BOM.part_id` being UNIQUE would leave such a
-> part permanently unable to hold a working BOM.
+> every other verb requires a draft — without this, the create doors refusing a second BOM row for
+> the part would leave such a part permanently unable to hold a working BOM.
 
 > **The unit-of-measure mismatch report is gated to the Edit tier, not the View tier — deliberately**
 > (`feat/backflush-exposure`, PR 4.5). It is a **remediation worklist**, not a browse view: every row on
