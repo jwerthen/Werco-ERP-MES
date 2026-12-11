@@ -36,6 +36,8 @@ from app.models.laser_nest import LaserNest
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder
 from app.schemas.laser_nest_part import (
+    LaserNestPartResponse,
+    LaserNestPartUpdate,
     NestPartsMatchRequest,
     NestPartsMatchResponse,
     UnmatchedNestPartListResponse,
@@ -66,11 +68,18 @@ from app.services.document_access import can_view_document, visible_document_or_
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
 from app.services.laser_nest_parts_matcher import NestMatchInput, match_nests
 from app.services.laser_nest_parts_matcher import resolve_unit as resolve_nest_unit
-from app.services.laser_nest_parts_read_service import UnmatchedNestPartFilters, list_unmatched_nest_parts
+from app.services.laser_nest_parts_read_service import (
+    UnmatchedNestPartFilters,
+    list_nest_parts,
+    list_unmatched_nest_parts,
+    nest_part_response,
+)
 from app.services.laser_nest_parts_service import UNIT_NOT_FOUND_DETAIL as NEST_UNIT_NOT_FOUND_DETAIL
+from app.services.laser_nest_parts_service import assign_nest_part
 from app.services.laser_nest_parts_service import merge_matches as merge_nest_matches
+from app.services.laser_nest_parts_service import nest_has_parts_rows, parts_table_preview_dict
 from app.services.laser_nest_parts_service import rows_from_dicts as nest_rows_from_dicts
-from app.services.laser_nest_parts_table import parse_find_number
+from app.services.laser_nest_parts_table import parse_find_number, read_nest_report
 from app.services.laser_nest_restore_service import restore_laser_nest
 from app.services.laser_nest_revision_service import (
     REQUIRED_AUDIT_DETAIL,
@@ -89,6 +98,7 @@ from app.services.laser_nest_service import (
     sync_laser_nest_to_operation,
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
+from app.services.operation_action_gates import API_TOKEN_NEST_PART_ASSIGN
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.untied_nest_service import (
     DEFAULT_COVERAGE_MONTHS,
@@ -444,6 +454,10 @@ async def extract_laser_nest_from_pdf(
     # refuses. The package preview's own rule decides (``read_extracted_planned_runs``);
     # this door only turns its floored, not-read 1 into a real null.
     runs = read_extracted_planned_runs(result)
+    # The parts table, for the Replace nest dialog's parts difference. Deterministic and never
+    # raises (a failure is a warning on the parse); nothing is matched or written.
+    report = await run_in_threadpool(read_nest_report, content)
+    parts_table = parts_table_preview_dict(report, result.get("cnc_number"))
 
     return LaserNestPdfExtractionResponse(
         cnc_number=result.get("cnc_number"),
@@ -455,6 +469,7 @@ async def extract_laser_nest_from_pdf(
         source=result.get("source", "none"),
         warning=runs.warning,
         passes=result.get("passes"),
+        parts_table=parts_table,
     )
 
 
@@ -592,6 +607,51 @@ def list_unmatched_laser_nest_parts(
     )
 
 
+NEST_PART_AUDIT_UNAVAILABLE_DETAIL = (
+    "The audit record for this laser nest parts decision could not be saved; nothing was changed. Retry."
+)
+
+
+@router.put("/parts/{nest_part_id}", response_model=LaserNestPartResponse)
+def update_laser_nest_part(
+    nest_part_id: int,
+    payload: LaserNestPartUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Assign, confirm or clear the part one stored laser nest parts-table row cuts (the worklist's verb).
+
+    ``part_id`` null clears the row to ``unmatched``; a part leaves it ``proposed``, or with
+    ``confirm`` true confirms it (stamped with you and now, and a ``confirmed`` record written to
+    the nest-parts ledger). Any live part of the active company may be picked; nothing is matched
+    by part number or description. ``version`` is the row's value as you last read it.
+
+    Refused before anything is written: **403** for any API token (which part a nest cuts is a
+    person's judgment); **404** when the row is not on a live nest of a live work order, or the
+    part is not a live part; **409** when the row is already confirmed (it changes only by a nest
+    replacement or re-import) or ``version`` is stale. Admin / Manager / Supervisor. The audit
+    record is required: if it cannot be written nothing is saved (503).
+    """
+    if is_api_token_credential(current_user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_ASSIGN)
+    with required_audit(db, NEST_PART_AUDIT_UNAVAILABLE_DETAIL):
+        nest, row = assign_nest_part(
+            db,
+            nest_part_id=nest_part_id,
+            company_id=company_id,
+            user_id=current_user.id,
+            part_id=payload.part_id,
+            confirm=payload.confirm,
+            version=payload.version,
+            audit=audit,
+        )
+        db.commit()
+    db.refresh(row)
+    return nest_part_response(db, company_id, current_user, nest, [row])[0]
+
+
 @router.patch("/{laser_nest_id}", response_model=LaserNestManualResponse)
 def update_laser_nest(
     laser_nest_id: int,
@@ -666,6 +726,16 @@ def update_laser_nest(
     return LaserNestManualResponse(**manual_nest_response_dict(nest, current_user))
 
 
+# A nest's parts table was read out of its PDF, and its rows are shown (or withheld) by that PDF's
+# access level. Swapping or removing the PDF underneath would leave text from one document judged
+# by another's level, so the door for a nest with a parts table is Replace Nest, which clears and
+# re-proposes the rows and records the confirmed ones.
+NEST_PARTS_PDF_CHANGE_DETAIL = (
+    "This nest's parts table was read from its current PDF. Use Replace Nest to change the PDF, so the parts are "
+    "read again and the confirmed links are recorded."
+)
+
+
 @router.post("/{laser_nest_id}/attach-document", response_model=LaserNestManualResponse)
 def attach_laser_nest_document(
     laser_nest_id: int,
@@ -690,6 +760,8 @@ def attach_laser_nest_document(
         raise HTTPException(status_code=400, detail="Only PDF documents can be attached to a laser nest")
 
     old_document_id = nest.document_id
+    if document.id != old_document_id and nest_has_parts_rows(db, nest.id, company_id):
+        raise HTTPException(status_code=409, detail=NEST_PARTS_PDF_CHANGE_DETAIL)
     nest.document_id = document.id
     # Flush the link before the audit row. The audit row takes the global chain lock
     # with a raw statement that does not autoflush, so an unflushed link would take its
@@ -723,6 +795,8 @@ def detach_laser_nest_document(
     (and its stored bytes) is left intact."""
     nest = _load_nest(db, laser_nest_id, company_id)
     old_document_id = nest.document_id
+    if old_document_id is not None and nest_has_parts_rows(db, nest.id, company_id):
+        raise HTTPException(status_code=409, detail=NEST_PARTS_PDF_CHANGE_DETAIL)
     nest.document_id = None
 
     audit.log_update(
@@ -736,6 +810,25 @@ def detach_laser_nest_document(
     db.commit()
     db.refresh(nest)
     return LaserNestManualResponse(**manual_nest_response_dict(nest, current_user))
+
+
+@router.get("/{laser_nest_id}/parts", response_model=list[LaserNestPartResponse])
+def get_laser_nest_parts(
+    laser_nest_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_UNTIED_NEST_READ_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """One laser nest's stored parts-table rows (proposed, confirmed and unmatched), in printed order.
+
+    404 unless the nest is live on a live work order of the active company. The raw reference
+    text is null when you may not open the nest PDF or the nest has none. Admin / Manager /
+    Supervisor. Pure read.
+    """
+    rows = list_nest_parts(db, company_id, laser_nest_id, current_user)
+    if rows is None:
+        raise HTTPException(status_code=404, detail="Laser nest not found")
+    return rows
 
 
 @router.get("/{laser_nest_id}/document")

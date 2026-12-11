@@ -574,6 +574,26 @@ shape). The optional reference PDF is fetched **inline** through the fence-safe
 `GET /shop-floor/documents/{id}/inline` on kiosk surfaces (the old `GET /laser-nests/{id}/document`
 route remains for desktop callers); there is no approval workflow, and it never gates clock-in.
 
+**Nest parts lines (Unit Change Log PR 6b, owner decision Q1, 2026-12-10).** Under the nest strip,
+the single-operator kiosk, the crew station and the desktop shop-floor / dashboard nest panels
+(`LaserNestOperatorPanel`) list the parts the program cuts: find number, the **controlled** part
+number and name, and the quantities (`×n/sheet` when the program's pieces divide exactly by its runs,
+else the pieces across all runs, plus the job total). The data is the `parts` list on the same
+`laser_nest` object. What it deliberately does **not** show, decided server-side so no screen filters:
+
+- **Only confirmed links.** A row the server merely proposed, or one nobody has matched, never
+  reaches a floor screen — a planner confirms it first (import review or the office **Unmatched Nest
+  Parts** worklist).
+- **Never the raw reference text** read from the PDF (a DXF file name); the payload has no key for
+  it.
+- **Nothing when the PDF is hidden.** The lines were read out of the nest PDF, so they follow the
+  PDF's visibility exactly: a nest with no PDF, or a PDF this reader may not open, sends `[]` and the
+  panel draws nothing. An unattended crew-station tablet on its station token sees `standard` PDFs
+  only, so it shows the lines of those nests only.
+
+A text-less (scanned) nest PDF has no parts table and so no lines; there is no AI fallback today
+(owner decision Q5). See `docs/API.md` → Shop Floor → "Laser-nest payload on operator reads".
+
 ## Short count (owner ruling 1, 2026-11-05)
 
 A short count at operation completion is **reported as scrap with a reason, or the operation stays

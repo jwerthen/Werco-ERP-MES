@@ -48,7 +48,7 @@ jest.mock('../../services/api', () => ({
 const mockApi = api as jest.Mocked<typeof api>;
 
 const CURRENT = {
-  cnc_number: '4471',
+  cnc_number: '99001',
   nest_name: 'Bracket sheet 1',
   planned_runs: 10,
   material: 'A36',
@@ -127,7 +127,7 @@ const makeResult = (overrides: Partial<LaserNestReplaceResult> = {}): LaserNestR
 });
 
 const extraction = (overrides: Partial<LaserNestPdfExtraction> = {}): LaserNestPdfExtraction => ({
-  cnc_number: '4471',
+  cnc_number: '99001',
   material: '304 SS',
   thickness: null,
   sheet_size: null,
@@ -364,7 +364,7 @@ describe('ReplaceNestDialog — work-order nest', () => {
     const user = userEvent.setup();
     mockApi.extractLaserNestFromPdf.mockResolvedValue(
       extraction({
-        cnc_number: ' 4471 ',
+        cnc_number: ' 99001 ',
         material: 'a36',
         thickness: '0.25',
         sheet_size: '60  X 120',
@@ -583,8 +583,8 @@ const storedPart = (overrides: Partial<LaserNestPartRow> = {}): LaserNestPartRow
 const partsTable = (rows: Array<Partial<NestPartRowPreview>>): NestPartsTablePreview => ({
   text_found: true,
   table_found: true,
-  job: 'ZZ-100-TEST-A-CPI000001',
-  cnc_number: '4471',
+  job: 'ZZ-100-TEST-A-ZZ000001',
+  cnc_number: '99001',
   runs: 2,
   cnc_mismatch: false,
   warnings: [],

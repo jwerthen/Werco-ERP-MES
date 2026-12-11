@@ -2220,9 +2220,8 @@ class ApiService {
 
   /** Assign, confirm or clear one nest parts row (version-guarded; 409 when stale). */
   async updateLaserNestPart(nestPartId: number, payload: LaserNestPartUpdate): Promise<LaserNestPartRow> {
-    const response = await this.api.put<LaserNestPartRow>(`/laser-nest-parts/${nestPartId}`, payload);
+    const response = await this.api.put<LaserNestPartRow>(`/laser-nests/parts/${nestPartId}`, payload);
     this.invalidateCache('/laser-nests');
-    this.invalidateCache('/laser-nest-parts');
     this.invalidateCache('/parts');
     return response.data;
   }

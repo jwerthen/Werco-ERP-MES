@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.db.tenant_filter import tenant_query
@@ -31,6 +31,7 @@ from app.models.user import User
 from app.models.work_order import WorkOrder, WorkOrderOperation
 from app.schemas.laser_nest_part import (
     FloorNestPartLine,
+    LaserNestPartResponse,
     NestPartCandidate,
     PartNestEntry,
     PartNestListResponse,
@@ -107,8 +108,13 @@ def _user_names(db: Session, ids: Iterable[Optional[int]]) -> Dict[int, str]:
 
 
 def _visible_reference(reference: Optional[str], document_id: Optional[int], visible: Set[int]) -> Optional[str]:
-    """The raw reference text, unless it was copied out of a PDF the caller may not open."""
-    if document_id is not None and document_id not in visible:
+    """The raw reference text, unless it was copied out of a PDF the caller may not open.
+
+    Every parts row is read out of a PDF, so the source has to be established: no PDF on the nest
+    (or on the ledger record) withholds the text too, fail-closed, rather than showing text copied
+    out of a document nobody can now judge the caller's access to.
+    """
+    if document_id is None or document_id not in visible:
         return None
     return reference
 
@@ -146,20 +152,33 @@ def list_part_nests(
     )
     live_nest_ids = {nest.id for _link, nest, _wo in live_rows}
 
+    # One group per nest id. ``laser_nest_id`` is a nullable plain int; today's only writer
+    # (``nest_part_record``) always sets it, but a NULL must never merge unrelated records into one
+    # group or vanish under NOT IN, so a NULL groups by its own record id (``-id`` cannot collide
+    # with a real, positive nest id) and is kept explicitly below.
     newest = (
         tenant_query(db, LaserNestPartRecord, company_id)
         .filter(LaserNestPartRecord.part_id == part_id)
         .with_entities(func.max(LaserNestPartRecord.id).label("id"))
-        .group_by(LaserNestPartRecord.laser_nest_id)
+        .group_by(func.coalesce(LaserNestPartRecord.laser_nest_id, -LaserNestPartRecord.id))
         .subquery()
     )
     record_query = tenant_query(db, LaserNestPartRecord, company_id).filter(
         LaserNestPartRecord.id.in_(db.query(newest.c.id))
     )
     if live_nest_ids:
-        record_query = record_query.filter(LaserNestPartRecord.laser_nest_id.notin_(sorted(live_nest_ids)))
+        record_query = record_query.filter(
+            or_(
+                LaserNestPartRecord.laser_nest_id.is_(None),
+                LaserNestPartRecord.laser_nest_id.notin_(sorted(live_nest_ids)),
+            )
+        )
     records = record_query.order_by(LaserNestPartRecord.created_at.desc(), LaserNestPartRecord.id.desc()).all()
 
+    # Paged in Python, deliberately: the list interleaves two sources (live links, then ledger
+    # history) whose combined order SQL cannot express in one query here, and a single part is cut
+    # by a bounded number of nests. ``limit`` / ``offset`` bound the serialized page and every
+    # follow-up lookup (documents, units, people), not these two reads.
     total = len(live_rows) + len(records)
     window: List[Tuple[str, Any]] = [("live", row) for row in live_rows] + [("record", row) for row in records]
     window = window[offset : offset + limit]
@@ -387,6 +406,71 @@ def list_unmatched_nest_parts(
     return UnmatchedNestPartListResponse(
         items=items, total=total, limit=filters.limit, offset=filters.offset, unit_lines=unit_lines
     )
+
+
+# --------------------------------------------------------------------------- #
+# GET /laser-nests/{laser_nest_id}/parts
+# --------------------------------------------------------------------------- #
+def live_nest_or_none(db: Session, company_id: int, laser_nest_id: int) -> Optional[LaserNest]:
+    """A live nest on a live operation of a live work order of the company, else ``None``."""
+    return _live_nest_query(db, company_id).filter(LaserNest.id == laser_nest_id).first()
+
+
+def nest_part_response(
+    db: Session, company_id: int, viewer: Optional[Any], nest: LaserNest, links: Sequence[LaserNestPart]
+) -> List[LaserNestPartResponse]:
+    """``links`` (rows of ``nest``) in the office response shape, the raw reference gated on the PDF."""
+    visible = visible_document_ids(db, company_id, viewer, [nest.document_id])
+    parts = _part_numbers(db, company_id, [link.part_id for link in links] + [link.unit_part_id for link in links])
+    people = _user_names(db, [link.confirmed_by for link in links])
+    rows: List[LaserNestPartResponse] = []
+    for link in links:
+        part = parts.get(link.part_id) if link.part_id else None
+        unit = parts.get(link.unit_part_id) if link.unit_part_id else None
+        rows.append(
+            LaserNestPartResponse(
+                id=link.id,
+                laser_nest_id=link.laser_nest_id,
+                row_index=link.row_index,
+                status=link.status,
+                match_source=link.match_source,
+                part_id=link.part_id,
+                part_number=part[0] if part else None,
+                part_name=part[1] if part else None,
+                unit_part_id=link.unit_part_id,
+                unit_part_number=unit[0] if unit else None,
+                bom_item_id=link.bom_item_id,
+                find_number=link.find_number,
+                find_flags=list(link.find_flags or []),
+                reference_raw=_visible_reference(link.reference_raw, nest.document_id, visible),
+                sheet_qty=link.sheet_qty,
+                total_qty=link.total_qty,
+                missing_qty=link.missing_qty,
+                runs_at_parse=link.runs_at_parse,
+                confirmed_by=link.confirmed_by,
+                confirmed_by_name=people.get(link.confirmed_by) if link.confirmed_by else None,
+                confirmed_at=link.confirmed_at,
+                version=link.version,
+            )
+        )
+    return rows
+
+
+def list_nest_parts(
+    db: Session, company_id: int, laser_nest_id: int, viewer: Optional[Any]
+) -> Optional[List[LaserNestPartResponse]]:
+    """Every parts-table row of one live nest, in printed order; ``None`` when the nest is not live
+    (missing, soft-deleted, another company's, or on a deleted work order). Pure read."""
+    nest = live_nest_or_none(db, company_id, laser_nest_id)
+    if nest is None:
+        return None
+    links = (
+        tenant_query(db, LaserNestPart, company_id)
+        .filter(LaserNestPart.laser_nest_id == nest.id)
+        .order_by(LaserNestPart.row_index)
+        .all()
+    )
+    return nest_part_response(db, company_id, viewer, nest, links)
 
 
 # --------------------------------------------------------------------------- #

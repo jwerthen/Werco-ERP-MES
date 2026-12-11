@@ -269,6 +269,53 @@ class UnmatchedNestPartListResponse(UTCModel):
     unit_lines: Dict[str, List[NestPartCandidate]] = Field(default_factory=dict)
 
 
+class LaserNestPartUpdate(BaseModel):
+    """A planner's decision on one stored parts-table row (``PUT /laser-nests/parts/{nest_part_id}``).
+
+    ``part_id`` null clears the row to ``unmatched``; a part with ``confirm`` false leaves it
+    ``proposed``; ``confirm`` true confirms it (a part is required). ``version`` is the row's
+    optimistic-lock value as last read (409 when it moved).
+    """
+
+    part_id: Optional[int] = Field(None, gt=0)
+    confirm: bool = False
+    version: int = Field(..., ge=1)
+
+    @model_validator(mode="after")
+    def _confirm_needs_part(self) -> "LaserNestPartUpdate":
+        if self.confirm and self.part_id is None:
+            raise ValueError("confirm requires a part_id")
+        return self
+
+
+class LaserNestPartResponse(UTCModel):
+    """One stored parts-table row of a live nest (office read). ``reference_raw`` is null when the
+    caller may not open the nest PDF, or the nest has none."""
+
+    id: int
+    laser_nest_id: int
+    row_index: int
+    status: str
+    match_source: str
+    part_id: Optional[int] = None
+    part_number: Optional[str] = None
+    part_name: Optional[str] = None
+    unit_part_id: Optional[int] = None
+    unit_part_number: Optional[str] = None
+    bom_item_id: Optional[int] = None
+    find_number: Optional[str] = None
+    find_flags: List[str] = Field(default_factory=list)
+    reference_raw: Optional[str] = None
+    sheet_qty: Optional[int] = None
+    total_qty: Optional[int] = None
+    missing_qty: Optional[int] = None
+    runs_at_parse: Optional[int] = None
+    confirmed_by: Optional[int] = None
+    confirmed_by_name: Optional[str] = None
+    confirmed_at: Optional[datetime] = None
+    version: int
+
+
 class FloorNestPartLine(BaseModel):
     """One CONFIRMED parts line on a floor (kiosk / crew station) nest payload. Controlled part
     identity and quantities only -- never the raw PDF reference text."""
@@ -285,6 +332,8 @@ class FloorNestPartLine(BaseModel):
 __all__ = [
     "FIND_NUMBER_MAX",
     "FloorNestPartLine",
+    "LaserNestPartResponse",
+    "LaserNestPartUpdate",
     "PartNestEntry",
     "PartNestListResponse",
     "UnmatchedNestPartListResponse",

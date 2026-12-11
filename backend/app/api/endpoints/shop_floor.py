@@ -1410,6 +1410,11 @@ def get_my_active_job(
         db.query(TimeEntry)
         .options(
             joinedload(TimeEntry.operation),
+            # The running job's nest parts lines (``_laser_nest_payload``), one batched read.
+            joinedload(TimeEntry.operation)
+            .selectinload(WorkOrderOperation.laser_nest)
+            .selectinload(LaserNest.parts)
+            .joinedload(LaserNestPart.part),
             joinedload(TimeEntry.work_center),
             joinedload(TimeEntry.work_order).joinedload(WorkOrder.part),
         )

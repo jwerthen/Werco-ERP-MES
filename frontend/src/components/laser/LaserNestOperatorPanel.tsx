@@ -83,8 +83,9 @@ export default function LaserNestOperatorPanel({
           aria-label="Parts cut by this nest"
           className={`mt-2 space-y-0.5 border-t border-fd-red/20 pt-1.5 ${kiosk ? 'text-base' : 'text-xs'}`}
         >
-          {nest.parts.map((line) => (
-            <li key={`${line.part_id}-${line.find_number ?? ''}`} className="flex flex-wrap items-baseline gap-x-2">
+          {nest.parts.map((line, index) => (
+            // Two rows of one nest can name one part with no find number: the index keeps keys unique.
+            <li key={`${index}-${line.part_id}-${line.find_number ?? ''}`} className="flex flex-wrap items-baseline gap-x-2">
               {line.find_number && (
                 <span className="font-mono text-fd-faint">#{line.find_number}</span>
               )}

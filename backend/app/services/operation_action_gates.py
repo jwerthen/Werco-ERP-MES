@@ -188,6 +188,12 @@ API_TOKEN_NEST_PART_CONFIRM = (
     "Confirming which part a laser nest cuts is a planner's judgment, so it must be done by a person signed in "
     "to the app, not an API token. Import without confirming; the matches stay proposed for that person."
 )
+# The office worklist's verb (PUT /laser-nests/parts/{id}): assigning, confirming or clearing which
+# part a stored row cuts is the same judgment, so every API token is refused, proposals included.
+API_TOKEN_NEST_PART_ASSIGN = (
+    "Deciding which part a laser nest cuts is a planner's judgment, so it must be done by a person signed in to "
+    "the app, not an API token."
+)
 # Owner decision Q4: a re-import replaces every nest of the job, confirmed part links included.
 API_TOKEN_NEST_PART_REIMPORT = (
     "Re-importing a nest package replaces nests whose parts a person confirmed, so it must be done by a person "
