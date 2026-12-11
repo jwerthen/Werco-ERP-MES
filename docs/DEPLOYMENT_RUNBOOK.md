@@ -294,6 +294,61 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**New customer revision and BOM activation (Unit Change Log PR 7b).** **No migration**: the head
+stays **144_bom_per_revision**, so deploy 144 first (above). No environment variable, secret, cron or
+worker change; API and frontend ship together, API first as usual (the Part Detail BOM revision strip
+calls `POST /parts/{id}/customer-revision` and `POST /bom/{id}/activate`, which an older API answers
+**404**). Neither route is an MCP tool, so the MCP catalog count is unchanged.
+
+- **Verify.** In a test company with a test part that has an active, released BOM: as an Admin, Part
+  Detail → BOM → **New customer revision** creates a draft, inactive BOM at the new label and moves the
+  part's revision; release that BOM, then **Activate** it, and confirm the old BOM shows inactive and
+  still released. An API token on either route answers **403**.
+- **Rollback.** A code rollback to the PR 7a image is safe: the schema is unchanged, and 7a code reads
+  the active BOM and each work order's pin. Once any part holds a second BOM row, rolling back **below
+  144** is no longer clean: `alembic downgrade 143_laser_nest_parts` refuses (above), and a pre-144
+  image would run against parts with more than one `boms` row, which its one-BOM-per-part code never
+  expected. Roll back to the PR 7a image instead.
+
+**BOM per revision and the work-order BOM pin.** Apply **144_bom_per_revision** after
+**143_laser_nest_parts** through the normal API boot migration path. On `boms` it drops the global
+unique on `part_id` (found by key in `pg_constraint`; `boms_part_id_key` is the expected name) and
+adds `uq_boms_company_part_revision` (`UNIQUE (company_id, part_id, revision)`) and the partial unique
+index `uq_boms_company_part_active` (`(company_id, part_id) WHERE is_active`). On `work_orders` it adds
+the nullable `bom_id` column, the FK `fk_work_orders_bom_id` and the index `ix_work_orders_bom_id`.
+No table is created and no row is read or written; existing work orders keep `bom_id` NULL (they
+follow the part's active BOM, as before) and no BOM `revision` is backfilled. `ALTER TABLE boms` takes
+ACCESS EXCLUSIVE on a small table; the FK and the plain (not `CONCURRENTLY`) index take SHARE ROW
+EXCLUSIVE / SHARE on `work_orders` for an all-NULL column, under `SET LOCAL lock_timeout = '5s'` (a
+timeout leaves the database at `143`). No environment variable, secret, cron or worker change. Deploy
+the API (runs the migration) before or with the code that ships it: new code stamps and reads
+`work_orders.bom_id`. No frontend dependency.
+
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT conname FROM pg_constraint
+     WHERE conrelid = 'public.boms'::regclass AND contype = 'u';
+    -- uq_boms_company_part_revision (and no boms_part_id_key)
+    SELECT indexname, indexdef FROM pg_indexes
+     WHERE tablename IN ('boms', 'work_orders')
+       AND indexname IN ('uq_boms_company_part_active', 'ix_work_orders_bom_id');
+    -- the first ends WHERE is_active
+    ```
+
+  In a test company, create a work order for a test part that has an active BOM and confirm its
+  `work_orders.bom_id` is that BOM's id; a work order created before the deploy stays NULL.
+- **Behavior change.** None visible at 7a: `POST /bom/` and the BOM imports still refuse a second BOM per
+  part (PR 7b's `POST /parts/{id}/customer-revision` is the one door that makes one). The pin is recorded and read (reconcile, material requirements, cost, backflush, MRP), but
+  with one BOM per part it always names the BOM those readers already used. See
+  [API.md → BOM per revision](API.md#bom-per-revision).
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  143_laser_nest_parts` before redeploying a pre-144 API image and leave the schema in place: older
+  code ignores the column and keys, and a later re-upgrade is a guarded no-op that keeps every pin.
+  `alembic downgrade 143_laser_nest_parts` **refuses before any DDL** when any part has more than one
+  `boms` row (any company, deleted rows included), naming only the count; otherwise it drops every
+  pin and restores the global unique.
+
 **Part change log.** Apply **142_part_change_log** after **141_wo_company_part_idx** through the
 normal API boot migration path. It creates two new, empty tenant tables, `part_change_entries` and the
 append-only `part_change_events` (RLS enabled, Supabase roles and `PUBLIC` revoked, and on PostgreSQL

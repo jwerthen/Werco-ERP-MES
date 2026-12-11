@@ -18,12 +18,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.audit_guard import required_audit
 from app.api.date_window import LOCAL_DATE_FROM_DESCRIPTION, LOCAL_DATE_TO_DESCRIPTION, company_date_window
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
-from app.core.credentials import API_TOKEN_NEST_REPLACE, is_api_token_credential
+from app.core.credentials import API_TOKEN_NEST_REPLACE, is_api_token_credential, is_interactive_person
 from app.core.upload_limits import (
     ensure_upload_within_limit,
     read_upload_within_limit,
@@ -35,6 +36,22 @@ from app.models.document import Document
 from app.models.laser_nest import LaserNest
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder
+from app.schemas.laser_nest_part import MAX_UNITS as NEST_PARTS_MAX_UNITS
+from app.schemas.laser_nest_part import (
+    LaserNestPartResponse,
+    LaserNestPartUpdate,
+    NestPartsMatchRequest,
+    NestPartsMatchResponse,
+    UnmatchedNestPartListResponse,
+    UnmatchedNestPartStatus,
+)
+from app.schemas.laser_nest_parts_ai import LaserNestPartsAiReadRequest, LaserNestPartsAiReadResponse
+from app.schemas.laser_nest_parts_backfill import (
+    LaserNestPartsBackfillCommitRequest,
+    LaserNestPartsBackfillCommitResponse,
+    LaserNestPartsBackfillPreviewRequest,
+    LaserNestPartsBackfillPreviewResponse,
+)
 from app.schemas.laser_nest_revision import (
     LaserNestReplaceResponse,
     LaserNestReplaceValues,
@@ -58,6 +75,43 @@ from app.schemas.work_order import (
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import can_view_document, visible_document_or_404
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
+from app.services.laser_nest_parts_ai_service import (
+    assert_ai_egress_allowed,
+)
+from app.services.laser_nest_parts_ai_service import backfill_binding as ai_backfill_binding
+from app.services.laser_nest_parts_ai_service import import_binding as ai_import_binding
+from app.services.laser_nest_parts_ai_service import (
+    matched_preview,
+    nest_pdf_from_package,
+    parse_from_ai_table,
+    read_parts_table_with_ai,
+)
+from app.services.laser_nest_parts_ai_service import sha256_hex as ai_sha256_hex
+from app.services.laser_nest_parts_ai_service import (
+    sign_ai_read,
+)
+from app.services.laser_nest_parts_backfill_service import ALREADY_HAS_PARTS_DETAIL as BACKFILL_ALREADY_HAS_PARTS_DETAIL
+from app.services.laser_nest_parts_backfill_service import (
+    build_backfill_preview,
+    plan_backfill,
+    stored_document_bytes,
+    visible_backfill_nest_or_404,
+    write_backfill,
+)
+from app.services.laser_nest_parts_matcher import NestMatchInput, match_nests
+from app.services.laser_nest_parts_matcher import resolve_unit as resolve_nest_unit
+from app.services.laser_nest_parts_read_service import (
+    UnmatchedNestPartFilters,
+    list_nest_parts,
+    list_unmatched_nest_parts,
+    nest_part_response,
+)
+from app.services.laser_nest_parts_service import UNIT_NOT_FOUND_DETAIL as NEST_UNIT_NOT_FOUND_DETAIL
+from app.services.laser_nest_parts_service import assign_nest_part
+from app.services.laser_nest_parts_service import merge_matches as merge_nest_matches
+from app.services.laser_nest_parts_service import nest_has_parts_rows, parts_table_preview_dict
+from app.services.laser_nest_parts_service import rows_from_dicts as nest_rows_from_dicts
+from app.services.laser_nest_parts_table import parse_find_number, read_nest_report
 from app.services.laser_nest_restore_service import restore_laser_nest
 from app.services.laser_nest_revision_service import (
     REQUIRED_AUDIT_DETAIL,
@@ -76,6 +130,12 @@ from app.services.laser_nest_service import (
     sync_laser_nest_to_operation,
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
+from app.services.operation_action_gates import (
+    API_TOKEN_NEST_PART_AI_READ,
+    API_TOKEN_NEST_PART_ASSIGN,
+    API_TOKEN_NEST_PART_BACKFILL,
+)
+from app.services.part_change_service import assert_not_badge_only
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.untied_nest_service import (
     DEFAULT_COVERAGE_MONTHS,
@@ -431,6 +491,10 @@ async def extract_laser_nest_from_pdf(
     # refuses. The package preview's own rule decides (``read_extracted_planned_runs``);
     # this door only turns its floored, not-read 1 into a real null.
     runs = read_extracted_planned_runs(result)
+    # The parts table, for the Replace nest dialog's parts difference. Deterministic and never
+    # raises (a failure is a warning on the parse); nothing is matched or written.
+    report = await run_in_threadpool(read_nest_report, content)
+    parts_table = parts_table_preview_dict(report, result.get("cnc_number"))
 
     return LaserNestPdfExtractionResponse(
         cnc_number=result.get("cnc_number"),
@@ -442,6 +506,7 @@ async def extract_laser_nest_from_pdf(
         source=result.get("source", "none"),
         warning=runs.warning,
         passes=result.get("passes"),
+        parts_table=parts_table,
     )
 
 
@@ -476,6 +541,415 @@ def _nest_old_values(nest: LaserNest) -> dict:
         "sheet_size": nest.sheet_size,
         "document_id": nest.document_id,
     }
+
+
+@router.post("/parts/match", response_model=NestPartsMatchResponse)
+def match_laser_nest_parts(
+    payload: NestPartsMatchRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Re-run the nest parts matcher after the planner picks a unit or types the unit count.
+
+    A pure read: nothing is written, no audit row, no event. Only an exact, unique find number
+    on the unit's live BOM is ever ``proposed``; everything else comes back ``unmatched`` with
+    its candidates. The find number is re-derived on the server from each row's
+    ``reference_raw`` (a client cannot send one). ``unit_part_id`` must be a live part of the
+    active company (404). The quantity cross-check runs only when ``units`` is sent and is
+    advisory.
+    """
+    if payload.unit_part_id is not None and resolve_nest_unit(db, company_id, payload.unit_part_id) is None:
+        raise HTTPException(status_code=404, detail=NEST_UNIT_NOT_FOUND_DETAIL)
+    inputs = []
+    raw_rows = {}
+    for nest in payload.nests:
+        rows = []
+        for row in nest.rows:
+            find_number, flags = parse_find_number(row.reference_raw)
+            runs = nest.runs or 0
+            rows.append(
+                {
+                    "row_index": row.row_index,
+                    "label_no": row.row_index,
+                    "reference_raw": row.reference_raw,
+                    "find_number": find_number,
+                    "flags": list(flags),
+                    "sheet_qty": row.sheet_qty,
+                    "total_qty": row.total_qty,
+                    "missing_qty": row.missing_qty,
+                    "qty_per_run": row.sheet_qty // runs if runs and row.sheet_qty % runs == 0 else None,
+                }
+            )
+        raw_rows[nest.key] = rows
+        inputs.append(NestMatchInput(key=nest.key, job=nest.job, rows=nest_rows_from_dicts(rows)))
+    result = match_nests(
+        db, company_id=company_id, nests=inputs, unit_part_id=payload.unit_part_id, units=payload.units
+    )
+    nests = []
+    for nest in payload.nests:
+        nest_result = result["nests"][nest.key]
+        nests.append(
+            {
+                "key": nest.key,
+                "unit": nest_result["unit"],
+                "unit_candidates": nest_result["unit_candidates"],
+                "rows": merge_nest_matches(raw_rows[nest.key], nest_result),
+                "warnings": nest_result["warnings"],
+            }
+        )
+    return {"nests": nests, "quantity_warnings": result["quantity_warnings"]}
+
+
+# --------------------------------------------------------------------------- #
+# Backfill nest parts from the stored nest PDFs (PR 6c, no migration)
+# --------------------------------------------------------------------------- #
+BACKFILL_AUDIT_UNAVAILABLE_DETAIL = (
+    "The audit record for the laser nest parts backfill could not be saved; nothing was changed. Retry."
+)
+BACKFILL_RACE_DETAIL = "A laser nest was given parts rows while this backfill ran. Refresh the backfill list."
+
+
+def refuse_non_person_nest_part_backfill(user: User) -> None:
+    """403 for an API token and for a crew-station badge token, before anything is read: the
+    backfill records which parts a planner accepted, a person's judgment in their own session.
+    A badge-only sign-in (badge, no PIN) is refused too, with the part change log's text (owner
+    ruling 2026-12-10: a badge alone may raise a floor suggestion, nothing more)."""
+    if is_api_token_credential(user) or not is_interactive_person(user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_BACKFILL)
+    assert_not_badge_only(user)
+
+
+_NEST_PART_ROW_UNIQUE = "uq_laser_nest_parts_company_nest_row"
+
+
+def _is_nest_part_row_race(exc: IntegrityError) -> bool:
+    """True only for the (company, nest, row_index) unique: Postgres names the constraint, SQLite
+    names its columns. Any other integrity failure (a CHECK, an FK) is not a race and re-raises."""
+    text = str(getattr(exc, "orig", exc))
+    return _NEST_PART_ROW_UNIQUE in text or (
+        "UNIQUE constraint failed: laser_nest_parts.company_id, laser_nest_parts.laser_nest_id" in text
+    )
+
+
+@router.post("/parts/backfill/preview", response_model=LaserNestPartsBackfillPreviewResponse)
+def preview_laser_nest_parts_backfill(
+    payload: LaserNestPartsBackfillPreviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Re-read the parts table of stored nest PDFs for nests that have no parts rows yet.
+
+    A pure read: nothing is written, no audit row, no event. Lists live nests on live work orders
+    whose stored PDF the caller may open, oldest first, one page at a time; each carries the parsed
+    table and the matcher's ADVISORY proposals (only an exact, unique find number on the unit's live
+    BOM is ever ``proposed``). Deterministic text-layer parsing only -- no AI: a PDF with no
+    readable table comes back ``can_commit: false``. API tokens and crew-station badges: 403.
+    """
+    refuse_non_person_nest_part_backfill(current_user)
+    return build_backfill_preview(
+        db,
+        company_id=company_id,
+        user=current_user,
+        limit=payload.limit,
+        offset=payload.offset,
+        work_order_id=payload.work_order_id,
+        unit_part_id=payload.unit_part_id,
+        units=payload.units,
+    )
+
+
+@router.post("/parts/backfill/commit", response_model=LaserNestPartsBackfillCommitResponse)
+def commit_laser_nest_parts_backfill(
+    payload: LaserNestPartsBackfillCommitRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Record the parts a planner accepted on nests that have no parts rows yet. All or nothing.
+
+    The rows are re-read from each nest's stored PDF on the server; the request carries only the
+    accepted ``row_index`` -> ``part_id`` pairs. Accepted rows are stored ``confirmed`` (a
+    ``confirmed`` ledger row each); every other row of the table is stored ``unmatched``, never as
+    an unreviewed proposal. 409 when a nest already has parts rows or carries a different PDF than
+    ``document_id``, or when its PDF has no readable table; 404 for a nest (or its PDF) the caller
+    cannot see. One REQUIRED audit row per nest (``source: backfill``): 503 and nothing saved when
+    it cannot be written. API tokens and crew-station badges: 403.
+    """
+    refuse_non_person_nest_part_backfill(current_user)
+    planned = plan_backfill(db, company_id=company_id, user=current_user, nests=payload.nests)
+    try:
+        with required_audit(db, BACKFILL_AUDIT_UNAVAILABLE_DETAIL):
+            results = write_backfill(db, company_id=company_id, user=current_user, audit=audit, planned=planned)
+        db.commit()
+    except IntegrityError as exc:
+        # The unique (company, nest, row_index) caught a concurrent backfill or import.
+        db.rollback()
+        if not _is_nest_part_row_race(exc):
+            raise
+        raise HTTPException(status_code=409, detail=BACKFILL_RACE_DETAIL) from exc
+    except HTTPException:
+        db.rollback()
+        raise
+    return {"nests": results}
+
+
+# --------------------------------------------------------------------------- #
+# AI fallback for nest PDFs with no text layer (PR 6d, no migration)
+# --------------------------------------------------------------------------- #
+def refuse_non_person_nest_part_ai_read(user: User) -> None:
+    """403 for an API token, a crew-station badge token and a badge-only sign-in, before anything is
+    read: the AI read is an explicit action by a person signed in as themselves."""
+    if is_api_token_credential(user) or not is_interactive_person(user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_AI_READ)
+    assert_not_badge_only(user)
+
+
+def _parse_source_pages(raw: Optional[str]) -> Optional[list[int]]:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        pages = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="source_pages must be a JSON array of page numbers") from exc
+    if (
+        not isinstance(pages, list)
+        or not pages
+        or len(pages) > 500
+        or not all(isinstance(page, int) and not isinstance(page, bool) and page >= 1 for page in pages)
+    ):
+        raise HTTPException(status_code=400, detail="source_pages must be a JSON array of page numbers")
+    return pages
+
+
+@router.post("/parts/ai-read", response_model=LaserNestPartsAiReadResponse)
+async def ai_read_laser_nest_parts_from_package(
+    file: UploadFile = File(..., description="The package being imported: the same file the preview read."),
+    source_file: str = Form(..., min_length=1, max_length=1000, description="The import-review row's source_file."),
+    source_pages: Optional[str] = Form(
+        None, description="The row's source_pages as a JSON array (a bare-PDF package only)."
+    ),
+    unit_part_id: Optional[int] = Form(None, gt=0, description="The unit to match against (else the job prefix)."),
+    units: Optional[int] = Form(None, ge=1, le=NEST_PARTS_MAX_UNITS, description="Units in the job; blank skips."),
+    cnc_number: Optional[str] = Form(None, max_length=100, description="The row's CNC number, for the cross-check."),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Read one import-review nest's parts table with AI, for a nest PDF with no text layer.
+
+    An explicit action, never automatic: the text-layer reader runs first and a PDF whose table it
+    can read is refused **409** without calling the AI. With the company's AI egress off the PDF is
+    not read or sent (**403**, "AI reading is turned off ..."). The PDF must be at most 10 MB and 3
+    pages (**409**). The model only transcribes cells; the find number is derived on the server and
+    only an exact, unique find number on the unit's live BOM is ``proposed``.
+
+    Writes nothing (the call's usage telemetry aside). Send the returned ``ai_read_token`` on the
+    row's ``ai_read_token`` in the import commit to save the rows -- always as proposals
+    (``match_source`` ``ai``), each confirmed afterwards by a person. API tokens, crew-station badges
+    and badge-only sign-ins: **403**. Admin / Manager / Supervisor.
+    """
+    refuse_non_person_nest_part_ai_read(current_user)
+    assert_ai_egress_allowed(company_id)
+    pages = _parse_source_pages(source_pages)
+    if unit_part_id is not None and resolve_nest_unit(db, company_id, unit_part_id) is None:
+        raise HTTPException(status_code=404, detail=NEST_UNIT_NOT_FOUND_DETAIL)
+    ensure_upload_within_limit(file, LASER_NEST_EXTRACT_MAX_BYTES)
+    content = await read_upload_within_limit(file, LASER_NEST_EXTRACT_MAX_BYTES)
+    pdf = await run_in_threadpool(
+        nest_pdf_from_package,
+        content,
+        filename=file.filename or "package.zip",
+        content_type=file.content_type,
+        source_file=source_file,
+        source_pages=pages,
+    )
+    reply = await run_in_threadpool(read_parts_table_with_ai, pdf, company_id=company_id)
+    parse = parse_from_ai_table(reply.table)
+    table, quantity_warnings = matched_preview(
+        db, company_id=company_id, parse=parse, unit_part_id=unit_part_id, units=units, extracted_cnc=cnc_number
+    )
+    token = (
+        sign_ai_read(
+            reply,
+            binding=ai_import_binding(
+                package_sha256=ai_sha256_hex(content), source_file=source_file, source_pages=pages
+            ),
+            company_id=company_id,
+            user_id=current_user.id,
+        )
+        if parse.rows
+        else None
+    )
+    return {
+        "read_by": "ai",
+        "source_file": source_file.strip(),
+        "parts_table": table,
+        "quantity_warnings": quantity_warnings,
+        "ai_read_token": token,
+        "model": reply.model,
+        "prompt_version": reply.prompt_version,
+    }
+
+
+AI_READ_STORED_UNREADABLE_DETAIL = (
+    "Laser nest {label}: its stored PDF could not be opened, so nothing was sent to the AI."
+)
+
+
+@router.post("/{laser_nest_id}/parts/ai-read", response_model=LaserNestPartsAiReadResponse)
+def ai_read_stored_laser_nest_parts(
+    laser_nest_id: int,
+    payload: Optional[LaserNestPartsAiReadRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Read a stored nest PDF's parts table with AI, for the backfill screen (no text layer).
+
+    Only a live nest on a live work order whose stored PDF the caller may open (else **404**), with
+    no parts rows yet (**409**). The same gates as the import-review read: AI egress off **403**
+    (nothing read or sent), a PDF whose table the text layer gives **409** (the AI is not called), at
+    most 10 MB and 3 pages (**409**). Writes nothing but the call's usage telemetry. Send the
+    returned ``ai_read_token`` on the nest's ``ai_read_token`` in
+    ``POST /laser-nests/parts/backfill/commit`` (with no accepted rows) to save the rows as
+    proposals (``match_source`` ``ai``, audit ``source: ai``); a person confirms each on the
+    unmatched-parts worklist. API tokens, crew-station badges and badge-only sign-ins: **403**.
+    """
+    refuse_non_person_nest_part_ai_read(current_user)
+    assert_ai_egress_allowed(company_id)
+    request = payload or LaserNestPartsAiReadRequest()
+    nest = visible_backfill_nest_or_404(db, company_id=company_id, user=current_user, nest_id=laser_nest_id)
+    label = nest.cnc_number or nest.nest_name or f"#{nest.id}"
+    if nest_has_parts_rows(db, nest.id, company_id):
+        raise HTTPException(status_code=409, detail=BACKFILL_ALREADY_HAS_PARTS_DETAIL.format(label=label))
+    if request.unit_part_id is not None and resolve_nest_unit(db, company_id, request.unit_part_id) is None:
+        raise HTTPException(status_code=404, detail=NEST_UNIT_NOT_FOUND_DETAIL)
+    content, _warning = stored_document_bytes(nest.document)
+    if content is None:
+        raise HTTPException(status_code=409, detail=AI_READ_STORED_UNREADABLE_DETAIL.format(label=label))
+    reply = read_parts_table_with_ai(content, company_id=company_id)
+    parse = parse_from_ai_table(reply.table)
+    table, quantity_warnings = matched_preview(
+        db,
+        company_id=company_id,
+        parse=parse,
+        unit_part_id=request.unit_part_id,
+        units=request.units,
+        extracted_cnc=nest.cnc_number,
+    )
+    token = (
+        sign_ai_read(
+            reply,
+            binding=ai_backfill_binding(
+                laser_nest_id=nest.id, document_id=nest.document_id, document_sha256=ai_sha256_hex(content)
+            ),
+            company_id=company_id,
+            user_id=current_user.id,
+        )
+        if parse.rows
+        else None
+    )
+    return {
+        "read_by": "ai",
+        "laser_nest_id": nest.id,
+        "document_id": nest.document_id,
+        "parts_table": table,
+        "quantity_warnings": quantity_warnings,
+        "ai_read_token": token,
+        "model": reply.model,
+        "prompt_version": reply.prompt_version,
+    }
+
+
+@router.get("/parts/unmatched", response_model=UnmatchedNestPartListResponse)
+def list_unmatched_laser_nest_parts(
+    status: UnmatchedNestPartStatus = Query(
+        "unmatched", description="'unmatched' (no part yet) or 'proposed' (a suggestion nobody has confirmed)"
+    ),
+    work_order_id: Optional[int] = Query(
+        None, ge=1, description="Only this laser job's nests, or the nests of this assembly job's laser children"
+    ),
+    unit_part_id: Optional[int] = Query(None, ge=1, description="Only rows read against this unit (assembly) part"),
+    laser_nest_id: Optional[int] = Query(None, ge=1, description="Only this nest's rows"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_UNTIED_NEST_READ_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Laser nest parts-table rows a planner still has to decide: the unmatched-parts worklist.
+
+    Rows on live nests of live work orders whose ``status`` is ``unmatched`` (the default) or
+    ``proposed``, ordered by work order, nest and row. Each row carries what the PDF printed
+    (find number, flags, Sheet / Total / Missing), the unit it was read against, and the matcher
+    re-run on that unit's live BOM: ``reason`` (why nothing was proposed) and ``candidates`` (the
+    lines it would offer, never a pick). ``unit_lines`` lists each unit's BOM lines once, for a
+    picker. Only an exact, unique find number is ever proposed; nothing is matched by part number
+    or description. The raw reference text is null when you may not open the nest PDF.
+
+    Admin / Manager / Supervisor. Pure read: writes no link, ledger row, audit row or event.
+    """
+    return list_unmatched_nest_parts(
+        db,
+        company_id,
+        current_user,
+        UnmatchedNestPartFilters(
+            status=status,
+            work_order_id=work_order_id,
+            unit_part_id=unit_part_id,
+            laser_nest_id=laser_nest_id,
+            limit=limit,
+            offset=offset,
+        ),
+    )
+
+
+NEST_PART_AUDIT_UNAVAILABLE_DETAIL = (
+    "The audit record for this laser nest parts decision could not be saved; nothing was changed. Retry."
+)
+
+
+@router.put("/parts/{nest_part_id}", response_model=LaserNestPartResponse)
+def update_laser_nest_part(
+    nest_part_id: int,
+    payload: LaserNestPartUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Assign, confirm or clear the part one stored laser nest parts-table row cuts (the worklist's verb).
+
+    ``part_id`` null clears the row to ``unmatched``; a part leaves it ``proposed``, or with
+    ``confirm`` true confirms it (stamped with you and now, and a ``confirmed`` record written to
+    the nest-parts ledger). Any live part of the active company may be picked; nothing is matched
+    by part number or description. ``version`` is the row's value as you last read it.
+
+    Refused before anything is written: **403** for any API token (which part a nest cuts is a
+    person's judgment); **404** when the row is not on a live nest of a live work order, or the
+    part is not a live part; **409** when the row is already confirmed (it changes only by a nest
+    replacement or re-import) or ``version`` is stale. Admin / Manager / Supervisor. The audit
+    record is required: if it cannot be written nothing is saved (503).
+    """
+    if is_api_token_credential(current_user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_ASSIGN)
+    with required_audit(db, NEST_PART_AUDIT_UNAVAILABLE_DETAIL):
+        nest, row = assign_nest_part(
+            db,
+            nest_part_id=nest_part_id,
+            company_id=company_id,
+            user_id=current_user.id,
+            part_id=payload.part_id,
+            confirm=payload.confirm,
+            version=payload.version,
+            audit=audit,
+        )
+        db.commit()
+    db.refresh(row)
+    return nest_part_response(db, company_id, current_user, nest, [row])[0]
 
 
 @router.patch("/{laser_nest_id}", response_model=LaserNestManualResponse)
@@ -552,6 +1026,16 @@ def update_laser_nest(
     return LaserNestManualResponse(**manual_nest_response_dict(nest, current_user))
 
 
+# A nest's parts table was read out of its PDF, and its rows are shown (or withheld) by that PDF's
+# access level. Swapping or removing the PDF underneath would leave text from one document judged
+# by another's level, so the door for a nest with a parts table is Replace Nest, which clears and
+# re-proposes the rows and records the confirmed ones.
+NEST_PARTS_PDF_CHANGE_DETAIL = (
+    "This nest's parts table was read from its current PDF. Use Replace Nest to change the PDF, so the parts are "
+    "read again and the confirmed links are recorded."
+)
+
+
 @router.post("/{laser_nest_id}/attach-document", response_model=LaserNestManualResponse)
 def attach_laser_nest_document(
     laser_nest_id: int,
@@ -576,6 +1060,8 @@ def attach_laser_nest_document(
         raise HTTPException(status_code=400, detail="Only PDF documents can be attached to a laser nest")
 
     old_document_id = nest.document_id
+    if document.id != old_document_id and nest_has_parts_rows(db, nest.id, company_id):
+        raise HTTPException(status_code=409, detail=NEST_PARTS_PDF_CHANGE_DETAIL)
     nest.document_id = document.id
     # Flush the link before the audit row. The audit row takes the global chain lock
     # with a raw statement that does not autoflush, so an unflushed link would take its
@@ -609,6 +1095,8 @@ def detach_laser_nest_document(
     (and its stored bytes) is left intact."""
     nest = _load_nest(db, laser_nest_id, company_id)
     old_document_id = nest.document_id
+    if old_document_id is not None and nest_has_parts_rows(db, nest.id, company_id):
+        raise HTTPException(status_code=409, detail=NEST_PARTS_PDF_CHANGE_DETAIL)
     nest.document_id = None
 
     audit.log_update(
@@ -622,6 +1110,25 @@ def detach_laser_nest_document(
     db.commit()
     db.refresh(nest)
     return LaserNestManualResponse(**manual_nest_response_dict(nest, current_user))
+
+
+@router.get("/{laser_nest_id}/parts", response_model=list[LaserNestPartResponse])
+def get_laser_nest_parts(
+    laser_nest_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_UNTIED_NEST_READ_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """One laser nest's stored parts-table rows (proposed, confirmed and unmatched), in printed order.
+
+    404 unless the nest is live on a live work order of the active company. The raw reference
+    text is null when you may not open the nest PDF or the nest has none. Admin / Manager /
+    Supervisor. Pure read.
+    """
+    rows = list_nest_parts(db, company_id, laser_nest_id, current_user)
+    if rows is None:
+        raise HTTPException(status_code=404, detail="Laser nest not found")
+    return rows
 
 
 @router.get("/{laser_nest_id}/document")

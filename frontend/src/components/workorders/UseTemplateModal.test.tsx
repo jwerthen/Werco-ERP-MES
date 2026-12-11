@@ -632,3 +632,28 @@ describe('UseTemplateModal: an unusable template is refused in words', () => {
     expect(screen.getByTestId('use-template-unavailable')).toHaveTextContent('source_company_closed');
   });
 });
+
+describe('UseTemplateModal: an older-revision BOM is a WARNING (Unit Change Log PR 7b)', () => {
+  // Owner decision 2: a template use keeps the source's BOM revision, with a warning.
+  const WARNING = 'This work order builds BOM Rev 0 of ZZ-100-TEST-A; Rev 1 is now the active BOM.';
+
+  it('swaps the success toast for a warning carrying the server sentence, and still closes', async () => {
+    const result = makeResult({ bom_revision_warning: WARNING });
+    mockApi.useWorkOrderTemplate.mockResolvedValue(result);
+    const { onClose, onUsed } = renderModal();
+
+    await userEvent.click(createButton());
+
+    const toast = await screen.findByRole('alert');
+    expect(toast).toHaveTextContent('WO-20260825-002 created as a draft');
+    expect(toast).toHaveTextContent(WARNING);
+    expect(screen.queryByText(/Review it, then release/)).not.toBeInTheDocument();
+    await waitFor(() => expect(onUsed).toHaveBeenCalledWith(result));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns beside the skip panel on a partial copy', async () => {
+    await submitPartialCopy(makeResult({ skipped_material_allocations: [skippedTie()], bom_revision_warning: WARNING }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(WARNING);
+  });
+});

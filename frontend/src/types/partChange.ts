@@ -39,6 +39,23 @@ export type PartChangeEventKind =
 /** The decision a respond call may carry on a floor suggestion; omit it for a reply only. */
 export type PartChangeDecision = 'under_review' | 'approved' | 'rejected';
 
+export interface PartChangeNestLink {
+  /** Set only while the nest is live on a live work order. */
+  laser_nest_id?: number | null;
+  nest_exists: boolean;
+  /** `nest` (the entry's own nest id) or `revision` (through the revision's snapshot). */
+  resolved_via: string;
+  nest_label: string;
+  cnc_number?: string | null;
+  /** The nest's revision label now, when the row exists. */
+  current_revision?: string | null;
+  /** The linked revision's label. */
+  revision_label?: string | null;
+  /** The revision's work-order snapshot. */
+  work_order_number?: string | null;
+  template_id?: number | null;
+}
+
 export interface PartChangeEntry {
   id: number;
   /** `CL-0001` — derived from the id, never allocated. */
@@ -65,6 +82,12 @@ export interface PartChangeEntry {
 
   laser_nest_id?: number | null;
   laser_nest_revision_id?: number | null;
+  /**
+   * Where the entry's laser nest is now (PR 6b). `laser_nest_id` is ON DELETE SET NULL (a re-import
+   * deletes nests); the append-only `laser_nest_revision_id` outlives it, so the server finds the
+   * nest again through the revision (`resolved_via: 'revision'`). Absent on an older server.
+   */
+  laser_nest_link?: PartChangeNestLink | null;
   document_id?: number | null;
   document_title?: string | null;
   work_order_id?: number | null;
@@ -213,6 +236,20 @@ export interface PartChangeSupersedePayload {
   reason: string;
   /** The engineering change that replaces it (optional). */
   superseded_by_entry_id?: number | null;
+}
+
+/**
+ * PR 7b: the answer to an engineering change carried to a new customer revision
+ * (`needs_reconfirmation`). `still_needed` records a NEW entry at the part's current revision,
+ * linked from this one through `superseded_by_entry_id` (its BOM line re-pointed by find #);
+ * `obsolete` withdraws this entry with the reason. Both need a reason.
+ */
+export type PartChangeReconfirmDecision = 'still_needed' | 'obsolete';
+
+export interface PartChangeReconfirmPayload {
+  expected_version: number;
+  decision: PartChangeReconfirmDecision;
+  reason: string;
 }
 
 /**

@@ -241,12 +241,23 @@ class TestMembership:
             ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
             ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
             ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
+            # PR 7b: answering a change carried forward to a new customer revision.
+            ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"),
+            # PR 7b: a new customer revision (bump + BOM copy + carry-forward) and BOM activation.
+            ("POST", "/api/v1/parts/{part_id}/customer-revision"),
+            ("POST", "/api/v1/bom/{bom_id}/activate"),
             # The change-log workbook import (PR 4d): creates unit parts / BOM lines and attributes
             # entries to people -- Admin / Manager only.
             ("POST", "/api/v1/part-change-log/import/preview"),
             ("POST", "/api/v1/part-change-log/import/commit"),
             # PR 5a: the kiosk's floor-suggestion door -- a person's own words.
             ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
+            # The laser nest parts backfill (PR 6c): recording which parts a planner accepted.
+            ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
+            ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
+            # The laser nest parts AI read (PR 6d): sending a scanned nest PDF to the model.
+            ("POST", "/api/v1/laser-nests/parts/ai-read"),
+            ("POST", "/api/v1/laser-nests/{laser_nest_id}/parts/ai-read"),
         }
         assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)

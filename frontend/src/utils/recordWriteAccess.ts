@@ -144,3 +144,27 @@ export function partChangeVerifyConflict(
   );
   return wrote ? 'You edited this change; someone who did not write it must verify it.' : null;
 }
+
+// ── BOM per revision (Unit Change Log PR 7b, owner decision 5, 2026-12-11) ─────────────────
+// By ROLE only: the Engineering grant alone opens neither verb. Both refuse every API token and a
+// badge-only kiosk session server-side; these only keep the buttons honest.
+
+/**
+ * New customer revision — `POST /parts/{id}/customer-revision`: records the new part revision
+ * through the revision door and copies the active BOM into a DRAFT, inactive BOM at that label.
+ * The BOM-create roles: Admin / Manager / Supervisor.
+ */
+export const canCopyBomRevision = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager', 'supervisor']);
+
+/**
+ * Activate a released BOM revision — `POST /bom/{id}/activate`: the BOM release roles, Admin /
+ * Manager. In-flight work orders keep the BOM they were built from (owner decision 1).
+ */
+export const canActivateBomRevision = (actor: Actor): boolean => hasWriteRole(actor, ['admin', 'manager']);
+
+/**
+ * Re-confirm an engineering change carried to a new customer revision (Still needed / Obsolete) —
+ * `POST /part-change-log/{id}/reconfirm`. The engineering-change gate (role or the Engineering
+ * grant), like every other decision on an entry; never an API token.
+ */
+export const canReconfirmPartChange = (actor: Actor): boolean => canEngineer(actor);

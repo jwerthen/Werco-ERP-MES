@@ -40,6 +40,7 @@ from app.schemas.part_change import (
     PartChangeEntryList,
     PartChangeEntryUpdate,
     PartChangeImplementedRequest,
+    PartChangeReconfirmRequest,
     PartChangeRespondRequest,
     PartChangeSupersedeRequest,
     PartChangeVerifyRequest,
@@ -399,7 +400,10 @@ def export_part_change_log(
     refused 403. One row per BOM line (columns A-R, the four column groups), a second change or
     suggestion on the same item on its own continuation row; withdrawn and superseded entries
     are left off. MATL THK / MATL TYPE carry only "Hardware" / "SUPPLIED". The export is audited.
-    A soft-deleted part's log still exports; 404 for a part not in your company.
+    A soft-deleted part's log still exports; 404 for a part not in your company. With ``revision``
+    the rows are that revision's BOM lines; when no BOM carries the label the active BOM's lines
+    are used and the sheet prints that BOM's own label beside C3 ("BOM lines: Rev. X"). Two live
+    BOMs sharing the label is a 409 (nothing exported, nothing audited).
     """
     part = service.part_for_read_or_404(db, company_id, part_id)
     sheet = exporter.load_change_log_sheet(db, company_id, part, revision=revision)
@@ -411,7 +415,9 @@ def export_part_change_log(
         row_count=len(sheet.entries),
         export_format="xlsx",
         columns=exporter.EXPORT_COLUMNS,
-        filters={"revision": revision},
+        # Which BOM's lines the file discloses, not only the label asked for: the label can fall
+        # back to the active BOM (printed on the sheet), so the record names the BOM actually used.
+        filters={"revision": revision, "bom_id": sheet.bom_id, "bom_revision": sheet.bom_revision},
         resource_id=part.id,
         resource_identifier=part.part_number,
     )
@@ -613,4 +619,33 @@ def supersede_change_log_entry(
         company_id,
         current_user,
         lambda: service.supersede(db, entry_id, payload, current_user, company_id=company_id, audit=audit),
+    )
+
+
+@router.post(BASE + "/{entry_id}/reconfirm", response_model=PartChangeEntryDetail)
+def reconfirm_change_log_entry(
+    entry_id: int,
+    payload: PartChangeReconfirmRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Answer an engineering change carried forward to a new customer revision (``needs_reconfirmation``).
+
+    Admin / Manager or the Engineering grant; never an API token or a badge-only session (403). A
+    reason is required. ``decision``:
+
+    * ``still_needed`` -- the change is recorded again at the part's current revision (a new entry,
+      its BOM line link re-pointed by find number to the new revision's BOM) and this entry becomes
+      ``superseded`` by it, so the record at the old revision is never rewritten;
+    * ``obsolete`` -- this entry is ``withdrawn``.
+
+    Returns this entry; for ``still_needed`` its ``superseded_by_entry_id`` names the new one.
+    """
+    return _write(
+        db,
+        company_id,
+        current_user,
+        lambda: service.reconfirm(db, entry_id, payload, current_user, company_id=company_id, audit=audit),
     )
