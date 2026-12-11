@@ -16,6 +16,10 @@ from app.core.validation import (
 from app.models.laser_nest import MAX_PLANNED_RUNS
 from app.models.work_order import OperationStatus, WorkOrderStatus, WorkOrderType
 from app.schemas.base import UTCModel
+from app.schemas.laser_nest_part import MAX_UNITS as MAX_NEST_PART_UNITS
+from app.schemas.laser_nest_part import LaserNestImportPartDecision, NestPartsTablePreview
+from app.services.laser_nest_parts_ai_service import TOKEN_MAX_CHARS
+from app.services.laser_nest_parts_table import MAX_ROWS as MAX_NEST_PART_ROWS
 
 # Answered (422) to a generic operation update that sends ``inspection_complete``.
 INSPECTION_COMPLETE_NOT_UPDATABLE = (
@@ -228,6 +232,10 @@ class LaserNestPdfExtractionResponse(BaseModel):
     # Number of AI reads behind the result: 2 when the independent verification
     # pass ran and was merged, 1 when it was skipped (or the extraction degraded).
     passes: Optional[int] = None
+    # The PDF's parts table, read deterministically from its text layer (never by AI). No unit is
+    # known here, so no row carries a match: the Replace nest dialog only compares it with the
+    # nest's current rows. Advisory; the replace itself re-reads the stored PDF.
+    parts_table: Optional[NestPartsTablePreview] = None
 
 
 class SheetMatchDiagnostic(UTCModel):
@@ -409,6 +417,9 @@ class LaserNestPreviewRow(BaseModel):
     # did. Never populated from planner input; it is server-derived, read-only,
     # and ties nothing.
     sheet_suggestion: Optional[SheetPartSuggestion] = None
+    # The PDF's parts table, read deterministically from its text layer (never by AI), with the
+    # matcher's ADVISORY proposals. None for CNC-file rows, and whenever the read was skipped.
+    parts_table: Optional[NestPartsTablePreview] = None
 
 
 class LaserNestImportRow(BaseModel):
@@ -451,6 +462,37 @@ class LaserNestImportRow(BaseModel):
         gt=0,
         description="Material consumed per completed run (e.g. sheets per nest run). Defaults to 1.0 when "
         "``material_part_id`` is supplied without it; requires ``material_part_id``.",
+    )
+    unit_part_id: Optional[int] = Field(
+        None,
+        gt=0,
+        description="The unit (assembly part) whose BOM this nest's parts-table find numbers are read against. "
+        "Omitted: the unit whose drawing number prefixes the PDF's Job. Must resolve to a live part in this "
+        "company (404).",
+    )
+    units: Optional[int] = Field(
+        None,
+        ge=1,
+        le=MAX_NEST_PART_UNITS,
+        description="The unit count the planner typed for the quantity cross-check. Advisory: recorded on the "
+        "audit row only; blank skips the check.",
+    )
+    parts: Optional[List[LaserNestImportPartDecision]] = Field(
+        None,
+        max_length=MAX_NEST_PART_ROWS,
+        description="The planner's decisions on the PDF's parts table. Omitted: the parts table is not read and "
+        "nothing is stored (the pre-PR-6 import). Present (even empty): the server re-reads the table from the "
+        "PDF and stores every row -- a decision's part, or else the matcher's proposal. A confirmed row needs a "
+        "person signed in to the app (an API token is refused 403).",
+    )
+    ai_read_token: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=TOKEN_MAX_CHARS,
+        description="PR 6d: the token from POST /laser-nests/parts/ai-read for this row, when its PDF has no text "
+        "layer. Its rows are read from the token (verified against this exact uploaded package and row), go through "
+        "the same matcher, and are stored as proposals with match_source 'ai'; a decision may not confirm one "
+        "(400). An API token sending one is refused 403.",
     )
     source_pages: Optional[List[int]] = Field(
         None,
@@ -1325,6 +1367,31 @@ class WorkOrderDuplicateSkippedAllocation(UTCModel):
     )
 
 
+class WorkOrderDuplicateNestPartChange(UTCModel):
+    """One captured nest parts-table link that did not carry as it was (PR 6, migration 143).
+
+    Owner decision Q3: a confirmed link carries confirmed only when the nest's PDF is unchanged
+    and its find number still resolves to the same component on the unit's live BOM. Anything
+    else lands for a person to look at again, and is listed here and on the audit row.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_nest_id: int = Field(..., description="The captured nest (its id on the source work order).")
+    nest_label: str = Field(..., description="The nest's CNC number, or its name.")
+    row_index: int = Field(..., description="The row in the nest PDF's parts table (1-based).")
+    find_number: Optional[str] = None
+    part_id: Optional[int] = Field(None, description="The part the captured link named.")
+    status: str = Field(..., description="What the row landed as on the new nest: 'proposed' or 'unmatched'.")
+    reason: str = Field(
+        ...,
+        description="Machine-readable reason: 'pdf_changed', 'bom_changed', 'unit_not_available', "
+        "'part_not_available', 'api_token' (a standing API token built the work order; only a person "
+        "confirms) or 'pdf_not_visible' (the builder may not open the nest's PDF, so cannot be its "
+        "recorded confirmer). Treat the set as open.",
+    )
+
+
 class WorkOrderDuplicateResponse(UTCModel):
     """Response for ``POST /work-orders/{id}/duplicate``: the new work order AND what it lost.
 
@@ -1360,6 +1427,11 @@ class WorkOrderDuplicateResponse(UTCModel):
         None,
         description="Set when the new work order kept a BOM revision that is no longer the part's active BOM "
         "(it builds what the source built). Null when it builds from the active BOM.",
+    )
+    nest_part_changes: List[WorkOrderDuplicateNestPartChange] = Field(
+        default_factory=list,
+        description="Confirmed nest <-> part links that landed proposed or unmatched, and proposals whose part "
+        "is gone. Empty on a clean duplicate.",
     )
 
 

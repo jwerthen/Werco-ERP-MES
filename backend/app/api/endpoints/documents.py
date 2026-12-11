@@ -29,6 +29,7 @@ from app.models.engineering_change import ECOStatus, EngineeringChangeOrder
 from app.models.governance import DocumentFile
 from app.models.hank_intake import HankIntakeFile
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import LaserNestPartRecord
 from app.models.laser_nest_revision import LaserNestRevision
 from app.models.part import Part
 from app.models.part_revision import PartRevision
@@ -253,6 +254,9 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
     - ``part_change_entries.document_id``: the document (typically the CAD / DXF) a part
       change-log entry names (migration 142). The change log is a permanent record of what
       changed, so the document stays, a withdrawn or superseded entry included.
+    - ``laser_nest_part_records.document_id``: the nest PDF a confirmed nest <-> part link was
+      read from (migration 143). The ledger is append-only and is what says which program cut
+      which part, so the PDF stays, after the nest itself is re-imported or deleted included.
 
     Every writer of these columns either creates the document in the same transaction
     or flushes the link before its audit row, so it takes its key-share lock on the
@@ -354,6 +358,19 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
         return (
             f"This document is the drawing of record for {part_label} revision {part_revision.revision}. Part "
             "revision history is append-only, so it must remain available."
+        )
+
+    nest_part_record = (
+        db.query(LaserNestPartRecord.nest_label, LaserNestPartRecord.work_order_number)
+        .filter(LaserNestPartRecord.company_id == company_id, LaserNestPartRecord.document_id == document_id)
+        .order_by(LaserNestPartRecord.id)
+        .first()
+    )
+    if nest_part_record:
+        where = f" on work order {nest_part_record.work_order_number}" if nest_part_record.work_order_number else ""
+        return (
+            f"This document is the nest PDF of laser nest {nest_part_record.nest_label}{where}, named in the record of "
+            "which parts that nest cut. That record is append-only, so it must remain available."
         )
 
     return document_reference_refusal(db, company_id, document_id)

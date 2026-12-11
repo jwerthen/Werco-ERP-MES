@@ -192,7 +192,7 @@ class MRPService:
         from app.api.endpoints.work_orders import bom_for_work_order
 
         for wo in work_orders:
-            # The BOM this work order was BUILT from (migration 143; NULL pin = the part's
+            # The BOM this work order was BUILT from (migration 144; NULL pin = the part's
             # active BOM), scoped to this tenant. Invariant 3 -- MRP must not plan demand off a
             # BOM the shop deleted: the resolver's default excludes soft-deleted rows.
             bom = bom_for_work_order(self.db, wo, self.company_id)

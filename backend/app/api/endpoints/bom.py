@@ -1311,7 +1311,7 @@ def create_bom(
     # Check if ANY BOM row already occupies this part -- not just an active one, and not just
     # one at this revision. This door creates a part's FIRST BOM only: a second revision's BOM
     # comes from the customer-revision verb (PR 7b), even though the schema now allows one per
-    # (company, part, revision) (migration 143). The old ``is_active == True`` probe could not
+    # (company, part, revision) (migration 144). The old ``is_active == True`` probe could not
     # see a soft-deleted (or merely deactivated) row and died on the then-global unique with an
     # IntegrityError 500. Scoped to the active company, which the old probe also was not.
     existing = db.query(BOM).filter(BOM.part_id == bom_in.part_id, BOM.company_id == company_id).first()
@@ -1779,7 +1779,7 @@ def update_bom(
         elif bom.status != "draft":
             raise HTTPException(status_code=400, detail=_BOM_NOT_DRAFT_MSG.format(status=bom.status))
 
-    # A draft's revision label is unique per (company, part) (migration 143). Probed before the
+    # A draft's revision label is unique per (company, part) (migration 144). Probed before the
     # first setattr, so a clash is a clean 409 naming the label rather than an IntegrityError
     # 500 at the flush -- and it counts deleted rows too, because the constraint does. A NULL
     # label is skipped: NULLs are distinct under the unique, so ``revision IS NULL`` matching
@@ -2125,7 +2125,7 @@ def restore_bom(
     in, and no approval is resurrected.
 
     ``is_active`` comes back TRUE -- the exact inverse of ``delete_bom`` clearing it -- UNLESS
-    another BOM of the part is active (a part holds one BOM per revision since migration 143),
+    another BOM of the part is active (a part holds one BOM per revision since migration 144),
     in which case it comes back INACTIVE: a restore returns the record, never the permission to
     build from it (invariant 3's restrictive-restore rule), and ``uq_boms_company_part_active``
     allows one active row per part. Making it the active revision is a separate, deliberate
@@ -2157,7 +2157,7 @@ def restore_bom(
         raise HTTPException(status_code=400, detail="BOM is not deleted")
 
     # Another BOM of the part already active (once a part holds a BOM per revision, migration
-    # 143) -> the restored one comes back INACTIVE: a restore returns the RECORD, not the
+    # 144) -> the restored one comes back INACTIVE: a restore returns the RECORD, not the
     # permission to build from it (invariant 3's restrictive-restore rule), and the partial
     # unique ``uq_boms_company_part_active`` would refuse a second active row anyway. Making it
     # the active revision is a separate, deliberate verb. Every predicate is this company's.
@@ -2200,7 +2200,7 @@ def restore_bom(
             status_code=409,
             detail="Another BOM of this part was activated while restoring this one. Reload and retry.",
         )
-    # The success body stays exactly the pre-143 shape; ``is_active`` appears only on the
+    # The success body stays exactly the pre-144 shape; ``is_active`` appears only on the
     # (7a-unreachable) inactive branch, which is the one a caller needs told.
     response = {"message": "BOM restored", "bom_id": bom.id}
     if not restore_active:
@@ -2905,7 +2905,7 @@ def where_used(
     parent_part_ids.add(bom.part_id)
     parts_by_id = tenant_parts_by_id(db, parent_part_ids, company_id)
     # One BOM per parent assembly (its active revision, else its newest), so a parent holding a
-    # BOM per revision (migration 143) is listed once; each row names the revision it came from.
+    # BOM per revision (migration 144) is listed once; each row names the revision it came from.
     listed_bom_ids = representative_bom_ids(usage.bom for usage in usages if usage.bom)
 
     result = []

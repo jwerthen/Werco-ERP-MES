@@ -319,7 +319,7 @@ def import_open_work_orders(
                 created_by=current_user.id,
             )
             work_order.company_id = company_id
-            # The BOM this job is built from (migration 143), in the INSERT itself.
+            # The BOM this job is built from (migration 144), in the INSERT itself.
             pin_work_order_bom(db, work_order, company_id)
             db.add(work_order)
             db.flush()

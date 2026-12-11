@@ -148,6 +148,8 @@ describe('PartDetail workspace tabs', () => {
       'Documents',
       'Revisions',
       'Change Log',
+      // PR 6b: the nests that cut the part, right after the change log.
+      'Nests',
       'History',
       'Related',
     ]);

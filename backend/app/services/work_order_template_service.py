@@ -290,6 +290,24 @@ def union_skipped_allocations(
     return merged
 
 
+def union_nest_part_changes(duplicates: list[DuplicateResult]) -> list:
+    """Every nest parts-table link the batch could not carry as captured, reported ONCE.
+
+    Deduplicated by (captured nest, row): every copy builds the same stored plan against the
+    same live master data, so a change is the same change on each draft.
+    """
+    seen: set[tuple[int, int]] = set()
+    merged: list = []
+    for result in duplicates:
+        for entry in result.nest_part_changes:
+            key = (entry.source_nest_id, entry.row_index)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(entry)
+    return merged
+
+
 @dataclass
 class TemplateUseResult:
     """One use of a template: every duplicate it produced, plus which template ran it.
@@ -333,6 +351,11 @@ class TemplateUseResult:
         """The batch's newer-BOM-revision warning (PR 7b). Every copy of one use builds from the same
         stored plan, so they carry the same warning; the first non-empty one is the batch's."""
         return next((result.bom_revision_warning for result in self.duplicates if result.bom_revision_warning), None)
+
+    @property
+    def nest_part_changes(self) -> list:
+        """The batch's nest part-link changes, deduped -- see :func:`union_nest_part_changes`."""
+        return union_nest_part_changes(self.duplicates)
 
 
 # --------------------------------------------------------------------------- #

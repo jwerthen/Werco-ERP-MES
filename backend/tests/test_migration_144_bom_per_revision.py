@@ -1,4 +1,4 @@
-"""Migration 143: a BOM per revision, at most one active per part, and the work-order BOM pin.
+"""Migration 144: a BOM per revision, at most one active per part, and the work-order BOM pin.
 
 The global ``boms.part_id`` unique (unnamed: ``create_all`` made it) is replaced by
 ``UNIQUE (company_id, part_id, revision)`` plus the partial ``uq_boms_company_part_active``
@@ -24,7 +24,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 VERSIONS = Path(__file__).parents[1] / "alembic/versions"
-FILENAME = "143_bom_per_revision.py"
+FILENAME = "144_bom_per_revision.py"
 pytestmark = [pytest.mark.unit]
 
 
@@ -73,7 +73,7 @@ def _insert_bom(connection, bom_id, part_id, revision, *, company_id=1, is_activ
 
 @pytest.fixture
 def local_migration(tmp_path):
-    # The pre-143 create_all shape: an UNNAMED global unique on boms.part_id. ``PRAGMA
+    # The pre-144 create_all shape: an UNNAMED global unique on boms.part_id. ``PRAGMA
     # foreign_keys`` stays OFF, as on alembic's own engine.
     engine = sa.create_engine(f'sqlite:///{tmp_path / "bom-per-revision.db"}')
     with engine.begin() as connection:
@@ -106,8 +106,8 @@ def local_migration(tmp_path):
 
 def test_revision_chain_is_the_assigned_one():
     migration = module()
-    assert migration.revision == "143_bom_per_revision"
-    assert migration.down_revision == "142_part_change_log"
+    assert migration.revision == "144_bom_per_revision"
+    assert migration.down_revision == "143_laser_nest_parts"
     assert len(migration.revision) <= 32
 
 

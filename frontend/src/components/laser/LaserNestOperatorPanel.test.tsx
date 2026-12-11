@@ -60,3 +60,46 @@ describe('LaserNestOperatorPanel', () => {
     );
   });
 });
+
+// PR 6b, owner decision Q1: the floor shows the parts a nest cuts — the server sends confirmed
+// lines only, never the raw PDF reference, and none at all when the viewer may not open the PDF.
+describe('LaserNestOperatorPanel — parts lines', () => {
+  it('lists each confirmed part with its find #, part number, name and quantities', () => {
+    render(
+      <LaserNestOperatorPanel
+        nest={{
+          ...baseNest,
+          parts: [
+            {
+              find_number: '29-2',
+              part_id: 71,
+              part_number: 'ZZ-100-TEST-A-29-2',
+              part_name: 'Outer wall',
+              sheet_qty: 12,
+              qty_per_run: 2,
+              total_qty: 24,
+            },
+            { find_number: null, part_id: 72, part_number: 'ZZ-100-TEST-A-30', sheet_qty: 5, total_qty: 5 },
+          ],
+        }}
+      />
+    );
+    const list = screen.getByRole('list', { name: /parts cut by this nest/i });
+    const items = list.querySelectorAll('li');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('#29-2');
+    expect(items[0]).toHaveTextContent('ZZ-100-TEST-A-29-2');
+    expect(items[0]).toHaveTextContent('Outer wall');
+    expect(items[0]).toHaveTextContent('×2/sheet');
+    expect(items[0]).toHaveTextContent('24 job total');
+    // No per-run figure: the program's pieces across its runs.
+    expect(items[1]).toHaveTextContent('×5');
+  });
+
+  it('renders nothing for an absent or empty list (an older server, or a PDF the viewer may not open)', () => {
+    const { rerender } = render(<LaserNestOperatorPanel nest={baseNest} />);
+    expect(screen.queryByTestId('laser-nest-operator-parts')).not.toBeInTheDocument();
+    rerender(<LaserNestOperatorPanel nest={{ ...baseNest, parts: [] }} />);
+    expect(screen.queryByTestId('laser-nest-operator-parts')).not.toBeInTheDocument();
+  });
+});

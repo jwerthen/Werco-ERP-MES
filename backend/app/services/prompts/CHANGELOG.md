@@ -1,5 +1,16 @@
 # Prompt Registry Changelog
 
+## 2026-12-11 — AI fallback read of a nest PDF's parts table (PR 6d)
+
+- `laser_nest_parts_ai_read` 1.0.0 — new prompt (`prompts/laser_nest_parts.py`). Used only when the
+  deterministic text-layer reader finds no parts-table rows (a scanned / image-only nest PDF) and a
+  planner presses "Read parts with AI" in the nest import review or on the backfill screen. The
+  model receives the PDF as a native `document` block and answers through a forced tool call
+  (`record_nest_parts_table`) that transcribes the header (Job, CNC, Quantity) and each row's cells
+  character for character; it never identifies a part. Request layout: cached system block + one
+  stable tool, `tool_choice` forcing that tool. Routed explicitly to the DEFAULT tier (Sonnet) in
+  `llm_model_router`; telemetry feature `laser_nest_parts_ai_read`.
+
 ## 2026-12-10 — BOM extraction keeps item numbers as printed (Unit Setup)
 
 - `bom_extraction` 1.0.0 → **1.1.0** — the BOM item schema now asks for `find_number` as the

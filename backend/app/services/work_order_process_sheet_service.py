@@ -134,7 +134,7 @@ def released_routing_steps(
     operation number. Inactive routing operations are never copied.
 
     ``work_order``: read the BOM that job was BUILT from (``bom_for_work_order``, migration
-    143) instead of the part's active one, so a job pinned to an older revision is judged
+    144) instead of the part's active one, so a job pinned to an older revision is judged
     against its own structure after a newer BOM is activated (owner decision 1, 2026-12-11).
     Part-scoped callers (planning a NEW job) leave it None and read the active BOM.
     """
@@ -414,7 +414,7 @@ def _parts_reaching(db: Session, company_id: int, direct: set) -> set:
     One batched BOM-item read per BOM level, walked upwards from ``direct``. A pre-filter
     only: it may include a part the routing walk then finds carries nothing (it ignores the
     walk's stop at buy items), but it never leaves out one that does. Inactive BOMs count
-    (migration 143 / PR 7b): a job pinned to an older revision is walked through THAT BOM,
+    (migration 144 / PR 7b): a job pinned to an older revision is walked through THAT BOM,
     so a part reaching a sheet only through its inactive revision must not be dropped here.
     """
     reached = set(direct)

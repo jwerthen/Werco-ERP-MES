@@ -101,6 +101,39 @@ class PlanOperation(_SnapshotModel):
     laser_nest_deleted: bool = False
 
 
+class PlanLaserNestPart(_SnapshotModel):
+    """One parts-table row of a captured nest (PR 6, migration 143) -- the link as captured.
+
+    ``status`` is what the row was at capture. The build never trusts it blindly: a captured
+    ``confirmed`` row stays confirmed only when the nest's PDF is unchanged AND the find number
+    still resolves to the same component on the unit's LIVE BOM (owner decision Q3); otherwise
+    it lands ``proposed`` and is reported. A captured part that is no longer a live part lands
+    ``unmatched`` and is reported.
+    """
+
+    row_index: int
+    reference_raw: str
+    find_number: Optional[str] = None
+    find_flags: List[str] = Field(default_factory=list)
+    part_id: Optional[int] = None
+    unit_part_id: Optional[int] = None
+    bom_item_id: Optional[int] = None
+    sheet_qty: Optional[int] = None
+    total_qty: Optional[int] = None
+    missing_qty: Optional[int] = None
+    runs_at_parse: Optional[int] = None
+    stated_qty_per_unit: Optional[int] = None
+    match_source: Optional[str] = None
+    status: str
+    # The PDF the row was read from (the nest's ``document_id`` at capture).
+    document_id: Optional[int] = None
+    # Who confirmed the link at capture (NULL on a row that was not confirmed, or on a snapshot
+    # captured before this field existed). Never re-applied: a build that carries the confirmation
+    # re-stamps it as the builder's and keeps this on its audit row as provenance.
+    confirmed_by: Optional[int] = None
+    confirmed_at: Optional[datetime] = None
+
+
 class PlanLaserNest(_SnapshotModel):
     """One LIVE source nest. Soft-deleted nests are never captured (invariant 3)."""
 
@@ -123,6 +156,9 @@ class PlanLaserNest(_SnapshotModel):
     # advances it here. ``None`` -- a snapshot stored before 138 -- reads as ``"A"``. Added with
     # a default, so ``schema_version`` stays 1.
     revision: Optional[str] = None
+    # The nest's parts table (PR 6, migration 143). Added with a default, so ``schema_version``
+    # stays 1 and every snapshot stored before 143 reads as a nest with no parts rows.
+    parts: List[PlanLaserNestPart] = Field(default_factory=list)
 
 
 class PlanMaterialTie(_SnapshotModel):
@@ -168,10 +204,10 @@ class WorkOrderPlanSnapshot(_SnapshotModel):
     sequential_operations: bool
     estimated_hours: Optional[float] = None
     estimated_cost: Optional[float] = None
-    # The BOM the source job was built from (``work_orders.bom_id``, migration 143) -- an id
+    # The BOM the source job was built from (``work_orders.bom_id``, migration 144) -- an id
     # like every master-data reference here, checked against live rows at build time. A
     # duplicate / template use keeps building from it (owner decision 2026-12-11). ``None`` (a
-    # pre-143 source, or a snapshot stored before 143) pins the part's ACTIVE BOM at build,
+    # pre-144 source, or a snapshot stored before 144) pins the part's ACTIVE BOM at build,
     # like any create door. Added with a default, so ``schema_version`` stays 1.
     bom_id: Optional[int] = None
 

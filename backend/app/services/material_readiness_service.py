@@ -147,8 +147,8 @@ def material_readiness(db, company_id: int, orders: list, today: date) -> dict:
     dependency_parts = set(part_ids) | {wo.part_id for wo in orders if wo.part_id}
     frontier = {wo.part_id for wo in orders if wo.part_id}
     # Every BOM row of each frontier part, inactive and soft-deleted ones included -- exactly
-    # the pre-143 scope. That is a superset of what the resolver reads (the active BOM, or the
-    # job's pinned one per migration 143), and it is deliberate: these ids are LOCKED FOR UPDATE
+    # the pre-144 scope. That is a superset of what the resolver reads (the active BOM, or the
+    # job's pinned one per migration 144), and it is deliberate: these ids are LOCKED FOR UPDATE
     # by the scheduling apply, so a concurrent restore/activation of any revision of the part is
     # held off rather than slipping between the two readiness reads. Narrowing this to the
     # readable revisions is a PR 7b decision, taken together with the activate verb.

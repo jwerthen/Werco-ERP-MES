@@ -207,6 +207,30 @@ describe('ChangeLogImportDialog', () => {
     expect(within(bad).getByRole('checkbox')).toBeDisabled();
   });
 
+  it('shows the unit-has-no-customer flag on an existing unit the import will not link', async () => {
+    const message =
+      "Unit ZZ-100-TEST-A has no customer; the import will NOT link it to 'Test Customer'. " +
+      'Set it on the part by hand if it should be.';
+    mockApi.previewPartChangeLogImport.mockResolvedValue(
+      previewResponse({
+        sheets: [
+          okSheet({
+            unit_part_id: 31,
+            unit_part_exists: true,
+            counts: { lines_to_add: 0, lines_on_bom: 2, flags: 1 },
+            flags: [{ kind: 'unit_customer_not_set', message }],
+          }),
+        ],
+      })
+    );
+    renderDialog();
+    await uploadAndPreview();
+    const ok = sheetSection('ZZ-100-TEST-A Rev. 0');
+    expect(within(ok).getByText('Unit has no customer (not linked)')).toBeInTheDocument();
+    expect(within(ok).getByText(message)).toBeInTheDocument();
+    expect(within(ok).getByText('Flags to review (1)')).toBeInTheDocument();
+  });
+
   it('lists each raw initials value once across the sheets, with its total uses', async () => {
     renderDialog();
     await uploadAndPreview();

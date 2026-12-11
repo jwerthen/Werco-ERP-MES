@@ -20,10 +20,11 @@ import { PartDocumentsTab } from '../components/parts/PartDocumentsTab';
 import { PartRevisionsTab } from '../components/parts/PartRevisionsTab';
 import { PartRelatedTab } from '../components/parts/PartRelatedTab';
 import { PartChangeLogTab } from '../components/parts/PartChangeLogTab';
+import { PartNestsTab } from '../components/parts/PartNestsTab';
 import { PartChangeSummaryCard } from '../components/parts/PartChangeSummaryCard';
 import { ChangeEntryDetail } from '../components/parts/changeLog/ChangeEntryDetail';
 import { RecordChangeDialog } from '../components/parts/changeLog/RecordChangeDialog';
-import type { PartChangeStatus } from '../types/partChange';
+import type { PartChangeEntryDetail, PartChangeStatus } from '../types/partChange';
 import { OPEN_SUGGESTION_STATUSES, UNVERIFIED_CHANGE_STATUSES, countStatuses } from '../utils/partChangeLabels';
 import { PartHistoryTab } from '../components/parts/PartHistoryTab';
 import DocumentDetail from '../components/operations/DocumentDetail';
@@ -57,12 +58,15 @@ import {
   ArrowsRightLeftIcon,
   ClipboardDocumentListIcon,
   Square3Stack3DIcon,
+  ScissorsIcon,
 } from '@heroicons/react/24/outline';
 
 // Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, Change Log (PR 4a, Q6:
 // right after Revisions), History (PR 3c), Related. History is visible to anyone who can open the
 // part (no role gate); the server decides what it lists. Where Used, Work Orders and ECOs are
-// sections of the one Related tab.
+// sections of the one Related tab. PR 6b adds Nests (the laser nests that cut the part) right after
+// Change Log; like History it is visible to anyone who can open the part, and the server withholds
+// what the caller may not see (a restricted nest PDF).
 const HISTORY_PANEL_ID = 'part-history-panel';
 const TABS: Tab[] = [
   { id: 'overview', label: 'Overview', icon: CubeIcon },
@@ -71,12 +75,13 @@ const TABS: Tab[] = [
   { id: 'documents', label: 'Documents', icon: DocumentTextIcon },
   { id: 'revisions', label: 'Revisions', icon: Square3Stack3DIcon },
   { id: 'changes', label: 'Change Log', icon: ClipboardDocumentListIcon },
+  { id: 'nests', label: 'Nests', icon: ScissorsIcon },
   { id: 'history', label: 'History', icon: ClockIcon, panelId: HISTORY_PANEL_ID },
   { id: 'related', label: 'Related', icon: ArrowsRightLeftIcon },
 ];
 
 /** Tabs whose data is read on first activation (and then kept for this part), never eagerly. */
-type LazyTab = 'documents' | 'revisions' | 'changes' | 'history' | 'related';
+type LazyTab = 'documents' | 'revisions' | 'changes' | 'nests' | 'history' | 'related';
 const NO_TABS: ReadonlySet<string> = new Set();
 
 interface PartReadiness {
@@ -194,6 +199,26 @@ export default function PartDetail() {
       setSearchParams(next);
     },
     [searchParams, setSearchParams]
+  );
+
+  // A change-log entry's laser nest opens on the Nests tab of the part the nest cuts: the entry's
+  // component when it names one, else this part. Closes the entry so the tab is visible.
+  const openEntryNest = useCallback(
+    (entry: PartChangeEntryDetail) => {
+      const nestId = entry.laser_nest_link?.laser_nest_id;
+      if (nestId == null) return;
+      const targetPartId = entry.component_part_id ?? entry.part_id;
+      if (targetPartId !== partId) {
+        navigate(`/parts/${targetPartId}?tab=nests&nest=${nestId}`);
+        return;
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete('entry');
+      next.set('tab', 'nests');
+      next.set('nest', String(nestId));
+      setSearchParams(next);
+    },
+    [navigate, partId, searchParams, setSearchParams]
   );
 
   const loadChangeCounts = useCallback(async () => {
@@ -485,6 +510,7 @@ export default function PartDetail() {
           onClose={() => selectEntry(0)}
           onChanged={() => setChangesReloadKey(n => n + 1)}
           onOpenDocument={canViewDocuments ? selectDocument : undefined}
+          onOpenNest={openEntryNest}
         />
       )}
 
@@ -637,6 +663,15 @@ export default function PartDetail() {
               onOpenEntry={selectEntry}
               onChanged={() => void loadChangeCounts()}
               reconfirmCount={changeCounts?.needs_reconfirmation ?? 0}
+            />
+          </div>
+        )}
+        {isMounted('nests') && (
+          <div hidden={activeTab !== 'nests'}>
+            <PartNestsTab
+              key={part.id}
+              partId={part.id}
+              highlightNestId={Number(searchParams.get('nest') || 0) || null}
             />
           </div>
         )}

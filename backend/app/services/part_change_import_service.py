@@ -887,7 +887,7 @@ def _bom_lines(db: Session, company_id: int, bom: Optional[BOM]) -> Dict[str, BO
 
 
 def _live_bom(db: Session, company_id: int, part_id: int) -> Optional[BOM]:
-    # The active revision's BOM when a part holds several (migration 143).
+    # The active revision's BOM when a part holds several (migration 144).
     return (
         tenant_query(db, BOM, company_id)
         .filter(BOM.part_id == part_id, BOM.is_deleted == False)  # noqa: E712
@@ -952,6 +952,18 @@ def plan_sheet(
             out.errors.append(
                 ChangeLogImportIssue(
                     sheet=read.name, message=f"Part {drawing} cannot take this sheet: " + "; ".join(reasons) + "."
+                )
+            )
+        if unit.customer_id is None:
+            # Owner decision (2026-12-11): an existing part is never mutated, so the import leaves a
+            # customer-less unit customer-less -- and says so whether or not Unit Setup runs.
+            out.flags.append(
+                ChangeLogImportFlag(
+                    kind="unit_customer_not_set",
+                    message=(
+                        f"Unit {drawing} has no customer; the import will NOT link it to '{customer_name}'. "
+                        "Set it on the part by hand if it should be."
+                    ),
                 )
             )
         plan.unit_part = unit
