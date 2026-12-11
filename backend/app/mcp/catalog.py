@@ -255,6 +255,22 @@ PART_CHANGE_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
         ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
         ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
         ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
+        # PR 7b: answering a change carried forward to a new customer revision (still needed / obsolete).
+        ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"),
+    }
+)
+
+# And the BOM-revision verbs (unit change log PR 7b, D18): starting a new customer revision of a
+# part (a revision bump, a copy of its BOM to a draft at the new label, its open changes sent back
+# for re-confirmation) and making a BOM revision the one the part builds from. Each is a person's
+# judgment about what the shop builds; both routes refuse every API token
+# (``app.core.credentials.API_TOKEN_BOM_REVISION``), and a person's own JWT would still reach them
+# through a tool call, so neither is a tool. Named on their own so the credential tests walk
+# exactly these routes.
+BOM_REVISION_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/parts/{part_id}/customer-revision"),
+        ("POST", "/api/v1/bom/{bom_id}/activate"),
     }
 )
 
@@ -331,6 +347,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | LASER_NEST_REPLACE_OPERATIONS
     | PART_CHANGE_JUDGMENT_OPERATIONS
     | PART_CHANGE_IMPORT_OPERATIONS
+    | BOM_REVISION_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

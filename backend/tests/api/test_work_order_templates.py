@@ -1304,6 +1304,7 @@ class TestTheSkipEnvelope:
             "skipped_material_allocations",
             "work_orders",
             "created_count",
+            "bom_revision_warning",
         }
         # A use with no ``count`` is a batch of one, on one code path: the singular field
         # IS the list's only entry rather than a second serialization of the same row.

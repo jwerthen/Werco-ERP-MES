@@ -1253,6 +1253,14 @@ class ApiService {
     return (await this.api.post(`/part-change-log/${entryId}/withdraw`, payload)).data;
   }
 
+  /** PR 7b: Still needed / Obsolete on an entry carried to a new customer revision. */
+  async reconfirmPartChangeEntry(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeReconfirmPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/part-change-log/${entryId}/reconfirm`, payload)).data;
+  }
+
   async supersedePartChangeEntry(
     entryId: number,
     payload: import('../types/partChange').PartChangeSupersedePayload
@@ -1514,6 +1522,33 @@ class ApiService {
   }
 
   /**
+   * Every live BOM revision of one part (active and inactive), for the revision panel. The server
+   * filters by `part_id`; the client keeps a defensive filter on the same key.
+   */
+  async getPartBOMs(partId: number): Promise<import('../types/engineering').BOM[]> {
+    const response = await this.api.get<import('../types/engineering').BOM[]>('/bom/', {
+      params: { part_id: partId, active_only: false },
+    });
+    return (response.data ?? []).filter(row => row.part_id === partId);
+  }
+
+  /**
+   * New customer revision (PR 7b): bump through the revision door + copy the active BOM into a
+   * DRAFT, inactive BOM at the new label + carry open all-units changes to re-confirmation, in one
+   * server transaction. Admin / Manager / Supervisor by role; API tokens 403. Non-optimistic.
+   */
+  async createCustomerRevision(
+    partId: number,
+    data: import('../types/engineering').CustomerRevisionRequest
+  ): Promise<import('../types/engineering').CustomerRevisionResult> {
+    const response = await this.api.post<import('../types/engineering').CustomerRevisionResult>(
+      `/parts/${partId}/customer-revision`,
+      data
+    );
+    return response.data;
+  }
+
+  /**
    * One BOM revision as a spreadsheet (PR 7c; ADMIN / MANAGER — the `/exports/*` roles). The
    * export is audited server-side and written through export_safety.
    */
@@ -1526,6 +1561,16 @@ class ApiService {
       blob: response.data,
       filename: downloadFilename(response.headers?.['content-disposition'], `bom-${bomId}.${format}`),
     };
+  }
+
+  /**
+   * Make a RELEASED BOM revision the part's active BOM (PR 7b). Admin / Manager by role; 409 on a
+   * draft, on a blocking backflush diagnostic, or when a concurrent activate won. The previously
+   * active BOM stays released and goes inactive. Work orders keep the BOM they were built from.
+   */
+  async activateBOM(bomId: number): Promise<import('../types/engineering').BOMActivateResult> {
+    const response = await this.api.post<import('../types/engineering').BOMActivateResult>(`/bom/${bomId}/activate`);
+    return response.data;
   }
 
   async createBOM(data: any) {

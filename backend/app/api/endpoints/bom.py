@@ -9,6 +9,7 @@ from sqlalchemy import String, cast, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
+from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
 from app.core.parse_limits import holds_parse_slot
 from app.core.time_utils import to_utc_iso
@@ -43,6 +44,8 @@ from app.schemas.bom_import import (
     BOMImportResponse,
     parse_line_number,
 )
+from app.schemas.bom_revision import BOMActivateResponse
+from app.services import bom_revision_service
 from app.services.audit_service import AuditService
 from app.services.bom_compare_service import compare_boms
 
@@ -1152,13 +1155,15 @@ def list_boms(
     status: Optional[str] = None,
     active_only: bool = True,
     part_id: Optional[int] = Query(
-        None, gt=0, description="Only this part's BOMs (every revision with active_only=false)"
+        None, gt=0, description="Only this part's BOMs (every live revision of it, with active_only=false)."
     ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """List BOMs, optionally one part's (``part_id``) -- the revision picker reads one part's BOMs only."""
+    """List BOMs. ``part_id`` narrows to one part (with ``active_only=false``, every live revision of it).
+
+    The revision picker and the revision panel read one part's BOMs only."""
     # Use selectinload to avoid N+1 queries for parts and items
     query = (
         db.query(BOM)
@@ -1181,7 +1186,8 @@ def list_boms(
     if part_id is not None:
         query = query.filter(BOM.part_id == part_id)
 
-    boms = query.offset(skip).limit(limit).all()
+    # A stable order, so skip/limit pages never skip or repeat a row.
+    boms = query.order_by(BOM.id).offset(skip).limit(limit).all()
 
     # Preload BOM existence for component parts to avoid per-item queries
     component_ids = {item.component_part_id for bom in boms for item in (bom.items or []) if item.component_part_id}
@@ -1888,6 +1894,44 @@ def release_bom(
     return {"message": "BOM released", "bom_id": bom.id}
 
 
+@router.post("/{bom_id}/activate", response_model=BOMActivateResponse)
+def activate_bom(
+    bom_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Make this BOM revision the one its part builds from (D18).
+
+    **Required roles**: Admin or Manager (the release roles); never an API token, a station token
+    or a badge-only session (403). The BOM must be **released** and not already active (409). In
+    one transaction the part's previous active BOM is made inactive (it stays released) and this
+    one active, with a required audit row for each.
+
+    Parts armed for automatic backflush whose demand this BOM states (the part itself, or an armed
+    assembly above it) are re-checked against the new structure; any blocking readiness diagnostic
+    refuses the activation **409**, naming it, and nothing changes.
+
+    Work orders already created keep the BOM they were built from; activation never changes an
+    in-flight job. Open re-confirmation items on the change log do not block activation.
+    **503**: an audit row could not be saved; nothing was changed.
+    """
+    try:
+        with required_audit(db, bom_revision_service.ACTIVATE_AUDIT_DETAIL):
+            result = bom_revision_service.activate_bom(db, bom_id, current_user, company_id=company_id, audit=audit)
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        db.rollback()
+        if not _is_active_bom_clash(exc):
+            raise
+        raise HTTPException(status_code=409, detail=bom_revision_service.ACTIVATION_RACE_DETAIL) from exc
+    return result
+
+
 @router.post("/{bom_id}/unrelease")
 def unrelease_bom(
     bom_id: int,
@@ -2278,7 +2322,9 @@ def add_bom_item(
         db.add(item)
         db.flush()  # assigns item.id for the audit row below
 
-        armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+        # An INACTIVE BOM (a PR 7b customer-revision draft) is exploded by nothing until it is
+        # activated, and activation re-checks every armed part itself -- no warning for it here.
+        armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
         warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
         # Logged BEFORE the terminal commit so the CREATE row commits atomically with the
@@ -2455,7 +2501,8 @@ def update_bom_item(
     for field, value in update_data.items():
         setattr(item, field, value)
 
-    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+    # Inactive BOM: nothing explodes it until activation, which re-checks armed parts itself.
+    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
     warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
     # BEFORE the terminal commit -- see add_bom_item for why that ordering is load-bearing.
@@ -2518,7 +2565,8 @@ def delete_bom_item(
     # Parent status gate, before the delete is staged.
     _assert_bom_lines_editable(bom)
 
-    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+    # Inactive BOM: nothing explodes it until activation, which re-checks armed parts itself.
+    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
     warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
     # log_delete serializes the model synchronously, so passing the live attached instance

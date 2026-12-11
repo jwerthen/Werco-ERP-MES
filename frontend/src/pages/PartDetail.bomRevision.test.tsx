@@ -1,8 +1,8 @@
 /**
  * PartDetail — BOM revision picker URL state (Unit Change Log PR 7c).
  *
- * `?tab=bom&bom_id=<id>` shows that BOM revision of the part; picking the active revision drops
- * the param; a `bom_id` naming another part's BOM is ignored (the active BOM shows instead).
+ * `?tab=bom&bom=<id>` shows that BOM revision of the part; picking the active revision drops
+ * the param; a `bom` naming another part's BOM is ignored (the active BOM shows instead).
  * Fictitious data: ZZ-100-TEST-A rev 0 / rev 1, component ZZ-200-TEST-B.
  */
 import React from 'react';
@@ -21,6 +21,7 @@ jest.mock('../services/api', () => ({
     getBOM: jest.fn(),
     getBOMByPart: jest.fn(),
     getBOMsForPart: jest.fn(),
+    getPartBOMs: jest.fn(),
     exportBOM: jest.fn(),
     getRoutingByPart: jest.fn(),
     getPartReadiness: jest.fn(),
@@ -138,6 +139,7 @@ beforeEach(() => {
     async (id: number) => (({ 31: rev0, 32: rev1, 99: foreign }) as Record<number, BOM>)[id]
   );
   mockedApi.getBOMsForPart.mockResolvedValue([rev0, rev1]);
+  mockedApi.getPartBOMs.mockResolvedValue([rev0, rev1]);
   mockedApi.getRoutingByPart.mockRejectedValue(new Error('none'));
   mockedApi.getPartReadiness.mockRejectedValue(new Error('none'));
   mockedApi.getPartRevisions.mockResolvedValue([]);
@@ -149,38 +151,38 @@ beforeEach(() => {
   mockedApi.getParts.mockResolvedValue([]);
 });
 
-it('shows the active BOM when no bom_id is in the URL', async () => {
+it('shows the active BOM when no bom is in the URL', async () => {
   renderAt('?tab=bom');
   const picker = (await screen.findByLabelText('BOM revision')) as HTMLSelectElement;
   await waitFor(() => expect(picker.value).toBe(String(rev1.id)));
   expect(mockedApi.getBOM).not.toHaveBeenCalled();
 });
 
-it('shows the revision named by bom_id, and picking the active one drops the param', async () => {
-  renderAt(`?tab=bom&bom_id=${rev0.id}`);
+it('shows the revision named by bom, and picking the active one drops the param', async () => {
+  renderAt(`?tab=bom&bom=${rev0.id}`);
   expect(await screen.findByText(/which is not the active BOM/)).toBeInTheDocument();
   expect(mockedApi.getBOM).toHaveBeenCalledWith(rev0.id);
   const picker = screen.getByLabelText('BOM revision') as HTMLSelectElement;
   expect(picker.value).toBe(String(rev0.id));
 
   fireEvent.change(picker, { target: { value: String(rev1.id) } });
-  await waitFor(() => expect(urlParam('bom_id')).toBeNull());
+  await waitFor(() => expect(urlParam('bom')).toBeNull());
   await waitFor(() => expect(picker.value).toBe(String(rev1.id)));
   expect(urlParam('tab')).toBe('bom');
 });
 
-it('picking an inactive revision writes bom_id and loads that BOM', async () => {
+it('picking an inactive revision writes bom and loads that BOM', async () => {
   renderAt('?tab=bom');
   const picker = (await screen.findByLabelText('BOM revision')) as HTMLSelectElement;
   await waitFor(() => expect(picker.options).toHaveLength(2));
   fireEvent.change(picker, { target: { value: String(rev0.id) } });
-  await waitFor(() => expect(urlParam('bom_id')).toBe(String(rev0.id)));
+  await waitFor(() => expect(urlParam('bom')).toBe(String(rev0.id)));
   await waitFor(() => expect(mockedApi.getBOM).toHaveBeenCalledWith(rev0.id));
   expect(await screen.findByText(/which is not the active BOM/)).toBeInTheDocument();
 });
 
-it("ignores a bom_id that names another part's BOM", async () => {
-  renderAt(`?tab=bom&bom_id=${foreign.id}`);
+it("ignores a bom that names another part's BOM", async () => {
+  renderAt(`?tab=bom&bom=${foreign.id}`);
   const picker = (await screen.findByLabelText('BOM revision')) as HTMLSelectElement;
   await waitFor(() => expect(picker.value).toBe(String(rev1.id)));
   expect(mockedApi.getBOMByPart).toHaveBeenCalledWith(100);

@@ -328,6 +328,12 @@ class TemplateUseResult:
         """The batch's skipped material ties, deduped — see :func:`union_skipped_allocations`."""
         return union_skipped_allocations(self.duplicates)
 
+    @property
+    def bom_revision_warning(self) -> Optional[str]:
+        """The batch's newer-BOM-revision warning (PR 7b). Every copy of one use builds from the same
+        stored plan, so they carry the same warning; the first non-empty one is the batch's."""
+        return next((result.bom_revision_warning for result in self.duplicates if result.bom_revision_warning), None)
+
 
 # --------------------------------------------------------------------------- #
 # Reads
@@ -1454,6 +1460,7 @@ def use_template(
                 # order it names, and the union is a presentation of the batch.
                 "skipped_material_allocations": [entry.model_dump() for entry in result.skipped_allocations],
                 "skipped_operations": [entry.model_dump() for entry in result.skipped_operations],
+                **({"bom_revision_warning": result.bom_revision_warning} if result.bom_revision_warning else {}),
             },
         )
 

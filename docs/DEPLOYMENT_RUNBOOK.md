@@ -294,6 +294,22 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**New customer revision and BOM activation (Unit Change Log PR 7b).** **No migration**: the head
+stays **143_bom_per_revision**, so deploy 143 first (above). No environment variable, secret, cron or
+worker change; API and frontend ship together, API first as usual (the Part Detail BOM revision strip
+calls `POST /parts/{id}/customer-revision` and `POST /bom/{id}/activate`, which an older API answers
+**404**). Neither route is an MCP tool, so the MCP catalog count is unchanged.
+
+- **Verify.** In a test company with a test part that has an active, released BOM: as an Admin, Part
+  Detail → BOM → **New customer revision** creates a draft, inactive BOM at the new label and moves the
+  part's revision; release that BOM, then **Activate** it, and confirm the old BOM shows inactive and
+  still released. An API token on either route answers **403**.
+- **Rollback.** A code rollback to the PR 7a image is safe: the schema is unchanged, and 7a code reads
+  the active BOM and each work order's pin. Once any part holds a second BOM row, rolling back **below
+  143** is no longer clean: `alembic downgrade 142_part_change_log` refuses (above), and a pre-143
+  image would run against parts with more than one `boms` row, which its one-BOM-per-part code never
+  expected. Roll back to the PR 7a image instead.
+
 **BOM per revision and the work-order BOM pin.** Apply **143_bom_per_revision** after
 **142_part_change_log** through the normal API boot migration path. On `boms` it drops the global
 unique on `part_id` (found by key in `pg_constraint`; `boms_part_id_key` is the expected name) and
@@ -322,8 +338,8 @@ the API (runs the migration) before or with the code that ships it: new code sta
 
   In a test company, create a work order for a test part that has an active BOM and confirm its
   `work_orders.bom_id` is that BOM's id; a work order created before the deploy stays NULL.
-- **Behavior change.** None visible: `POST /bom/` and the BOM imports still refuse a second BOM per
-  part. The pin is recorded and read (reconcile, material requirements, cost, backflush, MRP), but
+- **Behavior change.** None visible at 7a: `POST /bom/` and the BOM imports still refuse a second BOM per
+  part (PR 7b's `POST /parts/{id}/customer-revision` is the one door that makes one). The pin is recorded and read (reconcile, material requirements, cost, backflush, MRP), but
   with one BOM per part it always names the BOM those readers already used. See
   [API.md → BOM per revision](API.md#bom-per-revision).
 - **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp

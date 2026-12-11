@@ -216,6 +216,20 @@ export interface PartChangeSupersedePayload {
 }
 
 /**
+ * PR 7b: the answer to an engineering change carried to a new customer revision
+ * (`needs_reconfirmation`). `still_needed` records a NEW entry at the part's current revision,
+ * linked from this one through `superseded_by_entry_id` (its BOM line re-pointed by find #);
+ * `obsolete` withdraws this entry with the reason. Both need a reason.
+ */
+export type PartChangeReconfirmDecision = 'still_needed' | 'obsolete';
+
+export interface PartChangeReconfirmPayload {
+  expected_version: number;
+  decision: PartChangeReconfirmDecision;
+  reason: string;
+}
+
+/**
  * The optional revision bump that rides on `POST /parts/{id}/change-log` (PR 4c). It moves the
  * BOM line's COMPONENT to a new revision — never the unit, whose revision is the customer's. The
  * server resolves the component from the line; the client never names it.

@@ -176,6 +176,7 @@ from app.schemas.work_order_plan_snapshot import (
 )
 from app.services import process_sheet_service
 from app.services.audit_service import AuditService
+from app.services.bom_revision_service import newer_active_bom_warning
 
 # Both imported rather than reimplemented, so a duplicated work order can never
 # disagree with the paths that created the thing it is copying:
@@ -220,6 +221,10 @@ class DuplicateResult:
     # Which sheet families resolved to which released revisions at snapshot time — the
     # same summary shape ``create_work_order`` stamps on its own audit row.
     process_sheet_snapshot: list[dict] = field(default_factory=list)
+    # Set when the copy KEPT a BOM that is no longer the part's active one (owner decision 2,
+    # 2026-12-11: a copy of an old-revision job keeps its BOM, with a warning that a newer
+    # revision exists). Same two channels as the skips: the response and the audit row.
+    bom_revision_warning: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -501,6 +506,7 @@ def build_work_order_from_plan(
         skipped_allocations=skipped,
         skipped_operations=skipped_operations,
         process_sheet_snapshot=process_sheet_snapshot,
+        bom_revision_warning=newer_active_bom_warning(db, new_work_order, company_id),
     )
 
     # Lineage on the tamper-evident chain (invariant 2). The source work order's id AND
@@ -545,6 +551,11 @@ def build_work_order_from_plan(
             "process_sheet_snapshot": result.process_sheet_snapshot,
             # The factor the copied plan numbers were multiplied by (1.0 = unscaled).
             "quantity_ratio": quantity_ratio,
+            # The BOM the copy builds from (migration 143), and the warning when it is not the
+            # part's active one any more (PR 7b) -- the same text the planner is shown. Both keys
+            # only when set, so an unpinned (pre-143 / part-less) copy's row stays byte-identical.
+            **({"bom_id": new_work_order.bom_id} if new_work_order.bom_id is not None else {}),
+            **({"bom_revision_warning": result.bom_revision_warning} if result.bom_revision_warning else {}),
         },
     )
     return result

@@ -313,7 +313,17 @@ and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
 **799** generated, 17 shadowed; the read-only catalog is 8 convenience + **326** generated. The
 export is not on the AI-external allowlist.
 
-**Re-checked again on 2026-12-11 after BOM revision compare and exports** (PR 7c, no migration): two
+**Re-checked on 2026-12-11 after the BOM-revision verbs** (unit change log PR 7b, no migration):
+three writes were added and none is a tool. `POST /parts/{part_id}/customer-revision` (a new
+customer revision: the revision bump, a copy of the active BOM to a draft at the new label, and the
+part's open changes sent back for re-confirmation) and `POST /bom/{bom_id}/activate` (choosing which
+BOM revision the part builds from) are a person's judgment about what the shop builds and refuse
+every API token, so they are in `EXCLUDED_OPERATIONS` (`catalog.BOM_REVISION_OPERATIONS`, §6.1);
+`POST /part-change-log/{entry_id}/reconfirm` joined the other change-log writes
+(`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, now nine). Fifty-five excluded routes; counts unchanged:
+16 convenience + **799** generated, 17 shadowed; no existing name shifted.
+
+**Re-checked again the same day after BOM revision compare and exports** (PR 7c, no migration): two
 reads were added as tools, `compare_bom_revisions` (`GET /bom/compare`, two BOM revisions of one part
 line by line; a pure read) and `export_bom` (`GET /exports/bom/export`, one BOM revision's lines as
 CSV / XLSX, Admin / Manager, audited; a read-only or AI-external token is refused the file **403**).
@@ -1050,7 +1060,7 @@ minus two further, named sets:
   They are listed **by name** rather than skipped silently, so a new route that forgets its
   `security` dependency — even under a tag that already has tools — fails the coverage guard
   (`catalog.unaccounted_operations`, §14) until it is either secured or named there.
-- **`EXCLUDED_OPERATIONS`** — fifty-two operations, none with a convenience twin:
+- **`EXCLUDED_OPERATIONS`** — fifty-five operations, none with a convenience twin:
   - The two Excel-cutover loaders, `POST /work-orders/import` and
     `POST /purchasing/purchase-orders/import` (`migration_import_service`). They record a *past*
     system's state rather than perform a user action: the work-order loader mints work orders
@@ -1210,10 +1220,10 @@ minus two further, named sets:
     refuse every API token **403** (`app.core.credentials.API_TOKEN_NEST_REPLACE`), and the exclusion
     closes the door a person's own JWT would leave open. The change-record reads stay tools:
     `list_laser_nest_revisions`, `get_laser_nest_revisions` and `list_work_order_template_nests`.
-  - The eight **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
+  - The nine **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
     `POST /part-change-log`, `POST /parts/{part_id}/change-log` (from a BOM line, with an optional
     component revision bump), `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`
-    `respond`, `…/implemented`, `…/verify`, `…/withdraw` and `…/supersede`. Recording a change against a
+    `respond`, `…/implemented`, `…/verify`, `…/withdraw`, `…/supersede` and `…/reconfirm` (PR 7b). Recording a change against a
     part, deciding a floor suggestion and verifying a change on a unit are each a person's judgment,
     attributed to that person. The routes refuse every API token **403**
     (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a person's own
@@ -1225,6 +1235,13 @@ minus two further, named sets:
     names: Admin / Manager only, and every API token is refused **403**
     (`app.core.credentials.API_TOKEN_PART_CHANGE`). The preview goes with its commit. The sheet
     export stays a tool: `export_part_change_log`.
+  - The two **BOM-revision verbs** (`catalog.BOM_REVISION_OPERATIONS`, PR 7b):
+    `POST /parts/{part_id}/customer-revision` (the revision bump, a copy of the active BOM to a draft
+    at the new label, and the part's open changes sent back for re-confirmation) and
+    `POST /bom/{bom_id}/activate` (which BOM revision the part builds from). Each is a person's
+    judgment about what the shop builds; the routes refuse every API token **403**
+    (`app.core.credentials.API_TOKEN_BOM_REVISION`), and the exclusion closes the door a person's own
+    JWT would leave open. The revision reads stay tools, among them `compare_bom_revisions` (PR 7c).
 
 The `Import Batches` tag also excludes the recoverable Import Center review, receipt,
 correction and commit routes. These wrap the same cutover loaders, including their
@@ -1251,7 +1268,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 BOM revision compare and the BOM export (PR 7c) added two reads: **801**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the BOM-revision verbs (PR 7b) added three excluded writes (fifty-five), so it stayed **799**; the same day BOM revision compare and the BOM export (PR 7c) added two reads: **801**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

@@ -4,8 +4,9 @@
  * A part can carry one BOM per revision; exactly one (at most) is ACTIVE — the one work orders,
  * backflush, MRP and cost resolve. This bar lists every live BOM of the part (soft-deleted ones
  * never appear), lets the user view any of them, opens the two-column compare page, and exports
- * the revision on screen. Which BOM is shown lives in the URL (`?tab=bom&bom_id=<id>`, owned by
- * PartDetail) so a reload or a shared link keeps it; no `bom_id` means the active BOM.
+ * the revision on screen. Which BOM is shown lives in the URL (`?tab=bom&bom=<id>`, owned by
+ * PartDetail, the same `bom` parameter the PR 7b revision strip writes) so a reload or a shared
+ * link keeps it; no `bom` means the active BOM.
  *
  * Pure reads only: nothing here activates, copies or edits a BOM (those are the PR 7b verbs).
  */

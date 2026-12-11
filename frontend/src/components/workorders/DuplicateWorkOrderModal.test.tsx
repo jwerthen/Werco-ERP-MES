@@ -911,3 +911,48 @@ describe('DuplicateWorkOrderModal: what the planner is told will happen', () => 
     expect(within(dialog).getByText('draft')).toBeInTheDocument();
   });
 });
+
+describe('DuplicateWorkOrderModal: an older-revision BOM is a WARNING (Unit Change Log PR 7b)', () => {
+  // Owner decision 2 (2026-12-11): the copy keeps the source job's BOM even when a newer revision
+  // is active, and the server says so. The job exists and is a valid draft — amber, never red.
+  const WARNING = 'This work order builds BOM Rev 0 of ZZ-100-TEST-A; Rev 1 is now the active BOM.';
+
+  it('turns the clean-copy success into a warning toast that carries the server sentence', async () => {
+    mockApi.duplicateWorkOrder.mockResolvedValue(
+      makeResult({
+        work_order: makeWorkOrder({ id: 501, work_order_number: 'WO-20260805-007' }),
+        bom_revision_warning: WARNING,
+      })
+    );
+    const { onClose, onDuplicated } = renderModal({ hasLaserNests: false });
+    await waitFor(() => expect(quantityInput()).toBeEnabled());
+
+    await userEvent.click(duplicateButton());
+
+    // role="alert" is the warning variant; a success toast (role="status") must not also fire.
+    const toast = await screen.findByRole('alert');
+    expect(toast).toHaveTextContent('WO-20260805-007 created as a draft');
+    expect(toast).toHaveTextContent(WARNING);
+    expect(toast).not.toHaveTextContent('Review it, then release.');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    await waitFor(() => expect(onDuplicated).toHaveBeenCalledTimes(1));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('still warns on a PARTIAL copy, beside the skip panel', async () => {
+    await submitPartialCopy(
+      makeResult({ skipped_material_allocations: [skippedTie()], bom_revision_warning: WARNING })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(WARNING);
+    expect(skipsPanel()).toBeInTheDocument();
+  });
+
+  it('stays a plain success when the server sends no warning (blank counts as none)', async () => {
+    mockApi.duplicateWorkOrder.mockResolvedValue(makeResult({ bom_revision_warning: '   ' }));
+    renderModal({ hasLaserNests: false });
+    await waitFor(() => expect(quantityInput()).toBeEnabled());
+    await userEvent.click(duplicateButton());
+    expect(await screen.findByRole('status')).toHaveTextContent('Review it, then release.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
