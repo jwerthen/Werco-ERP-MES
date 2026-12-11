@@ -224,7 +224,7 @@ def test_hardware_and_consumables_are_never_drawing_numbered(client: TestClient,
         {"find_number": "2", "description": "PL 0.25", "name": "PLATE"},
         {"find_number": "40", "description": "HEX BOLT 1/2-13 X 2", "line_type": "hardware", "part_number": "ZZ-HW-1"},
         {"find_number": "41", "description": "HEX NUT 1/2-13", "line_type": "hardware"},
-        {"find_number": "42", "description": "PRIMER GRAY", "line_type": "consumable"},
+        {"find_number": "42", "description": "PAINT PRIMER GRAY", "line_type": "consumable"},
         {"find_number": "43-1", "description": "FLAT WASHER 1/2", "line_type": "hardware"},
     ]
     resp = client.post(COMMIT_URL, headers=_headers(db_session), json=_payload(items))

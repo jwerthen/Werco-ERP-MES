@@ -15,7 +15,8 @@ Covers:
 * re-run onto a draft appends only; a released BOM is 409; no reconcile flag keeps the 400;
 * required audit: a failed audit row rolls the whole setup back (503);
 * ``dry_run`` writes nothing;
-* the legacy commit (no unit-setup field) is byte-identical to the pre-4b importer.
+* the legacy commit (no unit-setup field) keeps the pre-4b audit rows, revisions, item-type
+  defaults and refusals (pinned against the 003e55cf importer).
 """
 
 import io
@@ -621,7 +622,7 @@ def test_unit_setup_gate_is_unchanged(client: TestClient, db_session: Session, r
 
 
 # ---------------------------------------------------------------------------
-# Flag off: byte-identical legacy commit
+# Flag off: the legacy commit is unchanged
 # ---------------------------------------------------------------------------
 
 _LEGACY_PAYLOAD = {
@@ -743,3 +744,125 @@ def test_legacy_dry_run_lists_reused_parts_and_writes_nothing(client: TestClient
     assert body["dry_run"] is True and body["unit_setup"] is False
     assert [(r["part_id"], r["requested_number"]) for r in body["reused_parts"]] == [(existing.id, "ZZ-LEG-1")]
     assert _counts(db_session) == before
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: shared lines never customer-supplied, never a one-off / no-detail number;
+# a stated customer-supplied sourcing flags a NEW part; the promotion row is required evidence
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"line_type": "hardware", "description": "HEX BOLT 1/2-13 X 2 GR8", "customer_supplied": True},
+        {"line_type": "consumable", "description": "PAINT PRIMER GRAY", "sourcing": "customer_supplied"},
+        {"line_type": "hardware", "description": "HEX BOLT 1/2-13 X 2 GR8", "sourcing": "Customer Furnished"},
+    ],
+)
+def test_shared_line_cannot_be_customer_supplied(client: TestClient, db_session: Session, line):
+    """A shared Werco number serves every customer; flagging it would kill MRP demand shop-wide."""
+    items = [{"find_number": "2", "description": "PLATE"}, {"find_number": "40", "quantity": 4, **line}]
+    before = _counts(db_session)
+    resp = client.post(COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=items))
+    assert resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, resp.text
+    assert "cannot be customer-supplied" in resp.json()["detail"]
+    assert _counts(db_session) == before
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+@pytest.mark.parametrize(
+    "line_type,description",
+    [("hardware", ""), ("hardware", "SPRING"), ("consumable", "PRIMER GRAY")],
+)
+def test_shared_line_without_a_specific_number_is_422(client: TestClient, db_session: Session, line_type, description):
+    """No AUTO-<timestamp> one-off per unit, and no merging every unknown item onto HDW-HDW / CNS."""
+    items = [{"find_number": "40", "name": "ITEM", "description": description, "line_type": line_type}]
+    before = _counts(db_session)
+    resp = client.post(COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=items))
+    assert resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, resp.text
+    assert "Give it a part number or pick an existing part" in resp.json()["detail"]
+    assert _counts(db_session) == before
+    dry = client.post(COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=items, dry_run=True))
+    assert dry.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, dry.text
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+def test_shared_line_with_a_stated_part_number_is_accepted(client: TestClient, db_session: Session):
+    items = [{"find_number": "40", "part_number": "ZZ-HW-SPRING", "description": "SPRING", "line_type": "hardware"}]
+    resp = client.post(COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=items))
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    assert "ZZ-HW-SPRING" in _parts_by_number(db_session)
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+def test_stated_customer_supplied_sourcing_flags_a_new_part(client: TestClient, db_session: Session):
+    """A sheet's Sourcing column alone (flag untouched) must not create an unflagged part and 422."""
+    items = [{"find_number": "5", "description": "PANEL", "sourcing": "customer supplied"}]
+    resp = client.post(COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=items))
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    part = _parts_by_number(db_session)[f"{DRAWING}-5"]
+    assert part.customer_supplied is True
+    line = db_session.query(BOMItem).one()
+    assert (line.sourcing, line.item_type) == ("customer_supplied", "buy")
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+def test_stated_customer_supplied_sourcing_on_an_existing_unflagged_part_keeps_the_422(
+    client: TestClient, db_session: Session
+):
+    existing = _part(db_session, f"{DRAWING}-5")
+    items = [{"find_number": "5", "description": "PANEL", "sourcing": "customer_supplied"}]
+    before = _counts(db_session)
+    resp = client.post(COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=items))
+    assert resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, resp.text
+    assert _counts(db_session) == before
+    db_session.expire_all()
+    assert db_session.get(Part, existing.id).customer_supplied is False
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+def test_unit_setup_assembly_promotion_is_required_audit(client: TestClient, db_session: Session):
+    assembly = _part(db_session, UNIT, part_type="manufactured", drawing_number=DRAWING, revision="0")
+    items = [{"find_number": "2", "description": "PLATE"}]
+    resp = client.post(COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=items))
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    db_session.expire_all()
+    assert db_session.get(Part, assembly.id).part_type == "assembly"
+    row = (
+        db_session.query(AuditLog)
+        .filter(AuditLog.resource_type == "part", AuditLog.resource_id == assembly.id, AuditLog.action == "UPDATE")
+        .one()
+    )
+    assert row.extra_data["source"] == "unit_setup" and row.extra_data["role"] == "assembly"
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+def test_failed_promotion_audit_rolls_the_unit_setup_back(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    assembly = _part(db_session, UNIT, part_type="manufactured", drawing_number=DRAWING, revision="0")
+    real = AuditService.log_required
+
+    def _fail_updates(self, action, resource_type, **kwargs):
+        if action == AuditService.ACTIONS["UPDATE"]:
+            raise AuditWriteError("down")
+        return real(self, action, resource_type, **kwargs)
+
+    monkeypatch.setattr(AuditService, "log_required", _fail_updates)
+    before = _counts(db_session)
+    resp = client.post(
+        COMMIT_URL, headers=_headers(db_session), json=_unit_payload(items=[{"find_number": "2", "description": "P"}])
+    )
+    assert resp.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, resp.text
+    assert _counts(db_session) == before
+    db_session.expire_all()
+    assert db_session.get(Part, assembly.id).part_type == "manufactured"

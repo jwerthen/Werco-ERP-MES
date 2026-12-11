@@ -74,7 +74,9 @@ class BOMImportItem(BaseModel):
     splice_group: Optional[str] = None
     # Unit Setup only (owner decision D7, 2026-12-10): a part this import CREATES may be
     # flagged customer-supplied. An existing part is never flagged here; a customer-supplied
-    # line naming an existing unflagged part stays the 422 from ``bom_line_sourcing``.
+    # line naming an existing unflagged part stays the 422 from ``bom_line_sourcing``. In Unit
+    # Setup a stated ``sourcing`` of customer_supplied implies it; on a hardware / consumable
+    # line (a SHARED stock number every customer uses) it is refused 422.
     customer_supplied: Optional[bool] = None
 
     @model_validator(mode="before")
@@ -147,6 +149,11 @@ class BOMImportCommitRequest(BaseModel):
 
     @property
     def is_unit_setup(self) -> bool:
+        """Unit Setup mode. ANY one of these fields switches it on -- a lone ``assembly.customer_id``
+        or a single item ``customer_supplied: true`` included -- and with it the unit-setup
+        semantics (blank item type = make, required audit, the numbering and shared-number rules).
+        A stated ``sourcing`` alone does not.
+        """
         return bool(
             self.unit_setup
             or self.number_components_from_drawing

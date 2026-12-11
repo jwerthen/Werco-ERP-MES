@@ -37,12 +37,45 @@ export function splicePrefix(find: string | null | undefined): string | null {
 }
 
 /**
- * Hardware is never numbered `{drawing}-{find}` (owner decision Q2): bolts and
- * nuts keep a SHARED Werco number — an existing part is reused, or the server
- * generates a Werco number — so stock and purchasing are not split per unit.
+ * Hardware and consumables are never numbered `{drawing}-{find}` (owner
+ * decision Q2): bolts, nuts and primer keep a SHARED Werco number — an existing
+ * part is reused, or the server generates a Werco number — so stock and
+ * purchasing are not split per unit. Mirrors the server's
+ * `SHARED_STOCK_LINE_TYPES` (`bom_import_service.py`).
  */
+export const SHARED_STOCK_LINE_TYPES: ReadonlySet<string> = new Set(['hardware', 'consumable']);
+
 export function isSharedNumberLine(lineType: string | null | undefined): boolean {
-  return (lineType ?? '').trim().toLowerCase() === 'hardware';
+  return SHARED_STOCK_LINE_TYPES.has((lineType ?? '').trim().toLowerCase());
+}
+
+export interface UnitItemTypeRow {
+  item_type?: string | null;
+  line_type?: string | null;
+  sourcing?: string | null;
+  customer_supplied?: boolean | null;
+}
+
+/**
+ * The item type a Unit Setup row commits as: the stated one, else the server's
+ * blank default (`_unit_item_type`) — BUY for a line bought by its nature
+ * (shared hardware / consumable, customer-supplied, outsourced), MAKE for
+ * everything else (D1). Used for both the table's display and the commit body,
+ * so the client never sends a MAKE the server would refuse on an outsourced line.
+ */
+export function unitDefaultItemType(row: UnitItemTypeRow): string {
+  const stated = (row.item_type ?? '').trim().toLowerCase();
+  if (stated) return stated;
+  const sourcing = (row.sourcing ?? '').trim().toLowerCase();
+  if (
+    isSharedNumberLine(row.line_type) ||
+    row.customer_supplied ||
+    sourcing === 'outsourced' ||
+    sourcing === 'customer_supplied'
+  ) {
+    return 'buy';
+  }
+  return 'make';
 }
 
 /**
@@ -61,13 +94,19 @@ export function parseLineCell(raw: string): { lineNumber: number | null; findNum
 export interface UnitNumberingRow {
   find_number?: string | null;
   line_type?: string | null;
+  sourcing?: string | null;
+  customer_supplied?: boolean | null;
 }
 
 /**
  * Everything the server would refuse 422 in numbering mode, as sentences that
  * name the row. Empty array = nothing the client can see is wrong.
  */
-export function unitNumberingProblems(drawing: string | null | undefined, rows: UnitNumberingRow[]): string[] {
+export function unitNumberingProblems(
+  drawing: string | null | undefined,
+  rows: UnitNumberingRow[],
+  options: { reconcile?: boolean } = {}
+): string[] {
   const problems: string[] = [];
   if (!(drawing ?? '').trim()) {
     problems.push('Enter the drawing # — component numbers are built from it.');
@@ -75,19 +114,33 @@ export function unitNumberingProblems(drawing: string | null | undefined, rows: 
   const seen = new Map<string, number>();
   rows.forEach((row, idx) => {
     const rowLabel = `Row ${idx + 1}`;
+    if (
+      isSharedNumberLine(row.line_type) &&
+      (row.customer_supplied || (row.sourcing ?? '').trim().toLowerCase() === 'customer_supplied')
+    ) {
+      problems.push(
+        `${rowLabel}: a ${(row.line_type ?? '').trim().toLowerCase()} line uses a shared stock number and cannot be customer-supplied.`
+      );
+    }
     const find = (row.find_number ?? '').trim();
     if (!find) {
-      if (!isSharedNumberLine(row.line_type)) problems.push(`${rowLabel} has no find # to number it from.`);
+      if (options.reconcile) {
+        problems.push(`${rowLabel} has no find # — a re-run matches lines by find #, so every row needs one.`);
+      } else if (!isSharedNumberLine(row.line_type)) {
+        problems.push(`${rowLabel} has no find # to number it from.`);
+      }
       return;
     }
     if (find.length > FIND_NUMBER_MAX_LENGTH) {
       problems.push(`${rowLabel}: find # "${find}" is longer than ${FIND_NUMBER_MAX_LENGTH} characters.`);
     }
-    const first = seen.get(find);
+    // Case-folded, like the server (`find.upper()`): 18a and 18A are one find #.
+    const folded = find.toUpperCase();
+    const first = seen.get(folded);
     if (first !== undefined) {
       problems.push(`${rowLabel}: find # "${find}" is already used on row ${first + 1}.`);
     } else {
-      seen.set(find, idx);
+      seen.set(folded, idx);
     }
     if (!isSharedNumberLine(row.line_type)) {
       const number = unitComponentPartNumber(drawing, find);

@@ -7,8 +7,8 @@ one-shot POST /bom/import path and every other BOM verb call the same code as be
 
 Two modes, chosen by BOMImportCommitRequest.is_unit_setup:
 
-* **Legacy** (no unit-setup field set): _commit_legacy, byte-identical to the pre-4b
-  importer -- best-effort log_create rows with source: bom_import, revision "A" on
+* **Legacy** (no unit-setup field set): _commit_legacy, the pre-4b writer moved verbatim --
+  audit rows, revisions, item-type defaults and refusals unchanged -- best-effort log_create rows with source: bom_import, revision "A" on
   created components, blank item type = buy, any existing BOM refused 400.
 * **Unit Setup** (unit_setup / number_components_from_drawing / component_revision /
   reconcile_existing_draft / assembly.customer_id / an item customer_supplied):
@@ -42,6 +42,7 @@ from app.schemas.bom_import import BOMImportCommitRequest, BOMImportItem, BOMImp
 from app.services.audit_service import AuditService
 from app.services.bom_line_sourcing import (
     assert_customer_supplied_consistent,
+    normalize_sourcing,
     normalize_splice_group,
     resolve_line_sourcing,
     splice_prefix,
@@ -224,6 +225,7 @@ def _promote_existing_part_to_assembly(
     company_id: int,
     audit: AuditService,
     warnings: List[str],
+    required_extra: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Reclassify the BOM's parent part as an ASSEMBLY — unless live material ties forbid it.
 
@@ -254,7 +256,9 @@ def _promote_existing_part_to_assembly(
     it cannot: the part is either promoted (with an audit row) or reported (with a warning).
 
     Writes an audit row only when the class actually moved (invariant 2 — the chain records
-    what happened, and a refused promotion changed nothing).
+    what happened, and a refused promotion changed nothing). ``required_extra`` (Unit Setup)
+    makes that row REQUIRED evidence carrying those extra-data keys, like every other write
+    of that mode; without it the row stays the legacy best-effort ``source: bom_import`` one.
     """
     if doc_type != "bom":
         return
@@ -274,7 +278,8 @@ def _promote_existing_part_to_assembly(
         assembly_part.part_number,
         old_values={"part_type": old_part_type},
         new_values={"part_type": PartType.ASSEMBLY.value},
-        extra_data={"source": "bom_import"},
+        extra_data=dict(required_extra) if required_extra is not None else {"source": "bom_import"},
+        required=required_extra is not None,
     )
 
 
@@ -758,6 +763,28 @@ UNIT_SETUP_AUDIT_SOURCE = "unit_setup"
 UNIT_SETUP_AUDIT_UNAVAILABLE = "The audit record for the unit setup could not be saved; nothing was imported. Retry."
 
 
+# A description the Werco generator recognizes nothing in. Its output for a part type is that
+# type's no-detail number (hardware "HDW-HDW", consumable "CNS").
+_UNRECOGNIZED_DESCRIPTION = "ZZZ"
+
+
+def shared_werco_number(description: str, part_type: str) -> Optional[str]:
+    """The generated Werco number a shared hardware / consumable line binds, or ``None``.
+
+    ``None`` both when the generator returns nothing AND when it returns only the type's
+    no-detail number: "SPRING" and "GROMMET" both come back ``HDW-HDW``, and binding every
+    unrecognized hardware line to that one part would merge different items into one stock
+    record -- worse than the duplicate a one-off number makes. Unit Setup refuses such a
+    line 422 (Q2: give it a part number or pick an existing part).
+    """
+    generated = generate_werco_part_number(description, part_type)
+    if not generated:
+        return None
+    if generated == generate_werco_part_number(_UNRECOGNIZED_DESCRIPTION, part_type):
+        return None
+    return generated
+
+
 def normalize_import_revision(raw: Optional[str], *, field: str) -> str:
     """A revision label through the PR 1 rule (1-5 letters or digits, upper-cased; "0" valid).
 
@@ -833,6 +860,11 @@ class _UnitPlan:
     skipped_find_numbers: List[str]
 
 
+def _normalized_sourcing(raw: Optional[str], *, label: str) -> str:
+    """A stated sourcing as its canonical value ("" when blank), via the one sourcing normalizer."""
+    return normalize_sourcing(raw, line_label=label) or ""
+
+
 def _unit_item_type(item: BOMImportItem, *, shared: bool, label: str) -> str:
     """Stated item type (validated), else make -- or buy for a bought line (D1).
 
@@ -848,7 +880,7 @@ def _unit_item_type(item: BOMImportItem, *, shared: bool, label: str) -> str:
                 status_code=422, detail=f"{label}: unknown item type '{item.item_type}' (use make, buy or phantom)."
             )
         return stated
-    sourcing = (item.sourcing or "").strip().lower().replace("-", "_").replace(" ", "_")
+    sourcing = _normalized_sourcing(item.sourcing, label=label)
     if (
         shared
         or item.customer_supplied
@@ -1011,10 +1043,25 @@ def _plan_unit_setup(payload: BOMImportCommitRequest, db: Session, company_id: i
             )
         description = (item.description or "").strip()
         name = (item.name or "").strip()
-        # No keyword guessing in Unit Setup: the wizard states a type per line, and a fab part
-        # whose description mentions "pin" or "spacer" must not become shared hardware.
+        # No keyword guessing at COMMIT in Unit Setup: the line type is what the review table
+        # holds. The AI preview pre-fills it with a keyword guess, which the planner sees and can
+        # change per row before committing; nothing here re-guesses behind that review.
         line_type = _coerce_line_type(item.line_type) if (item.line_type or "").strip() else BOMLineType.COMPONENT.value
         shared = line_type in SHARED_STOCK_LINE_TYPES
+        sourcing = _normalized_sourcing(item.sourcing, label=label)
+        # D7 + the sourcing rule: a stated customer-supplied sourcing IS the flag for a part this
+        # import creates (an existing unflagged part still keeps the 422 at the line write).
+        customer_supplied = bool(item.customer_supplied) or sourcing == BOMSourcing.CUSTOMER_SUPPLIED.value
+        if shared and customer_supplied:
+            # A shared Werco number (FST-..., an existing stock part) serves every customer;
+            # flagging it customer-supplied would stop MRP demand for it on every job, shop-wide.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{label}: a {line_type} line uses a shared stock number and cannot be customer-supplied. "
+                    "Make it a component line with its own part number if the customer furnishes it."
+                ),
+            )
         item_type = _unit_item_type(item, shared=shared, label=label)
         part_type = _infer_part_type(line_type, item_type, description or name)
 
@@ -1027,11 +1074,21 @@ def _plan_unit_setup(payload: BOMImportCommitRequest, db: Session, company_id: i
         else:
             requested = _safe_part_number(item.part_number)
             if requested is None and shared:
-                requested = generate_werco_part_number(description or name, part_type)
+                requested = shared_werco_number(description or name, part_type)
             if requested and len(requested) > PART_NUMBER_MAX_LENGTH:
                 raise HTTPException(
                     status_code=422,
                     detail=f"{label}: part number '{requested}' is longer than {PART_NUMBER_MAX_LENGTH} characters.",
+                )
+            if requested is None and shared:
+                # Q2: a one-off AUTO-<timestamp> number would mint a duplicate stock part on every
+                # unit, splitting stock and purchasing -- the opposite of a shared number.
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"{label}: no specific Werco number could be generated from the description of "
+                        f"this {line_type} line. Give it a part number or pick an existing part."
+                    ),
                 )
             if requested is None:
                 plan.warnings.append(f"{label}: missing part number; generated automatically.")
@@ -1055,7 +1112,7 @@ def _plan_unit_setup(payload: BOMImportCommitRequest, db: Session, company_id: i
                 shared=shared,
                 requested_number=requested,
                 splice_group=splice_group,
-                customer_supplied=bool(item.customer_supplied),
+                customer_supplied=customer_supplied,
             )
         )
 
@@ -1232,7 +1289,13 @@ def _commit_unit_setup(
         assembly_part = plan.existing_assembly
         if assembly_part is not None:
             _promote_existing_part_to_assembly(
-                db, assembly_part, doc_type="bom", company_id=company_id, audit=audit, warnings=warnings
+                db,
+                assembly_part,
+                doc_type="bom",
+                company_id=company_id,
+                audit=audit,
+                warnings=warnings,
+                required_extra={**audit_base, "role": "assembly"},
             )
         else:
             assembly_fields: Dict[str, Any] = {}

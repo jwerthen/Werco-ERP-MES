@@ -6091,7 +6091,10 @@ environment variable or deployment configuration change is needed.
 > [MRP → Customer-supplied parts](#customer-supplied-parts-mrp). `PartResponse` returns it on every
 > part and material read, the list helper included. Like `backflush_components` it is on `PartUpdate`
 > and `PartResponse` only: `POST /parts/` and `POST /materials/` drop the key, neither CSV importer
-> reads it, and a part is always created `false`. It is set or cleared through `PUT /parts/{id}` or
+> reads it, and a part is created `false`, with one exception: a part that
+> [Unit Setup](#unit-setup-bom-import-commit) creates may be born `true` (owner decision D7,
+> 2026-12-10; recorded on its required CREATE audit row). No import changes it on an existing part.
+> It is set or cleared through `PUT /parts/{id}` or
 > `PUT /materials/{id}` under those routes' existing Admin / Manager / Supervisor gate, with no gate or
 > refusal of its own, and the handler's `log_update` row records the change (`resource_type="part"`
 > through either door). An explicit `null` is **422**. It is never inferred from stock ownership:
@@ -6350,7 +6353,7 @@ Rules, each a **422** whose `detail` names the component part:
 
 | Rule | Refused when |
 |---|---|
-| Customer-supplied agrees with the part, both ways | The component part has `customer_supplied = true` and the line is not `customer_supplied`, or the line is `customer_supplied` and the part is not flagged. Flag the part first through `PUT /parts/{id}` |
+| Customer-supplied agrees with the part, both ways | The component part has `customer_supplied = true` and the line is not `customer_supplied`, or the line is `customer_supplied` and the part is not flagged. Flag the part first through `PUT /parts/{id}` (a part that [Unit Setup](#unit-setup-bom-import-commit) creates may be born flagged; an existing part is never flagged by an import) |
 | Outsourced means bought | `sourcing` is `outsourced` and `item_type` is not `buy` |
 | Splice group matches the find number | `splice_group` is set and is not the `find_number` up to its first `-` (a find number with no `-` cannot carry a splice group) |
 
@@ -6557,7 +6560,7 @@ uploads go through text extraction + LLM. See
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | POST | `/bom/import/preview` | Upload a BOM/part document (PDF/DOC/DOCX/XLSX/XLS), get a reviewable preview (Excel: raw table + suggested mapping; PDF/Word: LLM extraction) | Admin / Manager / Supervisor |
-| POST | `/bom/import/commit` | Commit a reviewed preview payload — creates parts, the BOM, and BOM items | Admin / Manager / Supervisor |
+| POST | `/bom/import/commit` | Commit a reviewed preview payload — creates parts, the BOM, and BOM items. Also the **Unit Setup** door (see [Unit Setup](#unit-setup-bom-import-commit)); `dry_run: true` returns the plan with **200** and writes nothing | Admin / Manager / Supervisor |
 | POST | `/bom/import` | One-shot upload → LLM extraction → create parts/BOM items (`create_missing_parts` form flag, default `true`) | Admin / Manager / Supervisor |
 
 > **Optional `sourcing`, `splice_group` and find-number columns (migration `139`).** The Excel preview
@@ -6610,7 +6613,8 @@ uploads go through text extraction + LLM. See
 > writes **no** audit row, because nothing changed. What cannot happen is a *silent* promotion — see
 > [Work Orders](#work-orders) → "What may be tied" for why a tied part must not become a produced one.
 
-> **Commits are audited.** `POST /bom/import` and `POST /bom/import/commit` write tamper-evident
+> **Commits are audited.** `POST /bom/import` and `POST /bom/import/commit` (outside Unit Setup — see
+> [Unit Setup](#unit-setup-bom-import-commit) for its required rows) write tamper-evident
 > `audit_log` entries via `AuditService` tagged `extra_data.source = "bom_import"`: one CREATE per
 > part created (assembly or component), one UPDATE when an existing part is promoted to
 > `part_type = assembly` (none when that promotion was refused, above), and one CREATE for the BOM
@@ -6630,6 +6634,23 @@ uploads go through text extraction + LLM. See
 > `resource_identifier` with a substring `ILIKE`, so a search by part number still finds rows of both
 > shapes; only a search for the full new string misses the older ones.
 
+> **Item numbers that are not whole numbers (2026-12-10).** A drawing BOM's ITEM NO column holds
+> values such as `18a` or `29-2`. `line_number` is the line **sequence** and stays an integer; a
+> non-integer `line_number` in a preview item or a commit payload is no longer a **500** — it moves to
+> `find_number` (when that is blank) and the sequence is left empty. This applies to the preview, the
+> commit and the one-shot `POST /bom/import`, in either mode. The AI extraction (prompt
+> `bom_extraction` **1.1.0**) now returns the item number as printed in `find_number`, plus a part
+> `name` and `material`. `material` is shown in review only (`parts` has no material column).
+
+> **Excel column mapping (2026-12-10).** The suggested mapping tries every **exact** header alias
+> before any substring match, and a column is claimed by one field only. The preview mapping gained
+> `name` (`Part Name`, `Name`, `Item Name`) and `material` (`Material`, `Matl`). An `ITEM NO` / `Item`
+> column maps to `find_number` when the sheet has no separate find column, and the line sequence is
+> then the row order. So a header `ITEM NO | QTY | SHEET DETAIL | PART NAME | MATERIAL | DESCRIPTION`
+> maps item → find number, part name → `name`, and leaves `SHEET DETAIL` unmapped (it previously
+> mapped `PART NAME` to the part number and `SHEET DETAIL` to the description). The wizard's mapping
+> mirrors this. The mapping is a suggestion; the reviewer can change any column.
+
 > **Conflicts are refused with actionable 400s** rather than silently reusing soft-deleted rows or
 > dying with an IntegrityError **500**. On refusal the whole import rolls back — no partial
 > parts/BOM (or their audit rows) persist. The cases: an assembly or component part number matching
@@ -6640,6 +6661,114 @@ uploads go through text extraction + LLM. See
 > → `"An inactive BOM exists for part 'X' — reactivate or delete it before importing."` (previously
 > an IntegrityError 500); an **active BOM** → `"A BOM already exists for assembly part 'X'"` (now
 > names the part).
+
+<a id="unit-setup-bom-import-commit"></a>
+#### Unit Setup (`POST /bom/import/commit`)
+
+Unit Setup loads a customer unit's drawing BOM as a new assembly with its drawn component parts. It
+is a **mode** of `POST /bom/import/commit`, not a new route, under the same Admin / Manager /
+Supervisor gate. In the app it is the **Unit Setup** section of the BOM import wizard (customer,
+component revision, the "Number components {drawing}-{find#}" toggle with a live preview, the
+re-run option and the list of existing parts that will be reused) and the editable Find #, Name,
+Type, Sourcing, Customer-supplied and Splice group columns.
+
+**Mode.** The commit is in Unit Setup mode when the request sets **any** of `unit_setup: true`,
+`number_components_from_drawing: true`, a non-blank `component_revision`,
+`reconcile_existing_draft: true`, `assembly.customer_id`, or an item's `customer_supplied: true`.
+A stated `sourcing` alone does not switch it on. With none of these set the commit is the legacy
+import: the same writer, audit rows, revisions, item-type defaults and refusals as before (a
+regression test pins them). The code is `services/bom_import_service.py` (`commit_bom_import`); the endpoint
+only calls it.
+
+Request fields added to `BOMImportCommitRequest`:
+
+| Field | Meaning |
+|---|---|
+| `unit_setup` | Turns the mode on with no other field. |
+| `number_components_from_drawing` | Number every drawn component `{assembly.drawing_number}-{find_number}` on the server; a client `part_number` on such a line is ignored. **422** when the assembly has no drawing number, a line has no find number, or the number is over 100 characters. |
+| `component_revision` | Revision of the component parts this import **creates** (1–5 letters or digits; `0` is valid; **422** otherwise). Defaults to the assembly revision. |
+| `reconcile_existing_draft` | Re-run onto the assembly's existing **draft** BOM (below). Every line needs a find number (**422**). |
+| `dry_run` | Validate and resolve every part number, list the existing parts that would be reused (with any conflict), and write nothing. Returns **200** (not 201). Works in both modes. |
+| `assembly.customer_id` | The customer the unit and every drawn part it creates are linked to. Must be a live customer of the active company (**404** otherwise, the same check as `POST /parts`). |
+| items[].`name` | Part name (a PART NAME column). Names a part the import creates; blank falls back to the description. |
+| items[].`material` | Review only; not stored. |
+| items[].`customer_supplied` | A part this import **creates** is flagged customer-supplied (below). |
+
+Response fields added to `BOMImportResponse`: `dry_run`, `unit_setup`, `reused_parts` (each:
+`find_number`, `role` `assembly` or `component`, `requested_number`, `part_id`, `part_number`,
+`revision`, `customer_name`, `drawing_number`, `customer_supplied`, `matched_alias` when the number
+was a retired part-number alias, and `conflict` when the commit would refuse the bind) and
+`skipped_find_numbers`. `assembly_part_id` is `null` only on a dry run that would create the
+assembly.
+
+Rules in Unit Setup mode:
+
+- **Find numbers.** A find number may appear only once in the payload (compared case-insensitively;
+  **422** naming both lines) and is at most 20 characters (**422**). Line sequence is
+  the row order (10, 20, …).
+- **Line and item type.** A blank `line_type` is `component` (no keyword guessing). A blank
+  `item_type` is **make** (owner decision D1), except **buy** for a hardware or consumable line, a
+  customer-supplied line, or a stated `outsourced` / `customer_supplied` sourcing. An unknown
+  `item_type` is **422**. The legacy import still defaults a blank item type to buy.
+- **Hardware and consumables keep shared numbers** (owner decision Q2). `{drawing}-{find}`
+  numbering never applies to a `hardware` or `consumable` line: it binds the part number it names,
+  or, with none, gets a shared Werco number from `generate_werco_part_number`, so the same bolt on
+  two units is one part and one stock row. These lines get no customer link, drawing number or
+  component revision. **422** when such a line has no part number and the description yields no
+  specific Werco number — nothing, or only the type's no-detail number (`HDW-HDW`, `CNS`), which
+  would merge every unrecognized item into one part ("give it a part number or pick an existing
+  part"); never a one-off `AUTO-…` number. **422** too when a hardware or consumable line is
+  customer-supplied (by the flag or by its sourcing): a shared number serves every customer, and
+  flagging it would stop MRP demand for it on every job.
+- **Splice pieces.** A drawn line whose find number has a `-` (`27-2`) defaults `splice_group` to the
+  part before the `-` (`27`); send `""` for no splice group. The ordinary
+  [splice group rule](#bom-line-sourcing-and-splice-group) then applies.
+- **Created parts only.** The customer link (`customer_id` + `customer_name`), drawing number,
+  component revision and customer-supplied flag are written when the import **creates** a part. An
+  **existing part is never changed** (an existing assembly may still be promoted to
+  `part_type = assembly`, as in the legacy import).
+- **Existing parts are listed and checked.** Every existing part a line binds is returned in
+  `reused_parts`, including a bind through a retired number (the dry run adds a warning naming
+  both numbers). A drawn line's existing part is refused **409** (the whole commit, before any
+  write) when it is linked to a **different customer**, or, when numbering from the drawing, has a
+  **different drawing number**. The assembly is checked the same way. A different revision, or no
+  customer or drawing number on the existing part, is a warning, and the part is reused unchanged
+  (change its revision through `POST /parts/{id}/revision`). A part number matching a soft-deleted
+  part is the import's usual **400**.
+- **The BOM stays draft** (owner decision Q13). Release it with the existing release verb after
+  review.
+- **Required audit.** Every part created (assembly and component), and the BOM CREATE, is written
+  with `log_required` inside `required_audit`, with `extra_data.source = "unit_setup"`, the assembly
+  part number and drawing number; a component row also carries its `find_number`, `line_type` and
+  `customer_supplied`. If any of these rows cannot be written the whole import rolls back and the
+  route answers **503** (`The audit record for the unit setup could not be saved; nothing was
+  imported. Retry.`). When an existing assembly is promoted to `part_type = assembly`, that UPDATE
+  row is required evidence too (`source: "unit_setup"`, `role: "assembly"`); the legacy import's
+  promotion row stays best-effort (`source: bom_import`).
+
+**Customer-supplied parts on create (owner decision D7, 2026-12-10).** In Unit Setup only, an item
+with `customer_supplied: true` — or a stated `sourcing` of `customer_supplied` (a sheet's Sourcing
+column) — creates its part with `parts.customer_supplied = true`, recorded on that part's required
+CREATE row. A blank `sourcing` on a flagged line becomes `customer_supplied`. Never on a hardware or
+consumable line (422, above). This
+is the one create-time exception to [`customer_supplied`](#part-schema) being set only through
+`PUT /parts/{id}` / `PUT /materials/{id}`. If the line names an **existing** part that is not
+flagged, the commit is the usual **422** from the
+[sourcing rule](#bom-line-sourcing-and-splice-group): flag the part through `PUT /parts/{id}`
+first. No import ever clears or sets the flag on an existing part.
+
+**Re-run (`reconcile_existing_draft`).** Without it, an assembly that already has a BOM is refused
+**400**, as in the legacy import. With it:
+
+- the assembly's BOM must be a live **draft**. A released (or any non-draft) BOM is **409** naming
+  the unrelease verb (`POST /bom/{id}/unrelease`); a deleted or inactive BOM is the usual **400**.
+  The BOM row is locked `FOR UPDATE` so two re-runs cannot append the same find number.
+- a line whose find number is **not** on the BOM is appended after the highest existing item
+  number. A line whose find number **is** on the BOM is left untouched and returned in
+  `skipped_find_numbers`, with a warning when its part number or quantity differs from the stored
+  line. A re-run **never updates or deletes** a line; edit the BOM for that.
+- the audit row is one required UPDATE on the BOM (`reconcile: true`, `added_find_numbers`,
+  `skipped_find_numbers`, `component_part_numbers`) instead of the BOM CREATE.
 
 ### Work Centers
 
@@ -13703,7 +13832,8 @@ inventory export) still count every row.
 <a id="owned-stock-mrp-demand-open-decision"></a>
 > **Customer-supplied parts create no MRP demand (owner decision 2026-11-22).** A part the customer
 > furnishes is identified on the **part**, by `parts.customer_supplied` (migration `134`, set on
-> `PUT /parts/{id}` / `PUT /materials/{id}`; see [Part Schema](#part-schema)), never inferred from who
+> `PUT /parts/{id}` / `PUT /materials/{id}`, or on a part [Unit Setup](#unit-setup-bom-import-commit)
+> creates; see [Part Schema](#part-schema)), never inferred from who
 > owns its stock. MRP raises no requirement or action for a flagged component, and no MRP supply door
 > turns an older action for it into a purchase order, a work order or an expedite. See
 > [MRP → Customer-supplied parts](#customer-supplied-parts-mrp).

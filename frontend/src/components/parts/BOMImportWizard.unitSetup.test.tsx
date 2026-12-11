@@ -10,7 +10,7 @@ import { selectComboBoxOption } from '../../test-utils/comboBox';
 import api from '../../services/api';
 import type { ImportCommitResponse, ImportPreview } from '../../types/engineering';
 import { ToastProvider } from '../ui';
-import { BOMImportWizard, buildItemsFromRaw } from './BOMImportWizard';
+import { BOMImportWizard, buildCommitItems, buildItemsFromRaw } from './BOMImportWizard';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -499,5 +499,21 @@ describe('BOMImportWizard on a spreadsheet preview', () => {
     expect(items[0].part_number).toBeUndefined();
     expect(items[1]).toEqual(expect.objectContaining({ line_number: 20, find_number: '29-2' }));
     items.forEach(item => expect(item.description).not.toMatch(/^SHT/));
+  });
+});
+
+describe('buildCommitItems in Unit Setup', () => {
+  it("sends a blank item type as the server's own default, never MAKE on a bought line", () => {
+    const items = buildCommitItems(
+      [
+        { line_number: 10, quantity: 1, find_number: '2' },
+        { line_number: 20, quantity: 1, find_number: '6', sourcing: 'outsourced' },
+        { line_number: 30, quantity: 4, find_number: '40', line_type: 'hardware' },
+        { line_number: 40, quantity: 1, find_number: '42', line_type: 'consumable' },
+        { line_number: 50, quantity: 1, find_number: '7', item_type: 'make' },
+      ],
+      true
+    );
+    expect(items.map(item => item.item_type)).toEqual(['make', 'buy', 'buy', 'buy', 'make']);
   });
 });

@@ -18,6 +18,7 @@ import {
   parseLineCell,
   splicePrefix,
   unitComponentPartNumber,
+  unitDefaultItemType,
   unitNumberingProblems,
 } from '../../utils/unitSetupNumbering';
 import { Modal } from '../ui/Modal';
@@ -55,9 +56,10 @@ const COLUMN_FIELDS = [
  * `customer_supplied` — the one per-item key that switches the server into
  * unit-setup mode (owner decision D7 allows it on that path only) — so an
  * old-shape preview commits the exact pre-PR-4b body. With it
- * on, a blank item type is sent as `make` — what the table shows, and what the
- * server defaults a blank to in unit-setup mode (a drawing BOM is fab work
- * unless a row says otherwise; blank → BUY made every cut part PURCHASED).
+ * on, a blank item type is sent as `unitDefaultItemType` — what the table shows,
+ * and the server's own unit-setup default: BUY for hardware / consumable,
+ * customer-supplied and outsourced lines, MAKE otherwise (a drawing BOM is fab
+ * work unless a row says otherwise; blank → BUY made every cut part PURCHASED).
  */
 export function buildCommitItems(items: ImportItem[], unitSetup: boolean): ImportItem[] {
   if (!unitSetup) {
@@ -67,7 +69,7 @@ export function buildCommitItems(items: ImportItem[], unitSetup: boolean): Impor
       return legacy;
     });
   }
-  return items.map(item => ({ ...item, item_type: item.item_type || 'make' }));
+  return items.map(item => ({ ...item, item_type: unitDefaultItemType(item) }));
 }
 
 /**
@@ -357,8 +359,11 @@ export function BOMImportWizard({ onComplete, onClose }: Props) {
   const selectedCustomerId = preview?.assembly.customer_id ?? null;
 
   const numberingProblems = useMemo(
-    () => (unitSetup && preview?.document_type === 'bom' ? unitNumberingProblems(drawing, derivedItems) : []),
-    [unitSetup, preview?.document_type, drawing, derivedItems]
+    () =>
+      unitSetup && preview?.document_type === 'bom'
+        ? unitNumberingProblems(drawing, derivedItems, { reconcile: reconcileExisting })
+        : [],
+    [unitSetup, preview?.document_type, drawing, derivedItems, reconcileExisting]
   );
 
   // Identity of the body a dry run checked; '' outside Unit Setup.
@@ -735,7 +740,9 @@ export function BOMImportWizard({ onComplete, onClose }: Props) {
                       </thead>
                       <tbody className="bg-fd-panel divide-y divide-slate-700">
                         {displayItems.map((item, idx) => {
-                          const lineNumber = item.line_number || (idx + 1) * 10;
+                          // Unit Setup numbers lines in table order (position × 10, server-side);
+                          // the Line # cell shows that and is read-only there.
+                          const lineNumber = unitSetup ? (idx + 1) * 10 : item.line_number || (idx + 1) * 10;
                           const sharedNumber = unitSetup && isSharedNumberLine(item.line_type);
                           const computedNumber =
                             unitSetup && !sharedNumber ? unitComponentPartNumber(drawing, item.find_number) : null;
@@ -747,6 +754,8 @@ export function BOMImportWizard({ onComplete, onClose }: Props) {
                                   className="input w-16 py-1 text-sm"
                                   type="number"
                                   value={lineNumber}
+                                  readOnly={unitSetup}
+                                  title={unitSetup ? 'Unit Setup numbers lines in table order' : undefined}
                                   onChange={e => updateDerivedItem(idx, { line_number: parseInt(e.target.value) })}
                                   aria-label={`Line number for line ${lineNumber}`}
                                 />
@@ -821,7 +830,7 @@ export function BOMImportWizard({ onComplete, onClose }: Props) {
                               <td className="px-3 py-2">
                                 <select
                                   className="input py-1 text-sm"
-                                  value={item.item_type || (unitSetup ? 'make' : 'buy')}
+                                  value={unitSetup ? unitDefaultItemType(item) : item.item_type || 'buy'}
                                   onChange={e => updateDerivedItem(idx, { item_type: e.target.value })}
                                   aria-label={`Item type for line ${lineNumber}`}
                                 >
