@@ -5,7 +5,7 @@
 * ``GET /exports/bom/export`` -- one revision's lines through ``export_safety``, audited.
 * ``GET /parts/{id}/change-log/export?revision=`` -- lays out THAT revision's BOM lines.
 
-The two revisions are built directly as rows (allowed since migration 143), never through the
+The two revisions are built directly as rows (allowed since migration 144), never through the
 PR 7b verbs. Fictitious data only: ZZ-100-TEST-A (rev 0 / rev 1), ZZ-200-TEST-B, ZZ-201-TEST-C.
 """
 

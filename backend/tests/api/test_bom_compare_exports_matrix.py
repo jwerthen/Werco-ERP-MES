@@ -22,7 +22,7 @@ is the matrix behind it, one property per test:
 * **MCP.** ``compare_bom_revisions`` and ``export_bom`` are in the catalog under those names, the
   read-only listing carries compare and not export, and the AI-external listing carries neither.
 
-The revisions are built directly as rows (two BOMs per part are allowed since migration 143),
+The revisions are built directly as rows (two BOMs per part are allowed since migration 144),
 never through the PR 7b verbs. Fictitious data only: ZZ-100-TEST-A (rev 0 / rev 1),
 ZZ-200-TEST-B, ZZ-201-TEST-C, ZZ-202-TEST-D.
 """

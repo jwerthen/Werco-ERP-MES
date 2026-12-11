@@ -304,9 +304,9 @@ def sheet_bom(db: Session, company_id: int, part: Part, *, revision: Optional[st
     With a ``revision``, the part's live BOM at that label (trimmed, case-insensitive), so an
     export of rev 0 lists rev 0's lines once rev 1 is active; two live BOMs sharing the label is a
     409, exactly as ``/exports/bom/export`` refuses it, so the two exports never disagree about
-    which lines a revision has. Without one -- or when no BOM carries the label (a pre-143 BOM
+    which lines a revision has. Without one -- or when no BOM carries the label (a pre-144 BOM
     labelled ``A`` against part revision ``0``, an entries-only revision) -- the active BOM, else
-    the newest live one (migration 143). That fallback is DISCLOSED: the sheet prints the BOM's
+    the newest live one (migration 144). That fallback is DISCLOSED: the sheet prints the BOM's
     own label next to the requested one (:func:`build_change_log_workbook`) and the export's
     audit row records which BOM's lines were disclosed.
     """
