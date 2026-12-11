@@ -6027,7 +6027,9 @@ environment variable or deployment configuration change is needed.
 > **Flags** are shown for a person to judge and never acted on: `splice_same_size` (splice siblings
 > with identical `a × b` sizes), `sub_item_not_spliced`, `cell_comment` (owner decision Q4: comments
 > are flagged only, never turned into entries), `blank_status`, `drawing_mismatch`,
-> `revision_mismatch`, `float_item_number`.
+> `revision_mismatch`, `float_item_number`, and `unit_customer_not_set` (owner decision 2026-12-11:
+> the unit part already exists with no customer, so the import will **not** link it to the chosen
+> customer — shown whether or not Unit Setup runs; set the customer on the part by hand if it should be).
 >
 > **Already imported / already recorded.** Each entry's `import_source_ref` is
 > `ucl1|{drawing}|{find}|{group}|{occurrence}` — no revision and no row number, so a sheet renamed

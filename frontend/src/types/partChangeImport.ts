@@ -33,7 +33,8 @@ export type ChangeLogImportFlagKind =
   | 'blank_status'
   | 'drawing_mismatch'
   | 'revision_mismatch'
-  | 'float_item_number';
+  | 'float_item_number'
+  | 'unit_customer_not_set';
 
 export interface ChangeLogImportFlag {
   kind: ChangeLogImportFlagKind | string;

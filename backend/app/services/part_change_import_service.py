@@ -950,6 +950,18 @@ def plan_sheet(
                     sheet=read.name, message=f"Part {drawing} cannot take this sheet: " + "; ".join(reasons) + "."
                 )
             )
+        if unit.customer_id is None:
+            # Owner decision (2026-12-11): an existing part is never mutated, so the import leaves a
+            # customer-less unit customer-less -- and says so whether or not Unit Setup runs.
+            out.flags.append(
+                ChangeLogImportFlag(
+                    kind="unit_customer_not_set",
+                    message=(
+                        f"Unit {drawing} has no customer; the import will NOT link it to '{customer_name}'. "
+                        "Set it on the part by hand if it should be."
+                    ),
+                )
+            )
         plan.unit_part = unit
         out.unit_part_id, out.unit_part_number, out.unit_part_exists = unit.id, unit.part_number, True
     out.unit_part_number = out.unit_part_number or drawing
