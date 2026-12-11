@@ -9,6 +9,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.audit_guard import required_audit
 from app.api.deps import (
@@ -26,6 +27,7 @@ from app.models.bom import BOM, BOMItem, representative_bom_ids
 from app.models.part import ENGINEERING_PART_TYPES, Part, PartType, UnitOfMeasure, is_engineering_part_type
 from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
+from app.schemas.bom_revision import CustomerRevisionRequest, CustomerRevisionResponse
 from app.schemas.part import PartCreate, PartResponse, PartUpdate
 from app.schemas.part_activation import PartActivateRequest, PartActivationResponse, PartDeactivateRequest
 from app.schemas.part_history import PartHistoryCategory, PartHistoryResponse
@@ -38,6 +40,7 @@ from app.schemas.part_renumber import (
 )
 from app.schemas.part_revision import PartCustomerLinkCandidate, PartRevisionBumpRequest, PartRevisionResponse
 from app.schemas.part_where_used import PartWhereUsedResponse, PartWhereUsedRow
+from app.services import bom_revision_service
 from app.services.audit_service import AuditService
 from app.services.completion_inventory_service import (
     BACKFLUSH_BLOCKING,
@@ -1089,6 +1092,60 @@ def create_new_revision(
         ) from exc
     db.refresh(part)
     return part
+
+
+# Owner decision 5 (2026-12-11): a new customer revision copies the BOM, so it takes the BOM-create
+# roles. The Engineering grant alone is not enough (BOM writes are role-only, migration 140).
+CUSTOMER_REVISION_ROLES = [UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR]
+
+
+@router.post("/{part_id}/customer-revision", response_model=CustomerRevisionResponse, status_code=201)
+def create_customer_revision(
+    part_id: int,
+    payload: CustomerRevisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(CUSTOMER_REVISION_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Start a new customer revision of a part: bump it, copy its BOM to a draft, re-open its changes.
+
+    **Required roles**: Admin, Manager or Supervisor (the BOM-create roles); never an API token,
+    a station token or a badge-only session (403). One transaction:
+
+    * the part moves to ``new_revision`` through the revision door (the same rules and history as
+      ``POST /parts/{part_id}/revision``: 1-5 letters or digits, never a label it has been at, a
+      required ``reason``, optional ``source_document_id`` / ``eco_id``);
+    * its ACTIVE BOM's header and every line are copied into a new BOM at ``new_revision``,
+      **draft and inactive** -- the part keeps building from the old BOM until
+      ``POST /bom/{bom_id}/activate`` makes the new one active (after it is released). Files
+      attached to BOM lines belong to the component parts and follow by reference;
+    * every open all-units engineering change recorded at the old revision moves to
+      ``needs_reconfirmation`` (one event each) for ``POST /part-change-log/{entry_id}/reconfirm``.
+      This-unit-only changes do not carry forward.
+
+    **409**: no active BOM to copy, a BOM (deleted ones count) already at that label, or any
+    revision-door refusal. **404**: no such live part. **503**: an audit row could not be saved;
+    nothing was changed.
+    """
+    try:
+        with required_audit(db, bom_revision_service.CUSTOMER_REVISION_AUDIT_DETAIL):
+            result = bom_revision_service.create_customer_revision(
+                db, part_id, payload, current_user, company_id=company_id, audit=audit
+            )
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except (IntegrityError, StaleDataError) as exc:
+        # A concurrent bump of the same part or a concurrent copy to the same label (the part row lock
+        # serializes them on Postgres; SQLite ignores it). Nothing was saved.
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This part was changed by another request at the same time; nothing was saved. Reload and retry.",
+        ) from exc
+    return result
 
 
 @router.get("/{part_id}/revisions", response_model=List[PartRevisionResponse])

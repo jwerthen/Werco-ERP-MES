@@ -1023,6 +1023,12 @@ export interface WorkOrderDuplicateResult {
   work_order: WorkOrder;
   skipped_operations: WorkOrderDuplicateSkippedOperation[];
   skipped_material_allocations: WorkOrderDuplicateSkippedAllocation[];
+  /**
+   * Unit Change Log PR 7b (owner decision 2): the copy keeps the source's pinned BOM, and when a
+   * newer BOM revision of the part is active the server says so here. The new job is still a valid
+   * draft — render it as a `warning` toast, never an error. Null / absent when the pin is current.
+   */
+  bom_revision_warning?: string | null;
 }
 
 /**

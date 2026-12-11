@@ -3130,6 +3130,7 @@ def duplicate_work_order_endpoint(
             # commit, but the lists are the only record of them outside the audit chain.
             skipped_operations = list(result.skipped_operations)
             skipped_material_allocations = list(result.skipped_allocations)
+            bom_revision_warning = result.bom_revision_warning
     except IntegrityError as exc:
         # A uniqueness/constraint fault (a work-order-number race on a non-Postgres
         # deployment, a nest key collision) must not surface as a 500 on a poisoned
@@ -3178,6 +3179,7 @@ def duplicate_work_order_endpoint(
         work_order=WorkOrderResponse.model_validate(work_order),
         skipped_operations=skipped_operations,
         skipped_material_allocations=skipped_material_allocations,
+        bom_revision_warning=bom_revision_warning,
     )
 
 

@@ -12,6 +12,9 @@
  * PR 4d: Export sheet (Admin / Manager / Quality / Engineering grant) downloads the audited XLSX in
  * the legacy workbook's layout; Import workbook (Admin / Manager only, owner decision Q1) opens the
  * preview-then-commit importer for the legacy workbook.
+ *
+ * PR 7b: the re-confirmation checklist (ReconfirmChecklist) sits above the table when a new
+ * customer revision has flagged changes from an earlier revision.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -45,6 +48,7 @@ import { toDisplayString } from '../../utils/apiError';
 import { saveImportDownload } from '../imports/RecoverableImport';
 import { RecordChangeDialog } from './changeLog/RecordChangeDialog';
 import { ChangeLogImportDialog } from './changeLog/ChangeLogImportDialog';
+import { ReconfirmChecklist } from './changeLog/ReconfirmChecklist';
 
 interface PartChangeLogTabProps {
   part: Pick<Part, 'id' | 'part_number' | 'revision'> & Partial<Pick<Part, 'customer_id'>>;
@@ -55,6 +59,11 @@ interface PartChangeLogTabProps {
   onOpenEntry: (entryId: number) => void;
   /** After a create, so the page can refresh its counts. */
   onChanged?: () => void;
+  /**
+   * PR 7b: the part-wide `needs_reconfirmation` count (the page's status counts, every revision).
+   * Above zero, the re-confirmation checklist banner shows.
+   */
+  reconfirmCount?: number;
 }
 
 const ALL = 'all';
@@ -89,6 +98,7 @@ export function PartChangeLogTab({
   reloadKey = 0,
   onOpenEntry,
   onChanged,
+  reconfirmCount = 0,
 }: PartChangeLogTabProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const revisionFilter = searchParams.get('cl_rev') ?? part.revision;
@@ -429,6 +439,17 @@ export function PartChangeLogTab({
       <h2 id="part-change-log-title" className="sr-only">
         Change log
       </h2>
+      <ReconfirmChecklist
+        part={part}
+        count={reconfirmCount}
+        user={user}
+        reloadKey={reloadKey + attempt}
+        onOpenEntry={onOpenEntry}
+        onChanged={() => {
+          setAttempt(n => n + 1);
+          onChanged?.();
+        }}
+      />
       <DataTable
         columns={columns}
         data={rows}

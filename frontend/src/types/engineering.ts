@@ -84,6 +84,53 @@ export interface BOM {
   items: BOMItem[];
 }
 
+// ── BOM per revision (Unit Change Log PR 7b) ─────────────────────────────────
+
+/**
+ * `POST /parts/{id}/customer-revision` — one server transaction: the part's revision moves through
+ * the revision door, the ACTIVE BOM's lines are copied into a DRAFT, inactive BOM at the new label,
+ * and every open all-units engineering change at the old revision moves to `needs_reconfirmation`.
+ * "This unit only" changes do not carry (owner decision 4).
+ */
+export interface CustomerRevisionRequest {
+  /** 1-5 letters / digits, never used on this part before (409 otherwise). */
+  new_revision: string;
+  reason: string;
+  source_document_id?: number;
+  eco_id?: number;
+}
+
+/** Mirrors `CustomerRevisionResponse` (backend/app/schemas/bom_revision.py). */
+export interface CustomerRevisionResult {
+  /** The part at its new revision (the full part read). */
+  part: import('./index').Part;
+  part_id: number;
+  part_number: string;
+  previous_revision: string;
+  revision: string;
+  part_revision_id: number;
+  source_bom_id: number;
+  source_bom_revision?: string | null;
+  /** The new DRAFT, inactive BOM at the new revision. */
+  new_bom_id: number;
+  copied_line_count: number;
+  /** Open all-units engineering changes at the previous revision, now `needs_reconfirmation`. */
+  carried_forward_entry_ids: number[];
+}
+
+/** `POST /bom/{id}/activate` — mirrors `BOMActivateResponse`. */
+export interface BOMActivateResult {
+  bom_id: number;
+  part_id: number;
+  revision?: string | null;
+  is_active: boolean;
+  /** The BOM it replaced: kept released, now inactive. */
+  previous_bom_id?: number | null;
+  previous_bom_revision?: string | null;
+  /** Parts armed for backflush whose demand this BOM states; each was re-checked and passed. */
+  backflush_armed_parts: string[];
+}
+
 // ── Routing Types ──────────────────────────────────────────────────────────
 
 export type RoutingStatus = 'draft' | 'released' | 'obsolete';

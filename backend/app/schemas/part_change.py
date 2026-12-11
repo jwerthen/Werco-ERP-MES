@@ -257,3 +257,15 @@ class PartChangeEntryList(UTCModel):
     items: List[PartChangeEntryResponse]
     total: int
     status_counts: Dict[str, int]
+
+
+class PartChangeReconfirmRequest(_Body):
+    """Body of ``POST /part-change-log/{entry_id}/reconfirm`` (PR 7b): answer a carried-forward change."""
+
+    expected_version: int = Field(..., ge=1)
+    decision: Literal["still_needed", "obsolete"] = Field(
+        ...,
+        description="still_needed: record it again at the part's current revision (this entry is superseded by "
+        "the new one); obsolete: withdraw it.",
+    )
+    reason: str = Field(..., min_length=1, max_length=TEXT_MAX_LENGTH)

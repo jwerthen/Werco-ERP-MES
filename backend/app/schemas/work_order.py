@@ -1356,6 +1356,11 @@ class WorkOrderDuplicateResponse(UTCModel):
         description="Source material ties not copied — the planner must re-tie these by hand or the job "
         "will run without the material demand the source had. Empty on a clean duplicate.",
     )
+    bom_revision_warning: Optional[str] = Field(
+        None,
+        description="Set when the new work order kept a BOM revision that is no longer the part's active BOM "
+        "(it builds what the source built). Null when it builds from the active BOM.",
+    )
 
 
 class WorkOrderProcessSheetGapStep(UTCModel):

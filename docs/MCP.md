@@ -313,6 +313,16 @@ and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
 **799** generated, 17 shadowed; the read-only catalog is 8 convenience + **326** generated. The
 export is not on the AI-external allowlist.
 
+**Re-checked on 2026-12-11 after the BOM-revision verbs** (unit change log PR 7b, no migration):
+three writes were added and none is a tool. `POST /parts/{part_id}/customer-revision` (a new
+customer revision: the revision bump, a copy of the active BOM to a draft at the new label, and the
+part's open changes sent back for re-confirmation) and `POST /bom/{bom_id}/activate` (choosing which
+BOM revision the part builds from) are a person's judgment about what the shop builds and refuse
+every API token, so they are in `EXCLUDED_OPERATIONS` (`catalog.BOM_REVISION_OPERATIONS`, §6.1);
+`POST /part-change-log/{entry_id}/reconfirm` joined the other change-log writes
+(`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, now nine). Fifty-five excluded routes; counts unchanged:
+16 convenience + **799** generated, 17 shadowed; no existing name shifted.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`
@@ -1243,7 +1253,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the BOM-revision verbs (PR 7b) added three excluded writes (fifty-five), so it stays **799**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

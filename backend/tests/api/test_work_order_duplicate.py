@@ -799,7 +799,8 @@ class TestThePlanCarries:
         assert resp.status_code == status.HTTP_201_CREATED, resp.text
 
         body = resp.json()
-        assert set(body) == {"work_order", "skipped_operations", "skipped_material_allocations"}
+        assert set(body) == {"work_order", "skipped_operations", "skipped_material_allocations", "bom_revision_warning"}
+        assert body["bom_revision_warning"] is None  # PR 7b: the pin is the active BOM
         assert body["skipped_operations"] == []
         assert body["skipped_material_allocations"] == []
 

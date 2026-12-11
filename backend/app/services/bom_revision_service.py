@@ -1,0 +1,395 @@
+"""A new customer revision of a part, and choosing which BOM revision it builds from (unit change log PR 7b, D18).
+
+Two verbs, both a person's judgment, both one transaction with REQUIRED audit rows (the router
+wraps each in ``app.api.audit_guard.required_audit``: a failed audit row rolls everything back
+and answers 503), and both refuse ANY API token (``credentials.API_TOKEN_BOM_REVISION``), any
+station / kiosk token and a badge-only session 403 before they read anything:
+
+``create_customer_revision`` (``POST /parts/{part_id}/customer-revision``; Admin / Manager /
+Supervisor -- the BOM-create roles, owner decision 5, 2026-12-11; the Engineering grant alone is
+not enough):
+
+1. locks the live part, resolves its ACTIVE BOM (409 when there is none -- the plain
+   ``POST /parts/{id}/revision`` changes the label alone) and refuses 409 a label any BOM of the
+   part already carries (deleted rows included: ``uq_boms_company_part_revision`` counts them);
+2. moves the part to the new revision through THE revision door
+   (``part_revision_service.apply_part_revision_bump``), so the new label is a recorded part
+   revision (owner decision 6) -- every refusal the door has (label pattern, same label, a label
+   ever used before) applies here;
+3. copies the active BOM's header and every line, server-side, into a NEW BOM at the new label,
+   ``status = draft`` and ``is_active = False``: lines are editable only on a draft, and the part
+   keeps building from the old BOM until someone activates the new one. Every ``BOMItem`` column
+   is copied except identity and timestamps (:data:`NOT_COPIED_LINE_COLUMNS`). Files attached to
+   the BOM's lines (PR 3d) are documents on the COMPONENT part, not rows of the BOM, so they follow
+   the copy by reference with nothing to copy;
+4. carries forward every open all-units engineering change recorded at the old revision to
+   ``needs_reconfirmation``, one event each (``part_change_service.carry_forward_for_new_revision``;
+   this-unit-only changes stay behind, owner decision 4).
+
+``activate_bom`` (``POST /bom/{bom_id}/activate``; Admin / Manager -- the release roles):
+locks the part, refuses 409 anything but a RELEASED, not-yet-active BOM, clears the old active
+BOM and FLUSHES before setting the new one (``uq_boms_company_part_active`` is a partial unique
+index and cannot be deferred), then re-checks backflush readiness for every armed part whose
+demand the BOM states (``armed_parts_affected_by_bom``) against the NEW structure and refuses 409
+on any blocking diagnostic -- activation is a new way to change an armed part's inputs
+(invariant 6). The old BOM stays ``released``, inactive. Activation does not wait for the
+re-confirmation checklist (owner decision 3) and never touches a work order: in-flight jobs keep
+the BOM they were built from (``work_orders.bom_id``, owner decision 1).
+
+Nothing here commits; the routers do.
+"""
+
+from __future__ import annotations
+
+from typing import Any, List, Optional
+
+from fastapi import HTTPException
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.credentials import API_TOKEN_BOM_REVISION, is_api_token_credential, is_interactive_person
+from app.db.tenant_filter import tenant_query
+from app.models.bom import BOM, BOMItem
+from app.models.part import Part
+from app.schemas.bom_revision import BOMActivateResponse, CustomerRevisionRequest, CustomerRevisionResponse
+from app.schemas.part import PartResponse
+from app.services.audit_service import AuditService
+from app.services.bom_import_service import bom_identifier
+from app.services.completion_inventory_service import (
+    BACKFLUSH_BLOCKING,
+    armed_parts_affected_by_bom,
+    backflush_readiness_for_part,
+)
+from app.services.part_change_service import (
+    BADGE_ONLY_DETAIL,
+    INSUFFICIENT,
+    carry_forward_for_new_revision,
+    is_badge_only_session,
+    log_carried_forward,
+)
+from app.services.part_revision_service import (
+    apply_part_revision_bump,
+    lock_live_part_or_404,
+    log_part_revision_bump,
+    normalize_reason,
+    normalize_revision_label,
+)
+
+CUSTOMER_REVISION_AUDIT_DETAIL = (
+    "The audit record for this new customer revision could not be saved; nothing was changed. Retry."
+)
+ACTIVATE_AUDIT_DETAIL = "The audit record for activating this BOM could not be saved; nothing was changed. Retry."
+ACTIVATION_RACE_DETAIL = (
+    "Another BOM of this part was activated at the same time; nothing was changed. Reload and retry."
+)
+BOM_NOT_FOUND = "BOM not found"
+
+# ``BOMItem`` columns a copy does NOT carry: identity, the owning BOM and the row timestamps. Every
+# other column -- including one added later -- is copied, so a new line attribute cannot be lost
+# silently by a customer revision (``test_every_line_column_is_copied`` pins the set).
+NOT_COPIED_LINE_COLUMNS = frozenset({"id", "bom_id", "company_id", "created_at", "updated_at"})
+
+
+def assert_bom_revision_person(user: Any) -> None:
+    """Refuse an API token (its own text), any station / kiosk token and a badge-only session (403)."""
+    if is_api_token_credential(user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_BOM_REVISION)
+    if not is_interactive_person(user):
+        raise HTTPException(status_code=403, detail=INSUFFICIENT)
+    if is_badge_only_session(user):
+        raise HTTPException(status_code=403, detail=BADGE_ONLY_DETAIL)
+
+
+def copied_line_columns() -> List[str]:
+    """The ``BOMItem`` columns a customer-revision copy carries, in table order."""
+    return [column.key for column in BOMItem.__table__.columns if column.key not in NOT_COPIED_LINE_COLUMNS]
+
+
+def _active_bom(db: Session, part: Part, company_id: int) -> Optional[BOM]:
+    return (
+        tenant_query(db, BOM, company_id)
+        .filter(BOM.part_id == part.id, BOM.is_active == True, BOM.is_deleted == False)  # noqa: E712
+        .order_by(BOM.id.desc())
+        .first()
+    )
+
+
+def _bom_at_label(db: Session, part: Part, label: str, company_id: int) -> Optional[BOM]:
+    """Any BOM row of the part already carrying ``label`` -- tombstones included (the unique key counts them)."""
+    return (
+        tenant_query(db, BOM, company_id)
+        .filter(BOM.part_id == part.id, func.upper(func.trim(BOM.revision)) == label)
+        .first()
+    )
+
+
+def create_customer_revision(
+    db: Session,
+    part_id: int,
+    payload: CustomerRevisionRequest,
+    user: Any,
+    *,
+    company_id: int,
+    audit: AuditService,
+) -> CustomerRevisionResponse:
+    """Bump the part to the customer's new revision, copy its active BOM to a DRAFT inactive BOM at that
+    label, and send its open all-units engineering changes back for re-confirmation. See the module docstring.
+    """
+    assert_bom_revision_person(user)
+    label = normalize_revision_label(payload.new_revision)
+    reason = normalize_reason(payload.reason)
+
+    part = lock_live_part_or_404(db, company_id, part_id)
+    source = _active_bom(db, part, company_id)
+    if source is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Part {part.part_number} has no active BOM to copy to revision {label}. Change the revision alone "
+                "with New revision, or give the part a BOM first."
+            ),
+        )
+    if _bom_at_label(db, part, label, company_id) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Part {part.part_number} already has a BOM at revision {label} (a deleted one counts: restore it).",
+        )
+    old_revision = (part.revision or "").strip()
+
+    # 1. The revision door: validation, history rows, parts.revision. Flushed, not yet audited.
+    bump = apply_part_revision_bump(
+        db,
+        part,
+        label,
+        reason,
+        user,
+        company_id=company_id,
+        source_document_id=payload.source_document_id,
+        eco_id=payload.eco_id,
+    )
+
+    # 2. The copy: a DRAFT, INACTIVE header at the new label and every line.
+    new_bom = BOM(
+        company_id=company_id,
+        part_id=part.id,
+        revision=label,
+        description=source.description,
+        bom_type=source.bom_type,
+        status="draft",
+        is_active=False,
+        created_by=user.id,
+    )
+    db.add(new_bom)
+    db.flush()
+    lines = (
+        tenant_query(db, BOMItem, company_id)
+        .filter(BOMItem.bom_id == source.id)
+        .order_by(BOMItem.item_number, BOMItem.id)
+        .all()
+    )
+    columns = copied_line_columns()
+    for line in lines:
+        db.add(
+            BOMItem(bom_id=new_bom.id, company_id=company_id, **{column: getattr(line, column) for column in columns})
+        )
+    db.flush()
+
+    # 3. Carry-forward: open all-units engineering changes at the old revision.
+    moved = carry_forward_for_new_revision(
+        db,
+        part,
+        old_revision=old_revision,
+        new_revision=label,
+        reason=reason,
+        user=user,
+        company_id=company_id,
+    )
+
+    # 4. Required audit rows, LAST: every row above is flushed before the global chain lock is taken.
+    log_part_revision_bump(
+        audit,
+        part,
+        bump,
+        company_id=company_id,
+        extra_data={"customer_revision": True, "source_bom_id": source.id, "new_bom_id": new_bom.id},
+    )
+    audit.log_required(
+        AuditService.ACTIONS["CREATE"],
+        "bom",
+        resource_id=new_bom.id,
+        resource_identifier=bom_identifier(part.part_number, label),
+        description=(
+            f"Copied BOM rev {source.revision or '?'} of part {part.part_number} to a draft BOM at new customer "
+            f"revision {label} ({len(lines)} lines)"
+        ),
+        new_values={"revision": label, "status": "draft", "is_active": False, "line_count": len(lines)},
+        extra_data={
+            "event": "customer_revision_copy",
+            "source_bom_id": source.id,
+            "source_bom_revision": source.revision,
+            "part_revision_id": bump.row.id,
+            "line_count": len(lines),
+            "carried_forward_entry_ids": [entry.id for entry, _ in moved],
+            "reason": reason,
+        },
+        company_id=company_id,
+    )
+    log_carried_forward(audit, moved, new_revision=label)
+
+    db.flush()
+    return CustomerRevisionResponse(
+        part=PartResponse.model_validate(part),
+        part_id=part.id,
+        part_number=part.part_number,
+        previous_revision=bump.previous,
+        revision=label,
+        part_revision_id=bump.row.id,
+        source_bom_id=source.id,
+        source_bom_revision=source.revision,
+        new_bom_id=new_bom.id,
+        copied_line_count=len(lines),
+        carried_forward_entry_ids=[entry.id for entry, _ in moved],
+    )
+
+
+def activate_bom(db: Session, bom_id: int, user: Any, *, company_id: int, audit: AuditService) -> BOMActivateResponse:
+    """Make a RELEASED BOM the one its part builds from; the previous active BOM stays released, inactive.
+
+    Raises 404 / 409 before any write, and 409 (with the flips flushed -- the router rolls back)
+    when an armed part's re-checked backflush readiness is blocking. See the module docstring.
+    """
+    assert_bom_revision_person(user)
+    bom = tenant_query(db, BOM, company_id).filter(BOM.id == bom_id, BOM.is_deleted == False).first()  # noqa: E712
+    if bom is None:
+        raise HTTPException(status_code=404, detail=BOM_NOT_FOUND)
+    part = lock_live_part_or_404(db, company_id, bom.part_id)
+    # Re-read under the part lock: a concurrent activate or delete may have moved it.
+    bom = (
+        tenant_query(db, BOM, company_id)
+        .filter(BOM.id == bom_id, BOM.is_deleted == False)  # noqa: E712
+        .populate_existing()
+        .first()
+    )
+    if bom is None:
+        raise HTTPException(status_code=404, detail=BOM_NOT_FOUND)
+    identifier = bom_identifier(part.part_number, bom.revision)
+    if bom.status != "released":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Only a released BOM can become the BOM part {part.part_number} builds from (rev {bom.revision} "
+                f"is '{bom.status}'). Release it first."
+            ),
+        )
+    if bom.is_active:
+        raise HTTPException(status_code=409, detail=f"BOM rev {bom.revision} is already the active BOM of this part.")
+
+    # Every other active row of the part (a tombstone carrying a stale is_active included): cleared
+    # and FLUSHED before the new row is set, or the partial unique index refuses mid-transaction.
+    previous = (
+        tenant_query(db, BOM, company_id)
+        .filter(BOM.part_id == part.id, BOM.id != bom.id, BOM.is_active == True)  # noqa: E712
+        .order_by(BOM.id)
+        .populate_existing()
+        .all()
+    )
+    for row in previous:
+        row.is_active = False
+    db.flush()
+    bom.is_active = True
+    db.flush()
+
+    # Invariant 6: the backflush gate ran against the OLD structure. Re-check every armed part this
+    # BOM states demand for, now that the new structure is the one it would explode.
+    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+    refusals: List[str] = []
+    for armed_part in armed:
+        blockers = [
+            d
+            for d in backflush_readiness_for_part(db, armed_part, company_id=company_id)
+            if d.severity == BACKFLUSH_BLOCKING
+        ]
+        for blocker in blockers:
+            refusals.append(f"{armed_part.part_number}: {blocker.detail}")
+    if refusals:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"BOM rev {bom.revision} cannot become the active BOM: parts armed for automatic backflush would "
+                "build from it and it does not pass their readiness check. Fix the BOM or turn backflush off first. "
+                + "; ".join(refusals)
+            ),
+        )
+    armed_numbers = [p.part_number or f"part {p.id}" for p in armed]
+
+    # Required audit rows, after every flip is flushed.
+    for row in previous:
+        audit.log_required(
+            AuditService.ACTIONS["UPDATE"],
+            "bom",
+            resource_id=row.id,
+            resource_identifier=bom_identifier(part.part_number, row.revision),
+            description=(
+                f"BOM rev {row.revision or '?'} of part {part.part_number} is no longer the active BOM "
+                f"(rev {bom.revision} activated)"
+            ),
+            old_values={"is_active": True},
+            new_values={"is_active": False},
+            extra_data={"event": "bom_deactivated", "replaced_by_bom_id": bom.id},
+            company_id=company_id,
+        )
+    audit.log_required(
+        AuditService.ACTIONS["UPDATE"],
+        "bom",
+        resource_id=bom.id,
+        resource_identifier=identifier,
+        description=f"BOM rev {bom.revision or '?'} of part {part.part_number} is now the active BOM",
+        old_values={"is_active": False},
+        new_values={"is_active": True},
+        extra_data={
+            "event": "bom_activated",
+            "previous_bom_ids": [row.id for row in previous],
+            **({"backflush_armed_parts": armed_numbers, "backflush_rechecked": True} if armed else {}),
+        },
+        company_id=company_id,
+    )
+    first_previous = previous[0] if previous else None
+    return BOMActivateResponse(
+        bom_id=bom.id,
+        part_id=part.id,
+        revision=bom.revision,
+        is_active=True,
+        previous_bom_id=first_previous.id if first_previous else None,
+        previous_bom_revision=first_previous.revision if first_previous else None,
+        backflush_armed_parts=armed_numbers,
+    )
+
+
+def newer_active_bom_warning(db: Session, work_order: Any, company_id: int) -> Optional[str]:
+    """The planner's warning when a copied job keeps a BOM that is no longer the part's active one.
+
+    Owner decision 2 (2026-12-11): a duplicate or a template use of a job built from an older
+    revision KEEPS that job's BOM (``work_order_duplicate_service._carry_bom_pin``), with a warning
+    that a newer revision exists. None when the pin is the active BOM, when there is no pin, or
+    when the part has no active BOM at all. Pure read.
+    """
+    bom_id = getattr(work_order, "bom_id", None)
+    part_id = getattr(work_order, "part_id", None)
+    if bom_id is None or part_id is None:
+        return None
+    pinned = tenant_query(db, BOM, company_id).filter(BOM.id == bom_id).first()
+    if pinned is None or pinned.is_active:
+        return None
+    active = (
+        tenant_query(db, BOM, company_id)
+        .filter(BOM.part_id == part_id, BOM.is_active == True, BOM.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if active is None:
+        return None
+    part_number = tenant_query(db, Part, company_id).filter(Part.id == part_id).with_entities(Part.part_number).scalar()
+    return (
+        f"This work order builds from BOM revision {pinned.revision} of part {part_number}, kept from the job it was "
+        f"copied from; revision {active.revision} is now the part's active BOM. Create a new work order for the part "
+        f"to build revision {active.revision}."
+    )

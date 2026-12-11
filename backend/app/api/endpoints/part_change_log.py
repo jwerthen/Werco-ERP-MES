@@ -40,6 +40,7 @@ from app.schemas.part_change import (
     PartChangeEntryList,
     PartChangeEntryUpdate,
     PartChangeImplementedRequest,
+    PartChangeReconfirmRequest,
     PartChangeRespondRequest,
     PartChangeSupersedeRequest,
     PartChangeVerifyRequest,
@@ -592,4 +593,33 @@ def supersede_change_log_entry(
         company_id,
         current_user,
         lambda: service.supersede(db, entry_id, payload, current_user, company_id=company_id, audit=audit),
+    )
+
+
+@router.post(BASE + "/{entry_id}/reconfirm", response_model=PartChangeEntryDetail)
+def reconfirm_change_log_entry(
+    entry_id: int,
+    payload: PartChangeReconfirmRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Answer an engineering change carried forward to a new customer revision (``needs_reconfirmation``).
+
+    Admin / Manager or the Engineering grant; never an API token or a badge-only session (403). A
+    reason is required. ``decision``:
+
+    * ``still_needed`` -- the change is recorded again at the part's current revision (a new entry,
+      its BOM line link re-pointed by find number to the new revision's BOM) and this entry becomes
+      ``superseded`` by it, so the record at the old revision is never rewritten;
+    * ``obsolete`` -- this entry is ``withdrawn``.
+
+    Returns this entry; for ``still_needed`` its ``superseded_by_entry_id`` names the new one.
+    """
+    return _write(
+        db,
+        company_id,
+        current_user,
+        lambda: service.reconfirm(db, entry_id, payload, current_user, company_id=company_id, audit=audit),
     )

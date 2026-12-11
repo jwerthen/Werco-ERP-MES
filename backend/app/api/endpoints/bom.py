@@ -9,6 +9,7 @@ from sqlalchemy import String, cast, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
+from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
 from app.core.parse_limits import holds_parse_slot
 from app.core.time_utils import to_utc_iso
@@ -42,6 +43,8 @@ from app.schemas.bom_import import (
     BOMImportResponse,
     parse_line_number,
 )
+from app.schemas.bom_revision import BOMActivateResponse
+from app.services import bom_revision_service
 from app.services.audit_service import AuditService
 
 # The importer's writer and helpers live in ``services/bom_import_service`` (Unit Change Log
@@ -1851,6 +1854,44 @@ def release_bom(
 
     db.commit()
     return {"message": "BOM released", "bom_id": bom.id}
+
+
+@router.post("/{bom_id}/activate", response_model=BOMActivateResponse)
+def activate_bom(
+    bom_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Make this BOM revision the one its part builds from (D18).
+
+    **Required roles**: Admin or Manager (the release roles); never an API token, a station token
+    or a badge-only session (403). The BOM must be **released** and not already active (409). In
+    one transaction the part's previous active BOM is made inactive (it stays released) and this
+    one active, with a required audit row for each.
+
+    Parts armed for automatic backflush whose demand this BOM states (the part itself, or an armed
+    assembly above it) are re-checked against the new structure; any blocking readiness diagnostic
+    refuses the activation **409**, naming it, and nothing changes.
+
+    Work orders already created keep the BOM they were built from; activation never changes an
+    in-flight job. Open re-confirmation items on the change log do not block activation.
+    **503**: an audit row could not be saved; nothing was changed.
+    """
+    try:
+        with required_audit(db, bom_revision_service.ACTIVATE_AUDIT_DETAIL):
+            result = bom_revision_service.activate_bom(db, bom_id, current_user, company_id=company_id, audit=audit)
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        db.rollback()
+        if not _is_active_bom_clash(exc):
+            raise
+        raise HTTPException(status_code=409, detail=bom_revision_service.ACTIVATION_RACE_DETAIL) from exc
+    return result
 
 
 @router.post("/{bom_id}/unrelease")

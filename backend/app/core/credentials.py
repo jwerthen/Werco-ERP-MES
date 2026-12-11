@@ -209,6 +209,16 @@ API_TOKEN_PART_CHANGE = (
     "write to it. Sign in to the app."
 )
 
+# A new customer revision of a part (its BOM copied to the new label, open changes sent back for
+# re-confirmation) and making a BOM revision the one a part builds from are a person's judgment
+# about what the shop builds (unit change log PR 7b, D18). ``POST /parts/{part_id}/customer-revision``
+# and ``POST /bom/{bom_id}/activate`` refuse ANY API token 403 with this text before they read or
+# write anything; neither is an MCP tool (``app.mcp.catalog.BOM_REVISION_OPERATIONS``).
+API_TOKEN_BOM_REVISION = (
+    "Starting a new customer revision or choosing which BOM revision a part builds from is a person's judgment: "
+    "an API token cannot do it. Sign in to the app."
+)
+
 # Labor AI (owner ruling 2026-12-05): its settings turn on automation that writes labor records
 # under the system actor, and a clock prompt's answer is the operator's own word about their time.
 API_TOKEN_LABOR_AI_SETTINGS = (

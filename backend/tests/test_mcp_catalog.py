@@ -240,6 +240,11 @@ class TestMembership:
             ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
             ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
             ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
+            # PR 7b: answering a change carried forward to a new customer revision.
+            ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"),
+            # PR 7b: a new customer revision (bump + BOM copy + carry-forward) and BOM activation.
+            ("POST", "/api/v1/parts/{part_id}/customer-revision"),
+            ("POST", "/api/v1/bom/{bom_id}/activate"),
             # The change-log workbook import (PR 4d): creates unit parts / BOM lines and attributes
             # entries to people -- Admin / Manager only.
             ("POST", "/api/v1/part-change-log/import/preview"),
