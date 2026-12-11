@@ -59,7 +59,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import date, datetime, time
+from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from fastapi import HTTPException
@@ -122,7 +122,7 @@ from app.schemas.part_change import (
     PartChangeWithdrawRequest,
 )
 from app.services.audit_service import AuditService
-from app.services.company_time import company_today
+from app.services.company_time import company_today, company_window
 from app.services.document_access import visible_document_ids, visible_document_or_404
 from app.services.engineering_access import can_engineer
 
@@ -836,7 +836,16 @@ IMPORTED_STATUSES = {
 }
 
 
-def record_imported_entry(db: Session, spec: ImportedEntrySpec, user: Any, *, company_id: int) -> PartChangeEntry:
+class ImportedEntryResult(NamedTuple):
+    """What :func:`record_imported_entry` wrote: the entry and its ``imported`` event (for the audit row)."""
+
+    entry: PartChangeEntry
+    imported_event: PartChangeEvent
+
+
+def record_imported_entry(
+    db: Session, spec: ImportedEntrySpec, user: Any, *, company_id: int, part: Optional[Part] = None
+) -> ImportedEntryResult:
     """Write one entry from the change-log workbook (``source='import'``) with its events. No audit row.
 
     The import's own writer, beside :func:`build_entry` (which always writes ``source='app'``, the
@@ -865,7 +874,10 @@ def record_imported_entry(db: Session, spec: ImportedEntrySpec, user: Any, *, co
         raise HTTPException(status_code=422, detail="Only a floor suggestion carries an engineering response.")
     if spec.author.user_id is None and not spec.author.initials:
         raise HTTPException(status_code=422, detail="An imported entry needs an author or the initials as written.")
-    part = tenant_query(db, Part, company_id).filter(Part.id == spec.part_id).first()
+    # ``part``: the caller's already-loaded, tenant-scoped unit (one read per sheet, not per entry);
+    # anything that is not exactly this company's row for ``spec.part_id`` is re-read from the database.
+    if part is None or part.id != spec.part_id or part.company_id != company_id:
+        part = tenant_query(db, Part, company_id).filter(Part.id == spec.part_id).first()
     if part is None:
         raise HTTPException(status_code=404, detail=PART_NOT_FOUND)
     revision = (part.revision or "").strip()
@@ -902,7 +914,9 @@ def record_imported_entry(db: Session, spec: ImportedEntrySpec, user: Any, *, co
         legacy_initials=spec.author.initials,
         occurred_on=spec.occurred_on,
         verified_by=verification.by.user_id if verification else None,
-        verified_at=datetime.combine(verification.on, time.min) if verification else None,
+        # The sheet gives a company-local DAY: store that day's local midnight as naive UTC, so the
+        # Central display reads the sheet's date (UTC midnight would show the evening before).
+        verified_at=company_window(db, company_id, verification.on, verification.on)[0] if verification else None,
         response_text=response.text if response else None,
         response_by=response.by.user_id if response else None,
         response_on=response.on if response else None,
@@ -915,7 +929,7 @@ def record_imported_entry(db: Session, spec: ImportedEntrySpec, user: Any, *, co
     )
     db.add(entry)
     db.flush()
-    _record_event(
+    imported_event = _record_event(
         db,
         entry,
         user,
@@ -956,25 +970,39 @@ def record_imported_entry(db: Session, spec: ImportedEntrySpec, user: Any, *, co
             actor=response.by,
             occurred_on=response.on,
         )
-    return entry
+    return ImportedEntryResult(entry, imported_event)
 
 
-def log_entry_imported(db: Session, audit: AuditService, entry: PartChangeEntry, *, extra: Dict[str, Any]) -> None:
-    """The REQUIRED audit row for an entry :func:`record_imported_entry` just wrote (``extra``: sheet, row, ...)."""
-    event = (
-        tenant_query(db, PartChangeEvent, entry.company_id)
-        .filter(PartChangeEvent.entry_id == entry.id, PartChangeEvent.kind == EVENT_IMPORTED)
-        .order_by(PartChangeEvent.id)
-        .first()
-    )
+def log_entry_imported(
+    db: Session,
+    audit: AuditService,
+    entry: PartChangeEntry,
+    *,
+    extra: Dict[str, Any],
+    event: Optional[PartChangeEvent] = None,
+    part_number: Optional[str] = None,
+) -> None:
+    """The REQUIRED audit row for an entry :func:`record_imported_entry` just wrote (``extra``: sheet, row, ...).
+
+    ``event`` / ``part_number``: what the importer already holds (the result's ``imported_event``, the
+    unit's number), so a large import does not re-read them per entry; either is looked up when absent.
+    """
+    if event is None or event.entry_id != entry.id or event.kind != EVENT_IMPORTED:
+        event = (
+            tenant_query(db, PartChangeEvent, entry.company_id)
+            .filter(PartChangeEvent.entry_id == entry.id, PartChangeEvent.kind == EVENT_IMPORTED)
+            .order_by(PartChangeEvent.id)
+            .first()
+        )
     if event is None:  # pragma: no cover - record_imported_entry always writes it
         raise RuntimeError(f"{entry_label(entry.id)} has no imported event")
-    part_number = (
-        tenant_query(db, Part, entry.company_id)
-        .filter(Part.id == entry.part_id)
-        .with_entities(Part.part_number)
-        .scalar()
-    )
+    if part_number is None:
+        part_number = (
+            tenant_query(db, Part, entry.company_id)
+            .filter(Part.id == entry.part_id)
+            .with_entities(Part.part_number)
+            .scalar()
+        )
     noun = "engineering change" if entry.kind == KIND_ENGINEERING_CHANGE else "floor suggestion"
     _audit(
         audit,
@@ -1667,6 +1695,7 @@ __all__ = [
     "BADGE_ONLY_DETAIL",
     "FINISHED_BEFORE_DETAIL",
     "REQUEST_KEY_CONFLICT_DETAIL",
+    "ImportedEntryResult",
     "ImportedEntrySpec",
     "ImportedPerson",
     "ImportedResponse",

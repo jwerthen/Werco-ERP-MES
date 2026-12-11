@@ -17,7 +17,6 @@ past the service's lookup and the partial unique index catches the second one.
 from typing import Callable, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
@@ -254,6 +253,7 @@ def preview_change_log_import(
     ``source_hash`` and each sheet's ``plan_hash`` are what the commit echoes back.
     """
     service.assert_person_writer(current_user)
+    service.assert_not_badge_only(current_user)  # same refusal the commit gives, said at preview
     content = _read_upload(file)
     try:
         result = importer.preview_import(
@@ -360,8 +360,8 @@ def export_part_change_log(
     )
     content = exporter.build_change_log_workbook(sheet)
     filename = exporter.export_filename(part.part_number, sheet.revision)
-    return StreamingResponse(
-        iter([content]),
+    return Response(
+        content=content,
         media_type=XLSX_MEDIA_TYPE,
         headers={"Content-Disposition": attachment_content_disposition(filename)},
     )

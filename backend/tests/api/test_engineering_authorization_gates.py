@@ -6,7 +6,8 @@ This file drives the real routes:
 
 * **Every widened route** -- the part revision door, all ten ECO writes, document upload, a new
   document revision through upload's ``previous_revision_id``, and attaching a document to a work
-  order (owner decision 2026-12-10): a Supervisor / Quality / Operator /
+  order (owner decision 2026-12-10), and the change-log sheet export (PR 4d, owner ruling Q7;
+  Quality keeps it by role): a Supervisor / Quality / Operator /
   Viewer without the grant is refused 403 exactly as before (Quality keeps the upload it already
   had), the same roles WITH the grant pass, and Admin / Manager / Platform Admin are unchanged.
 * **Credentials that never carry the grant**: a granted Operator's full-scope API token, a
@@ -208,6 +209,7 @@ class WidenedRoute:
     name: str
     call: Callable
     quality_has_role: bool = False  # Quality already held upload before the grant existed
+    is_write: bool = True  # the sheet export is a read: a read-only context may still GET it
 
 
 def _revision_door(client, db, files, headers, actor):
@@ -217,6 +219,11 @@ def _revision_door(client, db, files, headers, actor):
         headers=headers,
         json={"new_revision": "B", "reason": "Customer drawing moved to rev B"},
     )
+
+
+def _change_log_export(client, db, files, headers, actor):
+    part = _part(db)
+    return client.get(f"{API}/parts/{part.id}/change-log/export", headers=headers)
 
 
 def _eco_create(client, db, files, headers, actor):
@@ -327,8 +334,11 @@ WIDENED_ROUTES: List[WidenedRoute] = [
     WidenedRoute("document_upload", _document_upload, quality_has_role=True),
     WidenedRoute("document_new_revision", _document_new_revision, quality_has_role=True),
     WidenedRoute("document_attach_work_order", _document_attach_work_order, quality_has_role=True),
+    WidenedRoute("change_log_export", _change_log_export, quality_has_role=True, is_write=False),
 ]
 ROUTE_IDS = [route.name for route in WIDENED_ROUTES]
+WRITE_ROUTES = [route for route in WIDENED_ROUTES if route.is_write]
+WRITE_ROUTE_IDS = [route.name for route in WRITE_ROUTES]
 
 
 def _call(route: WidenedRoute, client, db, files, headers, actor):
@@ -366,6 +376,7 @@ def test_the_route_list_is_every_route_wired_to_the_widened_gate():
         ("PUT", "/api/v1/eco/eco/{eco_id}/tasks/{task_id}"),
         ("POST", "/api/v1/documents/upload"),
         ("POST", "/api/v1/documents/{document_id}/attach-work-order"),
+        ("GET", "/api/v1/parts/{part_id}/change-log/export"),
     }
 
 
@@ -463,7 +474,7 @@ class TestCredentialsNeverCarryTheGrant:
         response = _call(route, client, db_session, files, kiosk, grantee)
         assert response.status_code == 403, (route.name, response.text)
 
-    @pytest.mark.parametrize("route", WIDENED_ROUTES, ids=ROUTE_IDS)
+    @pytest.mark.parametrize("route", WRITE_ROUTES, ids=WRITE_ROUTE_IDS)
     def test_a_read_only_company_context_still_blocks_writes(self, client, db_session, files, people, route):
         grantee = people["granted_supervisor"]
         read_only = bearer(create_access_token(subject=grantee.id, company_id=grantee.company_id, read_only=True))

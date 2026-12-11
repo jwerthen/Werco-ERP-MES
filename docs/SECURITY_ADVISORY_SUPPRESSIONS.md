@@ -707,6 +707,24 @@ backend sink interprets markup" — remains true as written: a spreadsheet cell 
 not markup, and `pdf_escape` was never the control for it. Read that finding as scoped to markup
 sinks, not as "every output sink is covered".
 
+### Uploaded-workbook hardening: `defusedxml` added (2026-12-10)
+
+**Hardening, not a suppression; nothing is outstanding.** The change-log workbook import (Unit Change
+Log PR 4d, `services/part_change_import_service.py`) reads an uploaded `.xlsx` (a zip of XML parts),
+so `defusedxml==0.7.1` is now a **runtime** dependency (`backend/requirements.txt`, and both
+`requirements.lock` and `requirements-dev.lock`, regenerated with `scripts/lock_dependencies.py`).
+
+- **openpyxl uses it automatically** once it is installed: `openpyxl.xml` parses through
+  `defusedxml` when it is importable and `OPENPYXL_DEFUSEDXML` is not set to anything but `True`, so
+  entity-expansion and external-entity payloads are refused on **every** openpyxl read in the
+  process, the Import Center and BOM import readers included, not only the new importer. Don't set
+  `OPENPYXL_DEFUSEDXML=False` in any environment.
+- **The importer's own XML reads** (sheet visibility and cell comments, read straight from the zip)
+  go through `defusedxml.ElementTree`.
+- **Zip-bomb caps run before openpyxl opens the file** (`check_xlsx_archive`, **400**): at most
+  10 MB on the wire, 200 zip entries, 50 MB uncompressed in total and a 100:1 compression ratio per
+  entry over 1 MB uncompressed (a smaller part may compress further; the total cap bounds it); then at most 20 sheets, columns A–R and 2,000 data rows per sheet.
+
 ### The JSON body-size cap (added 2026-07-30 as the bleach DoS fix; retained)
 
 The replacement investigation did not find a replacement. It found a live production

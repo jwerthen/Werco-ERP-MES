@@ -20,7 +20,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
@@ -29,6 +29,8 @@ from openpyxl.comments import Comment
 from sqlalchemy.orm import Session
 
 from app.core.credentials import API_TOKEN_PART_CHANGE
+from app.core.security import create_access_token
+from app.core.time_utils import resolve_zone
 from app.main import app
 from app.mcp.catalog import EXCLUDED_OPERATIONS, PART_CHANGE_IMPORT_OPERATIONS
 from app.models.audit_log import AuditLog
@@ -39,9 +41,10 @@ from app.models.part_change import PartChangeEntry, PartChangeEvent
 from app.models.user import User, UserRole
 from app.services import part_change_import_service as importer
 from app.services.audit_service import AuditService, AuditWriteError
-from app.services.import_service import ImportFileError
+from app.services.import_service import MAX_IMPORT_FILE_BYTES, ImportFileError
 from app.services.part_change_export_service import HEADERS
-from tests.api.kiosk_test_helpers import _next, ensure_company, make_user, user_headers
+from app.services.part_change_service import BADGE_ONLY_DETAIL
+from tests.api.kiosk_test_helpers import _next, bearer, ensure_company, make_user, user_headers
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
@@ -320,6 +323,15 @@ class TestArchiveCaps:
         with pytest.raises(ImportFileError, match="compressed"):
             importer.check_xlsx_archive(buffer.getvalue())
 
+    def test_a_small_highly_compressible_part_is_not_a_bomb(self):
+        # Under the 1 MB floor the ratio is not judged: blank formatted ranges compress past 100:1.
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("[Content_Types].xml", "<Types/>")
+            archive.writestr("xl/workbook.xml", "<workbook/>")
+            archive.writestr("xl/styles.xml", b"0" * (512 * 1024))
+        importer.check_xlsx_archive(buffer.getvalue())
+
     def test_too_many_parts(self):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
@@ -331,6 +343,16 @@ class TestArchiveCaps:
     def test_route_answers_400(self, client, people, customer):
         response = _preview(client, _h(people), b"PK-not-really", customer.id)
         assert response.status_code == 400
+
+    def test_an_oversized_commit_is_400_not_a_hash_409(self, client, db_session, people, customer):
+        # The router reads one byte past the cap; the size check must answer before the hash compare.
+        content = build_workbook()
+        preview = _preview(client, _h(people), content, customer.id).json()
+        before = _state(db_session)
+        oversized = content + b"\0" * (MAX_IMPORT_FILE_BYTES + 1 - len(content))
+        response = _commit(client, _h(people), oversized, customer.id, preview)
+        assert response.status_code == 400 and "larger than" in response.json()["detail"]
+        assert _state(db_session) == before
 
 
 # --------------------------------------------------------------------------- preview / commit
@@ -415,6 +437,41 @@ class TestPreviewAndCommit:
         (sheet,) = preview.json()["sheets"]
         assert [entry["outcome"] for entry in sheet["entries"]] == ["already_recorded"]
 
+    def test_a_withdrawn_app_entry_does_not_suppress_the_sheet_row(self, client, db_session, people, customer):
+        rows = [_row(A=1, D=1, F="PLATE", G="Moved hole", H=D1, I="xyz")]
+        _import(client, people, build_workbook(rows=[_row(A=1, D=1, F="PLATE")]), customer.id)
+        unit = db_session.query(Part).filter(Part.part_number == "ZZ-100-TEST-A").one()
+        typed = client.post(
+            f"{API}/part-change-log",
+            headers=_h(people, "admin"),
+            json={
+                "part_id": unit.id,
+                "kind": "engineering_change",
+                "description": "Moved hole",
+                "occurred_on": "2024-03-04",
+                "find_number": "1",
+            },
+        )
+        assert typed.status_code in (200, 201), typed.text
+        withdrawn = client.post(
+            f"{API}/part-change-log/{typed.json()['id']}/withdraw",
+            headers=_h(people, "admin"),
+            json={"expected_version": typed.json()["version"], "reason": "Entered by mistake"},
+        )
+        assert withdrawn.status_code == 200, withdrawn.text
+        preview = _preview(client, _h(people), build_workbook(rows=rows), customer.id)
+        (sheet,) = preview.json()["sheets"]
+        assert [entry["outcome"] for entry in sheet["entries"]] == ["new"]
+        body = _import(client, people, build_workbook(rows=rows), customer.id)
+        assert body["written"]["entries"] == 1
+
+    def test_an_imported_verification_reads_as_the_sheet_day_in_central(self, client, db_session, people, customer):
+        _import(client, people, build_workbook(), customer.id)
+        entry = db_session.query(PartChangeEntry).filter(PartChangeEntry.description == "Moved hole 1 in.").one()
+        assert entry.verified_at is not None
+        verified_local = entry.verified_at.replace(tzinfo=timezone.utc).astimezone(resolve_zone("America/Chicago"))
+        assert verified_local.date() == D2.date()
+
     def test_a_revision_mismatch_is_a_sheet_error(self, client, db_session, people, customer):
         _import(client, people, build_workbook(), customer.id)
         preview = _preview(client, _h(people), build_workbook(revision="Rev. 1"), customer.id)
@@ -487,6 +544,14 @@ class TestGates:
     @pytest.mark.parametrize("role", ["quality", "supervisor", "operator", "granted_operator"])
     def test_only_admin_and_manager_import(self, client, people, customer, role):
         assert _preview(client, _h(people, role), build_workbook(), customer.id).status_code == 403
+
+    def test_a_badge_only_session_is_refused_at_preview(self, client, db_session, people, customer):
+        admin = people["admin"]
+        headers = bearer(create_access_token(subject=admin.id, company_id=admin.company_id, auth_methods=["badge"]))
+        before = _state(db_session)
+        response = _preview(client, headers, build_workbook(), customer.id)
+        assert response.status_code == 403 and response.json()["detail"] == BADGE_ONLY_DETAIL
+        assert _state(db_session) == before
 
     def test_admin_may_preview(self, client, people, customer):
         assert _preview(client, _h(people, "admin"), build_workbook(), customer.id).status_code == 200

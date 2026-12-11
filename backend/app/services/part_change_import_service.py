@@ -60,8 +60,10 @@ from app.models.part_change import (
     STATUS_OPEN,
     STATUS_RECORDED,
     STATUS_REJECTED,
+    STATUS_SUPERSEDED,
     STATUS_UNDER_REVIEW,
     STATUS_VERIFIED,
+    STATUS_WITHDRAWN,
     PartChangeEntry,
     entry_label,
 )
@@ -91,6 +93,9 @@ from app.services.part_revision_service import normalize_revision_label
 MAX_ZIP_ENTRIES = 200
 MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 100
+# The ratio cap applies only to an entry that expands past this: a small part (styles, a sheet of blank
+# formatted cells) can legitimately compress past 100:1, and the total cap already bounds the rest.
+COMPRESSION_RATIO_FLOOR_BYTES = 1024 * 1024
 MAX_SHEETS = 20
 MAX_COLUMNS = 18  # A-R
 MAX_DATA_ROWS = 2000
@@ -135,6 +140,7 @@ STATUS_WORDS = {
     "rejected": STATUS_REJECTED,
     "implemented": STATUS_IMPLEMENTED,
 }
+CONTENT_MATCH_HIDDEN_STATUSES = frozenset({STATUS_WITHDRAWN, STATUS_SUPERSEDED})
 RESPONSE_DECISIONS = frozenset({STATUS_UNDER_REVIEW, STATUS_APPROVED, STATUS_REJECTED})
 
 _MAIN_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -191,7 +197,8 @@ def check_xlsx_archive(content: bytes) -> None:
         total = 0
         for entry in entries:
             total += entry.file_size
-            if entry.file_size and entry.file_size > MAX_COMPRESSION_RATIO * max(entry.compress_size, 1):
+            ratio_exceeded = entry.file_size > MAX_COMPRESSION_RATIO * max(entry.compress_size, 1)
+            if entry.file_size > COMPRESSION_RATIO_FLOOR_BYTES and ratio_exceeded:
                 raise ImportFileError("The workbook is compressed beyond what a spreadsheet needs; it was not opened.")
         if total > MAX_UNCOMPRESSED_BYTES:
             raise ImportFileError(f"The workbook expands past {MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB.")
@@ -1057,7 +1064,14 @@ def _plan_entries(
         by_ref = {entry.import_source_ref: entry for entry in query.all() if entry.import_source_ref}
     by_content: Dict[Tuple[str, str, str, Optional[date]], PartChangeEntry] = {}
     if unit is not None:
-        for entry in tenant_query(db, PartChangeEntry, company_id).filter(PartChangeEntry.part_id == unit.id).all():
+        # Only a LIVE app entry can stand for the sheet's row: a withdrawn or superseded one no longer
+        # counts (the export hides it too), so matching it would drop the workbook's change from both
+        # views. ``by_ref`` stays unfiltered on purpose -- a withdrawn IMPORTED entry still blocks a re-import.
+        live = tenant_query(db, PartChangeEntry, company_id).filter(
+            PartChangeEntry.part_id == unit.id,
+            PartChangeEntry.status.notin_(sorted(CONTENT_MATCH_HIDDEN_STATUSES)),
+        )
+        for entry in live.all():
             content_key = ((entry.find_number or "").upper(), entry.kind, _key(entry.description), entry.occurred_on)
             by_content.setdefault(content_key, entry)
 
@@ -1310,6 +1324,9 @@ def commit_import(
     """Import the selected sheets. All-or-nothing; the CALLER commits inside ``required_audit``."""
     change_log.assert_person_writer(user)
     change_log.assert_not_badge_only(user)
+    # Size / zip caps BEFORE the hash: an oversized upload is truncated by the router's bounded read,
+    # so comparing its hash first would answer 409 "not the previewed file" instead of 400 "too large".
+    check_xlsx_archive(content)
     content_hash = source_hash(content)
     if (expected_source_hash or "").strip().lower() != content_hash:
         raise HTTPException(
@@ -1365,7 +1382,7 @@ def commit_import(
 
     deferred = _DeferredAudit(audit)
     written = {"parts": 0, "bom_lines": 0, "entries": 0, "events": 0}
-    imported: List[Tuple[PartChangeEntry, Dict[str, Any]]] = []
+    imported: List[Tuple[change_log.ImportedEntryResult, str, Dict[str, Any]]] = []
     for plan in plans:
         read = plan.read
         assert read.drawing is not None
@@ -1413,7 +1430,7 @@ def commit_import(
                 "source_hash": content_hash,
                 "filename": (filename or "")[:255] or None,
             }
-            entry = change_log.record_imported_entry(
+            recorded = change_log.record_imported_entry(
                 db,
                 change_log.ImportedEntrySpec(
                     part_id=unit.id,
@@ -1433,14 +1450,17 @@ def commit_import(
                 ),
                 user,
                 company_id=company_id,
+                part=unit,
             )
+            entry = recorded.entry
             if planned.group == GROUP_ENG:
                 new_by_row[planned.row.row] = entry
             written["entries"] += 1
             written["events"] += 1 + (verification is not None) + (response is not None)
             imported.append(
                 (
-                    entry,
+                    recorded,
+                    unit.part_number,
                     {
                         "sheet": read.name,
                         "row": planned.row.row,
@@ -1454,8 +1474,10 @@ def commit_import(
     # Every audit row last: Unit Setup's, then one per entry, then the summary (only if anything was written).
     db.flush()
     deferred.replay()
-    for entry, extra in imported:
-        change_log.log_entry_imported(db, audit, entry, extra=extra)
+    for recorded, part_number, extra in imported:
+        change_log.log_entry_imported(
+            db, audit, recorded.entry, extra=extra, event=recorded.imported_event, part_number=part_number
+        )
     response_sheets = [plan.sheet for plan in plans]
     if any(written.values()):
         audit.log_required(

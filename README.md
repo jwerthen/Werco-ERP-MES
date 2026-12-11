@@ -96,7 +96,7 @@ Cross-cutting platform properties:
 | Realtime | websockets |
 | AI / LLM | Anthropic Claude (`anthropic` SDK) — Haiku / Sonnet / Opus tiers |
 | Document parsing | pypdf, pdf2image, pytesseract (OCR), python-docx, ezdxf (DXF), rapidfuzz |
-| Email / export | aiosmtplib, Jinja2, openpyxl, pandas, reportlab |
+| Email / export | aiosmtplib, Jinja2, openpyxl (with defusedxml), pandas, reportlab |
 | Monitoring | Sentry (optional) |
 | Frontend | React 19, TypeScript 5.9, Vite 7, React Router 7 |
 | UI / styling | Tailwind CSS 4, DaisyUI, Heroicons, Headless UI |

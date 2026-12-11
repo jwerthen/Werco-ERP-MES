@@ -10,7 +10,7 @@
 
 ## The three golden rules
 
-1. **Always review before committing.** For the eight import types uploaded directly in Import Center, **Validate file (dry run)** saves an **Import receipt** with the input rows and validation results, plus an audit entry. It creates no business records. Review the ready rows, check **I reviewed the ready rows and authorize their import**, then choose **Commit ready rows**. BOMs and routings use their separate module wizards, described below, and so do the Approved Supplier List and PM schedule loads ([Two update loads](#two-update-loads-approved-supplier-list-and-pm-schedules)).
+1. **Always review before committing.** For the eight import types uploaded directly in Import Center, **Validate file (dry run)** saves an **Import receipt** with the input rows and validation results, plus an audit entry. It creates no business records. Review the ready rows, check **I reviewed the ready rows and authorize their import**, then choose **Commit ready rows**. BOMs and routings use their separate module wizards, described below, and so do the Approved Supplier List and PM schedule loads ([Two update loads](#two-update-loads-approved-supplier-list-and-pm-schedules)), and the unit change log workbook ([Unit change log workbook](#unit-change-log-workbook-one-time-preview--commit)).
 2. **Follow the load order.** Each step below creates the records the next step looks up. Loading out of order doesn't corrupt anything — the rows just fail with "not found" errors — but it wastes your time.
 3. **Excel is retired on a date, not gradually.** After cutover, paper travelers may *mirror* the system during the transition period, but the Excel workbooks may not be updated again. A spreadsheet that keeps changing after go-live becomes a second source of truth, and then nobody trusts either one.
 
@@ -214,6 +214,56 @@ These two loads are not Import Center batches and not part of the numbered seque
 - **Row errors:** an unknown work-center code; both or neither of `work_center_code` / `asset_tag`; an unknown `asset_tag` with no `asset_name`; an unreadable frequency, priority, date or number; two rows of one schedule giving different durations, priorities or due dates; one schedule name used with two frequencies on the same machine.
 - **What it does not do:** it creates schedules, not maintenance work orders. Work orders are still opened from the Maintenance page.
 - **Audit:** each created asset and each created or updated schedule gets its own audit entry (source `pm_import`), plus one summary entry.
+
+---
+
+## Unit change log workbook (one-time, preview → commit)
+
+The per-unit Excel change log workbook (one sheet per unit drawing: the item list on the left, then ENGINEERING CHANGES, PRODUCTION VERIFIED, FLOOR SUGGESTIONS and ENGINEERING RESPONSE) is retired once its sheets are loaded into the part change log. This is not an Import Center batch and not part of the numbered sequence: it is its own **preview → commit** dialog, like the two update loads above. The API reference is [API.md](API.md) → *Change-log workbook import and export*; the role rules are in [RBAC_PERMISSIONS.md](RBAC_PERMISSIONS.md) → *Parts*.
+
+- **Where:** open any part → **Change Log** tab → **Import workbook**. **Admin or Manager only**, signed in as a person (with a PIN or password, not a badge alone). The Engineering grant does not add it, and an API token is refused.
+- **Endpoints:** `POST /api/v1/part-change-log/import/preview`, then `POST /api/v1/part-change-log/import/commit`. The dialog sends the preview's `source_hash` and each chosen sheet's `plan_hash` back for you.
+- **Prerequisites:** the customer record (step 3) and the people whose initials appear in the sheet (step 2), if you want entries attributed to them.
+- **Upload the workbook as it is.** Do not re-type, re-sort or "tidy" it. The importer reads every **visible** sheet by column position (A–R), so a sheet whose headers are not exactly where the workbook puts them is refused rather than guessed at. Hidden sheets are skipped and listed. The file must be a real `.xlsx` under 10 MB with at most 20 sheets and 2,000 item rows per sheet.
+- **What a sheet becomes:**
+  - the **unit part** (the drawing number in C2, the revision in C3 — `Rev. 0` becomes revision `0`), linked to the customer you pick; and its **BOM lines** (one per item #, with QTY, PART NAME, SPLICED / OUTSOURCED, `Hardware`, `SUPPLIED`). Both are created only when missing; an existing BOM that already has every item is never touched, released or not, and new lines land on a draft BOM;
+  - one **engineering change** per filled ENGINEERING CHANGES group (G/H/I), marked verified when PRODUCTION VERIFIED (J/K) is filled;
+  - one **floor suggestion** per filled FLOOR SUGGESTIONS group (L/M/N), with its STATUS (O) and ENGINEERING RESPONSE (P/Q/R). A blank STATUS imports as Open, with a warning.
+- **What it never does:** change a part's revision, re-point an existing part, update an entry it already imported, or store MATL THK / MATL TYPE (there is no material field yet; owner decision 2026-12-10). Cell comments and "log it" reminder notes (text with no date and no initials) are **listed for review, not imported**.
+- **Initials:** the preview lists every initials value the sheet uses and how often. Map each one to a person, or leave it unmapped and it is kept on the entry exactly as written (for example *xyz*). The system never guesses a person from initials.
+- **Re-running is safe.** A sheet already imported shows every entry as *Already imported* and writes nothing — not even an audit entry — even after the sheet is renamed for a new revision. A change someone already typed into the app (same item, kind, text and date) shows as *Already recorded* and is skipped.
+- **All or nothing.** Any error on a chosen sheet, a different file, or anything that changed since the preview (the customer, the initials map, or the ERP itself) refuses the commit with nothing saved: preview again.
+- **Audit:** one entry per imported change or suggestion (with the sheet, row and original initials), the unit part and BOM entries, and one summary entry — only when something was written.
+- **Export:** **Export sheet** on the same tab (Admin, Manager, Quality or an Engineering-grant holder) downloads a part's log in the workbook's own layout. Dropping that export back into the import preview shows everything already imported, which is a quick check that nothing was lost.
+
+### Pilot: one sheet first
+
+Load **one** sheet first and check it before anyone touches the rest. A person with Admin or Manager does every step, signed in to the production app; nobody uses an API token or a script. In the examples below the sheet is `ZZ-100-TEST-A Rev. 0` and the initials are *xyz*: substitute the real ones.
+
+1. **Pre-flight.**
+   - The change-log import release is deployed (the Change Log tab shows **Import workbook**).
+   - Get the **current** workbook from its owner, not an older copy: the importer reads exactly what is in the file.
+   - The owner names the customer record the unit belongs to.
+2. **Preview every sheet with no initials mapped.** Choose the workbook and the customer, then **Preview (dry run)**. Nothing is saved. Keep any notes or screenshots of the result on your own machine only; don't email the workbook or the preview around.
+3. **Review the pilot sheet**, item by item:
+   - the unit part: new or already there, and its revision (an existing part at a different revision or customer is an error — fix it, don't work around it);
+   - the BOM lines to add, and any part-number collision (shown in Unit Setup's words);
+   - the entries per group, and how many are new;
+   - the skipped reminder notes;
+   - the flags: splice pieces with identical sizes (e.g. items `2-1` and `2-2` both `10 x 20`), sub-items like `4-a` not marked SPLICED, cell comments, blank statuses, drawing or revision disagreements;
+   - the unmapped initials, with their counts;
+   - errors: any error blocks that sheet.
+4. **Owner rulings.** The owner decides the initials map (initials stay as written unless the owner names a person), accepts or fixes each flag in the workbook, and confirms the customer.
+5. **Preview again** with the final initials map. Changing the map or the customer after a preview marks it stale; the dialog will not commit a stale preview.
+6. **Commit the pilot sheet only.** Tick only `ZZ-100-TEST-A Rev. 0` and choose **Commit 1 sheet**. Expect a success message with the counts of entries, parts and BOM lines written.
+7. **Verify.**
+   - The unit part exists; its BOM is a **draft** with one line per item # and the right splice groups.
+   - Each filled change row shows as one engineering change, and each filled suggestion as one floor suggestion with the sheet's status, the sheet's dates, and the initials as mapped (or as written).
+   - The audit log has one create entry per imported entry and one import summary entry.
+   - Commit the same sheet again (preview, tick, commit): it succeeds with **0 entries, 0 parts and 0 BOM lines written**, and adds no audit entries.
+   - A fresh preview shows every entry of the pilot sheet as *Already imported*.
+   - **Export sheet** on the unit part opens in Excel in the same layout as the workbook.
+8. **The remaining sheets wait** for a separate go-ahead from the owner. Load them the same way, one review at a time; after the last one, the workbook is retired (golden rule 3).
 
 ---
 

@@ -5560,6 +5560,7 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
+| GET | `/parts/{id}/change-log/export` | The part's change log as an `.xlsx` in the retired unit change log workbook's layout. Query `revision` (only entries recorded at that revision; omitted = every revision). Audited `EXPORT` row before the file is built. See [Change-log workbook import and export](#change-log-workbook-import-and-export) | Admin / Manager / Quality, or the Engineering grant. A read-only or AI-external API token **403** |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, its documents, and its part change-log events (entries whose part or component is this part; category `change_log`). Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
@@ -5871,7 +5872,8 @@ environment variable or deployment configuration change is needed.
 > `part_change_<event kind>`) in the same transaction, **503** and nothing saved when the audit row
 > cannot be written. None of the seven writes is an MCP tool; the three reads are
 > (`list_part_change_log`, `list_change_log`, `get_change_log_entry`), under the `Part Change Log` tag,
-> and none is on the AI-external allowlist, since entry text carries dimensions. See
+> and none is on the AI-external allowlist, since entry text carries dimensions. The PR 4d sheet export
+> is a tool too (`export_part_change_log`); the two workbook-import routes are not (below). See
 > `docs/RBAC_PERMISSIONS.md` → Parts and → Credential policy, and `docs/MCP.md`.
 >
 > **Records that must stay.** The part, the changed component, the document and any work order an
@@ -5884,8 +5886,125 @@ environment variable or deployment configuration change is needed.
 > entry's detail from any tab. The Overview shows counts of open floor suggestions and changes not yet
 > verified, and the tab badge shows their sum. Buttons follow the server's gates
 > (`frontend/src/utils/recordWriteAccess.ts`); every verb waits for the server's answer (no optimistic
-> UI). The workbook importer and the spreadsheet export come later (PR 4d); recording a change from a
-> BOM row is PR 4c.
+> UI). The tab also carries **Export sheet** and **Import workbook** (PR 4d, below); recording a
+> change from a BOM row is PR 4c.
+
+<a id="change-log-workbook-import-and-export"></a>
+> **Change-log workbook import and export (Unit Change Log PR 4d; no migration; owner decisions
+> 2026-12-10).** A one-time importer for the retired per-unit Excel change log workbook, and an export
+> of one part's log in that workbook's own layout. Services: `services/part_change_import_service.py`
+> (reader, planner, commit) and `services/part_change_export_service.py`; routes in
+> `api/endpoints/part_change_log.py`.
+>
+> | Method | Endpoint | Description | Who |
+> |---|---|---|---|
+> | POST | `/part-change-log/import/preview` | Multipart: `file` (.xlsx), `customer_id` (the unit's customer, ≥ 1), `initials_map?` (JSON object, below). Plans **every visible sheet** and **writes nothing** (no audit row). Returns `ChangeLogImportResponse` | Admin / Manager, a person signed in to the app. Any API token **403** `API_TOKEN_PART_CHANGE` |
+> | POST | `/part-change-log/import/commit` | Multipart: `file`, `customer_id`, `initials_map?`, `sheet_names` (JSON list), `expected_source_hash` (64 hex), `expected_plan_hashes` (JSON object, sheet name → `plan_hash`). Imports the selected sheets **all-or-nothing**. Same response shape with `committed: true` and `written` counts | Admin / Manager, a person signed in to the app, never a badge-only session (**403**). Any API token **403** `API_TOKEN_PART_CHANGE` |
+> | GET | `/parts/{part_id}/change-log/export` | One part's log as `.xlsx` (`revision?` narrows to entries recorded at that revision). **400** over 10,000 entries (filter by revision), **404** for a part not in the company; a soft-deleted part's log still exports | Admin / Manager / Quality, or the [Engineering grant](#users-admin) (`require_role_or_engineering`, owner ruling Q7). A read-only or AI-external API token **403** *"Read-only API token cannot download files."* |
+>
+> The Engineering grant alone does **not** reach the import (owner decision Q1): it creates unit parts
+> and BOM lines, not only entries. Neither import route is an MCP tool
+> (`catalog.PART_CHANGE_IMPORT_OPERATIONS`, part of `EXCLUDED_OPERATIONS`); the export is
+> (`export_part_change_log`), not on the AI-external allowlist.
+>
+> **File checks (400, before openpyxl opens it).** Empty; over 10 MB (`MAX_IMPORT_FILE_BYTES`); not a
+> zip; more than 200 zip entries; more than 50 MB uncompressed in total; any entry over 1 MB
+> uncompressed that is compressed more than 100:1; more than 20 sheets. The workbook is opened `read_only`, `data_only` (a formula cell reads as
+> its cached value), at most columns A–R and 2,000 data rows per sheet; `defusedxml` (a runtime
+> dependency) hardens openpyxl's XML parsing.
+>
+> **The reader** works **by position**, columns A–R fixed, and only checks labels: the header row
+> repeats `INITIALS` four times, so it cannot be read by name. Per sheet: hidden sheets are skipped
+> (`skipped_sheets`); A1 must read `UNIT CHANGE LOG`; the drawing number is C2 (else A4, else the sheet
+> name, with a warning on any disagreement); the revision is C3 with a leading `Rev.` stripped
+> (`Rev. 0` → `0`); the header row is found in rows 4–10 where A reads `ITEM #`, and any label out of
+> place refuses the sheet — columns are never shifted. Data rows run until the first blank item #
+> (formatting past the data is ignored; a blank item # with change text is a row error). An item # is
+> an integer, `n-n`, `18a` or `37-a` (`UNIT` = a whole-unit entry); an integral float such as `21.0`
+> becomes `21` with a warning; a duplicate within a sheet is a sheet error. Dates are a date cell, an
+> Excel serial, or US `m/d/yy` / `m/d/yyyy` text; anything else, or a date after the company's today,
+> is an error, and a date before 2020 is a warning. Initials are at most 20 characters. Whitespace-only
+> cells are blank.
+>
+> **Groups become entries.**
+>
+> | Columns | Becomes |
+> |---|---|
+> | G / H / I — change, date, initials | an `engineering_change`, `recorded`, `occurred_on` = H |
+> | J / K — date verified, initials (needs G on the row) | that change `verified`, with a `verified` event dated J |
+> | L / M / N — suggestion, date of note, initials | a `floor_suggestion`; O gives its status (`Open`, `Under Review`, `Approved`, `Rejected`, `Implemented`); a blank O is `open` with a warning, an unknown O an error; `Implemented` needs the row's G change and links to it |
+> | O / P / Q / R — status, response, date, initials (needs L) | a `responded` event with the response snapshot; P without R is an error |
+>
+> A group with text but no date or no initials (or the reverse) is a row error, except a **reminder**:
+> text matching "log it" or "something (was) changed" with no date and no initials is skipped and
+> listed (`skipped_reminders`). Imported entries carry `source = "import"`, the sheet's date as
+> `occurred_on`, an `imported` event, and either the mapped user as author or the raw initials as
+> `legacy_initials`.
+>
+> **Initials map.** `{"<initials>": <user id> | null}`, matched case-insensitively. Each id must be an
+> active user of the active company (**422** otherwise); initials are never inferred from names, and
+> anything left unmapped is kept as written (`unmapped_initials`, with each value's count). Malformed
+> JSON, a key over 20 characters or the same initials twice is **422**.
+>
+> **The unit part and its BOM** go through Unit Setup's planner and writer
+> (`bom_import_service.plan_unit_setup` / `apply_unit_setup(commit=False)`; see
+> [Unit Setup](#unit-setup-bom-import-commit)). The unit part is the drawing number; an existing one
+> with a different customer, drawing number or revision is a sheet error (the import never bumps a
+> revision and never re-points a part), and a soft-deleted one is a sheet error too. The BOM is touched
+> **only when a find number the sheet names is missing** from it, so a released BOM that already has
+> every item never blocks an import; added lines land on a DRAFT BOM. `SPLICED` sets the splice group
+> to the find number's prefix, `OUTSOURCED` the sourcing, `Hardware` in B a hardware line and
+> `SUPPLIED` in C a customer-supplied new part; QTY and PART NAME carry across. A
+> `{drawing}-{find}` collision is shown per line with Unit Setup's own refusal text, never re-bound.
+> MATL THK / MATL TYPE are not stored (owner decision Q2: `parts` has no material column).
+>
+> **Flags** are shown for a person to judge and never acted on: `splice_same_size` (splice siblings
+> with identical `a × b` sizes), `sub_item_not_spliced`, `cell_comment` (owner decision Q4: comments
+> are flagged only, never turned into entries), `blank_status`, `drawing_mismatch`,
+> `revision_mismatch`, `float_item_number`.
+>
+> **Already imported / already recorded.** Each entry's `import_source_ref` is
+> `ucl1|{drawing}|{find}|{group}|{occurrence}` — no revision and no row number, so a sheet renamed
+> after a revision bump (owner decision Q3) or a row inserted above never re-imports; the unique
+> `(company_id, import_source_ref)` index is the backstop. A matching ref is `already_imported` (a
+> warning when the text now differs; never updated). An app-entered entry on the same part with the
+> same find number, kind, text and date is `already_recorded` (owner decision Q5). Each entry row in
+> the response carries its `outcome` (`new` / `already_imported` / `already_recorded`); each sheet its
+> `status` (`ok` / `error`), `plan_hash` (null on an error sheet), lines (`add` / `on_bom`), entries,
+> reminders, flags, mapped and unmapped initials, errors, warnings and `counts`.
+>
+> **Commit.** The file's SHA-256 must equal `expected_source_hash` (**409** *"This file is not the one
+> that was previewed. Preview it again, then commit."*); a sheet name not in the file is **422**. The
+> selected sheets are then re-planned under a per-drawing advisory lock and row locks; any error on a
+> selected sheet is **409** with `detail: {message, errors}`, and a `plan_hash` that no longer matches
+> — the file, the customer, the initials map (the resolved users are part of the hash) or the ERP
+> changed since the preview — is **409** too. Nothing is written in either case. Then: Unit Setup
+> (only if lines are missing), each new entry and its events, and the audit rows **last** (the
+> audit-chain lock is global): Unit Setup's rows, one required `CREATE` per entry (`extra_data`: sheet,
+> row, `source_hash`, `legacy_initials`, `initials_mapped`), and one `IMPORT` summary row
+> (`resource_type="part_change_log_import"`, `extra_data.source = "change_log_import"`) **only when
+> something was written**. The router commits inside `required_audit`: an audit failure is **503** and
+> nothing persists. A re-run writes nothing — no entry, no event, no audit row — and answers 200 with
+> `written` all zero. `written` counts `parts`, `bom_lines`, `entries`, `events`.
+>
+> **Export layout.** Columns A–R as the workbook had them, the row-4 group merges (ENGINEERING CHANGES,
+> PRODUCTION VERIFIED, FLOOR SUGGESTIONS, ENGINEERING RESPONSE), frozen at G6, an autofilter and the
+> STATUS dropdown. Header block: C2 the drawing number, C3 `Rev. N`, G2 the latest date on the sheet as
+> a value (never a formula). One row per BOM line; a second change or suggestion on the same item goes
+> on a continuation row (A repeated, B–F blank), never joined into one cell. Withdrawn and superseded
+> entries are left off. B / C carry only `Hardware` / `SUPPLIED`. An imported verification shows its
+> legacy initials. Every cell goes through `export_safety.write_cell` and the workbook through
+> `harden_workbook` (no cell is ever a formula); the sheet title drops `[]:*?/\` and is cut to 31
+> characters; no document is named, so a restricted title never appears. The filename is
+> `<part>-Rev<rev>-change-log.xlsx` (RFC 6266 `Content-Disposition`). The importer accepts an export
+> back: its preview shows every entry `already_imported` or `already_recorded`, with no errors.
+>
+> **In the app**, the part page's **Change Log** tab shows **Export sheet** to Admin / Manager /
+> Quality or a holder of the Engineering grant (`canExportPartChangeLog`), exporting the revision on
+> screen, and **Import workbook** to Admin / Manager (`canImportPartChangeLog`), which opens a
+> preview-then-commit dialog (`ChangeLogImportDialog`): pick the customer (pre-filled from the part),
+> map initials, preview, choose sheets, commit. Changing the customer or the map after a preview marks
+> it stale. The step-by-step load is `docs/EXCEL_MIGRATION_RUNBOOK.md` → "Unit change log workbook".
 
 > **Renumbering a part (`POST /parts/{id}/renumber`).** Changes the number ON THE PART. Everything
 > pointing at it follows automatically — stock, open work orders, BOM lines, POs, material ties and
@@ -7039,7 +7158,9 @@ first. No import ever clears or sets the flag on an existing part.
   `skipped_find_numbers`, with a warning when its part number or quantity differs from the stored
   line. A re-run **never updates or deletes** a line; edit the BOM for that.
 - the audit row is one required UPDATE on the BOM (`reconcile: true`, `added_find_numbers`,
-  `skipped_find_numbers`, `component_part_numbers`) instead of the BOM CREATE.
+  `skipped_find_numbers`, `component_part_numbers`) instead of the BOM CREATE. A re-run that appends
+  **no** line writes **no** BOM audit row (nothing changed; before PR 4d it wrote an UPDATE reading
+  "appended 0 line(s)").
 
 ### Work Centers
 

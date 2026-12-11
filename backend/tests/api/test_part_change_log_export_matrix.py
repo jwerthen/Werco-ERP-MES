@@ -310,6 +310,8 @@ class TestLeftOff:
         assert "at rev 0" not in all_text(sheet_of(other))
         assert sheet_of(other)["C3"].value == "Rev. B"
         assert "Rev" in other.headers["content-disposition"]
+        lower = export(client, headers_for(people, "admin"), part.id, revision="b")
+        assert sheet_of(lower)["C3"].value == "Rev. B" and "RevB" in lower.headers["content-disposition"]
 
     def test_over_the_entry_cap_is_400_never_truncated(self, client, db_session, people, customer, monkeypatch):
         rows = [row(A=n, D=1, F="X", G=f"c{n}", H=D1, I="xyz") for n in range(1, 4)]

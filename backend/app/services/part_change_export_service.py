@@ -280,7 +280,8 @@ def load_change_log_sheet(db: Session, company_id: int, part: Part, *, revision:
             )
     return ChangeLogSheet(
         drawing_number=_clean(part.drawing_number) or part.part_number,
-        revision=_clean(revision) or _clean(part.revision) or "",
+        # The filter matched case-insensitively and labels are stored upper-cased: echo the stored form.
+        revision=(_clean(revision) or "").upper() or _clean(part.revision) or "",
         lines=lines,
         entries=rows,
     )

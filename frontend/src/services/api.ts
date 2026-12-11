@@ -12,6 +12,11 @@ import type {
   MaterialPriceHistoryDetail,
 } from '../types/materialPriceHistory';
 import type { EmailRecipientsSettings } from '../types/emailRecipients';
+import type {
+  ChangeLogImportCommitRequest,
+  ChangeLogImportPreviewRequest,
+  ChangeLogImportResponse,
+} from '../types/partChangeImport';
 import type { LowStockAlert } from '../types/lowStock';
 import type { UserDepartments } from '../types/userDepartments';
 import type {
@@ -1266,9 +1271,7 @@ class ApiService {
    * returns `source_hash` + a `plan_hash` per sheet; the commit echoes both for the sheets chosen
    * (409 when the file, the initials map or the database changed since — preview again).
    */
-  async previewPartChangeLogImport(
-    request: import('../types/partChangeImport').ChangeLogImportPreviewRequest
-  ): Promise<import('../types/partChangeImport').ChangeLogImportResponse> {
+  async previewPartChangeLogImport(request: ChangeLogImportPreviewRequest): Promise<ChangeLogImportResponse> {
     const formData = new FormData();
     formData.append('file', request.file);
     formData.append('customer_id', String(request.customer_id));
@@ -1280,9 +1283,7 @@ class ApiService {
     return response.data;
   }
 
-  async commitPartChangeLogImport(
-    request: import('../types/partChangeImport').ChangeLogImportCommitRequest
-  ): Promise<import('../types/partChangeImport').ChangeLogImportResponse> {
+  async commitPartChangeLogImport(request: ChangeLogImportCommitRequest): Promise<ChangeLogImportResponse> {
     const formData = new FormData();
     formData.append('file', request.file);
     formData.append('customer_id', String(request.customer_id));
