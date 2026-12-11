@@ -379,6 +379,92 @@ class TestUnitAndBom:
         db_session.expire_all()
         assert db_session.get(Part, part.id).customer_id == (other.id if field == "customer" else customer.id)
 
+    @staticmethod
+    def _customer_flags(sheet: dict) -> list:
+        return [flag for flag in sheet["flags"] if flag["kind"] == "unit_customer_not_set"]
+
+    def test_a_customerless_unit_is_flagged_when_unit_setup_runs(self, client, db_session, people, customer):
+        """Owner decision 2026-12-11: flag it, never link it. The BOM is missing a line, so Unit Setup plans."""
+        part = Part(
+            part_number="ZZ-100-TEST-A",
+            name="Unit",
+            part_type="assembly",
+            unit_of_measure="each",
+            revision="0",
+            customer_id=None,
+            drawing_number="ZZ-100-TEST-A",
+            is_active=True,
+            company_id=1,
+        )
+        db_session.add(part)
+        db_session.commit()
+        content = build(SheetSpec(rows=[row(A=1, D=1, F="X", G="Changed", H=D1, I="xyz")]))
+        before = state(db_session)
+        sheet = only_sheet(preview(client, headers_for(people), content, customer.id))
+        assert state(db_session) == before  # preview writes nothing
+        assert sheet["status"] == "ok" and sheet["counts"]["lines_to_add"] == 1
+        (flag,) = self._customer_flags(sheet)
+        assert "has no customer" in flag["message"] and f"'{customer.name}'" in flag["message"]
+        assert "will NOT link" in flag["message"]
+        assert sheet["counts"]["flags"] == len(sheet["flags"])
+        # Unit Setup's own warning stays too: _bind_conflicts also serves the plain BOM import and
+        # the Unit Setup wizard, so it is deliberately not de-duplicated away.
+        assert any("ZZ-100-TEST-A is not linked to a customer" in w["message"] for w in sheet["warnings"])
+        import_ok(client, people, content, customer.id)
+        db_session.expire_all()
+        assert db_session.get(Part, part.id).customer_id is None
+
+    def test_a_customerless_unit_is_flagged_when_the_bom_already_has_every_line(
+        self, client, db_session, people, customer
+    ):
+        """No Unit Setup planned, so no Unit Setup warning: the flag is the only signal."""
+        content = build(SheetSpec(rows=[row(A=1, D=1, F="X")]))
+        import_ok(client, people, content, customer.id)
+        assembly = unit(db_session)
+        assembly.customer_id, assembly.customer_name = None, None
+        db_session.commit()
+        rows = [row(A=1, D=1, F="X", G="Changed later", H=D2, I="xyz")]
+        content = build(SheetSpec(rows=rows))
+        before = state(db_session)
+        sheet = only_sheet(preview(client, headers_for(people), content, customer.id))
+        assert state(db_session) == before
+        assert sheet["status"] == "ok" and sheet["counts"]["lines_to_add"] == 0
+        assert sheet["warnings"] == []
+        (flag,) = self._customer_flags(sheet)
+        assert "ZZ-100-TEST-A has no customer" in flag["message"]
+        body = import_ok(client, people, content, customer.id)
+        assert body["written"]["parts"] == 0 and body["written"]["entries"] == 1
+        assert unit(db_session).customer_id is None
+
+    def test_a_unit_with_its_customer_is_not_flagged(self, client, db_session, people, customer):
+        import_ok(client, people, build(SheetSpec(rows=[row(A=1, D=1, F="X")])), customer.id)
+        sheet = only_sheet(
+            preview(client, headers_for(people), build(SheetSpec(rows=[row(A=1, D=1, F="X")])), customer.id)
+        )
+        assert sheet["status"] == "ok" and self._customer_flags(sheet) == []
+
+    def test_a_unit_of_another_customer_is_still_refused_not_flagged(self, client, db_session, people, customer):
+        other = make_customer(db_session)
+        db_session.add(
+            Part(
+                part_number="ZZ-100-TEST-A",
+                name="Unit",
+                part_type="assembly",
+                unit_of_measure="each",
+                revision="0",
+                customer_id=other.id,
+                drawing_number="ZZ-100-TEST-A",
+                is_active=True,
+                company_id=1,
+            )
+        )
+        db_session.commit()
+        sheet = only_sheet(
+            preview(client, headers_for(people), build(SheetSpec(rows=[row(A=1, D=1, F="X")])), customer.id)
+        )
+        assert sheet["status"] == "error" and any("belongs to customer" in m for m in messages(sheet["errors"]))
+        assert self._customer_flags(sheet) == []
+
     def test_a_deleted_unit_part_must_be_restored_first(self, client, db_session, people, customer):
         import_ok(client, people, build(SheetSpec(rows=[row(A=1, D=1, F="X")])), customer.id)
         assembly = unit(db_session)

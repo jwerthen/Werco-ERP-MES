@@ -167,15 +167,21 @@ from app.models.process_sheet import WOOperationStep
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_material import AllocationSource, AllocationStatus, WorkOrderMaterialAllocation
-from app.schemas.work_order import WorkOrderDuplicateSkippedAllocation, WorkOrderDuplicateSkippedOperation
+from app.schemas.work_order import (
+    WorkOrderDuplicateNestPartChange,
+    WorkOrderDuplicateSkippedAllocation,
+    WorkOrderDuplicateSkippedOperation,
+)
 from app.schemas.work_order_plan_snapshot import (
     PlanLaserNest,
+    PlanLaserNestPart,
     PlanMaterialTie,
     PlanOperation,
     WorkOrderPlanSnapshot,
 )
 from app.services import process_sheet_service
 from app.services.audit_service import AuditService
+from app.services.laser_nest_parts_service import carry_plan_nest_parts
 
 # Both imported rather than reimplemented, so a duplicated work order can never
 # disagree with the paths that created the thing it is copying:
@@ -220,6 +226,8 @@ class DuplicateResult:
     # Which sheet families resolved to which released revisions at snapshot time — the
     # same summary shape ``create_work_order`` stamps on its own audit row.
     process_sheet_snapshot: list[dict] = field(default_factory=list)
+    # Nest parts-table links that did not carry as captured (PR 6) -- same two channels.
+    nest_part_changes: list[WorkOrderDuplicateNestPartChange] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -440,8 +448,10 @@ def build_work_order_from_plan(
         db, plan=plan, operation_map=operation_map, company_id=company_id
     )
 
+    nest_part_changes: list[WorkOrderDuplicateNestPartChange] = []
     package, nests, planned_runs_by_source_operation = _build_laser_nests(
         db,
+        nest_part_changes=nest_part_changes,
         nests=plan.laser_nests,
         package_name=plan.laser_nest_package_name,
         source_work_order_id=plan.source_work_order_id,
@@ -501,6 +511,7 @@ def build_work_order_from_plan(
         skipped_allocations=skipped,
         skipped_operations=skipped_operations,
         process_sheet_snapshot=process_sheet_snapshot,
+        nest_part_changes=nest_part_changes,
     )
 
     # Lineage on the tamper-evident chain (invariant 2). The source work order's id AND
@@ -543,6 +554,13 @@ def build_work_order_from_plan(
             # is snapshotted from the CURRENTLY-released revision, so this is how an
             # auditor sees that the duplicate's traveler may differ from the source's.
             "process_sheet_snapshot": result.process_sheet_snapshot,
+            # Nest parts-table links that landed proposed / unmatched instead of as captured
+            # (PR 6). Omitted when none, so a nest-less duplicate writes the extra_data it did.
+            **(
+                {"nest_part_changes": [entry.model_dump() for entry in result.nest_part_changes]}
+                if result.nest_part_changes
+                else {}
+            ),
             # The factor the copied plan numbers were multiplied by (1.0 = unscaled).
             "quantity_ratio": quantity_ratio,
         },
@@ -1231,6 +1249,29 @@ def _capture_laser_nests(
             thickness=nest.thickness,
             sheet_size=nest.sheet_size,
             revision=nest.revision,
+            # PR 6: the parts-table rows as they stand, re-resolved at build (owner decision Q3).
+            parts=[
+                PlanLaserNestPart(
+                    row_index=row.row_index,
+                    reference_raw=row.reference_raw,
+                    find_number=row.find_number,
+                    find_flags=list(row.find_flags or []),
+                    part_id=row.part_id,
+                    unit_part_id=row.unit_part_id,
+                    bom_item_id=row.bom_item_id,
+                    sheet_qty=row.sheet_qty,
+                    total_qty=row.total_qty,
+                    missing_qty=row.missing_qty,
+                    runs_at_parse=row.runs_at_parse,
+                    stated_qty_per_unit=row.stated_qty_per_unit,
+                    match_source=row.match_source,
+                    status=row.status,
+                    document_id=nest.document_id,
+                    confirmed_by=row.confirmed_by if row.status == "confirmed" else None,
+                    confirmed_at=row.confirmed_at if row.status == "confirmed" else None,
+                )
+                for row in nest.parts
+            ],
         )
         for nest in source_nests
     ]
@@ -1259,6 +1300,7 @@ def _copy_laser_nests(
     nests, package_name = _capture_laser_nests(db, source=source, company_id=company_id)
     return _build_laser_nests(
         db,
+        nest_part_changes=[],
         nests=nests,
         package_name=package_name,
         source_work_order_id=source.id,
@@ -1274,6 +1316,7 @@ def _copy_laser_nests(
 def _build_laser_nests(
     db: Session,
     *,
+    nest_part_changes: list[WorkOrderDuplicateNestPartChange],
     nests: list[PlanLaserNest],
     package_name: Optional[str],
     source_work_order_id: int,
@@ -1393,6 +1436,7 @@ def _build_laser_nests(
 
     # Flush so every nest has a real PK before the audit rows name it.
     db.flush()
+    plan_nest_by_new_id = {new_nest.id: plan_nest for new_nest, plan_nest in zip(new_nests, nests)}
 
     # One CREATE row per nest, in the same shape the package import writes
     # (``work_orders._run_laser_nest_import``), plus the source lineage.
@@ -1422,6 +1466,21 @@ def _build_laser_nests(
                 "document_shared_with_source": new_nest.document_id is not None,
             },
         )
+        # PR 6: the nest's parts table, re-resolved against LIVE master data (owner decision
+        # Q3), after the nest's CREATE row. A carried confirmation is required evidence.
+        plan_nest = plan_nest_by_new_id[new_nest.id]
+        if plan_nest.parts:
+            nest_part_changes.extend(
+                carry_plan_nest_parts(
+                    db,
+                    plan_nest=plan_nest,
+                    new_nest=new_nest,
+                    new_work_order=new_work_order,
+                    company_id=company_id,
+                    user_id=user_id,
+                    audit=audit,
+                )
+            )
 
     return package, new_nests, planned_runs_by_source_operation
 

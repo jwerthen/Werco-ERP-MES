@@ -100,6 +100,15 @@ class LaserNest(Base, TenantMixin, SoftDeleteMixin):
     package = relationship("LaserNestPackage", back_populates="nests")
     operation = relationship("WorkOrderOperation", back_populates="laser_nest")
     document = relationship("Document")
+    # The parts-table rows (migration 143) -- THE nest <-> part link. ORM cascade on purpose: the
+    # DB's ON DELETE CASCADE does not fire on SQLite (foreign keys are never enabled there), and a
+    # package re-import physically deletes nests through the package's own ORM cascade.
+    parts = relationship(
+        "LaserNestPart",
+        back_populates="nest",
+        cascade="all, delete-orphan",
+        order_by="LaserNestPart.row_index",
+    )
 
     @property
     def remaining_runs(self) -> float:

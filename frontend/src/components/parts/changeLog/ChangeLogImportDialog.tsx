@@ -9,8 +9,8 @@
  * The preview writes nothing. It returns a `source_hash` for the file and a `plan_hash` per sheet,
  * plus every flag a person must judge (splice siblings with the same size, sub-items not marked
  * SPLICED, cell comments — flagged only, never imported (owner decision Q4) — blank statuses,
- * drawing / revision disagreements), the skipped reminder cells and the unmapped initials. Nothing
- * is auto-fixed.
+ * drawing / revision disagreements, an existing unit with no customer that the import will not
+ * link), the skipped reminder cells and the unmapped initials. Nothing is auto-fixed.
  *
  * Initials are never inferred: each raw value is mapped to a user here, or stays legacy text on the
  * entry. The resolved users are part of the plan hash, so changing the map (or the customer) makes
@@ -56,6 +56,7 @@ export const FLAG_LABELS: Record<string, string> = {
   drawing_mismatch: 'Drawing # disagreement',
   revision_mismatch: 'Revision disagreement',
   float_item_number: 'Item # stored as a decimal',
+  unit_customer_not_set: 'Unit has no customer (not linked)',
 };
 
 const GROUP_LABELS: Record<string, string> = {

@@ -290,6 +290,24 @@ def union_skipped_allocations(
     return merged
 
 
+def union_nest_part_changes(duplicates: list[DuplicateResult]) -> list:
+    """Every nest parts-table link the batch could not carry as captured, reported ONCE.
+
+    Deduplicated by (captured nest, row): every copy builds the same stored plan against the
+    same live master data, so a change is the same change on each draft.
+    """
+    seen: set[tuple[int, int]] = set()
+    merged: list = []
+    for result in duplicates:
+        for entry in result.nest_part_changes:
+            key = (entry.source_nest_id, entry.row_index)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(entry)
+    return merged
+
+
 @dataclass
 class TemplateUseResult:
     """One use of a template: every duplicate it produced, plus which template ran it.
@@ -327,6 +345,11 @@ class TemplateUseResult:
     def skipped_allocations(self) -> list[WorkOrderDuplicateSkippedAllocation]:
         """The batch's skipped material ties, deduped — see :func:`union_skipped_allocations`."""
         return union_skipped_allocations(self.duplicates)
+
+    @property
+    def nest_part_changes(self) -> list:
+        """The batch's nest part-link changes, deduped -- see :func:`union_nest_part_changes`."""
+        return union_nest_part_changes(self.duplicates)
 
 
 # --------------------------------------------------------------------------- #

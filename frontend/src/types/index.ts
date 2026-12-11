@@ -574,6 +574,12 @@ export interface LaserNestInfo {
    * absent value as "A" (see `isRevisedNest`).
    */
   revision?: string;
+  /**
+   * The parts this nest cuts (PR 6): MATCHED lines only, controlled part number / name plus
+   * quantities. Absent on an older server, and withheld (absent or empty) when the viewer may
+   * not open the nest PDF.
+   */
+  parts?: import('./nestParts').LaserNestFloorPart[];
 }
 
 /**
@@ -810,6 +816,8 @@ export interface LaserNestPdfExtraction {
   confidence: LaserNestExtractionConfidence | null;
   source: 'ai' | 'filename';
   warning: string | null;
+  /** The new PDF's parts table, read deterministically (PR 6). Absent on an older server. */
+  parts_table?: import('./nestParts').NestPartsTablePreview | null;
 }
 
 /**
@@ -953,6 +961,11 @@ export interface LaserNestPreviewRow {
    * all rather than a machine opinion it never received.
    */
   sheet_suggestion?: SheetPartSuggestion | null;
+  /**
+   * The PDF's parts table, read from its text layer (never by AI), with the matcher's ADVISORY
+   * proposals (PR 6). Null for CNC-file rows and whenever the read was skipped.
+   */
+  parts_table?: import('./nestParts').NestPartsTablePreview | null;
 }
 
 /**
@@ -1341,6 +1354,8 @@ export interface LaserNestPackagePreview {
   suggested_row_count?: number | null;
   shortlist_row_count?: number | null;
   short_stock_row_count?: number | null;
+  /** The parts-table quantity cross-check, package-wide (advisory amber chips; PR 6). */
+  parts_quantity_warnings?: string[] | null;
 }
 
 /**
@@ -1380,6 +1395,22 @@ export interface LaserNestImportRow {
    * 1.0 server-side). Meaningless without `material_part_id`.
    */
   qty_per_run?: number | null;
+  /** The unit (assembly part) the parts-table find numbers are read against. Omit = the server's job match. */
+  unit_part_id?: number | null;
+  /** The unit count the planner typed for the quantity cross-check (advisory). Omit = no check. */
+  units?: number | null;
+  /**
+   * The planner's decisions on the PDF's parts table. Omit to skip the parts table entirely (the
+   * pre-PR-6 import); present (even empty) and the server re-reads the table and stores every row.
+   */
+  parts?: import('./nestParts').LaserNestImportPartDecision[];
+  /**
+   * PR 6d: the token from `POST /laser-nests/parts/ai-read` for this row, when its PDF has no text
+   * layer. The server reads the rows from the token (verified against this exact upload and row), runs
+   * the same matcher and stores them as proposals (`match_source = 'ai'`); a `parts` decision may not
+   * confirm one (400). Omitted for a text-layer read (byte-identical import).
+   */
+  ai_read_token?: string;
 }
 
 /**

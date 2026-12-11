@@ -272,6 +272,7 @@ class TestSeveralDrafts:
             "created_count",
             "skipped_operations",
             "skipped_material_allocations",
+            "nest_part_changes",  # PR 6: nest part links that did not carry as captured
         }
         assert body["work_order"] == body["work_orders"][0]
         assert body["created_count"] == len(body["work_orders"]) == 4
@@ -298,6 +299,7 @@ class TestSeveralDrafts:
             "created_count",
             "skipped_operations",
             "skipped_material_allocations",
+            "nest_part_changes",  # PR 6: nest part links that did not carry as captured
         }
         assert body["created_count"] == 1
         assert body["work_orders"] == [body["work_order"]]

@@ -51,13 +51,19 @@ from app.core.time_utils import ensure_utc
 from app.db.tenant_filter import tenant_query
 from app.models.document import Document, DocumentAccessLevel, DocumentType
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import NestPartRecordEvent
 from app.models.laser_nest_revision import LaserNestRevision, NestRevisionReason, NestRevisionSubject
 from app.models.user import User
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation
 from app.models.work_order_material import AllocationStatus, WorkOrderMaterialAllocation
 from app.models.work_order_template import WorkOrderTemplate
 from app.schemas.laser_nest_revision import CHANGE_NOTES_MAX_LENGTH, LaserNestReplaceValues
-from app.schemas.work_order_plan_snapshot import PlanLaserNest, PlanOperation, WorkOrderPlanSnapshot
+from app.schemas.work_order_plan_snapshot import (
+    PlanLaserNest,
+    PlanLaserNestPart,
+    PlanOperation,
+    WorkOrderPlanSnapshot,
+)
 from app.services import work_order_template_service as templates
 from app.services.audit_service import AuditService
 from app.services.document_access import (
@@ -77,6 +83,9 @@ from app.services.document_revision_service import (
     revision_labels_in_history,
     store_document_bytes,
 )
+from app.services.laser_nest_parts_matcher import resolve_unit as resolve_nest_unit
+from app.services.laser_nest_parts_service import clear_nest_parts, plan_nest_parts, write_nest_parts
+from app.services.laser_nest_parts_table import NestReportParse, read_nest_report
 from app.services.laser_nest_service import (
     assert_planned_runs_change_allowed,
     regenerated_operation_description,
@@ -588,6 +597,9 @@ def replace_work_order_nest(
     the caller may not open, and the document upload's own refusals.
     """
     reason_code, change_notes = validated_reason(reason_code, change_notes)
+    # PR 6: the new PDF's parts table, read BEFORE the nest row lock (a bounded child process;
+    # never raises -- an unreadable table is a warning and an empty row list).
+    new_parts_report = read_nest_report(upload.content)
     nest = _lock_live_nest(db, nest_id, company_id)
     operation: Optional[WorkOrderOperation] = nest.operation
     work_order: Optional[WorkOrder] = operation.work_order if operation is not None else None
@@ -644,6 +656,18 @@ def replace_work_order_nest(
     # The column names only a document that resolves (``fk_laser_nest_revisions_old_document``).
     old_document_id = published.old_document.id if published.old_document is not None else None
 
+    # PR 6: the old PDF's parts rows describe the old program. Every CONFIRMED link goes to the
+    # ledger (``replaced``, snapshotting the OLD document and revision -- hence before the nest
+    # changes below), then every row is cleared. Re-proposed from the new PDF after the change.
+    previous_unit_ids = {row.unit_part_id for row in nest.parts if row.unit_part_id is not None}
+    parts_records, parts_cleared = clear_nest_parts(
+        db,
+        nest,
+        event=NestPartRecordEvent.REPLACED,
+        company_id=company_id,
+        created_by=getattr(user, "id", None),
+    )
+
     # The nest.
     operation_before = _operation_facts(operation)
     quantity_before = float(work_order.quantity_ordered) if work_order is not None else None
@@ -652,6 +676,24 @@ def replace_work_order_nest(
     nest.document_id = new_document.id
     nest.revision = revision_label
     warnings: List[str] = []
+    parts_proposed = _repropose_nest_parts(
+        db,
+        nest=nest,
+        report=new_parts_report,
+        previous_unit_ids=previous_unit_ids,
+        company_id=company_id,
+        user_id=getattr(user, "id", None),
+    )
+    if parts_cleared:
+        confirmed_note = (
+            f" {len(parts_records)} confirmed part link(s) were kept in the nest's parts history."
+            if parts_records
+            else ""
+        )
+        warnings.append(
+            f"The parts list of laser nest {label} was read again from the new PDF: {parts_proposed} row(s) are "
+            f"proposed and need confirming.{confirmed_note}"
+        )
     if operation is not None:
         description = regenerated_operation_description(
             operation.description, old=old, new=new, cnc_file_name=nest.cnc_file_name
@@ -749,6 +791,9 @@ def replace_work_order_nest(
             "operation_status_at_replacement": operation_status,
             "runs_started_acknowledged": revision.runs_started_acknowledged,
             "tie_review_needed": tie_review_needed,
+            "parts_rows_cleared": parts_cleared,
+            "parts_confirmed_links_recorded": len(parts_records),
+            "parts_rows_proposed": parts_proposed,
         },
     )
 
@@ -765,6 +810,128 @@ def replace_work_order_nest(
         tie_review_needed=tie_review_needed,
         warnings=warnings,
     )
+
+
+def _repropose_nest_parts(
+    db: Session,
+    *,
+    nest: LaserNest,
+    report: NestReportParse,
+    previous_unit_ids: set,
+    company_id: int,
+    user_id: Optional[int],
+) -> int:
+    """Write the new PDF's parts rows as PROPOSALS (never confirmed). Returns the row count.
+
+    The unit is the one the cleared rows named when that was a single live part, else the job
+    prefix. Nothing is confirmed here: a replacement is a new program, and only a person
+    confirms what it cuts.
+    """
+    if not report.rows:
+        return 0
+    unit_part_id = None
+    if len(previous_unit_ids) == 1:
+        candidate = next(iter(previous_unit_ids))
+        if resolve_nest_unit(db, company_id, candidate) is not None:
+            unit_part_id = candidate
+    plan = plan_nest_parts(
+        db,
+        company_id=company_id,
+        parse=report,
+        unit_part_id=unit_part_id,
+        decisions=[],
+        units=None,
+        label=nest.cnc_number or nest.nest_name or f"#{nest.id}",
+    )
+    rows = write_nest_parts(db, nest=nest, planned=plan.rows, runs=plan.runs, company_id=company_id, user_id=user_id)
+    # write_nest_parts adds by FK; drop the in-session ``nest.parts`` (emptied by the clear) so the
+    # next read in this request loads the new rows.
+    db.expire(nest, ["parts"])
+    return len(rows)
+
+
+def _template_nest_parts_for_new_pdf(
+    db: Session,
+    *,
+    target: PlanLaserNest,
+    report: Optional[NestReportParse],
+    applied: Optional[LaserNestRevision],
+    new_document_id: Optional[int],
+    company_id: int,
+) -> List[PlanLaserNestPart]:
+    """The parts rows a template nest carries after its PDF changes. Never confirmed.
+
+    An upload is read here (``report``); an applied work-order replacement copies the live
+    nest's rows when that nest still carries the applied PDF (confirmations demoted to
+    proposals), else carries none.
+    """
+    if report is not None:
+        if not report.rows:
+            return []
+        unit_ids = {row.unit_part_id for row in target.parts if row.unit_part_id is not None}
+        unit_part_id = None
+        if len(unit_ids) == 1:
+            candidate = next(iter(unit_ids))
+            if resolve_nest_unit(db, company_id, candidate) is not None:
+                unit_part_id = candidate
+        plan = plan_nest_parts(
+            db,
+            company_id=company_id,
+            parse=report,
+            unit_part_id=unit_part_id,
+            decisions=[],
+            units=None,
+            label=target.cnc_number or target.nest_name or f"#{target.source_nest_id}",
+        )
+        return [
+            PlanLaserNestPart(
+                row_index=item.row.row_index,
+                reference_raw=item.row.reference_raw,
+                find_number=item.row.find_number,
+                find_flags=list(dict.fromkeys(item.flags)),
+                part_id=item.part_id,
+                unit_part_id=item.unit_part_id,
+                bom_item_id=item.bom_item_id,
+                sheet_qty=item.row.sheet_qty,
+                total_qty=item.row.total_qty,
+                missing_qty=item.row.missing_qty,
+                runs_at_parse=plan.runs,
+                stated_qty_per_unit=item.row.stated_qty_per_unit,
+                match_source=item.match_source,
+                status=item.status,
+                document_id=new_document_id,
+            )
+            for item in plan.rows
+        ]
+    if applied is None or applied.laser_nest_id is None:
+        return []
+    live = (
+        tenant_query(db, LaserNest, company_id)
+        .filter(LaserNest.id == applied.laser_nest_id, LaserNest.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if live is None or live.document_id is None or live.document_id != new_document_id:
+        return []
+    return [
+        PlanLaserNestPart(
+            row_index=row.row_index,
+            reference_raw=row.reference_raw,
+            find_number=row.find_number,
+            find_flags=list(row.find_flags or []),
+            part_id=row.part_id,
+            unit_part_id=row.unit_part_id,
+            bom_item_id=row.bom_item_id,
+            sheet_qty=row.sheet_qty,
+            total_qty=row.total_qty,
+            missing_qty=row.missing_qty,
+            runs_at_parse=row.runs_at_parse,
+            stated_qty_per_unit=row.stated_qty_per_unit,
+            match_source=row.match_source,
+            status="proposed" if row.status == "confirmed" else row.status,
+            document_id=new_document_id,
+        )
+        for row in live.parts
+    ]
 
 
 def matching_templates_for(
@@ -923,6 +1090,8 @@ def replace_template_nest(
     never both, never neither (422). ``values`` overrides either. A pre-136 template's plan is
     captured first (``ensure_plan_snapshot``, its own required audit row).
     """
+    # PR 6: an uploaded PDF's parts table, read before the template row lock (bounded child).
+    upload_parts_report = read_nest_report(upload.content) if upload is not None else None
     template = templates.lock_live_template_or_404(db, template_id, company_id)
     if expected_plan_captured_at is not None and template.plan_captured_at is not None:
         if ensure_utc(template.plan_captured_at) != ensure_utc(expected_plan_captured_at):
@@ -1027,7 +1196,21 @@ def replace_template_nest(
     if not _changed(old, new) and new_document_id == target.document_id:
         raise HTTPException(status_code=409, detail=TEMPLATE_NOTHING_TO_CHANGE_DETAIL)
 
-    revised_nest = target.model_copy(update={**new, "document_id": new_document_id, "revision": revision_label})
+    # PR 6: the captured parts rows describe the captured PDF. A new PDF clears them and
+    # re-proposes from that PDF -- never confirmed (only a person confirms, on a work order).
+    revised_parts = target.parts
+    if new_document_id != target.document_id:
+        revised_parts = _template_nest_parts_for_new_pdf(
+            db,
+            target=target,
+            report=upload_parts_report,
+            applied=applied,
+            new_document_id=new_document_id,
+            company_id=company_id,
+        )
+    revised_nest = target.model_copy(
+        update={**new, "document_id": new_document_id, "revision": revision_label, "parts": revised_parts}
+    )
     side_effects: Dict[str, Any] = {}
     revised_operations: List[PlanOperation] = []
     for operation in plan.operations:
@@ -1052,6 +1235,11 @@ def replace_template_nest(
     templates.store_revised_plan(template, revised_plan, written_at=datetime.utcnow())
 
     warnings: List[str] = []
+    if target.parts and revised_parts is not target.parts:
+        warnings.append(
+            f"The parts list of nest {label} was read again from the new PDF: {len(revised_parts)} row(s), none "
+            "confirmed. They are confirmed on the work orders this template makes."
+        )
     descriptor_changed = any(old[name] != new[name] for name in DESCRIPTOR_FIELDS)
     tie_review_needed = descriptor_changed and any(
         tie.work_order_operation_id == target.source_operation_id for tie in plan.material_ties

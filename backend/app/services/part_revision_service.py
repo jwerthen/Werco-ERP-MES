@@ -125,7 +125,8 @@ def hard_delete_history_refusal(db: Session, company_id: int, part_id: int, noun
 
     The part change log (migration 142) is the same kind of record: ``part_change_entries.part_id``
     and ``component_part_id`` are plain FKs with no ``ON DELETE``, so a part an entry names -- as its
-    part or as the changed component -- is refused here too.
+    part or as the changed component -- is refused here too. So is a part a laser nest parts-table
+    row or its ledger names (migration 143; :func:`laser_nest_part_reference_counts`).
     """
     from app.services.part_change_service import part_reference_count
 
@@ -143,7 +144,44 @@ def hard_delete_history_refusal(db: Session, company_id: int, part_id: int, noun
             f"Cannot hard delete: {entries} part change-log {named} this {noun.lower()}. The change log is a "
             "permanent record, so the record must stay; soft delete it instead."
         )
+    links, records = laser_nest_part_reference_counts(db, company_id, part_id)
+    if records:
+        named = "entry names" if records == 1 else "entries name"
+        return (
+            f"Cannot hard delete: {records} laser nest part ledger {named} this {noun.lower()}. That ledger "
+            "is a permanent traceability record, so the record must stay; soft delete it instead."
+        )
+    if links:
+        rows = "row names" if links == 1 else "rows name"
+        return (
+            f"Cannot hard delete: {links} laser nest parts-table {rows} this {noun.lower()}. Soft delete it "
+            "instead, so the nests that cut it keep saying so."
+        )
     return None
+
+
+def laser_nest_part_reference_counts(db: Session, company_id: int, part_id: int) -> Tuple[int, int]:
+    """``(live parts-table rows, ledger rows)`` naming ``part_id`` as the cut part or the unit.
+
+    ``laser_nest_parts`` and the append-only ``laser_nest_part_records`` (migration 143) carry
+    ``part_id`` / ``unit_part_id`` as plain FKs with no ``ON DELETE``, so a physical part delete
+    would fail at flush on Postgres (a 500) and orphan the rows on SQLite. Active company only.
+    """
+    from sqlalchemy import or_
+
+    from app.models.laser_nest_part import LaserNestPart, LaserNestPartRecord
+
+    links = (
+        tenant_query(db, LaserNestPart, company_id)
+        .filter(or_(LaserNestPart.part_id == part_id, LaserNestPart.unit_part_id == part_id))
+        .count()
+    )
+    records = (
+        tenant_query(db, LaserNestPartRecord, company_id)
+        .filter(or_(LaserNestPartRecord.part_id == part_id, LaserNestPartRecord.unit_part_id == part_id))
+        .count()
+    )
+    return links, records
 
 
 def _history_labels(db: Session, company_id: int, part_id: int) -> List[str]:

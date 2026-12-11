@@ -250,7 +250,8 @@ Like `WorkOrderDuplicateRequest` and unlike `WorkOrderCreate`, the field carries
   ],
   "skipped_material_allocations": [
     {"source_allocation_id": 44, "part_id": 91, "source_work_order_operation_id": 812, "reason": "part_not_available"}
-  ]
+  ],
+  "nest_part_changes": []
 }
 ```
 
@@ -261,6 +262,8 @@ Keeping the singular half is not tidiness, and subclassing rather than replacing
 **Both lists empty is the "clean copy" signal. A non-empty list is not an error** — the work order was created and is a valid draft — **but the draft is missing something the captured plan had, and the planner has to be told.** For a material tie, spell the consequence out: a skipped tie means the new job carries **no demand** for that material, so **no shortage is ever raised**, the work runs, the sheet is physically consumed, and **stock is never deducted** — until an inventory count disagrees, months later, with nothing in the record explaining why. That is strictly worse than a loud failure, and it is why the skip is surfaced in two channels (the response *and* the template's `USE_TEMPLATE` audit row, from one `model_dump()` of the same objects) rather than logged.
 
 The reason vocabulary is the duplicate service's, unchanged: operations `laser_nest_deleted`; ties `part_not_available`, `part_not_tieable`, `operation_not_copied`, `nest_runs_unavailable`. See `docs/API.md` → Work Orders → "Duplicating a work order" for what each one means. **Treat the list as open** — render an unrecognized value verbatim rather than dropping the row.
+
+**Nest part links (migration `143`).** A captured nest carries its parts-table rows — which unit BOM line each row of the nest PDF cuts — as plan (`PlanLaserNest.parts`; a plan stored before `143` reads as no rows). At build every row is re-resolved on the unit's **live** BOM: a captured **confirmed** link lands confirmed only when the new nest carries the same PDF the row was read from **and** its find number still resolves exactly and uniquely to the same component (owner decision Q3, 2026-12-10); otherwise it lands `proposed`, and a captured part that is no longer live lands `unmatched`. A standing API token's build never confirms, nor does a builder who may not open the nest's PDF. Each such row is reported in `nest_part_changes` (deduped across a batch by source nest and row) with an open `reason` — `pdf_changed`, `bom_changed`, `unit_not_available`, `part_not_available`, `api_token`, `pdf_not_visible`. A carried confirmation is re-stamped as the builder's; the captured confirmer stays on its audit row (`extra_data.carried_confirmations`). A template nest replacement re-reads the new PDF's rows as proposals only. See `docs/API.md` → Laser Nests → "Nest parts table".
 
 ## What a template deliberately does NOT carry
 
