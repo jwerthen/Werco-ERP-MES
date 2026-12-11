@@ -46,6 +46,20 @@ the route maps the same way when two requests race past the lookup.
 event; no audit) followed by :func:`log_entry_recorded` (the required audit row), so a composite
 verb (PR 4c's BOM-row change + component bump) can order its own locks between the two.
 
+Floor suggestions from the kiosk (PR 5a)
+----------------------------------------
+:func:`record_floor_suggestion` is the door ``POST /shop-floor/operations/{operation_id}/change-suggestions``
+calls: the single-operator ``/kiosk`` session AND the crew station's 5-minute badge token, which
+:func:`assert_person_writer` refuses and whose path fence keeps it off ``/part-change-log``. Its gate
+is the narrower :func:`assert_floor_person` (an API token 403 ``API_TOKEN_PART_CHANGE``; any scope
+other than none or ``kiosk`` 403) and it creates ONLY a ``floor_suggestion``, ``source='kiosk'``,
+through the same insert, ``recorded`` event and required audit row as :func:`record_entry`. The
+client sends the text; every link is derived here from the operation (work order, unit, part,
+component, active laser nest, and the BOM line only when exactly one line of the work order part's
+BOM carries the operation's component -- never a guess). A part-less work order (a standalone laser
+job) falls back to the operation's component part, else 409 :data:`FLOOR_NO_PART_DETAIL` (owner
+ruling Q3). It never touches the operation's status or any labor record.
+
 Workbook import (PR 4d)
 -----------------------
 :func:`record_imported_entry` is the import's writer (``source='import'``, the sheet's author --
@@ -66,7 +80,12 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.core.credentials import API_TOKEN_PART_CHANGE, is_api_token_credential, is_interactive_person
+from app.core.credentials import (
+    API_TOKEN_PART_CHANGE,
+    KIOSK_TOKEN_SCOPE,
+    is_api_token_credential,
+    is_interactive_person,
+)
 from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
 from app.models.bom import BOM, BOMItem, BOMSourcing
@@ -90,6 +109,7 @@ from app.models.part_change import (
     SCOPE_THIS_UNIT_ONLY,
     SOURCE_APP,
     SOURCE_IMPORT,
+    SOURCE_KIOSK,
     STATUS_APPROVED,
     STATUS_IMPLEMENTED,
     STATUS_NEEDS_RECONFIRMATION,
@@ -116,6 +136,7 @@ from app.schemas.part_change import (
     PartChangeEntryResponse,
     PartChangeEntryUpdate,
     PartChangeEventResponse,
+    PartChangeFloorSuggestionCreate,
     PartChangeImplementedRequest,
     PartChangeNestWorkOrder,
     PartChangeRespondRequest,
@@ -128,6 +149,7 @@ from app.services.audit_service import AuditService
 from app.services.company_time import company_today, company_window
 from app.services.document_access import visible_document_ids, visible_document_or_404
 from app.services.engineering_access import can_engineer
+from app.services.laser_nest_service import active_laser_nest
 from app.services.part_revision_service import (
     RevisionBump,
     apply_part_revision_bump,
@@ -148,6 +170,10 @@ BADGE_ONLY_DETAIL = "Sign in with your PIN or password to do this."
 REQUEST_KEY_CONFLICT_DETAIL = "This request key was already used for a different submission. Refresh the change log."
 FINISHED_BEFORE_DETAIL = "This work order finished before the change was recorded."
 REQUEST_KEY_LOCK_NAMESPACE = "part_change_request_key"
+OPERATION_NOT_FOUND = "Operation not found"
+FLOOR_NO_PART_DETAIL = (
+    "This job has no part to suggest a change against, so the suggestion was not saved. Tell a supervisor."
+)
 BOM_CHANGE_SELF_DETAIL = (
     "This BOM line's component is the part itself. Record a change to the part on its Change Log tab, and change "
     "its revision on the Revisions tab."
@@ -203,6 +229,21 @@ def assert_person_writer(user: Any) -> None:
     if is_api_token_credential(user):
         raise HTTPException(status_code=403, detail=API_TOKEN_PART_CHANGE)
     if not is_interactive_person(user):
+        raise HTTPException(status_code=403, detail=INSUFFICIENT)
+
+
+def assert_floor_person(user: Any) -> None:
+    """The floor-suggestion door's gate: a person at the kiosk, never a machine credential.
+
+    Refuses an API token (its own text) and any scoped credential other than the crew station's
+    badge token (``scope="kiosk"``, a PERSON at the kiosk per ``app.core.credentials``), before
+    anything is read. A scope-less session (the single-operator ``/kiosk``, or the office) passes,
+    badge-only included: a badge alone may raise a floor suggestion (owner ruling Q1). Deliberately
+    NOT :func:`assert_person_writer`, which keeps refusing a badge token on every other verb.
+    """
+    if is_api_token_credential(user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_PART_CHANGE)
+    if getattr(user, "_token_scope", None) not in (None, KIOSK_TOKEN_SCOPE):
         raise HTTPException(status_code=403, detail=INSUFFICIENT)
 
 
@@ -738,6 +779,7 @@ def _insert_entry(
     *,
     company_id: int,
     component_part_revision_id: Optional[int] = None,
+    source: str = SOURCE_APP,
 ) -> PartChangeEntry:
     """Add the entry and its ``recorded`` event, flushing both. The component revision is read NOW."""
     now = datetime.utcnow()
@@ -752,7 +794,7 @@ def _insert_entry(
         component_part_revision_id=component_part_revision_id,
         author_id=user.id,
         author_name=user.full_name,
-        source=SOURCE_APP,
+        source=source,
         request_key=payload.request_key,
         created_by=user.id,
         created_at=now,
@@ -835,6 +877,177 @@ def record_entry(
 ) -> PartChangeEntry:
     """Record an engineering change or raise a floor suggestion. Gate by ``kind`` (module docstring)."""
     return record_entry_result(db, payload, user, company_id=company_id, audit=audit).entry
+
+
+# --------------------------------------------------------------------------- floor suggestions (PR 5a)
+
+
+def _floor_operation_or_404(db: Session, company_id: int, operation_id: int) -> WorkOrderOperation:
+    """The active company's operation on a live work order (404 otherwise -- another company's included)."""
+    operation = (
+        tenant_query(db, WorkOrderOperation, company_id)
+        .join(WorkOrder, WorkOrder.id == WorkOrderOperation.work_order_id)
+        .filter(
+            WorkOrderOperation.id == operation_id,
+            WorkOrder.company_id == company_id,
+            WorkOrder.is_deleted == False,  # noqa: E712
+        )
+        .first()
+    )
+    if operation is None or operation.work_order is None:
+        raise HTTPException(status_code=404, detail=OPERATION_NOT_FOUND)
+    return operation
+
+
+def _live_part_id(db: Session, company_id: int, part_id: Optional[int]) -> Optional[int]:
+    if part_id is None:
+        return None
+    found = (
+        tenant_query(db, Part, company_id)
+        .filter(Part.id == part_id, Part.is_deleted == False)  # noqa: E712
+        .with_entities(Part.id)
+        .scalar()
+    )
+    return found
+
+
+def single_bom_line_id(db: Session, company_id: int, part_id: int, component_part_id: int) -> Optional[int]:
+    """The one line of ``part_id``'s live BOM whose component is ``component_part_id``, or None.
+
+    None when no line matches AND when more than one does: the find number is never guessed.
+    An obsolete or deactivated BOM is not "live": its find numbers may be stale, and this link is
+    derived for the operator rather than chosen by them, so it is left unlinked instead.
+    """
+    ids = [
+        row[0]
+        for row in tenant_query(db, BOMItem, company_id)
+        .join(BOM, BOM.id == BOMItem.bom_id)
+        .filter(
+            BOM.company_id == company_id,
+            BOM.part_id == part_id,
+            BOM.is_deleted == False,  # noqa: E712
+            or_(BOM.is_active.is_(None), BOM.is_active == True),  # noqa: E712
+            or_(BOM.status.is_(None), BOM.status != "obsolete"),
+            BOMItem.component_part_id == component_part_id,
+        )
+        .with_entities(BOMItem.id)
+        .limit(2)
+        .all()
+    ]
+    return ids[0] if len(ids) == 1 else None
+
+
+def floor_suggestion_create(
+    db: Session, company_id: int, operation: WorkOrderOperation, payload: PartChangeFloorSuggestionCreate
+) -> PartChangeEntryCreate:
+    """The ``floor_suggestion`` create the operation implies: the client's text, the server's links.
+
+    The part is the work order's (the unit part); on a part-less work order (a standalone laser
+    job) the operation's component part (owner ruling Q3), else 409 :data:`FLOOR_NO_PART_DETAIL`.
+    The component is linked when it is a live part other than the entry's part; the BOM line (and
+    with it the find number) only when exactly one line of the work order part's BOM carries that
+    component; the nest when the operation has a live one. The unit comes from the work order.
+    """
+    work_order: WorkOrder = operation.work_order
+    part_id: Optional[int]
+    if work_order.part_id is not None:
+        part_id = _live_part_or_404(db, company_id, work_order.part_id).id
+    else:
+        part_id = _live_part_id(db, company_id, operation.component_part_id)
+        if part_id is None:
+            raise HTTPException(status_code=409, detail=FLOOR_NO_PART_DETAIL)
+    links: Dict[str, Any] = {"work_order_id": work_order.id}
+    component_id = _live_part_id(db, company_id, operation.component_part_id)
+    if component_id is not None and component_id != part_id:
+        links["component_part_id"] = component_id
+        if work_order.part_id == part_id:
+            bom_item_id = single_bom_line_id(db, company_id, part_id, component_id)
+            if bom_item_id is not None:
+                links["bom_item_id"] = bom_item_id
+    nest = active_laser_nest(operation)
+    if nest is not None:
+        links["laser_nest_id"] = nest.id
+    if payload.title is not None:
+        links["title"] = payload.title
+    if payload.request_key is not None:
+        links["request_key"] = payload.request_key
+    return PartChangeEntryCreate(kind=KIND_FLOOR_SUGGESTION, part_id=part_id, description=payload.description, **links)
+
+
+def replayed_floor_suggestion(
+    db: Session, company_id: int, user: Any, operation_id: int, payload: PartChangeFloorSuggestionCreate
+) -> Optional[PartChangeEntry]:
+    """The suggestion ``payload.request_key`` already created for ``user`` from this operation's job, or None.
+
+    409 when the key belongs to anyone else's entry, to an entry that is not a kiosk floor
+    suggestion, to one raised on another work order, or when the text differs from what the
+    ``recorded`` event captured. Compared on the text and the work order only -- never on the
+    links the server derives, which may have moved since (a nest replaced, a BOM line added).
+    """
+    if not payload.request_key:
+        return None
+    existing = _by_request_key(db, company_id, payload.request_key)
+    if existing is None:
+        return None
+    operation = _floor_operation_or_404(db, company_id, operation_id)
+    event = (
+        tenant_query(db, PartChangeEvent, company_id)
+        .filter(PartChangeEvent.entry_id == existing.id, PartChangeEvent.kind == EVENT_RECORDED)
+        .order_by(PartChangeEvent.id)
+        .first()
+    )
+    recorded: Dict[str, Any] = event.changes if event is not None and isinstance(event.changes, dict) else {}
+    if (
+        existing.author_id != user.id
+        or existing.kind != KIND_FLOOR_SUGGESTION
+        or existing.source != SOURCE_KIOSK
+        or recorded.get("work_order_id") != operation.work_order_id
+        or recorded.get("description") != _clean(payload.description)
+        or recorded.get("title") != _clean(payload.title)
+    ):
+        raise HTTPException(status_code=409, detail=REQUEST_KEY_CONFLICT_DETAIL)
+    return existing
+
+
+def record_floor_suggestion(
+    db: Session,
+    operation_id: int,
+    payload: PartChangeFloorSuggestionCreate,
+    user: Any,
+    *,
+    company_id: int,
+    audit: AuditService,
+) -> RecordResult:
+    """Raise a floor suggestion from the kiosk against the job an operation belongs to.
+
+    Gate (:func:`assert_floor_person`), then -- under the request-key lock -- a same-actor replay
+    returns the earlier entry with nothing written; otherwise the links are derived from the
+    operation, the entry (``source='kiosk'``) and its ``recorded`` event are written, and the
+    REQUIRED audit row follows (``extra_data`` names the channel and the operation; ``AuditService``
+    folds in the session's ``auth_methods``). Reads the operation but never writes it, its work
+    order or any labor record. Nothing here commits.
+    """
+    assert_floor_person(user)
+    if payload.request_key:
+        acquire_generator_lock(db, f"{REQUEST_KEY_LOCK_NAMESPACE}:{payload.request_key}", company_id)
+        existing = replayed_floor_suggestion(db, company_id, user, operation_id, payload)
+        if existing is not None:
+            return RecordResult(existing, False)
+    operation = _floor_operation_or_404(db, company_id, operation_id)
+    create = floor_suggestion_create(db, company_id, operation, payload)
+    prepared = _prepare_entry(db, create, user, company_id=company_id)
+    entry = _insert_entry(db, create, user, prepared, company_id=company_id, source=SOURCE_KIOSK)
+    log_entry_recorded(
+        db,
+        audit,
+        entry,
+        extra={
+            "channel": SOURCE_KIOSK,
+            "operation_id": operation.id,
+            "credential_scope": getattr(user, "_token_scope", None) or "session",
+        },
+    )
+    return RecordResult(entry, True)
 
 
 # --------------------------------------------------------------------------- workbook import (PR 4d)

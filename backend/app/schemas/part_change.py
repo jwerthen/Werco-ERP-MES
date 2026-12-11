@@ -64,6 +64,27 @@ class PartChangeEntryCreate(_Links):
     )
 
 
+class PartChangeFloorSuggestionCreate(_Body):
+    """Body of ``POST /shop-floor/operations/{operation_id}/change-suggestions`` (PR 5a).
+
+    Only the person's words: the part, work order, unit, component, BOM line and laser nest are all
+    derived on the server from the operation, never sent.
+    """
+
+    description: str = Field(..., min_length=1, max_length=TEXT_MAX_LENGTH, description="What should change, and why")
+    title: Optional[str] = Field(None, max_length=TITLE_MAX_LENGTH)
+    request_key: Optional[str] = Field(
+        None,
+        min_length=8,
+        max_length=80,
+        pattern=REQUEST_KEY_PATTERN,
+        description=(
+            "Optional idempotency key (8-80 of A-Z a-z 0-9 _ -). Re-sending the same key from the same job returns "
+            "the suggestion it created (200) instead of a second one; a key another person used is 409."
+        ),
+    )
+
+
 class PartBomChangeBump(_Body):
     """The optional component bump of ``POST /parts/{part_id}/change-log``.
 

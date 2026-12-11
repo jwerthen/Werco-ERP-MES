@@ -271,6 +271,15 @@ PART_CHANGE_IMPORT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And the kiosk's floor-suggestion door (PR 5a): a suggestion is a person's own words, raised at the
+# kiosk by the person signed in or by the badge just scanned. The route refuses every API token
+# (``API_TOKEN_PART_CHANGE``), and the exclusion closes the door a person's own JWT would leave open.
+PART_CHANGE_FLOOR_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -331,6 +340,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | LASER_NEST_REPLACE_OPERATIONS
     | PART_CHANGE_JUDGMENT_OPERATIONS
     | PART_CHANGE_IMPORT_OPERATIONS
+    | PART_CHANGE_FLOOR_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

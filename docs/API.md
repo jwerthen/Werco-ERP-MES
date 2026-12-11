@@ -5755,7 +5755,7 @@ environment variable or deployment configuration change is needed.
 > | `kind` | Starts | Statuses |
 > |---|---|---|
 > | `engineering_change` — a recorded change ("cut 1 in off the DXF") | `recorded` | `recorded`, `verified`, `superseded`, `withdrawn`, `needs_reconfirmation` (reserved for a new customer revision; no verb sets it yet) |
-> | `floor_suggestion` — raised by anyone from the part page | `open` | `open`, `under_review`, `approved`, `rejected`, `implemented` |
+> | `floor_suggestion` — raised by anyone from the part page or a kiosk | `open` | `open`, `under_review`, `approved`, `rejected`, `implemented` |
 >
 > The kind × status pairing, `implemented` needing `implemented_by_entry_id`, `this_unit_only` needing
 > `unit_number`, `verified` needing a verifier and a work order or unit (except for imported legacy
@@ -5800,8 +5800,8 @@ environment variable or deployment configuration change is needed.
 > append-only `part_revisions` row the change produced (a plain FK; set only by `POST
 > /parts/{part_id}/change-log` when it bumps the component, so null on every other entry, and cleared
 > when an edit changes the component). `source` is `app`, `import` (the workbook importer, PR 4d) or `kiosk` (a floor suggestion
-> raised from a kiosk screen, PR 5a; no shipped verb writes it yet, and the detail view reads it as
-> "from the kiosk"). None of these can be sent: the request bodies forbid unknown fields (**422**).
+> raised from a kiosk screen through `POST /shop-floor/operations/{operation_id}/change-suggestions`,
+> PR 5a, [below](#part-change-log-kiosk); the detail view reads it as "from the kiosk"). None of these can be sent: the request bodies forbid unknown fields (**422**).
 >
 > **Idempotent create (`request_key`).** `POST /part-change-log` takes an optional `request_key`, 8–80
 > characters of `A-Z a-z 0-9 _ -` (anything else **422**; the length is also a database CHECK). Under a
@@ -5864,7 +5864,9 @@ environment variable or deployment configuration change is needed.
 > not withdrawn (**409**). Implemented applies to an `open`, `under_review` or `approved` suggestion.
 >
 > **Every write**: refuses any API token **403** (`API_TOKEN_PART_CHANGE`) and any non-person
-> credential (a crew-station badge or station token, **403**) before reading anything. A **badge-only
+> credential (a crew-station badge or station token, **403**) before reading anything — except the
+> kiosk door, `POST /shop-floor/operations/{operation_id}/change-suggestions`, which takes a crew-station
+> badge token too ([below](#part-change-log-kiosk)). A **badge-only
 > session** — a person signed in with a badge / employee ID and no PIN, i.e. a session whose `amr` is
 > exactly `["badge"]` (see [Badge sign-on and the floor PIN](#badge-sign-on-and-the-floor-pin-as9100d-852))
 > — may raise a **floor suggestion** and nothing else: recording an engineering change, edit, respond,
@@ -5877,7 +5879,8 @@ environment variable or deployment configuration change is needed.
 > linked record is a separate **409**, *"…a linked record changed at the same time. Try again."*); writes one event and one required audit row
 > (`resource_type="part_change_entry"`, `resource_identifier` the `CL-` label, `extra_data.event`
 > `part_change_<event kind>`) in the same transaction, **503** and nothing saved when the audit row
-> cannot be written. None of the eight writes (the seven above plus `POST /parts/{part_id}/change-log`) is an MCP tool; the four reads are
+> cannot be written. None of the nine writes (the seven above, `POST /parts/{part_id}/change-log` and
+> the kiosk door) is an MCP tool; the four reads are
 > (`list_part_change_log`, `list_change_log`, `get_change_log_entry`, `list_work_order_unverified_changes`), under the `Part Change Log` tag,
 > and none is on the AI-external allowlist, since entry text carries dimensions. The PR 4d sheet export
 > is a tool too (`export_part_change_log`); the two workbook-import routes are not (below). See
@@ -5894,7 +5897,61 @@ environment variable or deployment configuration change is needed.
 > verified, and the tab badge shows their sum. Buttons follow the server's gates
 > (`frontend/src/utils/recordWriteAccess.ts`); every verb waits for the server's answer (no optimistic
 > UI). The tab also carries **Export sheet** and **Import workbook** (PR 4d, below); each line of the
-> BOM tab carries **Record change** (PR 4c, below).
+> BOM tab carries **Record change** (PR 4c, below). Both kiosks carry **SUGGEST** on the running job
+> (PR 5a, below).
+
+<a id="part-change-log-kiosk"></a>
+> **Suggesting from the kiosk (`POST /shop-floor/operations/{operation_id}/change-suggestions`, Unit
+> Change Log PR 5a; no migration).** The kiosk's door into the change log. It sits under
+> `/shop-floor` so the crew station's 5-minute badge token, whose path fence keeps it off
+> `/part-change-log`, can reach it; the single-operator `/kiosk` session uses it too. The writer is
+> `part_change_service.record_floor_suggestion`, through the same insert, `recorded` event and
+> required audit row as `POST /part-change-log`.
+>
+> - **Who.** Its own gate, `assert_floor_person`: any API token **403** `API_TOKEN_PART_CHANGE`, and
+>   any scoped credential other than a crew-station badge token (`scope="kiosk"`) **403**
+>   `Insufficient permissions`, both before anything is read. A scope-less session passes whatever its
+>   role, a **badge-only** one included (a badge alone may raise a suggestion); a crew-station badge
+>   token passes whatever its badge holder's role, and the badge holder is the author and the audit
+>   actor. The station token itself is **401**, as on every route outside its four. Every other
+>   change-log write keeps `assert_person_writer` and still refuses a badge token: a badge minted at the
+>   crew station can suggest, never respond, verify, withdraw or supersede. Not an MCP tool
+>   (`catalog.PART_CHANGE_FLOOR_OPERATIONS`, part of `EXCLUDED_OPERATIONS`).
+> - **Body**: `{description, title?, request_key?}` — `description` 1+ characters (the change log's
+>   text cap), `title` up to the title cap, `request_key` 8–80 of `A-Z a-z 0-9 _ -`. Every other field
+>   (a part, link, `kind`, `source`, `status`) is **422**.
+> - **Links are derived, never sent.** The operation must be the active company's, on a live work
+>   order (**404** otherwise). The entry's **part** is the work order's part; on a work order with no
+>   part (a standalone laser job) it is the operation's **component** part, and with neither (or a
+>   deleted component) the answer is **409** *"This job has no part to suggest a change against, so the
+>   suggestion was not saved. Tell a supervisor."* (owner ruling Q3). A work order whose part is
+>   soft-deleted is **404**. `work_order_id` and the work order's **unit** are always linked. The
+>   operation's component is linked when it is a live part other than the entry's part. The **BOM
+>   line** (and with it the find number) is linked only when the entry's part is the work order's
+>   part and **exactly one** line of that part's live BOM carries the component (a deleted, obsolete
+>   or deactivated BOM does not count); with none, or two or more, it is left blank rather than
+>   guessed. The operation's active **laser nest** is linked when
+>   it has one. Entry: `kind: floor_suggestion`, `source: kiosk`, status `open`, `occurred_on` the
+>   company's today.
+> - **Nothing on the floor moves.** Unlike HOLD, the operation's status, its work order and every
+>   labor record are left exactly as they were. No operational event or notification is emitted
+>   (notifications are later work, PR 5c).
+> - **Retry (`request_key`).** Shares the change log's company-wide key space and advisory lock. A
+>   re-send by the **same person** from the **same work order** with the same `description` and
+>   `title` (as the `recorded` event captured them, after trimming) answers **200** with the entry as
+>   it stands now and writes nothing; the server-derived links are not compared, since they may have
+>   moved (a nest replaced, a BOM line added). A key that belongs to someone else's entry, to an
+>   entry that is not a kiosk floor suggestion, to one raised on another work order, or re-sent with
+>   different words is **409** (the request-key text above). Two sends racing past the lookup are
+>   caught by the partial unique index and answered the same way. An API token re-sending a person's
+>   key is **403**, never the replay.
+> - **Audit.** One required `part_change_entry` create row (**503**, nothing saved, when it cannot be
+>   written) carrying `extra_data.channel: "kiosk"`, `operation_id`, `credential_scope` (`kiosk` for a
+>   crew badge token, `session` otherwise), `request_key` when sent, and the session's
+>   `auth_methods`.
+> - **In the app**: a **SUGGEST** button beside HOLD on the single-operator kiosk's running-job panel
+>   and on the crew station's job screen; see `docs/KIOSK.md`. The office reads and answers the
+>   suggestion on the part's Change Log tab as usual.
 
 <a id="part-change-floor-badge"></a>
 > **Changed — verify on floor and work-order reads (Unit Change Log PR 5b; no migration; owner
@@ -8339,6 +8396,7 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 | POST | `/shop-floor/operations/{id}/reduce-production` | Correct (walk back) good-count an operator OVER-reported on their **own unapproved** labor (open clock-in first, then their own earlier unapproved sessions), **before** the operation/WO is complete — a miscount fix, **not** scrap (see note + schema below). A standing API token is **403** (a crew badge is a person and may) | Yes |
 | POST | `/shop-floor/operations/{id}/complete` | **Close** an operation at the good count the floor already recorded — there is no partial branch, so a **200** always means COMPLETE. Viewer / Shipping get **403** `Insufficient permissions` before the operation is read or the body validated (owner decision P0.4, 2026-11-13). Refused **409**, writing nothing, while recorded good + scrap leave any received unit unaccounted (declare the lost pieces with `quantity_scrapped` + a reason, or leave it open), **403** for an API token declaring scrap (owner decision 2026-11-07: only a person declares scrap) or closing short, **409** for a READY operation on a draft or on-hold work order (completing it would start it); an IN_PROGRESS one stays completable under the same rules. See "Floor completion contract" below | Admin / Manager / Supervisor / Operator / Quality |
 | PUT | `/shop-floor/operations/{id}/hold` | Put an operation on hold and close open time entries. For a live laser nest, optional category/severity/note are saved on the hold event and **do not create a blocker**; Resume/Clear Hold is sufficient. Non-nest categorized holds retain their structured blocker behavior. Cancelled nests return **409** and must be restored first | Yes |
+| POST | `/shop-floor/operations/{operation_id}/change-suggestions` | Suggest a change to the part this operation's job builds, from the kiosk (Unit Change Log PR 5a, no migration). Body `{description, title?, request_key?}` only; the part, work order, unit, component, BOM line and laser nest are derived from the operation. Records a `floor_suggestion` (`source: kiosk`, status `open`) on the part change log with a required audit row; the operation, its work order and every labor record are untouched. **201**; **200** on a `request_key` replay; **409** for a job with no part to suggest against; **404** for another company's operation. Any API token **403**; not an MCP tool. See [Suggesting from the kiosk](#part-change-log-kiosk) | Any person: a `/kiosk` session (badge-only included) or a crew-station badge token |
 | PUT | `/shop-floor/operations/{id}/resume` | Take an operation **off** hold. **Restores, never promotes**: `IN_PROGRESS` if it ever started, else `PENDING` — lifted to `READY` only where the shared promotion rule would grant it (parent WO released and non-terminal, no incomplete predecessor — which predecessors count is the work order's `sequential_operations` setting: none on a parallel work order, any unfinished earlier-sequence operation on a routing), so `pending` is a normal success status. **409** if the operation backs a **cancelled (soft-deleted) laser nest** — that is a tombstone, not a hold; **400** if it is not `ON_HOLD`; cross-tenant id → **404**. Deliberately does **not** resolve the blocker that caused the hold (that stays with the blocker resolve/dismiss flow); the response carries `open_blockers` so the caller can warn (BLK-4) — each `{ id, category, severity, status, has_note, free_text_withheld }`, plus the caller-supplied `title` **only** for a non-station caller (withheld from a badge-minted crew-station token, same rule as `held`). Each `PENDING → READY` flip it does cause emits `operation_ready` (`user_id: null`). Audited **`STATUS_CHANGE`** (old→new status; `extra_data.transition = "resume_operation"`). Reachable by a badge-minted kiosk token — see "Held work" below | Yes |
 | POST | `/shop-floor/operations/{id}/inspection` | Sign off an operation's in-process inspection — the **only** writer of `inspection_complete`. A person only: any standing API token is **403** before anything is read, and a crew-station badge token is **403** by the kiosk path fence. **404** for a missing or other-company operation, or one whose work order is soft-deleted. **409** (`MSG_OPERATION_SKIPPED`) for a skipped step — it never ran, so there is nothing to sign; restoring it reopens sign-off. The `MARK_OPERATION_INSPECTED` audit row is required evidence (**503**, nothing signed, when it cannot be written). Not an MCP tool. See "Inspection Schema" below | Admin / Manager / Supervisor / Quality |
 | GET | `/shop-floor/time-entries` | Labor Review list: time entries by production day with review flags and Labor AI's read of each unapproved entry (`view` / `ai_verdict` / `labor_ai` filters, `ai_counts`), server-paged (see "Labor Review" below). Pure read. A kiosk badge is **403** | Admin / Manager / Supervisor / Quality |

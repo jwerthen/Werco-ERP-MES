@@ -1222,6 +1222,19 @@ class ApiService {
     return (await this.api.post(`/parts/${partId}/change-log`, payload)).data;
   }
 
+  /**
+   * Raise a floor suggestion from the kiosk against a running operation
+   * (`POST /shop-floor/operations/{id}/change-suggestions`, Unit Change Log PR 5a). The server
+   * derives every link (part / component / WO / unit # / nest / find #) from the operation and
+   * changes nothing about production. Non-optimistic: the caller shows the server's refusal verbatim.
+   */
+  async suggestPartChangeFromOperation(
+    operationId: number,
+    payload: import('../types/partChange').FloorSuggestionPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/shop-floor/operations/${operationId}/change-suggestions`, payload)).data;
+  }
+
   /** Respond to / decide a floor suggestion (Admin / Manager or the Engineering grant). */
   async respondPartChangeEntry(
     entryId: number,

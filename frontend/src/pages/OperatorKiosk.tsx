@@ -32,6 +32,7 @@ import KioskBlockerStillOpenScreen from '../components/kiosk/KioskBlockerStillOp
 import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskReportModal from '../components/kiosk/KioskReportModal';
 import KioskHoldModal from '../components/kiosk/KioskHoldModal';
+import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
 import KioskCompleteModal from '../components/kiosk/KioskCompleteModal';
 import type { KioskCompleteMode } from '../components/kiosk/KioskCompleteModal';
 import KioskDocViewer, { KioskDocTab, KioskDocTransport } from '../components/kiosk/KioskDocViewer';
@@ -78,6 +79,7 @@ import {
   stepsIncompleteMessage,
 } from '../utils/processSheetErrors';
 import type { MissingStepInfo, QualityHoldResult } from '../types/processSheet';
+import type { FloorSuggestionPayload } from '../types/partChange';
 import ProductionRecoveryNotice from '../components/kiosk/ProductionRecoveryNotice';
 import NestRevisionChip from '../components/laser/NestRevisionChip';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
@@ -114,6 +116,10 @@ type KioskView =
   // (owner ruling 1): both ride the clock-out; only `finish` then closes the operation.
   | { name: 'complete'; job: ActiveJob; mode: KioskCompleteMode }
   | { name: 'hold'; job: ActiveJob }
+  // SUGGEST (Unit Change Log PR 5a): a floor suggestion to engineering on the running
+  // job. Production keeps running — no status flip, no clock-out. Non-optimistic: the
+  // overlay stays up with the server's refusal until the operator cancels.
+  | { name: 'suggest'; job: ActiveJob }
   // Lifting a hold from the queue. Server-gated (400 when the op is not held)
   // ⇒ non-optimistic: the confirm stays up until the server answers.
   | { name: 'resumeConfirm'; item: KioskQueueItem }
@@ -314,6 +320,8 @@ export default function OperatorKiosk() {
   // correction screen (verbatim, next to the confirm button) — mirrors the crew
   // station's badgeError pattern. A toast alone proved unreadable on the floor.
   const [correctError, setCorrectError] = useState<string | null>(null);
+  // The Suggest overlay's server refusal, shown verbatim inside it (non-optimistic).
+  const [suggestError, setSuggestError] = useState<string | null>(null);
   // A clock-out the server refused from the COMPLETE / KEEP OPEN overlay — nothing
   // landed, so the refusal renders INLINE in the overlay and the entry stays editable.
   const [completeError, setCompleteError] = useState<string | null>(null);
@@ -796,6 +804,7 @@ export default function OperatorKiosk() {
     setSessionNcr(null);
     setCorrectError(null);
     setCompleteError(null);
+    setSuggestError(null);
     setNoticeSources(NO_NOTICE_SOURCES);
   }, [isAuthenticated]);
 
@@ -1188,6 +1197,32 @@ export default function OperatorKiosk() {
   );
 
   /**
+   * SUGGEST — a floor suggestion on the running job (Unit Change Log PR 5a).
+   *
+   * The signed-in session is the author; the server derives every link from the
+   * operation. Unlike HOLD nothing about production changes, so there is no
+   * refresh. A refusal (a part-less job's 409, a 403) stays in the overlay
+   * verbatim with the operator's text intact.
+   */
+  const handleSuggest = useCallback(
+    async (job: ActiveJob, payload: FloorSuggestionPayload) => {
+      if (!job.operation_id) return;
+      setBusy(true);
+      setSuggestError(null);
+      try {
+        const entry = await api.suggestPartChangeFromOperation(job.operation_id, payload);
+        showToast('success', entry?.label ? `Suggestion ${entry.label} sent to engineering` : 'Suggestion sent to engineering');
+        setView({ name: 'queue' });
+      } catch (err) {
+        setSuggestError(kioskErrorMessage(err, 'Could not send the suggestion. Try again.'));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  /**
    * RESUME — lift a hold from the queue.
    *
    * Server-gated (400 "Operation is not on hold" when a supervisor beat us to
@@ -1331,6 +1366,7 @@ export default function OperatorKiosk() {
     view.name === 'production' ||
     view.name === 'complete' ||
     view.name === 'hold' ||
+    view.name === 'suggest' ||
     // The queue must stay rendered behind the resume confirm: the operator is
     // checking the overlay against the held card they just tapped.
     view.name === 'resumeConfirm';
@@ -1968,6 +2004,19 @@ export default function OperatorKiosk() {
                           </button>
                           <button
                             type="button"
+                            data-testid="kiosk-active-suggest"
+                            disabled={mutationsBlocked}
+                            aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                            onClick={() => {
+                              setSuggestError(null);
+                              setView({ name: 'suggest', job: activeJob });
+                            }}
+                            className="h-[50px] flex-1 rounded-[4px] border border-fd-cyan/45 bg-fd-cyan/8 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-cyan transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
+                          >
+                            Suggest
+                          </button>
+                          <button
+                            type="button"
                             data-testid="kiosk-active-correct"
                             disabled={mutationsBlocked}
                             aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
@@ -2322,6 +2371,21 @@ export default function OperatorKiosk() {
           offlineHintId={OFFLINE_HINT_ID}
           onCancel={() => setView({ name: 'queue' })}
           onConfirm={(category, note) => void handleHold(view.job, category, note)}
+        />
+      )}
+
+      {view.name === 'suggest' && (
+        <KioskSuggestModal
+          jobLabel={jobLabel(view.job)}
+          busy={busy}
+          online={online && initialLoadDone}
+          offlineHintId={OFFLINE_HINT_ID}
+          error={suggestError}
+          onCancel={() => {
+            setSuggestError(null);
+            setView({ name: 'queue' });
+          }}
+          onSubmit={(payload) => void handleSuggest(view.job, payload)}
         />
       )}
 

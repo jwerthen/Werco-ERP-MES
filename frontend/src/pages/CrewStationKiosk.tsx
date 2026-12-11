@@ -54,6 +54,7 @@ import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskModal from '../components/kiosk/KioskModal';
 import KioskReasonGrid from '../components/kiosk/KioskReasonGrid';
 import KioskCompleteConfirmModal from '../components/kiosk/KioskCompleteConfirmModal';
+import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
 import KioskNcrFiledScreen from '../components/kiosk/KioskNcrFiledScreen';
 import KioskStepsPanel, { StepsTransport } from '../components/kiosk/KioskStepsPanel';
 import KioskDocViewer, { KioskDocTransport } from '../components/kiosk/KioskDocViewer';
@@ -108,6 +109,7 @@ import type { ResumeOpenBlocker } from '../types';
 import type { KioskStationSummary } from '../types/kioskStation';
 import type { ScrapReasonCodeOption } from '../types/scrapReason';
 import type { MissingStepInfo, QualityHoldResult } from '../types/processSheet';
+import type { FloorSuggestionPayload } from '../types/partChange';
 
 const POLL_INTERVAL_MS = 10_000;
 /** The crew station's acknowledgement is per DEVICE per work center (one shared terminal). */
@@ -186,6 +188,10 @@ type CrewView =
   | { name: 'completeQty'; operationId: number }
   | { name: 'completeConfirm'; operationId: number; good: number; scrap: number; reason: string | null; reasonCodeId: number | null }
   | { name: 'hold'; operationId: number }
+  // SUGGEST (Unit Change Log PR 5a): text first, then a badge scan inside the overlay —
+  // HOLD's reason-first → badge → mint → call order, so the badge holder is the author.
+  // NOT HOLD's effect: production keeps running (no status flip, no clock-out).
+  | { name: 'suggest'; operationId: number }
   // RESUME — lifting a hold placed here (or anywhere). Two steps, matching the
   // correctQty→correctSign shape: a short confirm modal that restates the job
   // and warns the blocker stays open, then the badge signature that makes the
@@ -1433,6 +1439,35 @@ export default function CrewStationKiosk() {
   );
 
   /**
+   * SUGGEST — a floor suggestion on this job, signed by the badge scanned at submit
+   * (Unit Change Log PR 5a). One badge per suggestion, minted at submit: never the
+   * previous operator's token. Non-optimistic: a refusal (bad badge, a part-less
+   * job's 409) stays in the overlay verbatim with the text intact. Nothing about
+   * production changes, so there is no queue refresh and the job view returns.
+   */
+  const handleSuggestBadge = useCallback(
+    async (badgeId: string, payload: FloorSuggestionPayload) => {
+      const item = view.name === 'suggest' ? findItem(view.operationId) : null;
+      if (!item || mutationsBlocked) return;
+      setBusy(true);
+      setBadgeError(null);
+      try {
+        const minted = await mintBadge(badgeId);
+        const entry = await kioskClient.suggestPartChange(minted.access_token, item.operation_id, payload);
+        showToast('success', entry?.label ? `Suggestion ${entry.label} sent to engineering` : 'Suggestion sent to engineering');
+        setView({ name: 'job', operationId: item.operation_id });
+      } catch (err) {
+        // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
+        if (isBadgeSignOnCancelled(err)) return;
+        setBadgeError(kioskErrorMessage(err, 'Could not send the suggestion. Try again.'));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [mintBadge, view, findItem, mutationsBlocked, showToast]
+  );
+
+  /**
    * RESUME — badge signature lifts the hold.
    *
    * The badge is not ceremony: the station token is honored only by the queue
@@ -2208,6 +2243,19 @@ export default function CrewStationKiosk() {
               >
                 Hold
               </button>
+              <button
+                type="button"
+                data-testid="crew-suggest-verb"
+                disabled={mutationsBlocked}
+                aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                onClick={() => {
+                  setBadgeError(null);
+                  setView({ name: 'suggest', operationId: viewItem.operation_id });
+                }}
+                className="min-h-20 rounded border border-fd-cyan bg-fd-cyan/10 px-4 text-xl font-bold uppercase tracking-wide text-fd-cyan transition-colors hover:bg-fd-cyan/20 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Suggest
+              </button>
             </div>
 
             <button
@@ -2801,6 +2849,22 @@ export default function CrewStationKiosk() {
           </section>
         )}
       </main>
+      )}
+
+      {/* SUGGEST — text, then the badge that signs it (Unit Change Log PR 5a). */}
+      {view.name === 'suggest' && viewItem && (
+        <KioskSuggestModal
+          jobLabel={crewJobLabel(viewItem)}
+          busy={busy}
+          online={online}
+          offlineHintId={OFFLINE_HINT_ID}
+          error={badgeError}
+          onCancel={() => {
+            setBadgeError(null);
+            setView({ name: 'job', operationId: viewItem.operation_id });
+          }}
+          onBadge={(id, payload) => void handleSuggestBadge(id, payload)}
+        />
       )}
 
       {/* COMPLETE confirm — crew-wide, badge-signed, roster re-derived live. */}

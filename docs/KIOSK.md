@@ -393,6 +393,21 @@ sheet.
      severity. A kiosk hold files the same structured `WorkOrderBlocker` a supervisor would.
      What lifts it again is the **ON HOLD** queue section below.
 
+   Beside HOLD sits **SUGGEST** (Unit Change Log PR 5a) — a suggestion to engineering about the part
+   this job builds, **not** a hold: production keeps running, so the operation's status, the clock-in
+   and every labor record are untouched and the queue is not refreshed. The overlay restates the job
+   and takes only words — an optional title and the suggestion itself; no photo yet — and Send posts
+   `POST /shop-floor/operations/{id}/change-suggestions` as the signed-in operator (a badge-only
+   session may suggest). The server derives the part, work order, unit #, component, BOM line and
+   laser nest from the operation, so nothing else is picked here. A job with no part to suggest
+   against (a part-less laser job whose operation names no component) is refused **409** *"…Tell a
+   supervisor."*. Non-optimistic: success toasts the entry's `CL-` label and returns to the queue; a
+   refusal stays in the overlay verbatim with the typed text intact. One idempotency key
+   (`request_key`) is minted per open and re-sent on a retry of the same words, so a re-tap after a
+   lost answer returns the suggestion already recorded instead of a second one; editing the words
+   after a failed send takes a fresh key. Disabled offline. The office answers it on the part's
+   Change Log tab (`docs/API.md` → Parts → "Suggesting from the kiosk").
+
    Beside and below the three primary verbs the panel carries two **lower-emphasis** actions —
    deliberately styled apart so they can't be tapped by mistake:
    - **CLOCK OUT · KEEP OPEN** (owner ruling 1) — end this session with the pieces finished so far
@@ -1902,6 +1917,18 @@ measurement.
   auto-clocked-out (the complete response's `closed_time_entries`).
 - **HOLD.** The same required blocker-category grid as the single-operator kiosk, then a
   badge-signature scan (`PUT /shop-floor/operations/{id}/hold`).
+- **SUGGEST** (Unit Change Log PR 5a). Beside HOLD on the job screen, and **not** a hold: nothing
+  about production changes. The same overlay as the single-operator kiosk — an optional title and
+  the suggestion — then, in HOLD's order, a badge scan inside the overlay; the badge is minted at
+  submit (with its floor PIN when it has one) and that token posts
+  `POST /shop-floor/operations/{id}/change-suggestions`, so the **badge holder** is the author and
+  the audit actor, never the station or the previous operator. The route sits under `/shop-floor`, so
+  the badge token's path fence reaches it, while every other change-log write (respond, verify,
+  withdraw, supersede) still refuses a badge token. A refusal (bad badge, a part-less job's **409**)
+  stays in the overlay verbatim with the text intact; success toasts the `CL-` label and returns to
+  the job screen. The idempotency key is kept for a retry by the **same** badge with the same words;
+  a different badge takes a fresh key, because the server binds a key to its author and would
+  answer anyone else's re-send 409 without saving their suggestion.
 - **RESUME.** Held jobs sit in an **ON HOLD** section under the joinable board, each card
   carrying why it stopped — category, severity and who held it, but **not** the blocker's
   free-text note, which the server does not send to a shared station — and a single RESUME
