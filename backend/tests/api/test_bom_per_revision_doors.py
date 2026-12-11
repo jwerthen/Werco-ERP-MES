@@ -1,11 +1,11 @@
 """PR 7a (D18), second sweep: every create door pins, and every "which BOM of this part" probe
-reads the ACTIVE revision once a part holds a BOM per revision (migration 143).
+reads the ACTIVE revision once a part holds a BOM per revision (migration 144).
 
 ``test_bom_per_revision_pin.py`` covers the resolver, the main create door, duplicate, the
 readers, uniqueness, restore and where-used/setup. This file covers what it leaves open:
 
 * the remaining create doors -- quote conversion, the open-WO migration import, the MRP supply
-  draft, the laser child, and template use (incl. a pre-143 stored snapshot with no ``bom_id``);
+  draft, the laser child, and template use (incl. a pre-144 stored snapshot with no ``bom_id``);
 * the restore commit race (409, nothing saved);
 * where-used with NO active revision (the newest, once);
 * the Unit Setup reconcile / import probes and the change-log workbook reads;
@@ -13,7 +13,7 @@ readers, uniqueness, restore and where-used/setup. This file covers what it leav
 
 "Rev 1 activated" is staged in the database the way PR 7b's verb will (old off, flush, new on).
 Every probe test puts the INACTIVE revision at the LOWER id, so an unordered ``.first()`` -- the
-pre-143 code -- would return the wrong row and the test would fail.
+pre-144 code -- would return the wrong row and the test would fail.
 
 Fictitious data only: ZZ-100-TEST-A (rev 0 / rev 1), ZZ-200-TEST-B, ZZ-201-TEST-C.
 """
@@ -220,13 +220,13 @@ def test_template_use_falls_back_to_the_active_bom_when_the_captured_one_is_dele
     assert _use_template(client, db, admin_headers, template_id).bom_id == rev1.id
 
 
-def test_a_pre_143_stored_snapshot_with_no_bom_id_pins_the_active_bom(client, db_session, admin_headers, world):
+def test_a_pre_144_stored_snapshot_with_no_bom_id_pins_the_active_bom(client, db_session, admin_headers, world):
     db = db_session
     source = _job(db, world, bom_id=None, component_quantity=2.0 * QTY)
     template_id = _save_template(client, admin_headers, source.id, "ZZ legacy snapshot")
     template = db.get(WorkOrderTemplate, template_id)
     snapshot = dict(template.plan_snapshot)
-    snapshot.pop("bom_id", None)  # exactly what a template stored before 143 holds
+    snapshot.pop("bom_id", None)  # exactly what a template stored before 144 holds
     template.plan_snapshot = snapshot
     db.commit()
     rev1 = _activate_rev1(db, world)
@@ -353,7 +353,7 @@ def test_change_log_workbook_with_one_bom_per_part_is_unchanged(db_session, worl
 
 
 def test_material_readiness_still_locks_every_bom_row_of_the_part(db_session, world):
-    """The apply-lock scope is the pre-143 one: every BOM row of the part, inactive and deleted
+    """The apply-lock scope is the pre-144 one: every BOM row of the part, inactive and deleted
     included, so a concurrent restore/activation of any revision is held off by the lock rather
     than slipping between the two readiness reads. Narrowing it is a PR 7b decision."""
     db = db_session
@@ -395,9 +395,9 @@ def test_draft_revision_rename_to_null_is_not_a_false_clash(client, db_session, 
     db.commit()
 
     response = client.put(f"/api/v1/bom/{draft.id}", json={"revision": None}, headers=admin_headers)
-    # Only the probe is under test: before 143 there was no probe, and a NULL label still reaches
+    # Only the probe is under test: before 144 there was no probe, and a NULL label still reaches
     # the pre-existing handling unchanged (``BOMResponse.revision`` is a required str, so that is a
-    # 500 at serialization -- a pre-143 defect outside this slice, not this probe's answer).
+    # 500 at serialization -- a pre-144 defect outside this slice, not this probe's answer).
     assert response.status_code != 409, response.text
     assert "BOM at revision" not in response.text
 

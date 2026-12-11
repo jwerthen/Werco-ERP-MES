@@ -3393,7 +3393,7 @@ company-scoped.
 > **Copied (the plan):** every operation with its setup/run instructions, work center, inspection
 > flags and component fields; the live laser nests (CNC number, material, thickness, sheet size,
 > planned runs, work center) onto **one** new package; the **open** material ties; a re-snapshot of
-> the process-sheet steps; and the source's **BOM pin** (migration `143`), so a duplicate of a job
+> the process-sheet steps; and the source's **BOM pin** (migration `144`), so a duplicate of a job
 > built from an older BOM keeps building from it — unless the pinned BOM is deleted or no longer
 > the part's, in which case the copy pins the part's active BOM (see
 > [BOM per revision](#bom-per-revision)). **Not copied (the production record):** `quantity_complete` /
@@ -6907,7 +6907,7 @@ environment variable or deployment configuration change is needed.
 same `unit_of_measure` change.
 
 <a id="bom-per-revision"></a>
-> **BOM per revision, and the work-order BOM pin (migration `143`, Unit Change Log PR 7a).** The
+> **BOM per revision, and the work-order BOM pin (migration `144`, Unit Change Log PR 7a).** The
 > schema now allows a part one BOM per customer revision; the verbs that create and activate a second
 > revision's BOM are not built yet, so **no endpoint's visible behavior changes except the pin**.
 >
@@ -6945,7 +6945,7 @@ same `unit_of_measure` change.
 >   scheduling apply's material-readiness **lock** scope is unchanged: it still locks every BOM row
 >   of the part (inactive and deleted ones included), so a concurrent restore or activation of any
 >   revision waits on the lock.
-> - **A NULL pin follows the active BOM**, exactly as before migration `143`. Every work order that
+> - **A NULL pin follows the active BOM**, exactly as before migration `144`. Every work order that
 >   existed before the migration stays NULL (nothing is backfilled), as does a job whose part had no
 >   active BOM when it was created and every part-less laser job, so their behavior is byte-identical.
 >   A pin that does not resolve to a BOM of the same company and part falls back to the active BOM.
@@ -6996,7 +6996,7 @@ same `unit_of_measure` change.
 >   soft-deleted**. The body names the recovery:
 >   *"A deleted BOM exists for part 'X' — restore it before creating a new one."* The same probe and
 >   bodies guard the import paths. Previously the probe looked only for active rows and the insert
->   then died on the constraint as an uncaught **500**. Since migration `143` the schema allows one
+>   then died on the constraint as an uncaught **500**. Since migration `144` the schema allows one
 >   BOM per (company, part, revision), but these doors still create a part's **first** BOM only, so
 >   the refusal is unchanged (see [BOM per revision](#bom-per-revision)). The keys are now per
 >   company, so another tenant's row can no longer occupy a part's slot; a same-company race past
@@ -7023,7 +7023,7 @@ same `unit_of_measure` change.
 > than a convenience — `POST /bom/` and the importers refuse any existing BOM row of the part,
 > deleted ones included, so a soft-deleted BOM occupies its part's slot. Every BOM read path now filters `BOM.is_deleted`, including the shared
 > `_get_active_bom` lookup that work-order release readiness, material requirements, job costing and
-> MRP all resolve through (since migration `143`, through `bom_for_work_order` for a work order that
+> MRP all resolve through (since migration `144`, through `bom_for_work_order` for a work order that
 > carries a BOM pin — see [BOM per revision](#bom-per-revision)), so a deleted structure stops
 > driving production. Retention is only safe
 > while **every** `BOMItem` reader reaches its lines through a header filtered on `is_deleted`; the

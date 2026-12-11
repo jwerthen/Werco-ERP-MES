@@ -336,7 +336,7 @@ def list_parts(
     Returns parts ordered by part number.
     """
     # ``Part.boms`` is deliberately NOT eager-loaded: nothing in the response reads it, and a part
-    # can hold one BOM per revision (migration 143).
+    # can hold one BOM per revision (migration 144).
     query = db.query(Part).filter(Part.company_id == company_id).options(selectinload(Part.inventory_items))
 
     # Filter out soft-deleted unless explicitly requested by admin
@@ -1217,7 +1217,7 @@ def get_part_where_used(
             item_type=_enum_text(item.item_type),
         )
         for item, bom, parent in rows
-        # One BOM per parent assembly (its active revision, else its newest; migration 143), so a
+        # One BOM per parent assembly (its active revision, else its newest; migration 144), so a
         # parent holding a BOM per revision is listed once, under that row's ``bom_revision``.
         if bom.id in listed_bom_ids
     ]

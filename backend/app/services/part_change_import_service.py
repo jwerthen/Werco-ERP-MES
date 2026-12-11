@@ -887,7 +887,7 @@ def _bom_lines(db: Session, company_id: int, bom: Optional[BOM]) -> Dict[str, BO
 
 
 def _live_bom(db: Session, company_id: int, part_id: int) -> Optional[BOM]:
-    # The active revision's BOM when a part holds several (migration 143).
+    # The active revision's BOM when a part holds several (migration 144).
     return (
         tenant_query(db, BOM, company_id)
         .filter(BOM.part_id == part_id, BOM.is_deleted == False)  # noqa: E712

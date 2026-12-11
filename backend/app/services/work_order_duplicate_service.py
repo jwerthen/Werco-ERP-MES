@@ -952,10 +952,10 @@ def _copy_header(
     ``sequential_operations`` carries (081): it is an instruction about how the route
     unlocks, not something the source job earned by running.
 
-    ``bom_id`` carries (143, owner decision 2026-12-11): the BOM the source job was built
+    ``bom_id`` carries (144, owner decision 2026-12-11): the BOM the source job was built
     from is plan, and its operations' ``component_quantity`` were derived from it, so the copy
     keeps building from it even after a newer revision is activated. Checked against live rows
-    (this company, this part, not deleted); anything else -- including a pre-143 source with no
+    (this company, this part, not deleted); anything else -- including a pre-144 source with no
     pin -- pins the part's ACTIVE BOM, exactly as every create door does.
 
     ``part_id`` and ``work_order_type`` are copied as a PAIR, which is what keeps
@@ -1000,7 +1000,7 @@ def _copy_header(
 
 
 def _carry_bom_pin(db: Session, *, new_work_order: WorkOrder, plan: WorkOrderPlanSnapshot, company_id: int) -> None:
-    """Set the copy's ``bom_id`` (migration 143) before its INSERT. See ``_copy_header``."""
+    """Set the copy's ``bom_id`` (migration 144) before its INSERT. See ``_copy_header``."""
     # Local import for the same cycle reason as ``generate_work_order_number``.
     from app.api.endpoints.work_orders import pin_work_order_bom
 

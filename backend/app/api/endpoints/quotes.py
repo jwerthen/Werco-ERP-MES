@@ -753,7 +753,7 @@ def convert_to_work_order(
             notes=f"Converted from quote {quote.quote_number}, line {line.line_number}: {line.description}",
             created_by=current_user.id,
         )
-        # The BOM this job is built from (migration 143), in the INSERT itself.
+        # The BOM this job is built from (migration 144), in the INSERT itself.
         pin_work_order_bom(db, wo, company_id)
         db.add(wo)
         db.flush()  # Makes this number visible to the next line in this transaction.

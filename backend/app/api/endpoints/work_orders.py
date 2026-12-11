@@ -820,7 +820,7 @@ def _get_active_bom(db: Session, part_id: int, company_id: int, *, include_delet
 def bom_for_work_order(
     db: Session, work_order: Any, company_id: int, *, include_deleted: bool = False
 ) -> Optional[BOM]:
-    """THE "which BOM does this work order build from" lookup (migration 143, D18).
+    """THE "which BOM does this work order build from" lookup (migration 144, D18).
 
     The BOM the job was BUILT from -- ``work_order.bom_id``, stamped at every create door by
     ``pin_work_order_bom`` -- so activating a newer revision's BOM never re-derives an
@@ -829,12 +829,12 @@ def bom_for_work_order(
     work order goes through here; part-scoped readers (preview, readiness, planning a NEW job)
     keep ``_get_active_bom``.
 
-    * ``bom_id`` NULL (every pre-143 row, a job whose part had no active BOM at creation, a
-      part-less laser job) -> ``_get_active_bom`` with the same arguments: the pre-143
+    * ``bom_id`` NULL (every pre-144 row, a job whose part had no active BOM at creation, a
+      part-less laser job) -> ``_get_active_bom`` with the same arguments: the pre-144
       behavior byte-for-byte.
     * A pin that does not resolve to a BOM of THIS company and THIS work order's part (it
       cannot happen through any verb; ``part_id`` is never rewritten) -> fail toward the
-      pre-143 behavior, the active BOM, rather than trust it.
+      pre-144 behavior, the active BOM, rather than trust it.
     * The pinned BOM is returned whether or not it is still the ACTIVE one -- that is the
       point. ``include_deleted`` keeps ``_get_active_bom``'s exact semantics for a tombstoned
       pin: a soft-deleted pinned BOM resolves only for an ``include_deleted`` caller and only
@@ -951,7 +951,7 @@ def _bom_required_quantities_by_component(
     work_order: WorkOrder,
     company_id: int,
 ) -> tuple[dict[int, float], dict[str, int], dict[int, Part]]:
-    # The BOM the job was BUILT from (migration 143) -- this is the GET reconcile's input, so an
+    # The BOM the job was BUILT from (migration 144) -- this is the GET reconcile's input, so an
     # activated newer revision must never re-derive an in-flight job's component quantities.
     bom = bom_for_work_order(db, work_order, company_id)
     if not bom:
@@ -1602,7 +1602,7 @@ def _ensure_laser_child_work_order(
         customer_name=parent_work_order.customer_name,
         customer_po=parent_work_order.customer_po,
         notes=f"Laser cutting child work order for {parent_work_order.work_order_number}",
-        # Same part as the parent, so the same BOM pin (migration 143): a NULL parent pin stays
+        # Same part as the parent, so the same BOM pin (migration 144): a NULL parent pin stays
         # NULL and both follow the active BOM together.
         bom_id=parent_work_order.bom_id,
     )
@@ -2950,7 +2950,7 @@ def create_work_order(
     if work_order_in.serial_numbers is not None:
         work_order.serial_numbers = json.dumps(work_order_in.serial_numbers)
     work_order.company_id = company_id
-    # The BOM this job is built from (migration 143), in the INSERT itself.
+    # The BOM this job is built from (migration 144), in the INSERT itself.
     pin_work_order_bom(db, work_order, company_id)
     db.add(work_order)
     db.flush()  # Get the work order ID
@@ -6159,7 +6159,7 @@ def get_material_requirements(
     # Get BOM for the part, through THE shared lookup: this hand-rolled query filtered
     # neither ``company_id`` (invariant 1 — it could resolve another tenant's BOM for the
     # same part id) nor ``is_deleted`` (invariant 3).
-    # The BOM the job was BUILT from (migration 143), not whatever revision is active today.
+    # The BOM the job was BUILT from (migration 144), not whatever revision is active today.
     bom = bom_for_work_order(db, work_order, company_id)
 
     if not bom:

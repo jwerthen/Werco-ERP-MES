@@ -1,6 +1,6 @@
 """PR 7a (D18): one BOM per revision, at most one active, and the work-order BOM pin.
 
-``work_orders.bom_id`` (migration 143) records the BOM a job was BUILT from, stamped at every
+``work_orders.bom_id`` (migration 144) records the BOM a job was BUILT from, stamped at every
 create door; ``bom_for_work_order`` is the one reader. The verbs that create a second revision's
 BOM and activate it are PR 7b, so these tests stage "rev 1 activated" directly in the database
 the way that verb will (old row cleared and flushed BEFORE the new one is set active -- the
@@ -160,7 +160,7 @@ def test_duplicate_keeps_the_source_pin_after_a_newer_revision_is_active(client,
     assert response.status_code in (200, 201), response.text
     assert db_session.get(WorkOrder, response.json()["work_order"]["id"]).bom_id == world["rev0"].id
 
-    # A pre-143 source (NULL pin) pins the ACTIVE BOM, like any create door.
+    # A pre-144 source (NULL pin) pins the ACTIVE BOM, like any create door.
     response = client.post(
         f"/api/v1/work-orders/{legacy.id}/duplicate", json={"quantity_ordered": QTY}, headers=admin_headers
     )
@@ -218,8 +218,8 @@ def test_a_null_pin_follows_the_active_bom_exactly_as_before(client, db_session,
     assert _estimated_bom_material_cost(db, wo, 1, float(QTY)) == pytest.approx((5.0 * 2.0 + 3.0) * QTY)
 
 
-def test_null_pin_resolution_is_byte_identical_to_the_pre_143_resolver(db_session, world):
-    """Regression for every pre-143 work order: NULL pin == ``_get_active_bom`` in every BOM state."""
+def test_null_pin_resolution_is_byte_identical_to_the_pre_144_resolver(db_session, world):
+    """Regression for every pre-144 work order: NULL pin == ``_get_active_bom`` in every BOM state."""
     db = db_session
     wo = _job(db, world, bom_id=None, component_quantity=1.0)
     bom = world["rev0"]

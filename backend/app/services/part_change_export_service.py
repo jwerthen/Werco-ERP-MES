@@ -240,7 +240,7 @@ def load_change_log_sheet(db: Session, company_id: int, part: Part, *, revision:
         rows.append(row)
 
     lines: List[LineRow] = []
-    # The active revision's BOM when a part holds several (migration 143).
+    # The active revision's BOM when a part holds several (migration 144).
     bom = (
         tenant_query(db, BOM, company_id)
         .filter(BOM.part_id == part.id, BOM.is_deleted == False)  # noqa: E712

@@ -226,7 +226,7 @@ def get_setup_health(
             ),
         ),
         # Counted as DISTINCT parts, not BOM rows: a part holds one BOM per revision (migration
-        # 143). ``uq_boms_company_part_active`` already allows one active row per part, so this
+        # 144). ``uq_boms_company_part_active`` already allows one active row per part, so this
         # is the same number -- stated so it cannot drift if that ever loosens.
         "boms": _count(
             db,

@@ -56,7 +56,7 @@ class BOMLineType(str, enum.Enum):
     REFERENCE = "reference"  # Reference only - not consumed (documentation, tooling)
 
 
-# The predicate of ``uq_boms_company_part_active`` (migration 143 carries a frozen copy; the
+# The predicate of ``uq_boms_company_part_active`` (migration 144 carries a frozen copy; the
 # migration test pins them equal). ``is_active`` alone, NOT ``... AND NOT is_deleted``: the two
 # ``include_deleted=True`` resolver callers (backflush) must also see at most one row, and
 # ``DELETE /bom/{id}`` clears ``is_active`` with the tombstone. One string compiles on both
@@ -70,7 +70,7 @@ UNIQUE_ACTIVE_BOM = "uq_boms_company_part_active"
 class BOM(Base, SoftDeleteMixin, TenantMixin):
     """Bill of Materials - Top level BOM for a part/assembly.
 
-    One BOM per (company, part, revision), at most ONE of them active (migration 143, D18). The
+    One BOM per (company, part, revision), at most ONE of them active (migration 144, D18). The
     creation doors (``POST /bom/``, the importers) still refuse a second BOM row for a part; the
     verbs that add a new customer revision's BOM are PR 7b. "The BOM" of a part is the active
     one (``work_orders._get_active_bom``); "the BOM a work order was built from" is
@@ -79,7 +79,7 @@ class BOM(Base, SoftDeleteMixin, TenantMixin):
 
     __tablename__ = "boms"
     __table_args__ = (
-        # Lock-step with migration 143 (the 042/078/079/080 convention). Replaces the GLOBAL
+        # Lock-step with migration 144 (the 042/078/079/080 convention). Replaces the GLOBAL
         # ``unique=True`` that ``part_id`` used to carry.
         UniqueConstraint("company_id", "part_id", "revision", name=UNIQUE_BOM_REVISION),
         # At most one active BOM per part. Both dialects (074/076/087 convention): a
@@ -129,7 +129,7 @@ class BOM(Base, SoftDeleteMixin, TenantMixin):
 
 
 def live_active_bom_first() -> tuple:
-    """``ORDER BY`` clauses for "which of this part's BOM rows do I mean" (migration 143).
+    """``ORDER BY`` clauses for "which of this part's BOM rows do I mean" (migration 144).
 
     The live ACTIVE BOM first, then any other live row, then tombstones; newest id first within
     each. For the probes that used to rely on ``boms.part_id`` being unique and took
@@ -148,7 +148,7 @@ def live_active_bom_first() -> tuple:
 
 
 def representative_bom_ids(boms: Iterable["BOM"]) -> Set[int]:
-    """One BOM id per part out of ``boms``: the active one, else the newest (migration 143).
+    """One BOM id per part out of ``boms``: the active one, else the newest (migration 144).
 
     The where-used reads list each parent ASSEMBLY once. Once a parent holds a BOM per
     revision, its lines would otherwise repeat once per revision; the row kept is labelled with

@@ -1,7 +1,7 @@
 """BOM per revision: per-company/part/revision unique, one active BOM per part, work-order BOM pin
 
-Revision ID: 143_bom_per_revision
-Revises: 142_part_change_log
+Revision ID: 144_bom_per_revision
+Revises: 143_laser_nest_parts
 Create Date: 2026-12-11
 
 Context
@@ -38,7 +38,7 @@ per part" and starts saying "one BOM per (company, part, revision), at most one 
    ``ON DELETE``: a BOM is soft-deleted, never physically), indexed ``ix_work_orders_bom_id``.
    The BOM a work order was BUILT from, stamped at every create door; readers go through
    ``work_orders.bom_for_work_order``. Existing rows stay NULL -- NULL means "follow the active
-   BOM", exactly the pre-143 behavior -- and nothing here backfills them.
+   BOM", exactly the pre-144 behavior -- and nothing here backfills them.
 
 Upgrade needs no pre-flight: both new keys are LOOSER than the global unique they replace,
 which already guarantees one row per part.
@@ -72,7 +72,7 @@ count, never a part. Otherwise it drops the pin index, FK and column (every pin 
 re-upgrade brings the column back NULL, i.e. "follow the active BOM"), the partial index and
 the revision unique, and restores the global unique (``boms_part_id_key`` on PostgreSQL, the
 create_all default name; ``uq_boms_part_id`` on SQLite, which the upgrade's discovery finds
-again). For a CODE rollback prefer a STAMP to ``142_part_change_log``: pre-143 code ignores the
+again). For a CODE rollback prefer a STAMP to ``143_laser_nest_parts``: pre-144 code ignores the
 extra column and keys, and a re-upgrade is a guarded no-op that keeps every pin.
 
 Locking / operations note
@@ -84,11 +84,11 @@ the FK validates an all-NULL column and takes SHARE ROW EXCLUSIVE on ``work_orde
 work-order writes) for the instant of the build -- not ``CONCURRENTLY``, so the whole revision
 stays one transaction; at this shop's work-order volume that is milliseconds.
 ``SET LOCAL lock_timeout = '5s'`` is taken around the DDL and handed back afterwards
-(precedent ``114``-``142``), so a long transaction on either table fails the deploy fast
+(precedent ``114``-``143``), so a long transaction on either table fails the deploy fast
 instead of queueing reads behind it. Apply BEFORE (or with) the release that ships it: new
 code stamps and reads ``work_orders.bom_id``.
 
-Revision id ``143_bom_per_revision`` is 20 chars (<= 32, ``alembic_version.version_num``).
+Revision id ``144_bom_per_revision`` is 20 chars (<= 32, ``alembic_version.version_num``).
 """
 
 from contextlib import contextmanager
@@ -99,8 +99,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = "143_bom_per_revision"
-down_revision = "142_part_change_log"
+revision = "144_bom_per_revision"
+down_revision = "143_laser_nest_parts"
 branch_labels = None
 depends_on = None
 
