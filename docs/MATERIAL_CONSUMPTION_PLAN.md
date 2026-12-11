@@ -576,8 +576,18 @@ work orders use the same resolver, so the leg and its neighbours agree on one BO
   arming check in `assert_backflush_change_allowed` are part-scoped and keep `_get_active_bom`.
   An in-flight job pinned to an older revision is therefore not covered by the readiness check
   run against the newer one; the completion-time refusal (`BACKFLUSH_DEMAND_REFUSED`) still runs
-  against the pinned BOM. With one BOM per part, which is all the creation doors allow until
-  PR 7b, the two are always the same BOM.
+  against the pinned BOM. Since PR 7b a part can hold a second BOM (made only by
+  `POST /parts/{id}/customer-revision`, as a draft, inactive copy), so the two can now differ.
+- **Activation re-checks armed parts (PR 7b).** `POST /bom/{id}/activate` changes which BOM an armed
+  part's demand is exploded from, so it is a new way to change the leg's inputs. It flips the
+  active BOM under the part's lock, then runs `backflush_readiness_for_part` for every armed part
+  `armed_parts_affected_by_bom` returns (the BOM's own part, or an armed ancestor reaching it through
+  a non-`buy` line) and refuses **409**, rolling the flip back, on any blocking diagnostic. Like the
+  opt-in gate it checks the **BOM half only** and only at that instant; the completion-time refusal
+  stays the net. No backflush reader changed: the resolver and both pure reads are untouched, and the
+  re-check writes nothing of its own (the activation's audit row records
+  `backflush_armed_parts` / `backflush_rechecked`). A customer-revision copy is draft and inactive, so
+  creating one changes no armed part's demand.
 - **Only the top-level BOM is pinned.** A sub-assembly's child BOM is still the child part's
   active BOM on every descent of the explosion.
 

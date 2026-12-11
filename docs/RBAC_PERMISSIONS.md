@@ -214,7 +214,9 @@ of 2026-12-10 (migration `140`: who may change the engineering record is a perso
 part change log of 2026-12-10 (migration `142`: a recorded change, a decision and a verification are
 a person's judgment; the Unit Change Log plan's design, not an owner ruling, and its workbook import
 of the same day, PR 4d: loading the workbook attributes entries to people, Admin / Manager only by
-owner decision Q1).
+owner decision Q1), and the BOM-revision verbs of 2026-12-11 (Unit Change Log PR 7b, no migration:
+starting a new customer revision and choosing which BOM revision a part builds from are a person's
+judgment; the plan's design, with the roles set by owner decision 5 of that day).
 This section is the **one list** of those credential rules — what refuses a credential,
 what is deliberately left open (and who decided each), and what is deliberately not refused —
 across the AI governance (ruling 3), floor-gates (ruling 2) and short-count (ruling 1) changes;
@@ -283,8 +285,9 @@ Recommendations):
 | **Changing the Labor AI settings, and Labor AI Run now** — `PUT /labor-ai/settings` (what the Labor AI system actor may do to everyone's labor on its own: automatic approve / close, the single-job work centers, the grace and hold times) and `POST /labor-ai/run` (makes it learn, fill estimates and sweep immediately). Refused before anything is read or written. Neither is an MCP tool (`catalog.LABOR_AI_OPERATIONS`, part of `EXCLUDED_OPERATIONS`); the reads (`GET /labor-ai/settings`, `/preview`, `/summary`, `/standards`) stay tools. A kiosk badge never reaches `/labor-ai` (outside its path fence) | `is_api_token_credential` or not `is_interactive_person` (`labor_ai._refuse_non_person`) | **403** `API_TOKEN_LABOR_AI_SETTINGS` (`Changing the Labor AI settings is an Admin's decision: do it signed in to the app, not with an API token.`) — for Run now too | Owner rulings 2026-12-05 (Labor AI); the credential rule is the Labor AI build's design |
 | **Answering a clock prompt** — `POST /shop-floor/clock-prompts/{time_entry_id}/answer` ("still working" / "I already stopped" on the caller's **own** open clock; it tells Labor AI whether it may close the clock). Refused before any read of the entry. Not an MCP tool (`catalog.CLOCK_PROMPT_OPERATIONS`), so an agent on a person's own JWT cannot tell Labor AI that person already left. A **crew-station badge token is allowed**: the path is deliberately outside the kiosk-denied `/shop-floor/time-entries` subtree, and a badge is the operator standing at the station | `is_api_token_credential` (`clock_prompt_service.answer_clock_prompt`) | **403** `API_TOKEN_CLOCK_PROMPT` (`Answering a clock prompt is the operator's own answer: an API token cannot give it.`) | Labor AI build (2026-12-05), applying owner ruling 2 (reminders go to the operator's screens) |
 | **Replacing a laser nest** — `POST /laser-nests/{id}/replace` and `POST /work-order-templates/{template_id}/nests/{nest_key}/replace` (migration `138`): a new nest PDF published as the next revision of a drawing other jobs and templates may share, a new program for the runs still to cut, and a typed reason (`reason_code` + required `change_notes`) stored as required audit evidence. Refused before anything is read, the upload included. Neither is an MCP tool (`catalog.LASER_NEST_REPLACE_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so an agent on a person's own JWT cannot make one with a reason it wrote itself; the change-record reads (`list_laser_nest_revisions`, `get_laser_nest_revisions`, `list_work_order_template_nests`) stay tools. A crew-station badge token never reaches these routes (its path fence keeps it on the shop floor) | `is_api_token_credential` (`laser_nests.refuse_api_token_nest_replace`) | **403** `API_TOKEN_NEST_REPLACE` (`Replacing a laser nest (a new nest PDF, marked as a replacement, with a record of what changed and why) is a person's judgment and needs their reason: do it signed in to the app, not with an API token.`) | Owner decision 2026-12-08 (laser nest replacement) |
-| **Writing the part change log** — `POST /part-change-log` (an engineering change **or** a floor suggestion), `POST /parts/{part_id}/change-log` (an engineering change recorded from a BOM line, optionally bumping the line's component revision — PR 4c), `PATCH /part-change-log/{entry_id}`, and `POST /part-change-log/{entry_id}/respond`, `/implemented`, `/verify`, `/withdraw`, `/supersede` (migration `142`). A recorded deviation, a decision on a suggestion and a production verification are each attributed to the person who made them. Refused before anything is read. None is an MCP tool (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so an agent on a person's own JWT cannot record or verify a change either; the three reads (`list_part_change_log`, `list_change_log`, `get_change_log_entry`) stay tools, not on the AI-external allowlist. A crew-station badge or station token is refused too (`is_interactive_person`, **403** `Insufficient permissions`) — the kiosk suggestion door is later work. **A badge-only session** (a person's own app session signed in with a badge / employee ID and no PIN, `amr == ["badge"]`) may raise a floor suggestion and nothing else: recording an engineering change (from either door), edit, respond, implemented, verify, withdraw and supersede are refused next, before any role check or read. `tests/api/test_part_change_log.py` enumerates every writer; `tests/api/test_part_change_log_replay_badge_verify.py` holds the badge-only refusal on every verb, and `tests/api/test_part_change_log_bom_change.py` holds both refusals on the BOM-line verb. **The BOM-line verb's component bump is therefore stricter than `POST /parts/{id}/revision`**, which a full API token bound to Admin / Manager may use (row below): the same revision change, reached as part of a recorded change, is a person's only | `is_api_token_credential`, then `is_interactive_person` (`part_change_service.assert_person_writer`, first line of every verb), then `part_change_service.assert_not_badge_only` (every verb but a floor suggestion) | **403** `API_TOKEN_PART_CHANGE` (`The part change log records a person's judgment (a change, a decision, a verification): an API token cannot write to it. Sign in to the app.`) — any token, whatever its role or scope. Badge-only session: **403** `Sign in with your PIN or password to do this.` | The Unit Change Log plan's design (PR 4a brief, 2026-12-10), consistent with the owner's verify and suggestion rulings (Q4, Q5); the badge-only refusal is an owner ruling of 2026-12-10 |
+| **Writing the part change log** — `POST /part-change-log` (an engineering change **or** a floor suggestion), `POST /parts/{part_id}/change-log` (an engineering change recorded from a BOM line, optionally bumping the line's component revision — PR 4c), `PATCH /part-change-log/{entry_id}`, and `POST /part-change-log/{entry_id}/respond`, `/implemented`, `/verify`, `/withdraw`, `/supersede` (migration `142`), and `/reconfirm` (PR 7b: answering a change carried forward to a new customer revision). A recorded deviation, a decision on a suggestion and a production verification are each attributed to the person who made them. Refused before anything is read. None is an MCP tool (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so an agent on a person's own JWT cannot record or verify a change either; the three reads (`list_part_change_log`, `list_change_log`, `get_change_log_entry`) stay tools, not on the AI-external allowlist. A crew-station badge or station token is refused too (`is_interactive_person`, **403** `Insufficient permissions`) — the kiosk suggestion door is later work. **A badge-only session** (a person's own app session signed in with a badge / employee ID and no PIN, `amr == ["badge"]`) may raise a floor suggestion and nothing else: recording an engineering change (from either door), edit, respond, implemented, verify, withdraw, supersede and reconfirm are refused next, before any role check or read. `tests/api/test_part_change_log.py` enumerates every writer; `tests/api/test_part_change_log_replay_badge_verify.py` holds the badge-only refusal on every verb, and `tests/api/test_part_change_log_bom_change.py` holds both refusals on the BOM-line verb. **The BOM-line verb's component bump is therefore stricter than `POST /parts/{id}/revision`**, which a full API token bound to Admin / Manager may use (row below): the same revision change, reached as part of a recorded change, is a person's only | `is_api_token_credential`, then `is_interactive_person` (`part_change_service.assert_person_writer`, first line of every verb), then `part_change_service.assert_not_badge_only` (every verb but a floor suggestion) | **403** `API_TOKEN_PART_CHANGE` (`The part change log records a person's judgment (a change, a decision, a verification): an API token cannot write to it. Sign in to the app.`) — any token, whatever its role or scope. Badge-only session: **403** `Sign in with your PIN or password to do this.` | The Unit Change Log plan's design (PR 4a brief, 2026-12-10), consistent with the owner's verify and suggestion rulings (Q4, Q5); the badge-only refusal is an owner ruling of 2026-12-10 |
 | **Importing the unit change log workbook** — `POST /part-change-log/import/preview` and `POST /part-change-log/import/commit` (Unit Change Log PR 4d, no migration). The import creates unit parts and BOM lines and records change-log entries attributed to the people the importer's initials map names, so it is the same person's judgment as writing the log; the preview goes with its commit. Admin / Manager only by role (`require_role`); the Engineering grant does not add it. Refused after the role gate and before the file is read. Neither is an MCP tool (`catalog.PART_CHANGE_IMPORT_OPERATIONS`, part of `EXCLUDED_OPERATIONS`). A crew-station badge or station token is refused too (`is_interactive_person`). The commit also refuses a badge-only session. `tests/api/test_part_change_log_import.py` holds the token refusal on both routes. **Deliberately left open:** the sheet export, `GET /parts/{part_id}/change-log/export`, is a read — a **full** API token of an Admin / Manager / Quality user is served the file (an MCP tool, `export_part_change_log`); read-only and AI-external tokens are refused **403** by `log_export`, like every file export, and the Engineering grant never rides on a token | `is_api_token_credential`, then `is_interactive_person` (`part_change_service.assert_person_writer`, first line of both routes); the commit then runs `assert_not_badge_only` | **403** `API_TOKEN_PART_CHANGE` (same text as the row above) — any token, whatever its role or scope. Badge-only session on commit: **403** `Sign in with your PIN or password to do this.` | Owner decision Q1 of 2026-12-10 (Admin / Manager only); the token refusal follows the part change log's design (PR 4a) |
+| **Starting a new customer revision, and choosing which BOM revision a part builds from** — `POST /parts/{part_id}/customer-revision` (the revision bump through the revision door, a copy of the active BOM to a draft, inactive BOM at the new label, and the part's open all-units engineering changes sent to `needs_reconfirmation`) and `POST /bom/{bom_id}/activate` (Unit Change Log PR 7b, no migration). Each decides what the shop builds. Refused before anything is read. Neither is an MCP tool (`catalog.BOM_REVISION_OPERATIONS`, part of `EXCLUDED_OPERATIONS`), so an agent on a person's own JWT cannot reach them either. A crew-station badge or station token is refused too (`is_interactive_person`), and so is a badge-only session. Roles are by `require_role` only: customer revision Admin / Manager / Supervisor, activation Admin / Manager; the Engineering grant adds neither. **Deliberately left open:** the plain revision change, `POST /parts/{id}/revision`, keeps its full-token allowance (row below) — the customer-revision verb is the same bump plus a BOM copy and the re-confirmation carry-forward, which is why it is a person's only. `tests/api/test_bom_revision_verbs.py` and `tests/api/test_bom_revision_verbs_contract.py` hold the refusals | `is_api_token_credential`, then `is_interactive_person`, then `part_change_service.is_badge_only_session` (`bom_revision_service.assert_bom_revision_person`, first line of both services) | **403** `API_TOKEN_BOM_REVISION` (`Starting a new customer revision or choosing which BOM revision a part builds from is a person's judgment: an API token cannot do it. Sign in to the app.`) — any token, whatever its role or scope. Station / badge token: **403** `Insufficient permissions`. Badge-only session: **403** `Sign in with your PIN or password to do this.` | The Unit Change Log plan's design (PR 7b brief); roles by owner decision 5 of 2026-12-11 (copy = Admin / Manager / Supervisor, activate = Admin / Manager, the Engineering grant alone is not enough) |
 
 Deliberately **not** refused:
 
@@ -1293,12 +1296,13 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | Create | ✓ | ✓ | ✓ | | | | |
 | Edit | ✓ | ✓ | ✓ | | | | |
 | **Change revision** (`POST /parts/{id}/revision`, reason required; or a BOM line's component through the bump on `POST /parts/{part_id}/change-log`, never from a badge-only session or a token) — any other role with the [Engineering grant](#engineering-authorization) too | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
+| **Start a new customer revision** (`POST /parts/{id}/customer-revision`: revision bump + BOM copy to a draft + re-confirmation carry-forward) — the BOM-create roles; the Engineering grant does **not** add it; never an API token, a station token or a badge-only session | ✓ | ✓ | ✓ | | | | |
 | **Link a customer record** (`customer_id`) | ✓ | ✓ | ✓ | | | | |
 | View revision history / customer-link candidates | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | View part history (`GET /parts/{id}/history`, the **History** tab; field names only, documents the viewer cannot open dropped) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | View the part change log (`GET /parts/{id}/change-log`, `/part-change-log`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Raise a floor suggestion** on the change log (`POST /part-change-log`, `kind: floor_suggestion`) — a badge-only session too | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **Record an engineering change** (`POST /part-change-log`, or from a BOM line — released BOMs included — with `POST /parts/{part_id}/change-log`), edit an entry, respond to / decide / mark implemented a suggestion, withdraw, supersede (`/part-change-log`) — any other role with the [Engineering grant](#engineering-authorization) too; never from a badge-only session | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
+| **Record an engineering change** (`POST /part-change-log`, or from a BOM line — released BOMs included — with `POST /parts/{part_id}/change-log`), edit an entry, respond to / decide / mark implemented a suggestion, withdraw, supersede, re-confirm a carried-forward change (`/part-change-log`) — any other role with the [Engineering grant](#engineering-authorization) too; never from a badge-only session | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
 | **Verify a change on a unit** (`POST /part-change-log/{id}/verify`) — never its author or an editor, never from a badge-only session | ✓ | ✓ | ✓ | | ✓ | | |
 | **Export the change log as the workbook-layout XLSX** (`GET /parts/{id}/change-log/export`, audited) — any other role with the [Engineering grant](#engineering-authorization) too; never a read-only or AI-external token | ✓ | ✓ | + Engineering | + Engineering | ✓ | + Engineering | + Engineering |
 | **Import the unit change log workbook** (`POST /part-change-log/import/preview`, `/import/commit`; creates unit parts, BOM lines and entries) — the Engineering grant does **not** add it; never an API token; commit never from a badge-only session | ✓ | ✓ | | | | | |
@@ -1438,7 +1442,9 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 >   kiosk button is later work (PR 5); until then a suggestion is raised from the part page.
 > - **Engineering change and every decision** (record — on `POST /part-change-log` or from a BOM line
 >   on `POST /parts/{part_id}/change-log` — edit while `recorded` / `open`, respond and
->   decide, mark implemented, withdraw, supersede): **Admin / Manager, or the Engineering grant** —
+>   decide, mark implemented, withdraw, supersede, and re-confirm a change carried forward to a new
+>   customer revision — Still needed or Obsolete, reason required, PR 7b): **Admin / Manager, or the
+>   Engineering grant** —
 >   `engineering_access.can_engineer`, the in-body form of `require_role_or_engineering([ADMIN,
 >   MANAGER])`, because `POST /part-change-log` gates by `kind` inside the handler. As there, a
 >   superuser or Platform Admin passes the role path.
@@ -1451,7 +1457,8 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > - **A badge-only session raises suggestions and nothing more** (owner ruling 2026-12-10). A person
 >   signed in with a badge / employee ID and no PIN (the session's `amr` is exactly `["badge"]`,
 >   `part_change_service.is_badge_only_session`) may raise a floor suggestion; every other write —
->   recording an engineering change, edit, respond, implemented, **verify**, withdraw, supersede —
+>   recording an engineering change, edit, respond, implemented, **verify**, withdraw, supersede,
+>   reconfirm —
 >   is **403** *"Sign in with your PIN or password to do this."* (`assert_not_badge_only`), whatever
 >   the person's role or Engineering grant. A badge + PIN session, a password session and a session
 >   minted before the `amr` claim existed are judged on role as above.
@@ -1497,7 +1504,8 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > Every write is required audit evidence (**503**, nothing saved) and `expected_version`-checked
 > (**409**). In the UI the buttons follow `recordWriteAccess.ts` (`canRecordPartChange`,
 > `canDecidePartChange`, `canSuggestPartChange`, `canVerifyPartChange`, `canImportPartChangeLog`,
-> `canExportPartChangeLog`); the server gate is the
+> `canExportPartChangeLog`, `canReconfirmPartChange`; the PR 7b BOM-revision buttons follow
+> `canCopyBomRevision` and `canActivateBomRevision`); the server gate is the
 > enforcement. Change-log events also appear on the part's **History** tab (for an entry whose part
 > or component is that part) under the same names-not-values rule as the rest of that tab: the
 > event, the entry's kind and the names of edited fields, never the entry's text. See
@@ -1552,6 +1560,7 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | Delete (`DELETE /bom/{id}`) — **soft**, draft only | ✓ | ✓ | | | | | |
 | **Restore** (`POST /bom/{id}/restore`) | ✓ | ✓ | | | | | |
 | Release (`POST /bom/{id}/release`) | ✓ | ✓ | | | | | |
+| **Activate a released BOM revision** (`POST /bom/{id}/activate`) — the Engineering grant does **not** add it; never an API token, a station token or a badge-only session | ✓ | ✓ | | | | | |
 | **Unrelease** (`POST /bom/{id}/unrelease`) | ✓ | ✓ | | | | | |
 | **Import a BOM** (`POST /bom/import/preview`, `/bom/import/commit`, `/bom/import`), including **Unit Setup** (customer link, `{drawing}-{find#}` numbering, new parts flagged customer-supplied, re-run onto a draft BOM) | ✓ | ✓ | ✓ | | | | |
 
@@ -1564,6 +1573,19 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > above is still the approval step. A re-run appends lines to a **draft** BOM only; a released BOM is
 > **409**, and changing it is unrelease → re-run → release. Every part and BOM it creates is required
 > audit evidence. See [API.md → Unit Setup](API.md#unit-setup-bom-import-commit).
+
+> **BOM per revision (Unit Change Log PR 7b; owner decisions 2026-12-11).** A part can hold one BOM
+> per customer revision, exactly one active. The second BOM is made only by **New customer revision**
+> on the part (`POST /parts/{id}/customer-revision`, Admin / Manager / Supervisor — it copies the BOM,
+> so it takes the BOM-create roles), which leaves the copy **draft and inactive**; the ordinary
+> draft-edit and **Release** gates above then apply to it, and **Activate** (`POST /bom/{id}/activate`,
+> Admin / Manager — the release roles) makes a released revision the one the part builds from. Both
+> are by role only: the [Engineering grant](#engineering-authorization) adds neither. Activation
+> re-checks backflush readiness for armed parts (**409** on a blocking diagnostic), does not wait for
+> the re-confirmation checklist, and never changes a work order already created. Both refuse any API
+> token, station token or badge-only session — see
+> [Credential policy](#credential-policy-for-judgment-writes). See `docs/API.md` → BOM → "New customer
+> revision and BOM activation".
 
 > **Edit is status-dependent, and that is a second gate on top of the role.** A role tick above
 > means "may attempt the verb"; whether it succeeds depends on the BOM's `status`, which is a
@@ -3337,7 +3359,7 @@ same **403** `Insufficient permissions`):
   recording an `engineering_change` on `POST /part-change-log` or from a BOM line on
   `POST /parts/{part_id}/change-log` (PR 4c, with its optional component revision bump),
   `PATCH /part-change-log/{id}`, and
-  `/respond`, `/implemented`, `/withdraw`, `/supersede`. These gate in the service through
+  `/respond`, `/implemented`, `/withdraw`, `/supersede`, `/reconfirm` (PR 7b). These gate in the service through
   `can_engineer` (below), not a route dependency, because the create route gates by `kind`. The
   grant does **not** add `/verify`, which stays Supervisor / Quality / Admin / Manager by role — see
   [Parts](#parts).
@@ -3352,6 +3374,10 @@ saying why):
 - A document's access level and the access review (an access decision), and document delete.
 - Laser nest replace and the nest revision log (their own door and owner rulings).
 - Routing and BOM edits / release: widening them is a separate owner decision.
+- A new customer revision (`POST /parts/{id}/customer-revision`) and BOM activation
+  (`POST /bom/{id}/activate`): they copy and switch BOMs, so they take the BOM roles (owner
+  decision 5, 2026-12-11), even though the customer revision bumps the part through the same door
+  as `POST /parts/{id}/revision`.
 - Continuous-improvement suggestion review (`MANAGEMENT_ROLES`): later Unit Change Log work.
 - Any `hasPermission` / role-permission table entry. The grant is not a role permission.
 

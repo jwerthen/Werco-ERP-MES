@@ -139,6 +139,24 @@ describe('BOMRevisionsPanel: Activate is server-gated', () => {
     ).toBeInTheDocument();
   });
 
+  it('says so before the click when the BOM is not at the part\'s recorded revision (a rollback)', async () => {
+    renderPanel({
+      part: { ...PART, revision: '1' },
+      boms: [makeBom({ id: 2, revision: '1', is_active: true }), makeBom({ id: 1, revision: ' 0', is_active: false })],
+      viewedBomId: 2,
+    });
+    fireEvent.click(within(screen.getByTestId('bom-revision-1')).getByRole('button', { name: 'Activate' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'the part is at Rev 1, so it will build from a BOM at a different revision'
+    );
+  });
+
+  it('adds no rollback note when the BOM is at the part\'s revision (compared trimmed, case-folded)', async () => {
+    renderPanel({ part: { ...PART, revision: ' a ' }, boms: [REV0, { ...REV1_RELEASED, revision: 'A' }] });
+    fireEvent.click(within(screen.getByTestId('bom-revision-2')).getByRole('button', { name: 'Activate' }));
+    expect(await screen.findByRole('dialog')).not.toHaveTextContent('different revision');
+  });
+
   it('shows a refusal verbatim and changes nothing', async () => {
     mockApi.activateBOM.mockRejectedValue(axiosError(409, 'Another activation of this part won. Reload.'));
     const { onActivated } = renderPanel();

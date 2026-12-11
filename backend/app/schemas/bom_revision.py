@@ -66,3 +66,8 @@ class BOMActivateResponse(UTCModel):
         default_factory=list,
         description="Parts armed for backflush whose demand this BOM states; each was re-checked and passed.",
     )
+    part_revision: Optional[str] = Field(None, description="The part's recorded revision at activation.")
+    part_revision_differs: bool = Field(
+        False,
+        description="True when the activated BOM's revision is not the part's recorded revision (a rollback).",
+    )

@@ -129,6 +129,8 @@ export interface BOMActivateResult {
   previous_bom_revision?: string | null;
   /** Parts armed for backflush whose demand this BOM states; each was re-checked and passed. */
   backflush_armed_parts: string[];
+  part_revision?: string | null;
+  part_revision_differs?: boolean;
 }
 
 // ── Routing Types ──────────────────────────────────────────────────────────

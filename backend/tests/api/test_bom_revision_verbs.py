@@ -30,6 +30,7 @@ from app.main import app
 from app.mcp.catalog import BOM_REVISION_OPERATIONS, EXCLUDED_OPERATIONS, PART_CHANGE_JUDGMENT_OPERATIONS
 from app.models.audit_log import AuditLog
 from app.models.bom import BOM, BOMItem
+from app.models.document import Document, DocumentType
 from app.models.part import Part
 from app.models.part_change import PartChangeEntry, PartChangeEvent
 from app.models.part_revision import PartRevision
@@ -327,6 +328,21 @@ class TestCustomerRevision:
             assert db_session.get(PartChangeEntry, entry.id).status == before[entry.id]
             assert db_session.query(PartChangeEvent).filter(PartChangeEvent.entry_id == entry.id).count() == 0
 
+    def test_the_old_revision_is_matched_trimmed_and_case_folded(self, client, db_session, people, world):
+        """A workbook-imported spelling of the old label is the old label; an OLDER label stays (brief)."""
+        part, admin = world["assembly"], people["admin"]
+        part.revision = "a"
+        db_session.commit()
+        padded = _entry(db_session, part, admin, revision=" A ")
+        older = _entry(db_session, part, admin, revision="z")  # an older label: not the revision being left
+
+        response = _customer_revision(client, _h(people, "admin"), part.id, new_revision="B")
+        assert response.status_code == 201, response.text
+        assert response.json()["carried_forward_entry_ids"] == [padded.id]
+        db_session.expire_all()
+        assert db_session.get(PartChangeEntry, padded.id).status == "needs_reconfirmation"
+        assert db_session.get(PartChangeEntry, older.id).status == "recorded"
+
     @pytest.mark.parametrize("deleted", [False, True])
     def test_a_bom_already_at_the_label_is_409_and_nothing_changes(self, client, db_session, people, world, deleted):
         existing = BOM(part_id=world["assembly"].id, revision="1", status="draft", is_active=False, company_id=1)
@@ -429,7 +445,21 @@ class TestActivate:
         assert (current.status, current.is_active) == ("released", True)
         assert db_session.get(WorkOrder, job.id).bom_id == world["rev0"].id
         assert _audit(db_session, "bom", old.id)[-1].extra_data["event"] == "bom_deactivated"
-        assert _audit(db_session, "bom", current.id)[-1].extra_data["event"] == "bom_activated"
+        activated = _audit(db_session, "bom", current.id)[-1].extra_data
+        assert (activated["event"], activated["part_revision"]) == ("bom_activated", "1")
+        assert "part_revision_differs" not in activated
+        assert (body["part_revision"], body["part_revision_differs"]) == ("1", False)
+
+    def test_rolling_back_to_an_older_revision_bom_is_allowed_and_put_on_the_record(
+        self, client, db_session, people, world
+    ):
+        new = _new_revision(client, people, world)
+        assert _release_and_activate(client, people, new.id).status_code == 200
+        response = client.post(f"{API}/bom/{world['rev0'].id}/activate", headers=_h(people, "admin"))
+        assert response.status_code == 200, response.text
+        assert (response.json()["part_revision"], response.json()["part_revision_differs"]) == ("1", True)
+        row = _audit(db_session, "bom", world["rev0"].id)[-1].extra_data
+        assert (row["event"], row["part_revision"], row["part_revision_differs"]) == ("bom_activated", "1", True)
 
     def test_open_reconfirmation_items_do_not_block_activation(self, client, db_session, people, world):
         entry = _entry(db_session, world["assembly"], people["admin"])
@@ -482,6 +512,19 @@ class TestActivate:
         assert response.status_code == 200, response.text
         assert response.json()["backflush_armed_parts"] == ["ZZ-100-TEST-A"]
 
+    def test_editing_the_inactive_draft_copy_warns_nothing_for_an_armed_part(self, client, db_session, people, world):
+        """Nothing explodes the inactive copy until activation, and activation re-checks armed parts itself."""
+        new = _new_revision(client, people, world)
+        world["assembly"].backflush_components = True
+        db_session.commit()
+        response = client.post(
+            f"{API}/bom/{new.id}/items",
+            headers=_h(people, "admin"),
+            json={"component_part_id": world["c"].id, "item_number": 30, "quantity": 1, "item_type": "buy"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["backflush_armed_warning"] is None
+
     def test_a_concurrent_activation_loses_with_409(self, client, db_session, people, world, monkeypatch):
         """The previous-row probe misses a row a racing request just activated: the partial unique refuses."""
         new = _new_revision(client, people, world)
@@ -515,6 +558,24 @@ class TestActivate:
         db_session.expire_all()
         assert db_session.get(BOM, world["rev0"].id).is_active is True
         assert db_session.get(BOM, new.id).is_active is False
+
+
+def test_the_bom_list_narrows_to_one_part_with_every_live_revision(client, db_session, people, world):
+    """``GET /bom/?part_id=`` is what the revision panel reads: one part's BOMs, not the company's."""
+    other = _part(db_session, "ZZ-300-TEST-D", "assembly")
+    db_session.add(BOM(part_id=other.id, revision="1", status="released", is_active=True, company_id=1))
+    db_session.commit()
+    new = _new_revision(client, people, world)
+    response = client.get(
+        f"{API}/bom/", headers=_h(people, "admin"), params={"part_id": world["assembly"].id, "active_only": False}
+    )
+    assert response.status_code == 200, response.text
+    assert [(row["id"], row["part_id"]) for row in response.json()] == [
+        (world["rev0"].id, world["assembly"].id),
+        (new.id, world["assembly"].id),
+    ]
+    active = client.get(f"{API}/bom/", headers=_h(people, "admin"), params={"part_id": world["assembly"].id})
+    assert [row["id"] for row in active.json()] == [world["rev0"].id]
 
 
 # --------------------------------------------------------------------------- reconfirm
@@ -561,6 +622,50 @@ class TestReconfirm:
         assert events[0].changes["reconfirmed_from_entry_id"] == entry.id
         assert [r.action for r in _audit(db_session, "part_change_entry", replacement.id)] == ["CREATE"]
         assert _audit(db_session, "part_change_entry", entry.id)[-1].extra_data["decision"] == "still_needed"
+
+    @pytest.mark.parametrize("stale", [False, True])
+    def test_still_needed_revalidates_the_links_it_copies(self, client, db_session, people, world, stale):
+        """A NEW record re-validates its component and drawing; a stale one is dropped and disclosed."""
+        document = Document(
+            document_number=f"DOC-ZZ-RECONF-{int(stale)}",
+            title="ZZ drawing",
+            document_type=DocumentType.DRAWING,
+            access_level="export_controlled" if stale else "standard",
+            company_id=1,
+        )
+        db_session.add(document)
+        db_session.commit()
+        entry = _entry(db_session, world["assembly"], people["admin"], component=world["b"])
+        entry.document_id = document.id
+        db_session.commit()
+        _new_revision(client, people, world)
+        if stale:
+            world["b"].is_deleted = True  # the component was retired after the change was recorded
+            db_session.commit()
+
+        db_session.expire_all()
+        version = db_session.get(PartChangeEntry, entry.id).version
+        response = _reconfirm(client, _h(people, "admin"), entry.id, "still_needed", version=version)
+        assert response.status_code == 200, response.text
+        db_session.expire_all()
+        old = db_session.get(PartChangeEntry, entry.id)
+        assert (old.component_part_id, old.document_id) == (world["b"].id, document.id)  # the record stays
+        replacement = db_session.get(PartChangeEntry, response.json()["superseded_by_entry_id"])
+        recorded = db_session.query(PartChangeEvent).filter(PartChangeEvent.entry_id == replacement.id).one()
+        created = _audit(db_session, "part_change_entry", replacement.id)[0]
+        if stale:
+            assert (replacement.component_part_id, replacement.component_revision, replacement.document_id) == (
+                None,
+                None,
+                None,
+            )
+            assert replacement.find_number == "27-1"
+            assert recorded.changes["dropped_links"] == ["component_part_id", "document_id"]
+            assert created.extra_data["dropped_links"] == ["component_part_id", "document_id"]
+        else:
+            assert (replacement.component_part_id, replacement.document_id) == (world["b"].id, document.id)
+            assert "dropped_links" not in recorded.changes
+            assert "dropped_links" not in created.extra_data
 
     def test_obsolete_withdraws_the_entry(self, client, db_session, people, world):
         entry = _entry(db_session, world["assembly"], people["admin"])
@@ -660,6 +765,7 @@ class TestCopiesOfAnOldRevisionJob:
         assert copy.bom_id == world["rev0"].id
         row = _audit(db_session, "work_order", copy.id)[0]
         assert row.extra_data["bom_revision_warning"] == warning
+        assert row.extra_data["bom_id"] == world["rev0"].id
 
     def test_template_use_keeps_the_old_bom_with_a_warning(self, client, db_session, people, world):
         job = _job(db_session, world, world["rev0"].id)

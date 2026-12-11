@@ -154,6 +154,7 @@ def create_customer_revision(
             status_code=409,
             detail=f"Part {part.part_number} already has a BOM at revision {label} (a deleted one counts: restore it).",
         )
+
     old_revision = (part.revision or "").strip()
 
     # 1. The revision door: validation, history rows, parts.revision. Flushed, not yet audited.
@@ -257,6 +258,12 @@ def activate_bom(db: Session, bom_id: int, user: Any, *, company_id: int, audit:
 
     Raises 404 / 409 before any write, and 409 (with the flips flushed -- the router rolls back)
     when an armed part's re-checked backflush readiness is blocking. See the module docstring.
+
+    Any released, inactive BOM of the part may be activated, including one at a label other than
+    ``parts.revision`` -- a rollback to the previous revision's structure is a legitimate move. It
+    is not refused; the audit row carries ``part_revision`` and ``part_revision_differs`` and the
+    response says so, so the part's recorded revision and the BOM it builds from never disagree
+    silently.
     """
     assert_bom_revision_person(user)
     bom = tenant_query(db, BOM, company_id).filter(BOM.id == bom_id, BOM.is_deleted == False).first()  # noqa: E712
@@ -321,6 +328,10 @@ def activate_bom(db: Session, bom_id: int, user: Any, *, company_id: int, audit:
             ),
         )
     armed_numbers = [p.part_number or f"part {p.id}" for p in armed]
+    # A BOM at a label other than the part's recorded revision is a deliberate rollback (e.g. back
+    # to rev 0 while the part says rev 1) and is allowed; the disagreement is put on the record.
+    part_revision = (part.revision or "").strip() or None
+    revision_differs = (bom.revision or "").strip().upper() != (part_revision or "").upper()
 
     # Required audit rows, after every flip is flushed.
     for row in previous:
@@ -349,6 +360,8 @@ def activate_bom(db: Session, bom_id: int, user: Any, *, company_id: int, audit:
         extra_data={
             "event": "bom_activated",
             "previous_bom_ids": [row.id for row in previous],
+            "part_revision": part_revision,
+            **({"part_revision_differs": True} if revision_differs else {}),
             **({"backflush_armed_parts": armed_numbers, "backflush_rechecked": True} if armed else {}),
         },
         company_id=company_id,
@@ -362,6 +375,8 @@ def activate_bom(db: Session, bom_id: int, user: Any, *, company_id: int, audit:
         previous_bom_id=first_previous.id if first_previous else None,
         previous_bom_revision=first_previous.revision if first_previous else None,
         backflush_armed_parts=armed_numbers,
+        part_revision=part_revision,
+        part_revision_differs=revision_differs,
     )
 
 

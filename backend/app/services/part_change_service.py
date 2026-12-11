@@ -1655,8 +1655,12 @@ def carry_forward_for_new_revision(
     Called by ``bom_revision_service.create_customer_revision`` inside its transaction, AFTER the
     part is row-locked and BEFORE any audit row (the audit-chain lock is global and taken last). An
     entry moves when it is an ``engineering_change``, ``scope = all_units``, ``status = recorded``
-    and its ``part_revision`` snapshot is ``old_revision``. Verified, withdrawn and superseded
-    entries are closed records and stay as they are; ``this_unit_only`` changes stay with the unit
+    and its ``part_revision`` snapshot is ``old_revision`` -- compared trimmed and case-folded (the
+    ``_bom_at_label`` rule), so a workbook-imported ``" 0 "`` is the same revision as ``0``. Only the
+    revision being left (PR 7 brief): an entry still ``recorded`` at an OLDER label -- possible after
+    a plain ``POST /parts/{id}/revision`` bump, which carries nothing forward -- stays where it is;
+    that gap is a known limit flagged for an owner decision, not decided here. Verified, withdrawn
+    and superseded entries are closed records and stay as they are; ``this_unit_only`` changes stay with the unit
     they were made on (owner decision 4, 2026-12-11); floor suggestions are open questions, not
     decisions, and are not on the checklist. Each moved entry gets one ``status_changed`` event.
     Writes and flushes; NO audit row -- the caller writes one per entry with
@@ -1669,7 +1673,7 @@ def carry_forward_for_new_revision(
             PartChangeEntry.kind == KIND_ENGINEERING_CHANGE,
             PartChangeEntry.scope == SCOPE_ALL_UNITS,
             PartChangeEntry.status == STATUS_RECORDED,
-            PartChangeEntry.part_revision == old_revision,
+            func.upper(func.trim(PartChangeEntry.part_revision)) == old_revision.strip().upper(),
         )
         .order_by(PartChangeEntry.id)
         .with_for_update()
@@ -1750,6 +1754,50 @@ def _repointed_bom_item_id(db: Session, entry: PartChangeEntry, part: Part, revi
     return lines[0].id if len(lines) == 1 else None
 
 
+def _reconfirm_links(
+    db: Session, entry: PartChangeEntry, user: Any, *, company_id: int
+) -> Tuple[Optional[int], Optional[int], Optional[int], List[str]]:
+    """The component, drawing and ECO a re-confirmed replacement may still cite, plus the links it may not.
+
+    ``still_needed`` writes a NEW record, so its links are re-validated the way the record path
+    (``_resolve_links``) validates a fresh one, never copied blind: the component must still be a
+    live part of the company, the drawing must still be the company's and open to this actor
+    (``visible_document_or_404``'s rule), and the ECO must still be the company's. A link that no
+    longer passes is DROPPED from the new entry rather than refusing the answer -- the old entry
+    keeps citing it exactly as recorded -- and its field name is returned so the caller discloses
+    the drop on the ``recorded`` event and the audit row. A dropped component leaves the find
+    number, which carries the line's meaning (``app.models.part_change``).
+    """
+    dropped: List[str] = []
+    component_part_id = entry.component_part_id
+    if component_part_id is not None:
+        live = (
+            tenant_query(db, Part, company_id)
+            .filter(Part.id == component_part_id, Part.is_deleted == False)  # noqa: E712
+            .with_entities(Part.id)
+            .scalar()
+        )
+        if live is None:
+            component_part_id = None
+            dropped.append("component_part_id")
+    document_id = entry.document_id
+    if document_id is not None and not visible_document_ids(db, company_id, user, [document_id]):
+        document_id = None
+        dropped.append("document_id")
+    eco_id = entry.eco_id
+    if eco_id is not None:
+        found = (
+            tenant_query(db, EngineeringChangeOrder, company_id)
+            .filter(EngineeringChangeOrder.id == eco_id)
+            .with_entities(EngineeringChangeOrder.id)
+            .scalar()
+        )
+        if found is None:
+            eco_id = None
+            dropped.append("eco_id")
+    return component_part_id, document_id, eco_id, dropped
+
+
 def reconfirm(
     db: Session, entry_id: int, payload: PartChangeReconfirmRequest, user: Any, *, company_id: int, audit: AuditService
 ) -> PartChangeEntry:
@@ -1818,6 +1866,7 @@ def reconfirm(
     revision = (part.revision or "").strip()
     if not revision or revision == entry.part_revision:
         raise HTTPException(status_code=409, detail=RECONFIRM_SAME_REVISION_DETAIL)
+    component_part_id, document_id, eco_id, dropped = _reconfirm_links(db, entry, user, company_id=company_id)
     replacement = PartChangeEntry(
         company_id=company_id,
         part_id=part.id,
@@ -1827,11 +1876,11 @@ def reconfirm(
         title=entry.title,
         description=entry.description,
         find_number=entry.find_number,
-        component_part_id=entry.component_part_id,
-        component_revision=_component_revision(db, company_id, entry.component_part_id),
+        component_part_id=component_part_id,
+        component_revision=_component_revision(db, company_id, component_part_id),
         bom_item_id=_repointed_bom_item_id(db, entry, part, revision),
-        document_id=entry.document_id,
-        eco_id=entry.eco_id,
+        document_id=document_id,
+        eco_id=eco_id,
         scope=SCOPE_ALL_UNITS,
         author_id=user.id,
         author_name=user.full_name,
@@ -1851,7 +1900,11 @@ def reconfirm(
         kind=EVENT_RECORDED,
         to_status=STATUS_RECORDED,
         body=f"Re-confirmed from {entry_label(entry.id)} (rev {entry.part_revision}): {reason}",
-        changes={**_snapshot(replacement), "reconfirmed_from_entry_id": entry.id},
+        changes={
+            **_snapshot(replacement),
+            "reconfirmed_from_entry_id": entry.id,
+            **({"dropped_links": dropped} if dropped else {}),
+        },
         now=now,
     )
     entry.status = STATUS_SUPERSEDED
@@ -1881,7 +1934,7 @@ def reconfirm(
             f"re-confirmed from {entry_label(entry.id)}"
         ),
         new_values={"status": STATUS_RECORDED, **_snapshot(replacement)},
-        extra={"reconfirmed_from_entry_id": entry.id},
+        extra={"reconfirmed_from_entry_id": entry.id, **({"dropped_links": dropped} if dropped else {})},
     )
     _audit(
         audit,

@@ -1500,13 +1500,12 @@ class ApiService {
   }
 
   /**
-   * Every live BOM revision of one part (active and inactive), for the revision panel. `part_id`
-   * is sent for a server that filters by it; the client filters as well, because today's
-   * `GET /bom/` does not, so this reads the company's BOMs up to the route's 10000 cap.
+   * Every live BOM revision of one part (active and inactive), for the revision panel. The server
+   * filters by `part_id`; the client keeps a defensive filter on the same key.
    */
   async getPartBOMs(partId: number): Promise<import('../types/engineering').BOM[]> {
     const response = await this.api.get<import('../types/engineering').BOM[]>('/bom/', {
-      params: { part_id: partId, active_only: false, limit: 10000 },
+      params: { part_id: partId, active_only: false },
     });
     return (response.data ?? []).filter(row => row.part_id === partId);
   }

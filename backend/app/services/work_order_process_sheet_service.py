@@ -123,6 +123,7 @@ def released_routing_steps(
     quantity: float = 1.0,
     *,
     resolve_release: bool = True,
+    work_order: Any = None,
 ) -> List[RoutedStep]:
     """The routing operations the routed create path would copy for ``part``, in its order.
 
@@ -131,11 +132,24 @@ def released_routing_steps(
     BOM order, then its own routing with inspection operations last, renumbered 10, 20, ...;
     any other part takes its own released routing at the routing's own sequence and
     operation number. Inactive routing operations are never copied.
+
+    ``work_order``: read the BOM that job was BUILT from (``bom_for_work_order``, migration
+    143) instead of the part's active one, so a job pinned to an older revision is judged
+    against its own structure after a newer BOM is activated (owner decision 1, 2026-12-11).
+    Part-scoped callers (planning a NEW job) leave it None and read the active BOM.
     """
     # Lazy: the router imports this module at load time (the duplicate service's precedent).
-    from app.api.endpoints.work_orders import _collect_bom_components, _get_active_bom, _is_inspection_operation
+    from app.api.endpoints.work_orders import (
+        _collect_bom_components,
+        _get_active_bom,
+        _is_inspection_operation,
+        bom_for_work_order,
+    )
 
-    bom = _get_active_bom(db, part.id, company_id)
+    if work_order is not None:
+        bom = bom_for_work_order(db, work_order, company_id)
+    else:
+        bom = _get_active_bom(db, part.id, company_id)
     is_assembly = part.part_type == PartType.ASSEMBLY or bom is not None
     rows: List[Tuple[RoutingOperation, Optional[Part], float, int, str, str]] = []
 
@@ -395,11 +409,13 @@ def _parts_with_sheet_bearing_routing(db: Session, company_id: int) -> set:
 
 
 def _parts_reaching(db: Session, company_id: int, direct: set) -> set:
-    """Every part that is in ``direct`` or whose active BOM tree contains one that is.
+    """Every part that is in ``direct`` or whose BOM tree -- through ANY live BOM -- contains one that is.
 
     One batched BOM-item read per BOM level, walked upwards from ``direct``. A pre-filter
     only: it may include a part the routing walk then finds carries nothing (it ignores the
-    walk's stop at buy items), but it never leaves out one that does.
+    walk's stop at buy items), but it never leaves out one that does. Inactive BOMs count
+    (migration 143 / PR 7b): a job pinned to an older revision is walked through THAT BOM,
+    so a part reaching a sheet only through its inactive revision must not be dropped here.
     """
     reached = set(direct)
     frontier = set(direct)
@@ -409,7 +425,6 @@ def _parts_reaching(db: Session, company_id: int, direct: set) -> set:
             .join(BOM, BOM.id == BOMItem.bom_id)
             .filter(
                 BOM.company_id == company_id,
-                BOM.is_active == True,  # noqa: E712
                 BOM.is_deleted == False,  # noqa: E712
                 BOMItem.component_part_id.in_(frontier),
             )
@@ -480,19 +495,22 @@ def process_sheet_gaps(db: Session, company_id: int) -> List[Dict[str, Any]]:
     if not worth_walking:
         return []
 
-    steps_by_part: Dict[int, List[RoutedStep]] = {}
+    # Keyed by (part, pinned BOM): two jobs of one part built from different BOM revisions
+    # expect different component routings (owner decision 1 -- in-flight jobs keep their BOM).
+    steps_by_key: Dict[Tuple[int, Optional[int]], List[RoutedStep]] = {}
     items: List[Dict[str, Any]] = []
     for wo in candidates:
         part_id = int(wo.part_id)
         if part_id not in worth_walking or wo.part is None or wo.part.company_id != company_id:
             continue
-        if part_id not in steps_by_part:
-            steps_by_part[part_id] = [
+        key = (part_id, getattr(wo, "bom_id", None))
+        if key not in steps_by_key:
+            steps_by_key[key] = [
                 step
-                for step in released_routing_steps(db, wo.part, company_id, resolve_release=False)
+                for step in released_routing_steps(db, wo.part, company_id, resolve_release=False, work_order=wo)
                 if step.process_sheet_id is not None
             ]
-        sheet_steps = steps_by_part[part_id]
+        sheet_steps = steps_by_key[key]
         if not sheet_steps:
             continue
         items.append(

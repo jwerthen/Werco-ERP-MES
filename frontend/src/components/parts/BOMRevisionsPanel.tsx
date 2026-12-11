@@ -43,6 +43,11 @@ interface BOMRevisionsPanelProps {
   onActivated: (result: BOMActivateResult) => void;
 }
 
+/** Revision labels compared the way the server does: trimmed, case-folded. */
+function sameRevision(a: string | null | undefined, b: string | null | undefined): boolean {
+  return (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
+}
+
 /** Active first, then newest row first. */
 function orderRevisions(boms: BOM[]): BOM[] {
   return [...boms].sort((a, b) => Number(b.is_active) - Number(a.is_active) || b.id - a.id);
@@ -183,7 +188,11 @@ export function BOMRevisionsPanel({
           `New work orders, MRP and readiness will read BOM Rev ${activateTarget?.revision ?? ''}` +
           (activeBom ? ` instead of Rev ${activeBom.revision}, which stays released but inactive` : '') +
           '. Work orders already created keep the BOM they were built from. ' +
-          'Changes still waiting for re-confirmation stay open on the Change Log tab.'
+          'Changes still waiting for re-confirmation stay open on the Change Log tab.' +
+          (activateTarget && !sameRevision(activateTarget.revision, part.revision)
+            ? ` Note: the part is at Rev ${part.revision}, so it will build from a BOM at a different revision ` +
+              'than the one it is recorded at.'
+            : '')
         }
         confirmLabel="Activate"
         variant="warning"

@@ -552,8 +552,9 @@ def build_work_order_from_plan(
             # The factor the copied plan numbers were multiplied by (1.0 = unscaled).
             "quantity_ratio": quantity_ratio,
             # The BOM the copy builds from (migration 143), and the warning when it is not the
-            # part's active one any more (PR 7b) -- the same text the planner is shown.
-            "bom_id": new_work_order.bom_id,
+            # part's active one any more (PR 7b) -- the same text the planner is shown. Both keys
+            # only when set, so an unpinned (pre-143 / part-less) copy's row stays byte-identical.
+            **({"bom_id": new_work_order.bom_id} if new_work_order.bom_id is not None else {}),
             **({"bom_revision_warning": result.bom_revision_warning} if result.bom_revision_warning else {}),
         },
     )

@@ -1152,11 +1152,12 @@ def list_boms(
     limit: int = Query(100, ge=1, le=10000),
     status: Optional[str] = None,
     active_only: bool = True,
+    part_id: Optional[int] = Query(None, description="Only this part's BOMs (its revisions, with active_only=false)."),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """List all BOMs"""
+    """List BOMs. ``part_id`` narrows to one part (with ``active_only=false``, every live revision of it)."""
     # Use selectinload to avoid N+1 queries for parts and items
     query = (
         db.query(BOM)
@@ -1176,7 +1177,11 @@ def list_boms(
     if status:
         query = query.filter(BOM.status == status)
 
-    boms = query.offset(skip).limit(limit).all()
+    if part_id is not None:
+        query = query.filter(BOM.part_id == part_id)
+
+    # A stable order, so skip/limit pages never skip or repeat a row.
+    boms = query.order_by(BOM.id).offset(skip).limit(limit).all()
 
     # Preload BOM existence for component parts to avoid per-item queries
     component_ids = {item.component_part_id for bom in boms for item in (bom.items or []) if item.component_part_id}
@@ -2284,7 +2289,9 @@ def add_bom_item(
         db.add(item)
         db.flush()  # assigns item.id for the audit row below
 
-        armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+        # An INACTIVE BOM (a PR 7b customer-revision draft) is exploded by nothing until it is
+        # activated, and activation re-checks every armed part itself -- no warning for it here.
+        armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
         warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
         # Logged BEFORE the terminal commit so the CREATE row commits atomically with the
@@ -2461,7 +2468,8 @@ def update_bom_item(
     for field, value in update_data.items():
         setattr(item, field, value)
 
-    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+    # Inactive BOM: nothing explodes it until activation, which re-checks armed parts itself.
+    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
     warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
     # BEFORE the terminal commit -- see add_bom_item for why that ordering is load-bearing.
@@ -2524,7 +2532,8 @@ def delete_bom_item(
     # Parent status gate, before the delete is staged.
     _assert_bom_lines_editable(bom)
 
-    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+    # Inactive BOM: nothing explodes it until activation, which re-checks armed parts itself.
+    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
     warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
     # log_delete serializes the model synchronously, so passing the live attached instance
