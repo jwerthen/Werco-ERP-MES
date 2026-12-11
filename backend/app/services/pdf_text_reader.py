@@ -151,11 +151,16 @@ def _child_command(limits: PdfReadLimits) -> List[str]:
     ]
 
 
-def read_pdf_pages(content: bytes, limits: PdfReadLimits) -> PdfReadResult:
+def read_pdf_pages(content: bytes, limits: PdfReadLimits, *, layout: bool = False) -> PdfReadResult:
     """Read the text layer of ``content`` in a resource-limited child process.
 
     Holds a process-wide parse slot for the duration. Raises :class:`PdfReadError` when the
     document could not be opened at all; a partial read returns the pages read plus warnings.
+
+    ``layout`` (opt-in, default off) asks the child for pypdf's ``extraction_mode="layout"``
+    text, which keeps a label on the same line as its value -- what the nest-report parts-table
+    parser (``laser_nest_parts_table``) needs. The default path is untouched: the child's argv
+    gains ``--layout`` only when it is set, so every existing caller reads byte-identical text.
     """
     if len(content) > limits.max_bytes:
         raise PdfReadError(
@@ -163,6 +168,8 @@ def read_pdf_pages(content: bytes, limits: PdfReadLimits) -> PdfReadResult:
             reason="too_large",
         )
     command = _child_command(limits)
+    if layout:
+        command = [*command, "--layout"]
     timed_out = killed = False
     with parse_slot():
         try:
@@ -317,11 +324,20 @@ def _emit(out: IO[str], record: Dict[str, Any]) -> None:
     out.flush()
 
 
-def stream_pages(content: bytes, *, max_pages: int, max_page_chars: int, max_total_chars: int, out: IO[str]) -> None:
+def stream_pages(
+    content: bytes,
+    *,
+    max_pages: int,
+    max_page_chars: int,
+    max_total_chars: int,
+    out: IO[str],
+    layout: bool = False,
+) -> None:
     """Write the protocol records for ``content`` to ``out``. Runs in the child after the limits apply.
 
     Page text is exactly ``page.extract_text()`` (``None`` becomes ``""``), truncated only past
     the limits. Kept separate from :func:`main` so tests can exercise it without ``setrlimit``.
+    ``layout`` switches to ``page.extract_text(extraction_mode="layout")``; off by default.
     """
     from pypdf import PdfReader
 
@@ -331,7 +347,8 @@ def stream_pages(content: bytes, *, max_pages: int, max_page_chars: int, max_tot
     _emit(out, {"page_count": page_count})
     total = 0
     for index in range(min(page_count, max_pages)):
-        text = pages[index].extract_text() or ""
+        page = pages[index]
+        text = (page.extract_text(extraction_mode="layout") if layout else page.extract_text()) or ""
         cut = len(text) > max_page_chars
         if cut:
             text = text[:max_page_chars]
@@ -357,6 +374,7 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         "max-output-bytes",
     ):
         parser.add_argument(f"--{name}", type=int, required=True)
+    parser.add_argument("--layout", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -393,6 +411,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             max_page_chars=args.max_page_chars,
             max_total_chars=args.max_total_chars,
             out=sys.stdout,
+            layout=args.layout,
         )
     except Exception as exc:  # report the type only: the parent never shows parser messages
         _emit(sys.stdout, {"error": type(exc).__name__})

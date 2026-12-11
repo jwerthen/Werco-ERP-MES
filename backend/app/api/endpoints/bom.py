@@ -6,18 +6,21 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import String, cast, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
+from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
 from app.core.parse_limits import holds_parse_slot
 from app.core.time_utils import to_utc_iso
 from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
 from app.db.database import get_db
-from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType, BOMSourcing
+from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType, BOMSourcing, representative_bom_ids
 from app.models.part import Part, UnitOfMeasure, uom_disagrees, uom_label
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.schemas.bom import (
+    BOMCompareResponse,
     BOMCreate,
     BOMExploded,
     BOMFlatItem,
@@ -41,7 +44,10 @@ from app.schemas.bom_import import (
     BOMImportResponse,
     parse_line_number,
 )
+from app.schemas.bom_revision import BOMActivateResponse
+from app.services import bom_revision_service
 from app.services.audit_service import AuditService
+from app.services.bom_compare_service import compare_boms
 
 # The importer's writer and helpers live in ``services/bom_import_service`` (Unit Change Log
 # PR 4b); imported back under their old names for the one-shot ``POST /bom/import`` path and
@@ -1148,11 +1154,16 @@ def list_boms(
     limit: int = Query(100, ge=1, le=10000),
     status: Optional[str] = None,
     active_only: bool = True,
+    part_id: Optional[int] = Query(
+        None, gt=0, description="Only this part's BOMs (every live revision of it, with active_only=false)."
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """List all BOMs"""
+    """List BOMs. ``part_id`` narrows to one part (with ``active_only=false``, every live revision of it).
+
+    The revision picker and the revision panel read one part's BOMs only."""
     # Use selectinload to avoid N+1 queries for parts and items
     query = (
         db.query(BOM)
@@ -1172,7 +1183,11 @@ def list_boms(
     if status:
         query = query.filter(BOM.status == status)
 
-    boms = query.offset(skip).limit(limit).all()
+    if part_id is not None:
+        query = query.filter(BOM.part_id == part_id)
+
+    # A stable order, so skip/limit pages never skip or repeat a row.
+    boms = query.order_by(BOM.id).offset(skip).limit(limit).all()
 
     # Preload BOM existence for component parts to avoid per-item queries
     component_ids = {item.component_part_id for bom in boms for item in (bom.items or []) if item.component_part_id}
@@ -1293,13 +1308,12 @@ def create_bom(
     if not part:
         raise HTTPException(status_code=404, detail="Part not found")
 
-    # Check if ANY BOM row already occupies this part -- not just an active one.
-    # ``BOM.part_id`` is UNIQUE with no soft-delete/active carve-out, so the old
-    # ``is_active == True`` probe could not see a soft-deleted (or merely deactivated) row
-    # that still owns the slot: it passed its own guard and then died on the constraint
-    # with an IntegrityError 500. Now that ``delete_bom`` soft-deletes, that is the
-    # ordinary path, not a corner. Scoped to the active company, which the old probe also
-    # was not.
+    # Check if ANY BOM row already occupies this part -- not just an active one, and not just
+    # one at this revision. This door creates a part's FIRST BOM only: a second revision's BOM
+    # comes from the customer-revision verb (PR 7b), even though the schema now allows one per
+    # (company, part, revision) (migration 144). The old ``is_active == True`` probe could not
+    # see a soft-deleted (or merely deactivated) row and died on the then-global unique with an
+    # IntegrityError 500. Scoped to the active company, which the old probe also was not.
     existing = db.query(BOM).filter(BOM.part_id == bom_in.part_id, BOM.company_id == company_id).first()
     if existing:
         raise HTTPException(
@@ -1557,6 +1571,33 @@ def list_bom_uom_mismatches(
     return BOMUomMismatchReport(total=len(passing), returned=len(rows), truncated=truncated, items=rows)
 
 
+# DECLARED BEFORE ``@router.get("/{bom_id}")`` for the same reason as ``/uom-mismatches``.
+@router.get(
+    "/compare",
+    response_model=BOMCompareResponse,
+    summary="Compare two BOM revisions of one part, line by line",
+)
+def compare_bom_revisions(
+    from_bom_id: int = Query(..., gt=0, description="The older BOM (the left column)"),
+    to_bom_id: int = Query(..., gt=0, description="The newer BOM (the right column)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Compare two BOMs of the same part (two revisions), line by line. A pure read; writes nothing.
+
+    Lines pair on the find # (trimmed, upper-cased), then on the item number when the find # is
+    blank, then on find # + component when a find # repeats. Lines the compare cannot tell apart
+    are returned in ``unmatched``, never paired silently. Each row is ``added``, ``removed``,
+    ``changed`` (with ``changed_fields``: component, quantity, unit of measure, sourcing, splice
+    group, item type, line type, reference designator, optional) or ``unchanged``.
+
+    404 when either BOM is not a live BOM in your company; 422 when they are the same BOM or
+    belong to different parts. Open to anyone who can read a BOM.
+    """
+    return compare_boms(db, company_id, from_bom_id=from_bom_id, to_bom_id=to_bom_id)
+
+
 @router.get("/{bom_id}", response_model=BOMResponse)
 def get_bom(
     bom_id: int,
@@ -1738,6 +1779,31 @@ def update_bom(
         elif bom.status != "draft":
             raise HTTPException(status_code=400, detail=_BOM_NOT_DRAFT_MSG.format(status=bom.status))
 
+    # A draft's revision label is unique per (company, part) (migration 144). Probed before the
+    # first setattr, so a clash is a clean 409 naming the label rather than an IntegrityError
+    # 500 at the flush -- and it counts deleted rows too, because the constraint does. A NULL
+    # label is skipped: NULLs are distinct under the unique, so ``revision IS NULL`` matching
+    # another NULL-labelled row would be a false 409 the constraint itself allows.
+    if "revision" in changed_fields and update_data["revision"] is not None:
+        clash = (
+            db.query(BOM.id)
+            .filter(
+                BOM.company_id == company_id,
+                BOM.part_id == bom.part_id,
+                BOM.revision == update_data["revision"],
+                BOM.id != bom.id,
+            )
+            .first()
+        )
+        if clash is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"This part already has a BOM at revision '{update_data['revision']}' — "
+                    "a BOM revision label is used once per part."
+                ),
+            )
+
     # Named as the document was BEFORE the edit, so the identifier matches what an auditor
     # searching the chain for the prior state would look for; the new revision is in
     # ``new_values``.
@@ -1826,6 +1892,44 @@ def release_bom(
 
     db.commit()
     return {"message": "BOM released", "bom_id": bom.id}
+
+
+@router.post("/{bom_id}/activate", response_model=BOMActivateResponse)
+def activate_bom(
+    bom_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Make this BOM revision the one its part builds from (D18).
+
+    **Required roles**: Admin or Manager (the release roles); never an API token, a station token
+    or a badge-only session (403). The BOM must be **released** and not already active (409). In
+    one transaction the part's previous active BOM is made inactive (it stays released) and this
+    one active, with a required audit row for each.
+
+    Parts armed for automatic backflush whose demand this BOM states (the part itself, or an armed
+    assembly above it) are re-checked against the new structure; any blocking readiness diagnostic
+    refuses the activation **409**, naming it, and nothing changes.
+
+    Work orders already created keep the BOM they were built from; activation never changes an
+    in-flight job. Open re-confirmation items on the change log do not block activation.
+    **503**: an audit row could not be saved; nothing was changed.
+    """
+    try:
+        with required_audit(db, bom_revision_service.ACTIVATE_AUDIT_DETAIL):
+            result = bom_revision_service.activate_bom(db, bom_id, current_user, company_id=company_id, audit=audit)
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        db.rollback()
+        if not _is_active_bom_clash(exc):
+            raise
+        raise HTTPException(status_code=409, detail=bom_revision_service.ACTIVATION_RACE_DETAIL) from exc
+    return result
 
 
 @router.post("/{bom_id}/unrelease")
@@ -2011,22 +2115,22 @@ def restore_bom(
     **Required roles**: Admin or Manager (the same tier that can delete one).
 
     This endpoint is not optional garnish on the soft-delete conversion, it is a
-    PREREQUISITE for it. ``BOM.part_id`` is UNIQUE with no soft-delete carve-out, so a
-    soft-deleted BOM permanently occupies its part's only BOM slot: without a restore verb,
-    deleting a BOM would mean that part can never have a BOM again. Mirrors
+    PREREQUISITE for it. ``POST /bom/`` and the importers refuse ANY existing BOM row of the
+    part, deleted ones included, so a soft-deleted BOM occupies its part's slot: without a
+    restore verb, deleting a BOM would mean that part can never have a BOM again. Mirrors
     ``parts.restore_part``, which ``_reject_existing_bom`` and ``create_bom`` already point
     callers at by name.
 
-    Restoring cannot collide with anything: the unique constraint guarantees no second BOM
-    row took the slot while this one was deleted. The BOM comes back as a DRAFT -- only
-    drafts can be deleted, so that is the state it left in, and no approval is resurrected.
+    The BOM comes back as a DRAFT -- only drafts can be deleted, so that is the state it left
+    in, and no approval is resurrected.
 
-    ``is_active`` comes back TRUE unconditionally, which is the exact inverse of
-    ``delete_bom`` clearing it unconditionally. That is a faithful round trip for every row
-    the API can produce: ``delete_bom`` and this verb are the ONLY two writers of
-    ``BOM.is_active`` in the backend -- no create path sets it (the column default is TRUE),
-    ``BOMUpdate`` does not carry the field, and neither importer touches it -- so a BOM that
-    is deleted was active.
+    ``is_active`` comes back TRUE -- the exact inverse of ``delete_bom`` clearing it -- UNLESS
+    another BOM of the part is active (a part holds one BOM per revision since migration 144),
+    in which case it comes back INACTIVE: a restore returns the record, never the permission to
+    build from it (invariant 3's restrictive-restore rule), and ``uq_boms_company_part_active``
+    allows one active row per part. Making it the active revision is a separate, deliberate
+    verb. While the creation doors still refuse a second BOM row per part, the inactive branch
+    is unreachable through the API and the round trip is exact.
 
     **It deliberately does NOT read ``previous_is_active`` back off the DELETE audit row**,
     even though ``delete_bom`` records it. Two reasons, and the first is the general one:
@@ -2035,9 +2139,9 @@ def restore_bom(
     row nothing enforces a schema on, and on that row still being resolvable (aged segments
     are archived to cold storage, and a partition drop is a documented DBA option; see
     ``docs/AUDIT_LOG_RETENTION_RUNBOOK.md``), so the same BOM could restore differently
-    depending on how old it is. Second, there is nothing to read: per the paragraph above,
-    the value is TRUE for every row a supported verb can produce, so the branch would be
-    dead code guarding an unreachable state. ``previous_is_active`` stays on the delete row
+    depending on how old it is. Second, there is nothing to read: the value is TRUE for every
+    row a supported verb can produce, and the one case where TRUE would be wrong (another
+    revision active) is decided from the live rows above. ``previous_is_active`` stays on the delete row
     as EVIDENCE for a legacy or hand-edited row, which is the right job for an audit row.
 
     If BOM deactivation ever becomes a real verb ("obsolete this BOM without deleting it"),
@@ -2052,8 +2156,25 @@ def restore_bom(
     if not bom.is_deleted:
         raise HTTPException(status_code=400, detail="BOM is not deleted")
 
+    # Another BOM of the part already active (once a part holds a BOM per revision, migration
+    # 144) -> the restored one comes back INACTIVE: a restore returns the RECORD, not the
+    # permission to build from it (invariant 3's restrictive-restore rule), and the partial
+    # unique ``uq_boms_company_part_active`` would refuse a second active row anyway. Making it
+    # the active revision is a separate, deliberate verb. Every predicate is this company's.
+    other_active = (
+        db.query(BOM.id)
+        .filter(
+            BOM.company_id == company_id,
+            BOM.part_id == bom.part_id,
+            BOM.id != bom.id,
+            BOM.is_active == True,  # noqa: E712
+        )
+        .first()
+    )
+    restore_active = other_active is None
+
     bom.restore()
-    bom.is_active = True
+    bom.is_active = restore_active
 
     # BEFORE the terminal commit. ``action="restore"`` is the same verb ``restore_part``
     # uses, and log_update's empty-diff self-suppression does not apply to it.
@@ -2062,12 +2183,49 @@ def restore_bom(
         bom.id,
         bom_identifier(_tenant_part_number(db, bom.part_id, company_id), bom.revision),
         old_values={"is_deleted": True, "is_active": False},
-        new_values={"is_deleted": False, "is_active": True},
+        new_values={"is_deleted": False, "is_active": restore_active},
         action="restore",
     )
 
-    db.commit()
-    return {"message": "BOM restored", "bom_id": bom.id}
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if not _is_active_bom_clash(exc):
+            # Some other constraint (the audit row's own insert, say): rolled back together with
+            # the restore, but not misreported as an activation race.
+            raise
+        # A concurrent verb activated another BOM of this part between the probe and the commit.
+        raise HTTPException(
+            status_code=409,
+            detail="Another BOM of this part was activated while restoring this one. Reload and retry.",
+        )
+    # The success body stays exactly the pre-144 shape; ``is_active`` appears only on the
+    # (7a-unreachable) inactive branch, which is the one a caller needs told.
+    response = {"message": "BOM restored", "bom_id": bom.id}
+    if not restore_active:
+        response["message"] = "BOM restored as inactive — another BOM of this part is active"
+        response["is_active"] = False
+    return response
+
+
+# SQLite names the columns, never the index; ``uq_boms_company_part_revision`` adds
+# ``boms.revision`` to the list, so the two keys stay distinguishable.
+_ACTIVE_BOM_CLASH_SQLITE = "UNIQUE constraint failed: boms.company_id, boms.part_id"
+
+
+def _is_active_bom_clash(exc: IntegrityError) -> bool:
+    """True only when ``exc`` is the partial unique ``uq_boms_company_part_active`` refusing.
+
+    Postgres reports the constraint name on ``orig.diag``; SQLite (the test engine) reports
+    the column list. Anything else is not the activation race and must not be answered as one.
+    """
+    orig = getattr(exc, "orig", None)
+    name = getattr(getattr(orig, "diag", None), "constraint_name", None)
+    if name:
+        return bool(name == "uq_boms_company_part_active")
+    text = str(orig if orig is not None else exc).strip()
+    return "uq_boms_company_part_active" in text or text == _ACTIVE_BOM_CLASH_SQLITE
 
 
 # BOM Item operations
@@ -2164,7 +2322,9 @@ def add_bom_item(
         db.add(item)
         db.flush()  # assigns item.id for the audit row below
 
-        armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+        # An INACTIVE BOM (a PR 7b customer-revision draft) is exploded by nothing until it is
+        # activated, and activation re-checks every armed part itself -- no warning for it here.
+        armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
         warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
         # Logged BEFORE the terminal commit so the CREATE row commits atomically with the
@@ -2341,7 +2501,8 @@ def update_bom_item(
     for field, value in update_data.items():
         setattr(item, field, value)
 
-    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+    # Inactive BOM: nothing explodes it until activation, which re-checks armed parts itself.
+    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
     warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
     # BEFORE the terminal commit -- see add_bom_item for why that ordering is load-bearing.
@@ -2404,7 +2565,8 @@ def delete_bom_item(
     # Parent status gate, before the delete is staged.
     _assert_bom_lines_editable(bom)
 
-    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id)
+    # Inactive BOM: nothing explodes it until activation, which re-checks armed parts itself.
+    armed = armed_parts_affected_by_bom(db, bom, company_id=company_id) if bom.is_active else []
     warning = backflush_armed_edit_warning(armed, item_number=item.item_number)
 
     # log_delete serializes the model synchronously, so passing the live attached instance
@@ -2742,9 +2904,14 @@ def where_used(
     parent_part_ids = {usage.bom.part_id for usage in usages if usage.bom}
     parent_part_ids.add(bom.part_id)
     parts_by_id = tenant_parts_by_id(db, parent_part_ids, company_id)
+    # One BOM per parent assembly (its active revision, else its newest), so a parent holding a
+    # BOM per revision (migration 144) is listed once; each row names the revision it came from.
+    listed_bom_ids = representative_bom_ids(usage.bom for usage in usages if usage.bom)
 
     result = []
     for usage in usages:
+        if usage.bom_id not in listed_bom_ids:
+            continue
         parent_part = parts_by_id.get(usage.bom.part_id) if usage.bom else None
         if parent_part:
             result.append(
@@ -2753,6 +2920,7 @@ def where_used(
                     "parent_part_number": parent_part.part_number,
                     "parent_part_name": parent_part.name,
                     "bom_id": usage.bom_id,
+                    "bom_revision": usage.bom.revision,
                     "quantity_used": usage.quantity,
                     # item_type is a String(20) column — handle enum-or-string like get_bom does
                     "item_type": usage.item_type.value if hasattr(usage.item_type, "value") else usage.item_type,

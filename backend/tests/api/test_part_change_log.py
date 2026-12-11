@@ -1029,6 +1029,12 @@ def _writer_calls(entry_id: int, part_id: int):
             f"{LOG}/{entry_id}/supersede",
             {"expected_version": 1, "reason": "x"},
         ),
+        # PR 7b: answering a change carried forward to a new customer revision.
+        ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"): (
+            "post",
+            f"{LOG}/{entry_id}/reconfirm",
+            {"expected_version": 1, "decision": "obsolete", "reason": "x"},
+        ),
     }
 
 

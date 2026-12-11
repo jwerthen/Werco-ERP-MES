@@ -77,6 +77,7 @@ from app.services import (
     copilot_service,
     hank_intake_service,
     laser_nest_extraction_service,
+    laser_nest_parts_ai_service,
     llm_model_router,
     llm_service,
     pdf_service,
@@ -250,6 +251,16 @@ def _laser_segmentation() -> Dict[str, Any]:
             LASER_PDF_PATH, "miratech-package.pdf", page_count=3, company_id=COMPANY_ID
         ),
         patches=_laser_patches(native=True),
+    )
+
+
+# -- laser_nest_parts_ai_read (PR 6d) ------------------------------------------
+LASER_PARTS_PDF_BYTES = b"%PDF-1.4 drift-guard scanned nest report"
+
+
+def _laser_parts_ai_read() -> Dict[str, Any]:
+    return capture_request(
+        lambda: laser_nest_parts_ai_service.request_ai_table(LASER_PARTS_PDF_BYTES, company_id=COMPANY_ID)
     )
 
 
@@ -472,6 +483,10 @@ RENDER_CASES: Dict[str, RenderCase] = {
     "laser_nest_segmentation": RenderCase(
         variants={"native_pdf": _laser_segmentation},
         mutation=_mutation(laser_nest_extraction_service, "LASER_NEST_SEGMENTATION_PROMPT"),
+    ),
+    "laser_nest_parts_ai_read": RenderCase(
+        variants={"native_pdf": _laser_parts_ai_read},
+        mutation=_mutation(laser_nest_parts_ai_service, "LASER_NEST_PARTS_AI_READ_PROMPT"),
     ),
     "sheet_stock_disambiguation": RenderCase(
         variants={"fixed_groups": _sheet_stock},

@@ -22,10 +22,11 @@ from app.models.quality import FAIStatus
 from app.models.quote import Quote, QuoteStatus
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder, WorkOrderStatus
-from app.services import fai_service
+from app.services import bom_export_service, fai_service
 from app.services.audit_service import AuditService
 from app.services.company_time import company_zone
 from app.services.export_audit import log_export
+from app.services.export_safety import attachment_content_disposition
 from app.services.export_service import generate_csv, generate_excel
 from app.services.owned_property_service import owner_name_for, owner_names, ownership_key
 
@@ -1023,3 +1024,66 @@ def export_fai_log(
             media_type=get_content_type(format),
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
+
+
+# BOM Export (one revision)
+@router.get("/bom/export")
+def export_bom(
+    format: ExportFormat = Query(ExportFormat.CSV, description="Export format (csv or xlsx)"),
+    bom_id: Optional[int] = Query(None, gt=0, description="The BOM (revision) to export"),
+    part_id: Optional[int] = Query(None, gt=0, description="Or: the assembly part; its active BOM unless revision"),
+    revision: Optional[str] = Query(None, max_length=20, description="With part_id: the BOM at this revision label"),
+    columns: Optional[List[str]] = Query(None, description="Columns to include"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(EXPORT_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Export one BOM revision's lines to CSV or Excel (ADMIN/MANAGER). The export is audited.
+
+    Name the BOM by ``bom_id``, or by ``part_id`` plus an optional ``revision`` label (matched
+    trimmed and case-insensitively; without it, the part's active BOM). 422 for neither or both,
+    404 when no live BOM in your company matches, 409 when two BOMs of the part share the label
+    (export by ``bom_id``). One row per line; no column is a datetime.
+    """
+    bom = bom_export_service.resolve_export_bom(db, company_id, bom_id=bom_id, part_id=part_id, revision=revision)
+    part, rows = bom_export_service.bom_export_rows(db, company_id, bom)
+    if len(rows) > MAX_EXPORT_ROWS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This BOM has more than {MAX_EXPORT_ROWS:,} lines.",
+        )
+
+    default_columns = bom_export_service.BOM_EXPORT_COLUMNS
+    export_columns = columns if columns else default_columns
+    data = [{k: v for k, v in row.items() if k in export_columns} for row in rows]
+
+    log_export(
+        db,
+        audit,
+        dataset="bom",
+        label="BOM line",
+        row_count=len(data),
+        export_format=format.value,
+        columns=export_columns,
+        known_columns=default_columns,
+        filters={"bom_id": bom_id, "part_id": part_id, "revision": revision},
+        resource_id=bom.id,
+        resource_identifier=f"{part.part_number if part is not None else bom.part_id} rev {bom.revision or ''}".strip(),
+    )
+
+    zone = company_zone(db, company_id)
+    stem = f"bom_{part.part_number if part is not None else bom.part_id}_rev{bom.revision or ''}"
+    filename = export_filename(stem, zone, format)
+    disposition = {"Content-Disposition": attachment_content_disposition(filename)}
+    if format == ExportFormat.CSV:
+        return StreamingResponse(
+            io.StringIO(generate_csv(data, export_columns, zone=zone)),
+            media_type=get_content_type(format),
+            headers=disposition,
+        )
+    return StreamingResponse(
+        io.BytesIO(generate_excel(data, export_columns, "BOM", zone=zone)),
+        media_type=get_content_type(format),
+        headers=disposition,
+    )

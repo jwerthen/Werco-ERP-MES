@@ -37,10 +37,13 @@ const WorkCenters = lazyWithRetry(() => import('./pages/WorkCenters'));
 const HankEngineering = React.lazy(() => import('./pages/HankEngineering'));
 const Parts = lazyWithRetry(() => import('./pages/PartsNew'));
 const PartDetail = lazyWithRetry(() => import('./pages/PartDetail'));
+const BOMCompare = lazyWithRetry(() => import('./pages/BOMCompare'));
 const PartEdit = lazyWithRetry(() => import('./pages/PartEdit'));
 const BOM = lazyWithRetry(() => import('./pages/BOM'));
 const BOMUomMismatches = lazyWithRetry(() => import('./pages/BOMUomMismatches'));
 const UntiedLaserNests = lazyWithRetry(() => import('./pages/UntiedLaserNests'));
+const LaserNestPartsBackfill = lazyWithRetry(() => import('./pages/LaserNestPartsBackfill'));
+const UnmatchedNestParts = lazyWithRetry(() => import('./pages/UnmatchedNestParts'));
 const Routing = lazyWithRetry(() => import('./pages/Routing'));
 const ProcessSheets = lazyWithRetry(() => import('./pages/ProcessSheets'));
 const SetupWizard = lazyWithRetry(() => import('./pages/SetupWizard'));
@@ -492,6 +495,19 @@ function AppRoutes() {
             </PrivateRoute>
           }
         />
+        {/* PR 7c: two BOM revisions of one part side by side (inherits /parts → parts:view). */}
+        <Route
+          path="/parts/:id/bom-compare"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <BOMCompare />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
         <Route
           path="/parts/:id/edit"
           element={
@@ -539,6 +555,35 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <UntiedLaserNests />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+        {/* Backfill nest -> part links from stored nest PDFs (PR 6c). Gated on work_orders:edit
+          (routeAccess.ts '/laser-nests' prefix) to match the endpoints' ADMIN / MANAGER / SUPERVISOR gate. */}
+        <Route
+          path="/laser-nests/parts-backfill"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <LaserNestPartsBackfill />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+        {/* Office worklist of laser nest parts-table rows with no confirmed part (PR 6b). Gated on
+          work_orders:edit by the '/laser-nests' prefix (routeAccess.ts), matching the endpoint's
+          ADMIN / MANAGER / SUPERVISOR gate. */}
+        <Route
+          path="/laser-nests/unmatched-parts"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <UnmatchedNestParts />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>

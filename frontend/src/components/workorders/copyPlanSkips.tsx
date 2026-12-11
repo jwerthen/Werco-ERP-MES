@@ -82,6 +82,17 @@ export function hasSkips(result: WorkOrderDuplicateResult): boolean {
 }
 
 /**
+ * Unit Change Log PR 7b (owner decision 2): a copy keeps the source job's pinned BOM even when a
+ * newer BOM revision of the part is now active, and the server says so in `bom_revision_warning`.
+ * Returns that sentence (trimmed), or `null` when there is nothing to say. It is a WARNING, never
+ * an error: the new work order exists and is a valid draft — it just builds the older revision.
+ */
+export function bomRevisionWarning(result: WorkOrderDuplicateResult): string | null {
+  const warning = typeof result.bom_revision_warning === 'string' ? result.bom_revision_warning.trim() : '';
+  return warning || null;
+}
+
+/**
  * A sentence for what the server refused to carry across, or `null` when the
  * copy was clean.
  *

@@ -266,6 +266,37 @@ test('blocks assembly sequence gaps even when the owner has no BOM components', 
   plan.operations[0].sequence = 20;
   await expect(matchEngineering(plan, guard)).rejects.toThrow(/consecutive reviewed sequences/);
 });
+test('picks the active BOM when the owner has one BOM per revision', async () => {
+  releasedEngineering();
+  mock.getBOMs.mockResolvedValue([
+    { id: 9, part_id: 1, is_active: false },
+    { id: 10, part_id: 1, is_active: true },
+  ]);
+  await expect(matchEngineering(p, guard)).resolves.toHaveProperty('bom.id', 10);
+  expect(mock.getBOM).toHaveBeenCalledWith(10);
+});
+test('refuses when several owner BOMs exist and none is active', async () => {
+  releasedEngineering();
+  mock.getBOMs.mockResolvedValue([
+    { id: 9, part_id: 1, is_active: false },
+    { id: 10, part_id: 1, is_active: false },
+  ]);
+  await expect(matchEngineering(p, guard)).rejects.toThrow(/Multiple BOMs match the owner/);
+  expect(mock.getBOM).not.toHaveBeenCalled();
+});
+test('refuses when several owner BOMs claim to be active', async () => {
+  releasedEngineering();
+  mock.getBOMs.mockResolvedValue([
+    { id: 9, part_id: 1, is_active: true },
+    { id: 10, part_id: 1, is_active: true },
+  ]);
+  await expect(matchEngineering(p, guard)).rejects.toThrow(/Multiple BOMs match the owner/);
+});
+test('a single owner BOM is used whether or not it is active', async () => {
+  releasedEngineering();
+  mock.getBOMs.mockResolvedValue([{ id: 10, part_id: 1, is_active: false }]);
+  await expect(matchEngineering(p, guard)).resolves.toHaveProperty('bom.id', 10);
+});
 test('blocks nested component BOM expansion before creating a Draft WO', async () => {
   releasedEngineering();
   mock.getBOMs.mockResolvedValue([

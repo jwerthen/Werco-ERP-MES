@@ -1,4 +1,7 @@
 import {
+  canActivateBomRevision,
+  canCopyBomRevision,
+  canReconfirmPartChange,
   canWriteJobCosts,
   canPublishDocuments,
   canDeleteDocuments,
@@ -19,6 +22,7 @@ import {
   canImportPartChangeLog,
   canExportPartChangeLog,
 } from './recordWriteAccess';
+import type { UserRole } from '../types';
 
 it('requires a signed-in actor and preserves explicit elevated server roles', () => {
   for (const check of [
@@ -180,5 +184,38 @@ describe('Change-log workbook import / export (Unit Change Log PR 4d)', () => {
     }
     expect(canExportPartChangeLog({ role: 'operator', engineering_authorized: true, is_active: false })).toBe(false);
     expect(canExportPartChangeLog(null)).toBe(false);
+  });
+});
+
+describe('BOM per revision verbs (Unit Change Log PR 7b, owner decision 5)', () => {
+  const as = (role: UserRole, extra: Record<string, unknown> = {}) => ({ id: 1, role, is_active: true, ...extra });
+
+  it('copies a customer revision for Admin / Manager / Supervisor only', () => {
+    expect(canCopyBomRevision(as('admin'))).toBe(true);
+    expect(canCopyBomRevision(as('manager'))).toBe(true);
+    expect(canCopyBomRevision(as('supervisor'))).toBe(true);
+    expect(canCopyBomRevision(as('quality'))).toBe(false);
+    expect(canCopyBomRevision(as('operator'))).toBe(false);
+    expect(canCopyBomRevision(null)).toBe(false);
+  });
+
+  it('activates for Admin / Manager only — Supervisor creates but does not activate', () => {
+    expect(canActivateBomRevision(as('admin'))).toBe(true);
+    expect(canActivateBomRevision(as('manager'))).toBe(true);
+    expect(canActivateBomRevision(as('supervisor'))).toBe(false);
+    expect(canActivateBomRevision(as('quality'))).toBe(false);
+  });
+
+  it('never lets the Engineering grant alone open either verb', () => {
+    const engineer = as('operator', { engineering_authorized: true });
+    expect(canCopyBomRevision(engineer)).toBe(false);
+    expect(canActivateBomRevision(engineer)).toBe(false);
+  });
+
+  it('lets the Engineering grant re-confirm a carried change, like every other entry decision', () => {
+    expect(canReconfirmPartChange(as('operator', { engineering_authorized: true }))).toBe(true);
+    expect(canReconfirmPartChange(as('manager'))).toBe(true);
+    expect(canReconfirmPartChange(as('supervisor'))).toBe(false);
+    expect(canReconfirmPartChange(as('operator', { engineering_authorized: true, is_active: false }))).toBe(false);
   });
 });

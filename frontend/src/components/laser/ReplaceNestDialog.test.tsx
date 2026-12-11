@@ -27,6 +27,7 @@ import userEvent from '@testing-library/user-event';
 import ReplaceNestDialog, { replaceOutcomeToast, type ReplaceNestTarget } from './ReplaceNestDialog';
 import api from '../../services/api';
 import { ToastProvider } from '../ui';
+import type { LaserNestPartRow, NestPartRowPreview, NestPartsTablePreview } from '../../types/nestParts';
 import type {
   LaserNestPdfExtraction,
   LaserNestReplaceResult,
@@ -38,6 +39,7 @@ jest.mock('../../services/api', () => ({
   __esModule: true,
   default: {
     extractLaserNestFromPdf: jest.fn(),
+    getLaserNestParts: jest.fn(),
     replaceLaserNest: jest.fn(),
     replaceWorkOrderTemplateNest: jest.fn(),
   },
@@ -46,7 +48,7 @@ jest.mock('../../services/api', () => ({
 const mockApi = api as jest.Mocked<typeof api>;
 
 const CURRENT = {
-  cnc_number: '4471',
+  cnc_number: '99001',
   nest_name: 'Bracket sheet 1',
   planned_runs: 10,
   material: 'A36',
@@ -125,7 +127,7 @@ const makeResult = (overrides: Partial<LaserNestReplaceResult> = {}): LaserNestR
 });
 
 const extraction = (overrides: Partial<LaserNestPdfExtraction> = {}): LaserNestPdfExtraction => ({
-  cnc_number: '4471',
+  cnc_number: '99001',
   material: '304 SS',
   thickness: null,
   sheet_size: null,
@@ -168,6 +170,7 @@ const row = (field: string) => screen.getByTestId(`replace-nest-row-${field}`);
 beforeEach(() => {
   jest.clearAllMocks();
   mockApi.extractLaserNestFromPdf.mockResolvedValue(extraction());
+  mockApi.getLaserNestParts.mockResolvedValue([]);
   mockApi.replaceLaserNest.mockResolvedValue(makeResult());
 });
 
@@ -361,7 +364,7 @@ describe('ReplaceNestDialog — work-order nest', () => {
     const user = userEvent.setup();
     mockApi.extractLaserNestFromPdf.mockResolvedValue(
       extraction({
-        cnc_number: ' 4471 ',
+        cnc_number: ' 99001 ',
         material: 'a36',
         thickness: '0.25',
         sheet_size: '60  X 120',
@@ -555,5 +558,118 @@ describe('replaceOutcomeToast', () => {
     const toast = replaceOutcomeToast(makeRevision(), [], true);
     expect(toast.type).toBe('warning');
     expect(toast.message).toMatch(/review it/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PR 6b: the parts diff (display only — the server clears and re-proposes the links on replace)
+// ---------------------------------------------------------------------------
+
+const storedPart = (overrides: Partial<LaserNestPartRow> = {}): LaserNestPartRow => ({
+  id: 1,
+  laser_nest_id: 501,
+  row_index: 1,
+  status: 'confirmed',
+  part_id: 70,
+  part_number: 'ZZ-100-TEST-A-7',
+  find_number: '7',
+  reference_raw: 'ZZ-100-TEST-A ITEM 7',
+  sheet_qty: 4,
+  total_qty: 8,
+  version: 1,
+  ...overrides,
+});
+
+const partsTable = (rows: Array<Partial<NestPartRowPreview>>): NestPartsTablePreview => ({
+  text_found: true,
+  table_found: true,
+  job: 'ZZ-100-TEST-A-ZZ000001',
+  cnc_number: '99001',
+  runs: 2,
+  cnc_mismatch: false,
+  warnings: [],
+  unit: null,
+  unit_candidates: [],
+  rows: rows.map((row, index) => ({
+    row_index: index + 1,
+    label_no: index + 1,
+    reference_raw: `ZZ-100-TEST-A ITEM ${row.find_number ?? '?'}`,
+    flags: [],
+    sheet_qty: 0,
+    total_qty: 0,
+    missing_qty: 0,
+    status: 'unmatched',
+    candidates: [],
+    ...row,
+  })),
+});
+
+describe('ReplaceNestDialog — parts diff', () => {
+  it('lists added, removed and changed parts against the nest, and hints at the parts reason', async () => {
+    const user = userEvent.setup();
+    mockApi.getLaserNestParts.mockResolvedValue([
+      storedPart(),
+      storedPart({ id: 2, row_index: 2, find_number: '9', part_number: 'ZZ-100-TEST-A-9', sheet_qty: 2 }),
+    ]);
+    mockApi.extractLaserNestFromPdf.mockResolvedValue(
+      extraction({
+        parts_table: partsTable([
+          { find_number: '7', sheet_qty: 6, total_qty: 8 },
+          { find_number: '12', sheet_qty: 2, total_qty: 4 },
+        ]),
+      })
+    );
+    renderDialog(WO_TARGET);
+    await waitFor(() => expect(mockApi.getLaserNestParts).toHaveBeenCalledWith(501));
+    await choosePdf();
+
+    const diff = await screen.findByTestId('replace-nest-parts-diff');
+    expect(diff).toHaveTextContent('Added #12');
+    expect(diff).toHaveTextContent('Removed #9 ZZ-100-TEST-A-9');
+    expect(diff).toHaveTextContent('Qty changed #7: 4 → 6 this nest');
+    expect(screen.getByTestId('replace-nest-parts-reason-hint')).toBeInTheDocument();
+
+    // The hint is a suggestion, never an auto-set: picking the parts reason clears it.
+    await user.selectOptions(screen.getByLabelText(/^reason/i), 'part_change');
+    expect(screen.queryByTestId('replace-nest-parts-reason-hint')).not.toBeInTheDocument();
+  });
+
+  it('says the parts are the same when nothing moved', async () => {
+    mockApi.getLaserNestParts.mockResolvedValue([storedPart()]);
+    mockApi.extractLaserNestFromPdf.mockResolvedValue(
+      extraction({ parts_table: partsTable([{ find_number: '7', sheet_qty: 4, total_qty: 8 }]) })
+    );
+    renderDialog(WO_TARGET);
+    await waitFor(() => expect(mockApi.getLaserNestParts).toHaveBeenCalled());
+    await choosePdf();
+    expect(await screen.findByTestId('replace-nest-parts-same')).toBeInTheDocument();
+    expect(screen.queryByTestId('replace-nest-parts-reason-hint')).not.toBeInTheDocument();
+  });
+
+  it('claims no difference when the current parts cannot be read', async () => {
+    mockApi.getLaserNestParts.mockRejectedValue(new Error('404'));
+    mockApi.extractLaserNestFromPdf.mockResolvedValue(
+      extraction({ parts_table: partsTable([{ find_number: '7', sheet_qty: 4, total_qty: 8 }]) })
+    );
+    renderDialog(WO_TARGET);
+    await choosePdf();
+    expect(await screen.findByTestId('replace-nest-parts-new-only')).toHaveTextContent('lists 1 part');
+    expect(screen.queryByTestId('replace-nest-parts-diff')).not.toBeInTheDocument();
+  });
+
+  it('shows no parts section for an extraction with no parts table (an older server)', async () => {
+    renderDialog(WO_TARGET);
+    await choosePdf();
+    expect(screen.queryByTestId('replace-nest-parts')).not.toBeInTheDocument();
+  });
+
+  it('does not read parts for a template nest and diffs against the parts the caller passed', async () => {
+    mockApi.extractLaserNestFromPdf.mockResolvedValue(
+      extraction({ parts_table: partsTable([{ find_number: '7', sheet_qty: 4, total_qty: 8 }]) })
+    );
+    renderDialog({ ...TEMPLATE_TARGET, nest: { ...CURRENT, parts: [] } });
+    await choosePdf();
+    expect(mockApi.getLaserNestParts).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('replace-nest-parts-diff')).toHaveTextContent('Added #7');
   });
 });

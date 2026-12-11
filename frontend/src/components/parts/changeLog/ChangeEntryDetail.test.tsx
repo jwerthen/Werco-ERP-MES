@@ -250,3 +250,55 @@ describe('ChangeEntryDetail', () => {
     });
   });
 });
+
+// PR 6b: the entry's laser nest, resolved live or through its revision when the nest row is gone.
+describe('ChangeEntryDetail — laser nest link', () => {
+  const link = {
+    laser_nest_id: 301,
+    nest_exists: true,
+    resolved_via: 'nest',
+    nest_label: '99001',
+    cnc_number: '99001',
+    current_revision: 'B',
+    revision_label: 'B',
+    work_order_number: 'WO-0042',
+  };
+
+  it('opens a live nest through onOpenNest', async () => {
+    const onOpenNest = jest.fn();
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ laser_nest_id: 301, laser_nest_link: link }));
+    render(
+      <ToastProvider>
+        <ChangeEntryDetail entryId={11} user={makeUser()} onClose={jest.fn()} onChanged={jest.fn()} onOpenNest={onOpenNest} />
+      </ToastProvider>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'CNC# 99001 · Rev B · WO-0042' }));
+    expect(onOpenNest).toHaveBeenCalledWith(expect.objectContaining({ id: 11 }));
+  });
+
+  it('shows a nest found only through its revision as text, saying it is gone', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({
+        laser_nest_id: null,
+        laser_nest_revision_id: 77,
+        laser_nest_link: { ...link, laser_nest_id: null, nest_exists: false, resolved_via: 'revision', current_revision: null },
+      })
+    );
+    render(
+      <ToastProvider>
+        <ChangeEntryDetail entryId={11} user={makeUser()} onClose={jest.fn()} onChanged={jest.fn()} onOpenNest={jest.fn()} />
+      </ToastProvider>
+    );
+    const text = await screen.findByTestId('change-entry-nest-text');
+    expect(text).toHaveTextContent('CNC# 99001 · Rev B · WO-0042');
+    expect(text).toHaveTextContent('found through its revision');
+    expect(screen.queryByRole('button', { name: /CNC# 99001/ })).not.toBeInTheDocument();
+  });
+
+  it('renders no nest field for an entry without a link', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry());
+    renderDetail(makeUser());
+    await screen.findByText('Widen slot on item 7-1');
+    expect(screen.queryByText('Laser nest')).not.toBeInTheDocument();
+  });
+});

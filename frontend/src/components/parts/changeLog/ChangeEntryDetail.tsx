@@ -41,6 +41,23 @@ interface ChangeEntryDetailProps {
   onChanged: () => void;
   /** Opens a linked document by id; omit to show the title as plain text. */
   onOpenDocument?: (documentId: number) => void;
+  /**
+   * Opens the entry's laser nest on a part's Nests tab (PR 6b). Offered only while the nest is
+   * still live; omit to show the nest as plain text.
+   */
+  onOpenNest?: (entry: PartChangeEntryDetail) => void;
+}
+
+/** "CNC# 99001 · Rev B · WO-1001" for an entry's resolved nest link. */
+export function changeNestLinkText(link: NonNullable<PartChangeEntryDetail['laser_nest_link']>): string {
+  const revision = link.current_revision ?? link.revision_label;
+  return [
+    link.cnc_number ? `CNC# ${link.cnc_number}` : link.nest_label,
+    revision ? `Rev ${revision}` : null,
+    link.work_order_number,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 export function availableChangeActions(entry: PartChangeEntryDetail, user: User | null | undefined): ChangeAction[] {
@@ -82,7 +99,14 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-export function ChangeEntryDetail({ entryId, user, onClose, onChanged, onOpenDocument }: ChangeEntryDetailProps) {
+export function ChangeEntryDetail({
+  entryId,
+  user,
+  onClose,
+  onChanged,
+  onOpenDocument,
+  onOpenNest,
+}: ChangeEntryDetailProps) {
   const [entry, setEntry] = useState<PartChangeEntryDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -204,6 +228,29 @@ export function ChangeEntryDetail({ entryId, user, onClose, onChanged, onOpenDoc
                   </button>
                 ) : (
                   entry.photo_document_title || `Photo ${entry.photo_document_id}`
+                )}
+              </Field>
+            )}
+            {entry.laser_nest_link && (
+              <Field label="Laser nest">
+                {onOpenNest && entry.laser_nest_link.nest_exists && entry.laser_nest_link.laser_nest_id != null ? (
+                  <button
+                    type="button"
+                    className="text-left text-blue-300 underline-offset-2 hover:underline"
+                    onClick={() => onOpenNest(entry)}
+                  >
+                    {changeNestLinkText(entry.laser_nest_link)}
+                  </button>
+                ) : (
+                  <span data-testid="change-entry-nest-text">
+                    {changeNestLinkText(entry.laser_nest_link)}
+                    {!entry.laser_nest_link.nest_exists && (
+                      <span className="block text-xs text-slate-500">
+                        The nest is no longer on a job
+                        {entry.laser_nest_link.resolved_via === 'revision' ? ' (found through its revision)' : ''}
+                      </span>
+                    )}
+                  </span>
                 )}
               </Field>
             )}
