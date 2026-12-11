@@ -1046,7 +1046,8 @@ _ENTRIES: List[CatalogEntry] = [
         description="Engineering responded to a change you suggested.",
         category=Category.ENGINEERING,
         severity="info",
-        default_channels=frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL}),
+        # Owner ruling Q9 (2026-12-10): the floor author hears of a response through the BELL only.
+        default_channels=frozenset({CHANNEL_IN_APP}),
         sms_eligible=False,
         source_event_types=("part_change_responded",),
         resolver=resolve_change_suggestion_author,

@@ -328,6 +328,16 @@ add no tool. No existing name shifted: 16 convenience + **800** generated, 17 sh
 read-only catalog is 8 convenience + **327** generated. The new read is not on the AI-external
 allowlist.
 
+**Re-checked on 2026-12-11 after part change notifications, Action Inbox items and comments** (Unit
+Change Log PR 5c, no migration): the one new route,
+`POST /shop-floor/operations/{operation_id}/change-suggestions/photo` (the optional photo a kiosk
+suggestion names), exists only to feed a person's floor suggestion and refuses every API token, so it
+joined `catalog.PART_CHANGE_FLOOR_OPERATIONS` (§6.1) and adds no tool. Comments on a change-log entry
+ride the existing comment routes (`entity_type=part_change_entry`; the reads `list_record_comments`
+and `get_record_watch_state` take it, the writes stay excluded), and the two new Action Inbox source
+kinds ride the existing operations-inbox routes. Counts unchanged: 16 convenience + **800** generated,
+17 shadowed; the read-only catalog is 8 convenience + **327** generated; no existing name shifted.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`
@@ -1233,10 +1243,12 @@ minus two further, named sets:
     (`app.core.credentials.API_TOKEN_PART_CHANGE`). The preview goes with its commit. The sheet
     export stays a tool: `export_part_change_log`.
   - The **kiosk floor-suggestion door** (`catalog.PART_CHANGE_FLOOR_OPERATIONS`, PR 5a):
-    `POST /shop-floor/operations/{operation_id}/change-suggestions`. A floor suggestion is a person's own
-    words, raised at the kiosk by the person signed in or the badge just scanned. The route refuses every
-    API token **403** (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a
-    person's own JWT would leave open.
+    `POST /shop-floor/operations/{operation_id}/change-suggestions`, and its photo upload
+    `POST /shop-floor/operations/{operation_id}/change-suggestions/photo` (PR 5c). A floor suggestion is
+    a person's own words, raised at the kiosk by the person signed in or the badge just scanned, and the
+    photo exists only to feed one. Both routes refuse every API token **403**
+    (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a person's own JWT
+    would leave open.
 
 The `Import Batches` tag also excludes the recoverable Import Center review, receipt,
 correction and commit routes. These wrap the same cutover loaders, including their

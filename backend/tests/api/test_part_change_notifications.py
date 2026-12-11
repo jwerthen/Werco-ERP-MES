@@ -134,6 +134,10 @@ class TestCatalog:
             assert entry.sms_eligible is False
             assert entry.resolver is not None
 
+    def test_a_response_reaches_the_floor_author_in_the_bell_only_by_default(self):
+        """Owner ruling Q9: the floor author hears of a response through the bell, not by email."""
+        assert get_entry("change_log.response_posted").default_channels == frozenset({"in_app"})
+
     def test_only_the_suggestion_carries_a_role_audience_and_it_has_no_supervisor(self):
         assert get_entry("change_log.suggestion_created").roles == (UserRole.ADMIN, UserRole.MANAGER)
         for key in CHANGE_KEYS[1:]:

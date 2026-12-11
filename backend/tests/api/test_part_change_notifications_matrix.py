@@ -460,6 +460,47 @@ class TestCommentsOnEntries:
         db_session.expire_all()
         assert db_session.query(OperationalEvent).filter(OperationalEvent.source_module == "comments").count() == 0
 
+    def test_a_badge_only_session_reads_the_thread_but_cannot_write_or_watch_it(self, client, db_session, people):
+        """Owner ruling Q1: a badge alone raises a floor suggestion, nothing more -- not a comment, an
+        edit, a delete or a watch on the engineering record. A password session passes; work orders are unchanged."""
+        from app.services.part_change_service import BADGE_ONLY_DETAIL
+
+        body = _recorded(client, people, _part(db_session), who="manager")
+        operator = make_user(db_session, employee_id="9001")
+        badge_only = _kiosk_session(operator)
+        with_password = user_headers(operator)
+        target = {"entity_type": "part_change_entry", "entity_id": body["id"]}
+
+        listed = client.get(f"{API}/comments", headers=badge_only, params=target)
+        assert listed.status_code == 200, listed.text
+        refused = client.post(f"{API}/comments", headers=badge_only, json={**target, "body": "Checked."})
+        assert refused.status_code == 403 and refused.json()["detail"] == BADGE_ONLY_DETAIL
+        watched = client.post(f"{API}/watchers", headers=badge_only, json=target)
+        assert watched.status_code == 403 and watched.json()["detail"] == BADGE_ONLY_DETAIL
+
+        own = client.post(f"{API}/comments", headers=with_password, json={**target, "body": "Checked."})
+        assert own.status_code == 201, own.text
+        comment_id = own.json()["id"]
+        edited = client.patch(
+            f"{API}/comments/{comment_id}", headers=badge_only, json={"body": "Changed.", "mentioned_user_ids": []}
+        )
+        assert edited.status_code == 403 and edited.json()["detail"] == BADGE_ONLY_DETAIL
+        deleted = client.delete(f"{API}/comments/{comment_id}", headers=badge_only)
+        assert deleted.status_code == 403 and deleted.json()["detail"] == BADGE_ONLY_DETAIL
+        assert client.delete(f"{API}/watchers", headers=badge_only, params=target).status_code == 200
+
+        db_session.expire_all()
+        rows = db_session.query(AuditLog).filter(AuditLog.resource_type == "comment").all()
+        assert [row.resource_id for row in rows] == [comment_id]
+
+        work_order = _work_order(db_session, _part(db_session))
+        on_job = client.post(
+            f"{API}/comments",
+            headers=badge_only,
+            json={"entity_type": "work_order", "entity_id": work_order.id, "body": "Checked."},
+        )
+        assert on_job.status_code == 201, on_job.text
+
     def test_an_absent_entry_and_a_foreign_thread_are_404(self, client, db_session, people):
         foreign_part = _part(db_session, company_id=2)
         foreign = client.post(

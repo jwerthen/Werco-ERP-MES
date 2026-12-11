@@ -61,9 +61,8 @@ SOURCE_ROLES = {
     'overdue_po_line': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'supplier_follow_up': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'mrp_shortage': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
-    # Engineering is Admin / Manager OR the Engineering grant (``_engineer``), never a role set alone.
-    'part_change_suggestion': set(ENGINEERING_ROLES),
-    'part_change_verification': set(VERIFY_ROLES),
+    # The two change-log kinds are deliberately absent: ``can_manage`` returns early for them and
+    # ``can_view`` gates them (Engineering = Admin / Manager OR the grant; verification = VERIFY_ROLES).
 }
 # Suggestions still waiting on engineering's response, and changes waiting on a verification.
 CHANGE_SUGGESTION_STATUSES = (STATUS_OPEN, STATUS_UNDER_REVIEW)

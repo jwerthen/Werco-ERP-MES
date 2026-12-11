@@ -5771,9 +5771,9 @@ environment variable or deployment configuration change is needed.
 > |---|---|---|---|
 > | GET | `/parts/{part_id}/change-log` | One part's log. Filters: `revision`, `find_number`, `component_part_id`, `kind`, `status` (repeatable), `work_order_id` (recorded or verified on), `unit_number`, `open_only`, `skip`, `limit` (≤ 200). **404** for a part not in the company; a soft-deleted part is readable | Any authenticated user |
 > | GET | `/part-change-log` | Company-wide log, same filters plus `part_id` and `search` (title, description or find number; `%` and `_` match literally) | Any authenticated user |
-> | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first | Any authenticated user |
+> | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first; a kiosk suggestion's photo as `photo_document_id` / `photo_document_title` (PR 5c, [below](#part-change-log-kiosk)) | Any authenticated user |
 > | GET | `/part-change-log/work-orders/{work_order_id}/unverified` | The unverified engineering changes that flag one work order (PR 5b, [below](#part-change-floor-badge)). Returns `{work_order_id, work_order_number, unit_number, verify_blocked_reason, can_verify, items}`; `items` are full entries. **404** for a work order that is missing, soft-deleted or another company's. Pure read | Any authenticated user |
-> | POST | `/part-change-log` | Record an entry. Body `{kind, part_id, description, title?, bom_item_id?, find_number?, component_part_id?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?}`. **201**; **200** with the existing entry when `request_key` replays (below) | `engineering_change`: Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session. `floor_suggestion`: any person signed in to the app, a badge-only session included |
+> | POST | `/part-change-log` | Record an entry. Body `{kind, part_id, description, title?, bom_item_id?, find_number?, component_part_id?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?}`. **201**; **200** with the existing entry when `request_key` replays (below). A new entry notifies (PR 5c, [below](#part-change-log-notifications)) | `engineering_change`: Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session. `floor_suggestion`: any person signed in to the app, a badge-only session included |
 > | POST | `/parts/{part_id}/change-log` | Record an **engineering change** from a line of this part's BOM, optionally bumping the line's component (PR 4c, [below](#part-change-log-bom-line)). Body `{bom_item_id, description, title?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?, bump?}`. **201**; **200** on a `request_key` replay | Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session |
 > | PATCH | `/part-change-log/{entry_id}` | Edit text / links while `recorded` or `open`. Only fields sent change; `null` clears a link; an unchanged submit writes nothing. Needs `expected_version` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/respond` | Respond to a floor suggestion, optionally deciding it. Body `{expected_version, response_text, decision?}` (`under_review` / `approved` / `rejected`) | Admin / Manager or Engineering grant |
@@ -5788,8 +5788,10 @@ environment variable or deployment configuration change is needed.
 > A linked document is shown only to a caller who may open it: for anyone else the entry's
 > `document_id` and `document_title` are both `null`, and on the detail every event's
 > `changes.document_id` (a `recorded` snapshot value, or one side of an `edited` `[old, new]` pair) is
-> `null` too, so neither a restricted title nor the existence of the document is disclosed. The stored
-> rows are untouched. Each row carries display names (`part_number`,
+> `null` too, so neither a restricted title nor the existence of the document is disclosed. The same
+> holds for a kiosk suggestion's photo (PR 5c): the detail's `photo_document_id` /
+> `photo_document_title` and the `recorded` event's `changes.photo_document_id` are `null` for a caller
+> who may not open it. The stored rows are untouched. Each row carries display names (`part_number`,
 > `component_part_number`, `work_order_number`, `verified_work_order_number`, `eco_number`,
 > `verified_by_name`, `response_by_name`), all resolved within the active company.
 >
@@ -5880,7 +5882,7 @@ environment variable or deployment configuration change is needed.
 > (`resource_type="part_change_entry"`, `resource_identifier` the `CL-` label, `extra_data.event`
 > `part_change_<event kind>`) in the same transaction, **503** and nothing saved when the audit row
 > cannot be written. None of the nine writes (the seven above, `POST /parts/{part_id}/change-log` and
-> the kiosk door) is an MCP tool; the four reads are
+> the kiosk door) is an MCP tool, nor is the kiosk door's photo upload (PR 5c); the four reads are
 > (`list_part_change_log`, `list_change_log`, `get_change_log_entry`, `list_work_order_unverified_changes`), under the `Part Change Log` tag,
 > and none is on the AI-external allowlist, since entry text carries dimensions. The PR 4d sheet export
 > is a tool too (`export_part_change_log`); the two workbook-import routes are not (below). See
@@ -5898,7 +5900,10 @@ environment variable or deployment configuration change is needed.
 > (`frontend/src/utils/recordWriteAccess.ts`); every verb waits for the server's answer (no optimistic
 > UI). The tab also carries **Export sheet** and **Import workbook** (PR 4d, below); each line of the
 > BOM tab carries **Record change** (PR 4c, below). Both kiosks carry **SUGGEST** on the running job
-> (PR 5a, below).
+> (PR 5a, below). Since PR 5c the entry detail carries an office **comment thread**
+> (`entity_type=part_change_entry`, [Comments and watchers](#comments-and-watchers)) and a kiosk
+> suggestion's **Floor photo** link, and the row a `?entry=` link (or the last-opened entry) names
+> stays highlighted after the detail closes.
 
 <a id="part-change-log-kiosk"></a>
 > **Suggesting from the kiosk (`POST /shop-floor/operations/{operation_id}/change-suggestions`, Unit
@@ -5917,9 +5922,26 @@ environment variable or deployment configuration change is needed.
 >   change-log write keeps `assert_person_writer` and still refuses a badge token: a badge minted at the
 >   crew station can suggest, never respond, verify, withdraw or supersede. Not an MCP tool
 >   (`catalog.PART_CHANGE_FLOOR_OPERATIONS`, part of `EXCLUDED_OPERATIONS`).
-> - **Body**: `{description, title?, request_key?}` — `description` 1+ characters (the change log's
->   text cap), `title` up to the title cap, `request_key` 8–80 of `A-Z a-z 0-9 _ -`. Every other field
->   (a part, link, `kind`, `source`, `status`) is **422**.
+> - **Body**: `{description, title?, request_key?, photo_document_id?}` — `description` 1+ characters
+>   (the change log's text cap), `title` up to the title cap, `request_key` 8–80 of `A-Z a-z 0-9 _ -`,
+>   `photo_document_id` a positive id from the photo upload below. Every other field (a part, link,
+>   `kind`, `source`, `status`) is **422**.
+> - **Photo (PR 5c; owner ruling Q6).** Optional, in two steps. First
+>   `POST /shop-floor/operations/{operation_id}/change-suggestions/photo` (multipart `file`) stores the
+>   picture: the same gate as the suggestion (`assert_floor_person`, so a badge-only `/kiosk` session
+>   and a crew-station badge token pass, any API token **403** `API_TOKEN_PART_CHANGE`); JPEG, PNG,
+>   WebP, GIF or HEIC/HEIF up to 10 MB (empty or another type **400**, larger **413**); the operation
+>   must be the active company's on a live work order (**404**). It is stored through the step-evidence
+>   path (`process_sheet_service.store_evidence_document`, no new storage) as a released
+>   `QUALITY_RECORD` document on the work order, with a **required** `document` CREATE audit row
+>   (`extra_data.channel: "kiosk"`, `operation_id`, `credential_scope`; **503** and nothing stored when
+>   it cannot be written), and answers **201** `{document_id, document_number, file_name, mime_type,
+>   file_size}`. Then the suggestion names it as `photo_document_id`: only a photo the **same person**
+>   uploaded, a `QUALITY_RECORD` image on the **same work order**, that the caller may open — anything
+>   else is one **404** *"Photo not found"*. The photo is a **separate evidence link**, kept in the
+>   `recorded` event's snapshot (`changes.photo_document_id`) and the create audit row's `extra_data`,
+>   never the entry's drawing `document_id`; there is no entry column for it. Not an MCP tool
+>   (`catalog.PART_CHANGE_FLOOR_OPERATIONS`).
 > - **Links are derived, never sent.** The operation must be the active company's, on a live work
 >   order (**404** otherwise). The entry's **part** is the work order's part; on a work order with no
 >   part (a standalone laser job) it is the operation's **component** part, and with neither (or a
@@ -5934,11 +5956,12 @@ environment variable or deployment configuration change is needed.
 >   it has one. Entry: `kind: floor_suggestion`, `source: kiosk`, status `open`, `occurred_on` the
 >   company's today.
 > - **Nothing on the floor moves.** Unlike HOLD, the operation's status, its work order and every
->   labor record are left exactly as they were. No operational event or notification is emitted
->   (notifications are later work, PR 5c).
+>   labor record are left exactly as they were. Since PR 5c the new suggestion emits the
+>   `change_log.suggestion_created` notification ([below](#part-change-log-notifications)); a
+>   `request_key` replay emits nothing.
 > - **Retry (`request_key`).** Shares the change log's company-wide key space and advisory lock. A
->   re-send by the **same person** from the **same work order** with the same `description` and
->   `title` (as the `recorded` event captured them, after trimming) answers **200** with the entry as
+>   re-send by the **same person** from the **same work order** with the same `description`,
+>   `title` (as the `recorded` event captured them, after trimming) and `photo_document_id` answers **200** with the entry as
 >   it stands now and writes nothing; the server-derived links are not compared, since they may have
 >   moved (a nest replaced, a BOM line added). A key that belongs to someone else's entry, to an
 >   entry that is not a kiosk floor suggestion, to one raised on another work order, or re-sent with
@@ -5950,8 +5973,42 @@ environment variable or deployment configuration change is needed.
 >   crew badge token, `session` otherwise), `request_key` when sent, and the session's
 >   `auth_methods`.
 > - **In the app**: a **SUGGEST** button beside HOLD on the single-operator kiosk's running-job panel
->   and on the crew station's job screen; see `docs/KIOSK.md`. The office reads and answers the
->   suggestion on the part's Change Log tab as usual.
+>   and on the crew station's job screen, with an optional photo; see `docs/KIOSK.md`. The office reads and answers the
+>   suggestion on the part's Change Log tab as usual (the photo shows there as **Floor photo**).
+
+<a id="part-change-log-notifications"></a>
+> **Notifications, Action Inbox and comments (Unit Change Log PR 5c; no migration; owner decisions
+> 2026-12-10).**
+>
+> - **Notifications.** Four catalog events, emitted by `part_change_service` through
+>   `services/part_change_notifications.py` inside the verb's transaction, best-effort in a savepoint
+>   (a failed notification never fails the write): `change_log.suggestion_created` (a floor suggestion
+>   created, from the kiosk door or `POST /part-change-log`; to Admins, Managers and Engineering-grant
+>   holders, **no Supervisors** — owner ruling Q5), `change_log.response_posted` (`/respond`; to the
+>   suggestion's author only — a floor author hears it in the bell, Q9), `change_log.needs_verification`
+>   (an engineering change recorded, on `POST /part-change-log` or `POST /parts/{part_id}/change-log`;
+>   to Supervisors and Quality **minus** the author and everyone who wrote or edited the entry) and
+>   `change_log.verified` (`/verify`; to the change's author plus the authors of the suggestions it
+>   implemented). A `request_key` replay, an edit, mark-implemented, withdraw, supersede and the
+>   workbook import emit nothing. None is SMS-eligible, and the payload carries the entry label,
+>   statuses and ids only — never the description, title, response, note or a part number. Each links
+>   to `/parts/{part_id}?tab=changes&entry={entry_id}`, never the work order. All four source types are
+>   refused by `POST /operational-events/` (**400**). See `docs/NOTIFICATIONS.md` → `change_log.*`.
+> - **Action Inbox** (`GET /operations-inbox/`, triage through `PATCH /operations-inbox/{source_kind}/{source_id}`).
+>   Two new source kinds, each item linking to the entry on its part:
+>   `part_change_suggestion` — floor suggestions still `open` or `under_review`, shown to Admin / Manager
+>   or an Engineering-grant holder (who answers them); and `part_change_verification` — engineering
+>   changes still `recorded`, shown by role to Supervisor / Quality / Admin / Manager (the verify verb's
+>   list, no superuser or Platform Admin wave-through), **never** a change the caller authored, recorded
+>   or edited (filtered in SQL, the verify verb's independence rule). Both sit on a live part of the
+>   active company and need `parts:view`. The `PATCH` sets only triage (owner, next action, snooze);
+>   the answer itself is the change log's own verb. A read-only company context cannot triage.
+> - **Comments.** A change-log entry is the second commentable record (`entity_type=part_change_entry`,
+>   office only); see [Comments and watchers](#comments-and-watchers). A **badge-only** session (a
+>   single-`/kiosk` badge sign-in with no PIN) may read the thread but may not post, edit, delete or
+>   watch on an entry: **403** "Sign in with your PIN or password to do this." (owner ruling Q1 — a
+>   badge alone may raise a floor suggestion, nothing more). Unwatch stays open. Work-order threads
+>   are unchanged.
 
 <a id="part-change-floor-badge"></a>
 > **Changed — verify on floor and work-order reads (Unit Change Log PR 5b; no migration; owner
@@ -17452,14 +17509,16 @@ quote statuses (accepted / rejected / converted / expired) auto-record `quote_re
 ### Comments and watchers
 
 A discussion thread on a record, with @mentions that notify the person named and watchers who hear
-about new comments. **v1 is work orders only, in the office app only** (owner decision 2026-11-16):
-the **Comments** panel on the work-order detail page. Not in v1: other record types, the kiosk,
-attachments, reactions. Service `app/services/comment_service.py`, migration `125_work_order_comments`;
+about new comments. **v1 was work orders only, in the office app only** (owner decision 2026-11-16):
+the **Comments** panel on the work-order detail page. **Unit Change Log PR 5c** adds part change-log
+entries (`entity_type=part_change_entry`, the thread on an entry's detail on the part's Change Log
+tab), office only as well; on an entry a **badge-only** session's post, edit, delete and watch are
+refused **403** (owner ruling Q1). Not yet: other record types, the kiosk, attachments, reactions. Service `app/services/comment_service.py`, migration `125_work_order_comments`;
 the two notification events are in [docs/NOTIFICATIONS.md](NOTIFICATIONS.md#what-actually-fires-in-pr-1).
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| GET | `/comments?entity_type=work_order&entity_id={id}` | The work order's live comments, **oldest first**: the newest 500, with no pagination (an older comment past that is not returned) | Any signed-in member of the company |
+| GET | `/comments?entity_type=work_order&entity_id={id}` | The work order's (or, with `entity_type=part_change_entry`, the change-log entry's) live comments, **oldest first**: the newest 500, with no pagination (an older comment past that is not returned) | Any signed-in member of the company |
 | POST | `/comments` | Post a comment, optionally @mentioning people by user id. **201** with the comment | Any signed-in member of the company; **API tokens 403** |
 | PATCH | `/comments/{comment_id}` | Edit a comment: the full new `body` and `mentioned_user_ids` | The author only; **API tokens 403** |
 | DELETE | `/comments/{comment_id}` | Soft-delete a comment (it stops being listed). **204**, no body | The author, an Admin or a Manager; **API tokens 403** |
@@ -17503,29 +17562,33 @@ POST /watchers
 The watch routes return `{"watching": true, "watcher_count": 3}`.
 
 > **Validation.**
-> - **`entity_type`** must be exactly `work_order` (case-sensitive; 1–40 characters) on every route,
->   or **422** `Comments are not available on this kind of record. Enabled entity_type values:
->   work_order.` `entity_id` is a strict integer above 0.
+> - **`entity_type`** must be exactly `work_order` or `part_change_entry` (case-sensitive; 1–40
+>   characters) on every route, or **422** `Comments are not available on this kind of record. Enabled
+>   entity_type values: part_change_entry, work_order.` `entity_id` is a strict integer above 0.
 > - **`body`** is stripped, then must be 1–5000 characters. Whitespace-only, over 5000, or
 >   containing a NUL character is **422**. Nothing else is rewritten: the text is stored verbatim
 >   (no markup is stripped) and the app renders it as text.
 > - **`mentioned_user_ids`**: at most 20, distinct, positive integers (a JSON `true` is refused);
 >   otherwise **422**. Mentions are **structured**: the client sends ids chosen from mention-search,
 >   and the server never parses names out of the text. Each id must be an **active** person of the
->   **active company** who can read the work order, or the request is **422**
->   `These people can't be mentioned on this work order: user 41, user 52.` The refusal names
+>   **active company** who can read the record, or the request is **422**
+>   `These people can't be mentioned on this work order: user 41, user 52.` (`…on this change-log entry: …`
+>   on an entry) The refusal names
 >   **ids only**, never a name, so a foreign or inactive id cannot be used to learn whose it is.
 >   Mentioning yourself is allowed.
 >
 > **404s.** The work order is resolved in the active company and must be live: an absent id,
 > another company's work order and a soft-deleted one all answer **404** `Work order not found`,
-> on every comment and watcher route. A comment id that is absent, another company's or already
+> on every comment and watcher route. A change-log entry likewise: absent, another company's, or on a
+> soft-deleted part is **404** `Change-log entry not found` (entries themselves are never deleted). A comment id that is absent, another company's or already
 > deleted is **404** `Comment not found`, and a comment whose work order has since been deleted is
 > the work order's 404.
 >
 > **Who can do what** (see [RBAC_PERMISSIONS.md → Comments and watchers](RBAC_PERMISSIONS.md#comments-and-watchers)).
 > Reading, posting and watching follow work-order read access: every signed-in member of the
-> company, all seven tenant roles, Viewer included. **Editing is the author's alone**: anyone
+> company, all seven tenant roles, Viewer included. On a change-log entry they follow the change log's
+> read access, which is the same: every signed-in member of the company (`GET /part-change-log/{id}`
+> needs only authentication and the active company). **Editing is the author's alone**: anyone
 > else, an Admin included, gets **403** `Only the person who wrote a comment can edit it.` An
 > Admin or Manager can remove a comment but never rewrite one. **Deleting** is the author, an
 > Admin or a Manager (a superuser or Platform Admin passes, as with `require_role`); anyone else
@@ -17555,7 +17618,9 @@ The watch routes return `{"watching": true, "watcher_count": 3}`.
 > `comment.added` (to the other watchers, never the author); an edit emits `comment.mention` for the
 > people it newly adds and nothing else. **Neither carries the comment text**: the title is the
 > label plus the work-order number, the body says who wrote it ("By: …"), and the link is
-> `/work-orders/{id}` (owner decision 2026-11-16). Recipients are re-checked when the worker
+> `/work-orders/{id}` (owner decision 2026-11-16). On a change-log entry the title carries the entry
+> label (`CL-0012`) instead, the event carries no `work_order_id`, and the link is
+> `/parts/{part_id}?tab=changes&entry={entry_id}`, never a work order. Recipients are re-checked when the worker
 > dispatches — and so are the work order and the **comment**: a comment deleted before the worker
 > runs (an author who deletes it seconds after posting) notifies nobody. The events are
 > best-effort: a failed notification never fails the comment. See

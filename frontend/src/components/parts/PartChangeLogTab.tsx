@@ -65,7 +65,7 @@ interface PartChangeLogTabProps {
 const ALL = 'all';
 /** The deep-linked / last-opened entry's row: a navy wash and a hairline accent, no shadow. */
 export const HIGHLIGHT_ROW_CLASS =
-  'part-change-row-highlight bg-werco-navy-500/20 outline outline-1 -outline-offset-1 outline-blue-400/60';
+  'part-change-row-highlight bg-werco-navy-500/20 outline outline-1 -outline-offset-1 outline-werco-navy-400/60';
 const LIST_LIMIT = 200; // the server cap (`le=200`)
 
 /** Status filter presets: the two the Overview links to, then each status. */
