@@ -25,6 +25,8 @@ jest.mock('../services/api', () => ({
   default: {
     getPart: jest.fn(),
     getBOMByPart: jest.fn(),
+    // PR 7c: the BOM tab's revision picker lists the part's BOMs.
+    getBOMsForPart: jest.fn(() => Promise.resolve([])),
     getRoutingByPart: jest.fn(),
     getPartReadiness: jest.fn(),
     getPartRevisions: jest.fn(),
@@ -146,6 +148,8 @@ describe('PartDetail workspace tabs', () => {
       'Documents',
       'Revisions',
       'Change Log',
+      // PR 6b: the nests that cut the part, right after the change log.
+      'Nests',
       'History',
       'Related',
     ]);

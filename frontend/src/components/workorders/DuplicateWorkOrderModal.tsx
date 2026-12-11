@@ -76,7 +76,13 @@ import api from '../../services/api';
 import { Button, FormField, LoadingButton, Modal, useToast } from '../ui';
 // The skip vocabulary and the result view are SHARED with the Use-template
 // dialog, which renders the identical envelope. See `copyPlanSkips.tsx`.
-import { CopyPlanSkipReport, hasSkips, serverErrorDetail, storedQuantityNote } from './copyPlanSkips';
+import {
+  CopyPlanSkipReport,
+  bomRevisionWarning,
+  hasSkips,
+  serverErrorDetail,
+  storedQuantityNote,
+} from './copyPlanSkips';
 import type { WorkOrder, WorkOrderDuplicateResult } from '../../types';
 
 /**
@@ -242,7 +248,11 @@ export default function DuplicateWorkOrderModal({
       // twice trains people to read neither), no hand-off, no close: the skip
       // lists are the only surface that will ever name what did not come
       // across, so they do not get to scroll past during a route change.
+      // PR 7b: an older-revision BOM is a separate fact from the skip lists, and the panel below
+      // does not carry it — so it is always its own amber toast, on every result path.
+      const bomWarning = bomRevisionWarning(result);
       if (hasSkips(result)) {
+        if (bomWarning) showToast('warning', bomWarning);
         setPartialResult(result);
         return;
       }
@@ -251,11 +261,11 @@ export default function DuplicateWorkOrderModal({
       // Quantity comes off the RESPONSE, never off the form: on a nest-bearing
       // work order the server stores the derived sum, not what was submitted.
       // A clean copy stays exactly one click — that contrast is the point.
-      showToast(
-        'success',
+      const createdNote =
         `${created.work_order_number} created as a draft${storedQuantityNote(result)}, ` +
-          `copied from ${workOrder.work_order_number}. Review it, then release.`
-      );
+        `copied from ${workOrder.work_order_number}.`;
+      if (bomWarning) showToast('warning', `${createdNote} ${bomWarning}`);
+      else showToast('success', `${createdNote} Review it, then release.`);
       onDuplicated(result);
       onClose();
     } catch (err) {

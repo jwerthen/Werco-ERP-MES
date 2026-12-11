@@ -76,6 +76,13 @@ from .job_costing import CostEntry, CostEntrySource, CostEntryType, JobCost, Job
 from .kiosk_station import KioskStation
 from .labor_ai import LaborAiDecision, LaborAiSettings, LaborAiState, LaborTimeStandard
 from .laser_nest import LaserNest, LaserNestPackage
+from .laser_nest_part import (
+    LaserNestPart,
+    LaserNestPartRecord,
+    NestPartMatchSource,
+    NestPartRecordEvent,
+    NestPartStatus,
+)
 from .laser_nest_revision import LaserNestRevision, NestRevisionReason, NestRevisionSubject
 from .maintenance import (
     MaintenanceAsset,
@@ -293,6 +300,11 @@ __all__ = [
     "LaborTimeStandard",
     "LaserNest",
     "LaserNestRevision",
+    "LaserNestPart",
+    "LaserNestPartRecord",
+    "NestPartMatchSource",
+    "NestPartRecordEvent",
+    "NestPartStatus",
     "NestRevisionReason",
     "NestRevisionSubject",
     "LaserNestPackage",

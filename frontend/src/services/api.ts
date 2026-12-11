@@ -18,6 +18,17 @@ import type {
   ChangeLogImportResponse,
 } from '../types/partChangeImport';
 import type { LowStockAlert } from '../types/lowStock';
+import type {
+  LaserNestPartRow,
+  LaserNestPartUpdate,
+  NestPartsAiReadResponse,
+  NestPartsAiReadUploadRequest,
+  NestPartsMatchRequest,
+  NestPartsMatchResponse,
+  PartNestList,
+  UnmatchedNestPartListParams,
+  UnmatchedNestPartListResponse,
+} from '../types/nestParts';
 import type { UserDepartments } from '../types/userDepartments';
 import type {
   CustomReportRequest,
@@ -48,6 +59,16 @@ import type {
   UntiedSheetReportResponse,
   WorkOrderNestTieSummary,
 } from '../types/untiedNests';
+import type {
+  NestPartsBackfillAiReadRequest,
+  NestPartsBackfillAiReadResponse,
+  NestPartsBackfillCommitRequest,
+  NestPartsBackfillCommitResponse,
+  NestPartsBackfillPreviewRequest,
+  NestPartsBackfillPreviewResponse,
+  NestPartsMatchRequest as BackfillNestPartsMatchRequest,
+  NestPartsMatchResponse as BackfillNestPartsMatchResponse,
+} from '../types/laserNestPartsBackfill';
 import {
   normalizeDocumentAccessReview,
   type DocumentAccessChangeRequest,
@@ -394,7 +415,6 @@ const CACHE_TTL = 5 * 60 * 1000;
 // legitimate max-size commit can run past 120s — aborting the client while the server keeps
 // importing would misreport an in-flight import as a failure. Allow commits up to 10 minutes.
 const importTimeout = (dryRun: boolean): number => (dryRun ? 120_000 : 600_000);
-
 
 /** Append the replace `values` JSON field only when at least one field changed (absent = unchanged). */
 function appendReplaceValues(formData: FormData, values?: LaserNestReplaceValues): void {
@@ -1266,6 +1286,14 @@ class ApiService {
     return (await this.api.post(`/part-change-log/${entryId}/withdraw`, payload)).data;
   }
 
+  /** PR 7b: Still needed / Obsolete on an entry carried to a new customer revision. */
+  async reconfirmPartChangeEntry(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeReconfirmPayload
+  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+    return (await this.api.post(`/part-change-log/${entryId}/reconfirm`, payload)).data;
+  }
+
   async supersedePartChangeEntry(
     entryId: number,
     payload: import('../types/partChange').PartChangeSupersedePayload
@@ -1472,7 +1500,7 @@ class ApiService {
   }
 
   // BOM (Bill of Materials)
-  async getBOMs(params?: { status?: string; active_only?: boolean; skip?: number; limit?: number }) {
+  async getBOMs(params?: { status?: string; active_only?: boolean; part_id?: number; skip?: number; limit?: number }) {
     if (params?.limit) {
       const response = await this.api.get('/bom/', { params });
       return response.data;
@@ -1501,6 +1529,80 @@ class ApiService {
 
   async getBOMByPart(partId: number) {
     const response = await this.api.get(`/bom/by-part/${partId}`);
+    return response.data;
+  }
+
+  /**
+   * Every live BOM of one part, one per revision, active or not (Unit Change Log PR 7c — the
+   * revision picker). Soft-deleted BOMs never appear. `GET /bom/?part_id=` filters server-side, so
+   * this is one small page, not the company's whole BOM list; the result is filtered to `partId`
+   * here as well, as a belt against an older API that ignores the filter.
+   */
+  async getBOMsForPart(partId: number): Promise<import('../types/engineering').BOM[]> {
+    const rows: import('../types/engineering').BOM[] = await this.getBOMs({ part_id: partId, active_only: false });
+    return rows.filter(row => row.part_id === partId);
+  }
+
+  /**
+   * Two BOM revisions side by side (PR 7c). A pure read: the server pairs the lines and returns
+   * unmatched (blank / ambiguous key) lines separately; the client never re-diffs.
+   */
+  async compareBOMs(fromBomId: number, toBomId: number): Promise<import('../types/bomCompare').BOMCompareResult> {
+    const response = await this.api.get('/bom/compare', {
+      params: { from_bom_id: fromBomId, to_bom_id: toBomId },
+    });
+    return response.data;
+  }
+
+  /**
+   * Every live BOM revision of one part (active and inactive), for the revision panel. The server
+   * filters by `part_id`; the client keeps a defensive filter on the same key.
+   */
+  async getPartBOMs(partId: number): Promise<import('../types/engineering').BOM[]> {
+    const response = await this.api.get<import('../types/engineering').BOM[]>('/bom/', {
+      params: { part_id: partId, active_only: false },
+    });
+    return (response.data ?? []).filter(row => row.part_id === partId);
+  }
+
+  /**
+   * New customer revision (PR 7b): bump through the revision door + copy the active BOM into a
+   * DRAFT, inactive BOM at the new label + carry open all-units changes to re-confirmation, in one
+   * server transaction. Admin / Manager / Supervisor by role; API tokens 403. Non-optimistic.
+   */
+  async createCustomerRevision(
+    partId: number,
+    data: import('../types/engineering').CustomerRevisionRequest
+  ): Promise<import('../types/engineering').CustomerRevisionResult> {
+    const response = await this.api.post<import('../types/engineering').CustomerRevisionResult>(
+      `/parts/${partId}/customer-revision`,
+      data
+    );
+    return response.data;
+  }
+
+  /**
+   * One BOM revision as a spreadsheet (PR 7c; ADMIN / MANAGER — the `/exports/*` roles). The
+   * export is audited server-side and written through export_safety.
+   */
+  async exportBOM(bomId: number, format: 'xlsx' | 'csv' = 'xlsx'): Promise<{ blob: Blob; filename: string }> {
+    const response = await this.api.get('/exports/bom/export', {
+      params: { bom_id: bomId, format },
+      responseType: 'blob',
+    });
+    return {
+      blob: response.data,
+      filename: downloadFilename(response.headers?.['content-disposition'], `bom-${bomId}.${format}`),
+    };
+  }
+
+  /**
+   * Make a RELEASED BOM revision the part's active BOM (PR 7b). Admin / Manager by role; 409 on a
+   * draft, on a blocking backflush diagnostic, or when a concurrent activate won. The previously
+   * active BOM stays released and goes inactive. Work orders keep the BOM they were built from.
+   */
+  async activateBOM(bomId: number): Promise<import('../types/engineering').BOMActivateResult> {
+    const response = await this.api.post<import('../types/engineering').BOMActivateResult>(`/bom/${bomId}/activate`);
     return response.data;
   }
 
@@ -2196,6 +2298,68 @@ class ApiService {
     return response.data;
   }
 
+  // --- Laser nest parts (PR 6) -------------------------------------------------
+  // `laser_nest_parts` is THE nest <-> part link. Matching is a planner's judgment, so every write
+  // here is server-gated (required audit; any API token is refused 403) and the UI stays
+  // non-optimistic: it shows only what the server returns and re-reads after a success.
+
+  /** Re-run the parts matcher for a picked unit / typed unit count. A pure read: nothing is written. */
+  async matchLaserNestParts(payload: NestPartsMatchRequest): Promise<NestPartsMatchResponse> {
+    const response = await this.api.post<NestPartsMatchResponse>('/laser-nests/parts/match', payload);
+    return response.data;
+  }
+
+  /**
+   * PR 6d: the explicit "Read with AI" on a nest-package row whose PDF has no text layer. Re-sends
+   * the same uploaded package the preview read, narrowed to one nest by `source_file` / `source_pages`.
+   * Writes nothing (usage telemetry only); egress-gated fail-closed — a refusal's `detail` (AI reading
+   * off, text PDF, API token, badge-only kiosk) is for the caller to show verbatim. Never automatic.
+   * Send the returned `ai_read_token` on the import row to store the rows as proposals.
+   */
+  async aiReadLaserNestParts(data: NestPartsAiReadUploadRequest): Promise<NestPartsAiReadResponse> {
+    const formData = new FormData();
+    formData.append('file', data.file);
+    formData.append('source_file', data.source_file);
+    if (data.source_pages != null) formData.append('source_pages', JSON.stringify(data.source_pages));
+    if (data.unit_part_id != null) formData.append('unit_part_id', String(data.unit_part_id));
+    if (data.units != null) formData.append('units', String(data.units));
+    if (data.cnc_number) formData.append('cnc_number', data.cnc_number);
+    const response = await this.api.post<NestPartsAiReadResponse>('/laser-nests/parts/ai-read', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  }
+
+  /** Office worklist: stored nest parts with no confirmed part (Admin/Manager/Supervisor). Pure read. */
+  async getUnmatchedNestParts(params: UnmatchedNestPartListParams = {}): Promise<UnmatchedNestPartListResponse> {
+    const response = await this.api.get<UnmatchedNestPartListResponse>('/laser-nests/parts/unmatched', { params });
+    return response.data;
+  }
+
+  /** One live nest's parts rows (office read). */
+  async getLaserNestParts(laserNestId: number): Promise<LaserNestPartRow[]> {
+    const response = await this.api.get<LaserNestPartRow[] | { items: LaserNestPartRow[] }>(
+      `/laser-nests/${laserNestId}/parts`
+    );
+    const data = response.data;
+    return Array.isArray(data) ? data : (data?.items ?? []);
+  }
+
+  /** Assign, confirm or clear one nest parts row (version-guarded; 409 when stale). */
+  async updateLaserNestPart(nestPartId: number, payload: LaserNestPartUpdate): Promise<LaserNestPartRow> {
+    const response = await this.api.put<LaserNestPartRow>(`/laser-nests/parts/${nestPartId}`, payload);
+    this.invalidateCache('/laser-nests');
+    this.invalidateCache('/parts');
+    return response.data;
+  }
+
+  /** The nests that cut a part: live links plus the ledger of confirmed links whose nest is gone. */
+  async getPartNests(partId: number, params: { limit?: number; offset?: number } = {}): Promise<PartNestList> {
+    // Readable by anyone who can open the part; a PDF the caller may not open is reported as none.
+    const response = await this.api.get<PartNestList>(`/parts/${partId}/nests`, { params });
+    return response.data;
+  }
+
   /** Per company-local month: completed nests and how many carried a sheet tie. */
   async getLaserNestTieCoverage(months?: number): Promise<NestTieCoverageResponse> {
     const response = await this.api.get<NestTieCoverageResponse>('/laser-nests/untied/coverage', {
@@ -2230,6 +2394,56 @@ class ApiService {
     const created = await this.createMaterialAllocation(workOrderId, body);
     this.invalidateCache('/laser-nests');
     return created;
+  }
+
+  // --- Laser nest parts backfill (PR 6c) --------------------------------------
+  // Office only (ADMIN / MANAGER / SUPERVISOR = work_orders:edit). The preview
+  // and the re-match are PURE READS over PDFs already stored in the ERP (no AI);
+  // the commit is a server-GATED write (409 when the nest already has parts,
+  // 403 for an API token), so callers stay non-optimistic and re-read after.
+
+  /** Re-parse stored nest PDFs of live nests with no parts rows. Writes nothing. */
+  async previewLaserNestPartsBackfill(
+    payload: NestPartsBackfillPreviewRequest = {}
+  ): Promise<NestPartsBackfillPreviewResponse> {
+    const response = await this.api.post<NestPartsBackfillPreviewResponse>(
+      '/laser-nests/parts/backfill/preview',
+      payload
+    );
+    return response.data;
+  }
+
+  /**
+   * PR 6d: AI-read one STORED text-less nest PDF (explicit action, egress-gated, writes nothing).
+   * The rows come back as proposals; saving them is the commit with the returned `ai_read_token`.
+   */
+  async aiReadBackfillNestParts(
+    laserNestId: number,
+    payload: NestPartsBackfillAiReadRequest
+  ): Promise<NestPartsBackfillAiReadResponse> {
+    const response = await this.api.post<NestPartsBackfillAiReadResponse>(
+      `/laser-nests/${laserNestId}/parts/ai-read`,
+      payload
+    );
+    return response.data;
+  }
+
+  /** Re-run the matcher after a unit pick / unit count (PR 6a's pure-read match). */
+  async matchBackfillNestParts(payload: BackfillNestPartsMatchRequest): Promise<BackfillNestPartsMatchResponse> {
+    const response = await this.api.post<BackfillNestPartsMatchResponse>('/laser-nests/parts/match', payload);
+    return response.data;
+  }
+
+  /** Save the planner's ACCEPTED rows only (all or nothing). 409 if a nest already has parts. */
+  async commitLaserNestPartsBackfill(
+    payload: NestPartsBackfillCommitRequest
+  ): Promise<NestPartsBackfillCommitResponse> {
+    const response = await this.api.post<NestPartsBackfillCommitResponse>(
+      '/laser-nests/parts/backfill/commit',
+      payload
+    );
+    this.invalidateCache('/laser-nests');
+    return response.data;
   }
 
   // --- Material ties (work-order material allocations) ----------------------
@@ -2708,10 +2922,7 @@ class ApiService {
    * omitted, the server derives it from the credential.
    */
   async getMyActiveJob(surface?: ClockPromptSurface) {
-    const response = await this.api.get(
-      '/shop-floor/my-active-job',
-      surface ? { params: { surface } } : undefined
-    );
+    const response = await this.api.get('/shop-floor/my-active-job', surface ? { params: { surface } } : undefined);
     return response.data;
   }
 
@@ -2815,10 +3026,9 @@ class ApiService {
    * clock prompt ("still working" / "I already stopped"). Never sets a clock-out time.
    */
   async answerClockPrompt(timeEntryId: number, answer: ClockPromptAnswerValue): Promise<ClockPromptAnswerResponse> {
-    const response = await this.api.post<ClockPromptAnswerResponse>(
-      `/shop-floor/clock-prompts/${timeEntryId}/answer`,
-      { answer }
-    );
+    const response = await this.api.post<ClockPromptAnswerResponse>(`/shop-floor/clock-prompts/${timeEntryId}/answer`, {
+      answer,
+    });
     this.invalidateCache('/shop-floor/my-active-job');
     this.invalidateCache('/shop-floor/time-entries');
     return response.data;
@@ -3254,9 +3464,7 @@ class ApiService {
       })
     ).data;
   }
-  async getHankRoutines(
-    signal?: AbortSignal
-  ): Promise<{
+  async getHankRoutines(signal?: AbortSignal): Promise<{
     routines: HankRoutine[];
     templates: HankRoutineValues[];
     can_manage: boolean;

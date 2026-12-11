@@ -206,6 +206,26 @@ class PartChangeEventResponse(UTCModel):
     created_at: datetime
 
 
+class PartChangeNestLink(UTCModel):
+    """Where an entry's laser nest is now (PR 6b).
+
+    ``part_change_entries.laser_nest_id`` is ``ON DELETE SET NULL`` (a nest-package re-import
+    physically deletes nests); the append-only ``laser_nest_revision_id`` outlives it, so the link is
+    found again through that revision's snapshot (``resolved_via`` ``revision``). ``laser_nest_id``
+    is set only while the nest is live on a live work order (``nest_exists``).
+    """
+
+    laser_nest_id: Optional[int] = None
+    nest_exists: bool
+    resolved_via: str = Field(..., description="'nest' (the entry's own nest id) or 'revision' (through the revision)")
+    nest_label: str
+    cnc_number: Optional[str] = None
+    current_revision: Optional[str] = Field(None, description="The nest's revision label now, when the row exists")
+    revision_label: Optional[str] = Field(None, description="The linked revision's label")
+    work_order_number: Optional[str] = Field(None, description="The revision's work-order snapshot")
+    template_id: Optional[int] = None
+
+
 class PartChangeEntryResponse(UTCModel):
     id: int
     label: str
@@ -225,6 +245,8 @@ class PartChangeEntryResponse(UTCModel):
     bom_item_id: Optional[int] = None
     laser_nest_id: Optional[int] = None
     laser_nest_revision_id: Optional[int] = None
+    # PR 6b: the nest resolved live, or through the revision when the nest row is gone.
+    laser_nest_link: Optional[PartChangeNestLink] = None
     document_id: Optional[int] = None
     # Only when the caller may open the document; a restricted title is never echoed.
     document_title: Optional[str] = None
@@ -278,3 +300,15 @@ class PartChangeEntryList(UTCModel):
     items: List[PartChangeEntryResponse]
     total: int
     status_counts: Dict[str, int]
+
+
+class PartChangeReconfirmRequest(_Body):
+    """Body of ``POST /part-change-log/{entry_id}/reconfirm`` (PR 7b): answer a carried-forward change."""
+
+    expected_version: int = Field(..., ge=1)
+    decision: Literal["still_needed", "obsolete"] = Field(
+        ...,
+        description="still_needed: record it again at the part's current revision (this entry is superseded by "
+        "the new one); obsolete: withdraw it.",
+    )
+    reason: str = Field(..., min_length=1, max_length=TEXT_MAX_LENGTH)

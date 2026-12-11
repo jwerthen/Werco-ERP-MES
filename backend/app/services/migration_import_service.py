@@ -252,6 +252,7 @@ def import_open_work_orders(
     from app.api.endpoints.work_orders import (
         create_routing_operations_for_work_order,
         generate_work_order_number,
+        pin_work_order_bom,
     )
 
     errors: List[WorkOrderImportError] = []
@@ -318,6 +319,8 @@ def import_open_work_orders(
                 created_by=current_user.id,
             )
             work_order.company_id = company_id
+            # The BOM this job is built from (migration 144), in the INSERT itself.
+            pin_work_order_bom(db, work_order, company_id)
             db.add(work_order)
             db.flush()
             row_instances.append(work_order)

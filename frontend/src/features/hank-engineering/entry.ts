@@ -86,7 +86,7 @@ export async function matchEngineering(plan: DrawingPlan, guard: Guard): Promise
   let routing: RoutingRecord | undefined;
   if (owner) {
     guard();
-    const boms: { id: number; part_id: number }[] = await api.getBOMs({ active_only: false });
+    const boms: { id: number; part_id: number; is_active?: boolean }[] = await api.getBOMs({ active_only: false });
     guard();
     if (
       plan.requestedWO &&
@@ -98,8 +98,13 @@ export async function matchEngineering(plan: DrawingPlan, guard: Guard): Promise
       )
     )
       throw new Error('A component has its own BOM. Review nested Engineering before requesting a Draft WO.');
-    const candidates = boms.filter(row => row.part_id === owner.id);
-    if (candidates.length > 1) throw new Error('Multiple BOMs match the owner. Review existing Engineering.');
+    const owned = boms.filter(row => row.part_id === owner.id);
+    // A part can carry one BOM per revision; at most one of them is active (the
+    // server's partial unique index). With several rows, the active one is the
+    // owner's BOM. A single row is used as before, active or not.
+    const candidates = owned.length > 1 ? owned.filter(row => row.is_active === true) : owned;
+    if (owned.length > 1 && candidates.length !== 1)
+      throw new Error('Multiple BOMs match the owner. Review existing Engineering.');
     if (candidates[0]) {
       bom = await api.getBOM(candidates[0].id);
       guard();

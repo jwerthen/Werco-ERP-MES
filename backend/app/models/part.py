@@ -245,6 +245,9 @@ class Part(Base, SoftDeleteMixin, TenantMixin):
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL", name="fk_parts_created_by"), nullable=True)
 
     # Relationships
-    bom = relationship("BOM", back_populates="part", uselist=False)
+    # Every BOM of the part, one per revision (migration 144). A LIST: a part can hold several
+    # BOM rows, so ``uselist=False`` would warn and pick one arbitrarily. Nothing eager-loads it;
+    # "the BOM" is the active one (``work_orders._get_active_bom``), never ``boms[0]``.
+    boms = relationship("BOM", back_populates="part")
     inventory_items = relationship("InventoryItem", back_populates="part")
     documents = relationship("Document", back_populates="part")

@@ -97,6 +97,7 @@ from app.models.part import Part
 from app.models.part_change import (
     EVENT_EDITED,
     EVENT_IMPORTED,
+    EVENT_RECONFIRMED,
     EVENT_RECORDED,
     EVENT_RESPONDED,
     EVENT_STATUS_CHANGED,
@@ -138,7 +139,9 @@ from app.schemas.part_change import (
     PartChangeEventResponse,
     PartChangeFloorSuggestionCreate,
     PartChangeImplementedRequest,
+    PartChangeNestLink,
     PartChangeNestWorkOrder,
+    PartChangeReconfirmRequest,
     PartChangeRespondRequest,
     PartChangeSupersedeRequest,
     PartChangeVerifyRequest,
@@ -148,6 +151,7 @@ from app.services.audit_service import AuditService
 from app.services.company_time import company_today, company_window
 from app.services.document_access import visible_document_ids, visible_document_or_404
 from app.services.engineering_access import can_engineer
+from app.services.laser_nest_parts_read_service import change_entry_nest_links
 from app.services.laser_nest_service import active_laser_nest
 from app.services.part_revision_service import (
     RevisionBump,
@@ -1848,6 +1852,321 @@ def _retire(
     return entry
 
 
+# --------------------------------------------------------------------------- new customer revision (PR 7b)
+
+RECONFIRM_DECISION_STILL_NEEDED = "still_needed"
+RECONFIRM_DECISION_OBSOLETE = "obsolete"
+RECONFIRM_SAME_REVISION_DETAIL = (
+    "This part is still at the revision the change was recorded against, so there is nothing to re-confirm it "
+    "against. Start the new customer revision first."
+)
+
+
+def carry_forward_for_new_revision(
+    db: Session, part: Part, *, old_revision: str, new_revision: str, reason: str, user: Any, company_id: int
+) -> List[Tuple[PartChangeEntry, PartChangeEvent]]:
+    """Send the part's open all-units engineering changes at ``old_revision`` back for re-confirmation.
+
+    Called by ``bom_revision_service.create_customer_revision`` inside its transaction, AFTER the
+    part is row-locked and BEFORE any audit row (the audit-chain lock is global and taken last). An
+    entry moves when it is an ``engineering_change``, ``scope = all_units``, ``status = recorded``
+    and its ``part_revision`` snapshot is ``old_revision`` -- compared trimmed and case-folded (the
+    ``_bom_at_label`` rule), so a workbook-imported ``" 0 "`` is the same revision as ``0``. Only the
+    revision being left (PR 7 brief): an entry still ``recorded`` at an OLDER label -- possible after
+    a plain ``POST /parts/{id}/revision`` bump, which carries nothing forward -- stays where it is;
+    that gap is a known limit flagged for an owner decision, not decided here. Verified, withdrawn
+    and superseded entries are closed records and stay as they are; ``this_unit_only`` changes stay with the unit
+    they were made on (owner decision 4, 2026-12-11); floor suggestions are open questions, not
+    decisions, and are not on the checklist. Each moved entry gets one ``status_changed`` event.
+    Writes and flushes; NO audit row -- the caller writes one per entry with
+    :func:`log_carried_forward`. Returns the moved entries with their events, in id order.
+    """
+    entries = (
+        tenant_query(db, PartChangeEntry, company_id)
+        .filter(
+            PartChangeEntry.part_id == part.id,
+            PartChangeEntry.kind == KIND_ENGINEERING_CHANGE,
+            PartChangeEntry.scope == SCOPE_ALL_UNITS,
+            PartChangeEntry.status == STATUS_RECORDED,
+            func.upper(func.trim(PartChangeEntry.part_revision)) == old_revision.strip().upper(),
+        )
+        .order_by(PartChangeEntry.id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
+    now = datetime.utcnow()
+    moved: List[Tuple[PartChangeEntry, PartChangeEvent]] = []
+    for entry in entries:
+        entry.status = STATUS_NEEDS_RECONFIRMATION
+        _touch(entry, user, now)
+        db.flush()
+        event = _record_event(
+            db,
+            entry,
+            user,
+            kind=EVENT_STATUS_CHANGED,
+            from_status=STATUS_RECORDED,
+            to_status=STATUS_NEEDS_RECONFIRMATION,
+            body=f"New customer revision {new_revision}: {reason}",
+            changes={"new_part_revision": new_revision},
+            now=now,
+        )
+        moved.append((entry, event))
+    return moved
+
+
+def log_carried_forward(
+    audit: AuditService, moved: Sequence[Tuple[PartChangeEntry, PartChangeEvent]], *, new_revision: str
+) -> None:
+    """One REQUIRED audit row per entry :func:`carry_forward_for_new_revision` moved."""
+    for entry, event in moved:
+        _audit(
+            audit,
+            entry,
+            event,
+            action="STATUS_CHANGE",
+            description=(
+                f"Change-log entry {entry_label(entry.id)} needs re-confirmation at new customer revision {new_revision}"
+            ),
+            old_values={"status": STATUS_RECORDED},
+            new_values={"status": STATUS_NEEDS_RECONFIRMATION},
+            extra={"new_part_revision": new_revision},
+        )
+
+
+def normalized_find_number(value: Optional[str]) -> Optional[str]:
+    """The compare key of a find number: trimmed and upper-cased, or None when blank."""
+    text = (value or "").strip().upper()
+    return text or None
+
+
+def _repointed_bom_item_id(db: Session, entry: PartChangeEntry, part: Part, revision: str) -> Optional[int]:
+    """The line of the part's BOM at ``revision`` that carries ``entry``'s find number, or None.
+
+    Matched on the normalized find number; when several lines carry it, the one with the entry's
+    component is taken only if exactly one does. Anything still ambiguous -- or a blank find
+    number, or no BOM at that revision -- links nothing: ``bom_item_id`` is a convenience link and
+    the find-number snapshot carries the meaning (``app.models.part_change``).
+    """
+    key = normalized_find_number(entry.find_number)
+    if key is None:
+        return None
+    bom = (
+        tenant_query(db, BOM, part.company_id)
+        .filter(BOM.part_id == part.id, BOM.revision == revision, BOM.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if bom is None:
+        return None
+    lines = [
+        line
+        for line in tenant_query(db, BOMItem, part.company_id).filter(BOMItem.bom_id == bom.id).all()
+        if normalized_find_number(line.find_number) == key
+    ]
+    if len(lines) > 1:
+        lines = [line for line in lines if line.component_part_id == entry.component_part_id]
+    return lines[0].id if len(lines) == 1 else None
+
+
+def _reconfirm_links(
+    db: Session, entry: PartChangeEntry, user: Any, *, company_id: int
+) -> Tuple[Optional[int], Optional[int], Optional[int], List[str]]:
+    """The component, drawing and ECO a re-confirmed replacement may still cite, plus the links it may not.
+
+    ``still_needed`` writes a NEW record, so its links are re-validated the way the record path
+    (``_resolve_links``) validates a fresh one, never copied blind: the component must still be a
+    live part of the company, the drawing must still be the company's and open to this actor
+    (``visible_document_or_404``'s rule), and the ECO must still be the company's. A link that no
+    longer passes is DROPPED from the new entry rather than refusing the answer -- the old entry
+    keeps citing it exactly as recorded -- and its field name is returned so the caller discloses
+    the drop on the ``recorded`` event and the audit row. A dropped component leaves the find
+    number, which carries the line's meaning (``app.models.part_change``).
+    """
+    dropped: List[str] = []
+    component_part_id = entry.component_part_id
+    if component_part_id is not None:
+        live = (
+            tenant_query(db, Part, company_id)
+            .filter(Part.id == component_part_id, Part.is_deleted == False)  # noqa: E712
+            .with_entities(Part.id)
+            .scalar()
+        )
+        if live is None:
+            component_part_id = None
+            dropped.append("component_part_id")
+    document_id = entry.document_id
+    if document_id is not None and not visible_document_ids(db, company_id, user, [document_id]):
+        document_id = None
+        dropped.append("document_id")
+    eco_id = entry.eco_id
+    if eco_id is not None:
+        found = (
+            tenant_query(db, EngineeringChangeOrder, company_id)
+            .filter(EngineeringChangeOrder.id == eco_id)
+            .with_entities(EngineeringChangeOrder.id)
+            .scalar()
+        )
+        if found is None:
+            eco_id = None
+            dropped.append("eco_id")
+    return component_part_id, document_id, eco_id, dropped
+
+
+def reconfirm(
+    db: Session, entry_id: int, payload: PartChangeReconfirmRequest, user: Any, *, company_id: int, audit: AuditService
+) -> PartChangeEntry:
+    """Answer a carried-forward engineering change (PR 7b). Engineering only; a reason is required.
+
+    ``still_needed``: a NEW ``recorded`` engineering change at the part's CURRENT revision, carrying
+    the title, description, find number, component (its revision read now), drawing and ECO, its
+    ``bom_item_id`` re-pointed to the line with the same find number on the BOM at that revision;
+    this entry becomes ``superseded`` with ``superseded_by_entry_id`` naming the new one, so the
+    record at the old revision stays exactly as it was. ``obsolete``: this entry is ``withdrawn``.
+    Either way this entry gets one ``reconfirmed`` event and a required audit row; a new entry
+    also gets its ``recorded`` event and its own required audit row.
+    """
+    assert_person_writer(user)
+    assert_not_badge_only(user)
+    _require_engineering(user)
+    # Lock order: the PART, then the entry -- the order ``create_customer_revision`` takes them
+    # (part lock, then the carry-forward entry locks), so the two verbs never deadlock on Postgres.
+    part_id = (
+        tenant_query(db, PartChangeEntry, company_id)
+        .filter(PartChangeEntry.id == entry_id)
+        .with_entities(PartChangeEntry.part_id)
+        .scalar()
+    )
+    if part_id is None:
+        raise HTTPException(status_code=404, detail=ENTRY_NOT_FOUND)
+    part = tenant_query(db, Part, company_id).filter(Part.id == part_id).with_for_update().populate_existing().first()
+    entry = _lock_entry_or_404(db, company_id, entry_id)
+    _expect_version(entry, payload.expected_version)
+    _require_kind(entry, KIND_ENGINEERING_CHANGE, "re-confirmed")
+    _require_status(entry, (STATUS_NEEDS_RECONFIRMATION,), "re-confirmed")
+    reason = _required_text(payload.reason, "reason")
+    now = datetime.utcnow()
+    previous = entry.status
+
+    if payload.decision == RECONFIRM_DECISION_OBSOLETE:
+        entry.status = STATUS_WITHDRAWN
+        _touch(entry, user, now)
+        db.flush()
+        event = _record_event(
+            db,
+            entry,
+            user,
+            kind=EVENT_RECONFIRMED,
+            from_status=previous,
+            to_status=STATUS_WITHDRAWN,
+            body=reason,
+            decision=RECONFIRM_DECISION_OBSOLETE,
+            now=now,
+        )
+        _audit(
+            audit,
+            entry,
+            event,
+            action="STATUS_CHANGE",
+            description=f"Change-log entry {entry_label(entry.id)} no longer needed at the new revision: {reason}",
+            old_values={"status": previous},
+            new_values={"status": STATUS_WITHDRAWN, "reason": reason},
+            extra={"decision": RECONFIRM_DECISION_OBSOLETE},
+        )
+        return entry
+
+    if part is None or part.is_deleted:
+        # A retired part builds nothing new; withdrawing (obsolete) stays possible.
+        raise HTTPException(status_code=404, detail=PART_NOT_FOUND)
+    revision = (part.revision or "").strip()
+    if not revision or revision == entry.part_revision:
+        raise HTTPException(status_code=409, detail=RECONFIRM_SAME_REVISION_DETAIL)
+    component_part_id, document_id, eco_id, dropped = _reconfirm_links(db, entry, user, company_id=company_id)
+    replacement = PartChangeEntry(
+        company_id=company_id,
+        part_id=part.id,
+        part_revision=revision,
+        kind=KIND_ENGINEERING_CHANGE,
+        status=STATUS_RECORDED,
+        title=entry.title,
+        description=entry.description,
+        find_number=entry.find_number,
+        component_part_id=component_part_id,
+        component_revision=_component_revision(db, company_id, component_part_id),
+        bom_item_id=_repointed_bom_item_id(db, entry, part, revision),
+        document_id=document_id,
+        eco_id=eco_id,
+        scope=SCOPE_ALL_UNITS,
+        author_id=user.id,
+        author_name=user.full_name,
+        occurred_on=company_today(db, company_id),
+        source=SOURCE_APP,
+        created_by=user.id,
+        created_at=now,
+        updated_by=user.id,
+        updated_at=now,
+    )
+    db.add(replacement)
+    db.flush()
+    recorded = _record_event(
+        db,
+        replacement,
+        user,
+        kind=EVENT_RECORDED,
+        to_status=STATUS_RECORDED,
+        body=f"Re-confirmed from {entry_label(entry.id)} (rev {entry.part_revision}): {reason}",
+        changes={
+            **_snapshot(replacement),
+            "reconfirmed_from_entry_id": entry.id,
+            **({"dropped_links": dropped} if dropped else {}),
+        },
+        now=now,
+    )
+    entry.status = STATUS_SUPERSEDED
+    entry.superseded_by_entry_id = replacement.id
+    _touch(entry, user, now)
+    db.flush()
+    event = _record_event(
+        db,
+        entry,
+        user,
+        kind=EVENT_RECONFIRMED,
+        from_status=previous,
+        to_status=STATUS_SUPERSEDED,
+        body=reason,
+        decision=RECONFIRM_DECISION_STILL_NEEDED,
+        changes={"superseded_by_entry_id": replacement.id, "part_revision": revision},
+        now=now,
+    )
+    # Audit rows last, after every row above is flushed (the audit-chain lock is global).
+    _audit(
+        audit,
+        replacement,
+        recorded,
+        action="CREATE",
+        description=(
+            f"Recorded engineering change {entry_label(replacement.id)} on part {part.part_number} rev {revision}, "
+            f"re-confirmed from {entry_label(entry.id)}"
+        ),
+        new_values={"status": STATUS_RECORDED, **_snapshot(replacement)},
+        extra={"reconfirmed_from_entry_id": entry.id, **({"dropped_links": dropped} if dropped else {})},
+    )
+    _audit(
+        audit,
+        entry,
+        event,
+        action="STATUS_CHANGE",
+        description=(
+            f"Change-log entry {entry_label(entry.id)} still needed at rev {revision}: superseded by "
+            f"{entry_label(replacement.id)}: {reason}"
+        ),
+        old_values={"status": previous},
+        new_values={"status": STATUS_SUPERSEDED, "superseded_by_entry_id": replacement.id, "reason": reason},
+        extra={"decision": RECONFIRM_DECISION_STILL_NEEDED},
+    )
+    return entry
+
+
 # --------------------------------------------------------------------------- reads
 
 
@@ -1919,6 +2238,7 @@ def _serialize(
         else {}
     )
     people = _user_names(db, company_id, [e.verified_by for e in entries] + [e.response_by for e in entries])
+    nest_links = change_entry_nest_links(db, company_id, entries)
     rows: List[PartChangeEntryResponse] = []
     for entry in entries:
         rows.append(
@@ -1940,6 +2260,7 @@ def _serialize(
                 bom_item_id=entry.bom_item_id,
                 laser_nest_id=entry.laser_nest_id,
                 laser_nest_revision_id=entry.laser_nest_revision_id,
+                laser_nest_link=(PartChangeNestLink(**nest_links[entry.id]) if entry.id in nest_links else None),
                 document_id=entry.document_id if entry.document_id in visible else None,
                 document_title=titles.get(entry.document_id) if entry.document_id else None,
                 work_order_id=entry.work_order_id,

@@ -1911,12 +1911,14 @@ def _resolve_backflush_demand(
     explosion = _BackflushBomExplosion()
     if work_order.part_id is not None:
         # Imported lazily to avoid an import cycle with the endpoints module.
-        from app.api.endpoints.work_orders import _get_active_bom
+        from app.api.endpoints.work_orders import bom_for_work_order
 
-        # ``include_deleted=True`` -- see ``_get_active_bom``. Resolved ONLY so the
-        # header diagnostic below can name and refuse it; the BLOCKING
-        # ``deleted_active_bom`` it raises stops every unit of this leg from issuing.
-        bom = _get_active_bom(db, work_order.part_id, company_id, include_deleted=True)
+        # The BOM the job was BUILT from (migration 144), not whatever revision is active at
+        # completion. ``include_deleted=True`` -- see ``_get_active_bom`` and
+        # ``bom_for_work_order``. Resolved ONLY so the header diagnostic below can name and
+        # refuse it; the BLOCKING ``deleted_active_bom`` it raises stops every unit of this leg
+        # from issuing.
+        bom = bom_for_work_order(db, work_order, company_id, include_deleted=True)
         if bom is not None:
             _record_bom_header_diagnostics(bom, explosion)
             _explode_backflush_bom(

@@ -79,6 +79,15 @@
         }
       }
     ],
+    "laser_nest_parts_ai_read": [
+      {
+        "version": "1.0.0",
+        "sha256": "d0db164604766ef02c4ab9e87c80f49247c787c2e213c36cf5e588257833b543",
+        "variants": {
+          "native_pdf": "423f79421b2f24b8d51cc478ea85c6d8e3fce5f43b8e882a664b3bcc1b75bfde"
+        }
+      }
+    ],
     "laser_nest_segmentation": [
       {
         "version": "1.0.0",
