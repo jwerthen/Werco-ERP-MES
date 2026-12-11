@@ -3,8 +3,8 @@
 Nests imported before PR 6 have a stored nest report PDF (``LaserNest.document_id``) but no parts
 rows. This module re-reads THAT document -- through ``storage_service``, never a path the caller
 names -- with the same deterministic reader the import uses (``laser_nest_parts_table``, the
-bounded child process, never AI: owner decision Q5 defers the text-less fallback), and runs the
-same matcher. The rules:
+bounded child process; the preview never calls AI -- the PR 6d fallback for a PDF with no text
+layer is a separate, explicit per-nest action), and runs the same matcher. The rules:
 
 * **The preview writes nothing.** :func:`build_backfill_preview` reads nests, documents, parts and
   BOMs and returns proposals. No flush, no ledger row, no audit row, no event. It is safe to re-run.
@@ -20,6 +20,12 @@ same matcher. The rules:
   still carries the PDF the preview read (409 if it changed). Both are re-checked under the nest's
   row lock, and the table's unique ``(company_id, laser_nest_id, row_index)`` turns a lost race
   into the route's 409 rather than duplicate rows.
+* **AI fallback (PR 6d).** A nest whose stored PDF has no text layer may carry an ``ai_read_token``
+  from ``POST /laser-nests/{id}/parts/ai-read`` instead of accepted rows. The token is verified
+  against THIS nest, its document and the stored bytes (``laser_nest_parts_ai_service``); its rows
+  go through the same matcher and are stored as it left them -- ``proposed`` on an exact, unique
+  find number, else ``unmatched`` -- with ``match_source = ai``. Never confirmed here: a person
+  confirms each on the worklist. The audit row says ``source: ai``.
 * **Required audit, ``source: backfill``**, one row per nest, written after every row and ledger
   write (the global audit-chain lock is taken last -- see
   ``laser_nest_parts_service.record_import_superseded_links``).
@@ -58,6 +64,7 @@ from app.services.laser_nest_parts_service import (
 from app.services.laser_nest_parts_table import NestReportParse, read_nest_report
 
 BACKFILL_SOURCE = "backfill"
+AI_BACKFILL_SOURCE = "ai"
 # The same byte cap the bounded reader enforces (``laser_nest_parts_table._reader_limits``), judged
 # from the stored size first so an oversized blob is never pulled into memory.
 BACKFILL_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
@@ -114,27 +121,30 @@ def _eligible_query(db: Session, company_id: int, user: Any) -> Query:
     )
 
 
-def read_stored_nest_report(document: Document) -> NestReportParse:
-    """Parse the parts table of a STORED nest PDF. Never raises: a read failure is a warning."""
+def stored_document_bytes(document: Document) -> Tuple[Optional[bytes], Optional[str]]:
+    """The stored PDF's bytes, or ``(None, warning)``. Never raises. Judged by the stored size
+    first so an oversized blob is never pulled into memory."""
     from app.services.storage_service import read_ref_bytes
 
     if not document.file_path:
-        parse = NestReportParse()
-        parse.warn("The parts table was not read: the stored PDF has no file.")
-        return parse
+        return None, "The parts table was not read: the stored PDF has no file."
     if document.file_size is not None and document.file_size > BACKFILL_MAX_DOCUMENT_BYTES:
-        parse = NestReportParse()
-        parse.warn("The parts table was not read: the stored PDF is too large.")
-        return parse
+        return None, "The parts table was not read: the stored PDF is too large."
     try:
         content = read_ref_bytes(document.file_path)
     except Exception:  # noqa: BLE001 - a missing / unreadable blob is a row warning, never a 500
-        parse = NestReportParse()
-        parse.warn("The parts table was not read: the stored PDF could not be opened.")
-        return parse
+        return None, "The parts table was not read: the stored PDF could not be opened."
     if len(content) > BACKFILL_MAX_DOCUMENT_BYTES:
+        return None, "The parts table was not read: the stored PDF is too large."
+    return content, None
+
+
+def read_stored_nest_report(document: Document) -> NestReportParse:
+    """Parse the parts table of a STORED nest PDF. Never raises: a read failure is a warning."""
+    content, warning = stored_document_bytes(document)
+    if content is None:
         parse = NestReportParse()
-        parse.warn("The parts table was not read: the stored PDF is too large.")
+        parse.warn(warning or "The parts table was not read.")
         return parse
     return read_nest_report(content)
 
@@ -244,6 +254,10 @@ class _PlannedNest:
     # Accepted rows whose part the planner picked by hand rather than the exact find-number proposal.
     # Every stored row's match_source is ``backfill``, so the audit row is where this distinction lives.
     manual_row_indexes: List[int] = field(default_factory=list)
+    # PR 6d: set when the rows came from a verified AI read of a PDF with no text layer. Those rows are
+    # stored as the matcher left them (``proposed`` / ``unmatched``, ``match_source = ai``), never
+    # confirmed, and the audit row says ``source: ai``.
+    ai: Optional[Any] = None
 
 
 def _visible_nest_or_404(db: Session, *, company_id: int, user: Any, nest_id: int, lock: bool = False) -> LaserNest:
@@ -279,6 +293,12 @@ def _visible_nest_or_404(db: Session, *, company_id: int, user: Any, nest_id: in
     return nest
 
 
+def visible_backfill_nest_or_404(db: Session, *, company_id: int, user: Any, nest_id: int) -> LaserNest:
+    """A live nest on a live work order, with a stored PDF ``user`` may open, else 404 (PR 6d's
+    AI read uses the backfill's own visibility rule)."""
+    return _visible_nest_or_404(db, company_id=company_id, user=user, nest_id=nest_id)
+
+
 def _has_parts(db: Session, company_id: int, nest_id: int) -> bool:
     return (
         db.query(LaserNestPart.id)
@@ -310,6 +330,52 @@ def _accepted_only(plan: PlannedNestParts) -> PlannedNestParts:
     return plan
 
 
+def _plan_ai_backfill(db: Session, *, company_id: int, user: Any, nest: LaserNest, request: Any) -> _PlannedNest:
+    """PR 6d: one nest's rows from a verified AI read of its stored PDF. Reads only.
+
+    400 when the request also accepts rows (AI rows are proposals only) or the token is not a valid
+    read by this caller; 409 when the stored PDF now has a readable text table, when the read was of
+    other bytes, or when it expired.
+    """
+    from app.services.laser_nest_parts_ai_service import (
+        AI_ROWS_PROPOSED_ONLY_DETAIL,
+        assert_no_text_table,
+        backfill_binding,
+        mark_ai_rows,
+        sha256_hex,
+        verify_ai_read,
+    )
+
+    label = _label(nest)
+    if request.accepted:
+        raise HTTPException(status_code=400, detail=AI_ROWS_PROPOSED_ONLY_DETAIL)
+    content, _warning = stored_document_bytes(nest.document)
+    if content is None:
+        raise HTTPException(status_code=409, detail=NO_TABLE_DETAIL.format(label=label))
+    assert_no_text_table(read_nest_report(content))
+    verified = verify_ai_read(
+        request.ai_read_token,
+        company_id=company_id,
+        user_id=user.id,
+        binding=backfill_binding(
+            laser_nest_id=nest.id, document_id=nest.document_id, document_sha256=sha256_hex(content)
+        ),
+    )
+    parse = verified.parse()
+    if not parse.rows:
+        raise HTTPException(status_code=409, detail=NO_TABLE_DETAIL.format(label=label))
+    plan = plan_nest_parts(
+        db,
+        company_id=company_id,
+        parse=parse,
+        unit_part_id=request.unit_part_id,
+        decisions=[],
+        units=request.units,
+        label=label,
+    )
+    return _PlannedNest(nest_id=nest.id, document_id=nest.document_id, plan=mark_ai_rows(plan), ai=verified)
+
+
 def plan_backfill(db: Session, *, company_id: int, user: Any, nests: Sequence[Any]) -> List[_PlannedNest]:
     """Validate the whole request and resolve every nest's rows BEFORE the first write.
 
@@ -324,6 +390,10 @@ def plan_backfill(db: Session, *, company_id: int, user: Any, nests: Sequence[An
             raise HTTPException(status_code=409, detail=DOCUMENT_CHANGED_DETAIL.format(label=label))
         if _has_parts(db, company_id, nest.id):
             raise HTTPException(status_code=409, detail=ALREADY_HAS_PARTS_DETAIL.format(label=label))
+        ai_token = getattr(request, "ai_read_token", None)
+        if ai_token:
+            planned.append(_plan_ai_backfill(db, company_id=company_id, user=user, nest=nest, request=request))
+            continue
         parse = read_stored_nest_report(nest.document)
         if not (parse.table_found and parse.rows):
             raise HTTPException(status_code=409, detail=NO_TABLE_DETAIL.format(label=label))
@@ -394,28 +464,34 @@ def write_backfill(
     results: List[Dict[str, Any]] = []
     for nest, item, rows in written:
         confirmed = sum(1 for row in rows if row.status == NestPartStatus.CONFIRMED.value)
+        proposed = sum(1 for row in rows if row.status == NestPartStatus.PROPOSED.value)
         work_order = _work_order(nest)
+        extra: Dict[str, Any] = {
+            "document_id": item.document_id,
+            "work_order_id": work_order.id if work_order is not None else None,
+            "unit_part_id": item.plan.unit_part_id,
+            "units": item.plan.units,
+            "manual_pick_row_indexes": item.manual_row_indexes,
+            "accepted_proposal_count": confirmed - len(item.manual_row_indexes),
+        }
+        if item.ai is not None:
+            extra.update(item.ai.audit_extra())
+            extra["screen"] = BACKFILL_SOURCE
         audit_nest_parts(
             audit,
             nest=nest,
             rows=rows,
-            source=BACKFILL_SOURCE,
+            source=AI_BACKFILL_SOURCE if item.ai is not None else BACKFILL_SOURCE,
             required=True,
-            extra={
-                "document_id": item.document_id,
-                "work_order_id": work_order.id if work_order is not None else None,
-                "unit_part_id": item.plan.unit_part_id,
-                "units": item.plan.units,
-                "manual_pick_row_indexes": item.manual_row_indexes,
-                "accepted_proposal_count": confirmed - len(item.manual_row_indexes),
-            },
+            extra=extra,
         )
         results.append(
             {
                 "laser_nest_id": nest.id,
                 "rows_written": len(rows),
                 "confirmed": confirmed,
-                "unmatched": len(rows) - confirmed,
+                "proposed": proposed,
+                "unmatched": len(rows) - confirmed - proposed,
             }
         )
     return results

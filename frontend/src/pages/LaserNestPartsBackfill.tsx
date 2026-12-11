@@ -11,8 +11,14 @@
  * 2. **Only an exact, unique find # is ever proposed.** Everything else comes
  *    back unmatched; the planner may pick one of the BOM lines the server
  *    offers (`candidates`) or leave it. Nothing is matched by part number or
- *    description, and there is no AI fallback (owner decision Q5): a PDF with
- *    no text layer is listed as needing manual linking.
+ *    description. A PDF with no text layer is listed as needing manual
+ *    linking, with an explicit "Read with AI" (PR 6d): never automatic,
+ *    egress-gated server-side (a refusal is shown verbatim), non-optimistic.
+ *    The AI only reads the table's text — its rows go through the same
+ *    matcher and come back tagged "AI read". They save as PROPOSALS ONLY (the
+ *    commit carries the read's `ai_read_token` and no accepted rows; the
+ *    server refuses an accepted AI row) and a person confirms each one on the
+ *    Unmatched nest parts worklist.
  * 3. **Nothing is saved until the planner accepts and saves.** A `proposed`
  *    row is never a commitment and is never sent. Save posts ONLY the accepted
  *    and picked rows to `POST /laser-nests/parts/backfill/commit`, which the
@@ -38,6 +44,13 @@ import {
 } from '@heroicons/react/24/outline';
 import api from '../services/api';
 import { Button, ConfirmDialog, EmptyState, ErrorState, LoadingButton, useToast } from '../components/ui';
+import {
+  AiReadTag,
+  NestPartsAiReadButton,
+  canOfferAiRead,
+  isAiReadTable,
+  markAiRead,
+} from '../components/laser/nestPartsReview';
 import { apiErrorDetail } from '../utils/apiError';
 import type {
   NestPartCandidate,
@@ -74,8 +87,9 @@ const FLAG_LABELS: Record<string, string> = {
   ambiguous: 'Ambiguous',
 };
 
-/** Why a stored PDF gave nothing to commit. There is no AI fallback (owner decision Q5). */
+/** Why a stored PDF gave nothing to commit. A text-less PDF may still be read with AI (PR 6d). */
 function unreadableReason(table: NestPartsTablePreview): string {
+  if (isAiReadTable(table)) return 'The AI read found no parts table in the PDF. Link its parts by hand.';
   if (!table.text_found) return 'The PDF has no text layer (scanned). Link its parts by hand.';
   if (!table.table_found) return 'No parts table was found in the PDF. Link its parts by hand.';
   return 'The parts table has no rows. Link its parts by hand.';
@@ -96,6 +110,11 @@ function candidateLabel(candidate: NestPartCandidate): string {
   return [candidate.find_number ? `#${candidate.find_number}` : null, candidate.part_number, candidate.part_name]
     .filter(Boolean)
     .join(' — ');
+}
+
+/** A nest can be saved once it has a readable table: the text read's, or a signed AI read with rows. */
+function canCommitNest(nest: NestPartsBackfillNest, table: NestPartsTablePreview, aiToken?: string | null): boolean {
+  return nest.can_commit || (isAiReadTable(table) && table.rows.length > 0 && !!aiToken);
 }
 
 function nestTitle(nest: NestPartsBackfillNest): string {
@@ -121,12 +140,22 @@ function pruneDecisions(decisions: NestDecisions | undefined, rows: NestPartRowP
 function RowDecisionCell({
   row,
   decision,
+  aiRead,
   onChange,
 }: {
   row: NestPartRowPreview;
   decision: RowDecision | undefined;
+  aiRead: boolean;
   onChange: (decision: RowDecision | null) => void;
 }) {
+  if (aiRead) {
+    // AI rows save as proposals only; a person confirms each on the Unmatched nest parts worklist.
+    return (
+      <span className="text-xs text-fd-mute">
+        {row.status === 'proposed' && row.part_id != null ? 'Saves as a proposal' : 'Saves unmatched'}
+      </span>
+    );
+  }
   if (row.status === 'proposed' && row.part_id != null) {
     const partId = row.part_id;
     return (
@@ -166,10 +195,11 @@ function RowDecisionCell({
   return <span className="text-xs text-fd-mute">Needs manual linking</span>;
 }
 
-function ProposalCell({ row }: { row: NestPartRowPreview }) {
+function ProposalCell({ row, aiRead }: { row: NestPartRowPreview; aiRead: boolean }) {
   const flags = row.flags.filter(flag => FLAG_LABELS[flag]);
   return (
     <span className="block min-w-0">
+      {(aiRead || row.match_source === 'ai') && <AiReadTag className="mb-0.5" />}
       {row.status === 'proposed' && row.part_number ? (
         <>
           <span className="font-mono text-sm text-fd-ink">{row.part_number}</span>
@@ -203,6 +233,10 @@ function NestCard({
   quantityWarnings,
   rematching,
   saving,
+  canCommit,
+  aiReading,
+  aiError,
+  onAiRead,
   onDecision,
   onAcceptAll,
   onPickUnit,
@@ -218,6 +252,10 @@ function NestCard({
   quantityWarnings: string[];
   rematching: boolean;
   saving: boolean;
+  canCommit: boolean;
+  aiReading: boolean;
+  aiError: string | null;
+  onAiRead: () => void;
   onDecision: (rowIndex: number, decision: RowDecision | null) => void;
   onAcceptAll: () => void;
   onPickUnit: (unitPartId: number | null) => void;
@@ -236,7 +274,7 @@ function NestCard({
     </>
   );
 
-  if (!nest.can_commit) {
+  if (!canCommit) {
     return (
       <section
         aria-labelledby={headingId}
@@ -250,6 +288,9 @@ function NestCard({
           {workOrder}
         </div>
         <p className="mt-1 text-sm text-fd-amber">{unreadableReason(table)}</p>
+        {canOfferAiRead(table) && (
+          <NestPartsAiReadButton sourceLabel={title} reading={aiReading} error={aiError} onRead={onAiRead} />
+        )}
         {table.warnings.length > 0 && (
           <ul className="mt-1 text-xs text-fd-mute">
             {table.warnings.map(warning => (
@@ -261,6 +302,7 @@ function NestCard({
     );
   }
 
+  const aiRead = isAiReadTable(table);
   const decidedCount = Object.keys(decisions).length;
   const proposedCount = table.rows.filter(row => row.status === 'proposed' && row.part_id != null).length;
   const unmatchedCount = table.rows.length - proposedCount;
@@ -280,6 +322,7 @@ function NestCard({
             </h2>
             {workOrder}
             {nest.nest_name && nest.cnc_number && <span className="text-xs text-fd-mute">{nest.nest_name}</span>}
+            {isAiReadTable(table) && <AiReadTag />}
             {table.cnc_mismatch && (
               <span className="rounded-sm border border-fd-amber/50 bg-fd-amber/10 px-1 text-[11px] text-fd-amber">
                 PDF prints CNC {table.cnc_number ?? '?'}
@@ -338,12 +381,19 @@ function NestCard({
           <LoadingButton size="sm" variant="secondary" loading={rematching} onClick={onCheckQuantities}>
             Check quantities
           </LoadingButton>
-          <Button size="sm" variant="secondary" disabled={proposedCount === 0 || rematching} onClick={onAcceptAll}>
-            Accept exact matches
-          </Button>
-          {/* With nothing accepted, saving stores every row unmatched (for manual linking). */}
+          {!aiRead && (
+            <Button size="sm" variant="secondary" disabled={proposedCount === 0 || rematching} onClick={onAcceptAll}>
+              Accept exact matches
+            </Button>
+          )}
+          {/* With nothing accepted, saving stores every row unmatched (for manual linking). An AI read
+              saves its rows as proposals, never confirmed. */}
           <LoadingButton size="sm" loading={saving} disabled={rematching} onClick={onSave}>
-            {decidedCount > 0 ? `Save ${decidedCount} link${decidedCount === 1 ? '' : 's'}` : 'Save, none accepted'}
+            {aiRead
+              ? `Save ${table.rows.length} row${table.rows.length === 1 ? '' : 's'} as proposals`
+              : decidedCount > 0
+                ? `Save ${decidedCount} link${decidedCount === 1 ? '' : 's'}`
+                : 'Save, none accepted'}
           </LoadingButton>
         </div>
       </div>
@@ -362,6 +412,12 @@ function NestCard({
         </ul>
       )}
 
+      {aiRead && (
+        <p className="border-b border-fd-line px-3 py-2 text-xs text-fd-mute" data-testid="backfill-ai-note">
+          Read by AI from a PDF with no text layer. Check each row against the PDF. These rows save as proposals only —
+          confirm each one on the Unmatched nest parts list.
+        </p>
+      )}
       {table.rows.length === 0 ? (
         <p className="p-3 text-sm text-fd-mute">The parts table has no rows.</p>
       ) : (
@@ -398,12 +454,13 @@ function NestCard({
                     {row.missing_qty > 0 && <span className="block text-fd-amber">{row.missing_qty} missing</span>}
                   </td>
                   <td className="px-3 py-1.5">
-                    <ProposalCell row={row} />
+                    <ProposalCell row={row} aiRead={isAiReadTable(table)} />
                   </td>
                   <td className="px-3 py-1.5">
                     <RowDecisionCell
                       row={row}
                       decision={decisions[row.row_index]}
+                      aiRead={aiRead}
                       onChange={decision => onDecision(row.row_index, decision)}
                     />
                   </td>
@@ -454,6 +511,13 @@ export default function LaserNestPartsBackfill() {
   const [unitsText, setUnitsText] = useState<Record<number, string>>({});
   const [quantityWarnings, setQuantityWarnings] = useState<Record<number, string[]>>({});
   const [rematching, setRematching] = useState<Record<number, boolean>>({});
+  // PR 6d: the explicit AI read per text-less nest (its table lands in `overrides`, tagged `ai`).
+  const [aiReading, setAiReading] = useState<Record<number, boolean>>({});
+  const [aiErrors, setAiErrors] = useState<Record<number, string>>({});
+  // Which stored PDF each AI read read: a re-read listing a different PDF drops that AI table.
+  const aiDocument = useRef<Record<number, number>>({});
+  // The signed AI read per nest, sent back on its save (the rows land as proposals).
+  const [aiTokens, setAiTokens] = useState<Record<number, string | null>>({});
 
   const loadPreview = useCallback(async () => {
     const requestId = ++previewRequest.current;
@@ -470,7 +534,27 @@ export default function LaserNestPartsBackfill() {
       const listed = new Set(value.nests.map(nest => nest.laser_nest_id));
       const prune = <T,>(state: Record<number, T>): Record<number, T> =>
         Object.fromEntries(Object.entries(state).filter(([id]) => listed.has(Number(id)))) as Record<number, T>;
-      setOverrides(prune);
+      const documentOf = new Map(value.nests.map(nest => [nest.laser_nest_id, nest.document_id]));
+      const staleAi = new Set(
+        Object.entries(aiDocument.current)
+          .filter(([id, documentId]) => documentOf.get(Number(id)) !== documentId)
+          .map(([id]) => Number(id))
+      );
+      staleAi.forEach(id => delete aiDocument.current[id]);
+      setOverrides(previous => {
+        const kept = prune(previous);
+        // An AI table read from a PDF the nest no longer carries is not a reading of this nest.
+        Object.keys(kept).forEach(id => {
+          if (isAiReadTable(kept[Number(id)]) && staleAi.has(Number(id))) delete kept[Number(id)];
+        });
+        return kept;
+      });
+      setAiErrors(prune);
+      setAiTokens(previous => {
+        const kept = prune(previous);
+        staleAi.forEach(id => delete kept[id]);
+        return kept;
+      });
       setDecisions(prune);
       setUnitsText(prune);
       setQuantityWarnings(prune);
@@ -580,8 +664,8 @@ export default function LaserNestPartsBackfill() {
   };
 
   const acceptExact = (nest: NestPartsBackfillNest) => {
-    if (!nest.can_commit) return;
     const table = tableFor(nest);
+    if (!canCommitNest(nest, table, aiTokens[nest.laser_nest_id]) || isAiReadTable(table)) return;
     setDecisions(previous => {
       const current = { ...(previous[nest.laser_nest_id] ?? {}) };
       table.rows.forEach(row => {
@@ -596,7 +680,9 @@ export default function LaserNestPartsBackfill() {
   const acceptAllExact = () => nests.forEach(nest => acceptExact(nest));
 
   const exactOnPage = nests.reduce((sum, nest) => {
-    if (!nest.can_commit) return sum;
+    if (!canCommitNest(nest, tableFor(nest), aiTokens[nest.laser_nest_id]) || isAiReadTable(tableFor(nest))) {
+      return sum;
+    }
     return sum + tableFor(nest).rows.filter(row => row.status === 'proposed' && row.part_id != null).length;
   }, 0);
   const decidedNests = nests.filter(nest => Object.keys(decisions[nest.laser_nest_id] ?? {}).length > 0);
@@ -604,7 +690,42 @@ export default function LaserNestPartsBackfill() {
     (sum, nest) => sum + Object.keys(decisions[nest.laser_nest_id] ?? {}).length,
     0
   );
-  const unreadable = nests.filter(nest => !nest.can_commit).length;
+  const unreadable = nests.filter(nest => !canCommitNest(nest, tableFor(nest), aiTokens[nest.laser_nest_id])).length;
+
+  // --- AI read (PR 6d): explicit, server-gated, non-optimistic ---------------
+  const readWithAi = async (nest: NestPartsBackfillNest) => {
+    const id = nest.laser_nest_id;
+    const current = tableFor(nest);
+    if (!canOfferAiRead(current) || aiReading[id]) return;
+    setAiReading(previous => ({ ...previous, [id]: true }));
+    setAiErrors(previous => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+    try {
+      const result = await api.aiReadBackfillNestParts(id, {
+        unit_part_id: current.unit?.part_id ?? null,
+        units: positiveInt((unitsText[id] ?? '').trim()),
+      });
+      const table = markAiRead(result.parts_table);
+      aiDocument.current[id] = nest.document_id;
+      setAiTokens(previous => ({ ...previous, [id]: result.ai_read_token ?? null }));
+      setOverrides(previous => ({ ...previous, [id]: table }));
+      setDecisions(previous => ({ ...previous, [id]: {} }));
+      setQuantityWarnings(previous => ({ ...previous, [id]: result.quantity_warnings ?? [] }));
+      setUnitOptions(previous => {
+        const known = previous[id] ?? [];
+        const extra = (table.unit_candidates ?? []).filter(unit => !known.some(k => k.part_id === unit.part_id));
+        return extra.length ? { ...previous, [id]: [...known, ...extra] } : previous;
+      });
+    } catch (err) {
+      // AI reading off for the company, a PDF that changed, an API token, ... — the server's words.
+      setAiErrors(previous => ({ ...previous, [id]: apiErrorDetail(err, "Couldn't read this PDF with AI.") }));
+    } finally {
+      setAiReading(previous => ({ ...previous, [id]: false }));
+    }
+  };
 
   // --- Commit (server-gated, non-optimistic) ----------------------------------
   const [commitTarget, setCommitTarget] = useState<number[] | null>(null);
@@ -612,20 +733,37 @@ export default function LaserNestPartsBackfill() {
 
   const commitPayload = (ids: number[]): NestPartsBackfillCommitNest[] =>
     nests
-      .filter(nest => nest.can_commit && ids.includes(nest.laser_nest_id))
+      .filter(
+        nest => canCommitNest(nest, tableFor(nest), aiTokens[nest.laser_nest_id]) && ids.includes(nest.laser_nest_id)
+      )
       .map(nest => {
         const nestDecisions = decisions[nest.laser_nest_id] ?? {};
+        const table = tableFor(nest);
         return {
           laser_nest_id: nest.laser_nest_id,
           document_id: nest.document_id,
           unit_part_id: tableFor(nest).unit?.part_id ?? null,
           units: positiveInt((unitsText[nest.laser_nest_id] ?? '').trim()),
-          // Only the planner's commitments; a `proposed` row is never sent.
-          accepted: Object.entries(nestDecisions)
-            .map(([rowIndex, decision]) => ({ row_index: Number(rowIndex), part_id: decision.part_id }))
-            .sort((a, b) => a.row_index - b.row_index),
+          // Only the planner's commitments; a `proposed` row is never sent. An AI read sends none:
+          // its signed rows are stored as proposals (the server refuses an accepted AI row).
+          accepted: isAiReadTable(table)
+            ? []
+            : Object.entries(nestDecisions)
+                .map(([rowIndex, decision]) => ({ row_index: Number(rowIndex), part_id: decision.part_id }))
+                .sort((a, b) => a.row_index - b.row_index),
+          ...(isAiReadTable(table) && aiTokens[nest.laser_nest_id]
+            ? { ai_read_token: aiTokens[nest.laser_nest_id] as string }
+            : {}),
         };
       });
+
+  const pendingAiRows = commitTarget
+    ? commitTarget.reduce((sum, id) => {
+        const nest = nests.find(candidate => candidate.laser_nest_id === id);
+        const table = nest ? tableFor(nest) : null;
+        return table && isAiReadTable(table) ? sum + table.rows.length : sum;
+      }, 0)
+    : 0;
 
   const pendingRows = commitTarget
     ? commitTarget.reduce((sum, id) => sum + Object.keys(decisions[id] ?? {}).length, 0)
@@ -706,7 +844,9 @@ export default function LaserNestPartsBackfill() {
             <p>
               Only an exact, unique find number on the unit&apos;s BOM is proposed. Splice pieces, repeated find numbers
               and references that may be cut off are left for you to pick; nothing is matched by part number or
-              description, and no AI reads these PDFs. A scanned PDF with no text is listed for manual linking.
+              description. A scanned PDF with no text is listed for manual linking; you may ask AI to read its table
+              (Read with AI) — its rows are matched the same way, tagged AI read, and saved as proposals that a person
+              confirms on the Unmatched nest parts list.
             </p>
             <p className="text-xs text-fd-mute">
               Type the unit count to check quantities against the BOM (advisory only — blank skips the check). Saving a
@@ -780,6 +920,10 @@ export default function LaserNestPartsBackfill() {
                 quantityWarnings={quantityWarnings[id] ?? []}
                 rematching={!!rematching[id]}
                 saving={committing && !!commitTarget?.includes(id)}
+                canCommit={canCommitNest(nest, tableFor(nest), aiTokens[nest.laser_nest_id])}
+                aiReading={!!aiReading[id]}
+                aiError={aiErrors[id] ?? null}
+                onAiRead={() => void readWithAi(nest)}
                 onDecision={(rowIndex, decision) => setDecision(id, rowIndex, decision)}
                 onAcceptAll={() => acceptExact(nest)}
                 onPickUnit={unitPartId => void rematch(nest, unitPartId, unitsText[id] ?? '')}
@@ -819,9 +963,13 @@ export default function LaserNestPartsBackfill() {
       <ConfirmDialog
         open={commitTarget != null}
         title="Save part links"
-        message={`Save ${pendingRows} accepted part link${pendingRows === 1 ? '' : 's'} on ${
-          commitTarget?.length ?? 0
-        } nest${commitTarget?.length === 1 ? '' : 's'}? Accepted links are confirmed in your name and audited as a backfill. Every other row of each saved nest's parts table is stored unmatched, for manual linking, and a saved nest leaves this list.`}
+        message={
+          pendingAiRows > 0
+            ? `Save ${pendingAiRows} row${pendingAiRows === 1 ? '' : 's'} read by AI as proposals? Nothing is confirmed: each proposal waits on the Unmatched nest parts list for a person to check it against the PDF and confirm it. The save is audited as an AI read, and the nest leaves this list.`
+            : `Save ${pendingRows} accepted part link${pendingRows === 1 ? '' : 's'} on ${
+                commitTarget?.length ?? 0
+              } nest${commitTarget?.length === 1 ? '' : 's'}? Accepted links are confirmed in your name and audited as a backfill. Every other row of each saved nest's parts table is stored unmatched, for manual linking, and a saved nest leaves this list.`
+        }
         confirmLabel="Save links"
         variant="info"
         pending={committing}

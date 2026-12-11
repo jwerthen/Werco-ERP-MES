@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.base import UTCModel
 from app.schemas.laser_nest_part import MAX_UNITS, NestPartsTablePreview
+from app.services.laser_nest_parts_ai_service import TOKEN_MAX_CHARS
 from app.services.laser_nest_parts_table import MAX_ROWS
 
 # Each nest is one bounded child-process read of its stored PDF, run synchronously.
@@ -80,6 +81,16 @@ class LaserNestPartsBackfillCommitNest(BaseModel):
     unit_part_id: Optional[int] = Field(None, gt=0)
     units: Optional[int] = Field(None, ge=1, le=MAX_UNITS)
     accepted: List[LaserNestPartsBackfillAcceptedRow] = Field(default_factory=list, max_length=MAX_ROWS)
+    ai_read_token: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=TOKEN_MAX_CHARS,
+        description=(
+            "PR 6d: the token from POST /laser-nests/{laser_nest_id}/parts/ai-read, for a nest whose stored PDF has "
+            "no text layer. Its rows are stored as proposals (match_source 'ai'), never confirmed; send no "
+            "accepted rows with it (400)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _unique_rows(self) -> "LaserNestPartsBackfillCommitNest":
@@ -110,6 +121,7 @@ class LaserNestPartsBackfillCommitNestResult(UTCModel):
     laser_nest_id: int
     rows_written: int
     confirmed: int
+    proposed: int = Field(0, description="Rows stored as proposals (an AI read's exact find-number hits).")
     unmatched: int
 
 

@@ -18,6 +18,7 @@ import api from '../services/api';
 import LaserNestPartsBackfill from './LaserNestPartsBackfill';
 import { ToastProvider } from '../components/ui';
 import type {
+  NestPartsBackfillAiReadResponse,
   NestPartRowPreview,
   NestPartsBackfillNest,
   NestPartsBackfillPreviewResponse,
@@ -31,6 +32,7 @@ jest.mock('../services/api', () => ({
     previewLaserNestPartsBackfill: jest.fn(),
     matchBackfillNestParts: jest.fn(),
     commitLaserNestPartsBackfill: jest.fn(),
+    aiReadBackfillNestParts: jest.fn(),
   },
 }));
 
@@ -367,6 +369,111 @@ test('per-nest accept is scoped to that nest; the page save sends only nests wit
   expect(mockedApi.commitLaserNestPartsBackfill.mock.calls[0][0]).toEqual({
     nests: [
       { laser_nest_id: 12, document_id: 6, unit_part_id: 900, units: null, accepted: [{ row_index: 1, part_id: 501 }] },
+    ],
+  });
+  await waitFor(() => expect(mockedApi.previewLaserNestPartsBackfill).toHaveBeenCalledTimes(2));
+});
+
+// --- PR 6d: the explicit "Read with AI" on a text-less stored PDF --------------------------------
+
+function textLessNest(): NestPartsBackfillNest {
+  return nest({
+    laser_nest_id: 12,
+    document_id: 6,
+    can_commit: false,
+    parts_table: table({ text_found: false, table_found: false, rows: [], unit: UNIT }),
+  });
+}
+
+function aiTable(): NestPartsTablePreview {
+  // What the server returns: the AI read's rows, matched by find number like any text read.
+  return table({ text_found: false, table_found: true, rows: [EXACT, NO_FIND] });
+}
+
+function aiRead(): NestPartsBackfillAiReadResponse {
+  return {
+    read_by: 'ai',
+    laser_nest_id: 12,
+    document_id: 6,
+    parts_table: aiTable(),
+    quantity_warnings: [],
+    ai_read_token: 'test-ai-read-token',
+    model: 'test-model',
+    prompt_version: '1.0.0',
+  };
+}
+
+test('Read with AI is offered only on a text-less PDF, and never runs on load', async () => {
+  mockedApi.previewLaserNestPartsBackfill.mockResolvedValue(preview([nest(), textLessNest()]));
+  renderPage();
+  const textLess = await screen.findByTestId('backfill-nest-12');
+  expect(within(textLess).getByRole('button', { name: /read the parts table of 99001 with ai/i })).toBeInTheDocument();
+  // A PDF with a text layer never offers it.
+  expect(within(screen.getByTestId('backfill-nest-11')).queryByRole('button', { name: /with ai/i })).toBeNull();
+  expect(mockedApi.aiReadBackfillNestParts).not.toHaveBeenCalled();
+});
+
+test('the AI refusal (egress off) is shown verbatim and nothing becomes saveable', async () => {
+  mockedApi.previewLaserNestPartsBackfill.mockResolvedValue(preview([textLessNest()]));
+  mockedApi.aiReadBackfillNestParts.mockRejectedValueOnce({
+    response: { status: 403, data: { detail: 'AI reading is turned off for this company.' } },
+  });
+  renderPage();
+  const card = await screen.findByTestId('backfill-nest-12');
+  fireEvent.click(within(card).getByRole('button', { name: /with ai/i }));
+  expect(await within(card).findByRole('alert')).toHaveTextContent('AI reading is turned off for this company.');
+  expect(mockedApi.aiReadBackfillNestParts).toHaveBeenCalledWith(12, { unit_part_id: 900, units: null });
+  expect(within(card).queryByRole('checkbox')).toBeNull();
+  expect(within(card).queryByRole('button', { name: /^Save/ })).toBeNull();
+  expect(mockedApi.commitLaserNestPartsBackfill).not.toHaveBeenCalled();
+});
+
+test('AI rows render tagged and read-only, and save as proposals by the signed read', async () => {
+  mockedApi.previewLaserNestPartsBackfill.mockResolvedValue(preview([textLessNest()]));
+  let resolveRead: (value: NestPartsBackfillAiReadResponse) => void = () => undefined;
+  mockedApi.aiReadBackfillNestParts.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveRead = resolve;
+      })
+  );
+  renderPage();
+  const card = await screen.findByTestId('backfill-nest-12');
+  fireEvent.click(within(card).getByRole('button', { name: /with ai/i }));
+  // Non-optimistic: a loading state, no rows until the server answers.
+  expect(await within(card).findByText('Reading with AI…')).toBeInTheDocument();
+  expect(screen.queryByText('Saves as a proposal')).toBeNull();
+  await act(async () => {
+    resolveRead(aiRead());
+  });
+
+  const read = screen.getByTestId('backfill-nest-12');
+  expect(within(read).getAllByTestId('nest-parts-ai-tag').length).toBeGreaterThan(0);
+  expect(within(read).getByTestId('backfill-ai-note')).toHaveTextContent(/proposals only/i);
+  // Proposals only: nothing to accept or pick, and page-level accept-all ignores the AI rows.
+  expect(within(read).queryByRole('checkbox')).toBeNull();
+  expect(within(read).queryByRole('combobox', { name: /Pick a part/ })).toBeNull();
+  expect(within(read).getByText('Saves as a proposal')).toBeInTheDocument();
+  expect(within(read).getByText('Saves unmatched')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Accept all exact matches/ })).toBeDisabled();
+
+  fireEvent.click(within(read).getByRole('button', { name: 'Save 2 rows as proposals' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent(/read by AI as proposals/);
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save links' }));
+  });
+  await waitFor(() => expect(mockedApi.commitLaserNestPartsBackfill).toHaveBeenCalledTimes(1));
+  expect(mockedApi.commitLaserNestPartsBackfill.mock.calls[0][0]).toEqual({
+    nests: [
+      {
+        laser_nest_id: 12,
+        document_id: 6,
+        unit_part_id: 900,
+        units: null,
+        accepted: [],
+        ai_read_token: 'test-ai-read-token',
+      },
     ],
   });
   await waitFor(() => expect(mockedApi.previewLaserNestPartsBackfill).toHaveBeenCalledTimes(2));

@@ -5,6 +5,9 @@
 
 import {
   acceptSuggestedParts,
+  canOfferAiRead,
+  isAiReadTable,
+  markAiRead,
   countNestParts,
   mergeRematchedParts,
   partDecisions,
@@ -56,7 +59,11 @@ describe('nestPartsReview', () => {
   });
 
   it('serializes a clear as no part and no confirm', () => {
-    const parts = toEditableParts(table([PROPOSED])).map(part => ({ ...part, part_id: null, source: 'cleared' as const }));
+    const parts = toEditableParts(table([PROPOSED])).map(part => ({
+      ...part,
+      part_id: null,
+      source: 'cleared' as const,
+    }));
     expect(partDecisions(parts)).toEqual([{ row_index: 1, part_id: null, confirm: false }]);
   });
 
@@ -67,5 +74,31 @@ describe('nestPartsReview', () => {
       { row_index: 1, part_id: 71, confirm: true },
     ]);
     expect(partDecisions(mergeRematchedParts(decided, rematched, false))).toEqual([]);
+  });
+});
+
+describe('AI read helpers (PR 6d)', () => {
+  const blank: NestPartsTablePreview = {
+    text_found: false,
+    table_found: false,
+    cnc_mismatch: false,
+    rows: [],
+    warnings: [],
+    unit_candidates: [],
+  };
+
+  it('offers the AI read only for a text-less PDF with no rows, once', () => {
+    expect(canOfferAiRead(blank)).toBe(true);
+    expect(canOfferAiRead({ ...blank, text_found: true })).toBe(false);
+    expect(canOfferAiRead({ ...blank, rows: [row({})] })).toBe(false);
+    expect(canOfferAiRead({ ...blank, source: 'ai' })).toBe(false);
+    expect(canOfferAiRead(null)).toBe(false);
+  });
+
+  it('marks an AI read; its proposals stay suggestions, never decisions', () => {
+    const marked = markAiRead({ ...blank, rows: [row({ status: 'proposed', part_id: 9 })] });
+    expect(isAiReadTable(marked)).toBe(true);
+    expect(marked.rows[0].match_source).toBe('ai');
+    expect(partDecisions(toEditableParts(marked))).toEqual([]);
   });
 });

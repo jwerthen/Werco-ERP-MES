@@ -78,10 +78,10 @@ class NestPartMatchSource(str, enum.Enum):
     """Where a row's ``part_id`` came from."""
 
     PARSED = "parsed"  # the deterministic find-number matcher proposed it
-    AI = "ai"  # reserved for the deferred text-less-PDF fallback (6d); nothing writes it yet
+    AI = "ai"  # transcribed by AI from a nest PDF with no text layer (6d), then matched; stored proposed / unmatched
     MANUAL = "manual"  # a person picked it
     COPIED = "copied"  # carried by a work-order duplicate / template build
-    BACKFILL = "backfill"  # reserved for the re-parse of stored nest PDFs (6c)
+    BACKFILL = "backfill"  # the re-parse of stored nest PDFs (6c)
 
 
 class NestPartRecordEvent(str, enum.Enum):

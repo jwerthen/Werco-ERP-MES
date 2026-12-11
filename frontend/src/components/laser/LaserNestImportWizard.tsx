@@ -32,10 +32,15 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import type { BOM } from '../../types/engineering';
 import type { NestPartCandidate, NestPartsTablePreview, NestPartUnit } from '../../types/nestParts';
 import {
+  AiReadTag,
+  NestPartsAiReadButton,
   NestPartsSubTable,
   NestPartsToggle,
   NestPartsUnitStrip,
   acceptSuggestedParts,
+  canOfferAiRead,
+  isAiReadTable,
+  markAiRead,
   bomLineCandidate,
   countNestParts,
   mergeRematchedParts,
@@ -175,6 +180,8 @@ interface EditableRow {
   parts_table: NestPartsTablePreview | null;
   /** The planner's working decisions on `parts_table.rows`. */
   parts: EditableNestPart[];
+  /** PR 6d: the signed AI read of a text-less PDF, sent back on import (rows land as proposals). */
+  ai_read_token: string | null;
 }
 
 /**
@@ -311,6 +318,7 @@ function toEditable(row: LaserNestPreviewRow): EditableRow {
     sheet_suggestion: suggestion,
     parts_table: row.parts_table ?? null,
     parts: toEditableParts(row.parts_table),
+    ai_read_token: null,
   };
 }
 
@@ -833,6 +841,9 @@ export default function LaserNestImportWizard({
   const [partsUnitsText, setPartsUnitsText] = useState('');
   const [partsQuantityWarnings, setPartsQuantityWarnings] = useState<string[]>([]);
   const [expandedParts, setExpandedParts] = useState<ReadonlySet<string>>(() => new Set());
+  // PR 6d: the explicit "Read with AI" per text-less nest PDF, keyed by `source_file`.
+  const [aiReading, setAiReading] = useState<ReadonlySet<string>>(() => new Set());
+  const [aiReadErrors, setAiReadErrors] = useState<Readonly<Record<string, string>>>({});
   const [partsMatching, setPartsMatching] = useState(false);
   const [partsMatchError, setPartsMatchError] = useState<string | null>(null);
   const [partsAcceptAllOpen, setPartsAcceptAllOpen] = useState(false);
@@ -1172,6 +1183,8 @@ export default function LaserNestImportWizard({
       setPartsUnitsText('');
       setPartsQuantityWarnings(result.parts_quantity_warnings ?? []);
       setExpandedParts(new Set());
+      setAiReading(new Set());
+      setAiReadErrors({});
       setPartsMatching(false);
       setPartsMatchError(null);
       setStep('review');
@@ -1348,7 +1361,11 @@ export default function LaserNestImportWizard({
       // only the planner's decisions are sent (a suggestion is sent as nothing and stays proposed).
       ...(hasPartsTable(row)
         ? {
-            parts: partDecisions(row.parts),
+            // An AI-read table (PR 6d) has nothing the server can re-read from the PDF: its rows come
+            // from the signed AI read, and they import as proposals only (no decision may confirm one).
+            ...(isAiReadTable(row.parts_table) && row.ai_read_token
+              ? { parts: [], ai_read_token: row.ai_read_token }
+              : { parts: partDecisions(row.parts) }),
             ...(partsUnitId ? { unit_part_id: Number(partsUnitId) } : {}),
             ...(parseUnits(partsUnitsText) != null ? { units: parseUnits(partsUnitsText) } : {}),
           }
@@ -1564,17 +1581,90 @@ export default function LaserNestImportWizard({
     });
   };
 
+  /**
+   * PR 6d: the planner's explicit "Read with AI" on one text-less nest PDF. Non-optimistic: the
+   * table appears only from the server's answer, and a refusal (AI reading off for the company, an
+   * API token, ...) is shown verbatim under the button. The AI rows are matched by the server like
+   * a text read's — proposals only — and nothing is written until the import.
+   */
+  const readNestPartsWithAi = async (sourceFile: string) => {
+    const row = rows.find((candidate) => candidate.source_file === sourceFile);
+    // The AI read is bound to the uploaded package: a server folder path cannot be AI-read.
+    if (!row || !file || !canOfferAiRead(row.parts_table) || aiReading.has(sourceFile)) return;
+    const generation = previewGenerationRef.current;
+    setAiReading((prev) => new Set(prev).add(sourceFile));
+    setAiReadErrors((prev) => {
+      const next = { ...prev };
+      delete next[sourceFile];
+      return next;
+    });
+    try {
+      const result = await api.aiReadLaserNestParts({
+        file,
+        source_file: sourceFile,
+        source_pages: row.source_pages,
+        unit_part_id: partsUnitId ? Number(partsUnitId) : null,
+        units: parseUnits(partsUnitsText),
+        cnc_number: row.cnc_number.trim() || null,
+      });
+      // A new preview while this was in flight replaced every row: drop the stale answer.
+      if (generation !== previewGenerationRef.current) return;
+      const table = markAiRead(result.parts_table);
+      setRows((prev) =>
+        prev.map((candidate) =>
+          candidate.source_file === sourceFile
+            ? {
+                ...candidate,
+                parts_table: table,
+                parts: toEditableParts(table),
+                ai_read_token: result.ai_read_token ?? null,
+              }
+            : candidate
+        )
+      );
+      if (table.rows.length > 0) setExpandedParts((prev) => new Set(prev).add(sourceFile));
+      if (result.quantity_warnings?.length) {
+        setPartsQuantityWarnings((prev) => Array.from(new Set([...prev, ...(result.quantity_warnings ?? [])])));
+      }
+    } catch (err: unknown) {
+      if (generation !== previewGenerationRef.current) return;
+      setAiReadErrors((prev) => ({
+        ...prev,
+        [sourceFile]:
+          toDisplayString((err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail) ||
+          'Could not read the parts table with AI.',
+      }));
+    } finally {
+      if (generation === previewGenerationRef.current) {
+        setAiReading((prev) => {
+          const next = new Set(prev);
+          next.delete(sourceFile);
+          return next;
+        });
+      }
+    }
+  };
+
+  // AI-read rows (PR 6d) import as proposals only, so accept-all never touches them.
   const handleConfirmAcceptAllParts = () => {
-    setRows((prev) => prev.map((row) => ({ ...row, parts: acceptSuggestedParts(row.parts) })));
+    setRows((prev) =>
+      prev.map((row) => (isAiReadTable(row.parts_table) ? row : { ...row, parts: acceptSuggestedParts(row.parts) }))
+    );
     setPartsAcceptAllOpen(false);
   };
 
   const partsCounts = useMemo(() => countNestParts(rows.flatMap((row) => row.parts)), [rows]);
+  const acceptableSuggested = useMemo(
+    () =>
+      countNestParts(rows.filter((row) => !isAiReadTable(row.parts_table)).flatMap((row) => row.parts)).suggested,
+    [rows]
+  );
 
   /** The accept-all confirm, rolled up by distinct part. */
   const partsAcceptAllMessage = useMemo(() => {
     const byPart = new Map<number, { label: string; rows: number }>();
     for (const row of rows) {
+      if (isAiReadTable(row.parts_table)) continue;
       for (const part of row.parts) {
         if (part.source !== 'suggested' || part.part_id == null) continue;
         const label =
@@ -1904,6 +1994,7 @@ export default function LaserNestImportWizard({
                 unitsText={partsUnitsText}
                 onUnitsChange={setPartsUnitsText}
                 counts={partsCounts}
+                acceptCount={acceptableSuggested}
                 onAcceptAll={() => setPartsAcceptAllOpen(true)}
                 matching={partsMatching}
                 matchError={partsMatchError}
@@ -2133,6 +2224,20 @@ export default function LaserNestImportWizard({
                               )}
                             </span>
                           )}
+                          {canOfferAiRead(row.parts_table) && file != null && (
+                            <NestPartsAiReadButton
+                              sourceLabel={partsSourceLabel}
+                              reading={aiReading.has(row.source_file)}
+                              error={aiReadErrors[row.source_file] ?? null}
+                              disabled={loading}
+                              onRead={() => void readNestPartsWithAi(row.source_file)}
+                            />
+                          )}
+                          {isAiReadTable(row.parts_table) && !hasPartsTable(row) && (
+                            <span className="mt-1 block text-[11px] text-fd-mute" data-testid="nest-parts-ai-empty">
+                              AI read found no parts table — pick its parts later.
+                            </span>
+                          )}
                           {hasPartsTable(row) && (
                             <NestPartsToggle
                               parts={row.parts}
@@ -2142,6 +2247,7 @@ export default function LaserNestImportWizard({
                               onToggle={() => toggleNestParts(row.source_file)}
                             />
                           )}
+                          {hasPartsTable(row) && isAiReadTable(row.parts_table) && <AiReadTag className="ml-1" />}
                           {row.parts_table?.cnc_mismatch && (
                             <span
                               data-testid="nest-parts-cnc-mismatch"
@@ -2429,9 +2535,9 @@ export default function LaserNestImportWizard({
         {/* Accept every exact find-number match in the package, rolled up by distinct part. A
             client-side commitment only: nothing is written until Import. */}
         <ConfirmDialog
-          open={partsAcceptAllOpen && partsCounts.suggested > 0}
+          open={partsAcceptAllOpen && acceptableSuggested > 0}
           variant="warning"
-          title={`Confirm ${partsCounts.suggested} exact part ${partsCounts.suggested === 1 ? 'match' : 'matches'}?`}
+          title={`Confirm ${acceptableSuggested} exact part ${acceptableSuggested === 1 ? 'match' : 'matches'}?`}
           message={partsAcceptAllMessage}
           confirmLabel="Confirm matches"
           onConfirm={handleConfirmAcceptAllParts}

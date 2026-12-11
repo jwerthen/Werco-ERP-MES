@@ -874,6 +874,7 @@ def assign_nest_part(
         "match_source": row.match_source,
         "version": row.version,
     }
+    was_ai = row.match_source == NestPartMatchSource.AI.value
     if part_id is None:
         bom_item_id, source = None, NestPartMatchSource.MANUAL.value
     else:
@@ -914,10 +915,13 @@ def assign_nest_part(
             "version": row.version,
         },
         extra_data={
-            "source": "worklist",
+            # PR 6d: a decision on a row the AI read (its stored match_source was ``ai``) is recorded
+            # as ``source: ai`` so an AI-originated link stays attributable through its confirmation.
+            "source": NestPartMatchSource.AI.value if was_ai else "worklist",
             "laser_nest_id": nest.id,
             "row_index": row.row_index,
             "find_number": row.find_number,
+            **({"decided_in": "worklist"} if was_ai else {}),
         },
     )
     return nest, row

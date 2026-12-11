@@ -22,11 +22,21 @@
  *
  * The quantity cross-check (Total ÷ units vs the BOM's qty per unit) runs only when the planner
  * types a unit count (owner decision Q2: blank skips it) and is ALWAYS an amber chip, never a block.
+ *
+ * AI FALLBACK (PR 6d). A PDF with no text layer (a scan) has no table for the text read to find.
+ * For exactly that case — and only on the planner's click, never on upload — "Read with AI" asks the
+ * server to read the table from the page image (egress-gated: a company with AI reading off gets the
+ * server's refusal, shown verbatim). The AI only READS TEXT: its rows go through the same find-number
+ * matcher, so they come back `proposed` or `unmatched` exactly like a text read's and are tagged
+ * "AI read". They import as PROPOSALS ONLY (the server refuses a confirmed AI row): the sub-table is
+ * read-only for them, and a person confirms each one afterwards on the Unmatched nest parts worklist.
+ * The button is non-optimistic (a loading state; the table appears only from the server's answer).
  */
 
 import React, { useId } from 'react';
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { ComboBox, type ComboBoxOption } from '../ui/ComboBox';
+import { LoadingButton } from '../ui/LoadingButton';
 import type { BOMItem } from '../../types/engineering';
 import type {
   LaserNestImportPartDecision,
@@ -67,6 +77,89 @@ export function nestPartReasonText(reason: string | null | undefined): string {
 
 export function nestPartFlagText(flag: string): string | null {
   return FLAG_TEXT[flag] ?? null;
+}
+
+/** Minimal table shape the AI helpers need (shared by the import and backfill table types). */
+interface AiReadableTable {
+  text_found: boolean;
+  rows: ReadonlyArray<unknown>;
+  source?: string | null;
+}
+
+/** The table came from the explicit AI read (PR 6d), not the PDF's text layer. */
+export function isAiReadTable(table: { source?: string | null } | null | undefined): boolean {
+  return table?.source === 'ai';
+}
+
+/**
+ * Offer "Read with AI" only where the text read had nothing to work with: a PDF with NO text layer
+ * whose read found no rows, and not already AI-read. A text PDF never offers it (the server refuses
+ * an AI read of a PDF with a text layer, too).
+ */
+export function canOfferAiRead(table: AiReadableTable | null | undefined): boolean {
+  return table != null && !table.text_found && table.rows.length === 0 && !isAiReadTable(table);
+}
+
+/** Stamp an AI read's table as such, whatever the server echoed, so its rows render the tag. */
+export function markAiRead<T extends { source?: string | null; rows: Array<{ match_source?: string | null }> }>(
+  table: T
+): T {
+  return { ...table, source: 'ai', rows: table.rows.map(row => ({ ...row, match_source: row.match_source ?? 'ai' })) };
+}
+
+/** The "AI read" tag on an AI-read table / row. */
+export function AiReadTag({ className = '' }: { className?: string }) {
+  return (
+    <span
+      data-testid="nest-parts-ai-tag"
+      title="Read by AI from a PDF with no text layer. Check each row against the PDF before confirming."
+      className={`inline-block rounded-none border border-fd-blue/40 bg-fd-blue/10 px-1 py-0.5 text-[10px] font-semibold uppercase text-fd-blue ${className}`}
+    >
+      AI read
+    </span>
+  );
+}
+
+/**
+ * The explicit "Read with AI" action for a text-less nest PDF. Non-optimistic: a loading state while
+ * the server reads, and its refusal (`error`, already the server's own words) shown under the button.
+ */
+export function NestPartsAiReadButton({
+  sourceLabel,
+  reading,
+  error,
+  disabled,
+  onRead,
+}: {
+  sourceLabel: string;
+  reading: boolean;
+  error: string | null;
+  disabled?: boolean;
+  onRead: () => void;
+}) {
+  return (
+    <span className="mt-1 block" data-testid="nest-parts-ai-read">
+      <span className="block text-[11px] text-fd-mute">No text layer — parts table not read.</span>
+      <LoadingButton
+        type="button"
+        variant="secondary"
+        size="sm"
+        loading={reading}
+        loadingText="Reading with AI…"
+        disabled={disabled}
+        onClick={onRead}
+        aria-label={`Read the parts table of ${sourceLabel} with AI`}
+        className="mt-0.5 !px-2 !py-0.5 !text-[11px]"
+      >
+        Read with AI
+      </LoadingButton>
+      {error && (
+        <span role="alert" className="mt-0.5 block text-[11px] text-fd-red">
+          {error}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** Seed the editable rows from a preview table: an exact hit is a SUGGESTION, nothing more. */
@@ -136,7 +229,7 @@ export function countNestParts(parts: EditableNestPart[]): NestPartsCounts {
   return { total: parts.length, confirmed, suggested, unmatched };
 }
 
-/** Accept every exact-match suggestion; nothing else changes. */
+/** Accept every exact-match suggestion; nothing else changes. (Never called on an AI-read table.) */
 export function acceptSuggestedParts(parts: EditableNestPart[]): EditableNestPart[] {
   return parts.map(part => (part.source === 'suggested' ? { ...part, source: 'accepted' } : part));
 }
@@ -270,6 +363,8 @@ export function NestPartsSubTable({
 }) {
   const counts = countNestParts(parts);
   const pickerIdBase = useId();
+  // AI rows import as proposals only: nothing here can confirm, pick or clear them.
+  const aiRead = isAiReadTable(table);
   return (
     <div
       id={id}
@@ -278,6 +373,7 @@ export function NestPartsSubTable({
     >
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="font-semibold uppercase tracking-wide text-fd-mute">Parts cut</span>
+        {isAiReadTable(table) && <AiReadTag />}
         {table.job && (
           <span className="font-mono text-fd-body" title="The Job printed on the nest report">
             Job {table.job}
@@ -288,12 +384,18 @@ export function NestPartsSubTable({
         ) : (
           <span className="text-fd-amber">No unit — pick one above</span>
         )}
-        {counts.suggested > 0 && (
+        {counts.suggested > 0 && !aiRead && (
           <button type="button" className="btn-secondary btn-sm" onClick={onAcceptAll}>
             Accept {counts.suggested} exact {counts.suggested === 1 ? 'match' : 'matches'}
           </button>
         )}
       </div>
+      {aiRead && parts.length > 0 && (
+        <p className="text-xs text-fd-mute" data-testid="nest-parts-ai-note">
+          Read by AI from a PDF with no text layer. These rows import as proposals only — check each against the PDF and
+          confirm it on the Unmatched nest parts list after the import.
+        </p>
+      )}
       {table.warnings.length > 0 && (
         <ul className="space-y-0.5 text-xs text-fd-amber" data-testid="nest-parts-warnings">
           {table.warnings.map(warning => (
@@ -306,9 +408,11 @@ export function NestPartsSubTable({
       )}
       {parts.length === 0 ? (
         <p className="text-xs text-fd-mute">
-          {table.text_found
-            ? 'No parts table was found in this PDF. Its parts can be added from the Unmatched nest parts list later.'
-            : 'This PDF has no text layer, so its parts table cannot be read. Its parts need a manual pick later.'}
+          {isAiReadTable(table)
+            ? 'The AI read found no parts table in this PDF. Its parts need a manual pick later.'
+            : table.text_found
+              ? 'No parts table was found in this PDF. Its parts can be added from the Unmatched nest parts list later.'
+              : 'This PDF has no text layer, so its parts table cannot be read. Its parts need a manual pick later.'}
         </p>
       ) : (
         <table className="w-full table-fixed border-collapse text-xs">
@@ -373,6 +477,7 @@ export function NestPartsSubTable({
                       emptyOptionLabel="No part (leave unmatched)"
                       placeholder="Pick the part…"
                       onChange={value => onPick(row.row_index, value ? Number(value) : null)}
+                      disabled={aiRead}
                       className="w-full rounded-none border border-fd-line bg-fd-sunken px-2 py-1 text-xs text-fd-ink"
                       noResultsLabel="No BOM line matches"
                     />
@@ -399,7 +504,8 @@ export function NestPartsSubTable({
                     >
                       {chip.label}
                     </span>
-                    {part.source === 'suggested' && (
+                    {(isAiReadTable(table) || row.match_source === 'ai') && <AiReadTag className="ml-1" />}
+                    {part.source === 'suggested' && !aiRead && (
                       <button
                         type="button"
                         className="ml-1 inline-flex items-center gap-0.5 text-[11px] font-semibold text-fd-blue hover:underline"
@@ -429,6 +535,7 @@ export function NestPartsUnitStrip({
   unitsText,
   onUnitsChange,
   counts,
+  acceptCount,
   onAcceptAll,
   matching,
   matchError,
@@ -441,6 +548,8 @@ export function NestPartsUnitStrip({
   unitsText: string;
   onUnitsChange: (value: string) => void;
   counts: NestPartsCounts;
+  /** Suggestions accept-all may confirm (AI-read rows excluded). Defaults to `counts.suggested`. */
+  acceptCount?: number;
   onAcceptAll: () => void;
   matching: boolean;
   matchError: string | null;
@@ -488,9 +597,9 @@ export function NestPartsUnitStrip({
           className="input mt-1 w-24 !py-1 text-right text-sm tabular-nums"
         />
       </div>
-      {counts.suggested > 0 && (
+      {(acceptCount ?? counts.suggested) > 0 && (
         <button type="button" className="btn-primary btn-sm mb-0.5" onClick={onAcceptAll} disabled={disabled}>
-          Accept {counts.suggested} exact {counts.suggested === 1 ? 'match' : 'matches'}
+          Accept {acceptCount ?? counts.suggested} exact {(acceptCount ?? counts.suggested) === 1 ? 'match' : 'matches'}
         </button>
       )}
       {matching && (

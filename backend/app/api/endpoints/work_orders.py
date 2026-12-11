@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -127,6 +128,11 @@ from app.services.import_service import ImportFileError, parse_import_file
 from app.services.labor_cost_service import is_labor_cost_rollup_enabled
 from app.services.labor_estimate_fill_service import fill_after_route_write
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf, segment_nest_pdf
+from app.services.laser_nest_parts_ai_service import AI_ROWS_PROPOSED_ONLY_DETAIL
+from app.services.laser_nest_parts_ai_service import AI_SOURCE as AI_NEST_PARTS_SOURCE
+from app.services.laser_nest_parts_ai_service import assert_no_text_table
+from app.services.laser_nest_parts_ai_service import import_binding as ai_import_binding
+from app.services.laser_nest_parts_ai_service import mark_ai_rows, verify_ai_read
 from app.services.laser_nest_parts_service import (
     annotate_preview_parts,
     assert_confirmed_parts_still_live,
@@ -176,6 +182,7 @@ from app.services.material_tie_part_gate import assert_part_is_tieable_material
 from app.services.migration_import_service import import_open_work_orders
 from app.services.operation_action_gates import (
     API_TOKEN_COUNT_JUDGMENT,
+    API_TOKEN_NEST_PART_AI_READ,
     API_TOKEN_NEST_PART_CONFIRM,
     API_TOKEN_NEST_PART_REIMPORT,
     API_TOKEN_NEST_REIMPORT,
@@ -1335,6 +1342,21 @@ def _find_nest_material_part(db: Session, company_id: int, part_id: int) -> Part
 # the nginx client_max_body_size posture (50M) so the app-layer guard holds on
 # deployments (Railway) that have no fronting proxy limit.
 LASER_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+
+
+AI_READ_NEEDS_UPLOAD_DETAIL = (
+    "A nest row read by AI can only be imported from an uploaded package (the AI read is bound to the uploaded "
+    "file). Upload the package instead of naming a server folder."
+)
+
+
+def _file_sha256(path: str) -> str:
+    """SHA-256 of a file on disk, streamed (the package an AI read was bound to)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _laser_upload_too_large_detail(limit: int) -> str:
@@ -3725,6 +3747,10 @@ async def _run_laser_nest_import(
             decision.confirm for row in confirmed_rows for decision in (row.parts or [])
         ):
             raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_CONFIRM)
+        # PR 6d: rows read by AI come only from a person's explicit AI read (the read route refuses
+        # every API token), so an API token carrying one is refused too -- before the upload is read.
+        if is_api_token_credential(current_user) and any(row.ai_read_token for row in confirmed_rows):
+            raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_AI_READ)
 
     # Decoded HERE -- before ``atomic_transaction``, alongside the rows parse and
     # deliberately nowhere near the operation wipe or the tie machinery. It feeds
@@ -3820,12 +3846,50 @@ async def _run_laser_nest_import(
         # clean 400 / 404 here, before the transaction, with nothing persisted. Rows that sent
         # no ``parts`` read nothing, so a pre-PR-6 client's import is byte-identical.
         planned_parts: dict[str, Any] = {}
+        # PR 6d: per nest, the verified AI read its rows came from (``source: ai`` on the audit row).
+        ai_reads: dict[str, Any] = {}
+        package_sha256: Optional[str] = None
         rows_by_source = {row.source_file.strip(): row for row in confirmed_rows}
         for nest in nests:
             row = rows_by_source.get(nest.cnc_file_path or "")
-            if row is None or row.parts is None or not nest.pdf_source_path:
+            if row is None or (row.parts is None and not row.ai_read_token) or not nest.pdf_source_path:
                 continue
             report = await run_in_threadpool(read_nest_report_file, nest.pdf_source_path)
+            label = nest.cnc_number or nest.nest_name
+            if row.ai_read_token:
+                # The rows come from the signed AI read, verified against THIS uploaded package and row;
+                # a PDF whose text layer now gives a table never takes AI rows. Same matcher, and every
+                # row stays a proposal (a decision confirming one is a 400).
+                if temp_path is None:
+                    raise HTTPException(status_code=400, detail=AI_READ_NEEDS_UPLOAD_DETAIL)
+                assert_no_text_table(report)
+                if package_sha256 is None:
+                    package_sha256 = await run_in_threadpool(_file_sha256, temp_path)
+                verified = verify_ai_read(
+                    row.ai_read_token,
+                    company_id=company_id,
+                    user_id=current_user.id,
+                    binding=ai_import_binding(
+                        package_sha256=package_sha256,
+                        source_file=row.source_file,
+                        source_pages=list(row.source_pages) if row.source_pages else None,
+                    ),
+                )
+                if any(decision.confirm for decision in (row.parts or [])):
+                    raise HTTPException(status_code=400, detail=AI_ROWS_PROPOSED_ONLY_DETAIL)
+                planned_parts[nest.cnc_file_path] = mark_ai_rows(
+                    plan_nest_parts(
+                        db,
+                        company_id=company_id,
+                        parse=verified.parse(),
+                        unit_part_id=row.unit_part_id,
+                        decisions=row.parts or [],
+                        units=row.units,
+                        label=label,
+                    )
+                )
+                ai_reads[nest.cnc_file_path] = verified
+                continue
             planned_parts[nest.cnc_file_path] = plan_nest_parts(
                 db,
                 company_id=company_id,
@@ -3833,7 +3897,7 @@ async def _run_laser_nest_import(
                 unit_part_id=row.unit_part_id,
                 decisions=row.parts,
                 units=row.units,
-                label=nest.cnc_number or nest.nest_name,
+                label=label,
             )
 
         import_source = "pdf_import" if is_pdf_import else "cnc_file_import"
@@ -4152,16 +4216,23 @@ async def _run_laser_nest_import(
                         created_by=current_user.id,
                         work_order=child_work_order,
                     )
+                    ai_read = ai_reads.get(nest.cnc_file_path or "")
+                    nest_parts_extra: dict[str, Any] = {
+                        "child_work_order_id": child_work_order.id,
+                        "unit_part_id": plan.unit_part_id,
+                        "units": plan.units,
+                    }
+                    if ai_read is not None:
+                        nest_parts_extra.update(ai_read.audit_extra())
+                        nest_parts_extra["import_source"] = import_source
                     audit_nest_parts(
                         audit,
                         nest=nest,
                         rows=part_rows,
-                        source=import_source,
-                        extra={
-                            "child_work_order_id": child_work_order.id,
-                            "unit_part_id": plan.unit_part_id,
-                            "units": plan.units,
-                        },
+                        source=AI_NEST_PARTS_SOURCE if ai_read is not None else import_source,
+                        extra=nest_parts_extra,
+                        # PR 6d: an AI-driven write is always attributable -- required, never best-effort.
+                        required=ai_read is not None,
                     )
 
                 # Labor AI (spec 6.6): fill the new nest operations' blank estimates from learned

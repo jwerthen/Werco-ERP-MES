@@ -71,6 +71,8 @@ export interface NestPartRowPreview {
   part_name: string | null;
   reason: NestPartUnmatchedReason | string | null;
   candidates: NestPartCandidate[];
+  /** `ai` on a row the explicit AI read produced (PR 6d). */
+  match_source?: string | null;
 }
 
 export interface NestPartsTablePreview {
@@ -87,6 +89,8 @@ export interface NestPartsTablePreview {
   warnings: string[];
   unit: NestPartUnit | null;
   unit_candidates: NestPartUnit[];
+  /** Absent / `text` = text-layer read; `ai` = the explicit AI read (PR 6d). */
+  source?: string | null;
 }
 
 /** One live nest with a stored PDF and no parts rows yet. */
@@ -105,8 +109,8 @@ export interface NestPartsBackfillNest {
   unit_number?: string | null;
   /**
    * False when no parts table could be read from the stored PDF (no text
-   * layer, no table): the nest needs manual linking — there is no AI fallback
-   * (owner decision Q5).
+   * layer, no table): the nest needs manual linking — or, for a PDF with no
+   * text layer, the planner's explicit "Read with AI" (PR 6d).
    */
   can_commit: boolean;
   /** The deterministic parse + the matcher's ADVISORY proposals. */
@@ -147,6 +151,31 @@ export interface NestPartsBackfillCommitNest {
   units: number | null;
   /** Accepted rows; every other row of the table is stored unmatched by the server. */
   accepted: NestPartsBackfillAcceptedRow[];
+  /**
+   * PR 6d: the token from `POST /laser-nests/{id}/parts/ai-read` for a nest whose stored PDF has no
+   * text layer. Its rows are stored as PROPOSALS (`match_source = 'ai'`, audit `source: ai`), never
+   * confirmed: send `accepted: []` with it (400 otherwise). Omitted for a text read.
+   */
+  ai_read_token?: string;
+}
+
+/** Body of `POST /laser-nests/{laser_nest_id}/parts/ai-read` (PR 6d). */
+export interface NestPartsBackfillAiReadRequest {
+  unit_part_id: number | null;
+  units: number | null;
+}
+
+/** Response of the backfill AI read (the server's `LaserNestPartsAiReadResponse`). */
+export interface NestPartsBackfillAiReadResponse {
+  read_by: string;
+  laser_nest_id?: number | null;
+  document_id?: number | null;
+  parts_table: NestPartsTablePreview;
+  quantity_warnings: string[];
+  /** Null when no rows were read. Send it on the commit to store the rows as proposals. */
+  ai_read_token?: string | null;
+  model: string;
+  prompt_version: string;
 }
 
 /** All or nothing: a refusal on any nest writes nothing. At most 25 nests. */

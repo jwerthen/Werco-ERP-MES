@@ -208,6 +208,16 @@ API_TOKEN_NEST_PART_BACKFILL = (
 )
 
 
+# PR 6d: the AI read of a nest PDF with no text layer sends a company document to the model and
+# returns rows a planner reviews. It is an explicit action by a person signed in as themselves, so
+# every API token and every crew-station badge is refused (the import and backfill commits also
+# refuse an API token that carries an AI read).
+API_TOKEN_NEST_PART_AI_READ = (
+    "Reading a laser nest PDF's parts table with AI is an action for a person signed in to the app as "
+    "themselves, not an API token or a crew-station badge."
+)
+
+
 def api_token_declares_scrap(user: Any, scrap_delta: Optional[float]) -> bool:
     """True when a standing API token's request would RAISE a recorded scrap quantity.
 

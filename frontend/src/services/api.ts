@@ -21,6 +21,8 @@ import type { LowStockAlert } from '../types/lowStock';
 import type {
   LaserNestPartRow,
   LaserNestPartUpdate,
+  NestPartsAiReadResponse,
+  NestPartsAiReadUploadRequest,
   NestPartsMatchRequest,
   NestPartsMatchResponse,
   PartNestList,
@@ -58,6 +60,8 @@ import type {
   WorkOrderNestTieSummary,
 } from '../types/untiedNests';
 import type {
+  NestPartsBackfillAiReadRequest,
+  NestPartsBackfillAiReadResponse,
   NestPartsBackfillCommitRequest,
   NestPartsBackfillCommitResponse,
   NestPartsBackfillPreviewRequest,
@@ -2210,6 +2214,27 @@ class ApiService {
     return response.data;
   }
 
+  /**
+   * PR 6d: the explicit "Read with AI" on a nest-package row whose PDF has no text layer. Re-sends
+   * the same uploaded package the preview read, narrowed to one nest by `source_file` / `source_pages`.
+   * Writes nothing (usage telemetry only); egress-gated fail-closed — a refusal's `detail` (AI reading
+   * off, text PDF, API token, badge-only kiosk) is for the caller to show verbatim. Never automatic.
+   * Send the returned `ai_read_token` on the import row to store the rows as proposals.
+   */
+  async aiReadLaserNestParts(data: NestPartsAiReadUploadRequest): Promise<NestPartsAiReadResponse> {
+    const formData = new FormData();
+    formData.append('file', data.file);
+    formData.append('source_file', data.source_file);
+    if (data.source_pages != null) formData.append('source_pages', JSON.stringify(data.source_pages));
+    if (data.unit_part_id != null) formData.append('unit_part_id', String(data.unit_part_id));
+    if (data.units != null) formData.append('units', String(data.units));
+    if (data.cnc_number) formData.append('cnc_number', data.cnc_number);
+    const response = await this.api.post<NestPartsAiReadResponse>('/laser-nests/parts/ai-read', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  }
+
   /** Office worklist: stored nest parts with no confirmed part (Admin/Manager/Supervisor). Pure read. */
   async getUnmatchedNestParts(params: UnmatchedNestPartListParams = {}): Promise<UnmatchedNestPartListResponse> {
     const response = await this.api.get<UnmatchedNestPartListResponse>('/laser-nests/parts/unmatched', { params });
@@ -2288,6 +2313,21 @@ class ApiService {
   ): Promise<NestPartsBackfillPreviewResponse> {
     const response = await this.api.post<NestPartsBackfillPreviewResponse>(
       '/laser-nests/parts/backfill/preview',
+      payload
+    );
+    return response.data;
+  }
+
+  /**
+   * PR 6d: AI-read one STORED text-less nest PDF (explicit action, egress-gated, writes nothing).
+   * The rows come back as proposals; saving them is the commit with the returned `ai_read_token`.
+   */
+  async aiReadBackfillNestParts(
+    laserNestId: number,
+    payload: NestPartsBackfillAiReadRequest
+  ): Promise<NestPartsBackfillAiReadResponse> {
+    const response = await this.api.post<NestPartsBackfillAiReadResponse>(
+      `/laser-nests/${laserNestId}/parts/ai-read`,
       payload
     );
     return response.data;

@@ -216,7 +216,39 @@ def _parse_header(lines: Sequence[str], parse: NestReportParse) -> None:
 
 
 def _row_from_match(match: re.Match, row_index: int, runs: Optional[int], parse: NestReportParse) -> NestPartRow:
-    reference = match.group(2).strip()
+    return row_from_fields(
+        row_index=row_index,
+        label_no=int(match.group(1)),
+        reference=match.group(2),
+        sheet=int(match.group(3)),
+        total=int(match.group(4)),
+        missing=int(match.group(5)),
+        weight_raw=match.group(6),
+        dim_x_raw=match.group(7),
+        dim_y_raw=match.group(8),
+        runs=runs,
+        parse=parse,
+    )
+
+
+def row_from_fields(
+    *,
+    row_index: int,
+    label_no: int,
+    reference: str,
+    sheet: int,
+    total: int,
+    missing: int,
+    weight_raw: str,
+    dim_x_raw: str,
+    dim_y_raw: str,
+    runs: Optional[int],
+    parse: NestReportParse,
+) -> NestPartRow:
+    """One row from its printed fields: the text-layer parser and the AI fallback (6d) share it, so
+    the find number, its flags and the per-run quantity are derived by the same rules whoever read
+    the cells. Warnings land on ``parse``."""
+    reference = reference.strip()
     flags: list[str] = []
     if len(reference) > REFERENCE_MAX:
         reference = reference[:REFERENCE_MAX]
@@ -225,8 +257,7 @@ def _row_from_match(match: re.Match, row_index: int, runs: Optional[int], parse:
     flags.extend(find_flags)
     if len(reference) >= REFERENCE_PRINT_WIDTH and FLAG_REFERENCE_CUT not in flags:
         flags.append(FLAG_REFERENCE_CUT)
-    sheet, total, missing = int(match.group(3)), int(match.group(4)), int(match.group(5))
-    label = int(match.group(1))
+    label = label_no
     qty_per_run = None
     if runs:
         if sheet % runs == 0:
@@ -248,9 +279,9 @@ def _row_from_match(match: re.Match, row_index: int, runs: Optional[int], parse:
         sheet_qty=sheet,
         total_qty=total,
         missing_qty=missing,
-        weight_raw=match.group(6),
-        dim_x_raw=match.group(7),
-        dim_y_raw=match.group(8),
+        weight_raw=weight_raw,
+        dim_x_raw=dim_x_raw,
+        dim_y_raw=dim_y_raw,
         qty_per_run=qty_per_run,
     )
 

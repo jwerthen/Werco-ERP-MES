@@ -284,6 +284,18 @@ LASER_NEST_PART_BACKFILL_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And the AI fallback read of a nest PDF with no text layer (PR 6d): sending a company PDF to the
+# model is an explicit action by a person signed in as themselves (both routes refuse every API token
+# and crew-station badge, ``operation_action_gates.API_TOKEN_NEST_PART_AI_READ``), and its only use
+# is to feed a commit a person reviews. A person's own JWT would otherwise let an agent spend AI calls
+# on company documents nobody asked to send.
+LASER_NEST_PART_AI_READ_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/laser-nests/parts/ai-read"),
+        ("POST", "/api/v1/laser-nests/{laser_nest_id}/parts/ai-read"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -345,6 +357,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | PART_CHANGE_JUDGMENT_OPERATIONS
     | PART_CHANGE_IMPORT_OPERATIONS
     | LASER_NEST_PART_BACKFILL_OPERATIONS
+    | LASER_NEST_PART_AI_READ_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

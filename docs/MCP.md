@@ -337,6 +337,14 @@ Supervisor, any API token refused 403, required audit) and `get_laser_nest_parts
 16 convenience + **804** generated, 17 shadowed. Only the read joins the read-only catalog: 8
 convenience + **329** generated. Neither is on the AI-external allowlist.
 
+**Re-checked again on 2026-12-11 after the AI fallback for nest PDFs with no text layer** (PR 6d, no
+migration): two routes and no tool. `POST /laser-nests/parts/ai-read` (the import review) and
+`POST /laser-nests/{laser_nest_id}/parts/ai-read` (the backfill screen) send a scanned nest PDF to the
+model, refuse every API token and crew-station badge **403**, and are in `EXCLUDED_OPERATIONS`
+(`catalog.LASER_NEST_PART_AI_READ_OPERATIONS`, §6.1). Counts unchanged: 16 convenience + **804**
+generated, 17 shadowed; the read-only catalog unchanged at 8 convenience + **329** generated; no
+existing name shifted.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`
@@ -1247,6 +1255,12 @@ minus two further, named sets:
     link is a person's judgment, REQUIRED audit `source: backfill`); both refuse every API token and
     crew-station badge **403** (`operation_action_gates.API_TOKEN_NEST_PART_BACKFILL`), and the
     preview goes with its commit. The matcher read stays a tool: `match_laser_nest_parts`.
+  - The two **laser nest parts AI read** routes (`catalog.LASER_NEST_PART_AI_READ_OPERATIONS`,
+    PR 6d): `POST /laser-nests/parts/ai-read` and `POST /laser-nests/{laser_nest_id}/parts/ai-read`.
+    Each sends one company nest PDF with no text layer to the model (gated by the company's
+    `allow_ai_egress`), is an explicit action by a person signed in as themselves, and refuses every
+    API token and crew-station badge **403** (`operation_action_gates.API_TOKEN_NEST_PART_AI_READ`).
+    Its rows reach a nest only through the import or backfill commit, always as proposals.
 
 The `Import Batches` tag also excludes the recoverable Import Center review, receipt,
 correction and commit routes. These wrap the same cutover loaders, including their
@@ -1273,7 +1287,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the laser nest parts matcher (migration 143) made it **800**; the same day the laser nest parts backfill (PR 6c) added two routes and excluded both (fifty-four), so it stayed **800**. The same day the laser nest parts reads (PR 6b: `get_part_nests`, `list_unmatched_laser_nest_parts`) made it **802**. The PR 6b review fixes (`get_laser_nest_parts`, `update_laser_nest_part`) made it **804**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the laser nest parts matcher (migration 143) made it **800**; the same day the laser nest parts backfill (PR 6c) added two routes and excluded both (fifty-four), so it stayed **800**. The same day the laser nest parts reads (PR 6b: `get_part_nests`, `list_unmatched_laser_nest_parts`) made it **802**. The PR 6b review fixes (`get_laser_nest_parts`, `update_laser_nest_part`) made it **804**. The same day the laser nest parts AI read (PR 6d) added two routes and excluded both (fifty-six), so it stayed **804**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

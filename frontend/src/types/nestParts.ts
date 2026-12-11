@@ -60,6 +60,8 @@ export interface NestPartRowPreview {
   /** Why a row is unmatched: `no_unit`, `no_find_number`, `not_on_bom`, `ambiguous`, `splice_pieces`, `maybe_truncated`. */
   reason?: string | null;
   candidates: NestPartCandidate[];
+  /** `ai` on a row an AI read produced (PR 6d); absent / `parsed` for the text-layer read. */
+  match_source?: string | null;
 }
 
 /** `parts_table` on a nest-package preview row (`NestPartsTablePreview`). Advisory; writes nothing. */
@@ -78,6 +80,52 @@ export interface NestPartsTablePreview {
   warnings: string[];
   unit?: NestPartUnit | null;
   unit_candidates: NestPartUnit[];
+  /**
+   * Who read the table: absent / `text` = the PDF's text layer; `ai` = the explicit "Read with AI"
+   * fallback for a PDF with no text layer (PR 6d). AI rows are proposals like any other.
+   */
+  source?: string | null;
+}
+
+/**
+ * `POST /laser-nests/parts/ai-read` (import review, multipart) and
+ * `POST /laser-nests/{laser_nest_id}/parts/ai-read` (backfill, stored PDF) — PR 6d: an explicit,
+ * egress-gated AI read of a text-less nest PDF's parts table. Writes nothing (usage telemetry aside).
+ * The AI only transcribes cells; the server derives find numbers and runs the 6a matcher, so a row is
+ * `proposed` only on an exact, unique find # on the unit's live BOM. Refusals arrive as a plain
+ * `detail` (AI reading off for the company 403, a PDF with a text layer 409, too large / too many
+ * pages 409, an API token / crew badge / badge-only sign-in 403) and are shown verbatim.
+ *
+ * To save the rows, send `ai_read_token` back on the import row / backfill nest. They are stored as
+ * PROPOSALS (`match_source = 'ai'`) — a confirmed / accepted AI row is refused 400 — and a person
+ * confirms each one afterwards on the Unmatched nest parts worklist.
+ */
+export interface NestPartsAiReadResponse {
+  /** Always `ai`. */
+  read_by: string;
+  laser_nest_id?: number | null;
+  document_id?: number | null;
+  source_file?: string | null;
+  parts_table: NestPartsTablePreview;
+  quantity_warnings: string[];
+  /** Null when no rows were read. Bound to the caller, the company and this exact PDF; ~2 h. */
+  ai_read_token?: string | null;
+  model: string;
+  prompt_version: string;
+}
+
+/** Multipart body of the import-review AI read: the same upload the preview read, narrowed to one nest. */
+export interface NestPartsAiReadUploadRequest {
+  /** Required: the AI read is bound to the uploaded package (a server folder path cannot be AI-read). */
+  file: File;
+  /** The preview row's `source_file` (the nest within the package). */
+  source_file: string;
+  /** The preview row's page split, echoed verbatim (bare-PDF uploads). */
+  source_pages?: number[] | null;
+  unit_part_id?: number | null;
+  units?: number | null;
+  /** The row's CNC number, for the printed-CNC cross-check. */
+  cnc_number?: string | null;
 }
 
 /**

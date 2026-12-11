@@ -207,7 +207,9 @@ class TestCommit:
             COMMIT, json=commit_body(nest, [(1, unit.part_for("7").id)], units=3), headers=headers_for(admin)
         )
         assert resp.status_code == status.HTTP_200_OK, resp.text
-        assert resp.json()["nests"] == [{"laser_nest_id": nest.id, "rows_written": 3, "confirmed": 1, "unmatched": 2}]
+        assert resp.json()["nests"] == [
+            {"laser_nest_id": nest.id, "rows_written": 3, "confirmed": 1, "proposed": 0, "unmatched": 2}
+        ]
         db_session.expire_all()
         links = (
             db_session.query(LaserNestPart)

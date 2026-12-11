@@ -484,6 +484,15 @@ class LaserNestImportRow(BaseModel):
         "PDF and stores every row -- a decision's part, or else the matcher's proposal. A confirmed row needs a "
         "person signed in to the app (an API token is refused 403).",
     )
+    ai_read_token: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=65_536,
+        description="PR 6d: the token from POST /laser-nests/parts/ai-read for this row, when its PDF has no text "
+        "layer. Its rows are read from the token (verified against this exact uploaded package and row), go through "
+        "the same matcher, and are stored as proposals with match_source 'ai'; a decision may not confirm one "
+        "(400). An API token sending one is refused 403.",
+    )
     source_pages: Optional[List[int]] = Field(
         None,
         description=(

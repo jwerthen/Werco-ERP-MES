@@ -1404,6 +1404,13 @@ export interface LaserNestImportRow {
    * pre-PR-6 import); present (even empty) and the server re-reads the table and stores every row.
    */
   parts?: import('./nestParts').LaserNestImportPartDecision[];
+  /**
+   * PR 6d: the token from `POST /laser-nests/parts/ai-read` for this row, when its PDF has no text
+   * layer. The server reads the rows from the token (verified against this exact upload and row), runs
+   * the same matcher and stores them as proposals (`match_source = 'ai'`); a `parts` decision may not
+   * confirm one (400). Omitted for a text-layer read (byte-identical import).
+   */
+  ai_read_token?: string;
 }
 
 /**
