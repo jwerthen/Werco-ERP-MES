@@ -171,7 +171,8 @@ class TestMembership:
         # (a person's conformance judgment) and the three routing changes on a released work order
         # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
         # replacements (a new nest PDF with a person's reason) and the seven part change-log writes
-        # (migration 142: a recorded change, a decision, a verification) -- nothing else.
+        # (migration 142: a recorded change, a decision, a verification) and the kiosk floor-suggestion
+        # door (PR 5a: a person's own words) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
             ("POST", "/api/v1/work-orders/import"),
             ("POST", "/api/v1/purchasing/purchase-orders/import"),
@@ -244,6 +245,8 @@ class TestMembership:
             # entries to people -- Admin / Manager only.
             ("POST", "/api/v1/part-change-log/import/preview"),
             ("POST", "/api/v1/part-change-log/import/commit"),
+            # PR 5a: the kiosk's floor-suggestion door -- a person's own words.
+            ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
         }
         assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)

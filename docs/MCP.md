@@ -313,6 +313,12 @@ and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
 **799** generated, 17 shadowed; the read-only catalog is 8 convenience + **326** generated. The
 export is not on the AI-external allowlist.
 
+**Re-checked on 2026-12-11 after the kiosk floor suggestion** (PR 5a, no migration): the one new
+route, `POST /shop-floor/operations/{operation_id}/change-suggestions` (a person at the kiosk suggests
+a change to the part the operation's job builds), is a person's own words and refuses every API token,
+so it is in `EXCLUDED_OPERATIONS` (`catalog.PART_CHANGE_FLOOR_OPERATIONS`, §6.1) and adds no tool.
+Counts unchanged: 16 convenience + **799** generated, 17 shadowed; no existing name shifted.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`
@@ -1042,7 +1048,7 @@ minus two further, named sets:
   They are listed **by name** rather than skipped silently, so a new route that forgets its
   `security` dependency — even under a tag that already has tools — fails the coverage guard
   (`catalog.unaccounted_operations`, §14) until it is either secured or named there.
-- **`EXCLUDED_OPERATIONS`** — fifty-two operations, none with a convenience twin:
+- **`EXCLUDED_OPERATIONS`** — fifty-three operations, none with a convenience twin:
   - The two Excel-cutover loaders, `POST /work-orders/import` and
     `POST /purchasing/purchase-orders/import` (`migration_import_service`). They record a *past*
     system's state rather than perform a user action: the work-order loader mints work orders
@@ -1217,6 +1223,11 @@ minus two further, named sets:
     names: Admin / Manager only, and every API token is refused **403**
     (`app.core.credentials.API_TOKEN_PART_CHANGE`). The preview goes with its commit. The sheet
     export stays a tool: `export_part_change_log`.
+  - The **kiosk floor-suggestion door** (`catalog.PART_CHANGE_FLOOR_OPERATIONS`, PR 5a):
+    `POST /shop-floor/operations/{operation_id}/change-suggestions`. A floor suggestion is a person's own
+    words, raised at the kiosk by the person signed in or the badge just scanned. The route refuses every
+    API token **403** (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a
+    person's own JWT would leave open.
 
 The `Import Batches` tag also excludes the recoverable Import Center review, receipt,
 correction and commit routes. These wrap the same cutover loaders, including their
@@ -1243,7 +1254,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the kiosk floor-suggestion door (PR 5a) joined the exclusions (fifty-three), so it stayed **799**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

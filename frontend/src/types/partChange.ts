@@ -236,6 +236,27 @@ export interface PartChangeComponentBump {
 }
 
 /**
+ * Body of `POST /shop-floor/operations/{operation_id}/change-suggestions` (Unit Change Log PR 5a):
+ * a FLOOR SUGGESTION raised at a kiosk against the job the operator is running.
+ *
+ * Only the person's words travel. The part, component, work order, unit #, laser nest and find #
+ * are all derived by the server from the operation, and the author is the credential's user (the
+ * single kiosk's session, or the badge scanned at submit on the crew station) — never a client value.
+ * Production is untouched: the operation's status and any open clock-in stay as they are.
+ */
+export interface FloorSuggestionPayload {
+  /** Optional short summary (the only text a floor card ever shows, with the CL label). */
+  title?: string | null;
+  /** What the operator is suggesting. Required. */
+  description: string;
+  /**
+   * Idempotency key (8-80 of `A-Z a-z 0-9 _ -`), minted once per Suggest overlay and kept across
+   * retries, so a re-tap after an ambiguous failure returns the entry already created (200).
+   */
+  request_key: string;
+}
+
+/**
  * `POST /parts/{part_id}/change-log` — record an engineering change from one line of this unit's
  * BOM (released BOMs included), optionally bumping the component's revision in the same server
  * transaction. `kind` is fixed to `engineering_change` and `part_id` is the path, so neither is

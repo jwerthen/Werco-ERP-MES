@@ -21,6 +21,7 @@
  *    the station token really is dead the next 10s queue poll 401s and locks.
  */
 
+import type { FloorSuggestionPayload, PartChangeEntryDetail } from '../types/partChange';
 import type {
   DispatchNotice,
   OperationDocumentsResponse,
@@ -450,6 +451,26 @@ export async function holdOperation(
   data: { category: string; severity: string; note?: string; source: string }
 ): Promise<unknown> {
   return operatorFetch(operatorToken, 'PUT', `/shop-floor/operations/${operationId}/hold`, data);
+}
+
+/**
+ * POST /shop-floor/operations/{id}/change-suggestions — a floor suggestion on the
+ * running job (Unit Change Log PR 5a). Operator (badge) token minted at submit, so
+ * the badge holder is the author and the audit actor; the station token cannot
+ * write. Production is untouched (no status flip, no clock-out — unlike HOLD).
+ * A refusal throws KioskApiError carrying the server detail verbatim.
+ */
+export async function suggestPartChange(
+  operatorToken: string,
+  operationId: number,
+  data: FloorSuggestionPayload
+): Promise<PartChangeEntryDetail> {
+  return operatorFetch<PartChangeEntryDetail>(
+    operatorToken,
+    'POST',
+    `/shop-floor/operations/${operationId}/change-suggestions`,
+    data
+  );
 }
 
 /**
