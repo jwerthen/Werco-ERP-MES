@@ -29,23 +29,40 @@ Gates (owner decisions 2026-12-10)
   Platform Admin role through; neither verifies here unless their role is on the list. Never the
   entry's author, and never anyone who wrote a ``recorded`` or ``edited`` event on it (403). A
   legacy entry with no author id is verifiable; the audit row carries ``author_unknown``.
+* A badge-only kiosk session (``user._auth_methods == ["badge"]``: a badge / employee-ID sign-in
+  with no PIN) may raise a floor suggestion and nothing else: every other verb answers 403
+  :data:`BADGE_ONLY_DETAIL` (:func:`assert_not_badge_only`). Badge + PIN and password sessions pass.
+
+Idempotent create
+-----------------
+A create may carry a ``request_key``. Under a transaction advisory lock on (company, key) -- a
+no-op on SQLite -- the key is looked up first: the same author re-sending it with the same part,
+kind, text and links gets the entry it created back (no second row, no second event, no second
+audit row; the route answers 200); anyone else, or a re-send whose content differs from the
+``recorded`` event's snapshot, is 409. The partial unique index ``uq_part_change_entries_company_request_key`` is the backstop
+the route maps the same way when two requests race past the lookup.
+
+:func:`record_entry` is :func:`build_entry` (gates, replay lookup, links, the row, the ``recorded``
+event; no audit) followed by :func:`log_entry_recorded` (the required audit row), so a composite
+verb (PR 4c's BOM-row change + component bump) can order its own locks between the two.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.credentials import API_TOKEN_PART_CHANGE, is_api_token_credential, is_interactive_person
+from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
 from app.models.bom import BOM, BOMItem
 from app.models.document import Document
 from app.models.engineering_change import EngineeringChangeOrder
-from app.models.laser_nest import LaserNest
+from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.laser_nest_revision import LaserNestRevision
 from app.models.part import Part
 from app.models.part_change import (
@@ -77,7 +94,7 @@ from app.models.part_change import (
     entry_label,
 )
 from app.models.user import User, UserRole
-from app.models.work_order import WorkOrder, WorkOrderStatus
+from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.schemas.part_change import (
     PartChangeEntryCreate,
     PartChangeEntryDetail,
@@ -86,6 +103,7 @@ from app.schemas.part_change import (
     PartChangeEntryUpdate,
     PartChangeEventResponse,
     PartChangeImplementedRequest,
+    PartChangeNestWorkOrder,
     PartChangeRespondRequest,
     PartChangeSupersedeRequest,
     PartChangeVerifyRequest,
@@ -103,6 +121,10 @@ CONFLICT_DETAIL = "The change could not be saved because a linked record changed
 ENTRY_NOT_FOUND = "Change-log entry not found"
 PART_NOT_FOUND = "Part not found"
 INSUFFICIENT = "Insufficient permissions"
+BADGE_ONLY_DETAIL = "Sign in with your PIN or password to do this."
+REQUEST_KEY_CONFLICT_DETAIL = "This request key was already used for a different submission. Refresh the change log."
+FINISHED_BEFORE_DETAIL = "This work order finished before the change was recorded."
+REQUEST_KEY_LOCK_NAMESPACE = "part_change_request_key"
 
 # Verify is by ROLE, spelled out (see the module docstring).
 VERIFY_ROLES = frozenset({UserRole.SUPERVISOR, UserRole.QUALITY, UserRole.ADMIN, UserRole.MANAGER})
@@ -118,7 +140,7 @@ EDITABLE_STATUSES = frozenset({STATUS_RECORDED, STATUS_OPEN})
 IMPLEMENTABLE_STATUSES = frozenset({STATUS_OPEN, STATUS_UNDER_REVIEW, STATUS_APPROVED})
 RETIRABLE_STATUSES = frozenset({STATUS_RECORDED, STATUS_VERIFIED, STATUS_NEEDS_RECONFIRMATION})
 
-LINK_FIELDS = (
+LINK_FIELDS: Tuple[str, ...] = (
     "title",
     "description",
     "bom_item_id",
@@ -133,6 +155,9 @@ LINK_FIELDS = (
     "scope",
     "occurred_on",
 )
+# What the ``recorded`` event and the create's audit row snapshot: the links plus the component's
+# revision (computed on the server, never sent).
+SNAPSHOT_FIELDS: Tuple[str, ...] = LINK_FIELDS + ("component_revision",)
 
 
 # --------------------------------------------------------------------------- gates
@@ -144,6 +169,17 @@ def assert_person_writer(user: Any) -> None:
         raise HTTPException(status_code=403, detail=API_TOKEN_PART_CHANGE)
     if not is_interactive_person(user):
         raise HTTPException(status_code=403, detail=INSUFFICIENT)
+
+
+def is_badge_only_session(user: Any) -> bool:
+    """True for a badge / employee-ID sign-in with no PIN (``amr == ["badge"]``)."""
+    return list(getattr(user, "_auth_methods", None) or ()) == ["badge"]
+
+
+def assert_not_badge_only(user: Any) -> None:
+    """Owner ruling 2026-12-10: a badge alone may raise a floor suggestion, nothing more (403)."""
+    if is_badge_only_session(user):
+        raise HTTPException(status_code=403, detail=BADGE_ONLY_DETAIL)
 
 
 def _require_engineering(user: Any) -> None:
@@ -260,6 +296,51 @@ def _same_part_engineering_change(
     if other.superseded_by_entry_id == entry.id:
         raise HTTPException(status_code=409, detail=f"{entry_label(other.id)} is already superseded by this entry.")
     return other
+
+
+def _nest_work_order_ids(db: Session, company_id: int, nest_id: int) -> Set[int]:
+    """The laser work order(s) that carry nest ``nest_id``: its operation's work order and its
+    package's laser child work order. Tenant-scoped.
+
+    The nest is read without an ``is_deleted`` filter on purpose (invariant 3, a historical read):
+    the entry names the nest it named, and verify asks where that nest was cut, not whether it can
+    still be selected.
+    """
+    nest = tenant_query(db, LaserNest, company_id).filter(LaserNest.id == nest_id).first()
+    if nest is None:
+        return set()
+    found: Set[int] = set()
+    if nest.work_order_operation_id is not None:
+        operation_wo = (
+            tenant_query(db, WorkOrderOperation, company_id)
+            .filter(WorkOrderOperation.id == nest.work_order_operation_id)
+            .with_entities(WorkOrderOperation.work_order_id)
+            .scalar()
+        )
+        if operation_wo is not None:
+            found.add(operation_wo)
+    child_wo = (
+        tenant_query(db, LaserNestPackage, company_id)
+        .filter(LaserNestPackage.id == nest.package_id)
+        .with_entities(LaserNestPackage.child_work_order_id)
+        .scalar()
+    )
+    if child_wo is not None:
+        found.add(child_wo)
+    return found
+
+
+def _nest_on_work_order(db: Session, company_id: int, nest_id: int, work_order_id: int) -> bool:
+    """True when ``work_order_id`` is a laser work order that carries nest ``nest_id``."""
+    return work_order_id in _nest_work_order_ids(db, company_id, nest_id)
+
+
+def _work_order_carries_entry(db: Session, company_id: int, work_order: WorkOrder, entry: PartChangeEntry) -> bool:
+    """Where a change can be seen: a job for the entry's part, for its component, or the laser job
+    that cuts its nest (a part-less laser work order has no ``part_id`` to match)."""
+    if work_order.part_id is not None and work_order.part_id in (entry.part_id, entry.component_part_id):
+        return True
+    return entry.laser_nest_id is not None and _nest_on_work_order(db, company_id, entry.laser_nest_id, work_order.id)
 
 
 def _resolve_links(
@@ -483,13 +564,107 @@ def _touch(entry: PartChangeEntry, user: Any, now: datetime) -> None:
 # --------------------------------------------------------------------------- verbs
 
 
-def record_entry(
-    db: Session, payload: PartChangeEntryCreate, user: Any, *, company_id: int, audit: AuditService
-) -> PartChangeEntry:
-    """Record an engineering change or raise a floor suggestion. Gate by ``kind`` (module docstring)."""
+class RecordResult(NamedTuple):
+    """What :func:`build_entry` produced: the entry, and whether this call created it (False = a replay)."""
+
+    entry: PartChangeEntry
+    created: bool
+
+
+def _by_request_key(db: Session, company_id: int, request_key: str) -> Optional[PartChangeEntry]:
+    return (
+        tenant_query(db, PartChangeEntry, company_id)
+        .filter(PartChangeEntry.request_key == request_key)
+        .populate_existing()
+        .first()
+    )
+
+
+def replayed_entry(
+    db: Session, company_id: int, user: Any, payload: PartChangeEntryCreate
+) -> Optional[PartChangeEntry]:
+    """The entry ``payload.request_key`` already created for ``user`` in this company, or None.
+
+    409 when the key belongs to someone else's entry, to the caller's entry for another part or kind,
+    or when the text or links differ from what the create recorded (a different submission, never
+    silently answered with the wrong record).
+    """
+    if not payload.request_key:
+        return None
+    existing = _by_request_key(db, company_id, payload.request_key)
+    if existing is None:
+        return None
+    if existing.author_id != user.id or existing.part_id != payload.part_id or existing.kind != payload.kind:
+        raise HTTPException(status_code=409, detail=REQUEST_KEY_CONFLICT_DETAIL)
+    if not _same_submission(db, existing, payload):
+        raise HTTPException(status_code=409, detail=REQUEST_KEY_CONFLICT_DETAIL)
+    return existing
+
+
+# Link fields the server may fill in itself on create (from the BOM line, the nest revision, the work
+# order, or a default): a retry that leaves one of these out still matches what was recorded.
+_DERIVED_ON_CREATE = frozenset(
+    {"find_number", "component_part_id", "laser_nest_id", "unit_number", "scope", "occurred_on"}
+)
+_CLEANED_TEXT = frozenset({"title", "description", "find_number", "unit_number"})
+
+
+def _same_submission(db: Session, existing: PartChangeEntry, payload: PartChangeEntryCreate) -> bool:
+    """Whether ``payload`` re-sends what ``existing``'s ``recorded`` event captured.
+
+    Compared against that immutable snapshot -- never the entry's current values -- so a retry after
+    a later edit still replays, while a retry whose text or links changed after a lost response is
+    a 409 instead of being silently answered with the first submission.
+    """
+    event = (
+        tenant_query(db, PartChangeEvent, existing.company_id)
+        .filter(PartChangeEvent.entry_id == existing.id, PartChangeEvent.kind == EVENT_RECORDED)
+        .order_by(PartChangeEvent.id)
+        .first()
+    )
+    if event is None or not isinstance(event.changes, dict):  # pragma: no cover - every create writes one
+        return False
+    recorded: Dict[str, Any] = event.changes
+    sent = payload.model_dump(include=set(LINK_FIELDS), exclude_unset=True)
+    sent["description"] = payload.description
+    for field in LINK_FIELDS:
+        value = sent.get(field)
+        if field in _CLEANED_TEXT:
+            value = _clean(value)
+        if value is None and field in _DERIVED_ON_CREATE:
+            continue
+        if _json(value) != recorded.get(field):
+            return False
+    return True
+
+
+def _gate_record(user: Any, payload: PartChangeEntryCreate) -> None:
     assert_person_writer(user)
     if payload.kind == KIND_ENGINEERING_CHANGE:
+        assert_not_badge_only(user)
         _require_engineering(user)
+
+
+def _component_revision(db: Session, company_id: int, component_part_id: Optional[int]) -> Optional[str]:
+    if component_part_id is None:
+        return None
+    component = tenant_query(db, Part, company_id).filter(Part.id == component_part_id).first()
+    return _clean(component.revision) if component is not None else None
+
+
+def build_entry(db: Session, payload: PartChangeEntryCreate, user: Any, *, company_id: int) -> RecordResult:
+    """Gates, replay lookup, link resolution, the row and its ``recorded`` event -- everything but the audit.
+
+    A replay (same ``request_key``, same author) returns the existing entry with ``created=False``
+    and writes nothing. Otherwise the caller MUST follow with :func:`log_entry_recorded` in the same
+    transaction (invariant 2).
+    """
+    _gate_record(user, payload)
+    if payload.request_key:
+        acquire_generator_lock(db, f"{REQUEST_KEY_LOCK_NAMESPACE}:{payload.request_key}", company_id)
+        existing = replayed_entry(db, company_id, user, payload)
+        if existing is not None:
+            return RecordResult(existing, False)
     part = _live_part_or_404(db, company_id, payload.part_id)
     revision = (part.revision or "").strip()
     if not revision:
@@ -509,9 +684,11 @@ def record_entry(
         part_revision=revision,
         kind=payload.kind,
         status=status,
+        component_revision=_component_revision(db, company_id, values.get("component_part_id")),
         author_id=user.id,
         author_name=user.full_name,
         source=SOURCE_APP,
+        request_key=payload.request_key,
         created_by=user.id,
         created_at=now,
         updated_by=user.id,
@@ -520,18 +697,57 @@ def record_entry(
     )
     db.add(entry)
     db.flush()
-    snapshot = {field: getattr(entry, field) for field in LINK_FIELDS if getattr(entry, field) is not None}
-    event = _record_event(db, entry, user, kind=EVENT_RECORDED, to_status=status, changes=snapshot, now=now)
-    noun = "engineering change" if payload.kind == KIND_ENGINEERING_CHANGE else "floor suggestion"
+    _record_event(db, entry, user, kind=EVENT_RECORDED, to_status=status, changes=_snapshot(entry), now=now)
+    return RecordResult(entry, True)
+
+
+def _snapshot(entry: PartChangeEntry) -> Dict[str, Any]:
+    return {field: getattr(entry, field) for field in SNAPSHOT_FIELDS if getattr(entry, field) is not None}
+
+
+def log_entry_recorded(db: Session, audit: AuditService, entry: PartChangeEntry) -> None:
+    """The REQUIRED audit row for an entry :func:`build_entry` just created (reads its event and part)."""
+    event = (
+        tenant_query(db, PartChangeEvent, entry.company_id)
+        .filter(PartChangeEvent.entry_id == entry.id, PartChangeEvent.kind == EVENT_RECORDED)
+        .order_by(PartChangeEvent.id)
+        .first()
+    )
+    if event is None:  # pragma: no cover - build_entry always writes it
+        raise RuntimeError(f"{entry_label(entry.id)} has no recorded event")
+    part_number = (
+        tenant_query(db, Part, entry.company_id)
+        .filter(Part.id == entry.part_id)
+        .with_entities(Part.part_number)
+        .scalar()
+    )
+    noun = "engineering change" if entry.kind == KIND_ENGINEERING_CHANGE else "floor suggestion"
     _audit(
         audit,
         entry,
         event,
         action="CREATE",
-        description=f"Recorded {noun} {entry_label(entry.id)} on part {part.part_number} rev {entry.part_revision}",
-        new_values={"status": status, **snapshot},
+        description=f"Recorded {noun} {entry_label(entry.id)} on part {part_number} rev {entry.part_revision}",
+        new_values={"status": entry.status, **_snapshot(entry)},
+        extra={"request_key": entry.request_key} if entry.request_key else None,
     )
-    return entry
+
+
+def record_entry_result(
+    db: Session, payload: PartChangeEntryCreate, user: Any, *, company_id: int, audit: AuditService
+) -> RecordResult:
+    """:func:`build_entry` then, unless it was a replay, :func:`log_entry_recorded`."""
+    result = build_entry(db, payload, user, company_id=company_id)
+    if result.created:
+        log_entry_recorded(db, audit, result.entry)
+    return result
+
+
+def record_entry(
+    db: Session, payload: PartChangeEntryCreate, user: Any, *, company_id: int, audit: AuditService
+) -> PartChangeEntry:
+    """Record an engineering change or raise a floor suggestion. Gate by ``kind`` (module docstring)."""
+    return record_entry_result(db, payload, user, company_id=company_id, audit=audit).entry
 
 
 def edit_entry(
@@ -539,6 +755,7 @@ def edit_entry(
 ) -> PartChangeEntry:
     """Edit an entry's text and links while it is ``recorded`` / ``open``. Engineering only."""
     assert_person_writer(user)
+    assert_not_badge_only(user)
     _require_engineering(user)
     entry = _lock_entry_or_404(db, company_id, entry_id)
     _expect_version(entry, payload.expected_version)
@@ -548,6 +765,15 @@ def edit_entry(
     current = {field: getattr(entry, field) for field in LINK_FIELDS}
     updates = _resolve_links(db, company_id, user, part, sent, current)
     changes = {field: [current[field], value] for field, value in updates.items() if current[field] != value}
+    if "component_part_id" in changes:
+        # The snapshot follows the component; a revision row recorded against the old one no longer applies.
+        new_component = changes["component_part_id"][1]
+        for field, value in (
+            ("component_revision", _component_revision(db, company_id, new_component)),
+            ("component_part_revision_id", None),
+        ):
+            if getattr(entry, field) != value:
+                changes[field] = [getattr(entry, field), value]
     if not changes:
         return entry  # an unchanged submit writes nothing
 
@@ -581,6 +807,7 @@ def respond(
 ) -> PartChangeEntry:
     """Respond to a floor suggestion, optionally deciding it. Engineering only."""
     assert_person_writer(user)
+    assert_not_badge_only(user)
     _require_engineering(user)
     entry = _lock_entry_or_404(db, company_id, entry_id)
     _expect_version(entry, payload.expected_version)
@@ -641,6 +868,7 @@ def mark_implemented(
 ) -> PartChangeEntry:
     """Close a floor suggestion as implemented by an engineering change on the same part. Engineering only."""
     assert_person_writer(user)
+    assert_not_badge_only(user)
     _require_engineering(user)
     entry = _lock_entry_or_404(db, company_id, entry_id)
     _expect_version(entry, payload.expected_version)
@@ -680,8 +908,9 @@ def mark_implemented(
 def verify(
     db: Session, entry_id: int, payload: PartChangeVerifyRequest, user: Any, *, company_id: int, audit: AuditService
 ) -> PartChangeEntry:
-    """Record that a change was seen on a unit built on a work order for this part (D4)."""
+    """Record that a change was seen on a unit built on a work order for this part, its component or its nest (D4)."""
     assert_person_writer(user)
+    assert_not_badge_only(user)
     if not can_verify(user):
         raise HTTPException(status_code=403, detail=INSUFFICIENT)
     entry = _lock_entry_or_404(db, company_id, entry_id)
@@ -714,10 +943,12 @@ def verify(
                 "verified on a unit from a released job."
             ),
         )
-    if work_order.part_id != entry.part_id:
+    if not _work_order_carries_entry(db, company_id, work_order, entry):
         raise HTTPException(
             status_code=422, detail=f"Work order {work_order.work_order_number} is not for this change's part."
         )
+    if work_order.actual_end is not None and work_order.actual_end < entry.created_at:
+        raise HTTPException(status_code=422, detail=FINISHED_BEFORE_DETAIL)
     wo_unit = _clean(work_order.unit_number)
     unit = _clean(payload.unit_number)
     if unit is not None and not _same_unit(unit, wo_unit):
@@ -772,6 +1003,7 @@ def withdraw(
 ) -> PartChangeEntry:
     """Withdraw an engineering change (a status, never a delete). Engineering only; a reason is required."""
     assert_person_writer(user)
+    assert_not_badge_only(user)
     _require_engineering(user)
     entry = _lock_entry_or_404(db, company_id, entry_id)
     _expect_version(entry, payload.expected_version)
@@ -787,6 +1019,7 @@ def supersede(
 ) -> PartChangeEntry:
     """Mark an engineering change superseded, optionally by a newer one. Engineering only; a reason is required."""
     assert_person_writer(user)
+    assert_not_badge_only(user)
     _require_engineering(user)
     entry = _lock_entry_or_404(db, company_id, entry_id)
     _expect_version(entry, payload.expected_version)
@@ -852,7 +1085,8 @@ def _serialize(
 ) -> List[PartChangeEntryResponse]:
     """Response rows for ``entries`` with display names resolved in a handful of batched, tenant-scoped reads.
 
-    A linked document's title is returned only when ``user`` may open it.
+    A linked document -- its id as well as its title -- is returned only when ``user`` may open it;
+    a document above the caller's access is left out entirely, as part history leaves it out.
     """
     part_ids = {e.part_id for e in entries} | {e.component_part_id for e in entries if e.component_part_id}
     part_numbers = (
@@ -920,10 +1154,12 @@ def _serialize(
                 find_number=entry.find_number,
                 component_part_id=entry.component_part_id,
                 component_part_number=part_numbers.get(entry.component_part_id) if entry.component_part_id else None,
+                component_revision=entry.component_revision,
+                component_part_revision_id=entry.component_part_revision_id,
                 bom_item_id=entry.bom_item_id,
                 laser_nest_id=entry.laser_nest_id,
                 laser_nest_revision_id=entry.laser_nest_revision_id,
-                document_id=entry.document_id,
+                document_id=entry.document_id if entry.document_id in visible else None,
                 document_title=titles.get(entry.document_id) if entry.document_id else None,
                 work_order_id=entry.work_order_id,
                 work_order_number=wo_numbers.get(entry.work_order_id) if entry.work_order_id else None,
@@ -959,6 +1195,27 @@ def _serialize(
     return rows
 
 
+def _document_ids_in_changes(changes: Any) -> List[Any]:
+    """The ``document_id`` value(s) an event's ``changes`` names: a snapshot value or an edit's ``[old, new]``."""
+    if not isinstance(changes, dict) or "document_id" not in changes:
+        return []
+    value = changes["document_id"]
+    return list(value) if isinstance(value, list) else [value]
+
+
+def _redact_document_changes(changes: Dict[str, Any], visible: Set[int]) -> Dict[str, Any]:
+    """``changes`` with any ``document_id`` the caller may not open replaced by None (the event row is untouched)."""
+    if "document_id" not in changes:
+        return changes
+
+    def shown(value: Any) -> Any:
+        return value if value is None or (isinstance(value, int) and value in visible) else None
+
+    value = changes["document_id"]
+    redacted = [shown(item) for item in value] if isinstance(value, list) else shown(value)
+    return {**changes, "document_id": redacted}
+
+
 def entry_detail(db: Session, company_id: int, user: Any, entry_id: int) -> PartChangeEntryDetail:
     """One entry with its events, oldest first. 404 for another company's entry. Pure read."""
     entry = tenant_query(db, PartChangeEntry, company_id).filter(PartChangeEntry.id == entry_id).first()
@@ -983,8 +1240,30 @@ def entry_detail(db: Session, company_id: int, user: Any, entry_id: int) -> Part
         else {}
     )
     base = _serialize(db, company_id, user, [entry])[0]
+    event_document_ids = [entry.document_id] + [
+        value for event in events for value in _document_ids_in_changes(event.changes)
+    ]
+    visible_documents = visible_document_ids(db, company_id, user, event_document_ids)
+    nest_wo_ids = sorted(_nest_work_order_ids(db, company_id, entry.laser_nest_id)) if entry.laser_nest_id else []
+    nest_work_orders = (
+        [
+            PartChangeNestWorkOrder(
+                id=row.id,
+                work_order_number=row.work_order_number,
+                unit_number=row.unit_number,
+                status=getattr(row.status, "value", row.status),
+            )
+            for row in tenant_query(db, WorkOrder, company_id)
+            .filter(WorkOrder.id.in_(nest_wo_ids), WorkOrder.is_deleted == False)  # noqa: E712
+            .order_by(WorkOrder.id)
+            .all()
+        ]
+        if nest_wo_ids
+        else []
+    )
     return PartChangeEntryDetail(
         **base.model_dump(),
+        nest_work_orders=nest_work_orders,
         events=[
             PartChangeEventResponse(
                 id=event.id,
@@ -1001,7 +1280,7 @@ def entry_detail(db: Session, company_id: int, user: Any, entry_id: int) -> Part
                 actor_name=event.actor_name,
                 legacy_initials=event.legacy_initials,
                 occurred_on=event.occurred_on,
-                changes=event.changes or {},
+                changes=_redact_document_changes(event.changes or {}, visible_documents),
                 created_at=event.created_at,
             )
             for event in events
@@ -1141,8 +1420,18 @@ __all__ = [
     "REQUIRED_AUDIT_DETAIL",
     "CONFLICT_DETAIL",
     "STALE_DETAIL",
+    "BADGE_ONLY_DETAIL",
+    "FINISHED_BEFORE_DETAIL",
+    "REQUEST_KEY_CONFLICT_DETAIL",
+    "RecordResult",
     "VERIFY_ROLES",
+    "assert_not_badge_only",
     "assert_person_writer",
+    "build_entry",
+    "is_badge_only_session",
+    "log_entry_recorded",
+    "record_entry_result",
+    "replayed_entry",
     "can_verify",
     "document_reference_refusal",
     "edit_entry",

@@ -6,7 +6,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import api from '../../../services/api';
 import { ToastProvider } from '../../ui';
-import { RecordChangeDialog } from './RecordChangeDialog';
+import { RecordChangeDialog, newChangeRequestKey } from './RecordChangeDialog';
 import { bomItems, makeEntry, makeSuggestion } from '../../../test-utils/partChangeFixtures';
 import { comboBoxOptions, openComboBox, selectComboBoxOption } from '../../../test-utils/comboBox';
 import type { PartChangeKind } from '../../../types/partChange';
@@ -26,14 +26,17 @@ jest.mock('../../../utils/centralTime', () => ({
 
 const mockApi = api as jest.Mocked<typeof api>;
 const part = { id: 7, part_number: 'TU-1000-A', revision: '0' };
+const REQUEST_KEY_PATTERN = /^[A-Za-z0-9_-]{8,80}$/;
+const KEYS = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'] as const;
+const BADGE_ONLY_DETAIL = 'Sign in with your PIN or password to do this.';
 
 const renderDialog = (kind: PartChangeKind, initialBomItemId: number | null = null) => {
   const onSaved = jest.fn();
   const onClose = jest.fn();
-  render(
+  const element = (open: boolean) => (
     <ToastProvider>
       <RecordChangeDialog
-        open
+        open={open}
         kind={kind}
         part={part}
         bomItems={bomItems}
@@ -43,14 +46,28 @@ const renderDialog = (kind: PartChangeKind, initialBomItemId: number | null = nu
       />
     </ToastProvider>
   );
-  return { onSaved, onClose };
+  const { rerender } = render(element(true));
+  return { onSaved, onClose, setOpen: (open: boolean) => rerender(element(open)) };
 };
+
+const fillEngineeringChange = () => {
+  fireEvent.change(screen.getByRole('textbox', { name: /^summary/i }), { target: { value: 'Widen slot' } });
+  fireEvent.change(screen.getByRole('textbox', { name: /^what changed/i }), { target: { value: 'x' } });
+};
+
+const sentKeys = () => mockApi.createPartChangeEntry.mock.calls.map(([payload]) => payload.request_key);
 
 const waitForPicker = () =>
   waitFor(() => expect(screen.getByRole('combobox', { name: /^work order/i })).not.toBeDisabled());
 
+let uuidCalls = 0;
+
 beforeEach(() => {
   jest.clearAllMocks();
+  uuidCalls = 0;
+  jest
+    .spyOn(globalThis.crypto, 'randomUUID')
+    .mockImplementation(() => KEYS[Math.min(uuidCalls++, KEYS.length - 1)]);
   mockApi.getWorkOrders.mockResolvedValue([
     { id: 31, work_order_number: 'WO-0031', part_id: 7, unit_number: 'U-101', status: 'complete' },
   ]);
@@ -85,6 +102,7 @@ describe('RecordChangeDialog', () => {
       unit_number: null,
       scope: 'all_units',
       occurred_on: '2026-12-10',
+      request_key: KEYS[0],
     });
   });
 
@@ -151,5 +169,67 @@ describe('RecordChangeDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one request_key across retries, so a lost response cannot record twice', async () => {
+    mockApi.createPartChangeEntry
+      .mockRejectedValueOnce(new Error('Network Error'))
+      .mockResolvedValueOnce(makeEntry());
+    const { onSaved } = renderDialog('engineering_change');
+    await waitForPicker();
+    fillEngineeringChange();
+    const submit = screen.getByRole('button', { name: /^record change$/i });
+    fireEvent.click(submit);
+    expect(await screen.findByText('Could not record the change.')).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(sentKeys()).toEqual([KEYS[0], KEYS[0]]);
+  });
+
+  it('mints a new request_key each time the dialog opens', async () => {
+    mockApi.createPartChangeEntry.mockResolvedValue(makeSuggestion());
+    const { setOpen, onSaved } = renderDialog('floor_suggestion');
+    await waitForPicker();
+    fireEvent.change(screen.getByRole('textbox', { name: /^summary/i }), { target: { value: 'Relief cut' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /^what should change/i }), { target: { value: 'Hard to bend' } });
+    fireEvent.click(screen.getByRole('button', { name: /send suggestion/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+
+    setOpen(false);
+    setOpen(true);
+    await waitForPicker();
+    fireEvent.change(screen.getByRole('textbox', { name: /^summary/i }), { target: { value: 'Second idea' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /^what should change/i }), { target: { value: 'Also this' } });
+    fireEvent.click(screen.getByRole('button', { name: /send suggestion/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(sentKeys()).toEqual([KEYS[0], KEYS[1]]);
+  });
+
+  it('a badge-only session is told the server\'s words and the dialog stays open', async () => {
+    mockApi.createPartChangeEntry.mockRejectedValue({ response: { status: 403, data: { detail: BADGE_ONLY_DETAIL } } });
+    const { onSaved, onClose } = renderDialog('engineering_change');
+    await waitForPicker();
+    fillEngineeringChange();
+    fireEvent.click(screen.getByRole('button', { name: /^record change$/i }));
+    expect(await screen.findByText(BADGE_ONLY_DETAIL)).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: /record engineering change/i })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /^summary/i })).toHaveValue('Widen slot');
+  });
+});
+
+describe('newChangeRequestKey', () => {
+  it('falls back to a key the server accepts when randomUUID is unavailable', () => {
+    jest.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => '' as ReturnType<Crypto['randomUUID']>);
+    const key = newChangeRequestKey();
+    expect(key).toMatch(REQUEST_KEY_PATTERN);
+    expect(key.startsWith('change-')).toBe(true);
+  });
+
+  it('a UUID matches the server pattern', () => {
+    expect(newChangeRequestKey()).toBe(KEYS[0]);
+    expect(KEYS[0]).toMatch(REQUEST_KEY_PATTERN);
   });
 });

@@ -4,11 +4,15 @@ Thin: validate, call ``services/part_change_service.py`` (the one writer), retur
 write is wrapped in ``required_audit`` (503, nothing saved, when the audit row cannot be written)
 and translates a lost version race to 409. Every write refuses an API token 403 before it reads
 anything. Reads are open to anyone who can open the part.
+
+``POST /part-change-log`` takes an optional ``request_key``: a replay by the same author answers 200
+with the entry it created (nothing written), anyone else 409 -- including when two requests race
+past the service's lookup and the partial unique index catches the second one.
 """
 
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
@@ -16,7 +20,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.api.audit_guard import required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user
 from app.db.database import get_db
-from app.models.part_change import PartChangeEntry
+from app.models.part_change import REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry
 from app.models.user import User
 from app.schemas.part_change import (
     EntryKind,
@@ -38,19 +42,43 @@ router = APIRouter()
 BASE = "/part-change-log"
 
 
-def _write(db: Session, company_id: int, user: User, operation: Callable[[], PartChangeEntry]) -> PartChangeEntryDetail:
+def _is_request_key_collision(exc: IntegrityError) -> bool:
+    """The partial unique index on (company_id, request_key): Postgres names it, SQLite names its columns."""
+    text = str(getattr(exc, "orig", exc))
+    return REQUEST_KEY_UNIQUE_INDEX in text or "part_change_entries.request_key" in text
+
+
+def _commit(
+    db: Session,
+    company_id: int,
+    user: User,
+    operation: Callable[[], service.RecordResult],
+    *,
+    replay: Optional[PartChangeEntryCreate] = None,
+) -> Tuple[PartChangeEntry, bool]:
     try:
         with required_audit(db, service.REQUIRED_AUDIT_DETAIL):
-            entry = operation()
+            result = operation()
             db.commit()
     except StaleDataError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=service.STALE_DETAIL) from exc
     except IntegrityError as exc:
+        db.rollback()
+        if replay is not None and _is_request_key_collision(exc):
+            # A concurrent create with the same key won the race: answer as its replay (same author)
+            # or 409 (anyone else) -- never a second row.
+            existing = service.replayed_entry(db, company_id, user, replay)
+            if existing is not None:
+                return existing, False
         # A constraint the service's pre-checks did not catch (usually a concurrent write on a linked
         # record): "refresh the entry" would be the wrong advice, so say what actually happened.
-        db.rollback()
         raise HTTPException(status_code=409, detail=service.CONFLICT_DETAIL) from exc
+    return result.entry, result.created
+
+
+def _write(db: Session, company_id: int, user: User, operation: Callable[[], PartChangeEntry]) -> PartChangeEntryDetail:
+    entry, _ = _commit(db, company_id, user, lambda: service.RecordResult(operation(), True))
     return service.entry_detail(db, company_id, user, entry.id)
 
 
@@ -189,6 +217,7 @@ def get_change_log_entry(
 @router.post(BASE, response_model=PartChangeEntryDetail, status_code=201)
 def record_change_log_entry(
     payload: PartChangeEntryCreate,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -198,15 +227,24 @@ def record_change_log_entry(
 
     ``kind = engineering_change``: Admin / Manager or the Engineering grant; it starts ``recorded``.
     ``kind = floor_suggestion``: any person signed in to the app; it starts ``open``. The entry
-    snapshots the part's current revision. Every linked id must be your company's (404). Not
-    available to API tokens (403).
+    snapshots the part's current revision (and a linked component's). Every linked id must be your
+    company's (404). Not available to API tokens (403); a badge-only kiosk session may raise a floor
+    suggestion but not record an engineering change (403).
+
+    ``request_key`` (optional, 8-80 of ``A-Z a-z 0-9 _ -``) makes the call safe to retry: the same
+    person re-sending the same key gets the entry it created back with 200 and nothing is written
+    again; a key someone else used (or used for another part or kind) is 409.
     """
-    return _write(
+    entry, created = _commit(
         db,
         company_id,
         current_user,
-        lambda: service.record_entry(db, payload, current_user, company_id=company_id, audit=audit),
+        lambda: service.record_entry_result(db, payload, current_user, company_id=company_id, audit=audit),
+        replay=payload if payload.request_key else None,
     )
+    if not created:
+        response.status_code = 200
+    return service.entry_detail(db, company_id, current_user, entry.id)
 
 
 @router.patch(BASE + "/{entry_id}", response_model=PartChangeEntryDetail)
@@ -283,9 +321,11 @@ def verify_change_log_entry(
 ):
     """Mark an engineering change production-verified on a unit built on a work order for this part.
 
-    Supervisor, Quality, Admin or Manager -- never the person who recorded or edited the change (403).
-    The work order must be live and for this part; a given ``unit_number`` must equal its unit, and a
-    ``this_unit_only`` change must be verified on its own unit (422).
+    Supervisor, Quality, Admin or Manager -- never the person who recorded or edited the change, and
+    never from a badge-only kiosk session (403). The work order must be live and released, and be for
+    this part, for the change's component, or the laser work order carrying the change's nest; one
+    that finished before the change was recorded is refused (422). A given ``unit_number`` must equal
+    its unit, and a ``this_unit_only`` change must be verified on its own unit (422).
     """
     return _write(
         db,

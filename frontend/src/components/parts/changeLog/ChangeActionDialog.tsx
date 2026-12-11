@@ -18,11 +18,7 @@ import api from '../../../services/api';
 import type { PartChangeDecision, PartChangeEntry, PartChangeEntryDetail } from '../../../types/partChange';
 import { toDisplayString } from '../../../utils/apiError';
 import { useUnsavedChanges } from '../../../hooks/useUnsavedChanges';
-import {
-  PART_CHANGE_STATUS_LABELS,
-  PART_CHANGE_SCOPE_LABELS,
-  changeEntryTitle,
-} from '../../../utils/partChangeLabels';
+import { PART_CHANGE_STATUS_LABELS, PART_CHANGE_SCOPE_LABELS, changeEntryTitle } from '../../../utils/partChangeLabels';
 import { WorkOrderForPartPicker } from '../../workorders/WorkOrderForPartPicker';
 
 /** A suggestion can move to any other decision; a revisited decision is allowed by the server. */
@@ -32,7 +28,7 @@ export type ChangeAction = 'respond' | 'verify' | 'implemented' | 'withdraw' | '
 
 interface ChangeActionDialogProps {
   action: ChangeAction | null;
-  entry: PartChangeEntry;
+  entry: PartChangeEntry & Pick<PartChangeEntryDetail, 'nest_work_orders'>;
   onClose: () => void;
   onDone: (entry: PartChangeEntryDetail) => void;
 }
@@ -79,7 +75,7 @@ export function ChangeActionDialog({ action, entry, onClose, onDone }: ChangeAct
     setText('');
     setDecision('');
     setWorkOrderId('');
-    setUnitNumber(entry.scope === 'this_unit_only' ? entry.unit_number ?? '' : '');
+    setUnitNumber(entry.scope === 'this_unit_only' ? (entry.unit_number ?? '') : '');
     setLinkedId('');
     setPending(false);
   }, [open, action, entry.id, entry.scope, entry.unit_number]);
@@ -223,16 +219,24 @@ export function ChangeActionDialog({ action, entry, onClose, onDone }: ChangeAct
         {action === 'verify' && (
           <>
             <p className="border border-fd-line bg-fd-sunken px-3 py-2 text-xs text-slate-300">
-              Confirm the change was built on a real unit of this part. You cannot verify a change you recorded or
-              edited. Applies to: {PART_CHANGE_SCOPE_LABELS[entry.scope]}
+              Confirm the change was built on a real unit of this part, its component, or the laser job that cuts its
+              nest. You cannot verify a change you recorded or edited. Applies to:{' '}
+              {PART_CHANGE_SCOPE_LABELS[entry.scope]}
               {entry.scope === 'this_unit_only' && entry.unit_number ? ` (unit ${entry.unit_number})` : ''}.
             </p>
-            <FormField label="Work order" required help="A work order of this part.">
+            <FormField
+              label="Work order"
+              required
+              help="A work order of this part, of its component, or the laser job carrying its nest."
+            >
               {field => (
                 <WorkOrderForPartPicker
                   id={field.id}
                   aria-describedby={field['aria-describedby']}
                   partId={entry.part_id}
+                  extraPartIds={entry.component_part_id ? [entry.component_part_id] : undefined}
+                  extraWorkOrders={entry.nest_work_orders}
+                  noResultsLabel="No work orders for this part, its component or its nest"
                   value={workOrderId}
                   onChange={(next, workOrder) => {
                     setWorkOrderId(next);

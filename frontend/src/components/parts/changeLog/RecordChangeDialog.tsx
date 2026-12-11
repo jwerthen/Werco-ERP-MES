@@ -9,9 +9,12 @@
  * NON-OPTIMISTIC: the server snapshots the part revision and the item's find #, checks every link
  * and may refuse. Nothing is shown as saved until it answers; a refusal shows its `detail` and
  * keeps the typed values. Unsaved text is guarded by `useUnsavedChanges`.
+ *
+ * IDEMPOTENT: each open of the dialog mints one `request_key` and sends it on every submit, so a
+ * retry after a lost response returns the entry the first attempt created instead of a second one.
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, FormField, Button, LoadingButton, ComboBox, useToast } from '../../ui';
 import api from '../../../services/api';
 import type { Part } from '../../../types';
@@ -36,6 +39,13 @@ interface RecordChangeDialogProps {
 }
 
 const TITLE_MAX = 200;
+
+/** A fresh idempotency key: a UUID, or a same-charset fallback where `randomUUID` is missing. */
+export function newChangeRequestKey(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() || `change-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+  );
+}
 
 export function bomItemOptions(items: BOMItem[]) {
   return [...items]
@@ -67,10 +77,13 @@ export function RecordChangeDialog({
   const [unitNumber, setUnitNumber] = useState('');
   const [occurredOn, setOccurredOn] = useState('');
   const [pending, setPending] = useState(false);
+  // One key per open: kept across retries (a lost 201 replays as 200), replaced on the next open.
+  const requestKey = useRef<string>('');
 
   const initialItem = initialBomItemId ? String(initialBomItemId) : '';
   useEffect(() => {
     if (!open) return;
+    requestKey.current = newChangeRequestKey();
     setTitle('');
     setDescription('');
     setBomItemId(initialItem);
@@ -109,6 +122,7 @@ export function RecordChangeDialog({
     event.preventDefault();
     if (!canSubmit) return;
     setPending(true);
+    if (!requestKey.current) requestKey.current = newChangeRequestKey();
     try {
       const saved = await api.createPartChangeEntry({
         part_id: part.id,
@@ -120,11 +134,13 @@ export function RecordChangeDialog({
         unit_number: trimmedUnit || null,
         scope: isEngineering ? scope : 'all_units',
         occurred_on: isEngineering ? occurredOn || null : null,
+        request_key: requestKey.current,
       });
       markSaved();
       showToast('success', isEngineering ? `${saved.label} recorded` : `${saved.label} sent to engineering`);
       onSaved(saved);
     } catch (err: any) {
+      // The dialog stays open on every refusal (incl. the badge-only 403): the server's own words.
       showToast(
         'error',
         toDisplayString(err?.response?.data?.detail) ||

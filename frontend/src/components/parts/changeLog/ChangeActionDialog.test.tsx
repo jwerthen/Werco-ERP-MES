@@ -89,6 +89,31 @@ describe('ChangeActionDialog: verify', () => {
     expect(names.some(name => name.includes('WO-0099'))).toBe(false);
   });
 
+  it("also offers the component's work orders and the laser job carrying the nest", async () => {
+    mockApi.verifyPartChangeEntry.mockResolvedValue(makeEntry({ status: 'verified', version: 2 }));
+    renderDialog(
+      'verify',
+      makeEntry({
+        component_part_id: 8,
+        laser_nest_id: 4,
+        nest_work_orders: [{ id: 55, work_order_number: 'WO-0055', unit_number: null, status: 'complete' }],
+      })
+    );
+    const picker = screen.getByRole('combobox', { name: /work order/i });
+    await waitFor(() => expect(picker).not.toBeDisabled());
+    expect(mockApi.getWorkOrders).toHaveBeenCalledWith({ part_id: 7, all_statuses: true, limit: 200 });
+    expect(mockApi.getWorkOrders).toHaveBeenCalledWith({ part_id: 8, all_statuses: true, limit: 200 });
+    openComboBox(picker);
+    const names = comboBoxOptions(picker).map(option => option.textContent ?? '');
+    for (const number of ['WO-0031', 'WO-0032', 'WO-0099', 'WO-0055']) {
+      expect(names.filter(name => name.includes(number))).toHaveLength(1);
+    }
+    selectComboBoxOption(picker, /WO-0055/);
+    fireEvent.click(screen.getByRole('button', { name: /mark verified/i }));
+    await waitFor(() => expect(mockApi.verifyPartChangeEntry).toHaveBeenCalled());
+    expect(mockApi.verifyPartChangeEntry.mock.calls[0][1]).toMatchObject({ work_order_id: 55 });
+  });
+
   it('a this-unit-only change needs its unit # and starts from it', async () => {
     mockApi.verifyPartChangeEntry.mockResolvedValue(makeEntry({ status: 'verified', version: 2 }));
     renderDialog('verify', makeEntry({ scope: 'this_unit_only', unit_number: 'U-101' }));
@@ -135,6 +160,20 @@ describe('ChangeActionDialog: verify', () => {
     expect(onDone).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /mark verified/i })).toBeInTheDocument();
+  });
+
+  it("a badge-only session sees the server's badge-only refusal verbatim and the dialog stays open", async () => {
+    mockApi.verifyPartChangeEntry.mockRejectedValue({
+      response: { status: 403, data: { detail: 'Sign in with your PIN or password to do this.' } },
+    });
+    const { onDone, onClose } = renderDialog('verify');
+    const picker = screen.getByRole('combobox', { name: /work order/i });
+    await waitFor(() => expect(picker).not.toBeDisabled());
+    selectComboBoxOption(picker, /WO-0031/);
+    fireEvent.click(screen.getByRole('button', { name: /mark verified/i }));
+    expect(await screen.findByText('Sign in with your PIN or password to do this.')).toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 

@@ -52,6 +52,23 @@ describe('ChangeEntryDetail', () => {
     expect(history).toHaveTextContent('Slot width corrected');
   });
 
+  it('shows the component revision snapshot and a kiosk source when present', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({ component_revision: 'B', component_part_revision_id: 41, source: 'kiosk' })
+    );
+    renderDetail(makeUser());
+    await screen.findByText('Widen slot on item 7-1');
+    const subtitle = screen.getByText(/Item 7-1 · TU-1000-A-7-1 \(Rev B\)/);
+    expect(subtitle).toHaveTextContent('from the kiosk');
+  });
+
+  it('omits the component revision when none was snapshotted', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ component_revision: null }));
+    renderDetail(makeUser());
+    await screen.findByText('Widen slot on item 7-1');
+    expect(screen.getByText(/Item 7-1 · TU-1000-A-7-1/)).not.toHaveTextContent('(Rev');
+  });
+
   it('an unknown id renders an error state, not a blank modal', async () => {
     mockApi.getPartChangeEntry.mockRejectedValue({ response: { status: 404, data: { detail: 'Not found' } } });
     renderDetail(makeUser());

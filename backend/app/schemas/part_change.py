@@ -14,6 +14,9 @@ from app.schemas.base import UTCModel
 
 TEXT_MAX_LENGTH = 10000
 TITLE_MAX_LENGTH = 200
+# A create's idempotency key (mirrors app.models.part_change.REQUEST_KEY_*; the DB CHECK bounds the
+# length, this pattern the charset).
+REQUEST_KEY_PATTERN = r"^[A-Za-z0-9_-]{8,80}$"
 
 EntryKind = Literal["engineering_change", "floor_suggestion"]
 EntryScope = Literal["all_units", "this_unit_only"]
@@ -49,6 +52,16 @@ class PartChangeEntryCreate(_Links):
     kind: EntryKind
     part_id: int = Field(..., ge=1)
     description: str = Field(..., min_length=1, max_length=TEXT_MAX_LENGTH)
+    request_key: Optional[str] = Field(
+        None,
+        min_length=8,
+        max_length=80,
+        pattern=REQUEST_KEY_PATTERN,
+        description=(
+            "Optional idempotency key (8-80 of A-Z a-z 0-9 _ -). Re-sending the same key returns the entry it "
+            "created (200) instead of a second one; a key another person used is 409."
+        ),
+    )
 
 
 class PartChangeEntryUpdate(_Links):
@@ -72,7 +85,14 @@ class PartChangeImplementedRequest(_Body):
 
 class PartChangeVerifyRequest(_Body):
     expected_version: int = Field(..., ge=1)
-    work_order_id: int = Field(..., ge=1, description="A live work order for this part, on which the change was seen")
+    work_order_id: int = Field(
+        ...,
+        ge=1,
+        description=(
+            "A live, released work order on which the change was seen: one for this part, for the change's "
+            "component, or the laser work order that carries the change's nest"
+        ),
+    )
     unit_number: Optional[str] = Field(None, max_length=50, description="Must equal the work order's unit number")
     note: Optional[str] = Field(None, max_length=TEXT_MAX_LENGTH)
 
@@ -120,6 +140,9 @@ class PartChangeEntryResponse(UTCModel):
     find_number: Optional[str] = None
     component_part_id: Optional[int] = None
     component_part_number: Optional[str] = None
+    # The component's revision when the entry was recorded, and (PR 4c) the revision row it produced.
+    component_revision: Optional[str] = None
+    component_part_revision_id: Optional[int] = None
     bom_item_id: Optional[int] = None
     laser_nest_id: Optional[int] = None
     laser_nest_revision_id: Optional[int] = None
@@ -155,8 +178,21 @@ class PartChangeEntryResponse(UTCModel):
     version: int
 
 
+class PartChangeNestWorkOrder(UTCModel):
+    """A live laser work order that carries the entry's nest -- where a nest change can be verified."""
+
+    id: int
+    work_order_number: str
+    unit_number: Optional[str] = None
+    status: Optional[str] = None
+
+
 class PartChangeEntryDetail(PartChangeEntryResponse):
     events: List[PartChangeEventResponse] = Field(default_factory=list)
+    nest_work_orders: List[PartChangeNestWorkOrder] = Field(
+        default_factory=list,
+        description="The live laser work order(s) carrying the entry's nest (verify may name one); empty without a nest.",
+    )
 
 
 class PartChangeEntryList(UTCModel):

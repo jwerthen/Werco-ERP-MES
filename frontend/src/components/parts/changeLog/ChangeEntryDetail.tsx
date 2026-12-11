@@ -149,6 +149,7 @@ export function ChangeEntryDetail({ entryId, user, onClose, onChanged, onOpenDoc
                 {PART_CHANGE_KIND_LABELS[entry.kind]} · {changeItemLabel(entry)} · Rev{' '}
                 <span className="tabular-nums">{entry.part_revision}</span>
                 {entry.source === 'import' && ' · imported'}
+                {entry.source === 'kiosk' && ' · from the kiosk'}
               </p>
             </div>
             <StatusBadge status={entry.status} />

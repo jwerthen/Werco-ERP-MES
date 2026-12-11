@@ -23,7 +23,8 @@ export type PartChangeStatus = EngineeringChangeStatus | FloorSuggestionStatus;
 /** D10: a change that applies to every future unit, or only to the one unit # named. */
 export type PartChangeScope = 'all_units' | 'this_unit_only';
 
-export type PartChangeSource = 'app' | 'import';
+/** `kiosk` = recorded at a floor station (PR 5); `import` = loaded from the legacy workbook. */
+export type PartChangeSource = 'app' | 'import' | 'kiosk';
 
 export type PartChangeEventKind =
   | 'recorded'
@@ -56,6 +57,10 @@ export interface PartChangeEntry {
   find_number?: string | null;
   component_part_id?: number | null;
   component_part_number?: string | null;
+  /** Snapshot of the component part's revision when it was resolved ("0" style, never "Rev. 0"). */
+  component_revision?: string | null;
+  /** The component's `part_revisions` row at that moment, when one existed. */
+  component_part_revision_id?: number | null;
   bom_item_id?: number | null;
 
   laser_nest_id?: number | null;
@@ -118,8 +123,18 @@ export interface PartChangeEvent {
 }
 
 /** `GET /part-change-log/{id}` — the entry plus its events, oldest first. */
+/** A live laser work order carrying the entry's nest (server-computed; verify may name one). */
+export interface PartChangeNestWorkOrder {
+  id: number;
+  work_order_number: string;
+  unit_number?: string | null;
+  status?: string | null;
+}
+
 export interface PartChangeEntryDetail extends PartChangeEntry {
   events: PartChangeEvent[];
+  /** Empty when the entry has no nest. Older API builds omit it. */
+  nest_work_orders?: PartChangeNestWorkOrder[];
 }
 
 export interface PartChangeListResponse {
@@ -159,6 +174,12 @@ export interface PartChangeCreatePayload {
   eco_id?: number | null;
   scope?: PartChangeScope;
   occurred_on?: string | null;
+  /**
+   * Idempotency key (8-80 of `A-Z a-z 0-9 _ -`). Re-sending the same key returns the entry it
+   * already created (200) instead of a second one; a key someone else used is 409. Generate one per
+   * dialog open and keep it across retries.
+   */
+  request_key?: string | null;
 }
 
 export interface PartChangeRespondPayload {

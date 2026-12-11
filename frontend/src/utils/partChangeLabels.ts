@@ -102,12 +102,17 @@ export function changeEntryTitle(entry: Pick<PartChangeEntry, 'title' | 'descrip
   return firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
 }
 
-/** "Item 7-1 · ZZ-100-TEST-A-7-1" — what the entry is about, or the whole unit. */
+/**
+ * "Item 7-1 · ZZ-100-TEST-A-7-1 (Rev 0)" — what the entry is about, or the whole unit. The
+ * component's revision is the snapshot taken when the entry was recorded, shown only when present.
+ */
 export function changeItemLabel(
-  entry: Pick<PartChangeEntry, 'find_number' | 'component_part_number'>
+  entry: Pick<PartChangeEntry, 'find_number' | 'component_part_number' | 'component_revision'>
 ): string {
   if (!entry.find_number && !entry.component_part_number) return 'Whole unit';
-  return [entry.find_number ? `Item ${entry.find_number}` : '', entry.component_part_number ?? '']
-    .filter(Boolean)
-    .join(' · ');
+  const revision = entry.component_revision?.trim();
+  const component = entry.component_part_number
+    ? `${entry.component_part_number}${revision ? ` (Rev ${revision})` : ''}`
+    : '';
+  return [entry.find_number ? `Item ${entry.find_number}` : '', component].filter(Boolean).join(' · ');
 }

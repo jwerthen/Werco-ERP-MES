@@ -5561,7 +5561,7 @@ environment variable or deployment configuration change is needed.
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
-| GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, and its documents. Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
+| GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, its documents, and its part change-log events (entries whose part or component is this part; category `change_log`). Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
 | GET | `/parts/by-number/{part_number}` | Get a part by number, **including a number it used to carry**. Case-insensitive. A hit reached through a retired number sets the `X-Resolved-From-Alias` response header | Yes |
@@ -5766,30 +5766,77 @@ environment variable or deployment configuration change is needed.
 > | GET | `/parts/{part_id}/change-log` | One part's log. Filters: `revision`, `find_number`, `component_part_id`, `kind`, `status` (repeatable), `work_order_id` (recorded or verified on), `unit_number`, `open_only`, `skip`, `limit` (≤ 200). **404** for a part not in the company; a soft-deleted part is readable | Any authenticated user |
 > | GET | `/part-change-log` | Company-wide log, same filters plus `part_id` and `search` (title, description or find number; `%` and `_` match literally) | Any authenticated user |
 > | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first | Any authenticated user |
-> | POST | `/part-change-log` | Record an entry. Body `{kind, part_id, description, title?, bom_item_id?, find_number?, component_part_id?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?}`. **201** | `engineering_change`: Admin / Manager or the [Engineering grant](#users-admin). `floor_suggestion`: any person signed in to the app |
+> | POST | `/part-change-log` | Record an entry. Body `{kind, part_id, description, title?, bom_item_id?, find_number?, component_part_id?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?}`. **201**; **200** with the existing entry when `request_key` replays (below) | `engineering_change`: Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session. `floor_suggestion`: any person signed in to the app, a badge-only session included |
 > | PATCH | `/part-change-log/{entry_id}` | Edit text / links while `recorded` or `open`. Only fields sent change; `null` clears a link; an unchanged submit writes nothing. Needs `expected_version` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/respond` | Respond to a floor suggestion, optionally deciding it. Body `{expected_version, response_text, decision?}` (`under_review` / `approved` / `rejected`) | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/implemented` | Close a floor suggestion as implemented. Body `{expected_version, implemented_by_entry_id, note?}` — an engineering change on the **same part** that is not withdrawn or superseded | Admin / Manager or Engineering grant |
-> | POST | `/part-change-log/{entry_id}/verify` | Mark an engineering change production-verified on a unit. Body `{expected_version, work_order_id, unit_number?, note?}` | Supervisor / Quality / Admin / Manager, never the author or an editor (below) |
+> | POST | `/part-change-log/{entry_id}/verify` | Mark an engineering change production-verified on a unit. Body `{expected_version, work_order_id, unit_number?, note?}` | Supervisor / Quality / Admin / Manager, never the author or an editor, never a badge-only session (below) |
 > | POST | `/part-change-log/{entry_id}/withdraw` | Withdraw an engineering change. Body `{expected_version, reason}` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/supersede` | Mark an engineering change superseded. Body `{expected_version, reason, superseded_by_entry_id?}` (an engineering change on the same part, not withdrawn or superseded, and not one this entry already supersedes — **409**) | Admin / Manager or Engineering grant |
 >
 > **Lists** return `{items, total, status_counts}`, newest first. `status_counts` counts every status
 > under the other filters (ignoring `status` and `open_only`), so a status chip can show what it would
 > select. `open_only` keeps `recorded`, `needs_reconfirmation`, `open`, `under_review` and `approved`.
-> A linked document's `document_title` is returned only when the caller may open that document, so a
-> restricted title is never shown in a list. Each row carries display names (`part_number`,
+> A linked document is shown only to a caller who may open it: for anyone else the entry's
+> `document_id` and `document_title` are both `null`, and on the detail every event's
+> `changes.document_id` (a `recorded` snapshot value, or one side of an `edited` `[old, new]` pair) is
+> `null` too, so neither a restricted title nor the existence of the document is disclosed. The stored
+> rows are untouched. Each row carries display names (`part_number`,
 > `component_part_number`, `work_order_number`, `verified_work_order_number`, `eco_number`,
 > `verified_by_name`, `response_by_name`), all resolved within the active company.
 >
+> **Server-set fields.** Every entry also carries `component_revision` — a **snapshot** of the linked
+> component's `parts.revision` when the entry was recorded (null with no component), so the record
+> keeps naming the drawing revision the change was made against after the component moves on; an edit
+> that changes `component_part_id` re-snapshots it — and `component_part_revision_id`, the component's
+> append-only `part_revisions` row the change produced (a plain FK; set only by the BOM-row change verb
+> of PR 4c, so null on every entry the verbs above write, and cleared when an edit changes the
+> component). `source` is `app`, `import` (the workbook importer, PR 4d) or `kiosk` (a floor suggestion
+> raised from a kiosk screen, PR 5a; no shipped verb writes it yet, and the detail view reads it as
+> "from the kiosk"). None of these can be sent: the request bodies forbid unknown fields (**422**).
+>
+> **Idempotent create (`request_key`).** `POST /part-change-log` takes an optional `request_key`, 8–80
+> characters of `A-Z a-z 0-9 _ -` (anything else **422**; the length is also a database CHECK). Under a
+> transaction advisory lock on (company, key) the key is looked up before anything else is read: if the
+> **same author** already created an entry with it, for the **same part and kind**, with the **same
+> content**, the call answers **200** with that entry as it stands now (a later edit included) and
+> writes nothing — no second row, event or audit row. "Same content" is judged against the entry's
+> immutable `recorded` event, not its current values: `description`, `title`, `bom_item_id`,
+> `laser_nest_revision_id`, `document_id`, `work_order_id` and `eco_id` must match (after the same
+> whitespace trimming the create applied), and `find_number`, `component_part_id`, `laser_nest_id`,
+> `unit_number`, `scope` and `occurred_on`, which the server can fill in itself, must match when sent.
+> A key that belongs to someone else's entry, to the caller's entry for another part or kind, or a
+> re-send whose content differs (say the first submit committed, its response was lost, and the person
+> edited the dialog before resending) is **409** *"This request key was already used for a different
+> submission. Refresh the change log."* — never a 200 that silently drops the edit. Keys are unique per company
+> among entries that carry one (partial unique index `uq_part_change_entries_company_request_key` on
+> `(company_id, request_key) WHERE request_key IS NOT NULL`); when two requests race past the lookup,
+> the index catches the second and the route answers it the same way (200 replay for the same author
+> and content, 409 otherwise). A key never matches across companies. The create's audit row carries
+> `extra_data.request_key`. A create without a key behaves exactly as before. The part page's Record
+> dialog mints one key (a UUID) each time it opens and re-sends it on every retry, so a retry after a
+> lost **201** returns the entry already created.
+>
 > **Verify.** By role, from an explicit list (Supervisor, Quality, Admin, Manager): a superuser flag or
 > the Platform Admin role does not verify unless the account's role is on the list, and the
-> Engineering grant does not add it. Refused **403** for the entry's author and for anyone who wrote a
-> `recorded` or `edited` event on it. The work order must be a live work order of the company
-> (**404**) for the entry's part (**422**) that was released — a `draft` or `cancelled` work order is
-> **409**, since no unit was built on it; a given `unit_number` must equal the work order's unit
+> Engineering grant does not add it. Refused **403** for the entry's author, for anyone who wrote a
+> `recorded` or `edited` event on it, and for a badge-only session (below). The work order must be a
+> live work order of the company (**404**) that was released — a `draft` or `cancelled` work order is
+> **409**, since no unit was built on it — and must be one where the change can be seen (**422**
+> *"Work order … is not for this change's part."* otherwise): a work order for the entry's part, a work
+> order for the entry's **component** part, or, when the entry names a laser nest, the **laser work
+> order that carries that nest** (the work order of the nest's operation, or its package's laser child
+> work order — a part-less laser work order has no part to match). A work order that **finished before
+> the change was recorded** (`actual_end` earlier than the entry's `created_at`) is **422** *"This work
+> order finished before the change was recorded."*, since no unit on it could show the change; one
+> still open, or finished afterwards, passes. A given `unit_number` must equal the work order's unit
 > (**422**), and the work order's unit is used when none is given; a `this_unit_only` entry must be
-> verified on its own unit (**422**). Only a `recorded` change can be verified (**409**). A legacy entry
+> verified on its own unit (**422**). `GET /part-change-log/{entry_id}` carries `nest_work_orders`
+> (`[{id, work_order_number, unit_number, status}]`, the live laser work orders carrying the entry's
+> nest; `[]` without one), and the Verify dialog's picker offers the part's work orders, the
+> component's, and those, so every work order the rule accepts can be picked in the app. The nest is
+> resolved without a deleted-row filter (a historical read); after a nest-package re-import deletes
+> the nest, `laser_nest_id` is null and the entry can no longer be verified through it. Only a `recorded` change can be verified (**409**). A legacy entry
 > with no author id is verifiable, and its audit row carries `extra_data.author_unknown: true`.
 >
 > **Links.** Every id in a create or edit is checked against the active company before the first
@@ -5809,7 +5856,14 @@ environment variable or deployment configuration change is needed.
 > not withdrawn (**409**). Implemented applies to an `open`, `under_review` or `approved` suggestion.
 >
 > **Every write**: refuses any API token **403** (`API_TOKEN_PART_CHANGE`) and any non-person
-> credential (a crew-station badge or station token, **403**) before reading anything; compares
+> credential (a crew-station badge or station token, **403**) before reading anything. A **badge-only
+> session** — a person signed in with a badge / employee ID and no PIN, i.e. a session whose `amr` is
+> exactly `["badge"]` (see [Badge sign-on and the floor PIN](#badge-sign-on-and-the-floor-pin-as9100d-852))
+> — may raise a **floor suggestion** and nothing else: recording an engineering change, edit, respond,
+> implemented, verify, withdraw and supersede answer **403** *"Sign in with your PIN or password to do
+> this."* before anything else is read (owner ruling 2026-12-10). A badge + PIN session (`["badge",
+> "pin"]`), a password session, and a session from before the `amr` claim existed are not badge-only
+> and are judged on role as usual. Each write then compares
 > `expected_version` with the locked row (**409** *"This change-log entry changed. Refresh it before
 > saving again."*, also on a lost concurrent write; a database constraint a concurrent write trips on a
 > linked record is a separate **409**, *"…a linked record changed at the same time. Try again."*); writes one event and one required audit row

@@ -47,6 +47,7 @@ def local_migration(tmp_path):
             "companies",
             "users",
             "parts",
+            "part_revisions",
             "bom_items",
             "laser_nests",
             "laser_nest_revisions",
@@ -59,6 +60,7 @@ def local_migration(tmp_path):
         connection.execute(sa.text("INSERT INTO users VALUES (1), (2)"))
         connection.execute(sa.text("INSERT INTO parts VALUES (1), (2)"))
         connection.execute(sa.text("INSERT INTO work_orders VALUES (1)"))
+        connection.execute(sa.text("INSERT INTO part_revisions VALUES (1)"))
         migration = module()
         migration.op = Operations(MigrationContext.configure(connection))
         migration.upgrade()
@@ -112,9 +114,10 @@ def test_upgrade_creates_both_empty_tables_with_every_named_object(local_migrati
         (EVENTS, migration.EVENT_INDEXES, migration.EVENT_CHECKS, migration.EVENT_FKS),
     ):
         assert connection.execute(sa.text(f"SELECT count(*) FROM {table}")).scalar() == 0
-        assert {i["name"]: tuple(i["column_names"]) for i in inspector.get_indexes(table)} == {
-            name: tuple(columns) for name, columns in indexes
-        }
+        expected_indexes = {name: tuple(columns) for name, columns in indexes}
+        if table == ENTRIES:
+            expected_indexes[migration.REQUEST_KEY_INDEX] = tuple(migration.REQUEST_KEY_COLUMNS)
+        assert {i["name"]: tuple(i["column_names"]) for i in inspector.get_indexes(table)} == expected_indexes
         assert {c["name"]: " ".join(c["sqltext"].split()) for c in inspector.get_check_constraints(table)} == dict(
             checks
         )
@@ -224,7 +227,15 @@ def test_a_table_built_without_its_constraints_gets_them(tmp_path):
     engine = sa.create_engine(f'sqlite:///{tmp_path / "partial.db"}')
     migration = module()
     with engine.begin() as connection:
-        for table in ("companies", "users", "parts", "bom_items", "laser_nests", "laser_nest_revisions"):
+        for table in (
+            "companies",
+            "users",
+            "parts",
+            "part_revisions",
+            "bom_items",
+            "laser_nests",
+            "laser_nest_revisions",
+        ):
             connection.execute(sa.text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
         for table in ("documents", "work_orders", "engineering_change_orders"):
             connection.execute(sa.text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
@@ -287,6 +298,12 @@ def test_postgres_upgrade_renders_every_object_rls_revoke_and_immutability():
             assert f"REVOKE ALL ON TABLE {table} FROM {role}" in sql
             assert f"REVOKE ALL ON SEQUENCE {table}_id_seq FROM {role}" in sql
     assert "CONSTRAINT uq_part_change_entries_company_import_ref UNIQUE (company_id, import_source_ref)" in sql
+    assert (
+        "CREATE UNIQUE INDEX uq_part_change_entries_company_request_key ON part_change_entries "
+        "(company_id, request_key) WHERE request_key IS NOT NULL"
+    ) in sql
+    for column in ("component_revision VARCHAR(20)", "component_part_revision_id INTEGER", "request_key VARCHAR(80)"):
+        assert column in sql, column
     for role in ("anon", "authenticated"):
         assert f"IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}')" in sql
     for line in sql.splitlines():
@@ -351,7 +368,11 @@ def test_model_check_texts_equal_the_frozen_migration_copies():
         "ck_part_change_entries_author": part_change.AUTHOR_CHECK,
         "ck_part_change_entries_description": part_change.DESCRIPTION_CHECK,
         "ck_part_change_entries_version": part_change.VERSION_CHECK,
+        "ck_part_change_entries_request_key": part_change.REQUEST_KEY_CHECK,
     }
+    assert migration.REQUEST_KEY_INDEX == part_change.REQUEST_KEY_UNIQUE_INDEX
+    assert migration.REQUEST_KEY_PREDICATE == part_change.REQUEST_KEY_PREDICATE
+    assert part_change.SOURCES == ("app", "import", "kiosk")
     assert dict(migration.EVENT_CHECKS) == {
         "ck_part_change_events_kind": part_change.EVENT_KIND_CHECK,
         "ck_part_change_events_actor": part_change.EVENT_ACTOR_CHECK,
@@ -440,3 +461,94 @@ def test_entry_label_is_computed_never_stored():
 
     assert entry_label(7) == "CL-0007" and entry_label(12345) == "CL-12345"
     assert "label" not in PartChangeEntry.__table__.columns
+
+
+# --- request_key / component revision / kiosk (folded in before 142 was first applied) ------------
+
+
+def test_kiosk_source_and_request_key_rules_hold_in_the_database(local_migration):
+    connection, _ = local_migration
+    table = _reflect(connection, ENTRIES)
+    connection.execute(table.insert().values(**_entry(kind="floor_suggestion", status="open", source="kiosk")))
+    connection.execute(table.insert().values(**_entry(request_key="zz-key-0001")))
+    connection.execute(table.insert().values(**_entry(request_key="z" * 80)))
+    connection.execute(table.insert().values(**_entry(company_id=2, request_key="zz-key-0001")))  # per company
+    connection.execute(table.insert().values(**_entry()))  # NULL keys never collide
+    connection.execute(table.insert().values(**_entry()))
+    connection.execute(
+        table.insert().values(
+            **_entry(component_part_id=2, component_revision="C", component_part_revision_id=1, find_number="7-2")
+        )
+    )
+    for bad in (
+        _entry(request_key="zz-key-0001"),  # same company, same key
+        _entry(request_key="short7c"),  # 7 chars
+        _entry(request_key="z" * 81),
+        _entry(source="badge"),
+    ):
+        with pytest.raises(IntegrityError), connection.begin_nested():
+            connection.execute(table.insert().values(**bad))
+            pytest.fail(f"accepted an invalid row: {bad}")
+
+
+def test_the_request_key_index_is_partial_and_unique_on_sqlite(local_migration):
+    connection, migration = local_migration
+    sql = connection.execute(
+        sa.text("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = :n"), {"n": migration.REQUEST_KEY_INDEX}
+    ).scalar()
+    normalized = " ".join(sql.split())
+    assert normalized.startswith("CREATE UNIQUE INDEX uq_part_change_entries_company_request_key")
+    assert normalized.endswith("WHERE request_key IS NOT NULL")
+
+
+def test_the_model_request_key_index_compiles_with_its_postgres_predicate():
+    from sqlalchemy.dialects import postgresql, sqlite
+    from sqlalchemy.schema import CreateIndex
+
+    from app.models.part_change import REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry
+
+    (index,) = [i for i in PartChangeEntry.__table__.indexes if i.name == REQUEST_KEY_UNIQUE_INDEX]
+    for dialect in (postgresql.dialect(), sqlite.dialect()):
+        compiled = " ".join(str(CreateIndex(index).compile(dialect=dialect)).split())
+        assert compiled == (
+            "CREATE UNIQUE INDEX uq_part_change_entries_company_request_key ON part_change_entries "
+            "(company_id, request_key) WHERE request_key IS NOT NULL"
+        ), compiled
+
+
+def test_a_rerun_restores_a_missing_fk_check_and_request_key_index(tmp_path):
+    engine = sa.create_engine(f'sqlite:///{tmp_path / "guards.db"}')
+    migration = module()
+    with engine.begin() as connection:
+        for table in (
+            "companies",
+            "users",
+            "parts",
+            "part_revisions",
+            "bom_items",
+            "laser_nests",
+            "laser_nest_revisions",
+            "documents",
+            "work_orders",
+            "engineering_change_orders",
+        ):
+            connection.execute(sa.text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
+        migration.op = Operations(MigrationContext.configure(connection))
+        migration.upgrade()
+        # Each object is guarded on its own (088 style): drop three and a re-run puts back only those.
+        with migration.op.batch_alter_table(ENTRIES) as batch:
+            batch.drop_constraint("fk_part_change_entries_component_part_revision", type_="foreignkey")
+            batch.drop_constraint("ck_part_change_entries_request_key", type_="check")
+        migration.op.drop_index(migration.REQUEST_KEY_INDEX, ENTRIES)
+        assert migration.REQUEST_KEY_INDEX not in {i["name"] for i in sa.inspect(connection).get_indexes(ENTRIES)}
+        migration.upgrade()
+        inspector = sa.inspect(connection)
+        assert {"component_revision", "component_part_revision_id", "request_key"} <= {
+            c["name"] for c in inspector.get_columns(ENTRIES)
+        }
+        assert "fk_part_change_entries_component_part_revision" in {
+            fk["name"] for fk in inspector.get_foreign_keys(ENTRIES)
+        }
+        assert "ck_part_change_entries_request_key" in {c["name"] for c in inspector.get_check_constraints(ENTRIES)}
+        assert migration.REQUEST_KEY_INDEX in {i["name"] for i in inspector.get_indexes(ENTRIES)}
+    engine.dispose()

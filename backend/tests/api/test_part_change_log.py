@@ -444,6 +444,41 @@ class TestRestrictedDocument:
             assert response.status_code == 200, response.text
             assert "ZZ secret drawing" not in response.text
 
+    def test_a_restricted_document_id_is_withheld_from_the_entry_and_its_events(self, client, db_session, people):
+        part = _part(db_session)
+        hidden = _document(db_session, access_level="restricted", title="ZZ secret drawing")
+        shown = _document(db_session, title="ZZ open drawing")
+        body = _recorded(client, people, part, document_id=hidden.id)
+        edited = client.patch(
+            f"{LOG}/{body['id']}", headers=_h(people, "admin"), json={"expected_version": 1, "document_id": shown.id}
+        )
+        assert edited.status_code == 200, edited.text
+        # Point it back at the hidden document so both the entry and an edit pair name it.
+        edited = client.patch(
+            f"{LOG}/{body['id']}", headers=_h(people, "admin"), json={"expected_version": 2, "document_id": hidden.id}
+        )
+        assert edited.status_code == 200, edited.text
+
+        admin = client.get(f"{LOG}/{body['id']}", headers=_h(people, "admin")).json()
+        assert admin["document_id"] == hidden.id
+        assert [e["changes"].get("document_id") for e in admin["events"]] == [
+            hidden.id,
+            [hidden.id, shown.id],
+            [shown.id, hidden.id],
+        ]
+
+        operator = client.get(f"{LOG}/{body['id']}", headers=_h(people, "operator")).json()
+        assert (operator["document_id"], operator["document_title"]) == (None, None)
+        assert [e["changes"].get("document_id") for e in operator["events"]] == [
+            None,
+            [None, shown.id],
+            [shown.id, None],
+        ]
+        listed = client.get(f"{LOG}?part_id={part.id}", headers=_h(people, "operator")).json()["items"]
+        assert [row["document_id"] for row in listed] == [None]
+        part_log = client.get(f"{API}/parts/{part.id}/change-log", headers=_h(people, "operator")).json()["items"]
+        assert [row["document_id"] for row in part_log] == [None]
+
     def test_an_operator_cannot_link_a_restricted_document(self, client, db_session, people):
         part = _part(db_session)
         document = _document(db_session, access_level="restricted")

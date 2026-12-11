@@ -18,6 +18,11 @@ tables, written only by ``services/part_change_service.py``:
    ``fk_part_change_entries_laser_nest`` (a nest-package re-import physically deletes nests).
    ``uq_part_change_entries_company_import_ref`` (company_id, import_source_ref) makes a workbook
    re-import write nothing; NULLs are distinct, so app-created rows never collide.
+   ``uq_part_change_entries_company_request_key`` is a PARTIAL unique index on
+   (company_id, request_key) WHERE request_key IS NOT NULL -- a create's idempotency key (a re-tap
+   writes nothing) -- with ``ck_part_change_entries_request_key`` bounding its length to 8-80.
+   ``component_revision`` snapshots the component's revision; ``component_part_revision_id`` is a
+   plain named FK to the append-only ``part_revisions`` (``fk_part_change_entries_component_part_revision``).
 2. ``part_change_events`` -- append-only, the ``part_revisions`` posture (``139``): on PostgreSQL
    ``part_change_events_refuse_mutation()`` and two triggers --
    ``trg_part_change_events_no_update_delete`` (BEFORE UPDATE OR DELETE, FOR EACH ROW) and
@@ -54,7 +59,7 @@ tables, and a re-upgrade is a guarded no-op that keeps everything.
 Locking / operations note
 -------------------------
 Two new, empty tables. The FKs take SHARE ROW EXCLUSIVE on their referenced tables (``parts``,
-``bom_items``, ``laser_nests``, ``laser_nest_revisions``, ``documents``, ``work_orders``,
+``bom_items``, ``laser_nests``, ``laser_nest_revisions``, ``part_revisions``, ``documents``, ``work_orders``,
 ``engineering_change_orders``, ``users``) for the instant of the CREATE; nothing is scanned.
 ``SET LOCAL lock_timeout = '5s'`` is taken around the DDL and handed back afterwards (precedent
 ``114``-``139``). Apply BEFORE (or with) the release that ships it.
@@ -87,7 +92,7 @@ ENTRY_CHECKS: Tuple[Tuple[str, str], ...] = (
         "'approved', 'rejected', 'implemented'))",
     ),
     ("ck_part_change_entries_scope", "scope IN ('all_units', 'this_unit_only')"),
-    ("ck_part_change_entries_source", "source IN ('app', 'import')"),
+    ("ck_part_change_entries_source", "source IN ('app', 'import', 'kiosk')"),
     ("ck_part_change_entries_implemented", "status <> 'implemented' OR implemented_by_entry_id IS NOT NULL"),
     ("ck_part_change_entries_unit_scope", "scope <> 'this_unit_only' OR unit_number IS NOT NULL"),
     (
@@ -98,6 +103,7 @@ ENTRY_CHECKS: Tuple[Tuple[str, str], ...] = (
     ("ck_part_change_entries_author", "author_id IS NOT NULL OR legacy_initials IS NOT NULL"),
     ("ck_part_change_entries_description", "length(trim(description)) > 0"),
     ("ck_part_change_entries_version", "version >= 1"),
+    ("ck_part_change_entries_request_key", "request_key IS NULL OR length(request_key) BETWEEN 8 AND 80"),
 )
 EVENT_CHECKS: Tuple[Tuple[str, str], ...] = (
     (
@@ -110,10 +116,16 @@ EVENT_CHECKS: Tuple[Tuple[str, str], ...] = (
 
 UNIQUE_IMPORT_REF = "uq_part_change_entries_company_import_ref"
 
+# Partial unique index on the create's idempotency key (frozen copy of the model's predicate).
+REQUEST_KEY_INDEX = "uq_part_change_entries_company_request_key"
+REQUEST_KEY_COLUMNS = ["company_id", "request_key"]
+REQUEST_KEY_PREDICATE = "request_key IS NOT NULL"
+
 # (name, local column, referred table, ondelete)
 ENTRY_FKS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("fk_part_change_entries_part", "part_id", "parts", None),
     ("fk_part_change_entries_component_part", "component_part_id", "parts", None),
+    ("fk_part_change_entries_component_part_revision", "component_part_revision_id", "part_revisions", None),
     ("fk_part_change_entries_bom_item", "bom_item_id", "bom_items", "SET NULL"),
     ("fk_part_change_entries_laser_nest", "laser_nest_id", "laser_nests", "SET NULL"),
     ("fk_part_change_entries_laser_nest_revision", "laser_nest_revision_id", "laser_nest_revisions", None),
@@ -226,6 +238,8 @@ def _create_entries_table() -> None:
         sa.Column("description", sa.Text(), nullable=False),
         sa.Column("find_number", sa.String(length=20), nullable=True),
         _entry_fk_column("component_part_id"),
+        sa.Column("component_revision", sa.String(length=20), nullable=True),
+        _entry_fk_column("component_part_revision_id"),
         _entry_fk_column("bom_item_id"),
         _entry_fk_column("laser_nest_id"),
         _entry_fk_column("laser_nest_revision_id"),
@@ -249,6 +263,7 @@ def _create_entries_table() -> None:
         sa.Column("response_on", sa.Date(), nullable=True),
         sa.Column("source", sa.String(length=20), nullable=False),
         sa.Column("import_source_ref", sa.String(length=200), nullable=True),
+        sa.Column("request_key", sa.String(length=80), nullable=True),
         _entry_fk_column("created_by"),
         sa.Column("created_at", sa.DateTime(), nullable=False),
         _entry_fk_column("updated_by"),
@@ -285,6 +300,18 @@ def _create_events_table() -> None:
     )
 
 
+def _ensure_request_key_index() -> None:
+    if _offline() or not _has_index(ENTRIES, REQUEST_KEY_INDEX):
+        op.create_index(
+            REQUEST_KEY_INDEX,
+            ENTRIES,
+            REQUEST_KEY_COLUMNS,
+            unique=True,
+            postgresql_where=sa.text(REQUEST_KEY_PREDICATE),
+            sqlite_where=sa.text(REQUEST_KEY_PREDICATE),
+        )
+
+
 def _ensure_indexes(table: str, indexes) -> None:
     for name, columns in indexes:
         if _offline() or not _has_index(table, name):
@@ -292,7 +319,7 @@ def _ensure_indexes(table: str, indexes) -> None:
 
 
 def _ensure_constraints(table: str, checks, fks, unique: Optional[Tuple[str, List[str]]] = None) -> None:
-    """Add any CHECK / FK / unique missing from a table an earlier draft (or hand) built without it.
+    """Add any CHECK / FK / unique missing from an existing table (each guarded on its own, ``088`` style).
 
     Online only: offline the CREATE TABLE above rendered every constraint inline.
     """
@@ -351,6 +378,7 @@ def upgrade() -> None:
         _create_entries_table()
         _ensure_constraints(ENTRIES, ENTRY_CHECKS, ENTRY_FKS, (UNIQUE_IMPORT_REF, ["company_id", "import_source_ref"]))
         _ensure_indexes(ENTRIES, ENTRY_INDEXES)
+        _ensure_request_key_index()
         _create_events_table()
         _ensure_constraints(EVENTS, EVENT_CHECKS, EVENT_FKS)
         _ensure_indexes(EVENTS, EVENT_INDEXES)

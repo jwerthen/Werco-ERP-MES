@@ -36,6 +36,14 @@ part_change_entries
   write nothing (PR 4d). A plain composite UNIQUE: NULLs are distinct on both Postgres and SQLite,
   so app-created rows (NULL ref) never collide -- the same effect as a partial unique, with no
   partial-index predicate to keep in lock-step.
+* ``request_key`` is a create's idempotency key (8-80 chars, ``[A-Za-z0-9_-]``):
+  ``uq_part_change_entries_company_request_key`` is a PARTIAL unique index on
+  ``(company_id, request_key) WHERE request_key IS NOT NULL`` (``postgresql_where`` and
+  ``sqlite_where``, mirrored in the migration), so a re-tap writes nothing and keys match nothing
+  across companies. The length is a CHECK; the charset is validated by the request schema.
+* ``component_revision`` snapshots the component's revision at record time;
+  ``component_part_revision_id`` (plain FK to the append-only ``part_revisions``) names the
+  revision row a BOM-row bump produced (PR 4c). Neither is ever sent by a client.
 * The label is ``CL-{id:04d}`` (:func:`entry_label`), computed, never stored -- the continuous
   improvement ``CI-`` pattern; no allocator.
 * ``version`` is the mapper's ``version_id_col``: a stale concurrent write raises
@@ -69,6 +77,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    text,
 )
 
 from app.db.database import Base
@@ -122,7 +131,17 @@ SCOPES = (SCOPE_ALL_UNITS, SCOPE_THIS_UNIT_ONLY)
 
 SOURCE_APP = "app"
 SOURCE_IMPORT = "import"
-SOURCES = (SOURCE_APP, SOURCE_IMPORT)
+# A floor suggestion raised from a kiosk screen (PR 5a).
+SOURCE_KIOSK = "kiosk"
+SOURCES = (SOURCE_APP, SOURCE_IMPORT, SOURCE_KIOSK)
+
+# A client-chosen idempotency key on a create (``POST /part-change-log``, PR 4c's BOM-row verb, the
+# kiosk suggest of PR 5a): 8-80 characters of ``[A-Za-z0-9_-]`` (the charset is the schema's job; the
+# length is a portable CHECK). Unique per company among the rows that carry one.
+REQUEST_KEY_MIN_LENGTH = 8
+REQUEST_KEY_MAX_LENGTH = 80
+REQUEST_KEY_UNIQUE_INDEX = "uq_part_change_entries_company_request_key"
+REQUEST_KEY_PREDICATE = "request_key IS NOT NULL"
 
 EVENT_RECORDED = "recorded"
 EVENT_EDITED = "edited"
@@ -164,6 +183,9 @@ VERIFIED_CHECK = (
 AUTHOR_CHECK = "author_id IS NOT NULL OR legacy_initials IS NOT NULL"
 DESCRIPTION_CHECK = "length(trim(description)) > 0"
 VERSION_CHECK = "version >= 1"
+REQUEST_KEY_CHECK = (
+    f"request_key IS NULL OR length(request_key) BETWEEN {REQUEST_KEY_MIN_LENGTH} AND {REQUEST_KEY_MAX_LENGTH}"
+)
 EVENT_KIND_CHECK = f"kind IN ({_in(EVENT_KINDS)})"
 EVENT_ACTOR_CHECK = "actor_id IS NOT NULL OR legacy_initials IS NOT NULL"
 
@@ -192,11 +214,21 @@ class PartChangeEntry(Base, TenantMixin):
         CheckConstraint(AUTHOR_CHECK, name="ck_part_change_entries_author"),
         CheckConstraint(DESCRIPTION_CHECK, name="ck_part_change_entries_description"),
         CheckConstraint(VERSION_CHECK, name="ck_part_change_entries_version"),
+        CheckConstraint(REQUEST_KEY_CHECK, name="ck_part_change_entries_request_key"),
         UniqueConstraint("company_id", "import_source_ref", name="uq_part_change_entries_company_import_ref"),
         Index("ix_part_change_entries_company_part_rev", "company_id", "part_id", "part_revision", "created_at", "id"),
         Index("ix_part_change_entries_company_status", "company_id", "status"),
         Index("ix_part_change_entries_company_work_order", "company_id", "work_order_id"),
         Index("ix_part_change_entries_company_document", "company_id", "document_id"),
+        # Partial: only rows that carry a key collide (mirrored in migration 142).
+        Index(
+            REQUEST_KEY_UNIQUE_INDEX,
+            "company_id",
+            "request_key",
+            unique=True,
+            postgresql_where=text(REQUEST_KEY_PREDICATE),
+            sqlite_where=text(REQUEST_KEY_PREDICATE),
+        ),
     )
 
     id = Column(Integer, primary_key=True)
@@ -212,6 +244,17 @@ class PartChangeEntry(Base, TenantMixin):
     find_number = Column(String(20), nullable=True)
     component_part_id = Column(
         Integer, ForeignKey("parts.id", name="fk_part_change_entries_component_part"), nullable=True
+    )
+    # Snapshot of the COMPONENT's parts.revision when the entry was recorded (set whenever a
+    # component is resolved, a revision bump or not), so the record keeps naming the drawing
+    # revision the change was made against after the component moves on.
+    component_revision = Column(String(20), nullable=True)
+    # The component's part_revisions row the change produced (PR 4c's BOM-row bump). part_revisions
+    # is append-only and never deleted, so a plain FK. 4a's verbs leave it NULL.
+    component_part_revision_id = Column(
+        Integer,
+        ForeignKey("part_revisions.id", name="fk_part_change_entries_component_part_revision"),
+        nullable=True,
     )
     # The ONE SET NULL on a record FK here: BOM lines are physically deleted and copied with new
     # ids, so this is a convenience link; find_number above keeps the meaning.
@@ -272,6 +315,8 @@ class PartChangeEntry(Base, TenantMixin):
     # Import provenance (PR 4d).
     source = Column(String(20), nullable=False, default=SOURCE_APP)
     import_source_ref = Column(String(200), nullable=True)
+    # The create's idempotency key (see REQUEST_KEY_*): a replay by the same author returns this row.
+    request_key = Column(String(REQUEST_KEY_MAX_LENGTH), nullable=True)
 
     created_by = Column(Integer, ForeignKey("users.id", name="fk_part_change_entries_created_by"), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

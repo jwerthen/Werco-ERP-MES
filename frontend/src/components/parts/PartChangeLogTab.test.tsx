@@ -82,6 +82,17 @@ describe('PartChangeLogTab', () => {
     expect(onOpenEntry).toHaveBeenCalledWith(11);
   });
 
+  it('the item column shows the component revision snapshot when the server sent one', async () => {
+    mockApi.getPartChangeLog.mockResolvedValue({
+      items: [makeEntry({ component_revision: 'B', component_part_revision_id: 41 }), makeSuggestion()],
+      total: 2,
+      status_counts: { recorded: 1, open: 1 },
+    });
+    renderTab();
+    expect((await screen.findAllByText('Item 7-1 · TU-1000-A-7-1 (Rev B)')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Item 7-2 · TU-1000-A-7-2').length).toBeGreaterThan(0);
+  });
+
   it('revision / kind / status filters go to the server and into the URL', async () => {
     renderTab();
     await screen.findByText('Widen slot on item 7-1');
