@@ -61,7 +61,7 @@ SELECT.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import and_, or_
@@ -78,7 +78,7 @@ from app.models.part_change import (
 )
 from app.models.work_order import WorkOrder, WorkOrderOperation
 from app.services.laser_nest_service import active_laser_nest
-from app.services.part_change_service import _same_unit
+from app.services.part_change_service import same_unit
 
 # Which viewer tab the badge belongs on.
 TARGET_DRAWING = "drawing"
@@ -90,6 +90,10 @@ class FloorChangeFlag:
     """One unverified engineering change, as an operator's screen may show it. No description."""
 
     entry_id: int
+    # The part whose log holds the entry (the parent assembly for a component change). Lets the
+    # office link open the entry on the right part, and gives the export-control redactor the
+    # entry's own ``part_id`` link, not only the component's number.
+    part_id: int
     label: str
     title: Optional[str]
     scope: str
@@ -103,6 +107,7 @@ class FloorChangeFlag:
     def as_payload(self) -> dict:
         return {
             "entry_id": self.entry_id,
+            "part_id": self.part_id,
             "label": self.label,
             "title": self.title,
             "scope": self.scope,
@@ -117,6 +122,18 @@ class FloorChangeFlag:
 def flags_payload(flags: Optional[Sequence[FloorChangeFlag]]) -> List[dict]:
     """The ``engineering_changes`` list a floor payload carries; ``[]`` when nothing is unverified."""
     return [flag.as_payload() for flag in flags or ()]
+
+
+def _naive_utc(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo is not None else value
+
+
+def _finished_before(actual_end: Optional[datetime], created_at: Optional[datetime]) -> bool:
+    """``actual_end < created_at``, both read as UTC. The columns are naive UTC, but this runs on every
+    floor poll, so a tz-aware value in a live session must not turn the read into a 500."""
+    if actual_end is None or created_at is None:
+        return False
+    return _naive_utc(actual_end) < _naive_utc(created_at)
 
 
 def _is_nest_entry(entry: PartChangeEntry) -> bool:
@@ -137,9 +154,9 @@ def flag_target(
     """
     if entry.kind != KIND_ENGINEERING_CHANGE or entry.status != STATUS_RECORDED:
         return None
-    if entry.scope == SCOPE_THIS_UNIT_ONLY and not _same_unit(entry.unit_number, work_order.unit_number):
+    if entry.scope == SCOPE_THIS_UNIT_ONLY and not same_unit(entry.unit_number, work_order.unit_number):
         return None
-    if work_order.actual_end is not None and entry.created_at is not None and work_order.actual_end < entry.created_at:
+    if _finished_before(work_order.actual_end, entry.created_at):
         return None
     if _is_nest_entry(entry):
         return TARGET_NEST if nest_id is not None and entry.laser_nest_id == nest_id else None
@@ -193,6 +210,7 @@ def _flag(candidate: _Candidate, target: str) -> FloorChangeFlag:
     entry, component_part_number = candidate
     return FloorChangeFlag(
         entry_id=entry.id,
+        part_id=entry.part_id,
         label=entry_label(entry.id),
         title=entry.title,
         scope=entry.scope,

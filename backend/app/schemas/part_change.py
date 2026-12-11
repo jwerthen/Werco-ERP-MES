@@ -279,6 +279,8 @@ class PartChangeFloorFlag(UTCModel):
     title only -- never the description (owner Q4)."""
 
     entry_id: int
+    # The part whose log holds the entry (the parent assembly for a component change).
+    part_id: int
     label: str
     title: Optional[str] = None
     scope: str

@@ -26,7 +26,7 @@ Every name is synthetic (ZZ-*-TEST-*, TU-1000-A / TU-1001-A).
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Set, Tuple
 
 import pytest
@@ -491,6 +491,16 @@ class TestFlagTargetRule:
         at = entry.created_at
         assert view.flag_target(entry, _transient_job(actual_end=at), component_part_id=None, nest_id=None) == "drawing"
 
+    def test_a_tz_aware_finish_compares_as_utc_and_never_raises(self):
+        """Naive UTC columns, but the poll must not 500 if a tz-aware value is in a live session."""
+        entry = _transient_entry()  # created 2026-12-10 12:00 naive UTC
+        before = datetime(2026, 12, 10, 6, 0, tzinfo=timezone(timedelta(hours=-6)))  # 12:00 UTC: not before
+        earlier = datetime(2026, 12, 10, 5, 59, tzinfo=timezone(timedelta(hours=-6)))  # 11:59 UTC
+        assert view.flag_target(entry, _transient_job(actual_end=before), component_part_id=None, nest_id=None) == (
+            "drawing"
+        )
+        assert view.flag_target(entry, _transient_job(actual_end=earlier), component_part_id=None, nest_id=None) is None
+
     @pytest.mark.parametrize(
         "kind, status_",
         [
@@ -509,6 +519,7 @@ class TestFlagTargetRule:
         def flag(entry_id: int, target: str) -> view.FloorChangeFlag:
             return view.FloorChangeFlag(
                 entry_id=entry_id,
+                part_id=7,
                 label=f"CL-{entry_id:04d}",
                 title="T",
                 scope="all_units",

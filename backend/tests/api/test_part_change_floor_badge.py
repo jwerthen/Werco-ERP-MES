@@ -425,6 +425,7 @@ class TestFloorPayloads:
         expected = [
             {
                 "entry_id": entry.id,
+                "part_id": entry.part_id,
                 "label": f"CL-{entry.id:04d}",
                 "title": "Trim item 7-2",
                 "scope": "all_units",

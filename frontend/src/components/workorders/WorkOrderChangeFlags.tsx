@@ -27,12 +27,25 @@ interface WorkOrderChangeFlagsProps {
     work_order_number: string;
     unit_number?: string | null;
     part_id: number | null;
+    status?: string | null;
     engineering_changes?: FloorChangeFlag[] | null;
-    operations?: Array<{ id: number; engineering_changes?: FloorChangeFlag[] | null }> | null;
   };
   user: User | null | undefined;
   /** After a verification (or a stale flag), so the page re-reads its flags. */
   onChanged: () => void;
+}
+
+/** Work-order statuses the verify verb refuses whatever the change (409): no unit was built. */
+const UNBUILT_STATUSES = new Set(['draft', 'cancelled']);
+
+/**
+ * Why this work order cannot carry a verification, or null. Mirrors the server's
+ * `unbuilt_work_order_detail` text, which still decides (the verb answers 409).
+ */
+export function verifyBlockedReason(workOrder: { work_order_number: string; status?: string | null }): string | null {
+  const status = (workOrder.status ?? '').toLowerCase();
+  if (!UNBUILT_STATUSES.has(status)) return null;
+  return `Work order ${workOrder.work_order_number} is ${status}: a change is verified on a unit from a released job.`;
 }
 
 /**
@@ -45,12 +58,10 @@ interface WorkOrderChangeFlagsProps {
  */
 export function WorkOrderChangeFlags({ workOrder, user, onChanged }: WorkOrderChangeFlagsProps) {
   const [verifyEntryId, setVerifyEntryId] = useState<number | null>(null);
-  const flags = mergeChangeFlags(
-    workOrder.engineering_changes,
-    ...(workOrder.operations ?? []).map(op => op.engineering_changes)
-  );
+  const flags = mergeChangeFlags(workOrder.engineering_changes);
   if (flags.length === 0) return null;
-  const canVerify = canVerifyPartChange(user);
+  const blockedReason = verifyBlockedReason(workOrder);
+  const canVerify = canVerifyPartChange(user) && blockedReason === null;
 
   return (
     <section
@@ -65,42 +76,51 @@ export function WorkOrderChangeFlags({ workOrder, user, onChanged }: WorkOrderCh
           {flags.length === 1 ? '1 unverified change' : `${flags.length} unverified changes`} on this unit
         </span>
       </p>
+      {blockedReason && canVerifyPartChange(user) && (
+        <p data-testid="wo-change-verify-blocked" className="mt-1 text-xs text-slate-400">
+          {blockedReason}
+        </p>
+      )}
       <ul className="mt-1.5 divide-y divide-fd-line">
-        {flags.map(flag => (
-          <li key={flag.entry_id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm">
-            {workOrder.part_id != null ? (
-              <Link
-                to={`/parts/${workOrder.part_id}?tab=changes&entry=${flag.entry_id}`}
-                className="font-mono font-semibold tabular-nums text-fd-link hover:underline"
-              >
-                {flag.label}
-              </Link>
-            ) : (
-              <span className="font-mono font-semibold tabular-nums text-white">{flag.label}</span>
-            )}
-            <span className="min-w-0 flex-1 truncate text-slate-200">{flag.title || 'Untitled change'}</span>
-            {(flag.find_number || flag.component_part_number) && (
-              <span className="font-mono text-xs text-slate-400">
-                {[
-                  flag.find_number ? `Item ${flag.find_number}` : null,
-                  flag.component_part_number ? `Component ${flag.component_part_number}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            )}
-            {canVerify && (
-              <Button
-                size="sm"
-                variant="secondary"
-                aria-label={`Verify ${flag.label} on this work order`}
-                onClick={() => setVerifyEntryId(flag.entry_id)}
-              >
-                Verify on this WO
-              </Button>
-            )}
-          </li>
-        ))}
+        {flags.map(flag => {
+          // The entry lives on its own part's log (the parent assembly for a component change).
+          const entryPartId = flag.part_id ?? workOrder.part_id;
+          return (
+            <li key={flag.entry_id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm">
+              {entryPartId != null ? (
+                <Link
+                  to={`/parts/${entryPartId}?tab=changes&entry=${flag.entry_id}`}
+                  className="font-mono font-semibold tabular-nums text-fd-link hover:underline"
+                >
+                  {flag.label}
+                </Link>
+              ) : (
+                <span className="font-mono font-semibold tabular-nums text-white">{flag.label}</span>
+              )}
+              <span className="min-w-0 flex-1 truncate text-slate-200">{flag.title || 'Untitled change'}</span>
+              {(flag.find_number || flag.component_part_number) && (
+                <span className="font-mono text-xs text-slate-400">
+                  {[
+                    flag.find_number ? `Item ${flag.find_number}` : null,
+                    flag.component_part_number ? `Component ${flag.component_part_number}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+              {canVerify && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  aria-label={`Verify ${flag.label} on this work order`}
+                  onClick={() => setVerifyEntryId(flag.entry_id)}
+                >
+                  Verify on this WO
+                </Button>
+              )}
+            </li>
+          );
+        })}
       </ul>
       <VerifyChangeOnWorkOrderDialog
         entryId={verifyEntryId}

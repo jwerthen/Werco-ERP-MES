@@ -286,7 +286,7 @@ def _require_status(entry: PartChangeEntry, allowed: Iterable[str], verb: str) -
         )
 
 
-def _same_unit(left: Optional[str], right: Optional[str]) -> bool:
+def same_unit(left: Optional[str], right: Optional[str]) -> bool:
     return (left or "").strip().casefold() == (right or "").strip().casefold()
 
 
@@ -520,7 +520,7 @@ def _resolve_links(
             if wo_unit is not None:
                 if merged.get("unit_number") is None:
                     put("unit_number", wo_unit)
-                elif not _same_unit(merged.get("unit_number"), wo_unit):
+                elif not same_unit(merged.get("unit_number"), wo_unit):
                     raise HTTPException(
                         status_code=422, detail=f"unit_number does not match work order {work_order.work_order_number}"
                     )
@@ -1524,12 +1524,12 @@ def verify(
         raise HTTPException(status_code=422, detail=FINISHED_BEFORE_DETAIL)
     wo_unit = _clean(work_order.unit_number)
     unit = _clean(payload.unit_number)
-    if unit is not None and not _same_unit(unit, wo_unit):
+    if unit is not None and not same_unit(unit, wo_unit):
         raise HTTPException(
             status_code=422, detail=f"unit_number does not match work order {work_order.work_order_number}'s unit."
         )
     unit = unit if unit is not None else wo_unit
-    if entry.scope == SCOPE_THIS_UNIT_ONLY and not _same_unit(unit, entry.unit_number):
+    if entry.scope == SCOPE_THIS_UNIT_ONLY and not same_unit(unit, entry.unit_number):
         raise HTTPException(
             status_code=422, detail=f"This change applies only to unit {entry.unit_number}; verify it on that unit."
         )

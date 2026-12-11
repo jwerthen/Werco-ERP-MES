@@ -270,6 +270,8 @@ export interface PartChangeFromBomPayload {
  */
 export interface FloorChangeFlag {
   entry_id: number;
+  /** The part whose log holds the entry — the parent assembly for a component change. */
+  part_id?: number | null;
   /** `CL-0001`. */
   label: string;
   title?: string | null;

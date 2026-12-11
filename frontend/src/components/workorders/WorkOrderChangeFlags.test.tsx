@@ -33,8 +33,8 @@ const WORK_ORDER = {
   work_order_number: 'WO-ZZ-0031',
   unit_number: 'TU-1001-A',
   part_id: 7,
+  status: 'in_progress',
   engineering_changes: [FLAG],
-  operations: [],
 };
 
 const renderFlags = (user: User, workOrder: Parameters<typeof WorkOrderChangeFlags>[0]['workOrder'] = WORK_ORDER) => {
@@ -70,16 +70,34 @@ describe('WorkOrderChangeFlags', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('shows label + title, links the entry, and dedupes WO- and operation-level flags', () => {
+  it('shows label + title and links the entry on its own part (the assembly for a component change)', () => {
     renderFlags(makeUser({ role: 'operator' }), {
       ...WORK_ORDER,
-      operations: [{ id: 1, engineering_changes: [FLAG, { entry_id: 12, label: 'CL-0012', title: 'Nest re-cut' }] }],
+      engineering_changes: [FLAG, { entry_id: 12, part_id: 40, label: 'CL-0012', title: 'Nest re-cut' }],
     });
     const panel = screen.getByTestId('wo-change-flags');
     expect(panel).toHaveTextContent('2 unverified changes on this unit');
     expect(screen.getByRole('link', { name: 'CL-0011' })).toHaveAttribute('href', '/parts/7?tab=changes&entry=11');
+    expect(screen.getByRole('link', { name: 'CL-0012' })).toHaveAttribute('href', '/parts/40?tab=changes&entry=12');
     expect(panel).toHaveTextContent('Widen slot on item 7-1');
     expect(panel).toHaveTextContent('Item 7-1');
+  });
+
+  it("links a part-less laser job's flag through the entry's own part", () => {
+    renderFlags(makeUser({ role: 'operator' }), {
+      ...WORK_ORDER,
+      part_id: null,
+      engineering_changes: [{ ...FLAG, part_id: 40 }],
+    });
+    expect(screen.getByRole('link', { name: 'CL-0011' })).toHaveAttribute('href', '/parts/40?tab=changes&entry=11');
+  });
+
+  it.each(['draft', 'cancelled'])('offers no verify on a %s work order and says why', status => {
+    renderFlags(makeUser({ id: 9, role: 'quality' }), { ...WORK_ORDER, status });
+    expect(screen.queryByRole('button', { name: /verify/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('wo-change-verify-blocked')).toHaveTextContent(
+      `Work order WO-ZZ-0031 is ${status}: a change is verified on a unit from a released job.`
+    );
   });
 
   it('offers no verify to a role outside the verify roles', () => {

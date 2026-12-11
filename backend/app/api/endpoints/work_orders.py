@@ -34,7 +34,12 @@ from app.api.deps import get_audit_service, get_current_company_id, get_current_
 from app.api.endpoints.bom import tenant_parts_by_id
 from app.api.endpoints.user_workspaces import require_workspace_access
 from app.core.cache import invalidate_work_centers_cache
-from app.core.credentials import API_TOKEN_ROUTING_CHANGE, is_api_token_credential, is_narrowed_api_token
+from app.core.credentials import (
+    API_TOKEN_ROUTING_CHANGE,
+    is_ai_external_credential,
+    is_api_token_credential,
+    is_narrowed_api_token,
+)
 from app.core.observability import report_absorbed_exception
 from app.core.realtime import safe_broadcast
 from app.core.time_utils import to_utc_iso
@@ -4490,15 +4495,26 @@ def get_work_order(
     _reconcile_and_commit(db, [work_order], current_user, company_id)
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
-    # Unit Change Log PR 5b: the office "changed -- verify" chip. One tenant-scoped read, pure.
-    work_order.engineering_changes = [
-        flag.as_payload()
-        for flag in work_order_change_flags(
-            db, company_id=company_id, work_order=work_order, operations=list(work_order.operations)
-        )
-    ]
+    work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, current_user)
 
     return work_order
+
+
+def _engineering_changes_payload(
+    db: Session, company_id: int, work_order: WorkOrder, viewer: User
+) -> Optional[List[Dict[str, Any]]]:
+    """Unit Change Log PR 5b: the office "changed -- verify" chip. One tenant-scoped read, pure.
+
+    ``None`` (not computed) for an AI-external API token: a flag's ``title`` is change-log free text
+    about a drawing, the part change log itself is refused to that token, and a change recorded on a
+    controlled parent assembly can flag a component's job whose own links all clear.
+    """
+    if is_ai_external_credential(viewer):
+        return None
+    flags = work_order_change_flags(
+        db, company_id=company_id, work_order=work_order, operations=list(work_order.operations)
+    )
+    return [flag.as_payload() for flag in flags]
 
 
 def _work_order_read_query(db: Session):
@@ -4553,13 +4569,7 @@ def get_work_order_by_number(
     _normalize_work_order_header(work_order)
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
-    # Unit Change Log PR 5b: the office "changed -- verify" chip. One tenant-scoped read, pure.
-    work_order.engineering_changes = [
-        flag.as_payload()
-        for flag in work_order_change_flags(
-            db, company_id=company_id, work_order=work_order, operations=list(work_order.operations)
-        )
-    ]
+    work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, current_user)
     return work_order
 
 

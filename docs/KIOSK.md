@@ -1340,6 +1340,48 @@ expired — rescan to view" **inline**. The crew job card's inline nest preview 
 info-only now (no embedded PDF fetch pre-badge), so a nest preview can never 401 its way toward
 `/login`. Every viewer failure renders inline with a retry — the component never navigates.
 
+## Changed — verify (Unit Change Log PR 5b)
+
+When engineering records a change to a part, component or laser nest (the part's **Change Log**
+tab) and nobody has yet confirmed it on a real unit, every job that builds what it changed carries
+a cyan **CHANGED — VERIFY** chip, so the operator knows the drawing or program moved before building
+the next unit. The rules for which jobs are flagged are the server's (see
+[docs/API.md](API.md) → Parts → "Changed — verify"); the kiosk only displays them, and the chip
+gates nothing — the job stays startable.
+
+**Where it shows.**
+
+- **Single-operator kiosk** — the queue card and the held card (the chip, with `×N` when more than
+  one change is open), the **CLOCK IN?** confirm card (read it before clocking in), and the
+  running-job panel, which lists each change as
+  `CL-0001 · <title>` with its item (find) number and component when known.
+- **Crew station** — the board card, the held card and the job screen, the same way.
+- **Drawing / nest viewer** — a **Changed** marker on the DRAWING or NEST tab the change belongs to
+  (a nest change on NEST, every other change on DRAWING), and the list in the right rail. A change
+  whose tab has no document shows on the tab that is open.
+
+**Label and title only — never the description** (owner decision Q4, 2026-12-10). The crew
+station's queue is read with its PIN-unlocked station token, which has no person behind it, so
+the change's description (which carries dimensions and reasons) never reaches a floor screen. The
+title — the one short line written to say what changed — does, and that is a recorded decision in
+the same spirit as [the guidance disclosure](#disclosure-this-free-text-does-reach-a-crew-station):
+write titles knowing a station can show them.
+
+**Who verifies, and where** (owner decisions Q1, Q2). On the single-operator kiosk, a Supervisor,
+Quality, Admin or Manager signed in at the station sees **Verify on this unit** beside each change
+on the running-job panel; it opens the same Verify dialog the office uses, with the running work
+order and its unit filled in, and calls the same verify verb. A **badge-only** sign-in is refused
+(*"Sign in with your PIN or password to do this."*) — the verifier needs a floor PIN on their
+badge. The author of the change, or anyone who edited it, is refused as in the office. Everyone
+else sees who verifies instead of a button. **The crew station never offers Verify**: its screens
+say "Ask a Supervisor or Quality to verify it on this unit, in the office or at the operator
+kiosk." In the office, the work-order page shows the same list with **Verify on this WO**.
+
+**Clearing.** Verifying the change, withdrawing it or superseding it clears the chip on the next
+poll — and the **first** verification clears it for every later unit too (owner decision Q8). A
+change recorded as `this_unit_only` flags only its own unit. A drawing uploaded with no change entry
+does not flag the floor (owner decision Q7).
+
 ## Process steps (Process Sheets capture)
 
 Operations whose routing carried a released process sheet get an immutable step snapshot at
