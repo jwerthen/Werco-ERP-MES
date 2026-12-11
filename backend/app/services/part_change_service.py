@@ -962,25 +962,24 @@ def _live_part_id(db: Session, company_id: int, part_id: Optional[int]) -> Optio
     return found
 
 
-def single_bom_line_id(db: Session, company_id: int, part_id: int, component_part_id: int) -> Optional[int]:
-    """The one line of ``part_id``'s live BOM whose component is ``component_part_id``, or None.
+def single_bom_line_id(db: Session, company_id: int, bom: Optional[BOM], component_part_id: int) -> Optional[int]:
+    """The one line of ``bom`` whose component is ``component_part_id``, or None.
 
-    None when no line matches AND when more than one does: the find number is never guessed.
-    An obsolete or deactivated BOM is not "live": its find numbers may be stale, and this link is
-    derived for the operator rather than chosen by them, so it is left unlinked instead.
+    ``bom`` is the BOM the work order builds from (``work_orders.bom_for_work_order``, migration
+    144): the revision the job was pinned to, which need not be the part's active BOM any more --
+    the find number on the job's traveller is that revision's. Only that one BOM is searched, so a
+    line is never borrowed from another revision. None when there is no BOM, when it is
+    soft-deleted, when no line matches AND when more than one does: the find number is never
+    guessed. An ``obsolete`` BOM is left unlinked too: its find numbers may be stale, and this link
+    is derived for the operator rather than chosen by them. (A pinned revision that is merely no
+    longer ACTIVE still links -- that is the revision the job builds from.)
     """
+    if bom is None or bom.is_deleted or bom.company_id != company_id or bom.status == "obsolete":
+        return None
     ids = [
         row[0]
         for row in tenant_query(db, BOMItem, company_id)
-        .join(BOM, BOM.id == BOMItem.bom_id)
-        .filter(
-            BOM.company_id == company_id,
-            BOM.part_id == part_id,
-            BOM.is_deleted == False,  # noqa: E712
-            or_(BOM.is_active.is_(None), BOM.is_active == True),  # noqa: E712
-            or_(BOM.status.is_(None), BOM.status != "obsolete"),
-            BOMItem.component_part_id == component_part_id,
-        )
+        .filter(BOMItem.bom_id == bom.id, BOMItem.component_part_id == component_part_id)
         .with_entities(BOMItem.id)
         .limit(2)
         .all()
@@ -996,8 +995,9 @@ def floor_suggestion_create(
     The part is the work order's (the unit part); on a part-less work order (a standalone laser
     job) the operation's component part (owner ruling Q3), else 409 :data:`FLOOR_NO_PART_DETAIL`.
     The component is linked when it is a live part other than the entry's part; the BOM line (and
-    with it the find number) only when exactly one line of the work order part's BOM carries that
-    component; the nest when the operation has a live one. The unit comes from the work order.
+    with it the find number) only when exactly one line of the BOM the work order builds from (its
+    pinned revision, ``bom_for_work_order``) carries that component; the nest when the operation
+    has a live one. The unit comes from the work order.
     """
     work_order: WorkOrder = operation.work_order
     part_id: Optional[int]
@@ -1012,7 +1012,11 @@ def floor_suggestion_create(
     if component_id is not None and component_id != part_id:
         links["component_part_id"] = component_id
         if work_order.part_id == part_id:
-            bom_item_id = single_bom_line_id(db, company_id, part_id, component_id)
+            # Lazy import, as the other services do: the endpoint module imports the service layer.
+            from app.api.endpoints.work_orders import bom_for_work_order
+
+            bom = bom_for_work_order(db, work_order, company_id)
+            bom_item_id = single_bom_line_id(db, company_id, bom, component_id)
             if bom_item_id is not None:
                 links["bom_item_id"] = bom_item_id
     nest = active_laser_nest(operation)

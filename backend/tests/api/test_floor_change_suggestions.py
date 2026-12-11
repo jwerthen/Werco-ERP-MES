@@ -6,8 +6,9 @@ Drives the real route with the two kiosk credentials and the ones it must refuse
   session both raise a suggestion (201); the same badge token is still fenced off every
   ``/part-change-log`` route (403); an API token is refused 403 before anything is written.
 * **Server-derived links** -- the work order, its unit, the part, the operation's component, the
-  active laser nest, and the BOM line only when exactly ONE line carries the component; a part-less
-  laser job falls back to the component, else 409.
+  active laser nest, and the BOM line only when exactly ONE line of the job's PINNED BOM revision
+  (not the part's active one) carries the component; a part-less laser job falls back to the
+  component, else 409.
 * **No side effects** -- the operation's status and an open labor entry are untouched.
 * **Integrity** -- a same-person ``request_key`` replay is 200 with nothing written twice, anyone
   else or different text is 409; a failed required audit rolls everything back (503); another
@@ -106,6 +107,36 @@ def _bom_line(db: Session, part: Part, component: Part, *, find_number: str) -> 
     db.add(item)
     db.commit()
     return item
+
+
+def _bom_revision(db: Session, part: Part, revision: str, *, active: bool) -> BOM:
+    """One BOM revision of ``part`` (migration 144: one per revision, at most one active)."""
+    bom = BOM(part_id=part.id, revision=revision, status="released", is_active=active, company_id=part.company_id)
+    db.add(bom)
+    db.commit()
+    return bom
+
+
+def _bom_revision_line(db: Session, bom: BOM, component: Part, *, find_number: str) -> BOMItem:
+    item = BOMItem(
+        bom_id=bom.id,
+        component_part_id=component.id,
+        item_number=10 + _next(),
+        quantity=1,
+        item_type="make",
+        find_number=find_number,
+        company_id=bom.company_id,
+    )
+    db.add(item)
+    db.commit()
+    return item
+
+
+def _pin(db: Session, operation: WorkOrderOperation, bom: BOM) -> None:
+    """Pin the operation's work order to ``bom`` -- what ``pin_work_order_bom`` stamps at creation."""
+    work_order = db.get(WorkOrder, operation.work_order_id)
+    work_order.bom_id = bom.id
+    db.commit()
 
 
 def _job(
@@ -338,6 +369,56 @@ class TestDerivedLinks:
         body = _suggest(client, _badge_token(operator), operation.id).json()
         assert body["component_part_id"] == component.id
         assert body["bom_item_id"] is None
+
+    def test_a_job_pinned_to_an_older_bom_revision_links_that_revisions_line(self, client, db_session):
+        """Migration 144: the job builds from its PINNED BOM, not the part's currently active one."""
+        operator = make_user(db_session)
+        part = _part(db_session)
+        component = _part(db_session)
+        pinned = _bom_revision(db_session, part, "A", active=False)
+        pinned_line = _bom_revision_line(db_session, pinned, component, find_number="5")
+        active = _bom_revision(db_session, part, "B", active=True)
+        _bom_revision_line(db_session, active, component, find_number="9")
+        operation = _job(db_session, part, component=component)
+        _pin(db_session, operation, pinned)
+
+        body = _suggest(client, _badge_token(operator), operation.id).json()
+        assert body["component_part_id"] == component.id
+        assert body["bom_item_id"] == pinned_line.id
+        assert body["find_number"] == "5"
+
+    def test_a_component_only_on_the_active_revision_gets_no_link_on_a_job_pinned_elsewhere(self, client, db_session):
+        operator = make_user(db_session)
+        part = _part(db_session)
+        component = _part(db_session)
+        pinned = _bom_revision(db_session, part, "A", active=False)
+        _bom_revision_line(db_session, pinned, _part(db_session), find_number="1")
+        active = _bom_revision(db_session, part, "B", active=True)
+        _bom_revision_line(db_session, active, component, find_number="9")
+        operation = _job(db_session, part, component=component)
+        _pin(db_session, operation, pinned)
+
+        body = _suggest(client, _badge_token(operator), operation.id).json()
+        assert body["component_part_id"] == component.id
+        assert body["bom_item_id"] is None
+        assert body["find_number"] is None
+
+    def test_a_soft_deleted_pinned_bom_links_no_line(self, client, db_session):
+        operator = make_user(db_session)
+        part = _part(db_session)
+        component = _part(db_session)
+        pinned = _bom_revision(db_session, part, "A", active=False)
+        _bom_revision_line(db_session, pinned, component, find_number="5")
+        pinned.is_deleted = True
+        db_session.commit()
+        active = _bom_revision(db_session, part, "B", active=True)
+        _bom_revision_line(db_session, active, component, find_number="9")
+        operation = _job(db_session, part, component=component)
+        _pin(db_session, operation, pinned)
+
+        body = _suggest(client, _badge_token(operator), operation.id).json()
+        assert body["bom_item_id"] is None
+        assert body["find_number"] is None
 
     def test_a_deleted_component_is_left_off(self, client, db_session):
         operator = make_user(db_session)
