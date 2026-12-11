@@ -294,6 +294,111 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**New customer revision and BOM activation (Unit Change Log PR 7b).** **No migration**: the head
+stays **144_bom_per_revision**, so deploy 144 first (above). No environment variable, secret, cron or
+worker change; API and frontend ship together, API first as usual (the Part Detail BOM revision strip
+calls `POST /parts/{id}/customer-revision` and `POST /bom/{id}/activate`, which an older API answers
+**404**). Neither route is an MCP tool, so the MCP catalog count is unchanged.
+
+- **Verify.** In a test company with a test part that has an active, released BOM: as an Admin, Part
+  Detail → BOM → **New customer revision** creates a draft, inactive BOM at the new label and moves the
+  part's revision; release that BOM, then **Activate** it, and confirm the old BOM shows inactive and
+  still released. An API token on either route answers **403**.
+- **Rollback.** A code rollback to the PR 7a image is safe: the schema is unchanged, and 7a code reads
+  the active BOM and each work order's pin. Once any part holds a second BOM row, rolling back **below
+  144** is no longer clean: `alembic downgrade 143_laser_nest_parts` refuses (above), and a pre-144
+  image would run against parts with more than one `boms` row, which its one-BOM-per-part code never
+  expected. Roll back to the PR 7a image instead.
+
+**BOM per revision and the work-order BOM pin.** Apply **144_bom_per_revision** after
+**143_laser_nest_parts** through the normal API boot migration path. On `boms` it drops the global
+unique on `part_id` (found by key in `pg_constraint`; `boms_part_id_key` is the expected name) and
+adds `uq_boms_company_part_revision` (`UNIQUE (company_id, part_id, revision)`) and the partial unique
+index `uq_boms_company_part_active` (`(company_id, part_id) WHERE is_active`). On `work_orders` it adds
+the nullable `bom_id` column, the FK `fk_work_orders_bom_id` and the index `ix_work_orders_bom_id`.
+No table is created and no row is read or written; existing work orders keep `bom_id` NULL (they
+follow the part's active BOM, as before) and no BOM `revision` is backfilled. `ALTER TABLE boms` takes
+ACCESS EXCLUSIVE on a small table; the FK and the plain (not `CONCURRENTLY`) index take SHARE ROW
+EXCLUSIVE / SHARE on `work_orders` for an all-NULL column, under `SET LOCAL lock_timeout = '5s'` (a
+timeout leaves the database at `143`). No environment variable, secret, cron or worker change. Deploy
+the API (runs the migration) before or with the code that ships it: new code stamps and reads
+`work_orders.bom_id`. No frontend dependency.
+
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT conname FROM pg_constraint
+     WHERE conrelid = 'public.boms'::regclass AND contype = 'u';
+    -- uq_boms_company_part_revision (and no boms_part_id_key)
+    SELECT indexname, indexdef FROM pg_indexes
+     WHERE tablename IN ('boms', 'work_orders')
+       AND indexname IN ('uq_boms_company_part_active', 'ix_work_orders_bom_id');
+    -- the first ends WHERE is_active
+    ```
+
+  In a test company, create a work order for a test part that has an active BOM and confirm its
+  `work_orders.bom_id` is that BOM's id; a work order created before the deploy stays NULL.
+- **Behavior change.** None visible at 7a: `POST /bom/` and the BOM imports still refuse a second BOM per
+  part (PR 7b's `POST /parts/{id}/customer-revision` is the one door that makes one). The pin is recorded and read (reconcile, material requirements, cost, backflush, MRP), but
+  with one BOM per part it always names the BOM those readers already used. See
+  [API.md → BOM per revision](API.md#bom-per-revision).
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  143_laser_nest_parts` before redeploying a pre-144 API image and leave the schema in place: older
+  code ignores the column and keys, and a later re-upgrade is a guarded no-op that keeps every pin.
+  `alembic downgrade 143_laser_nest_parts` **refuses before any DDL** when any part has more than one
+  `boms` row (any company, deleted rows included), naming only the count; otherwise it drops every
+  pin and restores the global unique.
+
+**Part change log.** Apply **142_part_change_log** after **141_wo_company_part_idx** through the
+normal API boot migration path. It creates two new, empty tenant tables, `part_change_entries` and the
+append-only `part_change_events` (RLS enabled, Supabase roles and `PUBLIC` revoked, and on PostgreSQL
+the function `part_change_events_refuse_mutation()` with triggers refusing `UPDATE`, `DELETE` and
+`TRUNCATE` on the events). It reads and writes no existing row. The new foreign keys take a brief
+SHARE ROW EXCLUSIVE lock on `parts`, `bom_items`, `laser_nests`, `laser_nest_revisions`, `documents`,
+`work_orders`, `engineering_change_orders` and `users` while the tables are created, under `SET LOCAL
+lock_timeout = '5s'` (a timeout leaves the database at `141`). No environment
+variable, secret, cron or worker change. Deploy the API (runs the migration) before the frontend; the
+part page's new **Change Log** tab and Overview counts call `GET /parts/{id}/change-log`, which an
+older API does not have.
+
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT relname, relrowsecurity FROM pg_class
+     WHERE relname IN ('part_change_entries', 'part_change_events');   -- both true
+    SELECT tgname FROM pg_trigger
+     WHERE tgrelid = 'public.part_change_events'::regclass AND NOT tgisinternal;
+    -- trg_part_change_events_no_update_delete, trg_part_change_events_no_truncate
+    ```
+
+  In a test company, record an engineering change on a test part from its **Change Log** tab and
+  confirm it shows as `CL-…` with one `CREATE` row (`part_change_entry`) in the Audit Log.
+- **Behavior change.** A part, work order or document that a change-log entry names can no longer be
+  hard-deleted (both part doors **400**, work order and document **409**); soft delete is unaffected.
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  141_wo_company_part_idx` before redeploying a pre-142 API image and leave the tables in place: older
+  code ignores them, and a later re-upgrade is a guarded no-op that keeps every entry. `alembic
+  downgrade 141_wo_company_part_idx` is **lossy**: it drops both tables and every change-log row (the
+  audit rows stay on the chain). See [API.md → Part change log](API.md#part-change-log).
+
+**Part workspace tabs and document upload limits.** Apply additive **141_wo_company_part_idx** after
+**140_engineering_authorization** through the normal API boot migration path. It adds one non-unique
+index, `ix_work_orders_company_part` on `work_orders(company_id, part_id)`, and nothing else: no
+column, table, constraint or row write. On PostgreSQL it is built `CREATE INDEX CONCURRENTLY IF NOT
+EXISTS` in an autocommit block, so it blocks neither reads nor writes; an INVALID leftover from an
+interrupted build is dropped and rebuilt on the next boot. One new optional setting,
+`DOCUMENT_UPLOAD_MAX_BYTES` (default 50 MiB), caps `POST /documents/upload`; leave it unset unless an
+existing document workflow uploads larger files, and see `docs/ENVIRONMENT_VARIABLES.md`. That route
+also starts refusing **415** a file whose extension is not on the allow-list (`docs/API.md` →
+Documents). No secret, cron or worker change. Deploy the API (runs the migration) before the
+frontend; the new Part workspace tabs call `GET /parts/{id}/where-used` and the new list filters, which
+an older API does not have.
+
+Rollback: the index is harmless to older code. To roll the schema back, `alembic downgrade
+140_engineering_authorization` drops it (`DROP INDEX CONCURRENTLY IF EXISTS`); otherwise
+`railway run --service werco-api alembic stamp 140_engineering_authorization` before redeploying a
+pre-141 API image and leave the index in place. See [API.md → Parts](API.md#parts).
+
 **Laser nest replacement.** Apply **138_laser_nest_revisions** after **137_labor_ai** through the
 normal API boot migration path. It adds `laser_nests.revision` (`String(10) NOT NULL`, server default
 `'A'`; no `UPDATE` is issued, so every existing nest reads `A`) under `SET LOCAL lock_timeout = '5s'`

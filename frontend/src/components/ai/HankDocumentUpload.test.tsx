@@ -16,8 +16,13 @@ jest.mock('../../services/api', () => ({
 
 let mockRole: UserRole = 'quality';
 let mockIsSuperuser = false;
+let mockEngineeringAuthorized = false;
 jest.mock('../../hooks/usePermissions', () => ({
-  usePermissions: () => ({ role: mockRole, isSuperuser: mockIsSuperuser }),
+  usePermissions: () => ({
+    role: mockRole,
+    isSuperuser: mockIsSuperuser,
+    engineeringAuthorized: mockEngineeringAuthorized,
+  }),
 }));
 
 const mockedApi = jest.mocked(api);
@@ -71,6 +76,7 @@ beforeEach(() => {
   sessionStorage.clear();
   mockRole = 'quality';
   mockIsSuperuser = false;
+  mockEngineeringAuthorized = false;
   mockedApi.getDocumentTypes.mockResolvedValue(documentTypes);
   mockedApi.getWorkOrder.mockResolvedValue({ id: 7, work_order_number: 'WO-1007' });
   mockedApi.uploadDocument.mockResolvedValue(savedDocument);
@@ -153,6 +159,20 @@ describe('HankDocumentUpload', () => {
     expect(onBusyChange.mock.calls).toEqual([[true], [false]]);
     expect(screen.getByRole('form')).toHaveAttribute('aria-busy', 'false');
   });
+
+  it.each<UserRole>(['operator', 'supervisor', 'viewer'])(
+    'lets a %s holding the Engineering grant upload and attach to the job (owner decision 2026-12-10)',
+    async role => {
+      mockRole = role;
+      mockEngineeringAuthorized = true;
+      const { onUploaded } = renderUpload({ workOrderId: 7 });
+      await fillValidForm();
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Also attach to WO-1007' }));
+      submit();
+      await waitFor(() => expect(onUploaded).toHaveBeenCalledWith(savedDocument));
+      expect(mockedApi.uploadDocument.mock.calls[0][0].get('work_order_id')).toBe('7');
+    }
+  );
 
   it.each([false, true])('attaches to the verified job only when the employee opts in (%s)', async attach => {
     const { onUploaded } = renderUpload({ workOrderId: 7 });

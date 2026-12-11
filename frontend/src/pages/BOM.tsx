@@ -5,6 +5,8 @@ import { Modal } from '../components/ui/Modal';
 import { LoadingButton } from '../components/ui/LoadingButton';
 import { ConfirmDialog, EmptyState, ErrorState, FormField, useToast } from '../components/ui';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
+import { normalizeSourcingCell } from '../utils/bomSourcing';
+import type { BOMSourcing } from '../types/engineering';
 import { Part, PartType } from '../types';
 import { isMaterialSupplyPartType, partTypeLabel } from '../utils/catalogGroups';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -27,6 +29,8 @@ interface BOMItem {
   quantity: number;
   item_type: 'make' | 'buy' | 'phantom';
   line_type: LineType;
+  sourcing?: BOMSourcing;
+  splice_group?: string | null;
   unit_of_measure: string;
   find_number?: string;
   reference_designator?: string;
@@ -87,6 +91,8 @@ interface ImportItem {
   reference_designator?: string;
   find_number?: string;
   notes?: string;
+  sourcing?: BOMSourcing;
+  splice_group?: string;
 }
 
 interface ImportPreview {
@@ -509,6 +515,9 @@ export default function BOMPage() {
         unit_of_measure: getVal('unit_of_measure') || undefined,
         item_type: getVal('item_type') || undefined,
         line_type: (getVal('line_type') as LineType) || undefined,
+        find_number: getVal('find_number') || undefined,
+        sourcing: normalizeSourcingCell(getVal('sourcing')),
+        splice_group: getVal('splice_group') || undefined,
       });
     });
     return items;
@@ -1194,6 +1203,9 @@ export default function BOMPage() {
                         { key: 'unit_of_measure', label: 'UOM' },
                         { key: 'item_type', label: 'Item Type' },
                         { key: 'line_type', label: 'Line Type' },
+                        { key: 'find_number', label: 'Find #' },
+                        { key: 'sourcing', label: 'Sourcing' },
+                        { key: 'splice_group', label: 'Splice Group' },
                       ].map((field) => (
                         <div key={field.key}>
                           <label className="label">{field.label}</label>

@@ -1,0 +1,370 @@
+/**
+ * Part change log (Unit Change Log PR 4a) — `part_change_entries` + their immutable
+ * `part_change_events`, served by `/parts/{id}/change-log` and `/part-change-log/*`.
+ *
+ * Two kinds share one table, each with its own status vocabulary (a DB CHECK holds the pairing):
+ * - an ENGINEERING CHANGE is a deviation Werco recorded against the customer drawing, verified
+ *   later on a real unit by a Supervisor / Quality / Admin / Manager who did not write it;
+ * - a FLOOR SUGGESTION is a change someone on the floor asked for, decided by engineering, and
+ *   closed as `implemented` only by pointing at the engineering change that carried it out.
+ *
+ * Every write is server-gated (role / Engineering grant / not-the-author / version CAS), so the UI
+ * is non-optimistic: it re-reads the server's entry after each verb.
+ */
+
+export type PartChangeKind = 'engineering_change' | 'floor_suggestion';
+
+export type EngineeringChangeStatus = 'recorded' | 'verified' | 'superseded' | 'withdrawn' | 'needs_reconfirmation';
+
+export type FloorSuggestionStatus = 'open' | 'under_review' | 'approved' | 'rejected' | 'implemented';
+
+export type PartChangeStatus = EngineeringChangeStatus | FloorSuggestionStatus;
+
+/** D10: a change that applies to every future unit, or only to the one unit # named. */
+export type PartChangeScope = 'all_units' | 'this_unit_only';
+
+/** `kiosk` = recorded at a floor station (PR 5); `import` = loaded from the legacy workbook. */
+export type PartChangeSource = 'app' | 'import' | 'kiosk';
+
+export type PartChangeEventKind =
+  | 'recorded'
+  | 'edited'
+  | 'status_changed'
+  | 'responded'
+  | 'verified'
+  | 'reconfirmed'
+  | 'imported'
+  | 'withdrawn';
+
+/** The decision a respond call may carry on a floor suggestion; omit it for a reply only. */
+export type PartChangeDecision = 'under_review' | 'approved' | 'rejected';
+
+export interface PartChangeNestLink {
+  /** Set only while the nest is live on a live work order. */
+  laser_nest_id?: number | null;
+  nest_exists: boolean;
+  /** `nest` (the entry's own nest id) or `revision` (through the revision's snapshot). */
+  resolved_via: string;
+  nest_label: string;
+  cnc_number?: string | null;
+  /** The nest's revision label now, when the row exists. */
+  current_revision?: string | null;
+  /** The linked revision's label. */
+  revision_label?: string | null;
+  /** The revision's work-order snapshot. */
+  work_order_number?: string | null;
+  template_id?: number | null;
+}
+
+export interface PartChangeEntry {
+  id: number;
+  /** `CL-0001` — derived from the id, never allocated. */
+  label: string;
+  part_id: number;
+  part_number?: string | null;
+  /** Snapshot of `parts.revision` when the entry was recorded ("0" style, never "Rev. 0"). */
+  part_revision: string;
+  kind: PartChangeKind;
+  status: PartChangeStatus;
+  /** Optional short summary; `description` is the record. */
+  title?: string | null;
+  description: string;
+
+  /** Snapshot of the BOM line's find # — it outlives the line (BOM lines are physically deleted). */
+  find_number?: string | null;
+  component_part_id?: number | null;
+  component_part_number?: string | null;
+  /** Snapshot of the component part's revision when it was resolved ("0" style, never "Rev. 0"). */
+  component_revision?: string | null;
+  /** The component's `part_revisions` row at that moment, when one existed. */
+  component_part_revision_id?: number | null;
+  bom_item_id?: number | null;
+
+  laser_nest_id?: number | null;
+  laser_nest_revision_id?: number | null;
+  /**
+   * Where the entry's laser nest is now (PR 6b). `laser_nest_id` is ON DELETE SET NULL (a re-import
+   * deletes nests); the append-only `laser_nest_revision_id` outlives it, so the server finds the
+   * nest again through the revision (`resolved_via: 'revision'`). Absent on an older server.
+   */
+  laser_nest_link?: PartChangeNestLink | null;
+  document_id?: number | null;
+  document_title?: string | null;
+  /** PR 5c: the floor suggestion's evidence photo (a separate link from the CAD `document_id`). */
+  photo_document_id?: number | null;
+  /** Only when the caller may open the photo document. */
+  photo_document_title?: string | null;
+  work_order_id?: number | null;
+  work_order_number?: string | null;
+  unit_number?: string | null;
+  eco_id?: number | null;
+  eco_number?: string | null;
+  implemented_by_entry_id?: number | null;
+  superseded_by_entry_id?: number | null;
+
+  scope: PartChangeScope;
+
+  author_id?: number | null;
+  author_name?: string | null;
+  /** Initials carried over from the workbook when no user could be named (D14). */
+  legacy_initials?: string | null;
+  /** The date the change happened (a date, not an instant). */
+  occurred_on: string;
+
+  verified_by?: number | null;
+  verified_by_name?: string | null;
+  verified_at?: string | null;
+  verified_work_order_id?: number | null;
+  verified_work_order_number?: string | null;
+  verified_unit_number?: string | null;
+
+  response_text?: string | null;
+  response_by?: number | null;
+  response_by_name?: string | null;
+  response_on?: string | null;
+
+  source: PartChangeSource;
+  created_by?: number | null;
+  created_at: string;
+  updated_at: string;
+  version: number;
+}
+
+export interface PartChangeEvent {
+  id: number;
+  entry_id: number;
+  kind: PartChangeEventKind;
+  from_status?: PartChangeStatus | null;
+  to_status?: PartChangeStatus | null;
+  body?: string | null;
+  decision?: string | null;
+  work_order_id?: number | null;
+  work_order_number?: string | null;
+  unit_number?: string | null;
+  actor_id?: number | null;
+  actor_name?: string | null;
+  legacy_initials?: string | null;
+  occurred_on?: string | null;
+  changes?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+/** `GET /part-change-log/{id}` — the entry plus its events, oldest first. */
+/** A live laser work order carrying the entry's nest (server-computed; verify may name one). */
+export interface PartChangeNestWorkOrder {
+  id: number;
+  work_order_number: string;
+  unit_number?: string | null;
+  status?: string | null;
+}
+
+export interface PartChangeEntryDetail extends PartChangeEntry {
+  events: PartChangeEvent[];
+  /** Empty when the entry has no nest. Older API builds omit it. */
+  nest_work_orders?: PartChangeNestWorkOrder[];
+}
+
+export interface PartChangeListResponse {
+  items: PartChangeEntry[];
+  total: number;
+  /** Counts per status across the part (or company) — what the Overview and the tab badge read. */
+  status_counts: Partial<Record<PartChangeStatus, number>>;
+}
+
+export interface PartChangeListParams {
+  revision?: string;
+  find_number?: string;
+  component_part_id?: number;
+  kind?: PartChangeKind;
+  /** Any of these statuses (sent as a repeated `status` query param). */
+  status?: PartChangeStatus[];
+  work_order_id?: number;
+  unit_number?: string;
+  open_only?: boolean;
+  skip?: number;
+  limit?: number;
+}
+
+/** `POST /part-change-log`. The server gates by `kind` (engineering change vs suggestion). */
+export interface PartChangeCreatePayload {
+  part_id: number;
+  kind: PartChangeKind;
+  title?: string | null;
+  description: string;
+  /** The BOM line; the server snapshots its find # and component. */
+  bom_item_id?: number | null;
+  find_number?: string | null;
+  component_part_id?: number | null;
+  document_id?: number | null;
+  work_order_id?: number | null;
+  unit_number?: string | null;
+  eco_id?: number | null;
+  scope?: PartChangeScope;
+  occurred_on?: string | null;
+  /**
+   * Idempotency key (8-80 of `A-Z a-z 0-9 _ -`). Re-sending the same key returns the entry it
+   * already created (200) instead of a second one; a key someone else used is 409. Generate one per
+   * dialog open and keep it across retries.
+   */
+  request_key?: string | null;
+}
+
+export interface PartChangeRespondPayload {
+  expected_version: number;
+  response_text: string;
+  /** Moves the suggestion to this status; omit for a reply only. */
+  decision?: PartChangeDecision | null;
+}
+
+export interface PartChangeVerifyPayload {
+  expected_version: number;
+  work_order_id: number;
+  /** Must equal the work order's unit #. */
+  unit_number?: string | null;
+  note?: string | null;
+}
+
+export interface PartChangeImplementedPayload {
+  expected_version: number;
+  implemented_by_entry_id: number;
+  note?: string | null;
+}
+
+export interface PartChangeWithdrawPayload {
+  expected_version: number;
+  reason: string;
+}
+
+export interface PartChangeSupersedePayload {
+  expected_version: number;
+  reason: string;
+  /** The engineering change that replaces it (optional). */
+  superseded_by_entry_id?: number | null;
+}
+
+/**
+ * PR 7b: the answer to an engineering change carried to a new customer revision
+ * (`needs_reconfirmation`). `still_needed` records a NEW entry at the part's current revision,
+ * linked from this one through `superseded_by_entry_id` (its BOM line re-pointed by find #);
+ * `obsolete` withdraws this entry with the reason. Both need a reason.
+ */
+export type PartChangeReconfirmDecision = 'still_needed' | 'obsolete';
+
+export interface PartChangeReconfirmPayload {
+  expected_version: number;
+  decision: PartChangeReconfirmDecision;
+  reason: string;
+}
+
+/**
+ * The optional revision bump that rides on `POST /parts/{id}/change-log` (PR 4c). It moves the
+ * BOM line's COMPONENT to a new revision — never the unit, whose revision is the customer's. The
+ * server resolves the component from the line; the client never names it.
+ */
+export interface PartChangeComponentBump {
+  /** 1-5 letters / digits; a label the component used before is 409. */
+  new_revision: string;
+  /** Required and separate from the entry's summary — it is the revision's own record. */
+  reason: string;
+  /** The component revision the user saw; anything else on the server is 409 (no blind bump). */
+  expected_current_revision: string;
+  /**
+   * The where-used confirmation: every OTHER assembly (part id) that uses this component, as the
+   * user saw and confirmed it. One missing is 409 naming it, so a new user of the component since
+   * the dialog opened is never bumped unseen.
+   */
+  confirm_used_on_part_ids?: number[];
+}
+
+/**
+ * Body of `POST /shop-floor/operations/{operation_id}/change-suggestions` (Unit Change Log PR 5a):
+ * a FLOOR SUGGESTION raised at a kiosk against the job the operator is running.
+ *
+ * Only the person's words travel. The part, component, work order, unit #, laser nest and find #
+ * are all derived by the server from the operation, and the author is the credential's user (the
+ * single kiosk's session, or the badge scanned at submit on the crew station) — never a client value.
+ * Production is untouched: the operation's status and any open clock-in stay as they are.
+ */
+export interface FloorSuggestionPayload {
+  /** Optional short summary (the only text a floor card ever shows, with the CL label). */
+  title?: string | null;
+  /** What the operator is suggesting. Required. */
+  description: string;
+  /**
+   * Idempotency key (8-80 of `A-Z a-z 0-9 _ -`), minted once per Suggest overlay and kept across
+   * retries, so a re-tap after an ambiguous failure returns the entry already created (200).
+   */
+  request_key: string;
+  /**
+   * PR 5c: an optional photo, uploaded FIRST through
+   * `POST /shop-floor/operations/{id}/change-suggestions/photo` by the same person on the same job.
+   * A separate evidence link — never the entry's CAD `document_id` slot.
+   */
+  photo_document_id?: number | null;
+}
+
+/** `POST /shop-floor/operations/{id}/change-suggestions/photo` (PR 5c) — the stored evidence photo. */
+export interface FloorSuggestionPhotoResult {
+  document_id: number;
+  document_number?: string;
+  file_name?: string | null;
+  file_size?: number;
+  mime_type?: string | null;
+}
+
+/**
+ * `POST /parts/{part_id}/change-log` — record an engineering change from one line of this unit's
+ * BOM (released BOMs included), optionally bumping the component's revision in the same server
+ * transaction. `kind` is fixed to `engineering_change` and `part_id` is the path, so neither is
+ * sent. Without `bump` the result equals a plain `POST /part-change-log`.
+ */
+export interface PartChangeFromBomPayload {
+  bom_item_id: number;
+  title?: string | null;
+  description: string;
+  document_id?: number | null;
+  work_order_id?: number | null;
+  unit_number?: string | null;
+  eco_id?: number | null;
+  scope?: PartChangeScope;
+  occurred_on?: string | null;
+  request_key?: string | null;
+  bump?: PartChangeComponentBump | null;
+}
+
+/**
+ * One unverified engineering change flagged on a floor job (Unit Change Log PR 5b, D19) — the
+ * "Changed — verify" badge. Computed on the server by `part_change_floor_view` from the entry's
+ * state (status `recorded`; scope `all_units`, or `this_unit_only` on this unit), never from events:
+ * a verification, withdrawal or supersede clears it, and the first verification clears every later
+ * unit (owner decision Q8).
+ *
+ * Rides the kiosk queue and held rows, `GET /shop-floor/my-active-job`, the operation documents
+ * read (split by tab) and `GET /work-orders/{id}`. Deliberately carries the LABEL and TITLE only —
+ * never the description (owner decision Q4): a crew-station queue read runs under the station
+ * token, and the description is the record, read in the office. Every field but `entry_id` and
+ * `label` is optional because the SPA and API deploy independently.
+ */
+export interface FloorChangeFlag {
+  entry_id: number;
+  /** The part whose log holds the entry — the parent assembly for a component change. */
+  part_id?: number | null;
+  /** `CL-0001`. */
+  label: string;
+  title?: string | null;
+  scope?: PartChangeScope | null;
+  find_number?: string | null;
+  component_part_number?: string | null;
+  /** The date the change happened (a date, not an instant). */
+  recorded_on?: string | null;
+  /** Which document tab it belongs on: a nest change on the nest, every other change on the drawing. */
+  target?: 'drawing' | 'nest' | null;
+  /** The entry's version when read; the verify dialog re-reads the entry and sends ITS version. */
+  version?: number | null;
+}
+
+/** `changes` on the operation documents read: unit/component changes on the drawing, nest changes on the nest. */
+export interface OperationDocumentChanges {
+  drawing?: FloorChangeFlag[] | null;
+  nest?: FloorChangeFlag[] | null;
+}

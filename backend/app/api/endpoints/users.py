@@ -22,6 +22,7 @@ from app.api.deps import (
     require_role,
 )
 from app.core.credentials import (
+    API_TOKEN_ENGINEERING_AUTHORIZATION,
     API_TOKEN_EXPORT_AUTHORIZATION,
     API_TOKEN_FLOOR_PIN_ADMIN,
     PASSWORD_CHANGE_PEOPLE_ONLY,
@@ -42,7 +43,12 @@ from app.schemas.notification import (
     NotificationPreferencesUpdate,
     TestSMSResponse,
 )
-from app.schemas.user import UnlistedDepartmentUser, UserDepartmentsResponse, validate_password_strength
+from app.schemas.user import (
+    EngineeringAuthorizationUpdate,
+    UnlistedDepartmentUser,
+    UserDepartmentsResponse,
+    validate_password_strength,
+)
 from app.services import api_token_service, comment_service
 from app.services.audit_service import AuditService
 from app.services.hank_preference_service import get_hank_preference_values
@@ -97,6 +103,7 @@ from app.services.user_provisioning import (
     require_tenant_role,
     required_security_audit,
     resolve_admin_create_password,
+    revoke_engineering_authorization_for_deactivation,
     revoke_export_authorization_for_deactivation,
 )
 
@@ -252,6 +259,12 @@ class UserResponse(UTCModel):
     export_authorized: bool = False
     export_authorized_at: Optional[datetime] = None
     export_authorized_by: Optional[int] = None
+    # Engineering authorization (migration 140): a per-user grant, on top of the role, to bump part
+    # revisions, write ECOs and upload documents. Who granted it and when (null after a revoke).
+    # It does NOT widen which documents the user may open.
+    engineering_authorized: bool = False
+    engineering_authorized_at: Optional[datetime] = None
+    engineering_authorized_by: Optional[int] = None
 
 
 class UserCsvImportError(BaseModel):
@@ -1118,8 +1131,10 @@ def update_user(
                 reason=api_token_service.DEACTIVATION_REVOKE_REASON,
                 audit=required_security_audit(audit),
             )
-            # ...and its export authorization, with a companion audit row; reactivation restores none.
+            # ...and its export and engineering authorizations, each with a companion audit row;
+            # reactivation restores neither.
             revoke_export_authorization_for_deactivation(audit, user)
+            revoke_engineering_authorization_for_deactivation(audit, user)
     db.refresh(user)
     return user
 
@@ -1272,7 +1287,8 @@ def deactivate_user(
     so a later reactivation restores the account and no token. The response
     carries how many were revoked. An export authorization is revoked the same way
     (one ``EXPORT_AUTHORIZATION_REVOKE`` row; ``export_authorization_revoked`` in the
-    response), and reactivation does not restore it.
+    response), and reactivation does not restore it. So is an engineering authorization (one
+    ``ENGINEERING_AUTHORIZATION_REVOKE`` row; ``engineering_authorization_revoked``).
     """
     if user_id == current_user.id:
         raise HTTPException(status_code=400, detail="Cannot deactivate yourself")
@@ -1302,11 +1318,13 @@ def deactivate_user(
             audit=required_security_audit(audit),
         )
         export_revoked = revoke_export_authorization_for_deactivation(audit, user)
+        engineering_revoked = revoke_engineering_authorization_for_deactivation(audit, user)
 
     return {
         "message": "User deactivated",
         "api_tokens_revoked": len(revoked),
         "export_authorization_revoked": export_revoked,
+        "engineering_authorization_revoked": engineering_revoked,
     }
 
 
@@ -1718,6 +1736,92 @@ def set_user_export_authorization(
             old_values,
             action="EXPORT_AUTHORIZATION_GRANT" if granting else "EXPORT_AUTHORIZATION_REVOKE",
             description=(f"{'Granted' if granting else 'Revoked'} export authorization for user {user.employee_id}"),
+            extra_data={"reason": payload.reason, **({} if granting else {"revoked_grant": previous_grant})},
+        )
+    db.refresh(user)
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Engineering authorization (migration 140, plan decision D17): a per-user grant, on top of the
+# role, to do engineering work (part revisions, ECO writes, document upload / new document
+# revision) without the Manager role. The predicate is
+# ``app.services.engineering_access.has_engineering_grant``; it only ever ADDS, and it does not
+# widen which documents the user may open.
+# ---------------------------------------------------------------------------
+
+
+@router.put(
+    "/{user_id}/engineering-authorization",
+    response_model=UserResponse,
+    summary="Grant or revoke a user's engineering authorization",
+)
+def set_user_engineering_authorization(
+    user_id: int,
+    payload: EngineeringAuthorizationUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Grant or revoke a user's engineering authorization (Admin only), with a required reason.
+
+    An engineering-authorized user may, on top of their role, bump a part's revision, write
+    engineering change orders and upload documents (including a new document revision) in their
+    OWN company -- signed in to the app as themselves; their API tokens never carry it, and a
+    platform account's grant never carries into a tenant it switches into. It does not widen
+    which documents they may open. A grant stamps ``engineering_authorized_at`` /
+    ``engineering_authorized_by``; a revoke clears them. Deactivating the user revokes it too,
+    and reactivation does not restore it. **409** when the user is already in the requested state
+    (judged on the locked user row). Only a person signed in to the app does this: ANY API token is
+    refused **403** before anything is read, and the route is not an MCP tool. The target must be
+    in the active company (**404** otherwise), and a platform account needs a platform
+    administrator (**403**). Recorded as a required audit row with the old and new value and the
+    reason, in the same transaction (**503**, nothing saved, if it cannot be written). Returns the
+    user record.
+    """
+    if is_api_token_credential(current_user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_ENGINEERING_AUTHORIZATION)
+    # Row-locked before the no-op check, so two concurrent grants (or a grant racing a
+    # revoke) serialize and the second sees the first's result.
+    user = (
+        db.query(User)
+        .filter(User.id == user_id, User.company_id == company_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    require_manageable_user(current_user, user)
+    granting = payload.engineering_authorized
+    if bool(user.engineering_authorized) == granting:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The user is already engineering-authorized" if granting else "The user is not engineering-authorized"
+            ),
+        )
+
+    old_values = {"engineering_authorized": bool(user.engineering_authorized)}
+    previous_grant = {
+        "engineering_authorized_at": (
+            user.engineering_authorized_at.isoformat() + "Z" if user.engineering_authorized_at else None
+        ),
+        "engineering_authorized_by": user.engineering_authorized_by,
+    }
+    with atomic_security_write(db):
+        user.engineering_authorized = granting
+        user.engineering_authorized_at = datetime.utcnow() if granting else None
+        user.engineering_authorized_by = current_user.id if granting else None
+        audit_user_update(
+            audit,
+            user,
+            old_values,
+            action="ENGINEERING_AUTHORIZATION_GRANT" if granting else "ENGINEERING_AUTHORIZATION_REVOKE",
+            description=(
+                f"{'Granted' if granting else 'Revoked'} engineering authorization for user {user.employee_id}"
+            ),
             extra_data={"reason": payload.reason, **({} if granting else {"revoked_grant": previous_grant})},
         )
     db.refresh(user)

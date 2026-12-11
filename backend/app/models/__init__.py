@@ -76,6 +76,13 @@ from .job_costing import CostEntry, CostEntrySource, CostEntryType, JobCost, Job
 from .kiosk_station import KioskStation
 from .labor_ai import LaborAiDecision, LaborAiSettings, LaborAiState, LaborTimeStandard
 from .laser_nest import LaserNest, LaserNestPackage
+from .laser_nest_part import (
+    LaserNestPart,
+    LaserNestPartRecord,
+    NestPartMatchSource,
+    NestPartRecordEvent,
+    NestPartStatus,
+)
 from .laser_nest_revision import LaserNestRevision, NestRevisionReason, NestRevisionSubject
 from .maintenance import (
     MaintenanceAsset,
@@ -100,7 +107,9 @@ from .operator_certification import (
     TrainingRecord,
 )
 from .part import Part, PartType, UnitOfMeasure
+from .part_change import PartChangeEntry, PartChangeEvent
 from .part_number_alias import PartNumberAlias, normalize_alias_key
+from .part_revision import PartRevision
 from .po_flowdown import POFlowdownProfile, POQualityClause
 from .print_profile import CompanyPrintProfile
 from .process_sheet import (
@@ -260,6 +269,9 @@ __all__ = [
     "WorkCenter",
     "Part",
     "PartNumberAlias",
+    "PartRevision",
+    "PartChangeEntry",
+    "PartChangeEvent",
     "normalize_alias_key",
     "PartType",
     "UnitOfMeasure",
@@ -288,6 +300,11 @@ __all__ = [
     "LaborTimeStandard",
     "LaserNest",
     "LaserNestRevision",
+    "LaserNestPart",
+    "LaserNestPartRecord",
+    "NestPartMatchSource",
+    "NestPartRecordEvent",
+    "NestPartStatus",
     "NestRevisionReason",
     "NestRevisionSubject",
     "LaserNestPackage",

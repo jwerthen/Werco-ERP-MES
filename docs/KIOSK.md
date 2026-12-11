@@ -393,6 +393,29 @@ sheet.
      severity. A kiosk hold files the same structured `WorkOrderBlocker` a supervisor would.
      What lifts it again is the **ON HOLD** queue section below.
 
+   Beside HOLD sits **SUGGEST** (Unit Change Log PR 5a) — a suggestion to engineering about the part
+   this job builds, **not** a hold: production keeps running, so the operation's status, the clock-in
+   and every labor record are untouched and the queue is not refreshed. The overlay restates the job
+   and takes an optional title, the suggestion itself and (PR 5c) an optional **photo**, and Send posts
+   `POST /shop-floor/operations/{id}/change-suggestions` as the signed-in operator (a badge-only
+   session may suggest). A photo goes up first, under the same session, to
+   `POST /shop-floor/operations/{id}/change-suggestions/photo` (an image up to 10 MB, stored as a
+   quality record on the work order) and the suggestion names it as `photo_document_id` — a separate
+   evidence link, never the entry's drawing; the server links only the same person's photo from the
+   same job. A retry after a failed send reuses that upload rather than storing a second copy;
+   picking a different picture is a new submission (fresh idempotency key). The server derives the part, work order, unit #, component, BOM line and
+   laser nest from the operation, so nothing else is picked here. A job with no part to suggest
+   against (a part-less laser job whose operation names no component) is refused **409** *"…Tell a
+   supervisor."*. Non-optimistic: success toasts the entry's `CL-` label and returns to the queue; a
+   refusal stays in the overlay verbatim with the typed text intact. One idempotency key
+   (`request_key`) is minted per open and re-sent on a retry of the same words, so a re-tap after a
+   lost answer returns the suggestion already recorded instead of a second one; editing the words
+   after a failed send takes a fresh key. Disabled offline. The office answers it on the part's
+   Change Log tab (`docs/API.md` → Parts → "Suggesting from the kiosk"). The new suggestion notifies
+   Admins, Managers and Engineering-grant holders (never Supervisors), and the engineer's response
+   reaches the author through the notification bell — the kiosk itself shows no change-log thread
+   or comments (`docs/API.md` → Parts → "Notifications, Action Inbox and comments").
+
    Beside and below the three primary verbs the panel carries two **lower-emphasis** actions —
    deliberately styled apart so they can't be tapped by mistake:
    - **CLOCK OUT · KEEP OPEN** (owner ruling 1) — end this session with the pieces finished so far
@@ -573,6 +596,27 @@ appears (see `docs/API.md` → Shop Floor → "Laser-nest payload on operator re
 shape). The optional reference PDF is fetched **inline** through the fence-safe
 `GET /shop-floor/documents/{id}/inline` on kiosk surfaces (the old `GET /laser-nests/{id}/document`
 route remains for desktop callers); there is no approval workflow, and it never gates clock-in.
+
+**Nest parts lines (Unit Change Log PR 6b, owner decision Q1, 2026-12-10).** Under the nest strip,
+the single-operator kiosk, the crew station and the desktop shop-floor / dashboard nest panels
+(`LaserNestOperatorPanel`) list the parts the program cuts: find number, the **controlled** part
+number and name, and the quantities (`×n/sheet` when the program's pieces divide exactly by its runs,
+else the pieces across all runs, plus the job total). The data is the `parts` list on the same
+`laser_nest` object. What it deliberately does **not** show, decided server-side so no screen filters:
+
+- **Only confirmed links.** A row the server merely proposed, or one nobody has matched, never
+  reaches a floor screen — a planner confirms it first (import review or the office **Unmatched Nest
+  Parts** worklist).
+- **Never the raw reference text** read from the PDF (a DXF file name); the payload has no key for
+  it.
+- **Nothing when the PDF is hidden.** The lines were read out of the nest PDF, so they follow the
+  PDF's visibility exactly: a nest with no PDF, or a PDF this reader may not open, sends `[]` and the
+  panel draws nothing. An unattended crew-station tablet on its station token sees `standard` PDFs
+  only, so it shows the lines of those nests only.
+
+A text-less (scanned) nest PDF has no parts table and so no lines, unless a planner ran the explicit
+AI read of it (PR 6d) — its rows are stored only as proposals, so they reach this panel only after a
+planner confirms each one. See `docs/API.md` → Shop Floor → "Laser-nest payload on operator reads".
 
 ## Short count (owner ruling 1, 2026-11-05)
 
@@ -1340,6 +1384,48 @@ expired — rescan to view" **inline**. The crew job card's inline nest preview 
 info-only now (no embedded PDF fetch pre-badge), so a nest preview can never 401 its way toward
 `/login`. Every viewer failure renders inline with a retry — the component never navigates.
 
+## Changed — verify (Unit Change Log PR 5b)
+
+When engineering records a change to a part, component or laser nest (the part's **Change Log**
+tab) and nobody has yet confirmed it on a real unit, every job that builds what it changed carries
+a cyan **CHANGED — VERIFY** chip, so the operator knows the drawing or program moved before building
+the next unit. The rules for which jobs are flagged are the server's (see
+[docs/API.md](API.md) → Parts → "Changed — verify"); the kiosk only displays them, and the chip
+gates nothing — the job stays startable.
+
+**Where it shows.**
+
+- **Single-operator kiosk** — the queue card and the held card (the chip, with `×N` when more than
+  one change is open), the **CLOCK IN?** confirm card (read it before clocking in), and the
+  running-job panel, which lists each change as
+  `CL-0001 · <title>` with its item (find) number and component when known.
+- **Crew station** — the board card, the held card and the job screen, the same way.
+- **Drawing / nest viewer** — a **Changed** marker on the DRAWING or NEST tab the change belongs to
+  (a nest change on NEST, every other change on DRAWING), and the list in the right rail. A change
+  whose tab has no document shows on the tab that is open.
+
+**Label and title only — never the description** (owner decision Q4, 2026-12-10). The crew
+station's queue is read with its PIN-unlocked station token, which has no person behind it, so
+the change's description (which carries dimensions and reasons) never reaches a floor screen. The
+title — the one short line written to say what changed — does, and that is a recorded decision in
+the same spirit as [the guidance disclosure](#disclosure-this-free-text-does-reach-a-crew-station):
+write titles knowing a station can show them.
+
+**Who verifies, and where** (owner decisions Q1, Q2). On the single-operator kiosk, a Supervisor,
+Quality, Admin or Manager signed in at the station sees **Verify on this unit** beside each change
+on the running-job panel; it opens the same Verify dialog the office uses, with the running work
+order and its unit filled in, and calls the same verify verb. A **badge-only** sign-in is refused
+(*"Sign in with your PIN or password to do this."*) — the verifier needs a floor PIN on their
+badge. The author of the change, or anyone who edited it, is refused as in the office. Everyone
+else sees who verifies instead of a button. **The crew station never offers Verify**: its screens
+say "Ask a Supervisor or Quality to verify it on this unit, in the office or at the operator
+kiosk." In the office, the work-order page shows the same list with **Verify on this WO**.
+
+**Clearing.** Verifying the change, withdrawing it or superseding it clears the chip on the next
+poll — and the **first** verification clears it for every later unit too (owner decision Q8). A
+change recorded as `this_unit_only` flags only its own unit. A drawing uploaded with no change entry
+does not flag the floor (owner decision Q7).
+
 ## Process steps (Process Sheets capture)
 
 Operations whose routing carried a released process sheet get an immutable step snapshot at
@@ -1860,6 +1946,20 @@ measurement.
   auto-clocked-out (the complete response's `closed_time_entries`).
 - **HOLD.** The same required blocker-category grid as the single-operator kiosk, then a
   badge-signature scan (`PUT /shop-floor/operations/{id}/hold`).
+- **SUGGEST** (Unit Change Log PR 5a). Beside HOLD on the job screen, and **not** a hold: nothing
+  about production changes. The same overlay as the single-operator kiosk — an optional title,
+  the suggestion and an optional photo (PR 5c) — then, in HOLD's order, a badge scan inside the
+  overlay; the badge is minted at submit (with its floor PIN when it has one) and that token uploads
+  the photo (`POST /shop-floor/operations/{id}/change-suggestions/photo`, if one was taken) and posts
+  `POST /shop-floor/operations/{id}/change-suggestions`, so the **badge holder** is the author of both
+  and the audit actor, never the station or the previous operator. A retry by the same badge reuses
+  the uploaded photo; another badge uploads its own (the server links only the uploader's photo). The route sits under `/shop-floor`, so
+  the badge token's path fence reaches it, while every other change-log write (respond, verify,
+  withdraw, supersede) still refuses a badge token. A refusal (bad badge, a part-less job's **409**)
+  stays in the overlay verbatim with the text intact; success toasts the `CL-` label and returns to
+  the job screen. The idempotency key is kept for a retry by the **same** badge with the same words;
+  a different badge takes a fresh key, because the server binds a key to its author and would
+  answer anyone else's re-send 409 without saving their suggestion.
 - **RESUME.** Held jobs sit in an **ON HOLD** section under the joinable board, each card
   carrying why it stopped — category, severity and who held it, but **not** the blocker's
   free-text note, which the server does not send to a shared station — and a single RESUME

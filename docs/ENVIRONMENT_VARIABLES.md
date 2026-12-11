@@ -64,7 +64,7 @@ SUPABASE_DB_PASSWORD=<your-supabase-db-pass>
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `SECRET_KEY` | Yes* | - | JWT signing key. Must be at least 32 characters. Generate with: `python -c "import secrets; print(secrets.token_urlsafe(64))"`. Also signs the display, signin, kiosk and long-lived **API** tokens — rotating it invalidates every API token at once (by design; re-mint them) |
+| `SECRET_KEY` | Yes* | - | JWT signing key. Must be at least 32 characters. Generate with: `python -c "import secrets; print(secrets.token_urlsafe(64))"`. Also signs the display, signin, kiosk and long-lived **API** tokens — rotating it invalidates every API token at once (by design; re-mint them). It also keys the HMAC on the two-hour laser-nest parts `ai_read_token` (PR 6d), so a rotation voids any AI read not yet imported — read the PDF with AI again |
 | `REFRESH_TOKEN_SECRET_KEY` | Yes* | - | Separate key for refresh tokens. Use different value from SECRET_KEY. It signs refresh tokens only, so rotating it signs every person out once (each refresh token is refused) while access, API, wallboard display and kiosk tokens keep working; the floor-PIN rollout relies on this ([DEPLOYMENT.md → migration 130](DEPLOYMENT.md#floor-pin-for-badge-sign-on-migration-130)) |
 | `ALGORITHM` | No | `HS256` | JWT algorithm. Options: HS256, HS384, HS512 |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | No | `15` | Access token lifetime in minutes |
@@ -175,7 +175,7 @@ because that is the label the SPA's `navigator.sendBeacon` body carries (see
 [API.md → Request Size Limits](API.md#request-size-limits)). **`multipart/form-data` / `UploadFile`
 paths are untouched** — every CSV/XLSX bulk import, RFQ package, laser-nest ZIP/PDF and PO source
 document keeps its own per-endpoint limit (the 20 MB cap in `qms_standards.py`, the 50 MB
-`LASER_UPLOAD_MAX_BYTES` in `work_orders.py`). Inbound **carrier webhooks** are untouched too:
+`LASER_UPLOAD_MAX_BYTES` in `work_orders.py`, `DOCUMENT_UPLOAD_MAX_BYTES` below). Inbound **carrier webhooks** are untouched too:
 they skip this middleware entirely so their HMAC signature verifies against raw bytes.
 
 > **Raising it is the operational knob.** 256 KB clears the largest realistic bodies measured — a
@@ -185,6 +185,12 @@ they skip this middleware entirely so their HMAC signature verifies against raw 
 > without a deploy). Raising it raises the peak memory an unauthenticated request can make a worker
 > allocate, roughly linearly — the *quadratic* cost this warning used to carry was `bleach.clean`,
 > which no longer runs. Prefer splitting an oversized import over widening the cap globally.
+
+### Document Upload Size
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `DOCUMENT_UPLOAD_MAX_BYTES` | No | `52428800` | Maximum size in bytes of one file sent to `POST /api/v1/documents/upload` (the document library: Documents page, new revisions, part drawings, work-order / PO attachments, the manual laser-nest PDF, Hank chat attachments). Over it the route answers **413** (`File too large. Documents can be at most 50 MB.`, the figure following the setting) without reading the whole upload into memory. `52428800` = 50 MiB (owner decision 2026-12-10). Must be a positive integer; `0` or a negative value **fails boot**. Changing it needs a restart on the server; the upload dialogs also refuse an oversize file before sending, against a copy of the 50 MiB default (`DOCUMENT_UPLOAD_MAX_BYTES` in `frontend/src/utils/documentUploadPolicy.ts`), so changing the setting needs that constant changed and the frontend redeployed too. Applies to that route only; other upload routes keep their own caps. The same route also refuses a file whose extension is not on the allow-list (**415**), which is code, not configuration — see [API.md → Documents](API.md#documents) |
 
 ### MCP (Model Context Protocol) door and bridge
 
@@ -868,7 +874,7 @@ AWS_REGION=us-east-1
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `ANTHROPIC_API_KEY` | No | - | Anthropic API key for the AI features (PO/quote + BOM document extraction, AI routing generation, QMS clause extraction, Hank chat and smart PDF intake, `/search/nl` intent parsing). Every call goes through the shared client `app/services/llm_client.py`, which records per-call usage telemetry to the tenant-scoped `ai_usage_events` table (read via `GET /api/v1/ai-usage/summary` / the Admin Settings → AI Usage & Cost tab) |
+| `ANTHROPIC_API_KEY` | No | - | Anthropic API key for the AI features (PO/quote + BOM document extraction, AI routing generation, QMS clause extraction, Hank chat and smart PDF intake, `/search/nl` intent parsing, and the laser-nest parts-table AI read of a nest PDF with no text layer — task `laser_nest_parts_ai_read`, pinned to the Default tier, no per-task override variable). Every call goes through the shared client `app/services/llm_client.py`, which records per-call usage telemetry to the tenant-scoped `ai_usage_events` table (read via `GET /api/v1/ai-usage/summary` / the Admin Settings → AI Usage & Cost tab) |
 | `ANTHROPIC_COPILOT_MODEL` | No | `claude-opus-5-5` | Per-task model override for Hank chat (task `copilot_chat`). With automatic selection, unset/blank/`auto` uses Claude Opus 5.5 at every conversation length. An explicit task model takes precedence over global selection; global forced models/tiers still apply when the task override is absent |
 | `ANTHROPIC_HANK_INTAKE_MODEL` | No | (Default tier) | Per-task model override for saved Hank PDF extraction (`hank_document_intake`). Defaults to Sonnet for layout-aware extraction; document length or a larger structured-output budget alone does not select Opus. Set consistently on API and worker |
 | `ANTHROPIC_NL_SEARCH_MODEL` | No | (router auto) | Per-task model override for the `/search/nl` natural-language intent parse (task `nl_search`). Unset: pinned to the Fast tier (Haiku) |

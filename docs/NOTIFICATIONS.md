@@ -244,7 +244,8 @@ but **only entries whose source is wired today actually fire**; the rest are **d
 `coc.generation_failed`, `downtime.started`, `downtime.resolved`, `material.allocation_shortage`,
 `material.backflush_shortage`, `material.allocation_consumption_failed`, `material.backflush_failed`,
 `material.backflush_demand_refused`, `dispatch.changed`, `comment.mention`, `comment.added`,
-`floor_pin.lockout`.
+`floor_pin.lockout`, `change_log.suggestion_created`, `change_log.response_posted`,
+`change_log.needs_verification`, `change_log.verified`.
 
 > **`downtime.started` / `downtime.resolved` have a second source since migration `124`.** Besides
 > an operator report on `/downtime`, starting a work-center maintenance work order with
@@ -328,6 +329,49 @@ but **only entries whose source is wired today actually fire**; the rest are **d
 >
 > **Neither is under Admin Settings → Email Recipients** — see
 > [Admin email recipients](#admin-email-recipients).
+>
+> **Comments on a part change-log entry (Unit Change Log PR 5c).** `part_change_entry` is the second
+> commentable type (office only: `/comments` is outside the kiosk fence). Its events carry **no
+> `work_order_id`** and the identifier `change_entry_label` ("You were mentioned: CL-0012") plus
+> `part_id` / `entry_id`; the link is the entry on its part (see
+> [What each event links to](#what-each-event-links-to)).
+
+> **`change_log.*` — the part change log (Unit Change Log PR 5c, 2026-12-11).** Emitted by
+> `part_change_service` through `services/part_change_notifications.py`, inside the verb's own
+> transaction: after the entry and its immutable `part_change_events` row are flushed, **before** the
+> required audit row, best-effort in one savepoint (a failed notification never fails the write; the
+> outbox enqueues at the outermost commit). A `request_key` replay, an edit, mark-implemented,
+> withdraw, supersede and the workbook import emit nothing.
+>
+> | Field | `change_log.suggestion_created` | `change_log.response_posted` | `change_log.needs_verification` | `change_log.verified` |
+> |-------|------|------|------|------|
+> | `label` | Change suggestion raised | Response to your change suggestion | Change verification needed | Change verified |
+> | `category` / `severity` | Engineering / warning | Engineering / info | Engineering / warning | Engineering / info |
+> | `default_channels` | `in_app` + `email` | `in_app` only (owner ruling Q9: the bell) | `in_app` only | `in_app` only |
+> | `sms_eligible` / `recurring` | `false` / `false` | `false` / `false` | `false` / `false` | `false` / `false` |
+> | Emitted on | a floor suggestion created — the kiosk door or `POST /part-change-log` | a response (`/respond`), with or without a decision | an engineering change recorded (`POST /part-change-log`, the BOM-row verb) | a verification (`/verify`) |
+> | `source_event_types` | `("part_change_suggestion_created",)` | `("part_change_responded",)` | `("part_change_recorded",)` | `("part_change_verified",)` |
+> | Recipients | `roles=(ADMIN, MANAGER)` **plus** resolver `resolve_engineering_grant_holders`: active users of the company holding the Engineering grant (`users.engineering_authorized`, read at dispatch). **No Supervisors** (owner ruling Q5, 2026-12-10) | `roles=()`; resolver `resolve_change_suggestion_author`: the suggestion's author only, in the bell by default (owner ruling Q9 — no email unless the author opts in on their own notification preferences) | `roles=()`; resolver `resolve_change_verifiers`: active **Supervisors and Quality** **minus** the change's author **minus** everyone who wrote a `recorded` or `edited` event on it (the verify verb's independence rule, in SQL); nobody once the entry is no longer `recorded` | `roles=()`; resolver `resolve_change_verified_recipients`: the change's author plus the authors of the floor suggestions it implemented |
+>
+> **Why three of them carry `roles=()`.** The dispatcher unions `roles` with the resolver and drops
+> only the actor, so a resolver can add recipients but never remove them: an audience that must leave
+> out the author or an editor has to come from the resolver alone. The same three are in
+> `EMAIL_RECIPIENT_EXCLUDED_EVENTS`, so an admin-saved recipient list can neither hijack nor widen
+> them (see [Admin email recipients](#admin-email-recipients)). `change_log.suggestion_created` is a
+> role audience and stays configurable there.
+>
+> **The entity is the immutable event row** (`entity_type = "part_change_event"`, `entity_id` = the
+> `part_change_events` id), never the entry, so the five-minute delivery dedup cannot swallow a second
+> response on the same entry. `work_order_id` is the work order the entry was raised on (or, for
+> `verified`, verified on), for that job's timeline; the link still goes to the entry, because the
+> part-change branch of `_link_for_event` sits **above** the work-order fallback.
+>
+> **No text.** The payload is `entry_id`, `part_id`, `event_id`, `change_entry_label` ("CL-0007") and
+> statuses (`status`, or `old_status` / `new_status` on a response that decided) — never the
+> description, title, response, verification note or a part number, and nothing under `reason` (which
+> the email detail line would send). See the 2026-12-11 entry under
+> [§11.1](#email-content-rule-plan-111--relaxed-2026-07-29). All four are catalog source types, so
+> `POST /operational-events/` refuses them **400**.
 
 > **`floor_pin.lockout` — added with the floor PIN (migration `130`, 2026-11-19).** Wrong PINs
 > against a badge locked its floor PIN for **24 hours or more**, so someone may be guessing it. Every
@@ -759,10 +803,11 @@ pattern is an existing list page plus a param that page already reads (`pages/Pu
 
 | Trigger | Emitted link | Honoured by |
 |---|---|---|
-| any outbox event with `event.work_order_id` set — checked **first**, wins over `entity_type` | `/work-orders/{id}` | `WorkOrderDetail` — a genuine by-id route. The model the others imitate. |
+| any outbox event with `event.work_order_id` set — checked first (after only the part change-log row below), wins over every other `entity_type` | `/work-orders/{id}` | `WorkOrderDetail` — a genuine by-id route. The model the others imitate. |
 | `entity_type="po_receipt"` with `po_id` in the payload — `receipt.created` (**the reported bug**), `receipt.voided`, `receipt.corrected`, `receipt.inspection_cleared`, and now `inspection.failed` | `/purchasing?po={po_id}` | `Purchasing.tsx` selects the PO and **falls back to `GET /purchasing/purchase-orders/{id}`** when it's outside the list window. |
 | `entity_type="purchase_order"` — `po.sent` | `/purchasing?po={entity_id}` | Same. Previously emitted nothing at all. |
 | `entity_type="fai"`, no work order | `/quality?tab=fai&fai={id}` | `Quality.tsx` opens the report via `GET /quality/fai/{id}` — a real by-id fetch — then clears the `fai` param so closing the modal doesn't re-open it. |
+| `entity_type="part_change_event"` — every `change_log.*` event — and `entity_type="comment"` whose payload `record_type` is `part_change_entry`; checked **before** the work-order row (Unit Change Log PR 5c) | `/parts/{part_id}?tab=changes&entry={entry_id}` (`links.part_change_entry`); `None` when either id is missing — never the work order | `PartDetail.tsx` opens the entry **by id** from `?entry=` on any tab (it fetches `GET /part-change-log/{id}`). `/parts` needs `parts:view`, which every role holds (rule 4). |
 | `entity_type="ncr"`, no work order | `/quality?tab=ncr` — **record-less on purpose** | There is **no NCR detail view** in the app, so an id in the URL would be a promise the page can't keep. The tab is newest-first. |
 | `entity_type="car"`, no work order | `/quality?tab=car` — record-less | Same: no CAR detail view. Previously `None`. |
 | `entity_type="downtime_event"`, no work order (the normal case — downtime is reported against a work center) | `/downtime` — record-less | No per-event detail view. Previously `None`. |
@@ -1165,6 +1210,16 @@ now actually send. Before enabling in production, verify DNS for the `SMTP_FROM`
 
 ---
 
+**2026-12-11 — part change-log notifications (Unit Change Log PR 5c).** The four `change_log.*`
+events carry **no operator- or engineer-typed text**: not the suggestion or change description, not
+its title, not a response and not a verification note — the same rule as comment text. They are
+titled by the entry label: `change_entry_label` ("Change verification needed: CL-0012") is appended
+as the **last** `_IDENTIFIER_KEYS` entry, after `work_center_code`, so no existing title changes (no
+other emitted payload carries it). A comment on a change-log entry is titled by the same key. The
+body is the catalog description plus the existing status keys (`status`, `old_status` /
+`new_status` → "From: open | To: approved"); nothing new joins `_DETAIL_KEYS`, and no payload uses
+`reason`. Part numbers stay out (the dispatcher does not resolve `part_id`). None is SMS-eligible.
+
 ## Admin email recipients
 
 Administrators can now select an exclusive audience per automated email in **Admin Settings → Email Recipients**.
@@ -1182,6 +1237,12 @@ list would switch mention email off company-wide. A row saved for `comment.menti
 exclusion (it was listed while the event was dormant) is ignored: `email_recipient_ids` returns
 the automatic audience for any key not in `EMAIL_EVENTS`. `comment.added` has no email channel
 today; it is listed so gaining one cannot re-admit it.
+
+**Three change-log events are excluded too (2026-12-11, Unit Change Log PR 5c).**
+`change_log.response_posted` and `change_log.verified` are addressed to an entry's author, and
+`change_log.needs_verification` must **exclude** the change's author and editors (independence) —
+a saved list could re-admit either. `change_log.suggestion_created` (Admin, Manager and
+Engineering-grant holders) is a role audience and remains configurable.
 
 ## Compliance invariants (checklist)
 

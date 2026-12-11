@@ -118,6 +118,19 @@ DOCUMENT_ACCESS_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And engineering authorization (migration 140, plan decision D17): granting or revoking a user's
+# per-user Engineering grant -- which widens part revisions, ECO writes and document upload past
+# the user's role -- is a person's judgment about who may change the engineering record. The route
+# refuses every API token (``app.core.credentials.API_TOKEN_ENGINEERING_AUTHORIZATION``), and a
+# person's own JWT would still reach it through a tool call -- an agent granting engineering to
+# itself or another user -- so it is not a tool. Reading the grant (the user record) stays a tool.
+# Named on its own so the credential tests walk exactly this route.
+ENGINEERING_AUTHORIZATION_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("PUT", "/api/v1/users/{user_id}/engineering-authorization"),
+    }
+)
+
 # And the comment / watcher WRITES (owner decision for work-order comments, 2026-11-16): a
 # comment is a person's own words and a watch a person's own preference. The routes refuse every
 # API token (``app.core.credentials.API_TOKEN_COMMENT_WRITE``), and a person's own JWT would still
@@ -222,6 +235,94 @@ LASER_NEST_REPLACE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And the part change log writes (unit change log PR 4a, migration 142): recording a change against
+# a part (or from a line of its BOM, with an optional component revision bump -- PR 4c), editing it, responding to or deciding a floor suggestion, marking one implemented,
+# verifying a change on a unit, withdrawing and superseding are each a person's judgment, attributed
+# to that person. Every route refuses every API token (``app.core.credentials.API_TOKEN_PART_CHANGE``),
+# and a person's own JWT would still reach them through a tool call -- an agent recording a deviation
+# or a verification nobody made -- so none is a tool. The reads (a part's change log, the
+# company-wide log, one entry with its events) stay tools under the ``Part Change Log`` tag, and are
+# deliberately NOT on the AI-external allowlist (entry text carries dimensions). Named on their own
+# so the credential tests walk exactly these routes.
+PART_CHANGE_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/part-change-log"),
+        # PR 4c: an engineering change recorded from a BOM line, optionally bumping the line's component.
+        ("POST", "/api/v1/parts/{part_id}/change-log"),
+        ("PATCH", "/api/v1/part-change-log/{entry_id}"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/respond"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/implemented"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
+        ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
+        # PR 7b: answering a change carried forward to a new customer revision (still needed / obsolete).
+        ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"),
+    }
+)
+
+# And the BOM-revision verbs (unit change log PR 7b, D18): starting a new customer revision of a
+# part (a revision bump, a copy of its BOM to a draft at the new label, its open changes sent back
+# for re-confirmation) and making a BOM revision the one the part builds from. Each is a person's
+# judgment about what the shop builds; both routes refuse every API token
+# (``app.core.credentials.API_TOKEN_BOM_REVISION``), and a person's own JWT would still reach them
+# through a tool call, so neither is a tool. Named on their own so the credential tests walk
+# exactly these routes.
+BOM_REVISION_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/parts/{part_id}/customer-revision"),
+        ("POST", "/api/v1/bom/{bom_id}/activate"),
+    }
+)
+
+# And the change-log workbook import (PR 4d): loading the retired unit change log workbook creates
+# unit parts and BOM lines and records change-log entries attributed to the people the importer maps
+# initials to -- a person's judgment, Admin / Manager only. Both routes refuse every API token
+# (``API_TOKEN_PART_CHANGE``), and the preview goes with its commit (it exists only to feed one) and
+# is a multipart upload besides. The sheet export (``GET /parts/{part_id}/change-log/export``) stays a
+# tool (read-only and AI-external tokens are refused the file by ``log_export``).
+PART_CHANGE_IMPORT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/part-change-log/import/preview"),
+        ("POST", "/api/v1/part-change-log/import/commit"),
+    }
+)
+
+# And the kiosk's floor-suggestion door (PR 5a): a suggestion is a person's own words, raised at the
+# kiosk by the person signed in or by the badge just scanned. The route refuses every API token
+# (``API_TOKEN_PART_CHANGE``), and the exclusion closes the door a person's own JWT would leave open.
+PART_CHANGE_FLOOR_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
+        # Its photo (PR 5c) goes with it: a multipart upload that exists only to feed one suggestion.
+        ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions/photo"),
+    }
+)
+
+# And the laser nest parts backfill (PR 6c): re-reading stored nest PDFs and recording which parts a
+# planner accepted is a person's judgment. Both routes refuse every API token and crew-station badge
+# (``operation_action_gates.API_TOKEN_NEST_PART_BACKFILL``); a person's own JWT would still reach the
+# commit through a tool call -- an agent confirming links nobody reviewed -- and the preview goes with
+# its commit (it exists only to feed one). The matcher read (``POST /laser-nests/parts/match``) stays
+# a tool. Named on their own so the credential tests walk exactly these routes.
+LASER_NEST_PART_BACKFILL_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
+        ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
+    }
+)
+
+# And the AI fallback read of a nest PDF with no text layer (PR 6d): sending a company PDF to the
+# model is an explicit action by a person signed in as themselves (both routes refuse every API token
+# and crew-station badge, ``operation_action_gates.API_TOKEN_NEST_PART_AI_READ``), and its only use
+# is to feed a commit a person reviews. A person's own JWT would otherwise let an agent spend AI calls
+# on company documents nobody asked to send.
+LASER_NEST_PART_AI_READ_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/laser-nests/parts/ai-read"),
+        ("POST", "/api/v1/laser-nests/{laser_nest_id}/parts/ai-read"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -272,6 +373,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | FLOOR_PIN_OPERATIONS
     | PASSWORD_OPERATIONS
     | DOCUMENT_ACCESS_OPERATIONS
+    | ENGINEERING_AUTHORIZATION_OPERATIONS
     | COMMENT_WRITE_OPERATIONS
     | INSPECTION_SIGN_OFF_OPERATIONS
     | LABOR_JUDGMENT_OPERATIONS
@@ -279,6 +381,12 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | CLOCK_PROMPT_OPERATIONS
     | ROUTING_CHANGE_OPERATIONS
     | LASER_NEST_REPLACE_OPERATIONS
+    | PART_CHANGE_JUDGMENT_OPERATIONS
+    | PART_CHANGE_IMPORT_OPERATIONS
+    | PART_CHANGE_FLOOR_OPERATIONS
+    | BOM_REVISION_OPERATIONS
+    | LASER_NEST_PART_BACKFILL_OPERATIONS
+    | LASER_NEST_PART_AI_READ_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

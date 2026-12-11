@@ -223,3 +223,45 @@ it('does not show a prior company response after the authenticated scope changes
   await act(async () => resolve(result([item({ title: 'Previous company private issue' })])));
   expect(screen.queryByText('Previous company private issue')).not.toBeInTheDocument();
 });
+
+it('renders the two part change-log sources (Unit Change Log PR 5c) with links to the entry by id', async () => {
+  mockApi.getOperationalInbox.mockResolvedValue(
+    result([
+      item({
+        key: 'part_change_suggestion:21',
+        source_kind: 'part_change_suggestion',
+        source_id: 21,
+        title: 'CL-0021 suggestion on TU-1000-A',
+        detail: 'Open since 2026-12-09.',
+        severity: 'medium',
+        href: '/parts/7?tab=changes&entry=21',
+        suggested_action: 'Respond to the floor suggestion',
+      }),
+      item({
+        key: 'part_change_verification:22',
+        source_kind: 'part_change_verification',
+        source_id: 22,
+        title: 'CL-0022 awaiting verification on TU-1000-A',
+        detail: 'Recorded 2026-12-08.',
+        severity: 'medium',
+        href: '/parts/7?tab=changes&entry=22',
+        suggested_action: 'Verify on the next work order',
+        can_manage: false,
+      }),
+    ])
+  );
+  mount();
+  const suggestion = await screen.findByRole('article', { name: 'CL-0021 suggestion on TU-1000-A' });
+  expect(within(suggestion).getByText('Floor suggestion awaiting response')).toBeVisible();
+  expect(within(suggestion).getByRole('link', { name: 'Open workflow' })).toHaveAttribute(
+    'href',
+    '/parts/7?tab=changes&entry=21'
+  );
+  const verification = screen.getByRole('article', { name: 'CL-0022 awaiting verification on TU-1000-A' });
+  expect(within(verification).getByText('Part change awaiting verification')).toBeVisible();
+  expect(within(verification).getByRole('link', { name: 'Open workflow' })).toHaveAttribute(
+    'href',
+    '/parts/7?tab=changes&entry=22'
+  );
+  expect(within(verification).queryByRole('button', { name: /assign/i })).not.toBeInTheDocument();
+});

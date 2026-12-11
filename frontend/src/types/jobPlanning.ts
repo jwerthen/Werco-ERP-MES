@@ -39,10 +39,11 @@ export interface DeliveryPrediction {
 }
 
 export type TimelineCategory = 'job' | 'production' | 'labor' | 'material' | 'quality' | 'blocker' | 'audit';
-export interface JobTimelineEntry {
+/** One timeline row, generic over its category vocabulary (work order, part history, ...). */
+export interface TimelineEntry<C extends string = string> {
   id: string;
   occurred_at: string;
-  category: TimelineCategory;
+  category: C;
   evidence: 'business_record' | 'audit' | 'telemetry';
   title: string;
   detail: string | null;
@@ -53,8 +54,28 @@ export interface JobTimelineEntry {
   /** The operation this item belongs to; null for the job's own items. */
   operation_id?: number | null;
 }
-export interface JobTimelineResponse {
-  items: JobTimelineEntry[];
+export interface TimelineResponse<C extends string = string> {
+  items: TimelineEntry<C>[];
   next_cursor: string | null;
   coverage: string;
 }
+/** Filters and paging every timeline endpoint accepts. */
+export interface TimelineQuery<C extends string = string> {
+  category?: C;
+  actor_id?: number;
+  start_at?: string;
+  end_at?: string;
+  cursor?: string;
+  limit?: number;
+}
+export type JobTimelineEntry = TimelineEntry<TimelineCategory>;
+export type JobTimelineResponse = TimelineResponse<TimelineCategory>;
+
+/**
+ * Part History (GET /parts/{id}/history). Audit evidence, plus change-log events (`change_log`,
+ * `business_record`); FIELD NAMES only: `detail`
+ * is "Updated a, b" over allowlisted labels, never a value, reason or document number.
+ */
+export type PartHistoryCategory = 'part' | 'revision' | 'bom' | 'routing' | 'document' | 'change_log';
+export type PartHistoryEntry = TimelineEntry<PartHistoryCategory>;
+export type PartHistoryResponse = TimelineResponse<PartHistoryCategory>;

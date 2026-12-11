@@ -39,6 +39,7 @@ from app.schemas.purchasing import POCreate
 from app.services import comment_service, notification_links
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import model_visible_documents_clause, visible_documents_clause
+from app.services.engineering_access import has_engineering_grant
 from app.services.erp_draft_commands import attach_document_command, create_purchase_order_command
 from app.services.supplier_approval_service import assert_vendor_not_disqualified
 from app.services.work_order_due_date import (
@@ -51,6 +52,9 @@ from app.services.work_order_duplicate_service import duplicate_work_order
 ACTION_ROLES = {
     'repeat_job': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'draft_purchase_order': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
+    # Also open to the per-user Engineering grant (ENGINEERING_GRANT_KINDS): this is
+    # POST /documents/{id}/attach-work-order through another door (attach_document_command), and
+    # that route is require_role_or_engineering on these same roles (owner decision 2026-12-10).
     'attach_document': {UserRole.ADMIN, UserRole.MANAGER, UserRole.QUALITY},
     'receive_delivery': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR},
     'report_production': {UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR, UserRole.OPERATOR, UserRole.QUALITY},
@@ -70,6 +74,11 @@ ACTION_ROLES = {
         UserRole.VIEWER,
     },
 }
+# Kinds the per-user Engineering grant also opens, beyond ACTION_ROLES -- each one exactly the kind
+# whose HTTP twin sits behind ``require_role_or_engineering`` on the same role set, so the two doors
+# agree. The predicate is ``engineering_access.has_engineering_grant``, which is never true for an
+# API token or a kiosk token, so a token is never offered these kinds by the grant.
+ENGINEERING_GRANT_KINDS = frozenset({'attach_document'})
 ACTION_PERMISSIONS = {
     'repeat_job': {'work_orders:view', 'work_orders:create'},
     'draft_purchase_order': {'purchasing:view', 'purchasing:create'},
@@ -208,7 +217,11 @@ class HankTaskService:
             # Capabilities stay honest: a token is never offered a person-only kind. Reads of a
             # token's own saved tasks (write=False) are unaffected -- a token can never own one.
             and not (write and api_token and kind in PEOPLE_ONLY_KINDS)
-            and (elevated or self.user.role in roles)
+            and (
+                elevated
+                or self.user.role in roles
+                or (kind in ENGINEERING_GRANT_KINDS and has_engineering_grant(self.user))
+            )
             and (
                 ACTION_PERMISSIONS[kind]
                 if write

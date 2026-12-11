@@ -5,7 +5,12 @@ export type OperationalSource =
   | 'quality_ncr'
   | 'overdue_po_line'
   | 'mrp_shortage'
-  | 'supplier_follow_up';
+  | 'supplier_follow_up'
+  // Unit Change Log PR 5c. Suggestions: floor suggestions still awaiting an engineering response
+  // (Admin / Manager / Engineering grant). Verification: recorded engineering changes awaiting a
+  // first-article verification; the server leaves out entries the caller authored or edited.
+  | 'part_change_suggestion'
+  | 'part_change_verification';
 
 export interface OperationalInboxItem {
   key: string;

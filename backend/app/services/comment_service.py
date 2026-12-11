@@ -3,7 +3,8 @@
 The tables are generic -- a comment or a watcher names its record as ``(entity_type,
 entity_id)`` with no foreign key (``app/models/comment.py``) -- and this module is the ONE place
 that decides which record types are live and who may see them: :data:`COMMENTABLE_TYPES`. v1
-enables work orders only (owner decision, 2026-11-16); any other ``entity_type`` is a 422.
+enabled work orders (owner decision, 2026-11-16); PR 5c adds part change-log entries
+(``part_change_entry``); any other ``entity_type`` is a 422.
 Adding a type later is a registry entry (a tenant-scoped live resolver, a ``can_view`` that
 mirrors that domain's READ RBAC, a label and the notification identifier), never a migration.
 
@@ -89,6 +90,8 @@ from sqlalchemy.orm import Query, Session, selectinload
 
 from app.db.tenant_filter import tenant_query
 from app.models.comment import Comment, CommentMention, EntityWatcher
+from app.models.part import Part
+from app.models.part_change import PartChangeEntry, entry_label
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder
 from app.schemas.comment import (
@@ -163,6 +166,8 @@ class CommentableType:
     member of the company; it gates the caller, every mention, and every notification recipient.
     ``notification_fields(record)`` returns the ``work_order_id`` for the event (the deep link) and
     the identifier payload keys that title the notification (``notification_dispatch._IDENTIFIER_KEYS``).
+    ``assert_writer(user)``, when set, is an extra CREDENTIAL gate on every write to the thread
+    (post, edit, delete, watch) and raises its own refusal; reads and unwatch never run it.
     """
 
     entity_type: str
@@ -172,6 +177,7 @@ class CommentableType:
     can_view: Callable[[User], bool]
     identifier: Callable[[Any], str]
     notification_fields: Callable[[Any], Tuple[Optional[int], Dict[str, Any]]]
+    assert_writer: Optional[Callable[[User], None]] = None
 
 
 def _live_work_order_query(db: Session, company_id: int, entity_id: int, *, lock: bool = False) -> Query:
@@ -200,6 +206,49 @@ def _work_order_notification_fields(record: WorkOrder) -> Tuple[Optional[int], D
     return record.id, {"work_order_number": record.work_order_number}
 
 
+def _resolve_live_part_change_entry(
+    db: Session, company_id: int, entity_id: int, *, lock: bool = False
+) -> Optional[PartChangeEntry]:
+    """A change-log entry of the active company on a LIVE part (entries are never deleted; a soft-deleted
+    part takes its log out of reach, the same 404 as an absent or foreign entry)."""
+    query = (
+        tenant_query(db, PartChangeEntry, company_id)
+        .join(Part, Part.id == PartChangeEntry.part_id)
+        .filter(PartChangeEntry.id == entity_id, Part.company_id == company_id, Part.is_deleted.is_(False))
+    )
+    if lock:
+        # FOR KEY SHARE on the entry only (see _live_work_order_query for why both flags).
+        query = query.with_for_update(read=True, key_share=True, of=PartChangeEntry)
+    return query.first()
+
+
+def _part_change_entry_viewable(user: User) -> bool:
+    """Change-log READ access is every signed-in member of the company (``GET /part-change-log/{id}``
+    depends only on ``get_current_user`` + ``get_current_company_id``). A linked document stays behind
+    its own access check on the entry read; a comment never echoes one."""
+    return True
+
+
+def _part_change_entry_assert_writer(user: User) -> None:
+    """Owner ruling Q1 (2026-12-10): a badge alone may raise a floor suggestion, nothing more -- so a
+    badge-only session may not post, edit, delete or watch on the engineering record (403,
+    ``part_change_service.BADGE_ONLY_DETAIL``). Badge + PIN and password sessions pass."""
+    from app.services.part_change_service import assert_not_badge_only
+
+    assert_not_badge_only(user)
+
+
+def _part_change_entry_notification_fields(record: PartChangeEntry) -> Tuple[Optional[int], Dict[str, Any]]:
+    """NO ``work_order_id``: a comment on an entry links to the entry on its part, never to the work
+    order it was raised on (``notification_dispatch._link_for_event``). The label titles it; never a
+    part number or the entry's text."""
+    return None, {
+        "change_entry_label": entry_label(record.id),
+        "part_id": record.part_id,
+        "entry_id": record.id,
+    }
+
+
 COMMENTABLE_TYPES: Dict[str, CommentableType] = {
     "work_order": CommentableType(
         entity_type="work_order",
@@ -209,6 +258,18 @@ COMMENTABLE_TYPES: Dict[str, CommentableType] = {
         can_view=_work_order_viewable,
         identifier=lambda record: record.work_order_number,
         notification_fields=_work_order_notification_fields,
+    ),
+    # PR 5c: a thread on one change-log entry (office only -- /comments is outside the kiosk fence, and
+    # every API token is refused by the routes).
+    "part_change_entry": CommentableType(
+        entity_type="part_change_entry",
+        label="change-log entry",
+        not_found_detail="Change-log entry not found",
+        resolve=_resolve_live_part_change_entry,
+        can_view=_part_change_entry_viewable,
+        identifier=lambda record: entry_label(record.id),
+        notification_fields=_part_change_entry_notification_fields,
+        assert_writer=_part_change_entry_assert_writer,
     ),
 }
 
@@ -237,6 +298,12 @@ def _assert_can_view(spec: CommentableType, actor: User) -> None:
         status_code=status.HTTP_403_FORBIDDEN,
         detail=f"You don't have access to comments on this {spec.label}.",
     )
+
+
+def _assert_can_write(spec: CommentableType, actor: User) -> None:
+    """The type's credential gate for a write (:attr:`CommentableType.assert_writer`), if it has one."""
+    if spec.assert_writer is not None:
+        spec.assert_writer(actor)
 
 
 def resolve_target(
@@ -437,6 +504,7 @@ def watch(db: Session, *, company_id: int, actor: User, entity_type: str, entity
     active company (a Platform Admin viewing another company): such a watch could never notify.
     """
     spec, record = resolve_target(db, company_id=company_id, actor=actor, entity_type=entity_type, entity_id=entity_id)
+    _assert_can_write(spec, actor)
     if not _is_company_member(actor, company_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=WATCH_NON_MEMBER_DETAIL)
     created = _ensure_watching(db, company_id, spec.entity_type, record.id, [actor.id])
@@ -536,6 +604,7 @@ def validate_comment(
     spec, record = resolve_target(
         db, company_id=company_id, actor=actor, entity_type=entity_type, entity_id=entity_id, lock=lock
     )
+    _assert_can_write(spec, actor)
     text = _clean_body(body)
     mention_ids = _clean_mention_ids(mentioned_user_ids)
     mentioned = _mentionable_users(db, company_id, spec, mention_ids)
@@ -677,6 +746,7 @@ def update_comment(
     """
     comment, spec, record = _live_comment_or_404(db, company_id, comment_id, lock=True, lock_record=True)
     _assert_can_view(spec, actor)
+    _assert_can_write(spec, actor)
     if comment.author_id != actor.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=EDIT_FORBIDDEN_DETAIL)
     text = _clean_body(body)
@@ -758,6 +828,7 @@ def delete_comment(
     and ``UPDATE`` (module docstring, lock order). Flushes, never commits."""
     comment, spec, record = _live_comment_or_404(db, company_id, comment_id, lock=True)
     _assert_can_view(spec, actor)
+    _assert_can_write(spec, actor)
     if not _can_delete(comment, actor):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=DELETE_FORBIDDEN_DETAIL)
     identifier = spec.identifier(record)

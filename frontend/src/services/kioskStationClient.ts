@@ -21,6 +21,7 @@
  *    the station token really is dead the next 10s queue poll 401s and locks.
  */
 
+import type { FloorSuggestionPayload, FloorSuggestionPhotoResult, PartChangeEntryDetail } from '../types/partChange';
 import type {
   DispatchNotice,
   OperationDocumentsResponse,
@@ -450,6 +451,52 @@ export async function holdOperation(
   data: { category: string; severity: string; note?: string; source: string }
 ): Promise<unknown> {
   return operatorFetch(operatorToken, 'PUT', `/shop-floor/operations/${operationId}/hold`, data);
+}
+
+/**
+ * POST /shop-floor/operations/{id}/change-suggestions — a floor suggestion on the
+ * running job (Unit Change Log PR 5a). Operator (badge) token minted at submit, so
+ * the badge holder is the author and the audit actor; the station token cannot
+ * write. Production is untouched (no status flip, no clock-out — unlike HOLD).
+ * A refusal throws KioskApiError carrying the server detail verbatim.
+ */
+export async function suggestPartChange(
+  operatorToken: string,
+  operationId: number,
+  data: FloorSuggestionPayload
+): Promise<PartChangeEntryDetail> {
+  return operatorFetch<PartChangeEntryDetail>(
+    operatorToken,
+    'POST',
+    `/shop-floor/operations/${operationId}/change-suggestions`,
+    data
+  );
+}
+
+/**
+ * POST /shop-floor/operations/{id}/change-suggestions/photo — the optional evidence
+ * photo for a floor suggestion (Unit Change Log PR 5c), multipart `file`. Uploaded
+ * with the SAME badge token as the suggestion that names it (the server links only
+ * the same person's photo from the same job), then sent as `photo_document_id`.
+ * No Content-Type header — the browser sets the multipart boundary.
+ */
+export async function uploadSuggestionPhoto(
+  operatorToken: string,
+  operationId: number,
+  file: File
+): Promise<FloorSuggestionPhotoResult> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const response = await fetch(`${API_BASE_URL}/shop-floor/operations/${operationId}/change-suggestions/photo`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${operatorToken}`,
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: formData,
+  });
+  if (!response.ok) await throwOnError(response);
+  return (await response.json()) as FloorSuggestionPhotoResult;
 }
 
 /**

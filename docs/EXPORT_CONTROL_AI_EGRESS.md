@@ -440,7 +440,8 @@ It meets this runbook in three places.
   false), and a work order of a controlled customer is withheld whole by the redaction anyway.
 - **In-app AI never sends an `export_controlled` document to the model.** Everything that goes to
   the model treats an `export_controlled` document as missing for everyone, an export-authorized
-  person included, and also any document the caller may not open: copilot document search, Hank's
+  person included, and also any document the caller may not open: copilot document search, the
+  `document` results of copilot's `search_erp`, Hank's
   job documents (readiness, knowledge, the shipping packet), and Hank chat's reads. In chat the
   attach-document preview answers **404**, saved Hank tasks and intake files that name such a
   document are left out of saved work and **404** when read, the intake-file chat tools answer the

@@ -26,6 +26,11 @@ class DocumentType(str, enum.Enum):
     BILL_OF_LADING = "bill_of_lading"  # Purchased LTL freight Bill of Lading
     RECEIVING_LABEL = "receiving_label"  # 4x6 thermal label for received inventory (PDF)
     OTHER = "other"
+    # CAD source (DXF / DWG / STEP), migration 139. Never the floor's controlled drawing: the
+    # shop-floor drawing pick stays DRAWING-only, because the kiosk renders PDFs only. Declared
+    # LAST on purpose: ``ALTER TYPE ... ADD VALUE`` appends the label, so a migrated database and
+    # a ``create_all`` one order the native ``documenttype`` labels identically.
+    CAD = "cad"
 
 
 class DocumentAccessLevel(str, enum.Enum):

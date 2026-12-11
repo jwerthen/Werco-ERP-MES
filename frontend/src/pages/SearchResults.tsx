@@ -119,8 +119,8 @@ export default function SearchResults() {
                 : `${offset + 1}–${offset + data.results.length} of ${data.total} matches`}
           </p>
           <ul className="divide-y divide-fd-line border border-fd-line">
-            {data.results.map(result => (
-              <li key={`${result.type}-${result.id}`}>
+            {data.results.map((result, index) => (
+              <li key={`${result.type}-${result.id}-${index}`}>
                 <Link
                   to={result.url}
                   className="block p-4 hover:bg-fd-panel focus-visible:outline focus-visible:outline-2"

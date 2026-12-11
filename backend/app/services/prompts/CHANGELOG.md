@@ -1,5 +1,38 @@
 # Prompt Registry Changelog
 
+## 2026-12-11 — AI fallback read of a nest PDF's parts table (PR 6d)
+
+- `laser_nest_parts_ai_read` 1.0.0 — new prompt (`prompts/laser_nest_parts.py`). Used only when the
+  deterministic text-layer reader finds no parts-table rows (a scanned / image-only nest PDF) and a
+  planner presses "Read parts with AI" in the nest import review or on the backfill screen. The
+  model receives the PDF as a native `document` block and answers through a forced tool call
+  (`record_nest_parts_table`) that transcribes the header (Job, CNC, Quantity) and each row's cells
+  character for character; it never identifies a part. Request layout: cached system block + one
+  stable tool, `tool_choice` forcing that tool. Routed explicitly to the DEFAULT tier (Sonnet) in
+  `llm_model_router`; telemetry feature `laser_nest_parts_ai_read`.
+
+## 2026-12-10 — BOM extraction keeps item numbers as printed (Unit Setup)
+
+- `bom_extraction` 1.0.0 → **1.1.0** — the BOM item schema now asks for `find_number` as the
+  ITEM / FIND number exactly as printed (a string: "18a", "29-2"), a part `name` (a PART NAME
+  column) and `material`; `line_number` is a purely numeric sequence or null. The user prompt
+  gained one line telling the model never to turn an item number into a number. Why: a drawing
+  BOM's item numbers such as `18a` / `29-2` were typed as an integer line number, and the
+  preview's `int()` returned a 500; the part name had nowhere to go but the description. The
+  importer now also tolerates a non-integer `line_number` from an older response (it becomes the
+  find number). System prompt text, model routing and telemetry keys are unchanged.
+
+## 2026-12-10 — search_erp finds drawing numbers, BOM lines and documents
+
+- `copilot_chat` 1.8.0 → **1.9.0** — `search_erp` now also searches parts by drawing number,
+  BOM item lines by find number (`bom_line`: "29-2", splice pieces of "29", or
+  "<parent part number> 29-2"; the hit links to the child part) and documents by number or title
+  (`document`, every revision with its status). The prompt's search_erp line names the new
+  record types. Request layout: the tool's description and its `types` enum gained `bom_line`
+  and `document`, so the cached tool prefix changes once. Document results reaching the model are
+  model-bound: never an export_controlled document, even for an export-authorized employee.
+  Prompt id, model routing and telemetry keys are unchanged.
+
 ## 2026-11-16 — Hank change_due_date and add_note
 
 - `copilot_chat` 1.7.1 → **1.8.0** — two new reviewed task kinds for `prepare_hank_task`.

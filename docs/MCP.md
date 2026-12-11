@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **807 tools** — 16 hand-written *convenience* tools plus
-**791 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **823 tools** — 16 hand-written *convenience* tools plus
+**807 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -247,6 +247,149 @@ replace writes joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_REPLACE_
 existing name shifted: 16 convenience + **791** generated, 17 shadowed, three more than the 788
 above. The three new tools are reads, so the read-only catalog is 8 convenience + **318** generated.
 None is on the AI-external allowlist. See [API.md → Laser Nests](API.md#laser-nests).
+
+**Re-checked again on 2026-12-10 after the unit change log foundations** (migration 139): two reads
+were added as tools — `list_part_revision_history` (`GET /parts/{part_id}/revisions`) and
+`list_customer_link_candidates` (`GET /parts/customer-link-candidates`). The existing
+`create_new_revision` (`POST /parts/{part_id}/revision`) keeps its name. Its JSON body fields are
+now arguments too: the new revision and reason appear with a body_ prefix (body_new_revision,
+body_reason), because the deprecated query parameters keep the unprefixed names, beside
+`source_document_id` and `eco_id`. Send the prefixed pair: it is the non-deprecated form and the
+only one that can carry a drawing or ECO. No existing name shifted: 16 convenience + **793** generated, 17 shadowed, two more than
+the 791 above. Both are reads, so the read-only catalog is 8 convenience + **320** generated. Neither
+is on the AI-external allowlist. See [API.md → Parts](API.md#parts).
+
+**Re-checked again on 2026-12-10 after the Part workspace tabs** (PR 3a, migration 141): one read was
+added as a tool — `get_part_where_used` (`GET /parts/{part_id}/where-used`). Three existing list
+tools gained arguments and kept their names: `work_orders_list_work_orders` (`part_id`,
+`all_statuses`), `list_ecos` (`part_id`) and `list_documents` (`latest_only`); `upload_document` now
+meets the 50 MB cap (**413**) and the file-extension allow-list (**415**). No existing name shifted:
+16 convenience + **794** generated, 17 shadowed, one more than the 793 above. It is a read, so the
+read-only catalog is 8 convenience + **321** generated. It is not on the AI-external allowlist, and an
+AI-external token is refused **403** on the two new work-order list arguments. See
+[API.md → Parts](API.md#parts).
+
+**Re-checked again on 2026-12-10 after the Part History tab** (PR 3c, no migration): one read was
+added as a tool — `get_part_history` (`GET /parts/{part_id}/history`). It returns changed field
+NAMES only, never values. No existing name shifted: 16 convenience + **795** generated, 17 shadowed,
+one more than the 794 above. It is a read under the Parts tag, so the read-only catalog is 8
+convenience + **322** generated. It is not on the AI-external allowlist. See
+[API.md → Parts → Part history](API.md#part-history).
+
+**Re-checked again on 2026-12-10 after bulk "Attach files to BOM"** (PR 3d, no migration): no tool
+was added or renamed. `upload_document` gained two optional arguments, `idempotency_key` and
+`upload_batch_id` (UUID strings, **422** otherwise): an agent that retries an upload should send the
+same `idempotency_key` so the retry returns the original document instead of publishing a second
+one (see [API.md → Documents](API.md#documents)). The BOM read tools (`get_bom`, `explode_bom` and
+the rest) now carry `component_part.drawing_number`. Counts unchanged by this change: 16 convenience + **795**
+generated (with PR 3c's `get_part_history`), 17 shadowed.
+
+**Re-checked again on 2026-12-10 after the part change log** (PR 4a, migration 142): three reads were
+added as tools under the new `Part Change Log` tag — `list_part_change_log`
+(`GET /parts/{part_id}/change-log`), `list_change_log` (`GET /part-change-log`) and
+`get_change_log_entry` (`GET /part-change-log/{entry_id}`). The seven change-log writes (record,
+edit, respond, implemented, verify, withdraw, supersede) are NOT tools: each is a person's judgment
+and refuses every API token, so they are in `EXCLUDED_OPERATIONS`
+(`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, §6.1). No existing name shifted: 16 convenience +
+**798** generated, 17 shadowed, three more than the 795 above (PR 3c's `get_part_history` included).
+All three are reads, so the read-only catalog is 8 convenience + **325** generated. None is on the AI-external allowlist (entry text carries
+dimensions).
+
+**Re-checked on 2026-12-10 after PR 4c** (record a change from a BOM line, no migration): the one new
+route, `POST /parts/{part_id}/change-log` (record an engineering change from a line of the part's BOM,
+optionally bumping the line's component revision), is a write and a person's judgment, so it joined
+`EXCLUDED_OPERATIONS` with the other change-log writes (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, now
+eight, §6.1) and adds no tool. Counts unchanged: 16 convenience + **798** generated, 17 shadowed; no
+existing name shifted.
+
+**Re-checked again on 2026-12-10 after the change-log workbook import and export** (PR 4d, no
+migration): one read was added as a tool, `export_part_change_log`
+(`GET /parts/{part_id}/change-log/export`, the part's change log as an .xlsx in the retired
+workbook's layout; a read-only or AI-external token is refused the file **403**). The two import
+routes (`POST /part-change-log/import/preview` and `…/import/commit`) are NOT tools: loading the
+workbook creates unit parts and BOM lines and attributes entries to people, Admin / Manager only,
+and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
+(`catalog.PART_CHANGE_IMPORT_OPERATIONS`, §6.1). No existing name shifted: 16 convenience +
+**799** generated, 17 shadowed; the read-only catalog is 8 convenience + **326** generated. The
+export is not on the AI-external allowlist. Laser nest parts (migration 143) add one generated
+tool, `match_laser_nest_parts` (`POST /laser-nests/parts/match`, a pure read of the nest parts
+matcher, so it is in no read-only or AI-external listing): **800** generated. The laser nest parts
+backfill (PR 6c, no migration) adds two routes and no tool: `POST /laser-nests/parts/backfill/preview`
+and `…/backfill/commit` re-read stored nest PDFs and record the parts a planner accepted, refuse every
+API token and crew-station badge **403**, and are in `EXCLUDED_OPERATIONS`
+(`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`, §6.1). Counts unchanged: 16 convenience + **800**
+generated, 17 shadowed; no existing name shifted.
+
+**Re-checked again on 2026-12-11 after the laser nest parts reads** (PR 6b, no migration): two reads
+were added as tools — `get_part_nests` (`GET /parts/{part_id}/nests`, the laser nests that cut a
+part: live parts-table links, then ledger history) and `list_unmatched_laser_nest_parts`
+(`GET /laser-nests/parts/unmatched`, the planner worklist; Admin / Manager / Supervisor). No
+existing name shifted: 16 convenience + **802** generated, 17 shadowed, two more than the 800 above.
+Both are reads, so the read-only catalog is 8 convenience + **328** generated. Neither is on the
+AI-external allowlist (the rows carry PDF reference text and quantities). Change-log entry reads
+(`list_part_change_log`, `list_change_log`, `get_change_log_entry`) now carry `laser_nest_link`.
+
+**Re-checked again on 2026-12-11 after the PR 6b review fixes** (no migration): the worklist's write
+and the Replace dialog's read were added as tools — `update_laser_nest_part`
+(`PUT /laser-nests/parts/{nest_part_id}`: assign, confirm or clear one stored row; Admin / Manager /
+Supervisor, any API token refused 403, required audit) and `get_laser_nest_parts`
+(`GET /laser-nests/{laser_nest_id}/parts`, one live nest's stored rows). No existing name shifted:
+16 convenience + **804** generated, 17 shadowed. Only the read joins the read-only catalog: 8
+convenience + **329** generated. Neither is on the AI-external allowlist.
+
+**Re-checked again on 2026-12-11 after the AI fallback for nest PDFs with no text layer** (PR 6d, no
+migration): two routes and no tool. `POST /laser-nests/parts/ai-read` (the import review) and
+`POST /laser-nests/{laser_nest_id}/parts/ai-read` (the backfill screen) send a scanned nest PDF to the
+model, refuse every API token and crew-station badge **403**, and are in `EXCLUDED_OPERATIONS`
+(`catalog.LASER_NEST_PART_AI_READ_OPERATIONS`, §6.1). Counts unchanged: 16 convenience + **804**
+generated, 17 shadowed; the read-only catalog unchanged at 8 convenience + **329** generated; no
+existing name shifted.
+
+**Re-checked on 2026-12-11 after the BOM-revision verbs** (unit change log PR 7b, no migration):
+three writes were added and none is a tool. `POST /parts/{part_id}/customer-revision` (a new
+customer revision: the revision bump, a copy of the active BOM to a draft at the new label, and the
+part's open changes sent back for re-confirmation) and `POST /bom/{bom_id}/activate` (choosing which
+BOM revision the part builds from) are a person's judgment about what the shop builds and refuse
+every API token, so they are in `EXCLUDED_OPERATIONS` (`catalog.BOM_REVISION_OPERATIONS`, §6.1);
+`POST /part-change-log/{entry_id}/reconfirm` joined the other change-log writes
+(`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, now nine). Fifty-nine excluded routes; counts unchanged:
+16 convenience + **804** generated, 17 shadowed; the read-only catalog unchanged at 8 convenience +
+**329** generated; no existing name shifted.
+
+**Re-checked again the same day after BOM revision compare and exports** (PR 7c, no migration): two
+reads were added as tools, `compare_bom_revisions` (`GET /bom/compare`, two BOM revisions of one part
+line by line; a pure read) and `export_bom` (`GET /exports/bom/export`, one BOM revision's lines as
+CSV / XLSX, Admin / Manager, audited; a read-only or AI-external token is refused the file **403**).
+No existing name shifted: 16 convenience + **806** generated, 17 shadowed. The read-only catalog is
+8 convenience + **330** generated: `compare_bom_revisions` is among them, `export_bom` is not (its
+`Data Export` tag is denied to read-only tokens). Neither is on the AI-external allowlist.
+
+**Re-checked on 2026-12-11 after the kiosk floor suggestion** (PR 5a, no migration): the one new
+route, `POST /shop-floor/operations/{operation_id}/change-suggestions` (a person at the kiosk suggests
+a change to the part the operation's job builds), is a person's own words and refuses every API token,
+so it is in `EXCLUDED_OPERATIONS` (`catalog.PART_CHANGE_FLOOR_OPERATIONS`, §6.1) and adds no tool.
+Sixty excluded routes; counts unchanged: 16 convenience + **806** generated, 17 shadowed; the
+read-only catalog unchanged at 8 convenience + **330** generated; no existing name shifted.
+
+**Re-checked once more on 2026-12-11 after the floor "changed — verify" badge** (Unit Change Log PR 5b,
+no migration): one read was added as a tool, `list_work_order_unverified_changes`
+(`GET /part-change-log/work-orders/{work_order_id}/unverified`, the unverified engineering changes
+that flag one work order, for the office chip). The floor flags themselves ride existing reads
+(the kiosk queue, `my-active-job`, the operation documents read, `GET /work-orders/{id}`), so they
+add no tool. No existing name shifted: 16 convenience + **807** generated, 17 shadowed; the
+read-only catalog is 8 convenience + **331** generated; sixty excluded routes. The new read is not on
+the AI-external allowlist.
+
+**Re-checked on 2026-12-11 after part change notifications, Action Inbox items and comments** (Unit
+Change Log PR 5c, no migration): the one new route,
+`POST /shop-floor/operations/{operation_id}/change-suggestions/photo` (the optional photo a kiosk
+suggestion names), exists only to feed a person's floor suggestion and refuses every API token, so it
+joined `catalog.PART_CHANGE_FLOOR_OPERATIONS` (§6.1) and adds no tool. Comments on a change-log entry
+ride the existing comment routes (`entity_type=part_change_entry`; the reads `list_record_comments`
+and `get_record_watch_state` take it, the writes stay excluded), and the two new Action Inbox source
+kinds ride the existing operations-inbox routes. Sixty-one excluded routes; counts unchanged: 16
+convenience + **807** generated, 17 shadowed; the read-only catalog is 8 convenience + **331**
+generated; no existing name shifted.
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -723,8 +866,8 @@ Shop Floor or Laser Nests, a CoC PDF, the printable CAR (`get_car_pdf`) and Fabr
 source files are refused even though their tags are not on the deny list. The quote PDF
 (`generate_quote_pdf`) is a `POST`, so the method gate refuses it first.
 
-**Global search** (`search`) never returns `user` results to a read-only token, whatever its
-user's role.
+**Global search** (`search`) never returns `user` or `document` results to a read-only token,
+whatever its user's role (Users and Documents are both on the deny floor).
 
 **Read-only means read-only — no write request, and no write caused by a read** (lead decision,
 2026-11-15). Some reads reconcile work-order and operation status as they run: `GET /work-orders/{id}`
@@ -907,7 +1050,7 @@ pages are `frontend/src/pages/*.tsx`; routes are from `frontend/src/App.tsx`.
 | `OEE` (`/oee`) | OEE Tracking, Work Centers, Production Calendar | `get_oee_dashboard`, `list_oee_records`, `get_oee_trends`, `auto_calculate_oee`, `get_six_big_losses`, `get_production_calendar` (the shift choices: OEE writes name a defined shift by its id, and a record's date is a production day) |
 | `JobCosting` (`/job-costing`) | Job Costing, Work Orders | `list_job_costs`, `get_job_cost`, `get_summary`, `add_entry` (incl. subcontract entries), `calculate_costs`, `variance_report` |
 | `PartsNew` (`/parts`) | Parts, Bill of Materials, Customers, Documents | `list_parts`★, `create_part`, `generate_part_number`, `create_new_revision`, `import_parts_csv` |
-| `PartDetail` (`/parts/:id`) | Parts, Bill of Materials, Routing, Setup & Readiness | `get_part`, `get_part_by_number`, `get_bom_by_part`, `get_routing_by_part`, `get_part_readiness`, `get_part_backflush_readiness` |
+| `PartDetail` (`/parts/:id`) | Parts, Bill of Materials, Routing, Setup & Readiness | `get_part`, `get_part_by_number`, `get_bom_by_part`, `get_routing_by_part`, `get_part_readiness`, `get_part_backflush_readiness`, `get_part_where_used`, `list_part_revision_history` |
 | `PartEdit` (`/parts/:id/edit`) | Parts | `get_part`, `update_part`, `renumber_part`, `deactivate_part`, `activate_part` |
 | `BOM` (`/bom`) | Bill of Materials, Parts, Materials & Supplies | `list_boms`, `get_bom`, `create_bom`, `add_bom_item`, `release_bom`, `explode_bom`, `where_used` |
 | `BOMUomMismatches` (`/bom/uom-mismatches`) | Bill of Materials | `list_bom_uom_mismatches` |
@@ -946,7 +1089,7 @@ pages are `frontend/src/pages/*.tsx`; routes are from `frontend/src/App.tsx`.
 | `PrintShippingLabel` (`/print/shipping-label/:id`) | Shipping, Documents | `get_shipment`, `download_document` |
 | `PrintBadges` (`/print/badges`) | Users | `list_users` |
 | `ImportCenter` (`/import-center`) | Import Kit, Purchasing, Users, Work Orders | `get_import_templates`, `download_import_template`, `import_users_csv` — the two Excel-cutover loaders (`POST /work-orders/import`, `POST /purchasing/purchase-orders/import`) are deliberately **not** tools (§6.1) |
-| `Users` (`/users`) | Users | `list_users`, `create_user`, `update_user`, `deactivate_user`, `reset_user_password`, `approve_user`, `unlock_user`, `list_user_departments` (the Department pick list and the users whose value is off it) — `list_users` shows each user's floor-PIN state and export authorization; **setting, clearing or unlocking a floor PIN is not a tool**: `PUT` / `DELETE /users/{user_id}/floor-pin` and `POST /users/{user_id}/floor-pin/unlock` are in `EXCLUDED_OPERATIONS` (§6.1) and refuse **403** to every API token; **nor is granting or revoking export authorization** (`PUT /users/{user_id}/export-authorization` is in `EXCLUDED_OPERATIONS`, §6.1, and refuses **403** to every API token) |
+| `Users` (`/users`) | Users | `list_users`, `create_user`, `update_user`, `deactivate_user`, `reset_user_password`, `approve_user`, `unlock_user`, `list_user_departments` (the Department pick list and the users whose value is off it) — `list_users` shows each user's floor-PIN state, export authorization and engineering authorization; **setting, clearing or unlocking a floor PIN is not a tool**: `PUT` / `DELETE /users/{user_id}/floor-pin` and `POST /users/{user_id}/floor-pin/unlock` are in `EXCLUDED_OPERATIONS` (§6.1) and refuse **403** to every API token; **nor is granting or revoking export authorization** (`PUT /users/{user_id}/export-authorization` is in `EXCLUDED_OPERATIONS`, §6.1, and refuses **403** to every API token), **nor granting or revoking engineering authorization** (`PUT /users/{user_id}/engineering-authorization`, the same) |
 | `AuditLog` (`/audit-log`) | Audit | `list_audit_logs`, `get_audit_summary`, `verify_audit_integrity`, `get_integrity_status` |
 | `VisitorLog` (`/visitor-log`) | Visitor Logs | `list_visitors`, `manual_entry`, `sign_out`, `export_visitors_csv`, `create_station`, `revoke_station` |
 | `VisitorSignIn` (`/visitor-signin`) | Visitor Logs | `sign_in`, `sign_out` (under the caller's own role; the tablet's shared-PIN station login is unauthenticated plumbing and is not a tool) |
@@ -977,7 +1120,7 @@ minus two further, named sets:
   They are listed **by name** rather than skipped silently, so a new route that forgets its
   `security` dependency — even under a tag that already has tools — fails the coverage guard
   (`catalog.unaccounted_operations`, §14) until it is either secured or named there.
-- **`EXCLUDED_OPERATIONS`** — forty-one operations, none with a convenience twin:
+- **`EXCLUDED_OPERATIONS`** — sixty-one operations, none with a convenience twin:
   - The two Excel-cutover loaders, `POST /work-orders/import` and
     `POST /purchasing/purchase-orders/import` (`migration_import_service`). They record a *past*
     system's state rather than perform a user action: the work-order loader mints work orders
@@ -1058,6 +1201,16 @@ minus two further, named sets:
     The reads stay tools: `get_document_access_review`, the `access_level` on every document read,
     and each user's export authorization on `list_users`. See
     [API.md → Restricted and export-controlled documents](API.md#restricted-and-export-controlled-documents-as9100d-7531).
+  - The **engineering-authorization grant** (`catalog.ENGINEERING_AUTHORIZATION_OPERATIONS`,
+    migration 140): `PUT /users/{user_id}/engineering-authorization`. Deciding who may change the
+    engineering record is a person's judgment. The route refuses every API token **403**
+    (`app.core.credentials.API_TOKEN_ENGINEERING_AUTHORIZATION`), and the exclusion closes the door a
+    person's own JWT would leave open: an agent granting engineering, its own user's included. The
+    grant is read from the user row and never carried by an API token, so an agent on a token is judged
+    on its bound user's role alone at the widened gates (part revision, ECO writes, document upload).
+    An agent on a granted person's own access JWT is that person's session and does carry it.
+    The read stays a tool: each user's grant on `list_users`. See
+    [API.md → Users (Admin)](API.md#users-admin).
   - The **self-service password change** (`catalog.PASSWORD_OPERATIONS`, 2026-11-23):
     `POST /users/change-password`. Changing your own password is a person's act in their own
     session. The route refuses every API token and every badge / station token **403**
@@ -1127,6 +1280,47 @@ minus two further, named sets:
     refuse every API token **403** (`app.core.credentials.API_TOKEN_NEST_REPLACE`), and the exclusion
     closes the door a person's own JWT would leave open. The change-record reads stay tools:
     `list_laser_nest_revisions`, `get_laser_nest_revisions` and `list_work_order_template_nests`.
+  - The nine **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
+    `POST /part-change-log`, `POST /parts/{part_id}/change-log` (from a BOM line, with an optional
+    component revision bump), `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`
+    `respond`, `…/implemented`, `…/verify`, `…/withdraw`, `…/supersede` and `…/reconfirm` (PR 7b). Recording a change against a
+    part, deciding a floor suggestion and verifying a change on a unit are each a person's judgment,
+    attributed to that person. The routes refuse every API token **403**
+    (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a person's own
+    JWT would leave open. The reads stay tools: `list_part_change_log`, `list_change_log` and
+    `get_change_log_entry`.
+  - The two **change-log workbook import** routes (`catalog.PART_CHANGE_IMPORT_OPERATIONS`, PR 4d):
+    `POST /part-change-log/import/preview` and `POST /part-change-log/import/commit`. The import
+    creates unit parts and BOM lines and records entries attributed to the people the initials map
+    names: Admin / Manager only, and every API token is refused **403**
+    (`app.core.credentials.API_TOKEN_PART_CHANGE`). The preview goes with its commit. The sheet
+    export stays a tool: `export_part_change_log`.
+  - The two **laser nest parts backfill** routes (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`,
+    PR 6c): `POST /laser-nests/parts/backfill/preview` and `POST /laser-nests/parts/backfill/commit`.
+    The commit records which parts a planner accepted on nests imported before PR 6 (a confirmed
+    link is a person's judgment, REQUIRED audit `source: backfill`); both refuse every API token and
+    crew-station badge **403** (`operation_action_gates.API_TOKEN_NEST_PART_BACKFILL`), and the
+    preview goes with its commit. The matcher read stays a tool: `match_laser_nest_parts`.
+  - The two **laser nest parts AI read** routes (`catalog.LASER_NEST_PART_AI_READ_OPERATIONS`,
+    PR 6d): `POST /laser-nests/parts/ai-read` and `POST /laser-nests/{laser_nest_id}/parts/ai-read`.
+    Each sends one company nest PDF with no text layer to the model (gated by the company's
+    `allow_ai_egress`), is an explicit action by a person signed in as themselves, and refuses every
+    API token and crew-station badge **403** (`operation_action_gates.API_TOKEN_NEST_PART_AI_READ`).
+    Its rows reach a nest only through the import or backfill commit, always as proposals.
+  - The two **BOM-revision verbs** (`catalog.BOM_REVISION_OPERATIONS`, PR 7b):
+    `POST /parts/{part_id}/customer-revision` (the revision bump, a copy of the active BOM to a draft
+    at the new label, and the part's open changes sent back for re-confirmation) and
+    `POST /bom/{bom_id}/activate` (which BOM revision the part builds from). Each is a person's
+    judgment about what the shop builds; the routes refuse every API token **403**
+    (`app.core.credentials.API_TOKEN_BOM_REVISION`), and the exclusion closes the door a person's own
+    JWT would leave open. The revision reads stay tools, among them `compare_bom_revisions` (PR 7c).
+  - The **kiosk floor-suggestion door** (`catalog.PART_CHANGE_FLOOR_OPERATIONS`, PR 5a):
+    `POST /shop-floor/operations/{operation_id}/change-suggestions`, and its photo upload
+    `POST /shop-floor/operations/{operation_id}/change-suggestions/photo` (PR 5c). A floor suggestion is
+    a person's own words, raised at the kiosk by the person signed in or the badge just scanned, and the
+    photo exists only to feed one. Both routes refuse every API token **403**
+    (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a person's own JWT
+    would leave open.
 
 The `Import Batches` tag also excludes the recoverable Import Center review, receipt,
 correction and commit routes. These wrap the same cutover loaders, including their
@@ -1153,7 +1347,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the laser nest parts matcher (migration 143) made it **800**; the same day the laser nest parts backfill (PR 6c) added two routes and excluded both (fifty-four), so it stayed **800**. The same day the laser nest parts reads (PR 6b: `get_part_nests`, `list_unmatched_laser_nest_parts`) made it **802**. The PR 6b review fixes (`get_laser_nest_parts`, `update_laser_nest_part`) made it **804**. The same day the laser nest parts AI read (PR 6d) added two routes and excluded both (fifty-six), so it stayed **804**. The same day the BOM-revision verbs (PR 7b) added three excluded writes (fifty-nine), so it stays **804**. The same day BOM revision compare and the BOM export (PR 7c) added two reads: **806**. The same day the kiosk floor-suggestion door (PR 5a) joined the exclusions (sixty), so it stays **806**; the same day the work-order "changed — verify" read (PR 5b) made it **807**. The same day the kiosk suggestion's photo upload (PR 5c) joined the exclusions (sixty-one), so it stays **807**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 
@@ -1262,7 +1456,7 @@ with a 422 that names it, never accepted-and-ignored.
 
 | Tool | Route(s) | Arguments | Behaviour |
 |---|---|---|---|
-| `search` | `GET /search/` | `q` (required, 1–100 chars), `limit` (1–50, default 20), `types` (comma-separated) | Global search |
+| `search` | `GET /search/` | `q` (required, 1–100 chars), `limit` (1–50, default 20), `types` (comma-separated, singular names: `part`, `work_order`, `customer`, `bom`, `bom_line`, `routing`, `user`, `vendor`, `purchase_order`, `quote`, `document`; an unknown name is a 422) | Global search, run with the caller's own token. Omitting `types` searches every type, so BOM find numbers (`29-2`, `ACME-100 29-2`), drawing numbers and documents the caller may open are included. Matching rules: [API.md → Global search](API.md#global-search-and-customer-edits) |
 | `list_work_centers` | `GET /work-centers/` | `name` (case-insensitive substring over name **and** code), `active_only` (default `true`) | Fetches with `limit=5000` and filters client-side; returns `id`, `code`, `name`, `type`, `is_active` |
 | `create_work_order` | `POST /work-orders/` | `part_id`, `quantity_ordered` (required); `work_order_type`, `parent_work_order_id`, `priority`, `due_date`, `customer_name`, `customer_po`, `unit_number`, `notes`, `special_instructions`, `sequential_operations`, `serial_numbers`, `auto_routing` (query, default `true`). **No `status` argument** — passing one is a 422 | See [DRAFT guarantees](#9-draft-guarantees). Refuses `work_order_type: "laser_cutting"` **before** calling, with the API's own wording |
 | `add_operation` | `POST /work-orders/{id}/operations` | `work_order_id`, `name`, `work_center` (required; **int id or name/code string**); `sequence` (10–990, multiple of 10); passthrough `operation_number`, `description`, `setup_instructions`, `run_instructions`, `setup_time_hours`, `run_time_hours`, `run_time_per_piece`, `requires_inspection`, `inspection_type`, `component_part_id`, `component_quantity`, `operation_group`. No `change_reason`: the tool adds steps to a **DRAFT work order only**. `quantity` is accepted by the schema only to be **refused 422 with an explanation** | **Name guard** (below). **DRAFT only**: it reads the work order first and refuses **409** one that is not a DRAFT, before any write (a released job's routing is a person's change, with their reason, in the app; the route's own 422 for a missing reason also stands if the job is released in between). Work center by name: exact match on name or code → substring → refuses **404** on none, **409** naming the candidates on more than one ("Pass the id"). `sequence` omitted → the next multiple of 10 after the current maximum (10 on an empty plan). **An operation has no quantity of its own** — it runs the work order's `quantity_ordered`; `component_quantity` is the BOM component demand for the step (the per-operation piece target on a batch job), not an operation quantity, so the spec's `quantity` is not aliased to it. Not for laser WOs (the route refuses 400) |

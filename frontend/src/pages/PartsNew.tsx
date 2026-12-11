@@ -15,7 +15,7 @@ import { useToast } from '../components/ui/Toast';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useAuth } from '../context/AuthContext';
-import { canPublishDocuments } from '../utils/recordWriteAccess';
+import { canUploadDocuments } from '../utils/recordWriteAccess';
 import { hasPermission } from '../utils/permissions';
 import { BOMImportWizard } from '../components/parts/BOMImportWizard';
 import { SkeletonTable } from '../components/ui/Skeleton';
@@ -47,6 +47,9 @@ const INITIAL_CREATE_FORM = {
   is_critical: false,
   requires_inspection: true,
   customer_name: '',
+  // Set only by picking a customer from the list; typing free text clears it. The server
+  // writes customer_name from the linked record, so the two never disagree on create.
+  customer_id: null as number | null,
   customer_part_number: '',
   drawing_number: '',
 };
@@ -104,7 +107,8 @@ export default function PartsPage() {
   // reach this page -- was shown "New Part", could fill the whole modal in, and only
   // found out at submit, via a 403.
   const { user } = useAuth();
-  const canPublish = canPublishDocuments(user);
+  // The drawing PDF goes through POST /documents/upload, which the Engineering grant also opens.
+  const canPublish = canUploadDocuments(user);
   const canCreateParts = hasPermission(user?.role, 'parts:create') || !!user?.is_superuser;
   const [showImport, setShowImport] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -427,8 +431,8 @@ export default function PartsPage() {
     }
   };
 
-  const selectCustomer = (customerName: string) => {
-    setCreateForm(prev => ({ ...prev, customer_name: customerName }));
+  const selectCustomer = (customer: CustomerNameOption) => {
+    setCreateForm(prev => ({ ...prev, customer_name: customer.name, customer_id: customer.id }));
     setShowCustomerDropdown(false);
     setHighlightedCustomerIndex(-1);
   };
@@ -465,7 +469,7 @@ export default function PartsPage() {
     if (event.key === 'Enter' && showCustomerDropdown && highlightedCustomerIndex >= 0) {
       event.preventDefault();
       const customer = filteredCustomers[highlightedCustomerIndex];
-      if (customer) selectCustomer(customer.name);
+      if (customer) selectCustomer(customer);
       return;
     }
 
@@ -502,7 +506,8 @@ export default function PartsPage() {
 
     setCreatingPart(true);
     try {
-      const newPart = await api.createPart(createForm);
+      const { customer_id, ...createFields } = createForm;
+      const newPart = await api.createPart(customer_id ? { ...createFields, customer_id } : createFields);
 
       if (canPublish && createDrawingPdf) {
         try {
@@ -1107,7 +1112,7 @@ export default function PartsPage() {
                           type="text"
                           value={createForm.customer_name}
                           onChange={e => {
-                            setCreateForm(p => ({ ...p, customer_name: e.target.value }));
+                            setCreateForm(p => ({ ...p, customer_name: e.target.value, customer_id: null }));
                             setShowCustomerDropdown(true);
                           }}
                           onFocus={() => setShowCustomerDropdown(true)}
@@ -1143,10 +1148,10 @@ export default function PartsPage() {
                                   onMouseEnter={() => setHighlightedCustomerIndex(index)}
                                   onMouseDown={event => {
                                     event.preventDefault();
-                                    selectCustomer(customer.name);
+                                    selectCustomer(customer);
                                   }}
                                   role="option"
-                                  aria-selected={createForm.customer_name === customer.name}
+                                  aria-selected={createForm.customer_id === customer.id}
                                 >
                                   {customer.name}
                                 </button>
@@ -1163,6 +1168,11 @@ export default function PartsPage() {
                             </div>
                           )}
                         </div>
+                      )}
+                      {createForm.customer_name.trim() && (
+                        <p className="mt-1 text-xs text-slate-500">
+                          {createForm.customer_id ? 'Linked to customer record' : 'Free text, not linked: pick from the list to link'}
+                        </p>
                       )}
                     </>
                   )}

@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { isAxiosError } from 'axios';
 import api from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
-import { canPublishDocuments } from '../../utils/recordWriteAccess';
+import { canUploadDocuments } from '../../utils/recordWriteAccess';
 import { hankDocumentSchema, hankPdfError, HankDocumentFields } from '../../validation/hankDocument';
 import { FormField } from '../ui/FormField';
 import { LoadingButton } from '../ui/LoadingButton';
@@ -26,8 +26,11 @@ interface HankDocumentUploadProps {
 
 /** Files go through the existing audited document endpoint, never the chat model. */
 export function HankDocumentUpload({ onUploaded, onCancel, workOrderId, onBusyChange }: HankDocumentUploadProps) {
-  const { role, isSuperuser } = usePermissions();
-  const canPublish = canPublishDocuments({ role, is_superuser: isSuperuser }) && !isHankReadOnlySession();
+  const { role, isSuperuser, engineeringAuthorized } = usePermissions();
+  // The Engineering grant opens upload and the work-order link (owner decision 2026-12-10).
+  const canPublish =
+    canUploadDocuments({ role, is_superuser: isSuperuser, engineering_authorized: engineeringAuthorized }) &&
+    !isHankReadOnlySession();
   const [sessionScope] = useState(getHankSessionScope);
   // Pin the proposed destination for this form even if navigation changes behind the drawer.
   const [targetId] = useState(workOrderId);
@@ -170,7 +173,11 @@ export function HankDocumentUpload({ onUploaded, onCancel, workOrderId, onBusyCh
   };
 
   if (!canPublish)
-    return <p className="text-sm text-fd-body">Document publishing requires an Admin, Manager, or Quality role.</p>;
+    return (
+      <p className="text-sm text-fd-body">
+        Document publishing requires an Admin, Manager, or Quality role, or Engineering authorization.
+      </p>
+    );
 
   return (
     <form onSubmit={handleSubmit(upload)} className="space-y-3" aria-label="File a PDF with Hank" aria-busy={busy}>

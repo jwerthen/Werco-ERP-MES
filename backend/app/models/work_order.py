@@ -73,6 +73,9 @@ class WorkOrder(Base, SoftDeleteMixin, TenantMixin):
         # deliberately not ``index=True`` on the column -- every dispatch read is
         # tenant-led, so a bare ``(dispatch_rank)`` index would be the wrong shape.
         Index("ix_work_orders_company_dispatch_rank", "company_id", "dispatch_rank"),
+        # Lock-step with migration 141_wo_company_part_idx: the part workspace's
+        # "work orders for this part" read (GET /work-orders/?part_id=), tenant-led.
+        Index("ix_work_orders_company_part", "company_id", "part_id"),
         # Lock-step with migration 080_restore_stamped_over_con (originally
         # migration 003, which the create_all+stamp bootstrap skipped). Names
         # and predicate text must stay byte-identical to the migration.
@@ -89,6 +92,12 @@ class WorkOrder(Base, SoftDeleteMixin, TenantMixin):
     # (standalone nest WOs) -- see the table CHECK constraint above.
     part_id = Column(Integer, ForeignKey("parts.id"), nullable=True)
     parent_work_order_id = Column(Integer, ForeignKey("work_orders.id"), nullable=True, index=True)
+    # The BOM this work order was BUILT from (migration 144, D18): stamped at every create
+    # door, read ONLY through ``work_orders.bom_for_work_order``, never by clients (absent from
+    # every request schema). NULL -- every pre-144 row, and a job whose part had no active BOM at
+    # creation -- means "follow the part's active BOM", the pre-144 behavior byte-for-byte.
+    # Named FK with no ON DELETE: a BOM is soft-deleted, never physically removed.
+    bom_id = Column(Integer, ForeignKey("boms.id", name="fk_work_orders_bom_id"), nullable=True, index=True)
     work_order_type = Column(String(50), default=WorkOrderType.PRODUCTION.value, nullable=False, index=True)
     # Operation sequencing mode, read ONLY through
     # ``work_order_state_service.work_order_runs_operations_in_parallel``. True = a real

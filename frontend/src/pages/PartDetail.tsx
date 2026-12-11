@@ -1,8 +1,8 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
-import { BOM, Routing } from '../types/engineering';
+import { BOM, BOMItem, CustomerRevisionResult, Routing } from '../types/engineering';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
 import { getBreadcrumbParent } from '../utils/routeMeta';
 import { Tabs, Tab } from '../components/ui/Tabs';
@@ -12,9 +12,34 @@ import { useToast } from '../components/ui/Toast';
 import { PartOverviewTab } from '../components/parts/PartOverviewTab';
 import { PartBackflushCard, showsBackflushCard } from '../components/parts/PartBackflushCard';
 import { PartBOMTab } from '../components/parts/PartBOMTab';
+import { BOMRevisionBar } from '../components/parts/BOMRevisionBar';
+import { BOMRevisionsPanel } from '../components/parts/BOMRevisionsPanel';
 import { PartRoutingTab } from '../components/parts/PartRoutingTab';
+import { PartRevisionDialog } from '../components/parts/PartRevisionDialog';
+import { PartDocumentsTab } from '../components/parts/PartDocumentsTab';
+import { PartRevisionsTab } from '../components/parts/PartRevisionsTab';
+import { PartRelatedTab } from '../components/parts/PartRelatedTab';
+import { PartChangeLogTab } from '../components/parts/PartChangeLogTab';
+import { PartNestsTab } from '../components/parts/PartNestsTab';
+import { PartChangeSummaryCard } from '../components/parts/PartChangeSummaryCard';
+import { ChangeEntryDetail } from '../components/parts/changeLog/ChangeEntryDetail';
+import { RecordChangeDialog } from '../components/parts/changeLog/RecordChangeDialog';
+import type { PartChangeEntryDetail, PartChangeStatus } from '../types/partChange';
+import { OPEN_SUGGESTION_STATUSES, UNVERIFIED_CHANGE_STATUSES, countStatuses } from '../utils/partChangeLabels';
+import { PartHistoryTab } from '../components/parts/PartHistoryTab';
+import DocumentDetail from '../components/operations/DocumentDetail';
+import { usePermissions } from '../hooks/usePermissions';
+import { canAccessPath } from '../utils/routeAccess';
 import { useAuth } from '../context/AuthContext';
 import { hasPermission } from '../utils/permissions';
+import {
+  canActivateBomRevision,
+  canCopyBomRevision,
+  canEngineer,
+  canExportRecords,
+  canRecordPartChange,
+  canUploadDocuments,
+} from '../utils/recordWriteAccess';
 import { partTypeColors } from '../types/engineering';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ContextualAIStrip } from '../components/ai';
@@ -27,13 +52,37 @@ import {
   ExclamationTriangleIcon,
   CurrencyDollarIcon,
   ClipboardDocumentCheckIcon,
+  ArrowPathRoundedSquareIcon,
+  DocumentTextIcon,
+  ClockIcon,
+  ArrowsRightLeftIcon,
+  ClipboardDocumentListIcon,
+  Square3Stack3DIcon,
+  ScissorsIcon,
 } from '@heroicons/react/24/outline';
 
+// Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, Change Log (PR 4a, Q6:
+// right after Revisions), History (PR 3c), Related. History is visible to anyone who can open the
+// part (no role gate); the server decides what it lists. Where Used, Work Orders and ECOs are
+// sections of the one Related tab. PR 6b adds Nests (the laser nests that cut the part) right after
+// Change Log; like History it is visible to anyone who can open the part, and the server withholds
+// what the caller may not see (a restricted nest PDF).
+const HISTORY_PANEL_ID = 'part-history-panel';
 const TABS: Tab[] = [
   { id: 'overview', label: 'Overview', icon: CubeIcon },
   { id: 'bom', label: 'Bill of Materials', icon: ListBulletIcon },
   { id: 'routing', label: 'Routing', icon: WrenchScrewdriverIcon },
+  { id: 'documents', label: 'Documents', icon: DocumentTextIcon },
+  { id: 'revisions', label: 'Revisions', icon: Square3Stack3DIcon },
+  { id: 'changes', label: 'Change Log', icon: ClipboardDocumentListIcon },
+  { id: 'nests', label: 'Nests', icon: ScissorsIcon },
+  { id: 'history', label: 'History', icon: ClockIcon, panelId: HISTORY_PANEL_ID },
+  { id: 'related', label: 'Related', icon: ArrowsRightLeftIcon },
 ];
+
+/** Tabs whose data is read on first activation (and then kept for this part), never eagerly. */
+type LazyTab = 'documents' | 'revisions' | 'changes' | 'nests' | 'history' | 'related';
+const NO_TABS: ReadonlySet<string> = new Set();
 
 interface PartReadiness {
   ready: boolean;
@@ -67,15 +116,143 @@ export default function PartDetail() {
   // which is the same trio `PUT /parts/{id}` enforces server-side. This only
   // keeps the UI honest about what the server will allow — the gate is there.
   const canEditPart = hasPermission(user?.role, 'parts:edit') || !!user?.is_superuser;
+  // POST /parts/{id}/revision is require_role_or_engineering([ADMIN, MANAGER]): admin / manager
+  // (+ platform_admin / superuser), or any role holding the per-user Engineering grant. Narrower
+  // than parts:edit (supervisor) unless the grant is held.
+  const canRevisePart = canEngineer(user);
+  // The Documents tab mirrors the /documents route gate (work_orders:view), which differs from
+  // /parts (parts:view): without it the tab would offer what the route refuses. What a visible
+  // tab LISTS is still the server's visibility rule.
+  const { can } = usePermissions();
+  const canViewDocuments = canAccessPath('/documents', can);
+  const canUploadPartDocuments = canUploadDocuments(user ?? {});
+  const [revisionDialogOpen, setRevisionDialogOpen] = useState(false);
+  // PR 4c: "Record change" on a BOM row (role or the Engineering grant; the server gate decides).
+  const canRecordChange = canRecordPartChange(user);
+  const [recordFromItem, setRecordFromItem] = useState<BOMItem | null>(null);
 
   const [part, setPart] = useState<Part | null>(null);
   const [bom, setBom] = useState<BOM | null>(null);
+  // PR 7b: every BOM revision of the part, and the one the BOM tab shows when it is not the
+  // active one (`?bom=<id>`; absent = the active BOM).
+  const [bomRevisions, setBomRevisions] = useState<BOM[] | null>(null);
+  const [bomRevisionsError, setBomRevisionsError] = useState(false);
+  const [viewedBom, setViewedBom] = useState<BOM | null>(null);
+  const [viewedBomKey, setViewedBomKey] = useState(0);
+  const canCopyRevision = canCopyBomRevision(user);
+  const canActivateRevision = canActivateBomRevision(user);
   const [routing, setRouting] = useState<Routing | null>(null);
   const [readiness, setReadiness] = useState<PartReadiness | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'overview');
+  const [documentsReloadKey, setDocumentsReloadKey] = useState(0);
+  const [revisionsReloadKey, setRevisionsReloadKey] = useState(0);
+  const [changesReloadKey, setChangesReloadKey] = useState(0);
+  // Change-log counts for the Overview card and the tab badge — one cheap read on page open; the
+  // tab itself stays lazy.
+  const [changeCounts, setChangeCounts] = useState<Partial<Record<PartChangeStatus, number>> | null>(null);
+  const [changeCountsError, setChangeCountsError] = useState(false);
 
   const partId = Number(id);
+
+  // The URL is the source of truth for the tab, so back/forward (and a where-used link to
+  // another part's ?tab=related) always lands on the tab the URL names.
+  const visibleTabs = useMemo(() => TABS.filter(tab => tab.id !== 'documents' || canViewDocuments), [canViewDocuments]);
+  const requestedTab = searchParams.get('tab') || 'overview';
+  const activeTab = visibleTabs.some(tab => tab.id === requestedTab) ? requestedTab : 'overview';
+
+  // Lazy tabs mount on first activation and stay mounted (hidden) for this part, so switching
+  // back does not re-read. A different part id starts with none visited.
+  const [visited, setVisited] = useState<{ partId: number; tabs: ReadonlySet<string> }>(() => ({
+    partId,
+    tabs: new Set([activeTab]),
+  }));
+  useEffect(() => {
+    setVisited(prev => {
+      if (prev.partId !== partId) return { partId, tabs: new Set([activeTab]) };
+      if (prev.tabs.has(activeTab)) return prev;
+      const tabs = new Set(prev.tabs);
+      tabs.add(activeTab);
+      return { partId, tabs };
+    });
+  }, [partId, activeTab]);
+  const visitedTabs = visited.partId === partId ? visited.tabs : NO_TABS;
+  const isMounted = (tabId: LazyTab) => tabId === activeTab || visitedTabs.has(tabId);
+
+  const detailDocumentId = canViewDocuments ? Number(searchParams.get('document') || 0) : 0;
+  const selectDocument = useCallback(
+    (documentId: number) => {
+      const next = new URLSearchParams(searchParams);
+      if (documentId) next.set('document', String(documentId));
+      else next.delete('document');
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams]
+  );
+
+  // `?entry=<id>` opens one change-log entry BY ID from any tab (a notification or a shared link).
+  const detailEntryId = Number(searchParams.get('entry') || 0);
+  const selectEntry = useCallback(
+    (entryId: number) => {
+      const next = new URLSearchParams(searchParams);
+      if (entryId) next.set('entry', String(entryId));
+      else next.delete('entry');
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams]
+  );
+  // The Change Log row of the entry a deep link named (or the one last opened) stays highlighted
+  // after its modal closes, so a notification lands the reader on that line. Remembered per part:
+  // the "adjust state during render" pattern, so a by-id link highlights on its first paint.
+  const [lastEntry, setLastEntry] = useState<{ partId: number; id: number } | null>(null);
+  if (detailEntryId > 0 && (lastEntry?.partId !== partId || lastEntry.id !== detailEntryId)) {
+    setLastEntry({ partId, id: detailEntryId });
+  }
+  const highlightEntryId = detailEntryId || (lastEntry?.partId === partId ? lastEntry.id : 0);
+
+  // A change-log entry's laser nest opens on the Nests tab of the part the nest cuts: the entry's
+  // component when it names one, else this part. Closes the entry so the tab is visible.
+  const openEntryNest = useCallback(
+    (entry: PartChangeEntryDetail) => {
+      const nestId = entry.laser_nest_link?.laser_nest_id;
+      if (nestId == null) return;
+      const targetPartId = entry.component_part_id ?? entry.part_id;
+      if (targetPartId !== partId) {
+        navigate(`/parts/${targetPartId}?tab=nests&nest=${nestId}`);
+        return;
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete('entry');
+      next.set('tab', 'nests');
+      next.set('nest', String(nestId));
+      setSearchParams(next);
+    },
+    [navigate, partId, searchParams, setSearchParams]
+  );
+
+  const loadChangeCounts = useCallback(async () => {
+    try {
+      const result = await api.getPartChangeLog(partId, { limit: 1 });
+      setChangeCounts(result.status_counts ?? {});
+      setChangeCountsError(false);
+    } catch {
+      setChangeCounts(null);
+      setChangeCountsError(true);
+    }
+  }, [partId]);
+
+  useEffect(() => {
+    void loadChangeCounts();
+  }, [loadChangeCounts, changesReloadKey]);
+
+  const openChangeLog = (statuses: PartChangeStatus[]) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'changes');
+    next.set('cl_rev', 'all');
+    next.set('cl_status', statuses.join(','));
+    next.delete('cl_item');
+    next.delete('cl_kind');
+    setSearchParams(next);
+  };
 
   const loadPart = useCallback(async () => {
     try {
@@ -87,6 +264,8 @@ export default function PartDetail() {
     }
   }, [partId, navigate, showToast]);
 
+  // `bom` is always the ACTIVE BOM (what new work orders resolve); the revision the BOM tab shows
+  // when it is not the active one is `viewedBom`, named by `?bom=<id>` (PR 7b + PR 7c).
   const loadBOM = useCallback(async () => {
     try {
       const data = await api.getBOMByPart(partId);
@@ -95,6 +274,79 @@ export default function PartDetail() {
       setBom(null);
     }
   }, [partId]);
+
+  const loadBomRevisions = useCallback(async () => {
+    try {
+      const rows = await api.getPartBOMs(partId);
+      setBomRevisions(rows);
+      setBomRevisionsError(false);
+    } catch {
+      setBomRevisions(null);
+      setBomRevisionsError(true);
+    }
+  }, [partId]);
+
+  const selectedBomId = Number(searchParams.get('bom') || 0);
+  const selectBom = useCallback(
+    (bomId: number | null) => {
+      const next = new URLSearchParams(searchParams);
+      if (bomId) next.set('bom', String(bomId));
+      else next.delete('bom');
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  // `?bom=<id>` names a non-active revision to show; the active one needs no extra read. An id
+  // that is not this part's live BOM (deleted, another part, a stale link) falls back to active.
+  useEffect(() => {
+    if (!selectedBomId || selectedBomId === bom?.id) {
+      setViewedBom(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getBOM(selectedBomId)
+      .then((row: BOM) => {
+        if (cancelled) return;
+        if (row?.part_id === partId) setViewedBom(row);
+        else {
+          setViewedBom(null);
+          selectBom(null);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setViewedBom(null);
+        selectBom(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // `selectBom` is left out on purpose: it changes with every search-param change, and the read
+    // depends only on the ids.
+  }, [selectedBomId, bom?.id, partId, viewedBomKey]);
+
+  /** After any BOM write: the active BOM, the revision list and the viewed revision re-read. */
+  const reloadBoms = useCallback(async () => {
+    setViewedBomKey(n => n + 1);
+    await Promise.all([loadBOM(), loadBomRevisions()]);
+  }, [loadBOM, loadBomRevisions]);
+
+  const handleCustomerRevision = (result: CustomerRevisionResult) => {
+    setRevisionsReloadKey(n => n + 1);
+    setChangesReloadKey(n => n + 1);
+    void loadPart();
+    void reloadBoms();
+    // Land on the new draft so its lines can be edited, released and activated.
+    if (result.new_bom_id) selectBom(result.new_bom_id);
+  };
+
+  const handleBomActivated = () => {
+    selectBom(null);
+    void reloadBoms();
+    void loadReadiness();
+  };
 
   const loadRouting = useCallback(async () => {
     try {
@@ -117,15 +369,17 @@ export default function PartDetail() {
   useEffect(() => {
     async function load() {
       setLoading(true);
-      await Promise.all([loadPart(), loadBOM(), loadRouting(), loadReadiness()]);
+      await Promise.all([loadPart(), loadBOM(), loadBomRevisions(), loadRouting(), loadReadiness()]);
       setLoading(false);
     }
     load();
-  }, [loadPart, loadBOM, loadRouting, loadReadiness]);
+  }, [loadPart, loadBOM, loadBomRevisions, loadRouting, loadReadiness]);
 
   const handleTabChange = (tabId: string) => {
-    setActiveTab(tabId);
-    setSearchParams({ tab: tabId }, { replace: true });
+    // Copy the current params: `?document=` (and anything else) must survive a tab switch.
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tabId);
+    setSearchParams(next, { replace: true });
   };
 
   const handlePartUpdated = (updated: Part) => {
@@ -146,26 +400,35 @@ export default function PartDetail() {
 
   if (!part) return null;
 
-  const tabs: Tab[] = TABS.map(tab => {
+  const tabs: Tab[] = visibleTabs.map(tab => {
     if (tab.id === 'bom' && bom) return { ...tab, badge: bom.items.length };
     if (tab.id === 'routing' && routing) return { ...tab, badge: routing.operations.length };
+    if (tab.id === 'changes') {
+      const pending =
+        countStatuses(changeCounts, OPEN_SUGGESTION_STATUSES) + countStatuses(changeCounts, UNVERIFIED_CHANGE_STATUSES);
+      return pending > 0 ? { ...tab, badge: pending } : tab;
+    }
     return tab;
   });
 
   return (
     <div className="space-y-4">
       {/* Breadcrumbs — Parts › {part number} */}
-      <Breadcrumbs crumbs={[
-        getBreadcrumbParent(`/parts/${part.id}`) ?? { label: 'Parts', href: '/parts' },
-        { label: part.part_number },
-      ]} />
+      <Breadcrumbs
+        crumbs={[
+          getBreadcrumbParent(`/parts/${part.id}`) ?? { label: 'Parts', href: '/parts' },
+          { label: part.part_number },
+        ]}
+      />
 
       {/* Part Header */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl font-bold text-white truncate tabular-nums">{part.part_number}</h1>
-            <span className={`inline-flex px-2 py-0.5 rounded-sm text-xs font-semibold ${partTypeColors[part.part_type] || 'bg-fd-sunken text-slate-100'}`}>
+            <span
+              className={`inline-flex px-2 py-0.5 rounded-sm text-xs font-semibold ${partTypeColors[part.part_type] || 'bg-fd-sunken text-slate-100'}`}
+            >
               {part.part_type.replace('_', ' ')}
             </span>
             <StatusBadge status={part.status} />
@@ -182,15 +445,82 @@ export default function PartDetail() {
             {part.drawing_number && <span className="min-w-0 truncate tabular-nums">Dwg: {part.drawing_number}</span>}
           </div>
         </div>
-        <Button
-          variant="secondary"
-          onClick={() => navigate(`/parts/${part.id}/edit`)}
-          className="flex items-center gap-2 shrink-0"
-        >
-          <PencilIcon className="h-4 w-4" />
-          Edit Part
-        </Button>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          {canRevisePart && (
+            <Button variant="secondary" onClick={() => setRevisionDialogOpen(true)} className="flex items-center gap-2">
+              <ArrowPathRoundedSquareIcon className="h-4 w-4" />
+              New revision
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            onClick={() => navigate(`/parts/${part.id}/edit`)}
+            className="flex items-center gap-2"
+          >
+            <PencilIcon className="h-4 w-4" />
+            Edit Part
+          </Button>
+        </div>
       </div>
+
+      {canRevisePart && (
+        <PartRevisionDialog
+          open={revisionDialogOpen}
+          part={part}
+          onClose={() => setRevisionDialogOpen(false)}
+          onRevised={updated => {
+            setRevisionDialogOpen(false);
+            setPart(updated);
+            setRevisionsReloadKey(n => n + 1);
+            // Re-read so every field (version included) reflects the server after the bump.
+            void loadPart();
+          }}
+        />
+      )}
+
+      {canRecordChange && (
+        <RecordChangeDialog
+          open={recordFromItem !== null}
+          kind="engineering_change"
+          part={part}
+          bomItems={bom?.items ?? []}
+          fromBomItem={recordFromItem}
+          canViewDocuments={canViewDocuments}
+          canUploadDocuments={canUploadPartDocuments}
+          onClose={() => setRecordFromItem(null)}
+          onSaved={() => {
+            setRecordFromItem(null);
+            setChangesReloadKey(n => n + 1);
+            setRevisionsReloadKey(n => n + 1);
+            setDocumentsReloadKey(n => n + 1);
+            // A component bump moves the BOM line's component revision (the unit's own never moves);
+            // re-read both so every tab reflects the server.
+            void loadBOM();
+            void loadPart();
+          }}
+        />
+      )}
+
+      {detailDocumentId > 0 && (
+        <DocumentDetail
+          id={detailDocumentId}
+          onClose={() => selectDocument(0)}
+          onSelect={selectDocument}
+          onSaved={() => setDocumentsReloadKey(n => n + 1)}
+        />
+      )}
+
+      {detailEntryId > 0 && (
+        <ChangeEntryDetail
+          key={detailEntryId}
+          entryId={detailEntryId}
+          user={user}
+          onClose={() => selectEntry(0)}
+          onChanged={() => setChangesReloadKey(n => n + 1)}
+          onOpenDocument={canViewDocuments ? selectDocument : undefined}
+          onOpenNest={openEntryNest}
+        />
+      )}
 
       <ContextualAIStrip entityType="part" entityId={part.id} title="AI for this part" onApplied={() => loadPart()} />
 
@@ -231,7 +561,7 @@ export default function PartDetail() {
       {/* Readiness — compact chip row */}
       {readiness && (readiness.blockers.length > 0 || readiness.warnings.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {[...readiness.blockers, ...readiness.warnings].map((message) => (
+          {[...readiness.blockers, ...readiness.warnings].map(message => (
             <span
               key={message}
               className="inline-flex items-center gap-1.5 rounded-sm border border-fd-amber/30 bg-fd-amber/10 px-2 py-1 text-xs text-fd-amber"
@@ -258,6 +588,7 @@ export default function PartDetail() {
         {activeTab === 'overview' && (
           <div className="space-y-4">
             <PartOverviewTab part={part} onPartUpdated={handlePartUpdated} />
+            <PartChangeSummaryCard counts={changeCounts} error={changeCountsError} onOpen={openChangeLog} />
             {/* Automatic BOM backflush — a shop-wide policy switch on this part,
                 not a preference. Its own card rather than an inline
                 EditableField: that pattern PUTs `{field, version}` through
@@ -278,18 +609,95 @@ export default function PartDetail() {
           </div>
         )}
         {activeTab === 'bom' && (
-          <PartBOMTab
-            part={part}
-            bom={bom}
-            onBOMChanged={loadBOM}
-          />
+          <div className="space-y-3">
+            <BOMRevisionsPanel
+              part={part}
+              boms={bomRevisions}
+              error={bomRevisionsError}
+              onRetry={() => void loadBomRevisions()}
+              viewedBomId={(viewedBom ?? bom)?.id ?? null}
+              onView={bomId => selectBom(bomId === bom?.id ? null : bomId)}
+              canCopy={canCopyRevision}
+              canActivate={canActivateRevision}
+              onCustomerRevision={handleCustomerRevision}
+              onActivated={handleBomActivated}
+            />
+            <BOMRevisionBar
+              partId={part.id}
+              currentBom={viewedBom ?? bom}
+              onSelectBom={selectBom}
+              canExport={canExportRecords(user)}
+            />
+            <PartBOMTab
+              part={part}
+              bom={viewedBom ?? bom}
+              onBOMChanged={reloadBoms}
+              canUpload={canUploadPartDocuments}
+              onDocumentsUploaded={() => setDocumentsReloadKey(n => n + 1)}
+              onRecordChange={canRecordChange ? setRecordFromItem : undefined}
+            />
+          </div>
         )}
-        {activeTab === 'routing' && (
-          <PartRoutingTab
-            part={part}
-            routing={routing}
-            onRoutingChanged={loadRouting}
-          />
+        {activeTab === 'routing' && <PartRoutingTab part={part} routing={routing} onRoutingChanged={loadRouting} />}
+        {canViewDocuments && isMounted('documents') && (
+          <div hidden={activeTab !== 'documents'}>
+            <PartDocumentsTab
+              key={part.id}
+              part={part}
+              canUpload={canUploadPartDocuments}
+              onOpenDocument={selectDocument}
+              reloadKey={documentsReloadKey}
+            />
+          </div>
+        )}
+        {isMounted('revisions') && (
+          <div hidden={activeTab !== 'revisions'}>
+            <PartRevisionsTab
+              key={part.id}
+              partId={part.id}
+              reloadKey={revisionsReloadKey}
+              onOpenDocument={canViewDocuments ? selectDocument : undefined}
+            />
+          </div>
+        )}
+        {isMounted('changes') && (
+          <div hidden={activeTab !== 'changes'}>
+            <PartChangeLogTab
+              key={part.id}
+              part={part}
+              bomItems={bom?.items ?? []}
+              user={user}
+              reloadKey={changesReloadKey}
+              onOpenEntry={selectEntry}
+              highlightEntryId={highlightEntryId || undefined}
+              onChanged={() => void loadChangeCounts()}
+              reconfirmCount={changeCounts?.needs_reconfirmation ?? 0}
+            />
+          </div>
+        )}
+        {isMounted('nests') && (
+          <div hidden={activeTab !== 'nests'}>
+            <PartNestsTab
+              key={part.id}
+              partId={part.id}
+              highlightNestId={Number(searchParams.get('nest') || 0) || null}
+            />
+          </div>
+        )}
+        {isMounted('history') && (
+          <div
+            role="tabpanel"
+            id={HISTORY_PANEL_ID}
+            aria-labelledby={`${HISTORY_PANEL_ID}-tab`}
+            hidden={activeTab !== 'history'}
+          >
+            <PartHistoryTab key={part.id} partId={part.id} />
+          </div>
+        )}
+        {isMounted('related') && (
+          <div hidden={activeTab !== 'related'}>
+            <PartRelatedTab key={part.id} part={part} />
+          </div>
         )}
       </div>
     </div>

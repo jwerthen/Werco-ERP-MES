@@ -104,18 +104,27 @@ export function PartOverviewTab({ part, onPartUpdated }: Props) {
 
         <h3 className="text-base font-semibold text-white mb-3 mt-5">Customer Information</h3>
         <dl className="space-y-2">
-          <EditableField
-            label="Customer"
-            field="customer_name"
-            value={part.customer_name || ''}
-            editing={editingField}
-            editValue={editValue}
-            onStart={startEdit}
-            onSave={saveEdit}
-            onCancel={cancelEdit}
-            onChange={setEditValue}
-            onKeyDown={handleKeyDown}
-          />
+          {part.customer_id ? (
+            // A linked part's customer name is written from the customer record, so the server
+            // refuses an inline rename (422). Change or remove the link on Edit Part instead.
+            <Field label="Customer">
+              <span>{part.customer_name || `Customer #${part.customer_id}`}</span>
+              <span className="ml-2 text-xs text-slate-500">(linked; change on Edit Part)</span>
+            </Field>
+          ) : (
+            <EditableField
+              label="Customer"
+              field="customer_name"
+              value={part.customer_name || ''}
+              editing={editingField}
+              editValue={editValue}
+              onStart={startEdit}
+              onSave={saveEdit}
+              onCancel={cancelEdit}
+              onChange={setEditValue}
+              onKeyDown={handleKeyDown}
+            />
+          )}
           <EditableField
             label="Customer Part #"
             field="customer_part_number"
@@ -208,16 +217,16 @@ function EditableField({
                 autoFocus
               />
             ) : (
-              <input
-                type={inputType}
-                value={editValue}
-                onChange={e => onChange(e.target.value)}
-                onKeyDown={e => onKeyDown(e, field)}
-                className="input text-sm py-1 px-2 w-48"
-                step={inputType === 'number' ? '0.01' : undefined}
-                aria-label={`Edit ${label}`}
-                autoFocus
-              />
+                <input
+                  type={inputType}
+                  value={editValue}
+                  onChange={e => onChange(e.target.value)}
+                  onKeyDown={e => onKeyDown(e, field)}
+                  className="input text-sm py-1 px-2 w-48"
+                  step={inputType === 'number' ? '0.01' : undefined}
+                  aria-label={`Edit ${label}`}
+                  autoFocus
+                />
             )}
             <button onClick={() => onSave(field)} className="text-emerald-400 hover:text-emerald-300 p-0.5">
               <CheckIcon className="h-4 w-4" />
@@ -227,16 +236,16 @@ function EditableField({
             </button>
           </div>
         ) : (
-          <>
-            <span className="break-words">{prefix}{value || <span className="text-slate-500">-</span>}</span>
-            <button
-              onClick={() => onStart(field, value)}
-              className="text-slate-600 hover:text-cyan-300 p-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
-              title={`Edit ${label}`}
-            >
-              <PencilIcon className="h-3.5 w-3.5" />
-            </button>
-          </>
+            <>
+              <span className="break-words">{prefix}{value || <span className="text-slate-500">-</span>}</span>
+              <button
+                onClick={() => onStart(field, value)}
+                className="text-slate-600 hover:text-cyan-300 p-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                title={`Edit ${label}`}
+              >
+                <PencilIcon className="h-3.5 w-3.5" />
+              </button>
+            </>
         )}
       </dd>
     </div>

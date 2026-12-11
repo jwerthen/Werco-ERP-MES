@@ -1,25 +1,20 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import { usePermissions } from '../hooks/usePermissions';
-import { canPublishDocuments, canDeleteDocuments, canManageDocumentAccess } from '../utils/recordWriteAccess';
+import { canUploadDocuments, canDeleteDocuments, canManageDocumentAccess } from '../utils/recordWriteAccess';
 import { useSearchParams } from 'react-router-dom';
 import DocumentDetail from '../components/operations/DocumentDetail';
 import { DocumentAccessBadge } from '../components/documents/DocumentAccessBadge';
 import DocumentAccessReviewPanel from '../components/documents/DocumentAccessReviewPanel';
 import {
-  DOCUMENT_ACCESS_DESCRIPTIONS,
   DOCUMENT_ACCESS_LABELS,
   DOCUMENT_ACCESS_LEVELS,
   documentAccessLevel,
   isDocumentAccessLevel,
-  accessLevelRaisedNotice,
-  serverRaisedAccessLevel,
   type DocumentAccessLevel,
-  type DocumentUploadResult,
 } from '../types/documentAccess';
+import { DocumentUploadModal } from '../components/documents/DocumentUploadModal';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
-import { Modal } from '../components/ui/Modal';
-import { FormField } from '../components/ui/FormField';
 import { ConfirmDialog, useToast, DataTable, DataTableColumn, MobileDataCard } from '../components/ui';
 import { formatCentralDate } from '../utils/centralTime';
 import {
@@ -64,6 +59,9 @@ interface DocumentType {
 
 const typeIcons: Record<string, string> = {
   drawing: '📐',
+  // CAD / DXF source (label comes from /documents/types/list). Never the floor's drawing:
+  // the shop-floor pick stays DRAWING-only because the kiosk renders PDFs only.
+  cad: '🧊',
   specification: '📋',
   work_instruction: '📝',
   inspection_plan: '🔍',
@@ -77,23 +75,8 @@ const typeIcons: Record<string, string> = {
   other: '📄',
 };
 
-/**
- * Document types that describe one part, and so must name it on upload: a drawing, an
- * inspection plan and an FAI report are found by part number. Every other type (procedures,
- * work instructions, specifications, forms and quality records) can be company-wide, so the
- * part is optional there. The API has always accepted a part-less upload; this is a UI rule.
- * The choice (a part, or none) stays on every later revision: a revision must keep its
- * predecessor's part link. So never pick a placeholder part to get past the form.
- *
- * Each entry is the noun phrase the form uses for that type, written out rather than derived
- * from the API's label ("Fai" would read "a fai").
- */
-const PART_REQUIRED_TYPE_PHRASES: Readonly<Record<string, { a: string; this: string }>> = {
-  drawing: { a: 'a drawing', this: 'this drawing' },
-  inspection_plan: { a: 'an inspection plan', this: 'this inspection plan' },
-  fai: { a: 'an FAI report', this: 'this FAI report' },
-};
-export const PART_REQUIRED_DOCUMENT_TYPES: ReadonlySet<string> = new Set(Object.keys(PART_REQUIRED_TYPE_PHRASES));
+// Re-exported: the upload form (and this rule) moved into the shared DocumentUploadModal.
+export { PART_REQUIRED_DOCUMENT_TYPES } from '../components/documents/DocumentUploadModal';
 
 const formatFileSize = (bytes?: number) => {
   if (!bytes) return '-';
@@ -103,14 +86,14 @@ const formatFileSize = (bytes?: number) => {
 };
 
 export default function Documents() {
-  const { role, isSuperuser } = usePermissions();
-  const actor = { role, is_superuser: isSuperuser };
-  const canPublish = canPublishDocuments(actor);
+  const { role, isSuperuser, engineeringAuthorized } = usePermissions();
+  const actor = { role, is_superuser: isSuperuser, engineering_authorized: engineeringAuthorized };
+  // Upload / new revision also opens to the per-user Engineering grant (POST /documents/upload is
+  // require_role_or_engineering); delete and access level stay role-only.
+  const canPublish = canUploadDocuments(actor);
   const canDelete = canDeleteDocuments(actor);
   const canManageAccess = canManageDocumentAccess(actor);
   const { showToast } = useToast();
-  const [actionBusy, setActionBusy] = useState(false);
-  const [actionError, setActionError] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const detailId = Number(searchParams.get('document') || 0);
   const selectDocument = useCallback(
@@ -150,18 +133,7 @@ export default function Documents() {
   const [deleteDocTarget, setDeleteDocTarget] = useState<number | null>(null);
   const [deleteDocPending, setDeleteDocPending] = useState(false);
 
-  const [uploadForm, setUploadForm] = useState({
-    title: '',
-    document_type: 'drawing',
-    description: '',
-    part_id: 0,
-    revision: 'A',
-    access_level: 'standard' as DocumentAccessLevel,
-    file: null as File | null,
-  });
   const partsById = useMemo(() => new Map(parts.map(part => [part.id, part])), [parts]);
-  const partRequiredPhrase = PART_REQUIRED_TYPE_PHRASES[uploadForm.document_type];
-  const partRequired = partRequiredPhrase !== undefined;
 
   useEffect(() => {
     let active = true;
@@ -197,69 +169,6 @@ export default function Documents() {
   useEffect(() => {
     loadData();
   }, [loadData]);
-
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canPublish) return;
-    if (!uploadForm.file) {
-      showToast('error', 'Please select a file');
-      return;
-    }
-    if (partRequiredPhrase && !partsById.has(uploadForm.part_id)) {
-      setActionError(`Select the associated part before uploading ${partRequiredPhrase.this} so it can be found by part number.`);
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append('file', uploadForm.file);
-    formData.append('title', uploadForm.title);
-    formData.append('document_type', uploadForm.document_type);
-    formData.append('description', uploadForm.description);
-    formData.append('revision', uploadForm.revision);
-    formData.append('access_level', uploadForm.access_level);
-    // Only a part from the loaded list is ever sent; "no part" sends nothing (company-wide).
-    if (partsById.has(uploadForm.part_id)) {
-      formData.append('part_id', uploadForm.part_id.toString());
-    }
-
-    if (actionBusy) return;
-    setActionBusy(true);
-    setActionError('');
-    try {
-      const saved = (await api.uploadDocument(formData)) as DocumentUploadResult;
-      const requested = uploadForm.access_level;
-      setShowUploadModal(false);
-      setUploadForm({
-        title: '',
-        document_type: 'drawing',
-        description: '',
-        part_id: 0,
-        revision: 'A',
-        access_level: 'standard',
-        file: null,
-      });
-      if (saved && serverRaisedAccessLevel(requested, saved)) {
-        // The upload succeeded, but not at the level asked for: say so until dismissed.
-        showToast('warning', accessLevelRaisedNotice('Document uploaded', requested, saved));
-      } else {
-        showToast('success', 'Document uploaded');
-      }
-      loadData();
-      setReviewReloadKey(n => n + 1);
-    } catch (err: any) {
-      const detail = err.response?.data?.detail;
-      setActionError(
-        typeof detail === 'string'
-          ? detail
-          : Array.isArray(detail)
-            ? detail.map((item: any) => item.msg).join('; ')
-            : 'Unable to save. Check your entries and try again.'
-      );
-      showToast('error', err.response?.data?.detail || 'Failed to upload document');
-    } finally {
-      setActionBusy(false);
-    }
-  };
 
   const handleDownload = useCallback(
     async (doc: Document) => {
@@ -584,141 +493,16 @@ export default function Documents() {
       />
 
       {/* Upload Modal */}
-      <Modal open={canPublish && showUploadModal} onClose={() => setShowUploadModal(false)} size="md" closeOnBackdrop={false}>
-        {actionError && (
-          <p role="alert" className="text-red-300 p-3">
-            {actionError}
-          </p>
-        )}
-        {actionBusy && (
-          <p role="status" className="text-slate-400 p-3">
-            Saving…
-          </p>
-        )}
-        <h3 className="text-lg font-semibold mb-4">Upload Document</h3>
-        <form onSubmit={handleUpload} className="space-y-4">
-          <FormField label="File" required>
-            {field => (
-              <input
-                {...field}
-                type="file"
-                onChange={e => setUploadForm({ ...uploadForm, file: e.target.files?.[0] || null })}
-                className="input"
-                required
-              />
-            )}
-          </FormField>
-          <FormField label="Title" required>
-            {field => (
-              <input
-                {...field}
-                type="text"
-                value={uploadForm.title}
-                onChange={e => setUploadForm({ ...uploadForm, title: e.target.value })}
-                className="input"
-                placeholder="Document title"
-                required
-              />
-            )}
-          </FormField>
-          <div className="grid grid-cols-2 gap-4">
-            <FormField label="Type">
-              {field => (
-                <select
-                  {...field}
-                  value={uploadForm.document_type}
-                  onChange={e => setUploadForm({ ...uploadForm, document_type: e.target.value })}
-                  className="input"
-                >
-                  {documentTypes.map(t => (
-                    <option key={t.value} value={t.value}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </FormField>
-            <FormField label="Revision">
-              {field => (
-                <input
-                  {...field}
-                  type="text"
-                  value={uploadForm.revision}
-                  onChange={e => setUploadForm({ ...uploadForm, revision: e.target.value })}
-                  className="input"
-                />
-              )}
-            </FormField>
-          </div>
-          <FormField
-            label="Associated Part"
-            required={partRequired}
-            help={
-              partRequiredPhrase
-                ? `Required for ${partRequiredPhrase.a}, so it can be found by part number. Choose the part explicitly; filenames are not used to infer a link.`
-                : 'Optional. Leave it blank for a company-wide document such as a procedure or form. Every later revision keeps this choice, a part or no part.'
-            }
-          >
-            {field => (
-              <select
-                {...field}
-                value={uploadForm.part_id || ''}
-                onChange={e => setUploadForm({ ...uploadForm, part_id: Number(e.target.value) })}
-                className="input"
-                required={partRequired}
-              >
-                <option value="">{partRequired ? 'Select the associated part' : 'No part (company-wide document)'}</option>
-                {parts.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.part_number} - {p.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </FormField>
-          <FormField
-            label="Access level"
-            help={`${DOCUMENT_ACCESS_DESCRIPTIONS[uploadForm.access_level]} If the part's customer is export-controlled, the server saves it as ${DOCUMENT_ACCESS_LABELS.export_controlled} whatever is chosen here.`}
-          >
-            {field => (
-              <select
-                {...field}
-                value={uploadForm.access_level}
-                onChange={e => {
-                  const next = e.target.value;
-                  if (isDocumentAccessLevel(next)) setUploadForm({ ...uploadForm, access_level: next });
-                }}
-                className="input"
-              >
-                {DOCUMENT_ACCESS_LEVELS.map(level => (
-                  <option key={level} value={level}>
-                    {DOCUMENT_ACCESS_LABELS[level]}
-                  </option>
-                ))}
-              </select>
-            )}
-          </FormField>
-          <FormField label="Description">
-            {field => (
-              <textarea
-                {...field}
-                value={uploadForm.description}
-                onChange={e => setUploadForm({ ...uploadForm, description: e.target.value })}
-                className="input"
-                rows={2}
-              />
-            )}
-          </FormField>
-          <div className="flex justify-end gap-3 pt-4 border-t">
-            <button type="button" onClick={() => setShowUploadModal(false)} className="btn-secondary">
-              Cancel
-            </button>
-            <button disabled={actionBusy} type="submit" className="btn-primary">
-              Upload
-            </button>
-          </div>
-        </form>
-      </Modal>
+      <DocumentUploadModal
+        open={canPublish && showUploadModal}
+        onClose={() => setShowUploadModal(false)}
+        parts={parts}
+        documentTypes={documentTypes}
+        onUploaded={() => {
+          loadData();
+          setReviewReloadKey(n => n + 1);
+        }}
+      />
 
       {/* Delete document confirm */}
       <ConfirmDialog

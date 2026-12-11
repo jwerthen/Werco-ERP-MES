@@ -133,6 +133,19 @@ API_TOKEN_EXPORT_AUTHORIZATION = (
     "who may open export-controlled documents is a person's judgment."
 )
 
+# Engineering authorization (migration 140, plan decision D17): a per-user grant, on top of the
+# user's role, to do engineering work (part revisions, ECO writes, document upload / new document
+# revision) without the Manager role. Deciding who may change the engineering record is a
+# person's judgment, so ``PUT /users/{user_id}/engineering-authorization`` refuses ANY API token,
+# whatever its role or scope, with this text before it reads or writes anything. It is not an MCP
+# tool (``app.mcp.catalog.ENGINEERING_AUTHORIZATION_OPERATIONS``): a person's own JWT would
+# otherwise let an agent grant engineering. See docs/RBAC_PERMISSIONS.md -> Engineering
+# authorization and -> Credential policy for judgment writes.
+API_TOKEN_ENGINEERING_AUTHORIZATION = (
+    "Engineering authorization is granted or revoked by an Admin signed in to the app, not an API token: "
+    "deciding who may change the engineering record is a person's judgment."
+)
+
 # In-process inspection sign-off (``POST /shop-floor/operations/{operation_id}/inspection``,
 # AS9100D 8.6). Signing that an inspection was performed is quality evidence someone has to have
 # done, the same judgment as an FAI final disposition, so the route refuses ANY API token,
@@ -181,6 +194,29 @@ API_TOKEN_ROUTING_CHANGE = (
 API_TOKEN_NEST_REPLACE = (
     "Replacing a laser nest (a new nest PDF, marked as a replacement, with a record of what changed and why) is "
     "a person's judgment and needs their reason: do it signed in to the app, not with an API token."
+)
+
+# The part change log (unit change log PR 4a, migration 142): recording a change against a part,
+# editing it, responding to or deciding a floor suggestion, marking one implemented, verifying a
+# change on a unit, withdrawing and superseding are each a person's judgment, attributed to the
+# person who made it. Every change-log WRITE (``app.services.part_change_service`` behind
+# ``/part-change-log`` and, PR 4c, ``POST /parts/{id}/change-log``) refuses ANY API token 403 with this
+# text before it reads or writes anything.
+# The reads stay open to a token the read gates admit. None of the writes is an MCP tool
+# (``app.mcp.catalog.PART_CHANGE_JUDGMENT_OPERATIONS``).
+API_TOKEN_PART_CHANGE = (
+    "The part change log records a person's judgment (a change, a decision, a verification): an API token cannot "
+    "write to it. Sign in to the app."
+)
+
+# A new customer revision of a part (its BOM copied to the new label, open changes sent back for
+# re-confirmation) and making a BOM revision the one a part builds from are a person's judgment
+# about what the shop builds (unit change log PR 7b, D18). ``POST /parts/{part_id}/customer-revision``
+# and ``POST /bom/{bom_id}/activate`` refuse ANY API token 403 with this text before they read or
+# write anything; neither is an MCP tool (``app.mcp.catalog.BOM_REVISION_OPERATIONS``).
+API_TOKEN_BOM_REVISION = (
+    "Starting a new customer revision or choosing which BOM revision a part builds from is a person's judgment: "
+    "an API token cannot do it. Sign in to the app."
 )
 
 # Labor AI (owner ruling 2026-12-05): its settings turn on automation that writes labor records

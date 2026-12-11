@@ -1,5 +1,6 @@
 /**
- * Comments with @mentions, and record watchers (v1: work orders only).
+ * Comments with @mentions, and record watchers (work orders, and — Unit Change Log PR 5c — part
+ * change-log entries, office only).
  *
  * Mirrors `backend/app/schemas/comment.py`. Mentions are STRUCTURED: the client
  * sends user ids chosen from `GET /users/mention-search`, and the server never
@@ -7,8 +8,8 @@
  * the body, is what decides who is mentioned (and notified).
  */
 
-/** The record types comments are enabled on. v1 is work orders only. */
-export type CommentEntityType = 'work_order';
+/** The record types comments are enabled on (`comment_service.COMMENTABLE_TYPES`). */
+export type CommentEntityType = 'work_order' | 'part_change_entry';
 
 /** The server's caps (`COMMENT_BODY_MAX_LENGTH`, `MAX_MENTIONS_PER_COMMENT`). */
 export const COMMENT_BODY_MAX_LENGTH = 5000;

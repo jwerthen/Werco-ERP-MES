@@ -61,6 +61,10 @@ const statusVariantMap: Record<string, StatusVariant> = {
   use_as_is: 'green',
   ok: 'green',
   won: 'green',
+  // Part change log: an engineering change confirmed on a real unit, and a floor suggestion
+  // closed by the engineering change that carried it out.
+  verified: 'green',
+  implemented: 'green',
 
   // --- blue: in-flight good / live work ---
   in_progress: 'blue', // canonical color for in_progress
@@ -105,6 +109,8 @@ const statusVariantMap: Record<string, StatusVariant> = {
   maintenance: 'amber',
   warn: 'amber',
   repair: 'amber',
+  // Part change log: recorded but not yet verified on a unit.
+  recorded: 'amber',
 
   // --- red: bad / failed / needs attention ---
   open: 'red', // defect/NCR sense: an open finding needs attention
@@ -131,6 +137,8 @@ const statusVariantMap: Record<string, StatusVariant> = {
   // A work center that is `offline` is DOWN (an active problem an operator must
   // see), distinct from `out_of_service` (decommissioned -> slate, below).
   offline: 'red',
+  // Part change log: a new customer revision arrived and the change must be confirmed again (D2).
+  needs_reconfirmation: 'red',
 
   // --- slate: dormant / neutral terminal ---
   closed: 'slate',
@@ -142,6 +150,9 @@ const statusVariantMap: Record<string, StatusVariant> = {
   skipped: 'slate',
   out_of_service: 'slate',
   not_assessed: 'slate',
+  // Part change log terminal states.
+  superseded: 'slate',
+  withdrawn: 'slate',
   // Receiving dock-to-stock: the lot was accepted into inventory without an
   // incoming inspection because none was required. Neutral slate (NOT green
   // `passed`) so the receiving record reads honestly — no inspection occurred.

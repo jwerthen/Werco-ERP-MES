@@ -140,7 +140,13 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import api from '../../services/api';
 import { Button, FormField, LoadingButton, Modal, useToast } from '../ui';
-import { CopyPlanSkipReport, hasSkips, serverErrorDetail, storedQuantityNote } from './copyPlanSkips';
+import {
+  CopyPlanSkipReport,
+  bomRevisionWarning,
+  hasSkips,
+  serverErrorDetail,
+  storedQuantityNote,
+} from './copyPlanSkips';
 import { formatCentralDateTime, toDate } from '../../utils/centralTime';
 import type {
   WorkOrder,
@@ -502,7 +508,11 @@ export default function UseTemplateModal({ open, template, onClose, onUsed }: Us
       // twice trains people to read neither), no hand-off, no close: the skip
       // lists are the only surface that will ever name what did not come
       // across, so they do not get to scroll past during a route change.
+      // PR 7b: an older-revision BOM is a separate fact from the skip lists, and the panel below
+      // does not carry it — so it is always its own amber toast, on every result path.
+      const bomWarning = bomRevisionWarning(result);
       if (hasSkips(result)) {
+        if (bomWarning) showToast('warning', bomWarning);
         setPartialResult(result);
         return;
       }
@@ -512,17 +522,18 @@ export default function UseTemplateModal({ open, template, onClose, onUsed }: Us
       // work order to hand off to, and the number → Unit # mapping the planner
       // is about to write on travelers exists nowhere else in the app.
       if (created.length > 1) {
+        if (bomWarning) showToast('warning', bomWarning);
         setBatchResult(result);
         return;
       }
 
       // Quantity comes off the RESPONSE, never off the form: on a nest-bearing
       // template the server stores the derived sum, not what was submitted.
-      showToast(
-        'success',
+      const createdNote =
         `${created[0].work_order_number} created as a draft${storedQuantityNote(result)}, ` +
-          `from template "${template.name}". Review it, then release.`
-      );
+        `from template "${template.name}".`;
+      if (bomWarning) showToast('warning', `${createdNote} ${bomWarning}`);
+      else showToast('success', `${createdNote} Review it, then release.`);
       onUsed(result);
       onClose();
     } catch (err) {

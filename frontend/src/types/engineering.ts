@@ -3,6 +3,18 @@
 export type LineType = 'component' | 'hardware' | 'consumable' | 'reference';
 export type ItemType = 'make' | 'buy' | 'phantom';
 export type BOMStatus = 'draft' | 'released' | 'obsolete';
+/**
+ * Where a BOM line's part comes from. Mirrors the backend CHECK on `bom_items.sourcing`.
+ * `outsourced` = bought finished (requires item_type `buy`); `customer_supplied` must agree
+ * with the component part's `customer_supplied` flag — the server refuses a mismatch (422).
+ */
+export type BOMSourcing = 'in_house' | 'outsourced' | 'customer_supplied';
+
+export const BOM_SOURCING_LABELS: Record<BOMSourcing, string> = {
+  in_house: 'In-house',
+  outsourced: 'Outsourced',
+  customer_supplied: 'Customer-supplied',
+};
 
 export interface BOMItemPart {
   id: number;
@@ -11,6 +23,8 @@ export interface BOMItemPart {
   revision: string;
   part_type: string;
   has_bom?: boolean;
+  /** The component's drawing number. Optional: absent on responses from an API that predates it. */
+  drawing_number?: string | null;
 }
 
 export interface BOMItem {
@@ -23,6 +37,10 @@ export interface BOMItem {
   line_type: LineType;
   unit_of_measure: string;
   find_number?: string;
+  /** Display-only grouping: the parent find # a splice piece belongs to ('27' for 27-1..27-4). */
+  splice_group?: string | null;
+  /** Absent on responses from an API that predates the field; read as `in_house`. */
+  sourcing?: BOMSourcing;
   reference_designator?: string;
   notes?: string;
   torque_spec?: string;
@@ -64,6 +82,55 @@ export interface BOM {
     part_type: string;
   };
   items: BOMItem[];
+}
+
+// ── BOM per revision (Unit Change Log PR 7b) ─────────────────────────────────
+
+/**
+ * `POST /parts/{id}/customer-revision` — one server transaction: the part's revision moves through
+ * the revision door, the ACTIVE BOM's lines are copied into a DRAFT, inactive BOM at the new label,
+ * and every open all-units engineering change at the old revision moves to `needs_reconfirmation`.
+ * "This unit only" changes do not carry (owner decision 4).
+ */
+export interface CustomerRevisionRequest {
+  /** 1-5 letters / digits, never used on this part before (409 otherwise). */
+  new_revision: string;
+  reason: string;
+  source_document_id?: number;
+  eco_id?: number;
+}
+
+/** Mirrors `CustomerRevisionResponse` (backend/app/schemas/bom_revision.py). */
+export interface CustomerRevisionResult {
+  /** The part at its new revision (the full part read). */
+  part: import('./index').Part;
+  part_id: number;
+  part_number: string;
+  previous_revision: string;
+  revision: string;
+  part_revision_id: number;
+  source_bom_id: number;
+  source_bom_revision?: string | null;
+  /** The new DRAFT, inactive BOM at the new revision. */
+  new_bom_id: number;
+  copied_line_count: number;
+  /** Open all-units engineering changes at the previous revision, now `needs_reconfirmation`. */
+  carried_forward_entry_ids: number[];
+}
+
+/** `POST /bom/{id}/activate` — mirrors `BOMActivateResponse`. */
+export interface BOMActivateResult {
+  bom_id: number;
+  part_id: number;
+  revision?: string | null;
+  is_active: boolean;
+  /** The BOM it replaced: kept released, now inactive. */
+  previous_bom_id?: number | null;
+  previous_bom_revision?: string | null;
+  /** Parts armed for backflush whose demand this BOM states; each was re-checked and passed. */
+  backflush_armed_parts: string[];
+  part_revision?: string | null;
+  part_revision_differs?: boolean;
 }
 
 // ── Routing Types ──────────────────────────────────────────────────────────
@@ -126,11 +193,21 @@ export interface ImportAssembly {
   description?: string;
   drawing_number?: string;
   part_type?: string;
+  /**
+   * Unit Setup (PR 4b): link the assembly to a customer record. The server validates a live
+   * same-company customer and writes `customer_name` from it; never sent as a name.
+   */
+  customer_id?: number | null;
 }
 
 export interface ImportItem {
+  /** Line SEQUENCE only. The item number as printed (`18a`, `29-2`) is `find_number`. */
   line_number?: number;
   part_number?: string;
+  /** PART NAME column / AI `name` (PR 4b). Blank = the server falls back to the description. */
+  name?: string;
+  /** MATERIAL column / AI `material` (PR 4b); informational. */
+  material?: string;
   description?: string;
   quantity?: number;
   unit_of_measure?: string;
@@ -139,6 +216,71 @@ export interface ImportItem {
   reference_designator?: string;
   find_number?: string;
   notes?: string;
+  /** Optional; omitted = the server default `in_house`. */
+  sourcing?: BOMSourcing;
+  /** Optional; must equal the find # prefix before the first `-` (server-validated). */
+  splice_group?: string;
+  /**
+   * Unit Setup only (owner decision D7): create a NEW component as customer-supplied. An
+   * existing part is never flipped by an import; the server keeps its 422 for that.
+   */
+  customer_supplied?: boolean;
+}
+
+/**
+ * An EXISTING part a Unit Setup import binds instead of creating (`ReusedPart`). Listed by the
+ * dry run so nothing binds silently; `conflict` set = the real commit refuses 409 on this bind.
+ */
+export interface ImportReusedPart {
+  find_number?: string | null;
+  role: 'component' | 'assembly' | string;
+  /** The number the import asked for (a computed `{drawing}-{find}`, or the typed one). */
+  requested_number: string;
+  part_id: number;
+  part_number: string;
+  revision?: string | null;
+  customer_name?: string | null;
+  drawing_number?: string | null;
+  customer_supplied: boolean;
+  /** The retired number the request named, when the bind went through a part-number alias. */
+  matched_alias?: string | null;
+  conflict?: string | null;
+}
+
+/** `POST /bom/import/commit` body (`BOMImportCommitRequest`). */
+export interface ImportCommitRequest {
+  document_type?: 'bom' | 'part';
+  assembly: ImportAssembly;
+  items: ImportItem[];
+  create_missing_parts: boolean;
+  /** Unit Setup: server numbers non-hardware components `{drawing}-{find}`; client part #s ignored. */
+  number_components_from_drawing?: boolean;
+  /** Unit Setup: revision for newly created components ("0" is valid). */
+  component_revision?: string;
+  /** Unit Setup: append new find #s to an existing DRAFT BOM (never edits or deletes a line). */
+  reconcile_existing_draft?: boolean;
+  /** Unit Setup mode even with no other unit field set. */
+  unit_setup?: boolean;
+  /** Plan only: resolve every number, list reused parts and conflicts, write nothing. */
+  dry_run?: boolean;
+}
+
+export interface ImportCommitResponse {
+  document_type: string;
+  /** `null` only on a dry run that would create the assembly part. */
+  assembly_part_id: number | null;
+  assembly_part_number: string;
+  bom_id?: number | null;
+  created_parts: number;
+  created_bom_items: number;
+  extraction_confidence: string;
+  warnings: string[];
+  dry_run?: boolean;
+  unit_setup?: boolean;
+  /** Existing parts bound instead of created (Unit Setup and dry run only). */
+  reused_parts?: ImportReusedPart[];
+  /** Reconcile: find #s already on the draft BOM, left untouched. */
+  skipped_find_numbers?: string[];
 }
 
 export interface ImportPreview {
@@ -270,4 +412,46 @@ export interface BOMExploded {
   revision: string;
   total_levels: number;
   items: BOMItem[];
+}
+
+// ── Part workspace (Related tab) ───────────────────────────────────────────
+
+/** One BOM line that uses the part — a row of `GET /parts/{id}/where-used` (single level). */
+export interface PartWhereUsedRow {
+  bom_item_id: number;
+  bom_id: number;
+  bom_revision: string | null;
+  bom_status: BOMStatus | null;
+  parent_part_id: number;
+  parent_part_number: string;
+  parent_part_name: string | null;
+  parent_part_revision: string | null;
+  find_number: string | null;
+  item_number: number;
+  splice_group: string | null;
+  sourcing: BOMSourcing;
+  quantity: number;
+  unit_of_measure: string | null;
+  item_type: ItemType | null;
+}
+
+/** `GET /parts/{id}/where-used`: rows sorted by parent part number, then find / item number. */
+export interface PartWhereUsedResponse {
+  part_id: number;
+  part_number: string;
+  used_in: PartWhereUsedRow[];
+}
+
+/**
+ * The fields of an ECO (`GET /eco/eco/?part_id=`) the part workspace reads. A summary on
+ * purpose: the tab never renders an ECO's affected documents.
+ */
+export interface PartEcoSummary {
+  id: number;
+  eco_number: string;
+  title: string;
+  status: string;
+  eco_type?: string;
+  priority?: string;
+  created_at?: string;
 }

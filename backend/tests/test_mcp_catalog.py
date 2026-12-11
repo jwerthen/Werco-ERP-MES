@@ -32,6 +32,7 @@ from app.mcp.catalog import (
     COMMENT_WRITE_OPERATIONS,
     DOCUMENT_ACCESS_OPERATIONS,
     EGRESS_SWITCH_OPERATIONS,
+    ENGINEERING_AUTHORIZATION_OPERATIONS,
     EXCLUDED_OPERATIONS,
     EXCLUDED_TAGS,
     FLOOR_PIN_OPERATIONS,
@@ -41,6 +42,7 @@ from app.mcp.catalog import (
     LABOR_JUDGMENT_OPERATIONS,
     MAX_DESCRIPTION_CHARS,
     MULTIPART_CONTENT_TYPE,
+    PART_CHANGE_JUDGMENT_OPERATIONS,
     PUBLIC_OPERATIONS,
     ROUTING_CHANGE_OPERATIONS,
     WITHHELD_BODY_FIELDS,
@@ -168,7 +170,9 @@ class TestMembership:
         # (its settings write and Run now: an Admin's judgment), issuing a Certificate of Conformance
         # (a person's conformance judgment) and the three routing changes on a released work order
         # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
-        # replacements (a new nest PDF with a person's reason) -- nothing else.
+        # replacements (a new nest PDF with a person's reason) and the seven part change-log writes
+        # (migration 142: a recorded change, a decision, a verification) and the kiosk floor-suggestion
+        # door (PR 5a: a person's own words) with its photo (PR 5c) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
             ("POST", "/api/v1/work-orders/import"),
             ("POST", "/api/v1/purchasing/purchase-orders/import"),
@@ -198,6 +202,8 @@ class TestMembership:
             ("PUT", "/api/v1/companies/me/floor-pin-policy"),
             ("PUT", "/api/v1/users/{user_id}/export-authorization"),
             ("POST", "/api/v1/documents/{document_id}/access-level"),
+            # Engineering authorization (migration 140): who may change the engineering record.
+            ("PUT", "/api/v1/users/{user_id}/engineering-authorization"),
             ("POST", "/api/v1/users/change-password"),
             ("POST", "/api/v1/shop-floor/operations/{operation_id}/inspection"),
             # The labor judgments (Labor Review): approve, unapprove, set another person's clock-out.
@@ -224,13 +230,45 @@ class TestMembership:
             # Laser nest replacement (migration 138), on a work order and inside a template.
             ("POST", "/api/v1/laser-nests/{laser_nest_id}/replace"),
             ("POST", "/api/v1/work-order-templates/{template_id}/nests/{nest_key}/replace"),
+            # The part change log writes (migration 142): a recorded change, a decision and a
+            # verification are each a person's judgment.
+            ("POST", "/api/v1/part-change-log"),
+            # PR 4c: the same judgment, recorded from a BOM line with an optional component bump.
+            ("POST", "/api/v1/parts/{part_id}/change-log"),
+            ("PATCH", "/api/v1/part-change-log/{entry_id}"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/respond"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/implemented"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/verify"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/withdraw"),
+            ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
+            # PR 7b: answering a change carried forward to a new customer revision.
+            ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"),
+            # PR 7b: a new customer revision (bump + BOM copy + carry-forward) and BOM activation.
+            ("POST", "/api/v1/parts/{part_id}/customer-revision"),
+            ("POST", "/api/v1/bom/{bom_id}/activate"),
+            # The change-log workbook import (PR 4d): creates unit parts / BOM lines and attributes
+            # entries to people -- Admin / Manager only.
+            ("POST", "/api/v1/part-change-log/import/preview"),
+            ("POST", "/api/v1/part-change-log/import/commit"),
+            # PR 5a: the kiosk's floor-suggestion door -- a person's own words.
+            ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
+            # ... and its photo upload (PR 5c), which exists only to feed one suggestion.
+            ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions/photo"),
+            # The laser nest parts backfill (PR 6c): recording which parts a planner accepted.
+            ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
+            ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
+            # The laser nest parts AI read (PR 6d): sending a scanned nest PDF to the model.
+            ("POST", "/api/v1/laser-nests/parts/ai-read"),
+            ("POST", "/api/v1/laser-nests/{laser_nest_id}/parts/ai-read"),
         }
+        assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert INSPECTION_SIGN_OFF_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert LABOR_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert LABOR_AI_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert CLOCK_PROMPT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert DOCUMENT_ACCESS_OPERATIONS <= set(EXCLUDED_OPERATIONS)
+        assert ENGINEERING_AUTHORIZATION_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert COMMENT_WRITE_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert FLOOR_PIN_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert ROUTING_CHANGE_OPERATIONS <= set(EXCLUDED_OPERATIONS)

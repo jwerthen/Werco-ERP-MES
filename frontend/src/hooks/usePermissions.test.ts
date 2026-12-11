@@ -287,4 +287,44 @@ describe('usePermissions', () => {
       expect(result.current.can('parts:delete')).toBe(false);
     });
   });
+
+  describe('engineeringAuthorized (per-user Engineering grant)', () => {
+    const operator = (extra: Partial<User>): User => ({
+      ...createMockUser({
+        id: 6,
+        email: 'operator@example.test',
+        first_name: 'Op',
+        last_name: 'Erator',
+        role: 'operator',
+        is_superuser: false,
+      }),
+      ...extra,
+    });
+
+    it('is true only for an exact true grant on an active account', () => {
+      mockUseAuth.mockReturnValue(createMockAuth(operator({ engineering_authorized: true })));
+      expect(renderHook(() => usePermissions()).result.current.engineeringAuthorized).toBe(true);
+    });
+
+    it('is false without the grant, and the grant does not change the role permissions', () => {
+      mockUseAuth.mockReturnValue(createMockAuth(operator({ engineering_authorized: false })));
+      expect(renderHook(() => usePermissions()).result.current.engineeringAuthorized).toBe(false);
+      mockUseAuth.mockReturnValue(createMockAuth(operator({})));
+      expect(renderHook(() => usePermissions()).result.current.engineeringAuthorized).toBe(false);
+      mockUseAuth.mockReturnValue(createMockAuth(operator({ engineering_authorized: true })));
+      const { result } = renderHook(() => usePermissions());
+      expect(result.current.can('users:create')).toBe(false);
+      expect(result.current.isAdmin).toBe(false);
+    });
+
+    it('is false for a deactivated grantee', () => {
+      mockUseAuth.mockReturnValue(createMockAuth(operator({ engineering_authorized: true, is_active: false })));
+      expect(renderHook(() => usePermissions()).result.current.engineeringAuthorized).toBe(false);
+    });
+
+    it('is false when signed out', () => {
+      mockUseAuth.mockReturnValue(createMockAuth(null));
+      expect(renderHook(() => usePermissions()).result.current.engineeringAuthorized).toBe(false);
+    });
+  });
 });

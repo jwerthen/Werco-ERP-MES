@@ -212,6 +212,38 @@ def resolve_comment_watchers(db, event, company_id: int) -> List:
     return watcher_recipients(db, event, company_id)
 
 
+def resolve_engineering_grant_holders(db, event, company_id: int) -> List:
+    """``change_log.suggestion_created``: active users holding the Engineering grant (Admins and
+    Managers come from ``roles``). See ``part_change_notifications.engineering_grant_holders``."""
+    from app.services.part_change_notifications import engineering_grant_holders
+
+    return engineering_grant_holders(db, event, company_id)
+
+
+def resolve_change_suggestion_author(db, event, company_id: int) -> List:
+    """``change_log.response_posted``: the floor suggestion's author. See
+    ``part_change_notifications.suggestion_author``."""
+    from app.services.part_change_notifications import suggestion_author
+
+    return suggestion_author(db, event, company_id)
+
+
+def resolve_change_verifiers(db, event, company_id: int) -> List:
+    """``change_log.needs_verification``: Supervisors and Quality minus the change's author and every
+    writer/editor -- the WHOLE audience (``roles=()``). See ``part_change_notifications.change_verifiers``."""
+    from app.services.part_change_notifications import change_verifiers
+
+    return change_verifiers(db, event, company_id)
+
+
+def resolve_change_verified_recipients(db, event, company_id: int) -> List:
+    """``change_log.verified``: the change's author plus the authors of the suggestions it implemented.
+    See ``part_change_notifications.change_verified_recipients``."""
+    from app.services.part_change_notifications import change_verified_recipients
+
+    return change_verified_recipients(db, event, company_id)
+
+
 # ---------------------------------------------------------------------------
 # Transition gates (some emits fire on a broad action; only notify on the
 # specific transition the catalog event means). Return True to FIRE.
@@ -989,6 +1021,59 @@ _ENTRIES: List[CatalogEntry] = [
         severity="info",
         default_channels=frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL}),
         source_event_types=(),  # PR 6 instrumentation
+    ),
+    # The part change log (PR 5c, ``services/part_change_notifications.py``). Payloads carry the entry
+    # label, statuses and ids only -- never the description, title, response or a part number -- and
+    # none is SMS-eligible. Every entry but suggestion_created takes its WHOLE audience from its
+    # resolver (``roles=()``) and is excluded from Admin Settings -> Email Recipients
+    # (``notification_email_recipients.EMAIL_RECIPIENT_EXCLUDED_EVENTS``).
+    CatalogEntry(
+        event_key="change_log.suggestion_created",
+        label="Change suggestion raised",
+        description="Someone suggested a change to a part, from the floor or the office.",
+        category=Category.ENGINEERING,
+        severity="warning",
+        default_channels=frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL}),
+        sms_eligible=False,
+        source_event_types=("part_change_suggestion_created",),
+        # Owner ruling Q5 (2026-12-10): Admin, Manager and Engineering-grant holders; no Supervisors.
+        roles=(UserRole.ADMIN, UserRole.MANAGER),
+        resolver=resolve_engineering_grant_holders,
+    ),
+    CatalogEntry(
+        event_key="change_log.response_posted",
+        label="Response to your change suggestion",
+        description="Engineering responded to a change you suggested.",
+        category=Category.ENGINEERING,
+        severity="info",
+        # Owner ruling Q9 (2026-12-10): the floor author hears of a response through the BELL only.
+        default_channels=frozenset({CHANNEL_IN_APP}),
+        sms_eligible=False,
+        source_event_types=("part_change_responded",),
+        resolver=resolve_change_suggestion_author,
+    ),
+    CatalogEntry(
+        event_key="change_log.needs_verification",
+        label="Change verification needed",
+        description="An engineering change was recorded and needs verifying on a unit built after it.",
+        category=Category.ENGINEERING,
+        severity="warning",
+        default_channels=frozenset({CHANNEL_IN_APP}),
+        sms_eligible=False,
+        source_event_types=("part_change_recorded",),
+        # Supervisor + Quality minus the author and every writer/editor: the resolver is the audience.
+        resolver=resolve_change_verifiers,
+    ),
+    CatalogEntry(
+        event_key="change_log.verified",
+        label="Change verified",
+        description="An engineering change you recorded or suggested was verified on a unit.",
+        category=Category.ENGINEERING,
+        severity="info",
+        default_channels=frozenset({CHANNEL_IN_APP}),
+        sms_eligible=False,
+        source_event_types=("part_change_verified",),
+        resolver=resolve_change_verified_recipients,
     ),
     # Both maintenance entries are direct-dispatched by ``check_maintenance_due_job``
     # (``jobs/notification_jobs.check_maintenance_due_task``), never from an event, to the Maintenance

@@ -30,6 +30,7 @@ import {
   OperationShortCountFields,
 } from '../../types';
 import type { RosterPromptKind } from '../../types/laborAi';
+import type { FloorChangeFlag } from '../../types/partChange';
 
 // Re-exported so the kiosk components keep importing their tie shape from the
 // kiosk barrel. The interface itself lives in ../../types because
@@ -188,6 +189,13 @@ export interface KioskQueueItem extends KioskJobInstructions, OperationShortCoun
   // the reason from `hold.blocker` and the attribution from `hold.held_by_name`
   // / `hold.held_at`: they are INDEPENDENT, never gate one on the other.
   hold?: OperationHold | null;
+  /**
+   * Unverified engineering changes on this job (Unit Change Log PR 5b, D19) — the
+   * "Changed — verify" chip. Server-composed label + title only, never the description
+   * (owner decision Q4), on queue AND held rows, to both principals. Absent/empty
+   * renders nothing.
+   */
+  engineering_changes?: FloorChangeFlag[] | null;
 }
 
 /**

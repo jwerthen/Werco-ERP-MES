@@ -8,6 +8,8 @@ export const SEARCH_TYPES = [
   ['vendor', 'Suppliers'],
   ['purchase_order', 'Purchase orders'],
   ['quote', 'Quotes'],
+  ['bom_line', 'BOM lines'],
+  ['document', 'Documents'],
 ] as const;
 export interface EntitySearchResult {
   id: number;
@@ -37,4 +39,8 @@ export const SEARCH_TYPE_PATHS: Record<string, string> = {
   vendor: '/purchasing',
   purchase_order: '/purchasing',
   quote: '/quotes',
+  // A BOM-line hit opens the CHILD part (/parts/{child_id}), so it is gated like a part.
+  bom_line: '/parts',
+  // Document hits deep-link to /documents?document={id}.
+  document: '/documents',
 };

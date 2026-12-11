@@ -17,10 +17,20 @@ import { useToast, DataTable, DataTableColumn, MobileDataCard, StatusBadge, Butt
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { formatCentralDate } from '../utils/centralTime';
+import { usePermissions } from '../hooks/usePermissions';
+import { canEngineer } from '../utils/recordWriteAccess';
 
 // ── Types ────────────────────────────────────────────────────────
 
-type ECOType = 'design' | 'process' | 'material' | 'documentation' | 'other';
+// Must match backend app/models/engineering_change.py::ECOType exactly — any other value 422s.
+type ECOType =
+  | 'design_change'
+  | 'process_change'
+  | 'material_change'
+  | 'documentation'
+  | 'supplier_change'
+  | 'cost_reduction'
+  | 'quality_improvement';
 type ECOPriority = 'low' | 'medium' | 'high' | 'critical';
 type ECOStatus =
   | 'draft'
@@ -126,18 +136,22 @@ interface ECOCreateForm {
 // ── Helpers ──────────────────────────────────────────────────────
 
 const typeBadge: Record<ECOType, string> = {
-  design: 'bg-blue-500/20 text-blue-300',
-  process: 'bg-purple-500/20 text-purple-300',
-  material: 'bg-amber-500/20 text-amber-300',
+  design_change: 'bg-blue-500/20 text-blue-300',
+  process_change: 'bg-purple-500/20 text-purple-300',
+  material_change: 'bg-amber-500/20 text-amber-300',
   documentation: 'bg-slate-800 text-slate-100',
-  other: 'bg-slate-800/50 text-slate-100',
+  supplier_change: 'bg-teal-500/20 text-teal-300',
+  cost_reduction: 'bg-emerald-500/20 text-emerald-300',
+  quality_improvement: 'bg-rose-500/20 text-rose-300',
 };
-const typeLabel: Record<ECOType, string> = {
-  design: 'Design',
-  process: 'Process',
-  material: 'Material',
+const ECO_TYPE_LABELS: Record<ECOType, string> = {
+  design_change: 'Design Change',
+  process_change: 'Process Change',
+  material_change: 'Material Change',
   documentation: 'Documentation',
-  other: 'Other',
+  supplier_change: 'Supplier Change',
+  cost_reduction: 'Cost Reduction',
+  quality_improvement: 'Quality Improvement',
 };
 const priorityBadge: Record<ECOPriority, string> = {
   low: 'bg-slate-800 text-slate-100',
@@ -179,7 +193,7 @@ const badge = (cls: string, label: string) => (
 );
 
 const typeChip = (eco: ECO) =>
-  badge(typeBadge[eco.eco_type] || 'bg-slate-800 text-slate-100', typeLabel[eco.eco_type] || eco.eco_type);
+  badge(typeBadge[eco.eco_type] || 'bg-slate-800 text-slate-100', ECO_TYPE_LABELS[eco.eco_type] || eco.eco_type);
 const priorityChip = (eco: ECO) =>
   badge(priorityBadge[eco.priority] || 'bg-slate-800 text-slate-100', priorityLabel[eco.priority] || eco.priority);
 // Status pills pull their color from the central statusColors map via StatusBadge.
@@ -192,12 +206,19 @@ interface RowActionHandlers {
   onImplement: (id: number) => void;
   onComplete: (id: number) => void;
   actionLoading: number | null;
+  /**
+   * Every ECO write is require_role_or_engineering([ADMIN, MANAGER]) server-side: Admin /
+   * Manager, or any role holding the per-user Engineering grant. Without it the workflow buttons
+   * are not rendered at all rather than shown only to 403.
+   */
+  canWrite: boolean;
 }
 
 // Renders the status-appropriate workflow buttons for an ECO. `compact` uses the
 // smaller table styling; the mobile card reuses the same set.
 function EcoRowActions({ eco, h }: { eco: ECO; h: RowActionHandlers }) {
   const busy = h.actionLoading === eco.id;
+  if (!h.canWrite) return null;
   return (
     <div className="flex items-center gap-1" role="presentation" onClick={e => e.stopPropagation()}>
       {eco.status === 'draft' && (
@@ -270,7 +291,7 @@ function buildEcoColumns(h: RowActionHandlers): Array<DataTableColumn<ECO>> {
       key: 'eco_type',
       header: 'Type',
       sortable: true,
-      accessor: e => typeLabel[e.eco_type] || e.eco_type,
+      accessor: e => ECO_TYPE_LABELS[e.eco_type] || e.eco_type,
       render: typeChip,
     },
     {
@@ -316,6 +337,9 @@ function buildEcoColumns(h: RowActionHandlers): Array<DataTableColumn<ECO>> {
 
 export default function EngineeringChanges() {
   const { showToast } = useToast();
+  // Engineering work: Admin / Manager, or the per-user Engineering grant (see RowActionHandlers).
+  const { role, isSuperuser, engineeringAuthorized } = usePermissions();
+  const canWrite = canEngineer({ role, is_superuser: isSuperuser, engineering_authorized: engineeringAuthorized });
   const [mutationError, setMutationError] = useState('');
 
   // Data
@@ -340,7 +364,7 @@ export default function EngineeringChanges() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createForm, setCreateForm] = useState<ECOCreateForm>({
     title: '',
-    eco_type: 'design',
+    eco_type: 'design_change',
     priority: 'medium',
     description: '',
     reason_for_change: '',
@@ -508,7 +532,7 @@ export default function EngineeringChanges() {
   const openCreateModal = useCallback(() => {
     setCreateForm({
       title: '',
-      eco_type: 'design',
+      eco_type: 'design_change',
       priority: 'medium',
       description: '',
       reason_for_change: '',
@@ -581,8 +605,9 @@ export default function EngineeringChanges() {
         onImplement: handleImplement,
         onComplete: handleComplete,
         actionLoading,
+        canWrite,
       }),
-    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading]
+    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading, canWrite]
   );
 
   const renderMobileCard = useCallback(
@@ -608,12 +633,13 @@ export default function EngineeringChanges() {
               onImplement: handleImplement,
               onComplete: handleComplete,
               actionLoading,
+              canWrite,
             }}
           />
         }
       />
     ),
-    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading]
+    [handleSubmit, handleApprove, openRejectModal, handleImplement, handleComplete, actionLoading, canWrite]
   );
 
   const hasFilters = !!(searchTerm || statusFilter || typeFilter || priorityFilter);
@@ -628,10 +654,12 @@ export default function EngineeringChanges() {
           <h1 className="text-2xl font-bold text-white">Engineering Changes</h1>
           <p className="text-sm text-slate-400 mt-1">Manage Engineering Change Orders (ECO/ECN)</p>
         </div>
-        <Button onClick={openCreateModal} className="inline-flex items-center gap-2">
-          <PlusIcon className="h-5 w-5" />
-          New ECO
-        </Button>
+        {canWrite && (
+          <Button onClick={openCreateModal} className="inline-flex items-center gap-2">
+            <PlusIcon className="h-5 w-5" />
+            New ECO
+          </Button>
+        )}
       </div>
 
       {/* Dashboard Cards */}
@@ -704,7 +732,7 @@ export default function EngineeringChanges() {
             className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-werco-navy-600 focus:ring-werco-navy-600"
           >
             <option value="">All Types</option>
-            {Object.entries(typeLabel).map(([k, v]) => (
+            {Object.entries(ECO_TYPE_LABELS).map(([k, v]) => (
               <option key={k} value={k}>
                 {v}
               </option>
@@ -749,7 +777,7 @@ export default function EngineeringChanges() {
                 icon: DocumentTextIcon,
                 title: 'No engineering change orders',
                 description: 'Engineering change orders you create will appear here.',
-                action: { label: 'New ECO', onClick: openCreateModal },
+                ...(canWrite ? { action: { label: 'New ECO', onClick: openCreateModal } } : {}),
               }
         }
       />
@@ -763,7 +791,7 @@ export default function EngineeringChanges() {
 
       {/* ── Create ECO Modal ──────────────────────────────────────── */}
       <Modal
-        open={showCreateModal}
+        open={canWrite && showCreateModal}
         onClose={() => setShowCreateModal(false)}
         size="lg"
         scroll={false}
@@ -798,7 +826,7 @@ export default function EngineeringChanges() {
                   onChange={e => setCreateForm(f => ({ ...f, eco_type: e.target.value as ECOType }))}
                   className="mt-1 block w-full rounded-md border border-slate-600 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-indigo-500"
                 >
-                  {Object.entries(typeLabel).map(([k, v]) => (
+                  {Object.entries(ECO_TYPE_LABELS).map(([k, v]) => (
                     <option key={k} value={k}>
                       {v}
                     </option>
@@ -934,6 +962,7 @@ export default function EngineeringChanges() {
                     onImplement: handleImplement,
                     onComplete: handleComplete,
                     actionLoading,
+                    canWrite,
                   }}
                 />
                 <button onClick={() => setDetailEco(null)} aria-label="Close dialog">

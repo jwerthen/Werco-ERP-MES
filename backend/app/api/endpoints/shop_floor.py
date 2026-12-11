@@ -53,6 +53,7 @@ from app.models.audit_log import AuditLog
 from app.models.document import Document, DocumentType
 from app.models.kiosk_station import KioskStation
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import LaserNestPart
 from app.models.scrap_reason import ScrapReasonCode
 from app.models.spc import SPCCharacteristic
 from app.models.time_entry import TimeEntry, TimeEntrySource, TimeEntryType
@@ -159,6 +160,7 @@ from app.services.labor_review_service import (
     LABOR_REVIEW_ROLES,
     SET_CLOCK_OUT_ROLES,
 )
+from app.services.laser_nest_parts_read_service import floor_nest_part_lines
 from app.services.laser_nest_service import active_laser_nest, sync_laser_nest_from_operation
 from app.services.material_tie_view import MaterialTieView, tie_views_for_operations
 from app.services.operation_action_gates import (
@@ -195,6 +197,12 @@ from app.services.operation_action_gates import (
 from app.services.operation_hold_view import HoldBlockerView, HoldContext
 from app.services.operational_event_service import OperationalEventService
 from app.services.operator_qualification_service import evaluate_and_record_operator_qualification
+from app.services.part_change_floor_view import (
+    FloorChangeFlag,
+    flags_payload,
+    split_by_target,
+    unverified_changes_for_operations,
+)
 from app.services.production_calendar import ProductionCalendar, current_production_day, production_day_window_utc
 from app.services.production_calendar_service import load_production_calendar
 from app.services.production_receipt_service import find_production_replay
@@ -747,6 +755,11 @@ def _laser_nest_payload(operation: WorkOrderOperation, viewer: Optional[User]) -
         "document_id": nest.document_id if document_visible else None,
         "has_document": document_visible,
         "document_file_name": nest.document.file_name if document_visible else None,
+        # PR 6b (owner decision Q1, 2026-12-10): the parts this program cuts -- CONFIRMED links
+        # only, controlled part number / name and the printed quantities, never the raw PDF
+        # reference text, and only when this viewer may open the nest PDF they were read from
+        # (``document_visible`` above). [] otherwise. See KIOSK.md -> "Nest parts lines".
+        "parts": floor_nest_part_lines(nest, document_visible),
     }
 
 
@@ -944,6 +957,7 @@ def _kiosk_job_row(
     step_counts: dict,
     ties: Optional[Sequence[MaterialTieView]],
     acct: Optional[OperationAccounting] = None,
+    changes: Optional[Sequence[FloorChangeFlag]] = None,
 ) -> dict:
     """ONE job card, as the kiosk knows it -- shared by the queue and the held list.
 
@@ -960,6 +974,9 @@ def _kiosk_job_row(
 
     ``acct`` is this operation's short-count accounting from the poll's ONE
     ``upstream_figures_by_operation`` read (see :func:`_short_count_fields`).
+
+    ``changes`` is this operation's unverified engineering changes from the poll's ONE
+    ``unverified_changes_for_operations`` read (the D19 "changed -- verify" badge).
     """
     work_order = operation.work_order
     return {
@@ -1029,6 +1046,10 @@ def _kiosk_job_row(
         # Open, operation-scoped material ties. [] when untied -- render nothing
         # at all for those (see _material_ties_payload).
         "material_ties": _material_ties_payload(ties),
+        # D19 "changed -- verify": unverified engineering changes on what this operation
+        # builds. [] when none. Label + title only, never the description -- this row is
+        # read by a crew-STATION principal (owner Q4; see part_change_floor_view).
+        "engineering_changes": flags_payload(changes),
         "roster": roster,
         "steps_total": step_counts["steps_total"],
         "steps_recorded": step_counts["steps_recorded"],
@@ -1227,6 +1248,7 @@ def _held_job_row(
     hold: HoldContext,
     include_hold_free_text: bool,
     acct: Optional[OperationAccounting] = None,
+    changes: Optional[Sequence[FloorChangeFlag]] = None,
 ) -> dict:
     """A held operation, for the kiosk's ``held`` list. Job card + why/who/when.
 
@@ -1248,7 +1270,14 @@ def _held_job_row(
     the permissive default.
     """
     row = _kiosk_job_row(
-        operation, viewer=viewer, run_order=None, roster=roster, step_counts=step_counts, ties=ties, acct=acct
+        operation,
+        viewer=viewer,
+        run_order=None,
+        roster=roster,
+        step_counts=step_counts,
+        ties=ties,
+        acct=acct,
+        changes=changes,
     )
     row["startable"] = False
     row["hold"] = _hold_context_payload(hold, include_free_text=include_hold_free_text, operation=operation)
@@ -1381,6 +1410,11 @@ def get_my_active_job(
     planner changed what runs next at your machine" reach the person clocked in
     there. ``[]`` when nothing changed or nobody is clocked in. One indexed query.
 
+    CHANGED -- VERIFY (D19). Each job carries ``part_id`` (the work order's part; null on a
+    part-less laser job) and ``engineering_changes``: the unverified engineering changes on
+    what the operation builds, label + title only, from one batched read
+    (``services/part_change_floor_view.py``). ``[]`` when none.
+
     SHORT COUNT (owner ruling 1). Each job carries ``upstream_quantity_short`` /
     ``quantity_good_ceiling`` / ``quantity_unaccounted`` for its operation (one batched read
     for all running jobs), so the kiosk's finish prefill is the server's figure.
@@ -1403,6 +1437,11 @@ def get_my_active_job(
         db.query(TimeEntry)
         .options(
             joinedload(TimeEntry.operation),
+            # The running job's nest parts lines (``_laser_nest_payload``), one batched read.
+            joinedload(TimeEntry.operation)
+            .selectinload(WorkOrderOperation.laser_nest)
+            .selectinload(LaserNest.parts)
+            .joinedload(LaserNestPart.part),
             joinedload(TimeEntry.work_center),
             joinedload(TimeEntry.work_order).joinedload(WorkOrder.part),
         )
@@ -1456,6 +1495,10 @@ def get_my_active_job(
     accounting = upstream_figures_by_operation(
         db, company_id, [entry.operation for entry in active_entries if entry.operation is not None]
     )
+    # D19 "changed -- verify" for every running job in ONE tenant-scoped read. Pure read.
+    change_flags = unverified_changes_for_operations(
+        db, company_id=company_id, operations=[entry.operation for entry in active_entries]
+    )
 
     jobs = []
     for entry in active_entries:
@@ -1476,6 +1519,9 @@ def get_my_active_job(
                 # shared), so this MUST be kept in step with it or the running-job hero
                 # is the one screen that cannot name the unit on the bench.
                 "unit_number": work_order.unit_number if work_order else None,
+                # The work order's part id (null on a part-less laser job), so the running-job
+                # screen can name the part a change belongs to without a second lookup.
+                "part_id": work_order.part_id if work_order else None,
                 "part_number": work_order.part.part_number if work_order and work_order.part else None,
                 "part_name": work_order.part.name if work_order and work_order.part else None,
                 # Kiosk viewer/running panel: the part's revision letter (REV chip).
@@ -1520,6 +1566,9 @@ def get_my_active_job(
                 # Open, operation-scoped material ties for THIS job. [] when
                 # untied -- the running panel renders nothing for those.
                 "material_ties": _material_ties_payload(material_ties.get(entry.operation_id)),
+                # D19 "changed -- verify": the running job's unverified engineering changes,
+                # label + title only (owner Q4). [] when none.
+                "engineering_changes": flags_payload(change_flags.get(entry.operation_id)),
                 # Kiosk telemetry tiles: most recent production report, next routing
                 # step ("ROUTES TO"), and the blocker downtime clock for this op.
                 "last_report": _last_report_payload(operation),
@@ -1592,12 +1641,19 @@ def get_operation_documents(
     token passes the path fence; any authenticated user may call it (mirrors
     the laser-nest inline preview stance). Bytes are served separately by
     GET /shop-floor/documents/{document_id}/inline.
+
+    ``changes`` is ``{"drawing": [...], "nest": [...]}``: the unverified engineering
+    changes on what this operation builds (the "changed -- verify" chip, D19), each
+    ``{entry_id, label, title, scope, target, version, find_number,
+    component_part_number, recorded_on}`` -- never the
+    description. Both lists are empty when nothing is unverified.
     """
     operation = (
         db.query(WorkOrderOperation)
         .options(
             joinedload(WorkOrderOperation.work_order).joinedload(WorkOrder.part),
             joinedload(WorkOrderOperation.laser_nest).joinedload(LaserNest.document),
+            joinedload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         )
         .filter(
             WorkOrderOperation.id == operation_id,
@@ -1704,12 +1760,17 @@ def get_operation_documents(
             for row in (preferred or rows)
         ]
 
+    # D19 "changed -- verify", split per viewer tab (a nest change on the nest tab, every
+    # other change on the drawing tab). One tenant-scoped read; label + title only.
+    change_flags = unverified_changes_for_operations(db, company_id=company_id, operations=[operation])
+
     return {
         "part": part_payload,
         "drawing": drawing_payload,
         "nest": nest_payload,
         "material": nest.material if nest else None,
         "critical_dims": critical_dims,
+        "changes": split_by_target(change_flags.get(operation.id)),
     }
 
 
@@ -3004,6 +3065,12 @@ def get_work_center_queue(
     still syncs nest counters here): a poll is not an actor, has no intent and
     records no reason, so it must never move stock.
 
+    CHANGED -- VERIFY (D19). Every job card -- ``queue`` and ``held`` -- carries
+    ``engineering_changes``: the unverified engineering changes on what the
+    operation builds, from ONE batched read (``services/part_change_floor_view.py``).
+    Label + title only, never the description: owner Q4 lets that one short line
+    reach a station principal. ``[]`` when nothing is unverified.
+
     WRITTEN JOB GUIDANCE (2026-08-14). Every job card -- ``queue`` and ``held``
     alike -- carries the five ``_job_guidance_fields`` keys:
     ``work_order_notes``, ``work_order_special_instructions``,
@@ -3146,6 +3213,7 @@ def get_work_center_queue(
         # Eager-load the nest + its reference PDF so _laser_nest_payload below
         # doesn't issue per-row SELECTs (N+1) for each queued laser operation.
         joinedload(WorkOrderOperation.laser_nest).joinedload(LaserNest.document),
+        joinedload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         # The component part, for the LIVE component_part_number on the job card.
         # Without this every card on every station poll issues its own SELECT.
         joinedload(WorkOrderOperation.component_part),
@@ -3244,6 +3312,13 @@ def get_work_center_queue(
     # whatever the card count -- the work order rides each row already (contains_eager).
     accounting = upstream_figures_by_operation(db, company_id, list(operations) + list(held_ops))
 
+    # D19 "changed -- verify" badge for BOTH lists in ONE tenant-scoped read. Pure read:
+    # no audit, no reconcile (see part_change_floor_view). The work order, its part and
+    # the nest are already eager-loaded by queue_load_options.
+    change_flags = unverified_changes_for_operations(
+        db, company_id=company_id, operations=list(operations) + list(held_ops)
+    )
+
     def _step_counts_for(op: WorkOrderOperation) -> dict:
         return step_counts.get(op.id, {"steps_total": 0, "steps_recorded": 0})
 
@@ -3258,6 +3333,7 @@ def get_work_center_queue(
             step_counts=_step_counts_for(op),
             ties=material_ties.get(op.id),
             acct=accounting.get(op.id),
+            changes=change_flags.get(op.id),
         )
         for op in operations
     ]
@@ -3277,6 +3353,7 @@ def get_work_center_queue(
             hold=hold_contexts.get(op.id, HoldContext()),
             include_hold_free_text=include_hold_free_text,
             acct=accounting.get(op.id),
+            changes=change_flags.get(op.id),
         )
         for op in held_ops
     ]
@@ -4279,6 +4356,7 @@ def get_all_operations(
             .selectinload(WorkOrderOperation.laser_nest),
             joinedload(WorkOrderOperation.work_center),
             selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document),
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         )
         # Onclause pinned -- two FK paths to work_orders since migration 080.
         .join(WorkOrder, WorkOrderOperation.work_order_id == WorkOrder.id)
@@ -5680,6 +5758,7 @@ def get_operation_details(
             joinedload(WorkOrderOperation.work_order).joinedload(WorkOrder.part),
             joinedload(WorkOrderOperation.work_center),
             selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document),
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         )
         .filter(
             WorkOrderOperation.id == operation_id,
@@ -5697,7 +5776,10 @@ def get_operation_details(
     # Get all operations for this work order
     all_ops = (
         db.query(WorkOrderOperation)
-        .options(selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document))
+        .options(
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document),
+            selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
+        )
         .filter(
             WorkOrderOperation.work_order_id == wo.id,
             WorkOrderOperation.company_id == company_id,

@@ -729,8 +729,15 @@ def delete_customer(
     if hard_delete:
         # Check for dependencies -- in THIS company only. Names are unique per
         # company, so an unscoped count refused the delete over another tenant's
-        # parts and disclosed how many it had.
-        part_count = tenant_query(db, Part, company_id).filter(Part.customer_name == customer.name).count()
+        # parts and disclosed how many it had. A part LINKED by ``parts.customer_id``
+        # (migration 139) counts too: after a rename its ``customer_name`` snapshot still
+        # holds the old name, so the name match alone would miss it, and the plain FK
+        # would then fail the delete on Postgres (and orphan the link on SQLite).
+        part_count = (
+            tenant_query(db, Part, company_id)
+            .filter(or_(Part.customer_name == customer.name, Part.customer_id == customer.id))
+            .count()
+        )
         if part_count > 0:
             raise HTTPException(
                 status_code=400,

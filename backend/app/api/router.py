@@ -52,6 +52,7 @@ from app.api.endpoints import (
     operational_events,
     operations_inbox,
     operator_certifications,
+    part_change_log,
     parts,
     platform,
     po_upload,
@@ -73,6 +74,7 @@ from app.api.endpoints import (
     setup,
     shipping,
     shop_floor,
+    shop_floor_change_suggestions,
     spc,
     stock_piece,
     supplier_scorecards,
@@ -113,6 +115,8 @@ api_router.include_router(ai_usage.router, prefix="/ai-usage", tags=["AI Usage"]
 api_router.include_router(copilot.router, prefix="/copilot", tags=["Werco Copilot"])
 api_router.include_router(work_centers.router, prefix="/work-centers", tags=["Work Centers"])
 api_router.include_router(parts.router, prefix="/parts", tags=["Parts"])
+# The part change log: /parts/{part_id}/change-log and /part-change-log/... (migration 142).
+api_router.include_router(part_change_log.router, tags=["Part Change Log"])
 api_router.include_router(materials.router, prefix="/materials", tags=["Materials & Supplies"])
 api_router.include_router(bom.router, prefix="/bom", tags=["Bill of Materials"])
 api_router.include_router(routing.router, prefix="/routing", tags=["Routing"])
@@ -141,6 +145,9 @@ api_router.include_router(work_order_blockers.router, prefix="/work-order-blocke
 # this table, and "use template" only ever asks the duplicate service for a new DRAFT.
 api_router.include_router(work_order_templates.router, prefix="/work-order-templates", tags=["Work Order Templates"])
 api_router.include_router(shop_floor.router, prefix="/shop-floor", tags=["Shop Floor"])
+# PR 5a: the kiosk's floor-suggestion door into the part change log. Under /shop-floor so the crew
+# station's badge token (path-fenced to /shop-floor) reaches it; the writer is part_change_service.
+api_router.include_router(shop_floor_change_suggestions.router, prefix="/shop-floor", tags=["Shop Floor"])
 api_router.include_router(labor_ai.router, prefix="/labor-ai", tags=["Labor AI"])
 api_router.include_router(purchasing.router, prefix="/purchasing", tags=["Purchasing"])
 api_router.include_router(material_price_history.router, prefix="/purchasing", tags=["Purchasing"])

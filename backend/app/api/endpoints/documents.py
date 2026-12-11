@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import mimetypes
@@ -8,11 +9,19 @@ from typing import List, Optional, Set, Tuple
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_
-from sqlalchemy.orm import Session, joinedload, with_loader_criteria
+from sqlalchemy.orm import Session, aliased, joinedload, with_loader_criteria
 
 from app.api.audit_guard import REQUIRED_AUDIT_UNAVAILABLE_DETAIL, required_audit
-from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
+from app.api.deps import (
+    get_audit_service,
+    get_current_company_id,
+    get_current_user,
+    require_role,
+    require_role_or_engineering,
+)
+from app.core.config import settings
 from app.core.credentials import API_TOKEN_DOCUMENT_ACCESS_LEVEL, is_api_token_credential
+from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
 from app.db.database import get_db
 from app.db.tenant_filter import tenant_query
 from app.models.document import Document, DocumentAccessLevel, DocumentType
@@ -20,8 +29,10 @@ from app.models.engineering_change import ECOStatus, EngineeringChangeOrder
 from app.models.governance import DocumentFile
 from app.models.hank_intake import HankIntakeFile
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import LaserNestPartRecord
 from app.models.laser_nest_revision import LaserNestRevision
 from app.models.part import Part
+from app.models.part_revision import PartRevision
 from app.models.process_sheet import OperationStepRecord
 from app.models.purchasing import POReceipt
 from app.models.qms_standard import QMSClause, QMSClauseEvidence, QMSStandard
@@ -49,8 +60,23 @@ from app.services.document_revision_service import (
     record_document_publication,
     store_document_bytes,
 )
+from app.services.document_upload_idempotency import (
+    IDEMPOTENCY_FINGERPRINT_FIELD,
+    IDEMPOTENCY_KEY_DOCUMENT_GONE_DETAIL,
+    IDEMPOTENCY_KEY_FIELD,
+    UPLOAD_BATCH_ID_FIELD,
+    find_prior_upload,
+    lock_idempotency_key,
+    parse_upload_uuid,
+    replay_or_409,
+    replay_original_values,
+    upload_request_fingerprint,
+)
+from app.services.document_upload_policy import document_too_large_detail, ensure_allowed_document_file_name
+from app.services.engineering_access import passes_only_by_grant
 from app.services.erp_draft_commands import _audit_document, _audit_values, attach_document_command
 from app.services.operation_action_gates import operation_has_recorded_work
+from app.services.part_change_service import document_reference_refusal
 from app.services.storage_service import (
     delete_ref,
     get_storage,
@@ -58,6 +84,7 @@ from app.services.storage_service import (
     open_ref_stream,
     ref_exists,
     resolve_upload_dir,
+    resolve_upload_mime_type,
 )
 
 router = APIRouter()
@@ -68,6 +95,10 @@ DOCUMENT_WRITE_ROLES = [UserRole.ADMIN, UserRole.MANAGER, UserRole.QUALITY]
 # Changing who may open a document, and reviewing which documents should be export controlled
 # (AS9100D 7.5.3.1 / 7.5.3.2): Quality owns document control, the Admin owns access.
 DOCUMENT_ACCESS_ROLES = [UserRole.ADMIN, UserRole.QUALITY]
+GRANT_UPLOAD_LINK_DETAIL = (
+    "Engineering authorization lets you upload a document and link it to a work order, not to a vendor. "
+    "Ask Quality, a Manager or an Admin to link it to the vendor."
+)
 
 UPLOAD_DIR = resolve_upload_dir()
 
@@ -217,6 +248,15 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
     - ``laser_nest_revisions.old_document_id`` / ``new_document_id``: the PDFs a laser nest
       replacement recorded (migration 138). The change record is append-only and is what
       says which program replaced which, so both PDFs stay.
+    - ``part_revisions.source_document_id``: the customer drawing of record at a part
+      revision (migration 139). The revision history is append-only and is the
+      drawing-at-revision traceability, so the drawing stays, a removed part included.
+    - ``part_change_entries.document_id``: the document (typically the CAD / DXF) a part
+      change-log entry names (migration 142). The change log is a permanent record of what
+      changed, so the document stays, a withdrawn or superseded entry included.
+    - ``laser_nest_part_records.document_id``: the nest PDF a confirmed nest <-> part link was
+      read from (migration 143). The ledger is append-only and is what says which program cut
+      which part, so the PDF stays, after the nest itself is re-imported or deleted included.
 
     Every writer of these columns either creates the document in the same transaction
     or flushes the link before its audit row, so it takes its key-share lock on the
@@ -304,7 +344,36 @@ def _retained_record_refusal(db: Session, company_id: int, document_id: int) -> 
             f"{where} (rev {nest_revision.revision_label}). Nest change records are append-only and keep both the "
             "old and the new PDF, so it must remain available."
         )
-    return None
+
+    part_revision = (
+        db.query(PartRevision.revision, Part.part_number)
+        .select_from(PartRevision)
+        .outerjoin(Part, and_(Part.id == PartRevision.part_id, Part.company_id == company_id))
+        .filter(PartRevision.company_id == company_id, PartRevision.source_document_id == document_id)
+        .order_by(PartRevision.id)
+        .first()
+    )
+    if part_revision:
+        part_label = f"part {part_revision.part_number}" if part_revision.part_number else "a part"
+        return (
+            f"This document is the drawing of record for {part_label} revision {part_revision.revision}. Part "
+            "revision history is append-only, so it must remain available."
+        )
+
+    nest_part_record = (
+        db.query(LaserNestPartRecord.nest_label, LaserNestPartRecord.work_order_number)
+        .filter(LaserNestPartRecord.company_id == company_id, LaserNestPartRecord.document_id == document_id)
+        .order_by(LaserNestPartRecord.id)
+        .first()
+    )
+    if nest_part_record:
+        where = f" on work order {nest_part_record.work_order_number}" if nest_part_record.work_order_number else ""
+        return (
+            f"This document is the nest PDF of laser nest {nest_part_record.nest_label}{where}, named in the record of "
+            "which parts that nest cut. That record is append-only, so it must remain available."
+        )
+
+    return document_reference_refusal(db, company_id, document_id)
 
 
 def _laser_nest_blockers(db: Session, company_id: int, document_id: int) -> Tuple[Optional[str], Optional[str]]:
@@ -609,6 +678,11 @@ def list_documents(
     document_type: Optional[str] = None,
     access_level: Optional[str] = Query(None, description="standard, restricted or export_controlled"),
     search: Optional[str] = None,
+    latest_only: bool = Query(
+        False,
+        description="Only the newest revision of each document: rows no other document you may open "
+        "names as its previous revision",
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=5000),
     db: Session = Depends(get_db),
@@ -623,7 +697,13 @@ def list_documents(
     another tenant), whatever their role. An AI-external API token sees ``standard`` only. A
     document the caller may not open is simply absent.
     Filters: part, work order, vendor, document type, access level, and a free-text search over
-    number, title and description.
+    number, title and description. ``latest_only=true`` keeps one row per revision chain: a
+    document is dropped when another document the caller may open names it as its previous
+    revision. A newer revision the caller may not open is not counted, so the newest revision
+    they can open is the one listed. The successor is looked for across every document, not only
+    the rows the other filters keep: combined with ``part_id`` (or any filter), an older revision
+    is dropped even when its successor names a different part, or none. Revisions inherit their
+    predecessor's part link, so on today's write paths that does not happen.
     """
     query = _document_query(db, company_id, current_user)
     level_filter = _access_level_or_422(access_level)
@@ -647,6 +727,23 @@ def list_documents(
                 Document.description.ilike(search_filter),
             )
         )
+    if latest_only:
+        # The ``revision_chain_head`` rule (document_revision_service), judged among VISIBLE rows
+        # only: the successor must pass the same tenant and access-level clause as the rows
+        # listed, so a hidden newer revision is never counted -- it would otherwise both hide its
+        # visible predecessor and confirm that something newer exists.
+        successor = aliased(Document)
+        query = query.filter(
+            ~(
+                db.query(successor.id)
+                .filter(
+                    successor.previous_revision_id == Document.id,
+                    successor.company_id == company_id,
+                    visible_documents_clause(current_user, company_id, entity=successor),
+                )
+                .exists()
+            )
+        )
 
     return query.order_by(Document.created_at.desc()).offset(skip).limit(limit).all()
 
@@ -664,8 +761,11 @@ async def upload_document(
     previous_revision_id: Optional[int] = Form(None),
     revision_notes: Optional[str] = Form(None),
     access_level: Optional[str] = Form(None),
+    idempotency_key: Optional[str] = Form(None),
+    upload_batch_id: Optional[str] = Form(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role(DOCUMENT_WRITE_ROLES)),
+    # + the per-user Engineering grant (migration 140): upload is also the new-revision door.
+    current_user: User = Depends(require_role_or_engineering(DOCUMENT_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -680,8 +780,86 @@ async def upload_document(
     stored ``export_controlled``. The response says what was asked for and why it was raised
     (``access_level_requested`` / ``access_level_raised`` / ``access_level_raised_because``).
     A predecessor the caller may not open is the same 404 as a missing one.
+
+    The file must be at most ``DOCUMENT_UPLOAD_MAX_BYTES`` (default 50 MB; 413 over it) and its
+    name must end in an accepted extension (drawings, CAD/CAM, images, spreadsheets, office
+    documents, mail, archives; 415 otherwise, and for a name with no extension).
+
+    ``idempotency_key`` (optional, a UUID; 422 otherwise) makes a retry safe: generate one per
+    file and resend it unchanged on every retry. A retry with the same key by the same user in
+    the same company returns the original upload's response and publishes nothing; the same key
+    with a different file or any different field is 409, and so is a key whose document has
+    since been deleted. Another user's or another company's key is never replayed. Without a
+    key, every call publishes a new document.
+
+    ``upload_batch_id`` (optional, a UUID; 422 otherwise) is recorded on the upload's audit row
+    so the files of one bulk upload can be found together. It changes nothing else.
     """
+    # A caller who passes only by the Engineering grant may link a work order on a fresh upload (owner
+    # decision 2026-12-10, the same verb as ``POST /documents/{id}/attach-work-order``, which the grant
+    # also widens) but not a vendor: supplier-record linking stays with the document-control roles. A
+    # new revision must keep its predecessor's links (``prepare_document_upload`` refuses 422
+    # otherwise), so an inherited vendor link is allowed.
+    if not previous_revision_id and (vendor_id or 0) > 0 and passes_only_by_grant(current_user, DOCUMENT_WRITE_ROLES):
+        raise HTTPException(status_code=403, detail=GRANT_UPLOAD_LINK_DETAIL)
+    # The library's file-type allow-list (415) and size cap (413), both judged before the chain lock is
+    # taken; the cap is read per request so ops can change it by env without a code change.
+    ensure_allowed_document_file_name(file.filename)
+    max_bytes = settings.DOCUMENT_UPLOAD_MAX_BYTES
+    too_large = document_too_large_detail(max_bytes)
+    ensure_upload_within_limit(file, max_bytes, detail=too_large)
     requested_access_level = _access_level_or_422(access_level)
+    canonical_key = parse_upload_uuid(idempotency_key, "idempotency_key")
+    canonical_batch_id = parse_upload_uuid(upload_batch_id, "upload_batch_id")
+
+    # Read before any lock is taken. The read is bounded (at most max_bytes + 1 bytes), so an upload
+    # whose size Starlette did not count is still refused 413.
+    content = await read_upload_within_limit(file, max_bytes, detail=too_large)
+    publication_extra: dict = {}
+    if canonical_batch_id is not None:
+        publication_extra[UPLOAD_BATCH_ID_FIELD] = canonical_batch_id
+    if canonical_key is not None:
+        fingerprint = upload_request_fingerprint(
+            file_name=file.filename,
+            title=title,
+            document_type=document_type,
+            description=description,
+            part_id=part_id,
+            work_order_id=work_order_id,
+            vendor_id=vendor_id,
+            revision=revision,
+            previous_revision_id=previous_revision_id,
+            revision_notes=revision_notes,
+            access_level=access_level,
+            upload_batch_id=canonical_batch_id,
+        )
+        # Held to commit, and taken before the lookup, so a concurrent request with the same key waits
+        # here and then finds this one's audit row (``document_upload_idempotency``).
+        lock_idempotency_key(db, company_id, current_user.id, canonical_key)
+        prior = find_prior_upload(db, company_id, current_user.id, canonical_key)
+        if prior is not None:
+            replay = replay_or_409(prior, fingerprint=fingerprint, content_sha256=hashlib.sha256(content).hexdigest())
+            original = _written_document_query(db, company_id).filter(Document.id == replay.document_id).first()
+            if original is None:
+                raise HTTPException(status_code=409, detail=IDEMPOTENCY_KEY_DOCUMENT_GONE_DETAIL)
+            replayed = DocumentUploadResponse.model_validate(original)
+            still_visible = (
+                _document_query(db, company_id, current_user).filter(Document.id == replay.document_id).first()
+                is not None
+            )
+            if not still_visible:
+                # Someone has since put the row out of the uploader's reach (a raised access level).
+                # Echo what the ORIGINAL answer said -- the values its CREATE audit row recorded --
+                # never the row's current state, which would disclose the later change.
+                replayed = replayed.model_copy(update=replay_original_values(prior, DocumentUploadResponse))
+            replayed.access_level_requested = replay.access_level_requested
+            replayed.access_level_raised = replay.access_level_raised
+            replayed.access_level_raised_because = replay.access_level_raised_because
+            replayed.access_level_lifted_document_ids = replay.access_level_lifted_document_ids
+            return replayed
+        publication_extra[IDEMPOTENCY_KEY_FIELD] = canonical_key
+        publication_extra[IDEMPOTENCY_FINGERPRINT_FIELD] = fingerprint
+
     # Every validation, the chain lock, the stored level and the document number: the ONE
     # implementation the laser-nest replace verbs share (``document_revision_service``).
     prepared = prepare_document_upload(
@@ -701,7 +879,6 @@ async def upload_document(
     assert stored_level is not None
 
     # Generate unique filename and persist through the configured storage backend.
-    content = await file.read()
     storage = get_storage()
     file_path = store_document_bytes(
         storage, company_id=company_id, content=content, file_name=file.filename, local_dir=UPLOAD_DIR
@@ -720,10 +897,12 @@ async def upload_document(
                 file_name=file.filename,
                 file_path=file_path,
                 file_size=len(content),
-                mime_type=file.content_type,
+                mime_type=resolve_upload_mime_type(file.filename, file.content_type),
             )
             # A chain moves together: a revision stored above its history lifts the history.
-            lifted = record_document_publication(db, prepared=prepared, document=document, content=content, audit=audit)
+            lifted = record_document_publication(
+                db, prepared=prepared, document=document, content=content, audit=audit, extra_data=publication_extra
+            )
             db.commit()
         except AuditWriteError as exc:
             db.rollback()
@@ -749,14 +928,28 @@ async def upload_document(
     return response
 
 
+# Labels the generic ``snake_case -> Title Case`` rule gets wrong.
+_DOCUMENT_TYPE_LABELS = {DocumentType.CAD: "CAD / DXF"}
+
+
 @router.get("/types/list")
 def list_document_types(current_user: User = Depends(get_current_user)):
-    return [{"value": t.value, "label": t.value.replace("_", " ").title()} for t in DocumentType]
+    """Every document type as ``{value, label}``.
+
+    ``cad`` (DXF / DWG / STEP source files) is labelled "CAD / DXF". It is never the shop
+    floor's controlled drawing: the floor's drawing pick reads ``drawing`` only, because the
+    kiosk viewer renders PDFs.
+    """
+    return [
+        {"value": t.value, "label": _DOCUMENT_TYPE_LABELS.get(t, t.value.replace("_", " ").title())}
+        for t in DocumentType
+    ]
 
 
 @router.get("/access-review", response_model=DocumentAccessReviewResponse)
 def get_document_access_review(
     db: Session = Depends(get_db),
+    # Deliberately role-only (no Engineering grant): who may open a document is an access decision.
     current_user: User = Depends(require_role(DOCUMENT_ACCESS_ROLES)),
     company_id: int = Depends(get_current_company_id),
 ):
@@ -861,12 +1054,16 @@ def attach_document_to_work_order(
     document_id: int,
     payload: WorkOrderDocumentAttachRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role(DOCUMENT_WRITE_ROLES)),
+    # + the per-user Engineering grant (owner decision 2026-12-10): attaching a drawing to a work
+    # order is engineering work. Hank's ``attach_document`` (the same verb) is widened identically.
+    current_user: User = Depends(require_role_or_engineering(DOCUMENT_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
     """Attach an unlinked PDF to a live tenant work order; existing history stays bound.
 
+    Admin / Manager / Quality, or a person holding the per-user Engineering grant in their own
+    session (never an API token).
     A document the caller may not open is the same 404 as a missing one, before any other check.
     When the work order's customer is export-controlled the document is raised to
     ``export_controlled`` (one ``ACCESS_LEVEL_CHANGE`` audit row, reason "work order customer is
@@ -892,6 +1089,7 @@ def change_access_level(
     document_id: int,
     payload: DocumentAccessLevelChange,
     db: Session = Depends(get_db),
+    # Deliberately role-only (no Engineering grant): who may open a document is an access decision.
     current_user: User = Depends(require_role(DOCUMENT_ACCESS_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
@@ -945,6 +1143,7 @@ def change_access_level(
 def delete_document(
     document_id: int,
     db: Session = Depends(get_db),
+    # Deliberately role-only (no Engineering grant): deleting controlled documents stays Admin/Manager.
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
@@ -955,7 +1154,7 @@ def delete_document(
     retained: part of a revision history, a receipt's certificate or receiving label, a
     shipment's carrier label or bill of lading, captured process-sheet step evidence, a
     governed file record, Hank intake evidence, named (old or new PDF) by a laser nest
-    change record, or linked from a QMS standard, QMS clause
+    change record, linked from a part change-log entry, or linked from a QMS standard, QMS clause
     evidence, a laser nest or an engineering change's affected documents (a removed QMS
     link or nest, a nest with recorded work, or an ECO approved or later keeps it too;
     permanent reasons are reported before any unlink instruction). Every table that

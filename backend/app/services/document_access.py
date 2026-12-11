@@ -120,14 +120,19 @@ def visible_access_levels(user: Optional[Any], company_id: Optional[int]) -> Tup
     return tuple(levels)
 
 
-def visible_documents_clause(user: Optional[Any], company_id: Optional[int]) -> ColumnElement[bool]:
+def visible_documents_clause(user: Optional[Any], company_id: Optional[int], entity: Any = None) -> ColumnElement[bool]:
     """SQL: the documents ``user`` may open in the active company ``company_id``. AND it into any query.
 
     A NULL or unknown ``access_level`` (impossible under the NOT NULL + CHECK, but SQLite tests
     do not enforce every CHECK) matches nothing: fail closed, the same answer as
     :func:`can_view_document`.
+
+    ``entity`` is the ``Document`` mapper to judge -- an ``aliased(Document)`` for a correlated
+    subquery over a second set of documents (``GET /documents/?latest_only=true`` judges the
+    successor with it) -- so a self-join never re-states the rule by hand. Default: ``Document``.
     """
-    return Document.access_level.in_(visible_access_levels(user, company_id))
+    target = Document if entity is None else entity
+    return target.access_level.in_(visible_access_levels(user, company_id))
 
 
 def model_visible_documents_clause(user: Optional[Any], company_id: Optional[int]) -> ColumnElement[bool]:
@@ -469,7 +474,6 @@ def audit_search_visibility_clause(db: Session, company_id: int, user: Optional[
     levels = visible_access_levels(user, company_id)
     if set(levels) == ACCESS_LEVELS:
         return None
-    visible_ids = select(Document.id).where(Document.company_id == company_id, Document.access_level.in_(levels))
     deleted_ids = [
         row.resource_id
         for row in db.query(AuditLog.resource_id)
@@ -482,8 +486,6 @@ def audit_search_visibility_clause(db: Session, company_id: int, user: Optional[
         .distinct()
         .all()
     ]
-    deleted_levels = _document_levels(db, company_id, deleted_ids)
-    visible_deleted = sorted(doc_id for doc_id, level in deleted_levels.items() if level in levels)
 
     hidden_sources: Dict[str, List[int]] = {"hank_intake_file": [], "hank_task": []}
     named_by: Dict[str, Dict[int, Set[int]]] = {
@@ -510,11 +512,7 @@ def audit_search_visibility_clause(db: Session, company_id: int, user: Optional[
             if any(named_levels.get(doc_id) not in levels for doc_id in named)
         )
 
-    document_ok = or_(
-        AuditLog.resource_id.in_(visible_ids),
-        AuditLog.resource_id.in_(visible_deleted) if visible_deleted else false(),
-    )
-    clauses = [not_(and_(AuditLog.resource_type == "document", or_(AuditLog.resource_id.is_(None), not_(document_ok))))]
+    clauses = [_document_rows_visible(db, company_id, levels, deleted_ids)]
     for resource_type, hidden in hidden_sources.items():
         if hidden:
             clauses.append(
@@ -527,3 +525,41 @@ def audit_search_visibility_clause(db: Session, company_id: int, user: Optional[
                 )
             )
     return and_(*clauses)
+
+
+def _document_rows_visible(
+    db: Session, company_id: int, levels: Sequence[str], deleted_ids: Iterable[int]
+) -> ColumnElement[bool]:
+    """SQL: false for every ``document`` audit row whose document is not at one of ``levels``.
+
+    A live document is judged by its level now, a deleted one in ``deleted_ids`` by its LAST
+    KNOWN level (:func:`_document_levels`); a row with no resource id, or naming a deleted
+    document absent from ``deleted_ids``, is hidden. Rows of every other resource type pass.
+    """
+    visible_ids = select(Document.id).where(Document.company_id == company_id, Document.access_level.in_(levels))
+    deleted_levels = _document_levels(db, company_id, deleted_ids)
+    visible_deleted = sorted(doc_id for doc_id, level in deleted_levels.items() if level in levels)
+    document_ok = or_(
+        AuditLog.resource_id.in_(visible_ids),
+        AuditLog.resource_id.in_(visible_deleted) if visible_deleted else false(),
+    )
+    return not_(and_(AuditLog.resource_type == "document", or_(AuditLog.resource_id.is_(None), not_(document_ok))))
+
+
+def document_audit_visibility_clause(
+    db: Session, company_id: int, user: Optional[Any], deleted_document_ids: Iterable[int]
+) -> Optional[ColumnElement[bool]]:
+    """:func:`audit_search_visibility_clause` for ``document`` rows only, or None when the reader
+    may open every level.
+
+    AND it into a query, BEFORE pagination, so a page never counts a row the reader may not
+    see. ``deleted_document_ids`` names the deleted documents whose rows the query can reach
+    (each judged by its last known level); the Hank intake / task scans are skipped, so use
+    this only for a query that selects no Hank rows. For a ``document`` row the outcome is the
+    search clause's whenever ``deleted_document_ids`` covers every deleted document the query
+    can return.
+    """
+    levels = visible_access_levels(user, company_id)
+    if set(levels) == ACCESS_LEVELS:
+        return None
+    return _document_rows_visible(db, company_id, levels, deleted_document_ids)

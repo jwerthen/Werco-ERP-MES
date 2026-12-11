@@ -727,6 +727,7 @@ class TestDeactivation:
             "message": "User deactivated",
             "api_tokens_revoked": 2,
             "export_authorization_revoked": False,
+            "engineering_authorization_revoked": False,
         }
 
         for issued in (first, second):
@@ -811,6 +812,7 @@ class TestDeactivation:
             "message": "User deactivated",
             "api_tokens_revoked": 0,
             "export_authorization_revoked": False,
+            "engineering_authorization_revoked": False,
         }
 
 

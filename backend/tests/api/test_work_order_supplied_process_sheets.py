@@ -960,6 +960,35 @@ class TestGapListBomWalk:
         assert [s["sheet_number"] for s in row["expected_process_sheet_steps"]] == [sheet.sheet_number]
         assert row["operation_count"] == 1
 
+    def test_a_job_pinned_to_an_older_bom_revision_is_judged_against_that_bom(
+        self, client: TestClient, auth_headers: dict, db_session: Session
+    ):
+        """Owner decision 1 (PR 7b): in-flight jobs keep their BOM -- the gap list reads the pin, not the active BOM."""
+        assembly, component, sheet, comp_op = _assembly_with_sheeted_component(db_session)
+        response = client.post(
+            CREATE_URL,
+            json={
+                "part_id": assembly.id,
+                "quantity_ordered": 1,
+                "operations": [_row(comp_op, link=False, component_part_id=component.id)],
+            },
+            headers=auth_headers,
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.text
+        wo_id = response.json()["id"]
+        old_bom = db_session.query(BOM).filter(BOM.part_id == assembly.id).one()
+        assert db_session.get(WorkOrder, wo_id).bom_id == old_bom.id
+        # A newer revision with no sheet-bearing component becomes the active BOM.
+        old_bom.is_active = False
+        db_session.flush()
+        db_session.add(BOM(part_id=assembly.id, revision="B", status="released", is_active=True, company_id=1))
+        db_session.commit()
+
+        items = {item["work_order_id"]: item for item in _gaps(client, auth_headers)["items"]}
+        assert wo_id in items
+        expected = items[wo_id]["expected_process_sheet_steps"]
+        assert [(s["component_part_id"], s["sheet_number"]) for s in expected] == [(component.id, sheet.sheet_number)]
+
 
 def _inspection_part(db: Session):
     """A two-step part whose Op 20 is a routing inspection point (named so the keyword rule agrees)."""

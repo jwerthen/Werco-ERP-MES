@@ -180,6 +180,44 @@ API_TOKEN_NEST_REIMPORT = (
 )
 
 
+# Laser nest parts (migration 143). Which part a nest's parts-table row cuts is a planner's
+# judgment, read off the drawing and the BOM, so only a person confirms one (owner decision for
+# PR 6, the same principle as scrap and supplier approval). A token may still import a package
+# whose rows are left PROPOSED or unmatched.
+API_TOKEN_NEST_PART_CONFIRM = (
+    "Confirming which part a laser nest cuts is a planner's judgment, so it must be done by a person signed in "
+    "to the app, not an API token. Import without confirming; the matches stay proposed for that person."
+)
+# The office worklist's verb (PUT /laser-nests/parts/{id}): assigning, confirming or clearing which
+# part a stored row cuts is the same judgment, so every API token is refused, proposals included.
+API_TOKEN_NEST_PART_ASSIGN = (
+    "Deciding which part a laser nest cuts is a planner's judgment, so it must be done by a person signed in to "
+    "the app, not an API token."
+)
+# Owner decision Q4: a re-import replaces every nest of the job, confirmed part links included.
+API_TOKEN_NEST_PART_REIMPORT = (
+    "Re-importing a nest package replaces nests whose parts a person confirmed, so it must be done by a person "
+    "signed in to the app, not an API token. Leave the re-import for that person."
+)
+# PR 6c: the backfill re-reads stored nest PDFs and records which parts a planner accepted, so both
+# its preview (which only feeds the commit) and its commit are for a person signed in to the app
+# as themselves -- never an API token, never a crew-station badge token.
+API_TOKEN_NEST_PART_BACKFILL = (
+    "Backfilling laser nest parts from stored nest PDFs records which parts a planner accepted, so it must be "
+    "done by a person signed in to the app as themselves, not an API token or a crew-station badge."
+)
+
+
+# PR 6d: the AI read of a nest PDF with no text layer sends a company document to the model and
+# returns rows a planner reviews. It is an explicit action by a person signed in as themselves, so
+# every API token and every crew-station badge is refused (the import and backfill commits also
+# refuse an API token that carries an AI read).
+API_TOKEN_NEST_PART_AI_READ = (
+    "Reading a laser nest PDF's parts table with AI is an action for a person signed in to the app as "
+    "themselves, not an API token or a crew-station badge."
+)
+
+
 def api_token_declares_scrap(user: Any, scrap_delta: Optional[float]) -> bool:
     """True when a standing API token's request would RAISE a recorded scrap quantity.
 

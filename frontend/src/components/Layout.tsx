@@ -70,6 +70,7 @@ import {
   QueueListIcon,
   ScaleIcon,
   ScissorsIcon,
+  PuzzlePieceIcon,
   LightBulbIcon,
   KeyIcon,
 } from '@heroicons/react/24/outline';
@@ -146,6 +147,22 @@ const navSections: NavSection[] = [
         name: 'Untied Laser Nests',
         href: '/laser-nests/untied',
         icon: ScissorsIcon,
+        permission: 'work_orders:edit',
+      },
+      // Backfill part links on existing nests from their stored PDFs (PR 6c).
+      // Same gate as the route and the endpoints (ADMIN / MANAGER / SUPERVISOR).
+      {
+        name: 'Nest Parts Backfill',
+        href: '/laser-nests/parts-backfill',
+        icon: DocumentMagnifyingGlassIcon,
+        permission: 'work_orders:edit',
+      },
+      // Nest parts-table rows with no confirmed part (PR 6b). Same gate as the route and the
+      // endpoint (GET /laser-nests/parts/unmatched -> ADMIN / MANAGER / SUPERVISOR = work_orders:edit).
+      {
+        name: 'Unmatched Nest Parts',
+        href: '/laser-nests/unmatched-parts',
+        icon: PuzzlePieceIcon,
         permission: 'work_orders:edit',
       },
       { name: 'Maintenance', href: '/maintenance', icon: WrenchIcon2 },

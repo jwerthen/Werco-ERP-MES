@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -24,7 +25,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.audit_guard import required_audit
+from app.api.audit_guard import REQUIRED_AUDIT_UNAVAILABLE_STATUS, required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
 
 # THE tenant-scoped ``{part_id: Part}`` resolver for BOM-line components. Imported rather
@@ -34,7 +35,12 @@ from app.api.deps import get_audit_service, get_current_company_id, get_current_
 from app.api.endpoints.bom import tenant_parts_by_id
 from app.api.endpoints.user_workspaces import require_workspace_access
 from app.core.cache import invalidate_work_centers_cache
-from app.core.credentials import API_TOKEN_ROUTING_CHANGE, is_api_token_credential, is_narrowed_api_token
+from app.core.credentials import (
+    API_TOKEN_ROUTING_CHANGE,
+    is_ai_external_credential,
+    is_api_token_credential,
+    is_narrowed_api_token,
+)
 from app.core.observability import report_absorbed_exception
 from app.core.realtime import safe_broadcast
 from app.core.time_utils import to_utc_iso
@@ -50,6 +56,7 @@ from app.db.mixins import STALE_WRITE_CONFLICT_DETAIL
 from app.db.tenant_filter import tenant_filter, tenant_query
 from app.models.bom import BOM, BOMItem
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import NestPartRecordEvent
 from app.models.part import Part, PartType, UnitOfMeasure, uom_label
 from app.models.routing import Routing, RoutingOperation
 from app.models.time_entry import TimeEntry, TimeEntrySource
@@ -126,6 +133,23 @@ from app.services.import_service import ImportFileError, parse_import_file
 from app.services.labor_cost_service import is_labor_cost_rollup_enabled
 from app.services.labor_estimate_fill_service import fill_after_route_write
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf, segment_nest_pdf
+from app.services.laser_nest_parts_ai_service import AI_ROWS_PROPOSED_ONLY_DETAIL
+from app.services.laser_nest_parts_ai_service import AI_SOURCE as AI_NEST_PARTS_SOURCE
+from app.services.laser_nest_parts_ai_service import assert_no_text_table
+from app.services.laser_nest_parts_ai_service import import_binding as ai_import_binding
+from app.services.laser_nest_parts_ai_service import mark_ai_rows, verify_ai_read
+from app.services.laser_nest_parts_service import (
+    annotate_preview_parts,
+    assert_confirmed_parts_still_live,
+    audit_nest_parts,
+    clear_nest_parts,
+    parts_table_preview_dict,
+    plan_nest_parts,
+    record_import_superseded_links,
+    record_new_confirmations,
+    write_nest_parts,
+)
+from app.services.laser_nest_parts_table import read_nest_report_file
 from app.services.laser_nest_pdf_split_service import (
     get_pdf_page_count,
     is_bare_pdf_upload,
@@ -144,6 +168,7 @@ from app.services.laser_nest_service import (
     create_nest_material_allocation,
     extract_laser_nest_zip,
     extract_laser_nest_zip_within_limits,
+    import_would_wipe_confirmed_part_links,
     import_would_wipe_recorded_work,
     laser_import_wipe_operation_ids,
     manual_nest_response_dict,
@@ -162,6 +187,9 @@ from app.services.material_tie_part_gate import assert_part_is_tieable_material
 from app.services.migration_import_service import import_open_work_orders
 from app.services.operation_action_gates import (
     API_TOKEN_COUNT_JUDGMENT,
+    API_TOKEN_NEST_PART_AI_READ,
+    API_TOKEN_NEST_PART_CONFIRM,
+    API_TOKEN_NEST_PART_REIMPORT,
     API_TOKEN_NEST_REIMPORT,
     API_TOKEN_SCRAP,
     API_TOKEN_SHORT_CLOSE,
@@ -209,6 +237,8 @@ from app.services.operation_action_gates import (
 # different stories about one hold. Two queries for the whole held set, tenant-scoped.
 from app.services.operation_hold_view import HoldContext, hold_contexts_for_operations
 from app.services.operational_event_service import OperationalEventService
+from app.services.part_change_floor_view import work_order_change_flags
+from app.services.part_change_service import work_order_reference_refusal
 from app.services.production_reduction_service import (
     approved_produced_total,
     assert_reduction_credential_or_http,
@@ -711,6 +741,13 @@ class LaserNestPreviewResponse(BaseModel):
             "cumulative demand. Advisory: short stock never blocks an import and never re-ranks a match."
         ),
     )
+    parts_quantity_warnings: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Job-level parts-table quantity cross-checks (PR 6). Advisory: amber in the review, never a block. "
+            "Re-run with the unit count through POST /laser-nests/parts/match."
+        ),
+    )
 
 
 # The WO-lifecycle event emitter (released/started/completed/...) lives in the side-effects
@@ -784,6 +821,66 @@ def _get_active_bom(db: Session, part_id: int, company_id: int, *, include_delet
     if not include_deleted:
         query = query.filter(BOM.is_deleted == False)  # noqa: E712
     return query.first()
+
+
+def bom_for_work_order(
+    db: Session, work_order: Any, company_id: int, *, include_deleted: bool = False
+) -> Optional[BOM]:
+    """THE "which BOM does this work order build from" lookup (migration 144, D18).
+
+    The BOM the job was BUILT from -- ``work_order.bom_id``, stamped at every create door by
+    ``pin_work_order_bom`` -- so activating a newer revision's BOM never re-derives an
+    in-flight job's component quantities (the GET reconcile), its material requirements, its
+    job cost, its backflush demand or its MRP demand underneath it. Every reader that holds a
+    work order goes through here; part-scoped readers (preview, readiness, planning a NEW job)
+    keep ``_get_active_bom``.
+
+    * ``bom_id`` NULL (every pre-144 row, a job whose part had no active BOM at creation, a
+      part-less laser job) -> ``_get_active_bom`` with the same arguments: the pre-144
+      behavior byte-for-byte.
+    * A pin that does not resolve to a BOM of THIS company and THIS work order's part (it
+      cannot happen through any verb; ``part_id`` is never rewritten) -> fail toward the
+      pre-144 behavior, the active BOM, rather than trust it.
+    * The pinned BOM is returned whether or not it is still the ACTIVE one -- that is the
+      point. ``include_deleted`` keeps ``_get_active_bom``'s exact semantics for a tombstoned
+      pin: a soft-deleted pinned BOM resolves only for an ``include_deleted`` caller and only
+      while its ``is_active`` is still set (the script/fixture shape the backflush header
+      diagnostic names); ``DELETE /bom/{id}`` clears ``is_active``, so a BOM deleted through
+      the product resolves to None here exactly as it does there.
+
+    Known limit: only the TOP-level BOM is pinned. A sub-assembly's child BOM is still the
+    child part's active BOM on every descent (``_collect_bom_components``, the backflush
+    explosion, MRP).
+
+    ``work_order`` may be a ``SimpleNamespace`` replica (``material_readiness``), so the pin
+    is read with ``getattr``.
+    """
+    part_id = getattr(work_order, "part_id", None)
+    if part_id is None:
+        return None
+    pinned_id = getattr(work_order, "bom_id", None)
+    if pinned_id is not None:
+        pinned = db.query(BOM).filter(BOM.id == pinned_id, BOM.company_id == company_id, BOM.part_id == part_id).first()
+        if pinned is not None:
+            if not pinned.is_deleted:
+                return pinned
+            return pinned if include_deleted and pinned.is_active else None
+    return _get_active_bom(db, part_id, company_id, include_deleted=include_deleted)
+
+
+def pin_work_order_bom(db: Session, work_order: WorkOrder, company_id: int) -> Optional[int]:
+    """Stamp ``work_order.bom_id`` with the part's ACTIVE BOM (or NULL when there is none).
+
+    Called by every door that creates a work order for a part, before its first flush so the
+    INSERT carries the pin (no extra UPDATE, no ``version`` bump). Duplicates and template uses
+    carry their source's pin instead (``work_order_duplicate_service``). Returns the pin.
+    """
+    if work_order.part_id is None:
+        work_order.bom_id = None
+        return None
+    bom = _get_active_bom(db, work_order.part_id, company_id)
+    work_order.bom_id = bom.id if bom is not None else None
+    return work_order.bom_id
 
 
 def _collect_bom_components(
@@ -860,7 +957,9 @@ def _bom_required_quantities_by_component(
     work_order: WorkOrder,
     company_id: int,
 ) -> tuple[dict[int, float], dict[str, int], dict[int, Part]]:
-    bom = _get_active_bom(db, work_order.part_id, company_id)
+    # The BOM the job was BUILT from (migration 144) -- this is the GET reconcile's input, so an
+    # activated newer revision must never re-derive an in-flight job's component quantities.
+    bom = bom_for_work_order(db, work_order, company_id)
     if not bom:
         return {}, {}, {}
 
@@ -1313,6 +1412,25 @@ def _find_nest_material_part(db: Session, company_id: int, part_id: int) -> Part
 LASER_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
 
 
+AI_READ_NEEDS_UPLOAD_DETAIL = (
+    "A nest row read by AI can only be imported from an uploaded package (the AI read is bound to the uploaded "
+    "file). Upload the package instead of naming a server folder."
+)
+AI_READ_NO_PDF_DETAIL = (
+    "Nest {label} was read by AI, but no nest PDF was stored for it in this package, so its AI rows cannot be "
+    "checked against the PDF. Re-run the import preview, or enter its parts by hand."
+)
+
+
+def _file_sha256(path: str) -> str:
+    """SHA-256 of a file on disk, streamed (the package an AI read was bound to)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _laser_upload_too_large_detail(limit: int) -> str:
     return f"Upload exceeds the {format_byte_limit(limit)} limit. Split the package into smaller batches."
 
@@ -1404,6 +1522,10 @@ def _refuse_api_token_reimport_over_recorded_work(
         return
     if import_would_wipe_recorded_work(db, laser_work_order=laser_work_order, company_id=company_id):
         raise HTTPException(status_code=403, detail=API_TOKEN_NEST_REIMPORT)
+    # Owner decision Q4 (PR 6): nor over a nest whose parts a person confirmed. Same wipe, same
+    # two call sites (before the upload is unpacked and again under the import lock).
+    if import_would_wipe_confirmed_part_links(db, laser_work_order=laser_work_order, company_id=company_id):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_REIMPORT)
 
 
 def _ensure_laser_child_work_order(
@@ -1486,6 +1608,9 @@ def _ensure_laser_child_work_order(
         customer_name=parent_work_order.customer_name,
         customer_po=parent_work_order.customer_po,
         notes=f"Laser cutting child work order for {parent_work_order.work_order_number}",
+        # Same part as the parent, so the same BOM pin (migration 144): a NULL parent pin stays
+        # NULL and both follow the active BOM together.
+        bom_id=parent_work_order.bom_id,
     )
     db.add(child)
     db.flush()
@@ -1951,6 +2076,7 @@ def _build_laser_preview_response(
     segmentation_warning: Optional[str] = None,
     skipped_pages: Optional[List[int]] = None,
     sheet_matches: Optional[dict] = None,
+    parts_quantity_warnings: Optional[List[str]] = None,
 ) -> LaserNestPreviewResponse:
     """Assemble a preview response, optionally carrying sheet-stock suggestions.
 
@@ -1991,6 +2117,7 @@ def _build_laser_preview_response(
         suggested_row_count=suggested,
         shortlist_row_count=shortlist,
         short_stock_row_count=short_stock,
+        parts_quantity_warnings=list(parts_quantity_warnings or []),
     )
 
 
@@ -2049,7 +2176,16 @@ async def _parse_laser_nest_pdf_package_async(
                     filename_is_cnc_hint=filename_is_cnc_hint,
                 )
             )
-        return build_parsed_nest_from_extraction(result, abs_path=str(path), rel_path=rel_path)
+        parsed = build_parsed_nest_from_extraction(result, abs_path=str(path), rel_path=rel_path)
+        # PR 6: the parts table, read deterministically from the text layer in a bounded child
+        # process. ``read_nest_report_file`` never raises (a failure is a warning on the result),
+        # and the guard below keeps an unexpected one from costing the row its AI fields.
+        try:
+            report = await run_in_threadpool(read_nest_report_file, str(path))
+            parsed = dataclass_replace(parsed, parts_table=parts_table_preview_dict(report, parsed.cnc_number))
+        except Exception:  # noqa: BLE001 - the parts table is advisory; the nest row is not
+            logger.warning("Laser-nest parts-table read failed for %s", path.name, exc_info=True)
+        return parsed
 
     # return_exceptions=True so one bad PDF can't sink the whole preview batch
     # (the documented anti-goal). extract_nest_fields_from_pdf is itself
@@ -2356,11 +2492,25 @@ def list_work_orders(
         False,
         description="Return ONLY soft-deleted work orders (the restore view). Default false = live WOs only.",
     ),
+    part_id: Optional[int] = Query(
+        None, description="Only work orders for this part (a part in the active company, else 404)"
+    ),
+    all_statuses: bool = Query(
+        False,
+        description="With no ``status``, include complete, closed and cancelled work orders too "
+        "(by default they are hidden)",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
     """List work orders with summary info.
+
+    ``part_id`` narrows the list to one part's work orders (the Part workspace's Work Orders
+    section); a part that is not in the active company is 404. A deleted part is accepted, so
+    its job history stays readable. ``all_statuses=true`` keeps complete, closed and cancelled
+    work orders in the default (no ``status``) view, for history; an explicit ``status`` still
+    wins.
 
     ``deleted_only=true`` inverts the soft-delete filter and returns ONLY the
     company's soft-deleted work orders, each carrying ``is_deleted`` / ``deleted_at`` /
@@ -2435,9 +2585,19 @@ def list_work_orders(
     elif not include_deleted or current_user.role != UserRole.ADMIN:
         query = query.filter(WorkOrder.is_deleted == False)
 
+    if part_id is not None:
+        # Applied AFTER the tenant filter above, and resolved tenant-scoped first so a foreign
+        # part id is a flat 404 rather than an empty list that confirms nothing either way.
+        # Deliberately no ``is_deleted`` predicate: a deleted part's work orders are history.
+        if not tenant_query(db, Part, company_id).filter(Part.id == part_id).first():
+            # Literal 404, not ``status.HTTP_404_NOT_FOUND``: the ``status`` query param
+            # shadows the fastapi module in this function (see the archive gate above).
+            raise HTTPException(status_code=404, detail="Part not found")
+        query = query.filter(WorkOrder.part_id == part_id)
+
     if status:
         query = query.filter(WorkOrder.status == status)
-    elif not deleted_only:
+    elif not deleted_only and not all_statuses:
         # Default: exclude complete/closed/cancelled (only show active work orders)
         #
         # DELIBERATELY SKIPPED on the deleted view -- do not "tidy" this back into a plain
@@ -2796,6 +2956,8 @@ def create_work_order(
     if work_order_in.serial_numbers is not None:
         work_order.serial_numbers = json.dumps(work_order_in.serial_numbers)
     work_order.company_id = company_id
+    # The BOM this job is built from (migration 144), in the INSERT itself.
+    pin_work_order_bom(db, work_order, company_id)
     db.add(work_order)
     db.flush()  # Get the work order ID
 
@@ -3038,6 +3200,8 @@ def duplicate_work_order_endpoint(
             # commit, but the lists are the only record of them outside the audit chain.
             skipped_operations = list(result.skipped_operations)
             skipped_material_allocations = list(result.skipped_allocations)
+            bom_revision_warning = result.bom_revision_warning
+            nest_part_changes = list(result.nest_part_changes)
     except IntegrityError as exc:
         # A uniqueness/constraint fault (a work-order-number race on a non-Postgres
         # deployment, a nest key collision) must not surface as a 500 on a poisoned
@@ -3086,6 +3250,8 @@ def duplicate_work_order_endpoint(
         work_order=WorkOrderResponse.model_validate(work_order),
         skipped_operations=skipped_operations,
         skipped_material_allocations=skipped_material_allocations,
+        bom_revision_warning=bom_revision_warning,
+        nest_part_changes=nest_part_changes,
     )
 
 
@@ -3104,7 +3270,9 @@ def _create_assembly_routing_operations(
     sequence = 10
     company_id = company_id or work_order.company_id
     operation_sheet_pairs: list[tuple[WorkOrderOperation, Optional[int]]] = []
-    bom = _get_active_bom(db, work_order.part_id, company_id)
+    # The pinned BOM (stamped before this runs at every create door), so the explosion and the
+    # pin can never name two different BOMs.
+    bom = bom_for_work_order(db, work_order, company_id)
 
     if bom:
         component_items = _collect_bom_components(db, bom, company_id)
@@ -3235,7 +3403,7 @@ def create_routing_operations_for_work_order(
     released revision raises ``ProcessSheetUnavailableError`` (409) and the whole
     creation rolls back. Returns the snapshot summary for the WO-creation audit row.
     """
-    has_bom = _get_active_bom(db, part.id, company_id) is not None
+    has_bom = bom_for_work_order(db, work_order, company_id) is not None
     if part.part_type == PartType.ASSEMBLY or has_bom:
         operation_sheet_pairs = _create_assembly_routing_operations(
             db, work_order, float(quantity), company_id=company_id
@@ -3456,6 +3624,17 @@ async def _run_laser_nest_preview(
         logger.warning("sheet-stock matching failed; preview degrades to no suggestions", exc_info=True)
         sheet_matches = None
 
+    # PR 6: propose which unit BOM line each parts-table row cuts. Same posture as the sheet
+    # pass: advisory, tenant-scoped reads only, and it can never fail the preview -- on any
+    # error the rows keep the parts table as read, every row unmatched.
+    parts_quantity_warnings: List[str] = []
+    try:
+        nests, parts_quantity_warnings = await run_in_threadpool(
+            annotate_preview_parts, db, company_id=company_id, nests=nests
+        )
+    except Exception:  # noqa: BLE001 - a proposal is never worth failing the preview for
+        logger.warning("nest parts matching failed; preview degrades to no proposals", exc_info=True)
+
     # Response assembly is INSIDE the guard too. The schema caps
     # (``max_length=300`` on every diagnostic / reason) are validated here, not
     # above, and the matcher quotes the nest's own AI-extracted descriptors --
@@ -3471,6 +3650,7 @@ async def _run_laser_nest_preview(
             segmentation_warning=segmentation_warning,
             skipped_pages=skipped_pages,
             sheet_matches=sheet_matches,
+            parts_quantity_warnings=parts_quantity_warnings,
         )
     except ValidationError:
         logger.warning(
@@ -3486,6 +3666,7 @@ async def _run_laser_nest_preview(
         source_page_count=source_page_count,
         segmentation_warning=segmentation_warning,
         skipped_pages=skipped_pages,
+        parts_quantity_warnings=parts_quantity_warnings,
     )
 
 
@@ -3641,6 +3822,16 @@ async def _run_laser_nest_import(
             confirmed_rows = TypeAdapter(List[LaserNestImportRow]).validate_python(parsed)
         except ValidationError as exc:
             raise HTTPException(status_code=400, detail=f"Invalid nest rows: {exc.errors()}") from exc
+        # PR 6: confirming which part a nest cuts is a person's judgment. Refused before the
+        # upload is read and before any write; a token's unconfirmed decisions still import.
+        if is_api_token_credential(current_user) and any(
+            decision.confirm for row in confirmed_rows for decision in (row.parts or [])
+        ):
+            raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_CONFIRM)
+        # PR 6d: rows read by AI come only from a person's explicit AI read (the read route refuses
+        # every API token), so an API token carrying one is refused too -- before the upload is read.
+        if is_api_token_credential(current_user) and any(row.ai_read_token for row in confirmed_rows):
+            raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_AI_READ)
 
     # Decoded HERE -- before ``atomic_transaction``, alongside the rows parse and
     # deliberately nowhere near the operation wipe or the tie machinery. It feeds
@@ -3729,6 +3920,74 @@ async def _run_laser_nest_import(
                     db, company_id, nest.material_part_id
                 )
 
+        # PR 6: the parts table of every row that sent ``parts`` (even an empty list). The rows
+        # are RE-READ from the PDF being stored -- deterministic, no AI -- and only the planner's
+        # per-row decisions come from the request; a stale or hand-made decision (a row the PDF
+        # does not have, a part that is not this company's live part, an unknown unit) is a
+        # clean 400 / 404 here, before the transaction, with nothing persisted. Rows that sent
+        # no ``parts`` read nothing, so a pre-PR-6 client's import is byte-identical.
+        planned_parts: dict[str, Any] = {}
+        # PR 6d: per nest, the verified AI read its rows came from (``source: ai`` on the audit row).
+        ai_reads: dict[str, Any] = {}
+        package_sha256: Optional[str] = None
+        rows_by_source = {row.source_file.strip(): row for row in confirmed_rows}
+        for nest in nests:
+            row = rows_by_source.get(nest.cnc_file_path or "")
+            if row is not None and row.ai_read_token and not nest.pdf_source_path:
+                # An AI read is bound to a PDF; with none stored for this nest its rows cannot be
+                # verified, and dropping them without a word would hide the planner's AI read.
+                raise HTTPException(
+                    status_code=400,
+                    detail=AI_READ_NO_PDF_DETAIL.format(label=nest.cnc_number or nest.nest_name or row.source_file),
+                )
+            if row is None or (row.parts is None and not row.ai_read_token) or not nest.pdf_source_path:
+                continue
+            report = await run_in_threadpool(read_nest_report_file, nest.pdf_source_path)
+            label = nest.cnc_number or nest.nest_name
+            if row.ai_read_token:
+                # The rows come from the signed AI read, verified against THIS uploaded package and row;
+                # a PDF whose text layer now gives a table never takes AI rows. Same matcher, and every
+                # row stays a proposal (a decision confirming one is a 400).
+                if temp_path is None:
+                    raise HTTPException(status_code=400, detail=AI_READ_NEEDS_UPLOAD_DETAIL)
+                assert_no_text_table(report)
+                if package_sha256 is None:
+                    package_sha256 = await run_in_threadpool(_file_sha256, temp_path)
+                verified = verify_ai_read(
+                    row.ai_read_token,
+                    company_id=company_id,
+                    user_id=current_user.id,
+                    binding=ai_import_binding(
+                        package_sha256=package_sha256,
+                        source_file=row.source_file,
+                        source_pages=list(row.source_pages) if row.source_pages else None,
+                    ),
+                )
+                if any(decision.confirm for decision in (row.parts or [])):
+                    raise HTTPException(status_code=400, detail=AI_ROWS_PROPOSED_ONLY_DETAIL)
+                planned_parts[nest.cnc_file_path] = mark_ai_rows(
+                    plan_nest_parts(
+                        db,
+                        company_id=company_id,
+                        parse=verified.parse(),
+                        unit_part_id=row.unit_part_id,
+                        decisions=row.parts or [],
+                        units=row.units,
+                        label=label,
+                    )
+                )
+                ai_reads[nest.cnc_file_path] = verified
+                continue
+            planned_parts[nest.cnc_file_path] = plan_nest_parts(
+                db,
+                company_id=company_id,
+                parse=report,
+                unit_part_id=row.unit_part_id,
+                decisions=row.parts,
+                units=row.units,
+                label=label,
+            )
+
         import_source = "pdf_import" if is_pdf_import else "cnc_file_import"
 
         try:
@@ -3816,6 +4075,12 @@ async def _run_laser_nest_import(
                 # writes just made. Before the first audit row, so a header someone else saved
                 # mid-import answers the 409 below rather than the 400 -- see the helper.
                 _check_laser_header_before_audit(db, work_order=child_work_order, company_id=company_id)
+                # PR 6: ledger the confirmed nest <-> part links the wipe below destroys, BEFORE the
+                # chain lock and the first audit row (the inserts take key-share locks on document /
+                # part / user rows -- lock order, see ``record_import_superseded_links``).
+                superseded_link_records = record_import_superseded_links(
+                    db, child_work_order=child_work_order, company_id=company_id, created_by=current_user.id
+                )
                 # The global audit-chain lock as this import's OWN statement, once its row locks
                 # are held and before the first audit row -- but only when it is replacing existing
                 # operations, i.e. holds their row locks. This is lock ORDER (invariant 4): a writer
@@ -3855,6 +4120,9 @@ async def _run_laser_nest_import(
                     )
                     .all()
                 )
+                superseded_by_nest: dict = {}
+                for link_record in superseded_link_records:
+                    superseded_by_nest.setdefault(link_record.laser_nest_id, []).append(link_record)
                 for nest in superseded_nests:
                     audit.log_delete(
                         resource_type="laser_nest",
@@ -3877,6 +4145,18 @@ async def _run_laser_nest_import(
                             "reason": "superseded_by_reimport",
                             "parent_work_order_id": parent_work_order_id,
                             "child_work_order_id": child_work_order.id,
+                            # PR 6: the confirmed part links this nest carried, ledgered as
+                            # superseded above. Absent when it carried none.
+                            **(
+                                {
+                                    "nest_part_links_superseded": len(nest_link_records),
+                                    "nest_part_link_part_ids": sorted(
+                                        {r.part_id for r in nest_link_records if r.part_id is not None}
+                                    ),
+                                }
+                                if (nest_link_records := superseded_by_nest.get(nest.id))
+                                else {}
+                            ),
                         },
                     )
 
@@ -3894,6 +4174,7 @@ async def _run_laser_nest_import(
                     row_work_centers=row_work_centers,
                     row_material_parts=row_material_parts,
                     audit=audit,
+                    superseded_links_recorded=True,
                 )
                 # The rebuild re-derives quantity_ordered (and, for a classic child, the parent
                 # link) after its last flush. Flush it HERE, before the work-order audit row below
@@ -3999,6 +4280,49 @@ async def _run_laser_nest_import(
                         },
                     )
 
+                # PR 6: each nest's parts-table rows, after the nest's CREATE row. A confirmed row
+                # gets its ``confirmed`` ledger record and a REQUIRED audit row (AuditWriteError ->
+                # the whole import rolls back, 503); an all-proposed table's audit is best-effort.
+                for nest in created_nests:
+                    plan = planned_parts.get(nest.cnc_file_path or "")
+                    if plan is None:
+                        continue
+                    assert_confirmed_parts_still_live(db, plan, company_id=company_id)
+                    part_rows = write_nest_parts(
+                        db,
+                        nest=nest,
+                        planned=plan.rows,
+                        runs=plan.runs,
+                        company_id=company_id,
+                        user_id=current_user.id,
+                    )
+                    record_new_confirmations(
+                        db,
+                        part_rows,
+                        nest=nest,
+                        company_id=company_id,
+                        created_by=current_user.id,
+                        work_order=child_work_order,
+                    )
+                    ai_read = ai_reads.get(nest.cnc_file_path or "")
+                    nest_parts_extra: dict[str, Any] = {
+                        "child_work_order_id": child_work_order.id,
+                        "unit_part_id": plan.unit_part_id,
+                        "units": plan.units,
+                    }
+                    if ai_read is not None:
+                        nest_parts_extra.update(ai_read.audit_extra())
+                        nest_parts_extra["import_source"] = import_source
+                    audit_nest_parts(
+                        audit,
+                        nest=nest,
+                        rows=part_rows,
+                        source=AI_NEST_PARTS_SOURCE if ai_read is not None else import_source,
+                        extra=nest_parts_extra,
+                        # PR 6d: an AI-driven write is always attributable -- required, never best-effort.
+                        required=ai_read is not None,
+                    )
+
                 # Labor AI (spec 6.6): fill the new nest operations' blank estimates from learned
                 # history, AFTER their CREATE audit rows. Contained in its own savepoint: it never
                 # fails the import, and with no learned standard it writes nothing.
@@ -4024,6 +4348,15 @@ async def _run_laser_nest_import(
                         "source": "pdf_import" if is_pdf_import else "cnc_files",
                     },
                 )
+        except AuditWriteError as exc:
+            # A confirmed nest <-> part link's REQUIRED audit row could not be written. The
+            # transaction already rolled back; reap its blobs and answer the required-audit 503.
+            _reap_saved_blobs()
+            raise HTTPException(
+                status_code=REQUIRED_AUDIT_UNAVAILABLE_STATUS,
+                detail="The audit record for the confirmed nest parts could not be saved; nothing was imported. "
+                "Retry.",
+            ) from exc
         except StaleDataError as exc:
             # A row the rebuild deletes or rewrites (a nest operation, the laser work
             # order) was changed by someone else after this request read it -- the
@@ -4464,8 +4797,26 @@ def get_work_order(
     _reconcile_and_commit(db, [work_order], current_user, company_id)
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
+    work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, current_user)
 
     return work_order
+
+
+def _engineering_changes_payload(
+    db: Session, company_id: int, work_order: WorkOrder, viewer: User
+) -> Optional[List[Dict[str, Any]]]:
+    """Unit Change Log PR 5b: the office "changed -- verify" chip. One tenant-scoped read, pure.
+
+    ``None`` (not computed) for an AI-external API token: a flag's ``title`` is change-log free text
+    about a drawing, the part change log itself is refused to that token, and a change recorded on a
+    controlled parent assembly can flag a component's job whose own links all clear.
+    """
+    if is_ai_external_credential(viewer):
+        return None
+    flags = work_order_change_flags(
+        db, company_id=company_id, work_order=work_order, operations=list(work_order.operations)
+    )
+    return [flag.as_payload() for flag in flags]
 
 
 def _work_order_read_query(db: Session):
@@ -4520,6 +4871,7 @@ def get_work_order_by_number(
     _normalize_work_order_header(work_order)
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
+    work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, current_user)
     return work_order
 
 
@@ -5103,7 +5455,8 @@ def delete_work_order(
     A soft-deleted template still counts: its foreign key is just as real, and only
     Postgres would notice. Also refused **409** when the work
     order has comments (deleted ones included — their notification events still
-    reference it). Every refusal names a remedy, and all leave soft delete available:
+    reference it), or when the part change log names it (where a change was made or
+    verified). Every refusal names a remedy, and all leave soft delete available:
     soft-deleting a work order changes nothing a template produces and keeps its comment
     thread working.
     """
@@ -5192,6 +5545,14 @@ def delete_work_order(
                 ),
             )
 
+        # The PART CHANGE LOG names this work order (where a change was made or verified).
+        # ``part_change_entries.work_order_id`` / ``verified_work_order_id`` and the immutable
+        # ``part_change_events.work_order_id`` are plain FKs with no ON DELETE, so the delete would
+        # hit a ForeignKeyViolation on Postgres (a 500). Refuse legibly, before the first mutation.
+        change_log_refusal = work_order_reference_refusal(db, company_id, wo_id)
+        if change_log_refusal is not None:
+            raise HTTPException(status_code=409, detail=change_log_refusal)
+
         # A COMMENT THREAD is on this work order. Comments and watchers name it polymorphically
         # (no foreign key), so a physical delete would orphan them silently -- but every comment's
         # ``comment_added`` / ``comment_mentioned`` OperationalEvent carries
@@ -5220,6 +5581,35 @@ def delete_work_order(
                 ),
             )
 
+        # PR 6 (migration 143): a CONFIRMED nest <-> part link on this job's nests is a
+        # traceability record, so it goes to the append-only ledger before the job is removed --
+        # the ledger names the work order by number, not by FK, so it outlives the row. The live
+        # rows go too: the nest itself survives the delete with no operation, and a live
+        # (confirmed) link on it would contradict the ``work_order_deleted`` ledger row.
+        nest_link_records: list = []
+        nest_link_rows_removed = 0
+        for job_nest in (
+            db.query(LaserNest)
+            .join(WorkOrderOperation, LaserNest.work_order_operation_id == WorkOrderOperation.id)
+            .filter(
+                LaserNest.company_id == company_id,
+                WorkOrderOperation.company_id == company_id,
+                WorkOrderOperation.work_order_id == wo_id,
+            )
+            .order_by(LaserNest.id)
+            .all()
+        ):
+            job_records, job_removed = clear_nest_parts(
+                db,
+                job_nest,
+                event=NestPartRecordEvent.WORK_ORDER_DELETED,
+                company_id=company_id,
+                created_by=current_user.id,
+                work_order=work_order,
+            )
+            nest_link_records.extend(job_records)
+            nest_link_rows_removed += job_removed
+
         for tie in tie_rows:
             audit.log_delete(
                 "work_order_material_allocation",
@@ -5239,7 +5629,22 @@ def delete_work_order(
 
         # Audit BEFORE the terminal commit so the audit row commits atomically with the
         # delete — AuditService.log() only flushes and the session never commits on teardown.
-        audit.log_delete("work_order", wo_id, wo_number)
+        audit.log_delete(
+            "work_order",
+            wo_id,
+            wo_number,
+            # PR 6: the nest parts-table rows removed with the job and the confirmed links the
+            # ledger recorded for them. Absent when the job carried none.
+            extra_data=(
+                {
+                    "nest_part_rows_removed": nest_link_rows_removed,
+                    "nest_part_links_recorded": len(nest_link_records),
+                    "nest_part_link_part_ids": sorted({r.part_id for r in nest_link_records if r.part_id is not None}),
+                }
+                if nest_link_rows_removed
+                else None
+            ),
+        )
         db.commit()
         safe_broadcast(
             broadcast_dashboard_update,
@@ -5781,7 +6186,8 @@ def get_material_requirements(
     # Get BOM for the part, through THE shared lookup: this hand-rolled query filtered
     # neither ``company_id`` (invariant 1 — it could resolve another tenant's BOM for the
     # same part id) nor ``is_deleted`` (invariant 3).
-    bom = _get_active_bom(db, work_order.part_id, company_id)
+    # The BOM the job was BUILT from (migration 144), not whatever revision is active today.
+    bom = bom_for_work_order(db, work_order, company_id)
 
     if not bom:
         return {

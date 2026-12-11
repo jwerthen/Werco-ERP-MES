@@ -43,7 +43,11 @@ class PartBase(UTCModel):
     requires_inspection: bool = True
     inspection_requirements: Optional[str] = Field(None, max_length=2000)
 
-    # Customer info
+    # Customer info. ``customer_id`` links a live customer of the active company (404 otherwise);
+    # when set, the server writes ``customer_name`` from that record and a disagreeing
+    # ``customer_name`` in the same body is 422 (``services/part_customer_link_service``).
+    # ``customer_name`` alone stays accepted as free text, as before migration 139.
+    customer_id: Optional[int] = Field(None, ge=1, description="Linked customer record (same company)")
     customer_name: Optional[str] = Field(None, max_length=255)
     customer_part_number: Optional[str] = Field(None, max_length=100)
     drawing_number: Optional[str] = Field(None, max_length=100)
@@ -109,8 +113,11 @@ class PartUpdate(BaseModel):
         ),
     )
     # Same posture as ``backflush_components``: on PartUpdate and PartResponse only, so no
-    # create path and no importer can set it. Owner decision 2026-11-22: a customer-supplied
-    # part creates no MRP demand. Changing it is recorded by the update handlers' ``log_update``.
+    # ``POST /parts`` create and no generic importer can set it. The single exception is Unit
+    # Setup (owner decision D7, 2026-12-10): ``BOMImportItem.customer_supplied`` flags a part
+    # that import CREATES, audited; it never flips an existing part. Owner decision 2026-11-22:
+    # a customer-supplied part creates no MRP demand. Changing it is recorded by the update
+    # handlers' ``log_update``.
     customer_supplied: Optional[bool] = Field(
         None,
         description=(
@@ -120,6 +127,8 @@ class PartUpdate(BaseModel):
         ),
     )
     name: Optional[str] = Field(None, min_length=2, max_length=255)
+    # Accepted only UNCHANGED: a different value is 409 (``part_revision_service.assert_revision_unchanged``)
+    # -- the revision moves only through ``POST /parts/{id}/revision``, which records a reason and history.
     revision: Optional[str] = Field(None, min_length=1, max_length=20, pattern=r'^[A-Z0-9]+$')
     description: Optional[str] = Field(None, max_length=2000)
     part_type: Optional[PartType] = Field(
@@ -137,6 +146,8 @@ class PartUpdate(BaseModel):
     is_critical: Optional[bool] = None
     requires_inspection: Optional[bool] = None
     inspection_requirements: Optional[str] = Field(None, max_length=2000)
+    # Link (an id) or unlink (explicit null) the customer record; see PartBase.customer_id.
+    customer_id: Optional[int] = Field(None, ge=1)
     customer_name: Optional[str] = Field(None, max_length=255)
     customer_part_number: Optional[str] = Field(None, max_length=100)
     drawing_number: Optional[str] = Field(None, max_length=100)

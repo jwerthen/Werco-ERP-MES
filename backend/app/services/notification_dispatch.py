@@ -126,6 +126,11 @@ _IDENTIFIER_KEYS = (
     # Appended after every record key so no existing event's title can change; inert for
     # them (no other emitted payload carries it).
     "work_center_code",
+    # LAST on purpose (part change log, PR 5c): the entry label ("CL-0007") titles every
+    # change_log.* row and a comment on a change-log entry. Appended after every other key so no
+    # existing event's title can change. A LABEL only -- the payload never carries the entry's
+    # description, title, response or part number.
+    "change_entry_label",
 )
 
 # Payload keys whose value may appear as the SMS classifier. This is the FIRST of
@@ -289,6 +294,10 @@ def _receipt_email_context(event) -> Optional[Dict]:
     }
 
 
+def _is_positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _link_for_event(event) -> Optional[str]:
     """Relative SPA route for an outbox event's deep link, or ``None``.
 
@@ -307,11 +316,21 @@ def _link_for_event(event) -> Optional[str]:
     Pure function of the event — reads ``work_order_id`` / ``entity_type`` / ``entity_id``
     and the PAYLOAD only, no DB re-query (same rule as ``_title_body_for_event``).
     """
-    if event.work_order_id:
-        return links.work_order_detail(event.work_order_id)
     payload = event.event_payload or {}
     entity_type = (event.entity_type or "").lower()
     entity_id = event.entity_id
+    # ABOVE the work-order fallback: a change-log event (and a comment on a change-log entry) may
+    # carry the work order it was raised on or verified on -- for that work order's timeline -- but it
+    # is ABOUT the entry, so it links to the entry on its part, never to the work order.
+    if entity_type == "part_change_event" or (
+        entity_type == "comment" and payload.get("record_type") == "part_change_entry"
+    ):
+        part_id, entry_id = payload.get("part_id"), payload.get("entry_id")
+        if _is_positive_int(part_id) and _is_positive_int(entry_id):
+            return links.part_change_entry(part_id, entry_id)
+        return None
+    if event.work_order_id:
+        return links.work_order_detail(event.work_order_id)
     if entity_type == "po_receipt" and payload.get("po_id"):
         return links.purchase_order(payload["po_id"])
     if entity_type == "purchase_order" and entity_id:

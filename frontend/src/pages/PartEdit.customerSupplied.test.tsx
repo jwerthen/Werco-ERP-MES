@@ -24,6 +24,8 @@ jest.mock('../services/api', () => ({
   default: {
     getPart: jest.fn(),
     updatePart: jest.fn(),
+    // The Customer picker (Unit Change Log PR 1) loads the selectable customers on mount.
+    getCustomerNames: jest.fn(() => Promise.resolve([])),
   },
 }));
 
@@ -132,7 +134,8 @@ describe('PartEdit: Customer-supplied checkbox', () => {
     const payload = mockApi.updatePart.mock.calls[0][1];
     expect(payload).not.toHaveProperty('customer_supplied');
     // The rest of the form still goes.
-    expect(payload).toMatchObject({ name: 'Bracket, LH', revision: 'B', is_critical: false, version: 3 });
+    expect(payload).toMatchObject({ name: 'Bracket, LH', is_critical: false, version: 3 });
+    expect(payload).not.toHaveProperty('revision');
   });
 
   it('treats a part read without the field as unknown: no checkbox, nothing sent', async () => {

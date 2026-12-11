@@ -120,6 +120,12 @@ def select_anthropic_model(context: LLMTaskContext) -> LLMModelDecision:
             LLMModelTier.DEFAULT, "sheet-stock disambiguation is a materials judgment, not a parse"
         )
 
+    if task == "laser_nest_parts_ai_read":
+        # EXPLICIT: a native-PDF call scores only +2 and a future tweak to the score must not drop
+        # this to FAST. Transcribing a scanned table's cells character for character (a cut-off
+        # reference decides whether a find number may be proposed) needs Sonnet's layout reading;
+        # it is not a reasoning task, so never escalate to Opus either.
+        return model_decision_for_tier(LLMModelTier.DEFAULT, "scanned nest parts table needs reliable transcription")
     if task == "copilot_chat":
         return LLMModelDecision(
             model=DEFAULT_COPILOT_MODEL,

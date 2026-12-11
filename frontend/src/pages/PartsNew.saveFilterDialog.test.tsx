@@ -14,6 +14,7 @@ import api from '../services/api';
 import { Part } from '../types';
 import PartsNew from './PartsNew';
 let mockRole = 'admin';
+let mockEngineering = false;
 import { ToastProvider } from '../components/ui';
 
 // PartsNew reads the signed-in role to decide whether to offer "New Part"
@@ -21,7 +22,7 @@ import { ToastProvider } from '../components/ui';
 // dialog, so it just needs a role that renders the page normally.
 jest.mock('../context/AuthContext', () => ({
   useAuth: () => ({
-    user: { id: 1, role: mockRole, is_superuser: false },
+    user: { id: 1, role: mockRole, is_superuser: false, engineering_authorized: mockEngineering, is_active: true },
     isAuthenticated: true,
     isLoading: false,
   }),
@@ -62,6 +63,7 @@ async function openSaveFilterDialog() {
 
 beforeEach(() => {
   mockRole = 'admin';
+  mockEngineering = false;
   jest.clearAllMocks();
   window.localStorage.clear();
   sessionStorage.clear();
@@ -171,4 +173,14 @@ it('a supervisor can open part creation without a controlled drawing upload', as
   expect(await screen.findByLabelText(/^Part Number/)).toBeInTheDocument();
   expect(screen.queryByLabelText('Drawing PDF')).not.toBeInTheDocument();
   expect(mockedApi.uploadDocument).not.toHaveBeenCalled();
+});
+
+it('a supervisor holding the Engineering grant is offered the drawing PDF upload', async () => {
+  // POST /documents/upload is require_role_or_engineering(Admin/Manager/Quality).
+  mockRole = 'supervisor';
+  mockEngineering = true;
+  renderParts();
+  fireEvent.click((await screen.findAllByRole('button', { name: /new part/i }))[0]);
+  expect(await screen.findByLabelText(/^Part Number/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Drawing PDF')).toBeInTheDocument();
 });

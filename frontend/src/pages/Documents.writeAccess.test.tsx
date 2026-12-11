@@ -6,8 +6,9 @@ import api from '../services/api';
 import type { UserRole } from '../types';
 
 let mockRole: UserRole = 'viewer';
+let mockEngineering = false;
 jest.mock('../hooks/usePermissions', () => ({
-  usePermissions: () => ({ role: mockRole, isSuperuser: false }),
+  usePermissions: () => ({ role: mockRole, isSuperuser: false, engineeringAuthorized: mockEngineering }),
 }));
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -23,6 +24,7 @@ const mockedApi = api as jest.Mocked<typeof api>;
 beforeEach(() => {
   jest.clearAllMocks();
   mockRole = 'viewer';
+  mockEngineering = false;
   mockedApi.getParts.mockResolvedValue([]);
   mockedApi.getDocumentTypes.mockResolvedValue([{ value: 'drawing', label: 'Drawing' }]);
   mockedApi.getDocuments.mockResolvedValue([
@@ -59,6 +61,22 @@ it.each<UserRole>(['admin', 'manager', 'platform_admin', 'quality', 'supervisor'
     );
     expect(mockedApi.uploadDocument).not.toHaveBeenCalled();
     expect(mockedApi.deleteDocument).not.toHaveBeenCalled();
+  }
+);
+
+it.each<UserRole>(['supervisor', 'operator'])(
+  'a %s holding the Engineering grant can upload, but still cannot delete',
+  async role => {
+    mockRole = role;
+    mockEngineering = true;
+    render(
+      <MemoryRouter>
+        <Documents />
+      </MemoryRouter>
+    );
+    expect((await screen.findAllByText('Controlled drawing')).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Upload Document' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete document' })).not.toBeInTheDocument();
   }
 );
 

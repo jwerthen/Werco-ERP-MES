@@ -3,6 +3,7 @@ import { PauseCircleIcon } from '@heroicons/react/24/solid';
 import { KioskQueueItem, formatOperationLabel, operationNumberText } from './kioskConstants';
 import { UnitBadge } from '../ui';
 import { KioskRunOrderChip, KioskStartBlockedChip } from './KioskQueueCard';
+import { KioskChangedChip } from './KioskChangedChip';
 import { startBlockedLabel } from '../../utils/startBlock';
 import {
   formatHoldAttribution,
@@ -109,6 +110,7 @@ export default function KioskHeldCard({
           On hold
         </span>
         <KioskStartBlockedChip item={item} size={crew ? 'crew' : 'kiosk'} />
+        <KioskChangedChip changes={item.engineering_changes} size={crew ? 'crew' : 'kiosk'} />
         {severity && (
           <span
             data-testid="kiosk-held-severity"

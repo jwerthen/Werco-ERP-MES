@@ -3,22 +3,35 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.deps import get_current_active_user, get_current_company_id, get_current_user, require_role
+from app.api.audit_guard import required_audit
+from app.api.deps import (
+    get_audit_service,
+    get_current_active_user,
+    get_current_company_id,
+    get_current_user,
+    require_role,
+    require_role_or_engineering,
+)
 from app.core.time_utils import to_utc_iso
 from app.db.database import atomic_transaction, get_db
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem
+from app.models.bom import BOM, BOMItem, representative_bom_ids
 from app.models.part import ENGINEERING_PART_TYPES, Part, PartType, UnitOfMeasure, is_engineering_part_type
 from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
+from app.schemas.bom_revision import CustomerRevisionRequest, CustomerRevisionResponse
+from app.schemas.laser_nest_part import PartNestListResponse
 from app.schemas.part import PartCreate, PartResponse, PartUpdate
 from app.schemas.part_activation import PartActivateRequest, PartActivationResponse, PartDeactivateRequest
+from app.schemas.part_history import PartHistoryCategory, PartHistoryResponse
 from app.schemas.part_renumber import (
     PartRenumberImpactResponse,
     PartRenumberRequest,
@@ -26,6 +39,9 @@ from app.schemas.part_renumber import (
     RenumberDiagnosticSchema,
     SheetSpecDeltaSchema,
 )
+from app.schemas.part_revision import PartCustomerLinkCandidate, PartRevisionBumpRequest, PartRevisionResponse
+from app.schemas.part_where_used import PartWhereUsedResponse, PartWhereUsedRow
+from app.services import bom_revision_service
 from app.services.audit_service import AuditService
 from app.services.completion_inventory_service import (
     BACKFLUSH_BLOCKING,
@@ -34,10 +50,21 @@ from app.services.completion_inventory_service import (
 )
 from app.services.import_service import ImportFileError, parse_import_file
 from app.services.inventory_combine_service import ACTIVE_PART_STATUS, OBSOLETE_PART_STATUS, part_total_on_hand
+from app.services.laser_nest_parts_read_service import list_part_nests
 from app.services.material_tie_part_gate import assert_part_type_change_allowed
+from app.services.part_customer_link_service import apply_customer_link, customer_link_candidates
+from app.services.part_history_service import list_part_history
 from app.services.part_number_resolver import find_part_number_conflict, resolve_part_by_number
 from app.services.part_number_service import generate_werco_part_number, normalize_description
 from app.services.part_renumber_service import audit_extra_data, build_renumber_impact, renumber_part
+from app.services.part_revision_service import REQUIRED_AUDIT_DETAIL as REVISION_REQUIRED_AUDIT_DETAIL
+from app.services.part_revision_service import (
+    assert_revision_unchanged,
+    bump_part_revision,
+    hard_delete_history_refusal,
+    list_part_revisions,
+    lock_live_part_or_404,
+)
 
 router = APIRouter()
 
@@ -241,6 +268,7 @@ def _part_to_response(part: Part) -> Optional[PartResponse]:
             is_critical=part.is_critical or False,
             requires_inspection=part.requires_inspection if part.requires_inspection is not None else True,
             inspection_requirements=part.inspection_requirements,
+            customer_id=part.customer_id,
             customer_name=part.customer_name,
             customer_part_number=part.customer_part_number,
             drawing_number=part.drawing_number,
@@ -291,6 +319,7 @@ def list_parts(
     active_only: bool = Query(True, description="Only return active parts"),
     include_bom_components: bool = Query(True, description="Include parts used as active BOM components"),
     include_deleted: bool = Query(False, description="Include soft-deleted parts (admin only)"),
+    customer_id: Optional[int] = Query(None, ge=1, description="Only parts linked to this customer record"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -304,14 +333,14 @@ def list_parts(
     - **part_type**: Filter by type (manufactured, purchased, assembly, raw_material)
     - **active_only**: When true, only returns active parts (default: true)
     - **include_deleted**: Include soft-deleted parts (admin only, default: false)
+    - **customer_id**: Only parts linked to this customer record (``parts.customer_id``). Free-text
+      ``customer_name`` alone does not match; see ``GET /parts/customer-link-candidates``.
 
     Returns parts ordered by part number.
     """
-    query = (
-        db.query(Part)
-        .filter(Part.company_id == company_id)
-        .options(selectinload(Part.bom), selectinload(Part.inventory_items))
-    )
+    # ``Part.boms`` is deliberately NOT eager-loaded: nothing in the response reads it, and a part
+    # can hold one BOM per revision (migration 144).
+    query = db.query(Part).filter(Part.company_id == company_id).options(selectinload(Part.inventory_items))
 
     # Filter out soft-deleted unless explicitly requested by admin
     if not (include_deleted and current_user.role == UserRole.ADMIN):
@@ -329,6 +358,11 @@ def list_parts(
 
     if part_type:
         query = query.filter(Part.part_type == part_type)
+
+    if customer_id is not None:
+        # The query is already scoped to ``company_id``, so another company's customer id
+        # simply matches nothing.
+        query = query.filter(Part.customer_id == customer_id)
 
     if not include_bom_components:
         component_part_ids = (
@@ -419,6 +453,10 @@ def create_part(
         data["unit_of_measure"] = str(uom_val.value).strip().lower()
     elif isinstance(uom_val, str):
         data["unit_of_measure"] = uom_val.strip().lower()
+
+    # ``customer_id``: a live customer of this company (404), and the server writes
+    # ``customer_name`` from it (a disagreeing client name is 422). Before the row exists.
+    apply_customer_link(db, company_id, data)
 
     part = Part(**data, created_by=current_user.id)
     part.company_id = company_id
@@ -541,6 +579,27 @@ async def import_parts_csv(
         )
 
     return await run_in_threadpool(_run_import)
+
+
+@router.get(
+    "/customer-link-candidates",
+    response_model=List[PartCustomerLinkCandidate],
+    summary="Propose customer-record links for parts with free-text customer names",
+)
+def list_customer_link_candidates(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Unlinked parts whose free-text ``customer_name`` exactly matches a customer's name or code.
+
+    A one-off report for linking pre-139 parts to their customer records: every live part of
+    the active company with no ``customer_id`` whose ``customer_name`` equals a live customer's
+    ``name`` or ``code``, ignoring case and surrounding whitespace. ``matched_on`` says which.
+    Pure read: nothing is linked. Link a row with ``PUT /parts/{part_id}`` and ``customer_id``,
+    which is audited like any other part edit.
+    """
+    return customer_link_candidates(db, company_id)
 
 
 @router.get("/generate-number", summary="Generate Werco part number for raw material or hardware")
@@ -680,6 +739,12 @@ def update_part(
     old_values = {c.key: getattr(part, c.key) for c in part.__table__.columns}
 
     update_data = part_in.model_dump(exclude_unset=True)
+    # BEFORE the first setattr, like every gate below: a CHANGED revision is 409 (the revision
+    # moves only through ``POST /parts/{id}/revision``); an unchanged one is dropped from the
+    # payload, so this handler never writes ``parts.revision``. Then the customer link: a live
+    # same-company customer (404), with ``customer_name`` written from it (422 on a mismatch).
+    assert_revision_unchanged(part, update_data)
+    apply_customer_link(db, company_id, update_data, part=part)
     # BEFORE the first setattr: a refusal must leave the row untouched, and the readiness
     # check reads the part it is judging.
     #
@@ -944,28 +1009,312 @@ def get_part_backflush_readiness(
     )
 
 
-@router.post("/{part_id}/revision")
+@router.post("/{part_id}/revision", response_model=PartResponse)
 def create_new_revision(
     part_id: int,
-    new_revision: str,
+    payload: Optional[PartRevisionBumpRequest] = Body(None),
+    new_revision: Optional[str] = Query(
+        None,
+        deprecated=True,
+        description="Deprecated: send new_revision in the JSON body. Accepted only when there is no body.",
+    ),
+    reason: Optional[str] = Query(
+        None,
+        deprecated=True,
+        description="Deprecated: send reason in the JSON body. Required with the new_revision query parameter.",
+    ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering([UserRole.ADMIN, UserRole.MANAGER])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Move a part to a new revision, with a required reason (AS9100D revision control).
+
+    **Required roles**: Admin or Manager. This is the ONLY way to change a part's revision:
+    ``PUT /parts/{part_id}`` and ``PUT /materials/{material_id}`` refuse a changed revision 409.
+
+    Body: ``{new_revision, reason, source_document_id?, eco_id?}``. ``new_revision`` is upper-cased
+    and must be 1-5 letters or digits (422). ``reason`` is required (422 without it).
+    ``source_document_id`` (the customer drawing at this revision) and ``eco_id`` must belong to
+    the active company (404; a document above your access level is 404 too).
+
+    The deprecated query form ``?new_revision=X`` still works when there is no body, but it also
+    needs ``reason`` -- a call that sends only ``new_revision`` answers 422 naming the missing
+    reason.
+
+    Refused **409**: the part is already at that revision, or has been at it before (a label is
+    never reused). **404**: no such live part in your company (restore a deleted part first).
+
+    The first change of a part with no recorded history also records its current revision as a
+    baseline row. Every change appends an immutable row to ``GET /parts/{part_id}/revisions`` and
+    a required audit row; if the audit row cannot be saved nothing changes (503).
+
+    **Returns**: the updated part.
+    """
+    if payload is not None:
+        if new_revision is not None and new_revision.strip().upper() != payload.new_revision.strip().upper():
+            raise HTTPException(
+                status_code=422,
+                detail="new_revision is in both the body and the query string with different values; send the body only",
+            )
+        target, why = payload.new_revision, payload.reason
+        source_document_id, eco_id = payload.source_document_id, payload.eco_id
+    else:
+        if new_revision is None:
+            raise HTTPException(status_code=422, detail="new_revision is required (send {new_revision, reason})")
+        target, why = new_revision, reason
+        source_document_id, eco_id = None, None
+
+    part = lock_live_part_or_404(db, company_id, part_id)
+    try:
+        with required_audit(db, REVISION_REQUIRED_AUDIT_DETAIL):
+            bump_part_revision(
+                db,
+                part,
+                target,
+                why or "",
+                current_user,
+                company_id=company_id,
+                audit=audit,
+                source_document_id=source_document_id,
+                eco_id=eco_id,
+            )
+            db.commit()
+    except IntegrityError as exc:
+        # The row lock serializes bumps on Postgres; where it is not honored (SQLite) two
+        # concurrent bumps meet at uq_part_revisions_company_part_revision instead. Nothing
+        # was saved, so say so as a conflict rather than a 500.
+        db.rollback()
+        if "part_revisions" not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=409,
+            detail="This part's revision was changed by another request at the same time; nothing was saved. "
+            "Reload and retry.",
+        ) from exc
+    db.refresh(part)
+    return part
+
+
+# Owner decision 5 (2026-12-11): a new customer revision copies the BOM, so it takes the BOM-create
+# roles. The Engineering grant alone is not enough (BOM writes are role-only, migration 140).
+CUSTOMER_REVISION_ROLES = [UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR]
+
+
+@router.post("/{part_id}/customer-revision", response_model=CustomerRevisionResponse, status_code=201)
+def create_customer_revision(
+    part_id: int,
+    payload: CustomerRevisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(CUSTOMER_REVISION_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Start a new customer revision of a part: bump it, copy its BOM to a draft, re-open its changes.
+
+    **Required roles**: Admin, Manager or Supervisor (the BOM-create roles); never an API token,
+    a station token or a badge-only session (403). One transaction:
+
+    * the part moves to ``new_revision`` through the revision door (the same rules and history as
+      ``POST /parts/{part_id}/revision``: 1-5 letters or digits, never a label it has been at, a
+      required ``reason``, optional ``source_document_id`` / ``eco_id``);
+    * its ACTIVE BOM's header and every line are copied into a new BOM at ``new_revision``,
+      **draft and inactive** -- the part keeps building from the old BOM until
+      ``POST /bom/{bom_id}/activate`` makes the new one active (after it is released). Files
+      attached to BOM lines belong to the component parts and follow by reference;
+    * every open all-units engineering change recorded at the old revision moves to
+      ``needs_reconfirmation`` (one event each) for ``POST /part-change-log/{entry_id}/reconfirm``.
+      This-unit-only changes do not carry forward.
+
+    **409**: no active BOM to copy, a BOM (deleted ones count) already at that label, or any
+    revision-door refusal. **404**: no such live part. **503**: an audit row could not be saved;
+    nothing was changed.
+    """
+    try:
+        with required_audit(db, bom_revision_service.CUSTOMER_REVISION_AUDIT_DETAIL):
+            result = bom_revision_service.create_customer_revision(
+                db, part_id, payload, current_user, company_id=company_id, audit=audit
+            )
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except (IntegrityError, StaleDataError) as exc:
+        # A concurrent bump of the same part or a concurrent copy to the same label (the part row lock
+        # serializes them on Postgres; SQLite ignores it). Nothing was saved.
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This part was changed by another request at the same time; nothing was saved. Reload and retry.",
+        ) from exc
+    return result
+
+
+@router.get("/{part_id}/revisions", response_model=List[PartRevisionResponse])
+def list_part_revision_history(
+    part_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """Create a new revision of a part (for AS9100D revision control)"""
-    part = db.query(Part).filter(Part.id == part_id, Part.company_id == company_id).first()
+    """A part's revision history, newest first. Pure read.
+
+    One row per revision the part has been at, with the reason, who changed it, and the
+    drawing / ECO it named. A part whose revision has never been changed through
+    ``POST /parts/{part_id}/revision`` has no rows yet (history starts at the first change,
+    which also records the revision the part carried before it as a baseline row).
+    """
+    return list_part_revisions(db, company_id, part_id)
+
+
+@router.get("/{part_id}/history", response_model=PartHistoryResponse)
+def get_part_history(
+    part_id: int,
+    category: Optional[PartHistoryCategory] = None,
+    actor_id: Optional[int] = Query(None, gt=0),
+    start_at: Optional[datetime] = None,
+    end_at: Optional[datetime] = None,
+    cursor: Optional[str] = Query(None, max_length=1000),
+    limit: int = Query(30, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Who changed what, and when, on a part: the part itself, its revisions, its BOM and BOM lines
+    (including lines on other assemblies that use it), its routings and routing steps, and its
+    documents, plus change-log events on entries that name the part (as the part or as a BOM
+    component). Newest first; pure read. Same access as `GET /parts/{part_id}`.
+
+    Each item names the CHANGED FIELDS only ("Updated name, revision"), never their values, and
+    never a reason, note, cost or record number. `category` is one of part / revision / bom /
+    routing / document / change_log. Page with `limit` and the returned `next_cursor`. Documents you cannot
+    open are left out.
+    """
+    return list_part_history(
+        db,
+        company_id,
+        part_id,
+        viewer=current_user,
+        category=category,
+        actor_id=actor_id,
+        start_at=start_at,
+        end_at=end_at,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+def _where_used_sort_key(row: PartWhereUsedRow):
+    """Parent part number, then the parent BOM, then the line's find number (numeric first), then item number."""
+    find = (row.find_number or "").strip()
+    find_key = (0, int(find), "") if find.isdigit() else (1, 0, find.upper())
+    return (row.parent_part_number.upper(), row.bom_id, find_key, row.item_number, row.bom_item_id)
+
+
+@router.get("/{part_id}/where-used", response_model=PartWhereUsedResponse)
+def get_part_where_used(
+    part_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Where a part is used: every live BOM in this company that lists it as a component. Pure read.
+
+    One level up only. Each row is one BOM line: the parent assembly (id, number, name,
+    revision), the parent BOM (id, revision, status) and the line itself (find number, item
+    number, splice group, sourcing, quantity, unit of measure, item type). Sorted by parent part
+    number, then find / item number. Works for any part, including leaf and purchased parts that
+    have no BOM of their own. To walk further up, call this again with a parent part id.
+
+    A part that is not in the active company, or is deleted, is 404. Deleted BOMs and deleted
+    parent parts are left out.
+    """
+    live = tenant_query(db, Part, company_id).filter(Part.id == part_id, Part.is_deleted == False)  # noqa: E712
+    part = live.first()
     if not part:
         raise HTTPException(status_code=404, detail="Part not found")
 
-    old_revision = part.revision
-    part.revision = new_revision
-    db.commit()
+    # Every predicate is tenant-scoped on its own: the BOM line, its BOM and the parent part
+    # each carry ``company_id``, and a mis-parented row must never surface another tenant's
+    # assembly. The parent part is joined (not resolved through ``BOM.part``, which carries no
+    # tenant predicate) and its tombstone filtered here -- ``tenant_parts_by_id``, which the
+    # BOM-keyed ``/bom/{bom_id}/where-used`` uses, does not filter ``is_deleted``.
+    rows = (
+        db.query(BOMItem, BOM, Part)
+        .join(BOM, BOMItem.bom_id == BOM.id)
+        .join(Part, BOM.part_id == Part.id)
+        .filter(
+            BOMItem.component_part_id == part_id,
+            BOMItem.company_id == company_id,
+            BOM.company_id == company_id,
+            BOM.is_deleted == False,  # noqa: E712
+            Part.company_id == company_id,
+            Part.is_deleted == False,  # noqa: E712
+        )
+        .all()
+    )
 
-    return {
-        "message": f"Part revision updated from {old_revision} to {new_revision}",
-        "part_number": part.part_number,
-        "new_revision": new_revision,
-    }
+    listed_bom_ids = representative_bom_ids(bom for _, bom, _ in rows)
+    used_in = [
+        PartWhereUsedRow(
+            bom_item_id=item.id,
+            bom_id=bom.id,
+            bom_revision=bom.revision,
+            bom_status=_enum_text(bom.status),
+            parent_part_id=parent.id,
+            parent_part_number=parent.part_number,
+            parent_part_name=parent.name,
+            parent_part_revision=parent.revision,
+            find_number=item.find_number,
+            item_number=item.item_number,
+            splice_group=item.splice_group,
+            sourcing=_enum_text(item.sourcing),
+            quantity=item.quantity,
+            unit_of_measure=_enum_text(item.unit_of_measure),
+            item_type=_enum_text(item.item_type),
+        )
+        for item, bom, parent in rows
+        # One BOM per parent assembly (its active revision, else its newest; migration 144), so a
+        # parent holding a BOM per revision is listed once, under that row's ``bom_revision``.
+        if bom.id in listed_bom_ids
+    ]
+    used_in.sort(key=_where_used_sort_key)
+    return PartWhereUsedResponse(part_id=part.id, part_number=part.part_number, used_in=used_in)
+
+
+@router.get("/{part_id}/nests", response_model=PartNestListResponse)
+def get_part_nests(
+    part_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """The laser nests that cut this part, read from each nest's parts table. Pure read.
+
+    Live entries first (``source`` ``live``): every proposed or confirmed parts-table link naming
+    the part on a live nest of a live work order, with the nest's program number, revision, runs,
+    the printed Sheet / Total / Missing quantities and the work order. Then history (``source``
+    ``record``): for each nest with no live link, the newest ledger record for the part -- the
+    nest was re-imported (``superseded_by_import``), replaced without the part (``replaced``), or
+    its work order was hard-deleted (``work_order_deleted``); ``nest_exists`` says whether the nest
+    is still live. ``Sheet`` is the pieces a program makes across all its runs; ``Total`` is the
+    whole job's count, repeated on every nest -- never add it up across nests.
+
+    Same access as ``GET /parts/{part_id}`` (a soft-deleted part's history is still readable); a
+    nest PDF you may not open is reported as no PDF and its raw reference text is withheld. Paged
+    with ``limit`` / ``offset``; 404 for a part that is not in your company.
+    """
+    part = tenant_query(db, Part, company_id).filter(Part.id == part_id).first()
+    if part is None:
+        raise HTTPException(status_code=404, detail="Part not found")
+    return list_part_nests(db, company_id, part.id, current_user, limit=limit, offset=offset)
+
+
+def _enum_text(value: Any) -> Any:
+    """A ``str``-backed enum column read back as an enum or a plain string: always the string."""
+    return value.value if isinstance(value, enum.Enum) else value
 
 
 def _live_part_or_404(db: Session, company_id: int, part_id: int) -> Part:
@@ -1219,6 +1568,10 @@ def delete_part(
         car_refusal = car_reference_refusal(car_reference_count(db, company_id, part_id=part_id), "Part")
         if car_refusal is not None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=car_refusal)
+
+        history_refusal = hard_delete_history_refusal(db, company_id, part_id, "Part")
+        if history_refusal is not None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=history_refusal)
 
         audit.log_delete("part", part.id, part.part_number)
         db.delete(part)

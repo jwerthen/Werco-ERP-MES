@@ -38,6 +38,9 @@ import FloorPinDialog, {
   isFloorPinLocked,
 } from '../components/users/FloorPinDialog';
 import ExportAuthorizationDialog, { ExportAuthorizationCell } from '../components/users/ExportAuthorizationDialog';
+import EngineeringAuthorizationDialog, {
+  EngineeringAuthorizationCell,
+} from '../components/users/EngineeringAuthorizationDialog';
 import { FALLBACK_DEPARTMENTS, type UserDepartments } from '../types/userDepartments';
 
 interface UserData {
@@ -64,6 +67,9 @@ interface UserData {
   export_authorized?: boolean;
   export_authorized_at?: string | null;
   export_authorized_by?: number | null;
+  engineering_authorized?: boolean;
+  engineering_authorized_at?: string | null;
+  engineering_authorized_by?: number | null;
 }
 
 // Floor PINs are managed by Admin AND Manager (PUT/DELETE /users/{id}/floor-pin, POST
@@ -177,6 +183,9 @@ export default function Users() {
   // The user whose export-authorization dialog is open (null = closed). Admin only, like every
   // other write here (PUT /users/{id}/export-authorization is require_role([ADMIN])).
   const [exportAuthUser, setExportAuthUser] = useState<UserData | null>(null);
+  // The user whose engineering-authorization dialog is open (null = closed). Admin only
+  // (PUT /users/{id}/engineering-authorization is require_role([ADMIN])).
+  const [engineeringAuthUser, setEngineeringAuthUser] = useState<UserData | null>(null);
   const [users, setUsers] = useState<UserData[]>([]);
   const floorPinUser = floorPinUserId == null ? null : (users.find((u) => u.id === floorPinUserId) ?? null);
   // Floor PINs locked after repeated wrong PINs, listed above the table. The `floor_pin.lockout`
@@ -320,6 +329,15 @@ export default function Users() {
         accessor: (u) => (u.export_authorized ? 'Authorized' : 'Not authorized'),
         render: (u) => (
           <ExportAuthorizationCell user={u} grantorName={grantorName} onManage={() => setExportAuthUser(u)} />
+        ),
+      });
+      cols.push({
+        key: 'engineering_authorized',
+        header: 'Engineering',
+        sortable: true,
+        accessor: (u) => (u.engineering_authorized ? 'Granted' : 'Not granted'),
+        render: (u) => (
+          <EngineeringAuthorizationCell user={u} grantorName={grantorName} onManage={() => setEngineeringAuthUser(u)} />
         ),
       });
     }
@@ -983,6 +1001,17 @@ export default function Users() {
                         />
                       ),
                     },
+                    {
+                      label: 'Engineering',
+                      fullWidth: true,
+                      value: (
+                        <EngineeringAuthorizationCell
+                          user={user}
+                          grantorName={grantorName}
+                          onManage={() => setEngineeringAuthUser(user)}
+                        />
+                      ),
+                    },
                   ]
                 : []),
             ]}
@@ -1055,6 +1084,15 @@ export default function Users() {
           user={exportAuthUser}
           grantorName={grantorName}
           onClose={() => setExportAuthUser(null)}
+          onChanged={loadUsers}
+        />
+      )}
+
+      {canManageUsers && (
+        <EngineeringAuthorizationDialog
+          user={engineeringAuthUser}
+          grantorName={grantorName}
+          onClose={() => setEngineeringAuthUser(null)}
           onChanged={loadUsers}
         />
       )}

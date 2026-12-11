@@ -1,4 +1,5 @@
 import type { ClockPrompt } from './laborAi';
+import type { FloorChangeFlag, OperationDocumentChanges } from './partChange';
 
 export interface User {
   id: number;
@@ -48,6 +49,25 @@ export interface User {
   export_authorized_at?: string | null;
   /** Id of the user who granted it; null when not authorized. */
   export_authorized_by?: number | null;
+  /**
+   * Engineering authorization: a per-user grant, on top of the role, to do engineering work —
+   * part revisions, ECO writes, document upload / new revision. It only ever adds; Admin and
+   * Manager already hold all of it. Set by an Admin with a reason
+   * (PUT /users/{id}/engineering-authorization); deactivation clears it. Optional because it
+   * rides UserResponse (and the login `Token.user`).
+   */
+  engineering_authorized?: boolean;
+  /** UTC ISO instant it was granted; null when not granted (a revoke clears it). */
+  engineering_authorized_at?: string | null;
+  /** Id of the user who granted it; null when not granted. */
+  engineering_authorized_by?: number | null;
+}
+
+/** Body of PUT /users/{id}/engineering-authorization (Admin only, never an API token). */
+export interface UserEngineeringAuthorizationRequest {
+  engineering_authorized: boolean;
+  /** Required. Recorded on the audit row. */
+  reason: string;
 }
 
 export type UserRole =
@@ -175,6 +195,8 @@ export interface Part {
   is_active: boolean;
   status: string;
   customer_name?: string;
+  /** Linked customer record (null/absent = unlinked; customer_name may still carry free text). */
+  customer_id?: number | null;
   customer_part_number?: string;
   drawing_number?: string;
   created_at: string;
@@ -223,6 +245,11 @@ export interface WorkOrder {
   customer_po?: string;
   /** Unit # this work order builds — null on the work orders that do not track one. */
   unit_number?: string | null;
+  /**
+   * Unverified engineering changes flagged on any of this work order's operations (Unit Change
+   * Log PR 5b), deduped by entry — the WO-page "Changed — verify" chip. Optional for deploy skew.
+   */
+  engineering_changes?: FloorChangeFlag[] | null;
   notes?: string;
   special_instructions?: string;
   estimated_hours: number;
@@ -553,6 +580,12 @@ export interface LaserNestInfo {
    * absent value as "A" (see `isRevisedNest`).
    */
   revision?: string;
+  /**
+   * The parts this nest cuts (PR 6): MATCHED lines only, controlled part number / name plus
+   * quantities. Absent on an older server, and withheld (absent or empty) when the viewer may
+   * not open the nest PDF.
+   */
+  parts?: import('./nestParts').LaserNestFloorPart[];
 }
 
 /**
@@ -789,6 +822,8 @@ export interface LaserNestPdfExtraction {
   confidence: LaserNestExtractionConfidence | null;
   source: 'ai' | 'filename';
   warning: string | null;
+  /** The new PDF's parts table, read deterministically (PR 6). Absent on an older server. */
+  parts_table?: import('./nestParts').NestPartsTablePreview | null;
 }
 
 /**
@@ -932,6 +967,11 @@ export interface LaserNestPreviewRow {
    * all rather than a machine opinion it never received.
    */
   sheet_suggestion?: SheetPartSuggestion | null;
+  /**
+   * The PDF's parts table, read from its text layer (never by AI), with the matcher's ADVISORY
+   * proposals (PR 6). Null for CNC-file rows and whenever the read was skipped.
+   */
+  parts_table?: import('./nestParts').NestPartsTablePreview | null;
 }
 
 /**
@@ -1002,6 +1042,12 @@ export interface WorkOrderDuplicateResult {
   work_order: WorkOrder;
   skipped_operations: WorkOrderDuplicateSkippedOperation[];
   skipped_material_allocations: WorkOrderDuplicateSkippedAllocation[];
+  /**
+   * Unit Change Log PR 7b (owner decision 2): the copy keeps the source's pinned BOM, and when a
+   * newer BOM revision of the part is active the server says so here. The new job is still a valid
+   * draft — render it as a `warning` toast, never an error. Null / absent when the pin is current.
+   */
+  bom_revision_warning?: string | null;
 }
 
 /**
@@ -1320,6 +1366,8 @@ export interface LaserNestPackagePreview {
   suggested_row_count?: number | null;
   shortlist_row_count?: number | null;
   short_stock_row_count?: number | null;
+  /** The parts-table quantity cross-check, package-wide (advisory amber chips; PR 6). */
+  parts_quantity_warnings?: string[] | null;
 }
 
 /**
@@ -1359,6 +1407,22 @@ export interface LaserNestImportRow {
    * 1.0 server-side). Meaningless without `material_part_id`.
    */
   qty_per_run?: number | null;
+  /** The unit (assembly part) the parts-table find numbers are read against. Omit = the server's job match. */
+  unit_part_id?: number | null;
+  /** The unit count the planner typed for the quantity cross-check (advisory). Omit = no check. */
+  units?: number | null;
+  /**
+   * The planner's decisions on the PDF's parts table. Omit to skip the parts table entirely (the
+   * pre-PR-6 import); present (even empty) and the server re-reads the table and stores every row.
+   */
+  parts?: import('./nestParts').LaserNestImportPartDecision[];
+  /**
+   * PR 6d: the token from `POST /laser-nests/parts/ai-read` for this row, when its PDF has no text
+   * layer. The server reads the rows from the token (verified against this exact upload and row), runs
+   * the same matcher and stores them as proposals (`match_source = 'ai'`); a `parts` decision may not
+   * confirm one (400). Omitted for a text-layer read (byte-identical import).
+   */
+  ai_read_token?: string;
 }
 
 /**
@@ -3066,6 +3130,13 @@ export interface ActiveJob extends KioskJobInstructions, OperationShortCountFiel
    * pre-137 payload still typechecks.
    */
   single_job_work_center?: boolean;
+  /** The work order's part (PR 5b) — null on a part-less laser work order. */
+  part_id?: number | null;
+  /**
+   * Unverified engineering changes on this job (PR 5b, D19): label + title only. Absent or empty
+   * renders nothing.
+   */
+  engineering_changes?: FloorChangeFlag[] | null;
 }
 
 /**
@@ -3147,6 +3218,11 @@ export interface OperationDocumentsResponse {
   /** LaserNest.material when a nest is present — the MATERIAL rail row. */
   material: string | null;
   critical_dims: OperationCriticalDim[];
+  /**
+   * Unverified engineering changes (PR 5b), split by the tab they belong on. Absent on an API
+   * that predates the field, which reads as "nothing flagged".
+   */
+  changes?: OperationDocumentChanges | null;
 }
 
 /**
@@ -3533,4 +3609,27 @@ export interface PartActivationResult {
   is_active: boolean;
   status: string;
   no_op: boolean;
+}
+
+/** One row of a part's append-only revision history (GET /parts/{id}/revisions, newest first). */
+export interface PartRevisionHistoryEntry {
+  id: number;
+  part_id: number;
+  revision: string;
+  previous_revision: string | null;
+  reason: string;
+  effective_at: string;
+  source_document_id?: number | null;
+  eco_id?: number | null;
+  created_by?: number | null;
+  created_by_name?: string | null;
+  created_at?: string;
+}
+
+/** Body of POST /parts/{id}/revision. `reason` is required (422 without it). */
+export interface PartRevisionBumpRequest {
+  new_revision: string;
+  reason: string;
+  source_document_id?: number;
+  eco_id?: number;
 }

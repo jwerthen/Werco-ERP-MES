@@ -4,7 +4,7 @@ import api from '../../services/api';
 import { Part, PartType } from '../../types';
 import { isMaterialSupplyPartType } from '../../utils/catalogGroups';
 import {
-  BOM, BOMItem, LineType, lineTypeColors, lineTypeLabels,
+  BOM, BOMItem, BOM_SOURCING_LABELS, LineType, lineTypeColors, lineTypeLabels,
 } from '../../types/engineering';
 import { useToast } from '../ui/Toast';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -13,6 +13,7 @@ import { FormField } from '../ui/FormField';
 import { Modal } from '../ui/Modal';
 import { BOMItemEditor } from './BOMItemEditor';
 import { BOMImportWizard } from './BOMImportWizard';
+import { BOMAttachFilesModal } from './BOMAttachFilesModal';
 import {
   PlusIcon,
   TrashIcon,
@@ -23,6 +24,7 @@ import {
   CheckCircleIcon,
   ArrowUturnLeftIcon,
   MagnifyingGlassIcon,
+  PaperClipIcon,
 } from '@heroicons/react/24/outline';
 
 type BatchPartRow = {
@@ -42,9 +44,32 @@ interface Props {
   part: Part;
   bom: BOM | null;
   onBOMChanged: () => Promise<void>;
+  /**
+   * `canUploadDocuments` (role, or the Engineering grant): shows "Attach files to BOM", on draft
+   * AND released BOMs. The server's upload gate stays the enforcement.
+   */
+  canUpload?: boolean;
+  /** Called after "Attach files to BOM" saved at least one file, so the page can re-read documents. */
+  onDocumentsUploaded?: () => void;
+  /**
+   * Unit Change Log PR 4c: "Record change" on each line of THIS part's BOM, released BOMs
+   * included. Pass it only when the user may record (`canRecordPartChange`: role or the
+   * Engineering grant); without it the column is not rendered at all. In the multi-level view
+   * only this BOM's own lines (`item.bom_id === bom.id`) carry it — a sub-assembly's lines are
+   * recorded from that sub-assembly's page, because the server requires the line to be on the
+   * unit's own BOM.
+   */
+  onRecordChange?: (item: BOMItem) => void;
 }
 
-export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
+export function PartBOMTab({
+  part,
+  bom,
+  onBOMChanged,
+  canUpload = false,
+  onDocumentsUploaded,
+  onRecordChange,
+}: Props) {
   const navigate = useNavigate();
   const { showToast } = useToast();
 
@@ -88,6 +113,7 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
 
   // Import state
   const [showImport, setShowImport] = useState(false);
+  const [showAttachFiles, setShowAttachFiles] = useState(false);
 
   // Confirm state
   const [confirmAction, setConfirmAction] = useState<{ title: string; message: string; action: () => void | Promise<void> } | null>(null);
@@ -97,6 +123,9 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
 
   // Create BOM state
   const [creating, setCreating] = useState(false);
+
+  // 7 columns at most (multi-level view), plus the change-log column when it is offered.
+  const placeholderColSpan = onRecordChange ? 8 : 7;
 
   useEffect(() => {
     if (viewMode !== 'exploded' || !bom) return;
@@ -454,6 +483,12 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
             </button>
           </div>
 
+          {canUpload && bom.items.length > 0 && (
+            <button onClick={() => setShowAttachFiles(true)} className="btn-secondary flex items-center gap-1 text-sm">
+              <PaperClipIcon className="h-4 w-4" />
+              Attach files to BOM
+            </button>
+          )}
           {bom.status === 'draft' && (
             <>
               <button onClick={() => setShowAddItem(true)} className="btn-secondary flex items-center gap-1 text-sm">
@@ -486,7 +521,7 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
         </div>
       </div>
 
-      {/* Items Table */}
+      {/* Items Table — the placeholder rows span every column, the change-log one included. */}
       <div className="card overflow-hidden p-0">
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-700">
@@ -502,6 +537,7 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
                 {viewMode === 'single' && bom.status === 'draft' && (
                   <th className="px-3 py-2 w-16" aria-label="Actions" />
                 )}
+                {onRecordChange && <th className="px-3 py-2 w-28" aria-label="Change log" />}
               </tr>
             </thead>
             <tbody className="bg-fd-panel divide-y divide-slate-700">
@@ -512,6 +548,7 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
                       key={item.id}
                       item={item}
                       isDraft={bom.status === 'draft'}
+                      onRecordChange={onRecordChange}
                       onDelete={handleDeleteItem}
                       onEdit={setEditingItem}
                       onNavigate={(partId) => navigate(`/parts/${partId}?tab=bom`)}
@@ -519,13 +556,13 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">
+                    <td colSpan={placeholderColSpan} className="py-12 text-center text-slate-400">
                       No items yet. Add components to build up this BOM.
                     </td>
                   </tr>
                 )
               ) : (
-                explodeLoading ? <tr><td colSpan={7}><p role="status">Loading multi-level BOM…</p></td></tr> : explodeError ? <tr><td colSpan={7}><p role="alert">Could not load the multi-level BOM.</p><button className="btn-secondary" onClick={() => setExplodeRetry(n => n + 1)}>Retry multi-level BOM</button></td></tr> : explodedView.length > 0 ? (
+                explodeLoading ? <tr><td colSpan={placeholderColSpan}><p role="status">Loading multi-level BOM…</p></td></tr> : explodeError ? <tr><td colSpan={placeholderColSpan}><p role="alert">Could not load the multi-level BOM.</p><button className="btn-secondary" onClick={() => setExplodeRetry(n => n + 1)}>Retry multi-level BOM</button></td></tr> : explodedView.length > 0 ? (
                   explodedView.map(item => (
                     <ExplodedRow
                       key={`${item.id}-${item.level}`}
@@ -533,11 +570,13 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
                       depth={0}
                       expandedItems={expandedItems}
                       onToggle={toggleExpanded}
+                      ownBomId={bom.id}
+                      onRecordChange={onRecordChange}
                     />
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">
+                    <td colSpan={placeholderColSpan} className="py-12 text-center text-slate-400">
                       No items to display.
                     </td>
                   </tr>
@@ -977,6 +1016,18 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
         />
       )}
 
+      {showAttachFiles && (
+        <BOMAttachFilesModal
+          bom={bom}
+          onClose={uploaded => {
+            setShowAttachFiles(false);
+            if (uploaded) {
+              onDocumentsUploaded?.();
+              void onBOMChanged();
+            }
+          }}
+        />
+      )}
       {editingItem && <BOMItemEditor item={editingItem} onClose={() => setEditingItem(null)} onSaved={onBOMChanged} />}
       {/* Confirm Dialog */}
       <ConfirmDialog
@@ -1005,9 +1056,47 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
 
 // ── Row Components ─────────────────────────────────────────────────────────
 
-function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate }: {
+/** Compact sourcing / splice markers. In-house (the default) renders nothing to keep rows dense. */
+function SourcingTags({ item }: { item: BOMItem }) {
+  const sourcing = item.sourcing && item.sourcing !== 'in_house' ? item.sourcing : null;
+  if (!sourcing && !item.splice_group) return null;
+  return (
+    <span className="ml-1 inline-flex flex-wrap gap-1 align-middle">
+      {sourcing && (
+        <span className="inline-flex rounded-sm border border-fd-line px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-300">
+          {BOM_SOURCING_LABELS[sourcing]}
+        </span>
+      )}
+      {item.splice_group && (
+        <span className="inline-flex rounded-sm border border-fd-line px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400" title={`Splice piece of find # ${item.splice_group}`}>
+          Splice {item.splice_group}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The per-line "Record change" cell. Its own column, so it shows on a released BOM too. */
+function RecordChangeCell({ item, onRecordChange }: { item: BOMItem; onRecordChange: (item: BOMItem) => void }) {
+  const label = item.find_number || String(item.item_number);
+  return (
+    <td className="px-3 py-2 text-right whitespace-nowrap">
+      <button
+        type="button"
+        className="text-xs font-medium text-blue-300 hover:text-blue-200 hover:underline"
+        aria-label={`Record change for item ${label}`}
+        onClick={() => onRecordChange(item)}
+      >
+        Record change
+      </button>
+    </td>
+  );
+}
+
+function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordChange }: {
   item: BOMItem;
   isDraft: boolean;
+  onRecordChange?: (item: BOMItem) => void;
   onDelete: (id: number) => void;
   onEdit: (item: BOMItem) => void;
   onNavigate: (partId: number) => void;
@@ -1037,6 +1126,7 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate }: {
         <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
           {lineTypeLabels[item.line_type || 'component']}
         </span>
+        <SourcingTags item={item} />
       </td>
       <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
       <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
@@ -1048,15 +1138,19 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate }: {
           </button>
         </td>
       )}
+      {onRecordChange && <RecordChangeCell item={item} onRecordChange={onRecordChange} />}
     </tr>
   );
 }
 
-function ExplodedRow({ item, depth, expandedItems, onToggle }: {
+function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordChange }: {
   item: BOMItem;
   depth: number;
   expandedItems: Set<number>;
   onToggle: (id: number) => void;
+  /** The BOM on screen: only its own lines get "Record change"; a sub-assembly's lines do not. */
+  ownBomId: number;
+  onRecordChange?: (item: BOMItem) => void;
 }) {
   const hasChildren = item.children && item.children.length > 0;
   const isExpanded = expandedItems.has(item.id);
@@ -1086,10 +1180,19 @@ function ExplodedRow({ item, depth, expandedItems, onToggle }: {
           <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>
             {lineTypeLabels[item.line_type || 'component']}
           </span>
+          <SourcingTags item={item} />
         </td>
         <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
         <td className="px-3 py-2 text-right text-sm">{item.extended_quantity?.toFixed(3) || item.quantity}</td>
         <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
+        {onRecordChange &&
+          (item.bom_id === ownBomId ? (
+            <RecordChangeCell item={item} onRecordChange={onRecordChange} />
+          ) : (
+            <td className="px-3 py-2">
+              <span className="sr-only">Record changes to this line from its sub-assembly</span>
+            </td>
+          ))}
       </tr>
       {hasChildren && isExpanded && item.children!.map(child => (
         <ExplodedRow
@@ -1098,6 +1201,8 @@ function ExplodedRow({ item, depth, expandedItems, onToggle }: {
           depth={depth + 1}
           expandedItems={expandedItems}
           onToggle={onToggle}
+          ownBomId={ownBomId}
+          onRecordChange={onRecordChange}
         />
       ))}
     </>

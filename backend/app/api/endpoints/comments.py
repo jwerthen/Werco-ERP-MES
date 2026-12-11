@@ -1,4 +1,4 @@
-"""Comments with @mentions, and watchers, on records (v1: work orders only).
+"""Comments with @mentions, and watchers, on records (work orders and part change-log entries).
 
 Thin: validate, call ``app/services/comment_service.py``, commit once, return a schema. The
 service owns the record-type registry, tenancy, the mention re-checks, auto-watch, audit and the
@@ -47,18 +47,20 @@ def comment_writer(current_user: User = Depends(get_current_user)) -> User:
 
 @router.get("/comments", response_model=List[CommentResponse])
 def list_record_comments(
-    entity_type: str = Query(..., min_length=1, max_length=ENTITY_TYPE_MAX_LENGTH, description="work_order"),
-    entity_id: int = Query(..., gt=0, description="The record's id (the work order id)."),
+    entity_type: str = Query(
+        ..., min_length=1, max_length=ENTITY_TYPE_MAX_LENGTH, description="work_order or part_change_entry"
+    ),
+    entity_id: int = Query(..., gt=0, description="The record's id (a work order or change-log entry id)."),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
     """List the comments on a record, oldest first (the newest 500).
 
-    Only ``entity_type=work_order`` is enabled. Each comment carries its author and the people it
+    ``entity_type`` is ``work_order`` or ``part_change_entry``. Each comment carries its author and the people it
     @mentions as ``{id, display_name}``, its timestamps, and whether the caller may edit it (the
     author only) or delete it (the author, an Admin or a Manager). Deleted comments are not
-    listed. 404 when the work order does not exist in the active company or is deleted.
+    listed. 404 when the record does not exist in the active company or is deleted (an entry: its part).
     """
     return comment_service.list_comments(
         db, company_id=company_id, actor=current_user, entity_type=entity_type, entity_id=entity_id
@@ -73,9 +75,9 @@ def create_record_comment(
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
-    """Post a comment on a record (v1: a work order), optionally @mentioning people by user id.
+    """Post a comment on a record (a work order or a change-log entry), optionally @mentioning people by user id.
 
-    Anyone who can read the work order may comment. Each mentioned id must be an active person
+    Anyone who can read the record may comment. Each mentioned id must be an active person
     of the company who can read it (422 naming the refused ids). The author (when a member of the
     company, not a Platform Admin viewing it) and every mentioned person start watching the record.
     Mentioned people get a ``comment.mention`` notification and
@@ -142,17 +144,19 @@ def delete_record_comment(
 
 @router.get("/watchers", response_model=WatchStateResponse)
 def get_record_watch_state(
-    entity_type: str = Query(..., min_length=1, max_length=ENTITY_TYPE_MAX_LENGTH, description="work_order"),
-    entity_id: int = Query(..., gt=0, description="The record's id (the work order id)."),
+    entity_type: str = Query(
+        ..., min_length=1, max_length=ENTITY_TYPE_MAX_LENGTH, description="work_order or part_change_entry"
+    ),
+    entity_id: int = Query(..., gt=0, description="The record's id (a work order or change-log entry id)."),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """Whether the caller watches a record (v1: a work order), and how many active people do.
+    """Whether the caller watches a record (a work order or a change-log entry), and how many active people do.
 
     Watchers are notified of new comments on the record. Only members of the company are, so a
     caller viewing another company (a Platform Admin) is always ``watching: false``. 404 when the
-    work order does not exist in the active company or is deleted.
+    record does not exist in the active company or is deleted.
     """
     return comment_service.watch_state(
         db, company_id=company_id, actor=current_user, entity_type=entity_type, entity_id=entity_id

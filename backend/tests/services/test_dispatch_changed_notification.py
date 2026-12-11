@@ -116,8 +116,9 @@ def test_catalog_entry_matches_the_owner_decision():
 
 
 def test_work_center_code_is_the_last_identifier_key():
-    """Appended LAST so no existing event's title can change (NOTIFICATIONS.md 11.1)."""
-    assert _IDENTIFIER_KEYS[-1] == "work_center_code"
+    """Appended LAST so no existing event's title can change (NOTIFICATIONS.md 11.1). Only the part change
+    log's entry label (PR 5c) has been appended after it since, by the same rule."""
+    assert _IDENTIFIER_KEYS[-2:] == ("work_center_code", "change_entry_label")
     assert _IDENTIFIER_KEYS.index("work_center_code") > _IDENTIFIER_KEYS.index("work_order_number")
 
 

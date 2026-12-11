@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, renderWithRouter, screen, waitFor } from '../../test-utils';
 import api from '../../services/api';
 import { ToastProvider } from '../ui';
+import type { ImportPreview } from '../../types/engineering';
 import { BOMImportWizard } from './BOMImportWizard';
 
 jest.mock('../../services/api', () => ({
@@ -15,7 +16,7 @@ jest.mock('../../services/api', () => ({
 
 const mockedApi = api as jest.Mocked<typeof api>;
 
-const previewResponse = {
+const previewResponse: ImportPreview = {
   document_type: 'bom',
   assembly: {
     part_number: '818-3928-638',

@@ -4,12 +4,15 @@ from typing import List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func
+from sqlalchemy import and_, cast, func, literal, or_
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.api.audit_guard import required_audit
-from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
+from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role_or_engineering
 from app.db.database import get_db
+from app.db.tenant_filter import tenant_query
 from app.models.engineering_change import (
     ECOApproval,
     ECOImplementationTask,
@@ -18,12 +21,29 @@ from app.models.engineering_change import (
     ECOType,
     EngineeringChangeOrder,
 )
+from app.models.part import Part
 from app.models.user import User, UserRole
 from app.schemas.base import UTCModel
 from app.services.audit_service import AuditService
 from app.services.document_access import visible_document_ids, visible_documents_clause
+from app.services.engineering_access import passes_only_by_grant
 
 router = APIRouter()
+
+# Every ECO write: Admin / Manager by role, or any role holding the Engineering grant (migration 140).
+ECO_WRITE_ROLES = [UserRole.ADMIN, UserRole.MANAGER]
+# Limits the grant carries that the role path does not (independent review, AS9100D 8.3.6 / 8.5.6).
+ECO_SELF_APPROVAL_DETAIL = (
+    "You requested this ECO. Engineering authorization does not let you approve your own change; "
+    "an independent approver must approve it."
+)
+ECO_SELF_APPROVER_DETAIL = (
+    "Engineering authorization does not let you name the ECO's requester as its approver; "
+    "choose an independent approver."
+)
+ECO_GRANT_REJECT_DETAIL = (
+    "Engineering authorization lets you reject an ECO only while you hold a pending approval on it."
+)
 
 ECO_UPDATE_AUDIT_UNAVAILABLE_DETAIL = (
     "The audit record for this engineering change edit could not be saved; nothing was changed. Retry."
@@ -197,12 +217,22 @@ class DashboardResponse(BaseModel):
 # ============== Helper Functions ==============
 
 
-def generate_eco_number(db: Session) -> str:
+def generate_eco_number(db: Session, company_id: int) -> str:
+    """Next ``ECO-YYYYMMDD-NNN`` for THIS company.
+
+    Scoped to ``company_id`` (invariant 1). Migration 139 made ``eco_number`` unique per
+    company (``uq_engineering_change_orders_company_eco_number``) rather than globally, so the
+    sequence is per company too: an unscoped probe read another tenant's numbers, and would
+    both disclose their daily ECO volume and skip numbers this company never used.
+    """
     today = datetime.now().strftime("%Y%m%d")
     prefix = f"ECO-{today}-"
     last = (
         db.query(EngineeringChangeOrder)
-        .filter(EngineeringChangeOrder.eco_number.like(f"{prefix}%"))
+        .filter(
+            EngineeringChangeOrder.company_id == company_id,
+            EngineeringChangeOrder.eco_number.like(f"{prefix}%"),
+        )
         .order_by(EngineeringChangeOrder.eco_number.desc())
         .first()
     )
@@ -432,11 +462,20 @@ def list_ecos(
     eco_type: Optional[ECOType] = None,
     priority: Optional[ECOPriority] = None,
     search: Optional[str] = None,
+    part_id: Optional[int] = Query(
+        None, description="Only ECOs whose affected parts include this part (a part in the active company, else 404)"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """List all ECOs with optional filters"""
+    """List the active company's engineering change orders, newest first, with optional filters.
+
+    Filters: status, type, priority, a free-text search over ECO number and title, and
+    ``part_id`` -- only ECOs that list that part among their affected parts (exact id match). A
+    ``part_id`` that is not a part in the active company is 404; a deleted part is accepted, so
+    the ECOs that changed it stay findable.
+    """
     query = (
         db.query(EngineeringChangeOrder)
         .filter(EngineeringChangeOrder.company_id == company_id)
@@ -460,8 +499,66 @@ def list_ecos(
         query = query.filter(
             (EngineeringChangeOrder.eco_number.ilike(search_term)) | (EngineeringChangeOrder.title.ilike(search_term))
         )
+    if part_id is not None:
+        # Resolved tenant-scoped first: a foreign part id is a flat 404, never an empty list.
+        if not tenant_query(db, Part, company_id).filter(Part.id == part_id).first():
+            raise HTTPException(status_code=404, detail="Part not found")
+        query = query.filter(_eco_affects_part_clause(db, company_id, part_id))
 
     return query.order_by(EngineeringChangeOrder.created_at.desc()).offset(skip).limit(limit).all()
+
+
+def _eco_affects_part_clause(db: Session, company_id: int, part_id: int) -> ColumnElement[bool]:
+    """SQL: the ECO's ``affected_parts`` JSON list contains ``part_id`` -- an exact id match.
+
+    ``affected_parts`` is a JSON list in a ``Text`` column, written only by ``json.dumps`` of a
+    validated ``List[int]``. Never a ``LIKE '%12%'``, which would also match 112 or 1200.
+
+    Postgres tests containment on the parsed value (``CAST(... AS jsonb) @> '[id]'``). Every
+    other dialect (SQLite in the test suite) parses the active company's lists in Python and
+    filters by the matching ids, so paging still happens in SQL; ECO volume is small.
+    """
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stored = cast(EngineeringChangeOrder.affected_parts, JSONB)
+        # The string form too, so both dialects match exactly the same rows (``_parsed_part_ids``).
+        return or_(
+            stored.op("@>")(cast(literal(json.dumps([part_id])), JSONB)),
+            stored.op("@>")(cast(literal(json.dumps([str(part_id)])), JSONB)),
+        )
+
+    matching: List[int] = []
+    candidates = (
+        db.query(EngineeringChangeOrder.id, EngineeringChangeOrder.affected_parts)
+        .filter(
+            EngineeringChangeOrder.company_id == company_id,
+            EngineeringChangeOrder.affected_parts.isnot(None),
+        )
+        .all()
+    )
+    for eco_id, raw in candidates:
+        if part_id in _parsed_part_ids(raw):
+            matching.append(eco_id)
+    return EngineeringChangeOrder.id.in_(matching)
+
+
+def _parsed_part_ids(raw: Optional[str]) -> Set[int]:
+    """The integer part ids a stored ``affected_parts`` JSON list names; empty when unreadable."""
+    try:
+        values = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(values, list):
+        return set()
+    ids: Set[int] = set()
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            ids.add(value)
+        elif isinstance(value, str) and value.isdigit() and value == str(int(value)):
+            ids.add(int(value))
+    return ids
 
 
 @router.get("/eco/{eco_id}", response_model=ECOResponse)
@@ -479,7 +576,7 @@ def get_eco(
 def create_eco(
     eco_in: ECOCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -491,7 +588,7 @@ def create_eco(
     data = eco_in.model_dump(exclude={"affected_parts", "affected_work_orders", "affected_documents"})
 
     eco = EngineeringChangeOrder(
-        eco_number=generate_eco_number(db),
+        eco_number=generate_eco_number(db, company_id),
         **data,
         requested_by=current_user.id,
         affected_parts=json.dumps(eco_in.affected_parts) if eco_in.affected_parts else None,
@@ -514,7 +611,7 @@ def update_eco(
     eco_id: int,
     eco_in: ECOUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -581,7 +678,7 @@ def update_eco(
 def submit_eco(
     eco_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -611,7 +708,7 @@ def approve_eco(
     eco_id: int,
     decision: ApprovalDecision,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -620,6 +717,9 @@ def approve_eco(
 
     if eco.status not in [ECOStatus.SUBMITTED, ECOStatus.UNDER_REVIEW]:
         raise HTTPException(status_code=400, detail="ECO is not pending approval")
+    # Independent review: a caller who passes only by the Engineering grant never approves their own ECO.
+    if passes_only_by_grant(current_user, ECO_WRITE_ROLES) and eco.requested_by == current_user.id:
+        raise HTTPException(status_code=403, detail=ECO_SELF_APPROVAL_DETAIL)
 
     old_status = eco.status.value if eco.status else None
 
@@ -681,7 +781,7 @@ def reject_eco(
     eco_id: int,
     decision: ApprovalDecision,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -690,6 +790,20 @@ def reject_eco(
 
     if eco.status in [ECOStatus.COMPLETED, ECOStatus.CANCELLED]:
         raise HTTPException(status_code=400, detail="Cannot reject a completed or cancelled ECO")
+    # A caller who passes only by the Engineering grant rejects only as a named, still-pending approver.
+    if passes_only_by_grant(current_user, ECO_WRITE_ROLES):
+        holds_pending_approval = (
+            db.query(ECOApproval.id)
+            .filter(
+                ECOApproval.eco_id == eco_id,
+                ECOApproval.company_id == company_id,
+                ECOApproval.approver_id == current_user.id,
+                ECOApproval.status == "pending",
+            )
+            .first()
+        )
+        if holds_pending_approval is None:
+            raise HTTPException(status_code=403, detail=ECO_GRANT_REJECT_DETAIL)
 
     old_status = eco.status.value if eco.status else None
     eco.status = ECOStatus.REJECTED
@@ -722,7 +836,7 @@ def reject_eco(
 def start_implementation(
     eco_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -750,7 +864,7 @@ def start_implementation(
 def complete_eco(
     eco_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -808,12 +922,16 @@ def add_approval(
     eco_id: int,
     approval_in: ApprovalCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
     """Add an approval requirement to an ECO"""
-    get_eco_or_404(db, eco_id, company_id)
+    eco = get_eco_or_404(db, eco_id, company_id)
+    # Independent review: a caller who passes only by the Engineering grant never names the ECO's
+    # own requester as an approver (refused before any write).
+    if passes_only_by_grant(current_user, ECO_WRITE_ROLES) and approval_in.approver_id == eco.requested_by:
+        raise HTTPException(status_code=403, detail=ECO_SELF_APPROVER_DETAIL)
 
     # Check that the approver user exists WITHIN the active company (G4-Fix1: an
     # unscoped lookup let another tenant's user be attached as an approver).
@@ -849,7 +967,7 @@ def add_task(
     eco_id: int,
     task_in: TaskCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
@@ -896,7 +1014,7 @@ def update_task(
     task_id: int,
     task_in: TaskUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    current_user: User = Depends(require_role_or_engineering(ECO_WRITE_ROLES)),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):

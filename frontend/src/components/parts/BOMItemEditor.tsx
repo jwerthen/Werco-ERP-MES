@@ -3,6 +3,7 @@ import api from '../../services/api';
 import useUnsavedChanges from '../../hooks/useUnsavedChanges';
 import { FormField, Modal } from '../ui';
 import { useToast } from '../ui/Toast';
+import { BOM_SOURCING_LABELS, BOMSourcing } from '../../types/engineering';
 
 export interface EditableBOMItem {
   id: number;
@@ -11,6 +12,8 @@ export interface EditableBOMItem {
   scrap_factor?: number;
   is_optional?: boolean;
   find_number?: string;
+  sourcing?: BOMSourcing;
+  splice_group?: string | null;
   notes?: string;
   torque_spec?: string;
   installation_notes?: string;
@@ -28,6 +31,7 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
     quantity: String(item.quantity), line_type: item.line_type || 'component',
     scrap_factor: String(item.scrap_factor || 0), is_optional: !!item.is_optional,
     find_number: item.find_number || '', notes: item.notes || '',
+    sourcing: (item.sourcing || 'in_house') as BOMSourcing, splice_group: item.splice_group || '',
     torque_spec: item.torque_spec || '', installation_notes: item.installation_notes || '',
   });
   const initialForm = useRef(JSON.stringify(form));
@@ -49,7 +53,11 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
     setPending(true);
     setError('');
     try {
-      const saved = await api.updateBOMItem(item.id, { ...form, quantity, scrap_factor: scrap });
+      // A blank splice group clears it (null), never an empty-string group the server would refuse.
+      const spliceGroup = form.splice_group.trim();
+      const saved = await api.updateBOMItem(item.id, {
+        ...form, quantity, scrap_factor: scrap, splice_group: spliceGroup ? spliceGroup : null,
+      });
       markSaved();
       if (saved.backflush_armed_warning) showToast('warning', saved.backflush_armed_warning);
       showToast('success', `Updated ${item.component_part?.part_number || 'BOM component'}`);
@@ -72,6 +80,8 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
         <FormField label="Category">{field => <select {...field} className="input" value={form.line_type} onChange={e => setForm({ ...form, line_type: e.target.value })}>{['component','hardware','consumable','reference'].map(value => <option key={value} value={value}>{value}</option>)}</select>}</FormField>
         <FormField label="Scrap factor" help="Fraction from 0 to 1; 0.05 means 5%.">{field => <input {...field} className="input" type="number" min="0" max="1" step="any" value={form.scrap_factor} onChange={e => setForm({ ...form, scrap_factor: e.target.value })} />}</FormField>
         <FormField label="Find number">{field => <input {...field} className="input" value={form.find_number} onChange={e => setForm({ ...form, find_number: e.target.value })} />}</FormField>
+        <FormField label="Sourcing" help="Outsourced = bought finished (buy lines only). Customer-supplied must match the part's customer-supplied flag.">{field => <select {...field} className="input" value={form.sourcing} onChange={e => setForm({ ...form, sourcing: e.target.value as BOMSourcing })}>{(Object.keys(BOM_SOURCING_LABELS) as BOMSourcing[]).map(value => <option key={value} value={value}>{BOM_SOURCING_LABELS[value]}</option>)}</select>}</FormField>
+        <FormField label="Splice group" help="Parent find # this piece belongs to (27 for find # 27-1). Leave blank if not a splice piece.">{field => <input {...field} className="input" maxLength={20} value={form.splice_group} onChange={e => setForm({ ...form, splice_group: e.target.value })} />}</FormField>
       </div>
       <label className="flex gap-2"><input type="checkbox" checked={form.is_optional} onChange={e => setForm({ ...form, is_optional: e.target.checked })} />Optional component</label>
       {(['notes','torque_spec','installation_notes'] as const).map(key => <FormField key={key} label={{ notes: 'Notes', torque_spec: 'Torque specification', installation_notes: 'Installation instructions' }[key]}>{field => <textarea {...field} className="input" rows={2} value={form[key]} onChange={e => setForm({ ...form, [key]: e.target.value })} />}</FormField>)}

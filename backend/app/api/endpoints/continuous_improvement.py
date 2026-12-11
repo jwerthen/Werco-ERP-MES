@@ -29,6 +29,8 @@ from app.schemas.continuous_improvement import (
 from app.services.audit_service import AuditService, AuditWriteError
 
 router = APIRouter()
+# Deliberately role-only for now (no Engineering grant, migration 140): suggestion review is Unit Change Log PR 5,
+# which will need the grant in this list and in the SQL filters that read it.
 MANAGEMENT_ROLES = (UserRole.ADMIN, UserRole.MANAGER, UserRole.PLATFORM_ADMIN)
 manager = require_role([UserRole.ADMIN, UserRole.MANAGER])
 CATEGORIES = (

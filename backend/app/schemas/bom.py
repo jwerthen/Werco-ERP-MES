@@ -4,7 +4,7 @@ from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.time_utils import ensure_utc
-from app.models.bom import BOMItemType, BOMLineType
+from app.models.bom import BOMItemType, BOMLineType, BOMSourcing
 from app.schemas.base import UTCModel
 
 
@@ -45,6 +45,14 @@ class BOMItemBase(UTCModel):
     is_optional: bool = False
     is_alternate: bool = False
     alternate_group: Optional[str] = None
+    # Migration 139. UNSET on input, like ``unit_of_measure``: an omitted sourcing resolves
+    # from the component part on the write path (``services/bom_line_sourcing``:
+    # ``customer_supplied`` when the part is flagged so, else ``in_house``); a stated value is
+    # validated there, never rewritten. ``BOMItemResponse`` re-tightens it on the way out.
+    sourcing: Optional[BOMSourcing] = None
+    # Display grouping for splice pieces on a flat BOM: the parent find # (``'27'`` for
+    # ``27-1``). When set it must equal ``find_number`` up to its first ``-`` (422).
+    splice_group: Optional[str] = Field(default=None, max_length=20)
 
     class Config:
         use_enum_values = True
@@ -72,6 +80,10 @@ class BOMItemUpdate(BaseModel):
     is_optional: Optional[bool] = None
     is_alternate: Optional[bool] = None
     alternate_group: Optional[str] = None
+    # Explicit ``null`` is refused for ``sourcing`` on the write path (the column is NOT NULL);
+    # an explicit ``null`` / blank ``splice_group`` clears it.
+    sourcing: Optional[BOMSourcing] = None
+    splice_group: Optional[str] = Field(default=None, max_length=20)
 
 
 class ComponentPartInfo(BaseModel):
@@ -83,6 +95,9 @@ class ComponentPartInfo(BaseModel):
     revision: str
     part_type: str
     has_bom: bool = False
+    # The component's drawing number (``parts.drawing_number``), when it has one. The bulk
+    # "Attach files to BOM" matcher compares it to whole file-name tokens.
+    drawing_number: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -98,6 +113,9 @@ class BOMItemResponse(BOMItemBase):
     # render a UOM column should not have to handle a null that the write paths cannot
     # produce.
     unit_of_measure: str = "each"
+    # Re-tightened like ``unit_of_measure``: a stored row always has one (NOT NULL, server
+    # default ``in_house``), so a response never carries a null.
+    sourcing: str = BOMSourcing.IN_HOUSE.value
     component_part: Optional[ComponentPartInfo] = None
     # Set only on the three BOM-LINE WRITE responses (add / update / delete), and only when
     # the edited BOM helps state demand for a part armed via ``Part.backflush_components``.
@@ -256,6 +274,8 @@ class BOMFlatItem(BaseModel):
     has_children: bool
     torque_spec: Optional[str] = None
     installation_notes: Optional[str] = None
+    sourcing: str = BOMSourcing.IN_HOUSE.value
+    splice_group: Optional[str] = None
 
 
 class BOMFlattened(BaseModel):
@@ -318,6 +338,88 @@ class BOMUomMismatchReport(UTCModel):
     returned: int
     truncated: bool = False
     items: List[BOMLineUomMismatch] = Field(default_factory=list)
+
+
+class BOMCompareSide(UTCModel):
+    """One of the two BOMs a compare reads (``GET /bom/compare``)."""
+
+    bom_id: int
+    revision: Optional[str] = None
+    status: Optional[str] = None
+    is_active: bool = False
+    line_count: int = 0
+
+
+class BOMCompareLine(UTCModel):
+    """One BOM line as the compare shows it. The component is resolved tenant-scoped."""
+
+    bom_item_id: int
+    item_number: Optional[int] = None
+    find_number: Optional[str] = None
+    component_part_id: int
+    component_part_number: Optional[str] = None
+    component_revision: Optional[str] = None
+    component_name: Optional[str] = None
+    quantity: float
+    unit_of_measure: Optional[str] = None
+    item_type: Optional[str] = None
+    line_type: Optional[str] = None
+    sourcing: Optional[str] = None
+    splice_group: Optional[str] = None
+    reference_designator: Optional[str] = None
+    is_optional: bool = False
+
+
+class BOMCompareRow(UTCModel):
+    """A line paired across the two BOMs, or present on one side only.
+
+    ``status`` is ``added`` (``to`` only), ``removed`` (``from`` only), ``changed`` or
+    ``unchanged``. ``match_basis`` says which key paired it: ``find_number``, ``item_number``
+    (the find # was blank on both sides), or either of those ``+component`` when the key alone
+    repeated and the component told the lines apart. ``changed_fields`` names every compared field
+    that differs (``component``, ``quantity``, ``unit_of_measure``, ``sourcing``, ``splice_group``,
+    ``item_type``, ``line_type``, ``reference_designator``, ``is_optional``).
+    """
+
+    key: str
+    match_basis: str
+    status: str
+    from_line: Optional[BOMCompareLine] = None
+    to_line: Optional[BOMCompareLine] = None
+    changed_fields: List[str] = Field(default_factory=list)
+
+
+class BOMCompareUnmatched(UTCModel):
+    """Lines the compare would not pair: their key repeats and the component does not settle it.
+
+    Shown side by side for a person to read, never paired, added or removed silently.
+    """
+
+    key: str
+    reason: str
+    from_lines: List[BOMCompareLine] = Field(default_factory=list)
+    to_lines: List[BOMCompareLine] = Field(default_factory=list)
+
+
+class BOMCompareSummary(UTCModel):
+    added: int = 0
+    removed: int = 0
+    changed: int = 0
+    unchanged: int = 0
+    unmatched_from: int = 0
+    unmatched_to: int = 0
+
+
+class BOMCompareResponse(UTCModel):
+    """``GET /bom/compare``: two BOMs of ONE part, line by line. A pure read."""
+
+    part_id: int
+    part_number: Optional[str] = None
+    from_bom: BOMCompareSide
+    to_bom: BOMCompareSide
+    summary: BOMCompareSummary
+    rows: List[BOMCompareRow] = Field(default_factory=list)
+    unmatched: List[BOMCompareUnmatched] = Field(default_factory=list)
 
 
 # Required for self-referencing model

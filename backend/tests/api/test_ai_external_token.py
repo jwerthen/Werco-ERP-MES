@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import gzip
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import pytest
@@ -1199,6 +1199,52 @@ class TestNarrowedTokenReadsWriteNothing:
         assert enqueued == []
 
 
+class TestEngineeringChangeFlags:
+    """Unit Change Log PR 5b: ``GET /work-orders/{id}`` carries ``engineering_changes`` -- each a
+    change-log ``title``. A change recorded on a CONTROLLED parent assembly flags the job that builds
+    its (clear) component, and that job's own links all clear, so the redactor alone could not see the
+    controlled link. The flags are therefore never computed for an AI-external token."""
+
+    def test_a_controlled_assemblys_change_on_a_clear_component_job_is_withheld(
+        self, client: TestClient, db_session: Session, world: World, viewer: User, ai_token
+    ):
+        from app.models.part_change import KIND_ENGINEERING_CHANGE, PartChangeEntry
+
+        entry = PartChangeEntry(
+            company_id=world.company_id,
+            part_id=world.itar_part.id,
+            part_revision="A",
+            kind=KIND_ENGINEERING_CHANGE,
+            status="recorded",
+            title=f"{CANARY} assembly change title",
+            description=f"{CANARY} assembly change description",
+            component_part_id=world.clear_part.id,
+            find_number="7-2",
+            scope="all_units",
+            legacy_initials="xyz",
+            occurred_on=date(2026, 12, 10),
+            source="app",
+        )
+        db_session.add(entry)
+        db_session.commit()
+
+        person = client.get(f"{API}/work-orders/{world.clear_wo.id}", headers=user_headers(viewer))
+        assert person.status_code == 200
+        flags = person.json()["engineering_changes"]
+        assert [flag["entry_id"] for flag in flags] == [entry.id], "vacuous: the change does not flag the job"
+        assert CANARY in flags[0]["title"] and flags[0]["part_id"] == world.itar_part.id
+
+        _id, token = ai_token
+        redacted = client.get(f"{API}/work-orders/{world.clear_wo.id}", headers=bearer(token))
+        assert redacted.status_code == 200
+        assert redacted.json()["engineering_changes"] is None
+        assert not contains_canary(redacted.content)
+        by_number = client.get(f"{API}/work-orders/by-number/{world.clear_wo.work_order_number}", headers=bearer(token))
+        assert by_number.status_code == 200
+        assert by_number.json()["engineering_changes"] is None
+        assert not contains_canary(by_number.content)
+
+
 class TestProductionCalendar:
     """The plugin reads the production calendar (P1.2) to bucket its own figures by the shop's
     production day and shift. Both reads are reference data with no customer linkage -- served
@@ -1624,8 +1670,13 @@ class TestConditionalRequests:
 # filters (free text, or an exact customer name) over a field the redaction hides. Every
 # declared parameter must be here or in AI_EXTERNAL_QUERY_PARAMS -- the guard below.
 REFUSED_QUERY_PARAMS: Dict[str, frozenset] = {
-    "/parts/": frozenset({"search"}),
-    "/work-orders/": frozenset({"search"}),
+    # ``customer_id`` (migration 139): which parts a customer RECORD owns is the customer link the
+    # redaction withholds for a controlled customer, so filtering on it is an oracle. Refused.
+    "/parts/": frozenset({"search", "customer_id"}),
+    # ``part_id`` / ``all_statuses`` (PR 3a, the Part workspace's Work Orders section) are left
+    # unclassified-as-allowed on purpose: fail closed until someone decides an AI connector needs
+    # them. ``status=`` already reaches history, and part linkage is not this PR's call to open.
+    "/work-orders/": frozenset({"search", "part_id", "all_statuses"}),
     "/work-orders/browse": frozenset({"search", "customer"}),
     "/shop-floor/operations": frozenset({"search"}),
     "/quotes/": frozenset({"customer", "search"}),

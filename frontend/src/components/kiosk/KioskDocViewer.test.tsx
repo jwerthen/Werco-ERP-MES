@@ -238,3 +238,38 @@ describe('KioskDocViewer', () => {
     revokeSpy.mockRestore();
   });
 });
+
+describe('KioskDocViewer — changed, verify (PR 5b)', () => {
+  const FLAG_DRAWING = { entry_id: 11, label: 'CL-0011', title: 'Widen slot on item 7-1' };
+  const FLAG_NEST = { entry_id: 12, label: 'CL-0012', title: 'Nest re-cut' };
+
+  it('marks the tab each change belongs on and lists the open tab\'s changes in the rail', async () => {
+    const { transport } = makeTransport({ ...BASE_DOCS, changes: { drawing: [FLAG_DRAWING], nest: [FLAG_NEST] } });
+    render(<KioskDocViewer operationId={5} initialTab="drawing" transport={transport} onBack={jest.fn()} />);
+
+    const rail = await screen.findByTestId('kiosk-change-list');
+    expect(rail).toHaveTextContent('CL-0011');
+    expect(rail).not.toHaveTextContent('CL-0012');
+    expect(screen.getAllByTestId('kiosk-viewer-tab-changed')).toHaveLength(2);
+
+    fireEvent.click(screen.getByTestId('kiosk-viewer-tab-nest'));
+    await waitFor(() => expect(screen.getByTestId('kiosk-change-list')).toHaveTextContent('CL-0012'));
+    expect(screen.getByTestId('kiosk-change-list')).not.toHaveTextContent('CL-0011');
+    // The viewer never offers a verify control — that lives on the running job.
+    expect(screen.queryByRole('button', { name: /verify/i })).not.toBeInTheDocument();
+  });
+
+  it('shows a nest change on the drawing tab when there is no nest document', async () => {
+    const { transport } = makeTransport({ ...BASE_DOCS, nest: null, changes: { drawing: [], nest: [FLAG_NEST] } });
+    render(<KioskDocViewer operationId={5} initialTab="drawing" transport={transport} onBack={jest.fn()} />);
+    expect(await screen.findByTestId('kiosk-change-list')).toHaveTextContent('CL-0012');
+  });
+
+  it('renders no marker or list when nothing is flagged', async () => {
+    const { transport } = makeTransport(BASE_DOCS);
+    render(<KioskDocViewer operationId={5} initialTab="drawing" transport={transport} onBack={jest.fn()} />);
+    await findEmbed();
+    expect(screen.queryByTestId('kiosk-viewer-tab-changed')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('kiosk-change-list')).not.toBeInTheDocument();
+  });
+});

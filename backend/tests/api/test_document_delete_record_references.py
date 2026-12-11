@@ -12,6 +12,10 @@ refused case here answers 200 and orphans the referencing row. That is what they
 - ``document_files.document_id``: retained.
 - ``laser_nests.document_id``: a live nest sends the user to Detach; a removed nest
   keeps its PDF so a restore brings it back.
+- ``part_revisions.source_document_id``: the drawing of record at a part revision
+  (migration 139); retained, a removed part included.
+- ``part_change_entries.document_id``: the CAD / DXF a part change-log entry names
+  (migration 142); retained, a withdrawn entry included.
 - ``engineering_change_orders.affected_documents`` (a JSON id list, not a foreign key, so
   even Postgres would let the delete through and the ECO would silently lose the item):
   an ECO not yet approved sends the user to edit it; from approval on it is the record.
@@ -34,6 +38,8 @@ from app.models.engineering_change import ECOStatus, ECOType, EngineeringChangeO
 from app.models.governance import DocumentFile
 from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.part import Part
+from app.models.part_change import PartChangeEntry
+from app.models.part_revision import PartRevision
 from app.models.process_sheet import OperationStepRecord, ProcessSheet, WOOperationStep
 from app.models.purchasing import POReceipt, POStatus, PurchaseOrder, PurchaseOrderLine, ReceiptStatus, Vendor
 from app.models.qms_standard import QMSStandard
@@ -46,7 +52,16 @@ from tests.api.kiosk_test_helpers import _next, ensure_company, make_user, make_
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
-KINDS = ["shipment_label", "shipment_bol", "receipt_label", "step_evidence", "governed_file", "laser_nest"]
+KINDS = [
+    "shipment_label",
+    "shipment_bol",
+    "receipt_label",
+    "step_evidence",
+    "governed_file",
+    "laser_nest",
+    "part_revision",
+    "part_change_entry",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -243,6 +258,67 @@ def _laser_nest(db, document_id, *, company_id, removed=False, operation=None):
     return nest
 
 
+def _part_revision(db, document_id, *, company_id, removed):
+    """A part whose revision history names ``document_id`` as its drawing; ``removed`` soft-deletes the part."""
+    ensure_company(db, company_id)
+    n = _next()
+    part = Part(
+        part_number=f"UNIT-{n:05d}-A",
+        name=f"Part {n}",
+        part_type="manufactured",
+        unit_of_measure="each",
+        revision="B",
+        is_active=not removed,
+        is_deleted=removed,
+        company_id=company_id,
+    )
+    db.add(part)
+    db.flush()
+    db.add(
+        PartRevision(
+            company_id=company_id,
+            part_id=part.id,
+            revision="B",
+            previous_revision="A",
+            reason="Customer drawing rev B",
+            source_document_id=document_id,
+        )
+    )
+    db.commit()
+    return part
+
+
+def _part_change_entry(db, document_id, *, company_id, removed):
+    """A change-log entry naming ``document_id``; ``removed`` withdraws it (the record stays)."""
+    ensure_company(db, company_id)
+    n = _next()
+    part = Part(
+        part_number=f"ZZ-{n:05d}-TEST-A",
+        name=f"Part {n}",
+        part_type="manufactured",
+        unit_of_measure="each",
+        revision="A",
+        is_active=True,
+        company_id=company_id,
+    )
+    db.add(part)
+    db.flush()
+    entry = PartChangeEntry(
+        company_id=company_id,
+        part_id=part.id,
+        part_revision="A",
+        kind="engineering_change",
+        status="withdrawn" if removed else "recorded",
+        description="Trim the DXF.",
+        legacy_initials="xyz",
+        occurred_on=date(2026, 12, 10),
+        document_id=document_id,
+    )
+    db.add(entry)
+    db.commit()
+    return entry
+
+
 def _refer(db, kind, document_id, *, company_id=1, removed=False):
     """Create the ``kind`` row that references ``document_id``; return the words its refusal names."""
     if kind in ("shipment_label", "shipment_bol"):
@@ -259,6 +335,12 @@ def _refer(db, kind, document_id, *, company_id=1, removed=False):
     if kind == "governed_file":
         _governed_file(db, document_id, company_id=company_id)
         return "governed file record"
+    if kind == "part_revision":
+        part = _part_revision(db, document_id, company_id=company_id, removed=removed)
+        return f"the drawing of record for part {part.part_number} revision B"
+    if kind == "part_change_entry":
+        entry = _part_change_entry(db, document_id, company_id=company_id, removed=removed)
+        return f"linked to part change-log entry CL-{entry.id:04d}"
     nest = _laser_nest(db, document_id, company_id=company_id, removed=removed)
     return "a removed laser nest" if removed else f"laser nest {nest.cnc_number}"
 
@@ -276,7 +358,18 @@ def test_referenced_document_is_refused_before_any_write(client, db_session, adm
     _assert_untouched(db_session, document_id, audit_before, local_files)
 
 
-@pytest.mark.parametrize("kind", ["shipment_label", "shipment_bol", "receipt_label", "step_evidence", "laser_nest"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "shipment_label",
+        "shipment_bol",
+        "receipt_label",
+        "step_evidence",
+        "laser_nest",
+        "part_revision",
+        "part_change_entry",
+    ],
+)
 def test_removed_referrer_still_keeps_the_document(client, db_session, admin_headers, local_files, kind):
     """A voided or removed shipment, a voided receipt, a superseded step record and a
     removed laser nest each still hold the key and still need the document."""
