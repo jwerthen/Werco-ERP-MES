@@ -1151,11 +1151,14 @@ def list_boms(
     limit: int = Query(100, ge=1, le=10000),
     status: Optional[str] = None,
     active_only: bool = True,
+    part_id: Optional[int] = Query(
+        None, gt=0, description="Only this part's BOMs (every revision with active_only=false)"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """List all BOMs"""
+    """List BOMs, optionally one part's (``part_id``) -- the revision picker reads one part's BOMs only."""
     # Use selectinload to avoid N+1 queries for parts and items
     query = (
         db.query(BOM)
@@ -1174,6 +1177,9 @@ def list_boms(
 
     if status:
         query = query.filter(BOM.status == status)
+
+    if part_id is not None:
+        query = query.filter(BOM.part_id == part_id)
 
     boms = query.offset(skip).limit(limit).all()
 

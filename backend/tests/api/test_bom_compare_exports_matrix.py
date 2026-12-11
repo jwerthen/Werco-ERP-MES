@@ -513,6 +513,69 @@ class TestChangeLogByRevision:
         db_session.commit()
         assert sheet_bom(db_session, 1, parts["a"], revision="0").id == mine.id
 
+    def test_two_live_boms_sharing_the_label_are_409_as_the_bom_export_refuses(
+        self, client, auth_headers, db_session, parts
+    ):
+        _bom(db_session, parts["a"], "0", [("1", 10, parts["b"], 1.0, {})], is_active=False)
+        _bom(db_session, parts["a"], " 0 ", [("2", 20, parts["c"], 1.0, {})], is_active=True)
+        db_session.commit()
+        url = f"{API}/parts/{parts['a'].id}/change-log/export"
+        response = client.get(url, headers=auth_headers, params={"revision": "0"})
+        assert response.status_code == 409
+        assert "more than one live bom" in response.json()["detail"].lower()
+        assert committed_export_rows("part_change_log") == []
+        # Both exports agree: the BOM export refuses the same label.
+        export = client.get(BOM_EXPORT, headers=auth_headers, params={"part_id": parts["a"].id, "revision": "0"})
+        assert export.status_code == 409
+
+    def test_a_fallback_is_printed_on_the_sheet_and_recorded_in_the_audit_row(
+        self, client, auth_headers, db_session, parts
+    ):
+        _old, new = _pair(db_session, parts, [("1", 10, parts["b"], 1.0, {})], [("3", 30, parts["d"], 1.0, {})])
+        url = f"{API}/parts/{parts['a'].id}/change-log/export"
+        response = client.get(url, headers=auth_headers, params={"revision": "Z"})
+        assert _change_log_items(response) == [3]  # the active (rev 1) BOM's lines...
+        sheet = load_workbook(io.BytesIO(response.content)).active
+        assert sheet["C3"].value == "Rev. Z"
+        assert sheet["D3"].value == "BOM lines: Rev. 1"  # ...never presented as rev Z's
+        (audit,) = committed_export_rows("part_change_log")
+        filters = audit.new_values["filters"]
+        assert filters["revision"] == "Z"
+        assert filters["bom_id"] == new.id and filters["bom_revision"] == "1"
+
+    def test_a_matching_label_prints_no_disclosure(self, client, auth_headers, db_session, parts):
+        old, _new = _pair(db_session, parts, [("1", 10, parts["b"], 1.0, {})], [])
+        url = f"{API}/parts/{parts['a'].id}/change-log/export"
+        response = client.get(url, headers=auth_headers, params={"revision": "0"})
+        assert _change_log_items(response) == [1]
+        assert load_workbook(io.BytesIO(response.content)).active["D3"].value is None
+        (audit,) = committed_export_rows("part_change_log")
+        assert audit.new_values["filters"]["bom_id"] == old.id
+
+
+class TestListBomsByPart:
+    def test_part_id_returns_only_that_parts_boms_every_revision(self, client, auth_headers, db_session, parts):
+        old, new = _pair(db_session, parts, [("1", 10, parts["b"], 1.0, {})], [])
+        other = _bom(db_session, parts["c"], "A", [], is_active=True)
+        db_session.commit()
+        response = client.get(
+            f"{API}/bom/", headers=auth_headers, params={"part_id": parts["a"].id, "active_only": "false"}
+        )
+        assert response.status_code == 200, response.text
+        ids = {row["id"] for row in response.json()}
+        assert ids == {old.id, new.id} and other.id not in ids
+        everything = client.get(f"{API}/bom/", headers=auth_headers, params={"active_only": "false"}).json()
+        assert other.id in {row["id"] for row in everything}
+
+    def test_another_companys_part_id_returns_nothing(self, client, auth_headers, db_session, parts):
+        foreign = _part(db_session, "ZZ-100-TEST-A", "assembly", company_id=2)
+        _bom(db_session, foreign, "0", [], is_active=True)
+        db_session.commit()
+        response = client.get(
+            f"{API}/bom/", headers=auth_headers, params={"part_id": foreign.id, "active_only": "false"}
+        )
+        assert response.status_code == 200 and response.json() == []
+
 
 # =========================================================================== MCP
 

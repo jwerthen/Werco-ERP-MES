@@ -3,8 +3,9 @@
 Two halves:
 
 * :func:`load_change_log_sheet` -- the one database read: the part (a soft-deleted one included;
-  the log is a record), its live BOM's lines (the requested revision's BOM, PR 7c) with their component names, the entries (optionally
-  one revision's) and the latest ``verified`` / ``responded`` event per entry, all tenant-scoped.
+  the log is a record), its live BOM's lines (the requested revision's BOM, PR 7c) with their
+  component names, the entries (optionally one revision's) and the latest ``verified`` /
+  ``responded`` event per entry, all tenant-scoped.
   Withdrawn and superseded entries are left off the sheet (it shows the live log; the ERP keeps
   the full history). Over :data:`MAX_EXPORT_ENTRIES` entries is a 400, never a truncated file.
 * :func:`build_change_log_workbook` -- pure: plain data in, ``.xlsx`` bytes out. Columns A-R as
@@ -53,6 +54,12 @@ from app.models.user import User
 from app.services.export_safety import harden_workbook, write_cell
 
 MAX_EXPORT_ENTRIES = 10_000
+# ``/exports/bom/export`` refuses the same ambiguity 409 (and there it can be resolved by bom_id).
+AMBIGUOUS_BOM_REVISION_DETAIL = (
+    "More than one live BOM of this part carries that revision label, so the change log cannot tell whose "
+    "lines to show. Relabel or delete one of them, or export each BOM from the BOM tab."
+)
+
 EXPORT_COLUMNS = (
     "item_number",
     "material_thickness",
@@ -159,6 +166,10 @@ class ChangeLogSheet:
     revision: str
     lines: List[LineRow] = field(default_factory=list)
     entries: List[EntryRow] = field(default_factory=list)
+    # The BOM whose lines are laid out (None: the part has no live BOM). Its own label is printed
+    # beside C3 whenever it differs from ``revision``, so a fallback is never read as that revision's.
+    bom_id: Optional[int] = None
+    bom_revision: Optional[str] = None
 
 
 def _clean(value: Optional[str]) -> Optional[str]:
@@ -282,6 +293,8 @@ def load_change_log_sheet(db: Session, company_id: int, part: Part, *, revision:
         revision=(_clean(revision) or "").upper() or _clean(part.revision) or "",
         lines=lines,
         entries=rows,
+        bom_id=bom.id if bom is not None else None,
+        bom_revision=(_clean(bom.revision) or "") if bom is not None else None,
     )
 
 
@@ -289,19 +302,32 @@ def sheet_bom(db: Session, company_id: int, part: Part, *, revision: Optional[st
     """The BOM whose lines the sheet lays out (PR 7c: by revision).
 
     With a ``revision``, the part's live BOM at that label (trimmed, case-insensitive), so an
-    export of rev 0 lists rev 0's lines once rev 1 is active. Without one -- or when no BOM carries
-    the label (a pre-143 BOM labelled ``A`` against part revision ``0``) -- the active BOM, else the
-    newest live one (migration 143), exactly as before.
+    export of rev 0 lists rev 0's lines once rev 1 is active; two live BOMs sharing the label is a
+    409, exactly as ``/exports/bom/export`` refuses it, so the two exports never disagree about
+    which lines a revision has. Without one -- or when no BOM carries the label (a pre-143 BOM
+    labelled ``A`` against part revision ``0``, an entries-only revision) -- the active BOM, else
+    the newest live one (migration 143). That fallback is DISCLOSED: the sheet prints the BOM's
+    own label next to the requested one (:func:`build_change_log_workbook`) and the export's
+    audit row records which BOM's lines were disclosed.
     """
     live = tenant_query(db, BOM, company_id).filter(BOM.part_id == part.id, BOM.is_deleted == False)  # noqa: E712
     label = (revision or "").strip().upper()
     if label:
-        at_revision = (
-            live.filter(func.upper(func.trim(BOM.revision)) == label).order_by(*live_active_bom_first()).first()
+        matches = (
+            live.filter(func.upper(func.trim(BOM.revision)) == label).order_by(*live_active_bom_first()).limit(2).all()
         )
-        if at_revision is not None:
-            return at_revision
+        if len(matches) > 1:
+            raise HTTPException(status_code=409, detail=AMBIGUOUS_BOM_REVISION_DETAIL)
+        if matches:
+            return matches[0]
     return live.order_by(*live_active_bom_first()).first()
+
+
+def bom_label_differs(sheet: ChangeLogSheet) -> bool:
+    """True when the laid-out BOM's own label is not the sheet's revision (a disclosed fallback)."""
+    if sheet.bom_revision is None:
+        return False
+    return sheet.bom_revision.strip().upper() != (sheet.revision or "").strip().upper()
 
 
 def sheet_title(drawing_number: str, revision: str) -> str:
@@ -368,6 +394,10 @@ def build_change_log_workbook(sheet: ChangeLogSheet) -> bytes:
     write_cell(worksheet, 2, 3, sheet.drawing_number)
     write_cell(worksheet, 3, 1, "Current Revision:").font = bold
     write_cell(worksheet, 3, 3, f"Rev. {sheet.revision}")
+    if bom_label_differs(sheet):
+        # Never let another revision's lines read as this one's: name the BOM they came from.
+        bom_label = f"Rev. {sheet.bom_revision}" if sheet.bom_revision else "an unlabelled BOM"
+        write_cell(worksheet, 3, 4, f"BOM lines: {bom_label}").font = Font(bold=True, color="C8352B")
     write_cell(worksheet, 4, 1, f"{sheet.drawing_number}  Rev. {sheet.revision}").font = Font(bold=True, size=14)
     write_cell(worksheet, 2, 6, "Last Updated:").font = bold
     write_cell(worksheet, 3, 6, "File Owner:").font = bold
@@ -471,10 +501,12 @@ def export_filename(part_number: str, revision: str) -> str:
 
 __all__: Sequence[str] = (
     "EXPORT_COLUMNS",
+    "AMBIGUOUS_BOM_REVISION_DETAIL",
     "ChangeLogSheet",
     "EntryRow",
     "LineRow",
     "build_change_log_workbook",
+    "bom_label_differs",
     "export_filename",
     "load_change_log_sheet",
     "sheet_title",

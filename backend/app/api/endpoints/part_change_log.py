@@ -399,7 +399,9 @@ def export_part_change_log(
     suggestion on the same item on its own continuation row; withdrawn and superseded entries
     are left off. MATL THK / MATL TYPE carry only "Hardware" / "SUPPLIED". The export is audited.
     A soft-deleted part's log still exports; 404 for a part not in your company. With ``revision``
-    the rows are that revision's BOM lines (the active BOM when no BOM carries the label).
+    the rows are that revision's BOM lines; when no BOM carries the label the active BOM's lines
+    are used and the sheet prints that BOM's own label beside C3 ("BOM lines: Rev. X"). Two live
+    BOMs sharing the label is a 409 (nothing exported, nothing audited).
     """
     part = service.part_for_read_or_404(db, company_id, part_id)
     sheet = exporter.load_change_log_sheet(db, company_id, part, revision=revision)
@@ -411,7 +413,9 @@ def export_part_change_log(
         row_count=len(sheet.entries),
         export_format="xlsx",
         columns=exporter.EXPORT_COLUMNS,
-        filters={"revision": revision},
+        # Which BOM's lines the file discloses, not only the label asked for: the label can fall
+        # back to the active BOM (printed on the sheet), so the record names the BOM actually used.
+        filters={"revision": revision, "bom_id": sheet.bom_id, "bom_revision": sheet.bom_revision},
         resource_id=part.id,
         resource_identifier=part.part_number,
     )

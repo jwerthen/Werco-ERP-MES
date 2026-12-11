@@ -41,8 +41,9 @@ const ROW_TINT: Record<BOMCompareRowStatus, string> = {
 
 /** The line columns each side shows, and the compare field names that light each one up. */
 const SIDE_COLUMNS: { label: string; fields: string[]; render: (line: BOMCompareLine) => React.ReactNode }[] = [
-  { label: 'Find #', fields: ['find_number'], render: line => line.find_number || '—' },
-  { label: 'Item', fields: ['item_number'], render: line => line.item_number ?? '—' },
+  // Find # / item # are the pairing key, never a changed field, so they are never highlighted.
+  { label: 'Find #', fields: [], render: line => line.find_number || '—' },
+  { label: 'Item', fields: [], render: line => line.item_number ?? '—' },
   {
     label: 'Component',
     fields: ['component'],

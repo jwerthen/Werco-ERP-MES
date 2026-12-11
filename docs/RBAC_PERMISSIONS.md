@@ -314,6 +314,11 @@ Deliberately **not** refused:
   planning allowance. Neither is refused. `tests/api/test_api_token_scrap_refusal.py` lists both as
   exempt with their reasons, and fails CI on any new scrap writer that is neither guarded nor
   listed.
+- **BOM revision reads (Unit Change Log PR 7c).** `GET /bom/compare` (MCP `compare_bom_revisions`)
+  writes nothing and is served to every credential, read-only tokens included; `GET /exports/bom/export`
+  (MCP `export_bom`) is a file read, served to a **full** API token of an Admin / Manager user and
+  refused **403** to a read-only or AI-external token by `log_export`, like every file export. Neither
+  is on the AI-external allowlist. Not judgment writes, so neither is a row above.
 
 **Labor AI is a system actor, not a credential (owner ruling 2026-12-05 #1).** Labor AI — the
 deterministic learner in [LABOR_AI.md](LABOR_AI.md) — may **approve** closed labor and **close** a
@@ -1548,6 +1553,8 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | Create | ✓ | ✓ | ✓ | | | | |
 | Edit — header (`PUT /bom/{id}`) and lines (`POST`/`PUT`/`DELETE` on items). **Status-dependent — see below** | ✓ | ✓ | ✓ | | | | |
 | **View unit-of-measure mismatch report** (`GET /bom/uom-mismatches`) | ✓ | ✓ | ✓ | | | | |
+| **Compare two BOM revisions** (`GET /bom/compare`, a pure read; PR 7c) and the **Compare BOM Revisions** page (`/parts/{id}/bom-compare`, gated like `/parts` → `parts:view`, so Shipping reaches the page too). Server-side the route is open to any authenticated user, like every BOM read | ✓ | ✓ | ✓ | ✓ | ✓ | (page) | ✓ |
+| **Export one BOM revision** (`GET /exports/bom/export`, CSV / XLSX, audited) — a [bulk data export](#bulk-data-export), Admin / Manager only; the BOM tab and the compare page show the button to those roles | ✓ | ✓ | | | | | |
 | **BOM Unit Mismatches page** (`/bom/uom-mismatches`) — nav entry + route, `boms:edit` | ✓ | ✓ | ✓ | | | | |
 | Delete (`DELETE /bom/{id}`) — **soft**, draft only | ✓ | ✓ | | | | | |
 | **Restore** (`POST /bom/{id}/restore`) | ✓ | ✓ | | | | | |
@@ -3604,6 +3611,7 @@ and writes an `EXPORT` audit row through `AuditService`:
 | `GET /api/v1/exports/purchase-orders/lines/export` | `purchase_order_line` | **`unit_price`** per line — the open purchase commitments |
 | `GET /api/v1/exports/quotes/export` | `quote` | **customer contact + email (PII)**, subtotal / total |
 | `GET /api/v1/exports/inventory/transactions/export` | `inventory_transaction` | the whole valuation ledger incl. free-text `notes` |
+| `GET /api/v1/exports/bom/export` | `bom` | one BOM revision's lines: components, quantities, sourcing, splice groups, notes (PR 7c; chosen by `bom_id`, or `part_id` + optional `revision`) |
 | `GET /api/v1/exports/fai/export` | `fai` | the FAI log of record: every first article with its customer, customer PO, job, result and customer approval |
 | `GET /api/v1/analytics/custom-report/export` | `custom_report` | a tenant-authored query over a whole data source — every matching row, capped at 10,000 (refused **400** over it, never truncated); only a template the caller owns, a shared one, or any for an Admin ([Analytics](#analytics)) |
 | `GET /api/v1/consumables/checkouts/export.csv` | `consumable_checkout` | employee names/departments, quantities, issuer and free-text notes |
@@ -3611,7 +3619,7 @@ and writes an `EXPORT` audit row through `AuditService`:
 > **Two surfaces sit at a stricter tier and stay there.** `GET /visitor-logs/export.csv` is
 > `require_role([ADMIN, MANAGER])` because **visitor PII is a documented exception to read-broad**
 > (its list endpoint is gated too) — a PII decision, not this one, and it is the audit-shape
-> precedent the eight `/exports/*` routes now follow.
+> precedent the nine `/exports/*` routes now follow.
 > `GET /estimate-workbench/{id}/export/audit.xlsx|.json|customer.pdf` is
 > `require_role([ADMIN, MANAGER, SUPERVISOR])` and is **out of scope**: the path carries an estimate
 > id, so it is one record, not a dataset. The gate above is a **floor** — an existing stricter tier

@@ -5563,7 +5563,7 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. With `POST /parts/{id}/change-log`'s `bump` (which moves a BOM line's component), the only doors that change `parts.revision` after create; both go through the one revision writer. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
-| GET | `/parts/{id}/change-log/export` | The part's change log as an `.xlsx` in the retired unit change log workbook's layout. Query `revision` (only entries recorded at that revision; omitted = every revision). Audited `EXPORT` row before the file is built. See [Change-log workbook import and export](#change-log-workbook-import-and-export) | Admin / Manager / Quality, or the Engineering grant. A read-only or AI-external API token **403** |
+| GET | `/parts/{id}/change-log/export` | The part's change log as an `.xlsx` in the retired unit change log workbook's layout. Query `revision` (only entries recorded at that revision; omitted = every revision; since PR 7c the sheet's rows are also that revision's BOM lines, falling back to the active BOM when no BOM carries the label — a fallback the sheet prints in D3 as *BOM lines: Rev. X*; two live BOMs sharing the label **409**, nothing audited). The audit row's `filters` record `revision`, `bom_id` and `bom_revision` — the BOM whose lines were actually disclosed. Audited `EXPORT` row before the file is built. See [Change-log workbook import and export](#change-log-workbook-import-and-export) | Admin / Manager / Quality, or the Engineering grant. A read-only or AI-external API token **403** |
 | POST | `/parts/{id}/change-log` | Record an engineering change from a line of the part's BOM (released BOMs included), optionally bumping that line's **component** to a new revision in the same transaction. **201**; **200** on a `request_key` replay. See [Recording a change from a BOM line](#part-change-log-bom-line) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin). Never an API token or a badge-only session (**403**); not an MCP tool |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, its documents, and its part change-log events (entries whose part or component is this part; category `change_log`). Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
@@ -5969,7 +5969,7 @@ environment variable or deployment configuration change is needed.
 > |---|---|---|---|
 > | POST | `/part-change-log/import/preview` | Multipart: `file` (.xlsx), `customer_id` (the unit's customer, ≥ 1), `initials_map?` (JSON object, below). Plans **every visible sheet** and **writes nothing** (no audit row). Returns `ChangeLogImportResponse` | Admin / Manager, a person signed in to the app. Any API token **403** `API_TOKEN_PART_CHANGE` |
 > | POST | `/part-change-log/import/commit` | Multipart: `file`, `customer_id`, `initials_map?`, `sheet_names` (JSON list), `expected_source_hash` (64 hex), `expected_plan_hashes` (JSON object, sheet name → `plan_hash`). Imports the selected sheets **all-or-nothing**. Same response shape with `committed: true` and `written` counts | Admin / Manager, a person signed in to the app, never a badge-only session (**403**). Any API token **403** `API_TOKEN_PART_CHANGE` |
-> | GET | `/parts/{part_id}/change-log/export` | One part's log as `.xlsx` (`revision?` narrows to entries recorded at that revision). **400** over 10,000 entries (filter by revision), **404** for a part not in the company; a soft-deleted part's log still exports | Admin / Manager / Quality, or the [Engineering grant](#users-admin) (`require_role_or_engineering`, owner ruling Q7). A read-only or AI-external API token **403** *"Read-only API token cannot download files."* |
+> | GET | `/parts/{part_id}/change-log/export` | One part's log as `.xlsx` (`revision?` narrows to entries recorded at that revision and, since PR 7c, lays out the lines of the part's live BOM at that label — trimmed, case-insensitive — else the active BOM, else the newest live one, as before; a fallback is disclosed on the sheet in D3 as *BOM lines: Rev. X* and the audit row's `filters` carry the `bom_id` / `bom_revision` actually laid out). **400** over 10,000 entries (filter by revision), **404** for a part not in the company, **409** when two live BOMs of the part share the label (the same refusal `GET /exports/bom/export` makes; nothing audited); a soft-deleted part's log still exports | Admin / Manager / Quality, or the [Engineering grant](#users-admin) (`require_role_or_engineering`, owner ruling Q7). A read-only or AI-external API token **403** *"Read-only API token cannot download files."* |
 >
 > The Engineering grant alone does **not** reach the import (owner decision Q1): it creates unit parts
 > and BOM lines, not only entries. Neither import route is an MCP tool
@@ -6549,9 +6549,10 @@ environment variable or deployment configuration change is needed.
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| GET | `/bom/` | List all BOMs (`skip` ≥ 0, `limit` default 100, **1–10000** — the one list endpoint above the standard 5000 ceiling; see [Pagination](#pagination)) | Yes |
+| GET | `/bom/` | List all BOMs (`skip` ≥ 0, `limit` default 100, **1–10000** — the one list endpoint above the standard 5000 ceiling; see [Pagination](#pagination)). Filters: `status`, `active_only` (default `true`), and `part_id` (≥ 1, PR 7c — only that part's BOMs; with `active_only=false`, every live revision) | Yes |
 | POST | `/bom/` | Create BOM | Yes |
 | GET | `/bom/uom-mismatches` | **PR 4.5** — BOM lines whose stated unit of measure disagrees with the component part's. Pure read (writes nothing). **Has a UI:** `/bom/uom-mismatches`, sidebar **Engineering → BOM Unit Mismatches** — see [below](#where-this-is-worked--the-bom-unit-mismatches-screen) | Admin / Manager / Supervisor |
+| GET | `/bom/compare` | **PR 7c** — two BOMs (revisions) of one part, line by line. Query `from_bom_id`, `to_bom_id` (both ≥ 1). Pure read (writes nothing). **404** when either is not a live BOM in your company, **422** when they are the same BOM or belong to different parts. See [BOM revision compare and export](#bom-revision-compare-and-export). **Has a UI:** `/parts/{id}/bom-compare` | Yes |
 | GET | `/bom/{id}` | Get BOM by ID | Yes |
 | GET | `/bom/{id}/explode` | Multi-level explosion (`max_levels` **1–20**, default 10) — see tenant-scoping note below | Yes |
 | GET | `/bom/{id}/flatten` | Flattened multi-level view for reports/MRP (`max_levels` **1–20**, default 10) — same scoping | Yes |
@@ -6613,6 +6614,38 @@ same `unit_of_measure` change.
 >   A pin that does not resolve to a BOM of the same company and part falls back to the active BOM.
 > - **Known limit.** Only the top-level BOM is pinned. A sub-assembly's child BOM is still that child
 >   part's active BOM on every descent (explosion, backflush, MRP).
+
+<a id="bom-revision-compare-and-export"></a>
+> **BOM revision compare and export (Unit Change Log PR 7c; no migration).** Two pure reads over the
+> BOMs of one part. Neither changes which BOM is active, and neither changes what any work order,
+> backflush, MRP run or cost reads.
+>
+> - **`GET /bom/compare?from_bom_id=…&to_bom_id=…`** (`services/bom_compare_service.py`) returns
+>   `BOMCompareResponse`: `part_id`, `part_number`, `from_bom` / `to_bom` (`bom_id`, `revision`,
+>   `status`, `is_active`, `line_count`), a `summary` (`added`, `removed`, `changed`, `unchanged`,
+>   `unmatched_from`, `unmatched_to`), `rows` and `unmatched`. It takes no `AuditService` and writes
+>   nothing. Both BOMs resolve tenant-scoped and live (not soft-deleted); another company's BOM is the
+>   same **404** `BOM not found`. Same BOM twice is **422** `Choose two different BOMs to compare.`;
+>   two parts is **422** `Both BOMs must belong to the same part to be compared.`
+> - **How lines pair.** A line's key is its find # (trimmed, upper-cased), or its `item_number` when
+>   the find # is blank; the two kinds of key never match each other. A key held by one line on each
+>   side pairs them (`changed` or `unchanged`; a different component on the same find # is `changed`).
+>   A key on one side only is `added` / `removed`. A key that repeats is split by component; lines
+>   still left over on **both** sides cannot be told apart, so they go to `unmatched` together (with a
+>   `reason`) and are never paired, added or removed silently. Each row carries `key`, `match_basis`
+>   (`find_number`, `item_number`, or either with `+component`), `status`, `from_line` / `to_line`,
+>   and `changed_fields` from: `component`, `quantity`, `unit_of_measure`, `sourcing`, `splice_group`,
+>   `item_type`, `line_type`, `reference_designator`, `is_optional`. Components resolve tenant-scoped.
+> - **`GET /exports/bom/export`** — one BOM revision's lines as CSV / XLSX, Admin / Manager, audited
+>   `EXPORT` row (`resource_type` `bom`). See [Spreadsheet Exports](#spreadsheet-exports-csv--xlsx).
+> - **UI.** Part Detail → BOM tab has a revision bar: every live BOM of the part, which one is on
+>   screen (`?tab=bom&bom_id=<id>`; no `bom_id` = the active BOM; a `bom_id` of another part is
+>   ignored), a **Compare** button to `/parts/{id}/bom-compare` (title *Compare BOM Revisions*, route
+>   gated like `/parts`), and, for Admin / Manager, an XLSX export of the revision on screen. The
+>   revision list comes from `GET /bom/?part_id=<id>&active_only=false` (one part's live BOMs,
+>   filtered server-side; the client filters to the part again as a belt).
+> - **MCP.** `compare_bom_revisions` (also in the read-only catalog) and `export_bom` (not in the
+>   read-only catalog; its `Data Export` tag is denied). Neither is on the AI-external allowlist.
 
 <a id="bom-controlled-document-state"></a>
 > **Controlled-document state: what each verb refuses, and why.** A BOM's `status` is either
@@ -18795,7 +18828,7 @@ usable text.
 
 ### Access: bulk export is `ADMIN` / `MANAGER`, and every export is audited
 
-All eight `/exports/*` endpoints and `GET /analytics/custom-report/export` require
+All nine `/exports/*` endpoints and `GET /analytics/custom-report/export` require
 `require_role([ADMIN, MANAGER])` and return **403** otherwise. This is a deliberate carve-out from
 the read-broad domain default: the *reads* behind these datasets remain open to any authenticated
 user in the tenant, but handing the **whole dataset over as a file** — the parts master with
@@ -18809,7 +18842,7 @@ Each successful export writes one audit row (`app/services/export_audit.py`, via
 | Field | Value |
 |---|---|
 | `action` | `EXPORT` |
-| `resource_type` | the dataset — `work_order`, `part`, `inventory_item`, `purchase_order`, `purchase_order_line`, `quote`, `inventory_transaction`, `fai`, `custom_report` |
+| `resource_type` | the dataset — `work_order`, `part`, `inventory_item`, `purchase_order`, `purchase_order_line`, `quote`, `inventory_transaction`, `fai`, `bom`, `custom_report` |
 | `description` | `Exported {n} {dataset} record(s) to {CSV or XLSX}` |
 | `new_values` | `{"format": …, "columns": [...], "filters": {...}}` — the request, never the payload |
 
@@ -18828,6 +18861,7 @@ declared with a `max_length` and a value over it is a **422** before the export 
 | `GET /exports/quotes/export` | `customer` | 255 (the `quotes.customer_name` column width) |
 | `GET /exports/inventory/transactions/export` | `transaction_type` | 40 |
 | `GET /exports/fai/export` | `customer`, `search` | 255 each (`customer` compares against the 255-wide customer-name columns; `search` takes the same bound) |
+| `GET /exports/bom/export` | `revision` | 20 (the `boms.revision` column width) |
 
 Each bound matches the column the filter compares against, so no request that could match a row is
 refused. (Auditing is best-effort in the usual repo-wide sense: `AuditService.log` swallows a failure
@@ -18847,6 +18881,25 @@ the legacy best-effort exporters above. Its separate 10,000-row cap returns
 `GET /estimate-workbench/{estimate_id}/export/*` (`[ADMIN, MANAGER, SUPERVISOR]`, one estimate
 rather than a dataset) keep their existing, stricter gates. Single-record document downloads — CoC
 PDFs, quote PDFs, nest drawings, kiosk document views — are **not** bulk exports and are unchanged.
+
+<a id="bom-export-by-revision"></a>
+### BOM export by revision (`GET /exports/bom/export`, Unit Change Log PR 7c)
+
+One BOM revision's lines, one row per line, CSV or XLSX, under the same Admin / Manager gate, audit
+row and `export_safety` writers as the other `/exports/*` endpoints. Name the BOM **either** by
+`bom_id`, **or** by `part_id` plus an optional `revision` label (matched trimmed and
+case-insensitively; without it, the part's **active** BOM). Neither, both, or `bom_id` with
+`revision` is **422** `Give a bom_id, or a part_id (with an optional revision) -- not both.`; no live
+(not soft-deleted) BOM in your company matching is **404** `BOM not found`; two live BOMs of the part
+with the same label is **409** (export by `bom_id`). Default columns: `part_number`, `bom_revision`,
+`bom_status`, `bom_is_active`, `item_number`, `find_number`, `splice_group`, `component_part_number`,
+`component_revision`, `component_name`, `quantity`, `unit_of_measure`, `item_type`, `line_type`,
+`sourcing`, `reference_designator`, `is_optional`, `scrap_factor`, `notes` — no datetime column. The
+audit row is `resource_type` `bom`, `resource_id` the BOM, identifier `<part number> rev <label>`, and
+its `filters` are `bom_id` / `part_id` / `revision` as requested. Over 10,000 lines is **400**
+`This BOM has more than 10,000 lines.` The file name is `bom_<part number>_rev<label>_<stamp>`, sent
+through `attachment_content_disposition`. A read-only or AI-external API token is **403** (the file
+refusal in `log_export`). Part Detail → BOM tab and the compare page export the BOM on screen as XLSX.
 
 ### Date filters and datetime cells
 
@@ -18888,7 +18941,7 @@ report column names — lands in those cells verbatim. Applies to:
 
 | Endpoint | Formats |
 |--------|-------------|
-| `GET /exports/{work-orders,parts,inventory,purchase-orders,purchase-orders/lines,quotes,inventory/transactions,fai}/export` | `?format=csv` + `?format=xlsx` |
+| `GET /exports/{work-orders,parts,inventory,purchase-orders,purchase-orders/lines,quotes,inventory/transactions,fai,bom}/export` | `?format=csv` + `?format=xlsx` |
 | `GET /analytics/custom-report/export` | csv |
 | `GET /visitor-logs/export.csv` | csv |
 | `GET /estimate-workbench/{estimate_id}/export/audit.xlsx` | xlsx |
@@ -18928,7 +18981,7 @@ cell read back in keeps whatever text it holds — as are the static XLSX import
 
 ### Row cap on `/exports/*` — refuses at 10,000 (400)
 
-All eight `/exports/*` endpoints refuse rather than truncate above **10,000 matched rows**
+All nine `/exports/*` endpoints refuse rather than truncate above **10,000 matched rows**
 (`MAX_EXPORT_ROWS` in `app/api/endpoints/exports.py` — a module constant, not env-configurable).
 The query over-fetches one row past the cap, so the condition is exact rather than estimated, and
 the refusal happens before any bytes are written:

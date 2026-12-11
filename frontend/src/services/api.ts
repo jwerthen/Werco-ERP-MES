@@ -1493,8 +1493,9 @@ class ApiService {
 
   /**
    * Every live BOM of one part, one per revision, active or not (Unit Change Log PR 7c — the
-   * revision picker). Soft-deleted BOMs never appear. The result is filtered to `partId` here as
-   * well, so a server that ignores the `part_id` filter still yields only this part's BOMs.
+   * revision picker). Soft-deleted BOMs never appear. `GET /bom/?part_id=` filters server-side, so
+   * this is one small page, not the company's whole BOM list; the result is filtered to `partId`
+   * here as well, as a belt against an older API that ignores the filter.
    */
   async getBOMsForPart(partId: number): Promise<import('../types/engineering').BOM[]> {
     const rows: import('../types/engineering').BOM[] = await this.getBOMs({ part_id: partId, active_only: false });
