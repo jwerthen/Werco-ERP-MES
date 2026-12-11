@@ -11,6 +11,7 @@ import { formatCentralDate } from '../../utils/centralTime';
 import type { OperationCriticalDim, OperationDocumentsResponse } from '../../types';
 import { kioskErrorMessage } from './kioskConstants';
 import NestRevisionChip from '../laser/NestRevisionChip';
+import { KioskChangeList, changeFlags } from './KioskChangedChip';
 
 /**
  * Transport seam (the StepsTransport pattern) so BOTH kiosks share one viewer:
@@ -78,6 +79,18 @@ function dimSpec(dim: OperationCriticalDim): string {
   if (dim.usl != null) return `≤ ${dim.usl}${unit}`;
   if (dim.nominal != null) return `${dim.nominal}${unit}`;
   return '—';
+}
+
+/** The "changed" marker inside a document tab — the change list itself sits in the right rail. */
+function ChangedTabMarker() {
+  return (
+    <span
+      data-testid="kiosk-viewer-tab-changed"
+      className="ml-2 rounded-[2px] border border-fd-cyan/60 bg-fd-cyan/10 px-1 py-px text-[9px] font-bold text-fd-cyan"
+    >
+      Changed
+    </span>
+  );
 }
 
 /**
@@ -305,6 +318,14 @@ export default function KioskDocViewer({
   const nestLabel = rawNestLabel ? rawNestLabel.replace(/^nest\s+/i, '') : rawNestLabel;
   const criticalDims = docs?.critical_dims ?? [];
   const noDocuments = docs != null && !hasDrawing && !hasNestDoc;
+  // Unverified engineering changes (PR 5b): unit / component changes belong on the drawing, nest
+  // changes on the nest. A change whose tab has no document shows on whichever tab is open.
+  const drawingChanges = changeFlags(docs?.changes?.drawing);
+  const nestChanges = changeFlags(docs?.changes?.nest);
+  const railChanges =
+    tab === 'drawing'
+      ? [...drawingChanges, ...(hasNestDoc ? [] : nestChanges)]
+      : [...nestChanges, ...(hasDrawing ? [] : drawingChanges)];
 
   const barButton =
     'inline-flex h-10 items-center gap-2 rounded-[3px] border border-fd-line px-3.5 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:opacity-40';
@@ -339,6 +360,7 @@ export default function KioskDocViewer({
                 }`}
               >
                 Drawing
+                {drawingChanges.length > 0 && <ChangedTabMarker />}
               </button>
             )}
             {hasDrawing && hasNestDoc && <div className="w-px bg-fd-line" aria-hidden="true" />}
@@ -356,6 +378,7 @@ export default function KioskDocViewer({
                 }`}
               >
                 Nest {nestLabel}
+                {nestChanges.length > 0 && <ChangedTabMarker />}
               </button>
             )}
           </div>
@@ -531,6 +554,14 @@ export default function KioskDocViewer({
                 ))}
               </ul>
             </>
+          )}
+
+          {railChanges.length > 0 && (
+            <KioskChangeList
+              changes={railChanges}
+              hint="Ask a Supervisor or Quality to verify it on this unit."
+              className="mt-1"
+            />
           )}
 
           <div className="flex-1" />

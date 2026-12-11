@@ -44,6 +44,7 @@ from app.schemas.part_change import (
     PartChangeSupersedeRequest,
     PartChangeVerifyRequest,
     PartChangeWithdrawRequest,
+    PartChangeWorkOrderUnverified,
 )
 from app.schemas.part_change_import import ChangeLogImportResponse
 from app.services import part_change_export_service as exporter
@@ -421,6 +422,26 @@ def export_part_change_log(
         media_type=XLSX_MEDIA_TYPE,
         headers={"Content-Disposition": attachment_content_disposition(filename)},
     )
+
+
+@router.get(BASE + "/work-orders/{work_order_id}/unverified", response_model=PartChangeWorkOrderUnverified)
+def list_work_order_unverified_changes(
+    work_order_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """The unverified engineering changes that flag one work order -- the office "changed -- verify" chip.
+
+    A change flags the job when it is recorded and not yet verified, withdrawn or superseded, and is
+    about what the job builds: its part (whole unit), a component of it, the component when the job
+    builds that component, or a laser nest on one of its operations; a ``this_unit_only`` change only on
+    its own unit; never a job that finished before the change was recorded. The same rules put the
+    badge on the kiosk. ``can_verify`` says whether the caller's role may verify here; the verify verb
+    (``POST /part-change-log/{entry_id}/verify``) still applies its own checks. Pure read. 404 for a
+    work order that is missing, deleted or another company's.
+    """
+    return service.work_order_unverified_changes(db, company_id, current_user, work_order_id)
 
 
 @router.get(BASE + "/{entry_id}", response_model=PartChangeEntryDetail)

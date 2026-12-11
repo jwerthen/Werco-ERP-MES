@@ -16,6 +16,7 @@ from app.core.validation import (
 from app.models.laser_nest import MAX_PLANNED_RUNS
 from app.models.work_order import OperationStatus, WorkOrderStatus, WorkOrderType
 from app.schemas.base import UTCModel
+from app.schemas.part_change import PartChangeFloorFlag
 
 # Answered (422) to a generic operation update that sends ``inspection_complete``.
 INSPECTION_COMPLETE_NOT_UPDATABLE = (
@@ -1217,6 +1218,10 @@ class WorkOrderResponse(WorkOrderBase):
     # material leg of ``actual_cost``), present whether or not a JobCost exists.
     job_cost_actuals: Optional[WorkOrderJobCostActuals] = None
     issued_material_cost: Optional[float] = None
+    # Unit Change Log PR 5b, set ONLY by the single-work-order reads (by id, by number): the
+    # unverified engineering changes that flag this job, once each (label + title, never the
+    # description). Null on every other route -- null means "not computed", [] means "none".
+    engineering_changes: Optional[List[PartChangeFloorFlag]] = None
     created_at: datetime
     updated_at: datetime
     operations: List[WorkOrderOperationResponse] = Field(default_factory=list)

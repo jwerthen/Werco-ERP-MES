@@ -254,3 +254,38 @@ export interface PartChangeFromBomPayload {
   request_key?: string | null;
   bump?: PartChangeComponentBump | null;
 }
+
+/**
+ * One unverified engineering change flagged on a floor job (Unit Change Log PR 5b, D19) — the
+ * "Changed — verify" badge. Computed on the server by `part_change_floor_view` from the entry's
+ * state (status `recorded`; scope `all_units`, or `this_unit_only` on this unit), never from events:
+ * a verification, withdrawal or supersede clears it, and the first verification clears every later
+ * unit (owner decision Q8).
+ *
+ * Rides the kiosk queue and held rows, `GET /shop-floor/my-active-job`, the operation documents
+ * read (split by tab) and `GET /work-orders/{id}`. Deliberately carries the LABEL and TITLE only —
+ * never the description (owner decision Q4): a crew-station queue read runs under the station
+ * token, and the description is the record, read in the office. Every field but `entry_id` and
+ * `label` is optional because the SPA and API deploy independently.
+ */
+export interface FloorChangeFlag {
+  entry_id: number;
+  /** `CL-0001`. */
+  label: string;
+  title?: string | null;
+  scope?: PartChangeScope | null;
+  find_number?: string | null;
+  component_part_number?: string | null;
+  /** The date the change happened (a date, not an instant). */
+  recorded_on?: string | null;
+  /** Which document tab it belongs on: a nest change on the nest, every other change on the drawing. */
+  target?: 'drawing' | 'nest' | null;
+  /** The entry's version when read; the verify dialog re-reads the entry and sends ITS version. */
+  version?: number | null;
+}
+
+/** `changes` on the operation documents read: unit/component changes on the drawing, nest changes on the nest. */
+export interface OperationDocumentChanges {
+  drawing?: FloorChangeFlag[] | null;
+  nest?: FloorChangeFlag[] | null;
+}

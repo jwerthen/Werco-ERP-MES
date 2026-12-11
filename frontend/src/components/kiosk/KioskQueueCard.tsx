@@ -5,6 +5,7 @@ import { startBlockedLabel } from '../../utils/startBlock';
 import { UnitBadge } from '../ui';
 import NestRevisionChip from '../laser/NestRevisionChip';
 import { KioskQueueItem, formatOperationLabel, formatStepsChip, operationNumberText } from './kioskConstants';
+import { KioskChangedChip, changeFlags } from './KioskChangedChip';
 
 /**
  * "NOT RELEASED" / "WO ON HOLD" — the WORK ORDER refuses every start on this job
@@ -187,7 +188,7 @@ export default function KioskQueueCard({
         item.operation_name || operationNumberText(item.operation_number) || ''
       }${movedUp ? ', moved up' : ''}${
         item.start_blocked_reason ? `, ${startBlockedLabel(item.work_order_status).toLowerCase()}` : ''
-      }`}
+      }${changeFlags(item.engineering_changes).length > 0 ? ', changed, verify' : ''}`}
       className={`w-full rounded-[4px] border bg-fd-panel px-4 py-3.5 text-left transition-transform duration-150 ease-out active:scale-[0.99] ${
         active
           ? 'border-fd-line-bright border-l-2 border-l-fd-green'
@@ -213,6 +214,7 @@ export default function KioskQueueCard({
           {active ? 'On machine' : inProgress ? 'In progress' : 'Ready'}
         </span>
         <KioskStartBlockedChip item={item} />
+        <KioskChangedChip changes={item.engineering_changes} />
         <KioskStepsChip item={item} />
         <div className="flex-1" />
         <span className="font-mono text-[15px] font-bold tabular-nums text-fd-ink">

@@ -48,6 +48,10 @@ import {
 } from '../components/kiosk/oneTapStrandedStore';
 import type { StrandedOneTapRecord } from '../components/kiosk/oneTapStrandedStore';
 import KioskJobNotes from '../components/kiosk/KioskJobNotes';
+import { KioskChangeList } from '../components/kiosk/KioskChangedChip';
+import { VerifyChangeOnWorkOrderDialog } from '../components/parts/changeLog/VerifyChangeOnWorkOrderDialog';
+import { canVerifyPartChange } from '../utils/recordWriteAccess';
+import type { FloorChangeFlag } from '../types/partChange';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
 import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
 import KioskChoiceDialog from '../components/kiosk/KioskChoiceDialog';
@@ -281,6 +285,15 @@ export default function OperatorKiosk() {
   const [held, setHeld] = useState<KioskQueueItem[]>([]);
   const [heldTruncated, setHeldTruncated] = useState(false);
   const [activeJob, setActiveJob] = useState<ActiveJob | null>(null);
+  /**
+   * "Verify on this unit" (Unit Change Log PR 5b, owner decision Q2): the flagged change being
+   * verified on the RUNNING job, or null. Offered only here and on the office work-order page, never
+   * on the crew station; a badge-only sign-in is refused by the server (Q1) and the dialog shows it.
+   */
+  const [verifyChange, setVerifyChange] = useState<{
+    entryId: number;
+    workOrder: { id: number; work_order_number: string; unit_number?: string | null };
+  } | null>(null);
   // Every open clock the operator holds (`activeJob` is only the first): the logout
   // confirm, the countdown text and the single-job clock-in pre-check read them.
   const [openJobs, setOpenJobs] = useState<ActiveJob[]>([]);
@@ -388,6 +401,8 @@ export default function OperatorKiosk() {
     setCompleteError(null);
     setLogoutConfirm(false);
     setClockInConflict(null);
+    // A verification belongs to the person who opened it — never carry it into the next session.
+    setVerifyChange(null);
     if (previousSession.current !== sessionKey) {
       setActiveJob(null);
       setOpenJobs([]);
@@ -1578,6 +1593,19 @@ export default function OperatorKiosk() {
         ))}
       </div>
 
+      {verifyChange && (
+        <VerifyChangeOnWorkOrderDialog
+          entryId={verifyChange.entryId}
+          workOrder={verifyChange.workOrder}
+          user={user}
+          onClose={() => setVerifyChange(null)}
+          onDone={() => {
+            setVerifyChange(null);
+            void refresh();
+          }}
+        />
+      )}
+
       {view.name === 'viewer' ? (
         <KioskDocViewer
           operationId={view.operationId}
@@ -1751,6 +1779,27 @@ export default function OperatorKiosk() {
                         tiles and the action bar; the block caps and scrolls
                         internally so REPORT PRODUCTION / COMPLETE / HOLD can
                         never be pushed off the bottom. */}
+                    {/* Unverified engineering changes on this job (PR 5b, D19): label + title
+                        only. A Supervisor / Quality / Admin / Manager signed in here may verify on
+                        the running unit; everyone else is told who does. */}
+                    <KioskChangeList
+                      changes={activeJob.engineering_changes}
+                      onVerify={
+                        canVerifyPartChange(user) && activeJob.work_order_id != null
+                          ? (flag: FloorChangeFlag) =>
+                              setVerifyChange({
+                                entryId: flag.entry_id,
+                                workOrder: {
+                                  id: activeJob.work_order_id as number,
+                                  work_order_number: activeJob.work_order_number || '',
+                                  unit_number: activeJob.unit_number ?? null,
+                                },
+                              })
+                          : undefined
+                      }
+                      className="mx-4 mt-3 min-[1100px]:mx-[18px]"
+                    />
+
                     <KioskJobNotes job={activeJob} size="sm" className="mx-4 mt-3 min-[1100px]:mx-[18px]" />
 
                     {/* Process-steps row + SCRAP/NCR */}
@@ -2073,6 +2122,7 @@ export default function OperatorKiosk() {
                 </p>
                 {/* Read it BEFORE clocking in — and it stays on the running-job
                     hero afterwards, so nothing is lost at the transition. */}
+                <KioskChangeList changes={view.item.engineering_changes} className="mt-4" />
                 <KioskJobNotes job={view.item} className="mt-4" />
                 {view.item.laser_nest && (
                   <div className="mt-4">

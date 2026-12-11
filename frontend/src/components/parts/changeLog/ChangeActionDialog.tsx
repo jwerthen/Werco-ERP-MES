@@ -19,7 +19,7 @@ import type { PartChangeDecision, PartChangeEntry, PartChangeEntryDetail } from 
 import { toDisplayString } from '../../../utils/apiError';
 import { useUnsavedChanges } from '../../../hooks/useUnsavedChanges';
 import { PART_CHANGE_STATUS_LABELS, PART_CHANGE_SCOPE_LABELS, changeEntryTitle } from '../../../utils/partChangeLabels';
-import { WorkOrderForPartPicker } from '../../workorders/WorkOrderForPartPicker';
+import { WorkOrderForPartPicker, WorkOrderForPartOption } from '../../workorders/WorkOrderForPartPicker';
 
 /** A suggestion can move to any other decision; a revisited decision is allowed by the server. */
 const DECISIONS: PartChangeDecision[] = ['under_review', 'approved', 'rejected'];
@@ -31,6 +31,13 @@ interface ChangeActionDialogProps {
   entry: PartChangeEntry & Pick<PartChangeEntryDetail, 'nest_work_orders'>;
   onClose: () => void;
   onDone: (entry: PartChangeEntryDetail) => void;
+  /**
+   * Verify only: the work order to pre-select — "Verify on this WO" from the work-order page or the
+   * single-operator kiosk's running job (PR 5b). Still editable, and still offered in the picker
+   * even when it is not one of the part's own work orders (a component or laser job). The server
+   * decides whether it qualifies.
+   */
+  presetWorkOrder?: WorkOrderForPartOption | null;
 }
 
 const TITLES: Record<ChangeAction, string> = {
@@ -57,7 +64,7 @@ const SUCCESS: Record<ChangeAction, string> = {
   supersede: 'Change superseded',
 };
 
-export function ChangeActionDialog({ action, entry, onClose, onDone }: ChangeActionDialogProps) {
+export function ChangeActionDialog({ action, entry, onClose, onDone, presetWorkOrder }: ChangeActionDialogProps) {
   const { showToast } = useToast();
   const open = action !== null;
   const [text, setText] = useState('');
@@ -74,8 +81,12 @@ export function ChangeActionDialog({ action, entry, onClose, onDone }: ChangeAct
     if (!open) return;
     setText('');
     setDecision('');
-    setWorkOrderId('');
-    setUnitNumber(entry.scope === 'this_unit_only' ? (entry.unit_number ?? '') : '');
+    // The preset seeds the form once per open; a later prop change does not overwrite a pick.
+    const preset = action === 'verify' ? presetWorkOrder : null;
+    setWorkOrderId(preset ? String(preset.id) : '');
+    setUnitNumber(
+      entry.scope === 'this_unit_only' ? (entry.unit_number ?? '') : preset ? (preset.unit_number ?? '') : ''
+    );
     setLinkedId('');
     setPending(false);
   }, [open, action, entry.id, entry.scope, entry.unit_number]);
@@ -112,7 +123,8 @@ export function ChangeActionDialog({ action, entry, onClose, onDone }: ChangeAct
     [candidates]
   );
 
-  const isDirty = open && (text.trim() !== '' || decision !== '' || workOrderId !== '' || linkedId !== '');
+  const presetId = action === 'verify' && presetWorkOrder ? String(presetWorkOrder.id) : '';
+  const isDirty = open && (text.trim() !== '' || decision !== '' || workOrderId !== presetId || linkedId !== '');
   const { confirmDiscard, markSaved } = useUnsavedChanges(isDirty);
 
   const trimmed = text.trim();
@@ -235,7 +247,9 @@ export function ChangeActionDialog({ action, entry, onClose, onDone }: ChangeAct
                   aria-describedby={field['aria-describedby']}
                   partId={entry.part_id}
                   extraPartIds={entry.component_part_id ? [entry.component_part_id] : undefined}
-                  extraWorkOrders={entry.nest_work_orders}
+                  extraWorkOrders={
+                    presetWorkOrder ? [...(entry.nest_work_orders ?? []), presetWorkOrder] : entry.nest_work_orders
+                  }
                   noResultsLabel="No work orders for this part, its component or its nest"
                   value={workOrderId}
                   onChange={(next, workOrder) => {

@@ -20,6 +20,7 @@ import { WorkOrderBlocker, WorkOrderBlockerCategory, WorkOrderBlockerSeverity } 
 import { useWebSocket } from '../hooks/useWebSocket';
 import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
+import { WorkOrderChangeFlags } from '../components/workorders/WorkOrderChangeFlags';
 import { canAttachDocumentsToWorkOrder, canPublishDocuments } from '../utils/recordWriteAccess';
 import { hasPermission, userCanReleaseWorkOrders } from '../utils/permissions';
 import { customerPoDashboardUrl } from '../utils/customerPurchaseOrders';
@@ -2996,6 +2997,9 @@ export default function WorkOrderDetail() {
           )}
         </div>
       </div>
+
+      {/* Unverified engineering changes on this unit (Unit Change Log PR 5b). */}
+      <WorkOrderChangeFlags workOrder={workOrder} user={user} onChanged={() => void loadWorkOrder()} />
 
       <ContextualAIStrip
         entityType="work_order"

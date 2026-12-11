@@ -68,6 +68,7 @@ import type { OneTapBinding } from '../components/kiosk/useOneTapPieces';
 import { addStranded, clearStranded, clearStrandedByKey, readStranded } from '../components/kiosk/oneTapStrandedStore';
 import type { StrandedOneTapRecord } from '../components/kiosk/oneTapStrandedStore';
 import KioskJobNotes from '../components/kiosk/KioskJobNotes';
+import { KioskChangeList } from '../components/kiosk/KioskChangedChip';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
 import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
 import KioskChoiceDialog from '../components/kiosk/KioskChoiceDialog';
@@ -2042,6 +2043,13 @@ export default function CrewStationKiosk() {
                   Instructions and the operation's own Detail / Setup / Run text.
                   Above the roster because it is what the operator opened the job
                   to read; renders nothing at all when the job carries none. */}
+              {/* Unverified engineering changes (PR 5b): label + title only. Never a verify
+                  control here — a crew badge cannot verify (owner decision Q2). */}
+              <KioskChangeList
+                changes={viewItem.engineering_changes}
+                hint="Ask a Supervisor or Quality to verify it on this unit, in the office or at the operator kiosk."
+                className="mt-5"
+              />
               <KioskJobNotes job={viewItem} className="mt-5" />
 
               {/* Live roster with per-person timers */}

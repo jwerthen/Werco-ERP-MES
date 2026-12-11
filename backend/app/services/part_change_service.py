@@ -122,6 +122,7 @@ from app.schemas.part_change import (
     PartChangeSupersedeRequest,
     PartChangeVerifyRequest,
     PartChangeWithdrawRequest,
+    PartChangeWorkOrderUnverified,
 )
 from app.services.audit_service import AuditService
 from app.services.company_time import company_today, company_window
@@ -296,6 +297,15 @@ UNBUILT_WORK_ORDER_STATUSES = frozenset({WorkOrderStatus.DRAFT.value, WorkOrderS
 
 def _status_value(status: Any) -> str:
     return str(getattr(status, "value", status))
+
+
+def unbuilt_work_order_detail(work_order: WorkOrder) -> Optional[str]:
+    """Why ``work_order`` cannot carry a verification at all (draft / cancelled), or None. One text for
+    the verify verb's 409 and the office chip's ``verify_blocked_reason``."""
+    status = _status_value(work_order.status)
+    if status not in UNBUILT_WORK_ORDER_STATUSES:
+        return None
+    return f"Work order {work_order.work_order_number} is {status}: a change is verified on a unit from a released job."
 
 
 def _live_work_order_or_404(db: Session, company_id: int, work_order_id: int) -> WorkOrder:
@@ -1503,14 +1513,9 @@ def verify(
         raise HTTPException(status_code=403, detail="A person who wrote or edited a change cannot verify it.")
 
     work_order = _live_work_order_or_404(db, company_id, payload.work_order_id)
-    if _status_value(work_order.status) in UNBUILT_WORK_ORDER_STATUSES:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Work order {work_order.work_order_number} is {_status_value(work_order.status)}: a change is "
-                "verified on a unit from a released job."
-            ),
-        )
+    unbuilt = unbuilt_work_order_detail(work_order)
+    if unbuilt is not None:
+        raise HTTPException(status_code=409, detail=unbuilt)
     if not _work_order_carries_entry(db, company_id, work_order, entry):
         raise HTTPException(
             status_code=422, detail=f"Work order {work_order.work_order_number} is not for this change's part."
@@ -1916,6 +1921,33 @@ def list_entries(
     total = query.count()
     rows = query.order_by(PartChangeEntry.created_at.desc(), PartChangeEntry.id.desc()).offset(skip).limit(limit).all()
     return PartChangeEntryList(items=_serialize(db, company_id, user, rows), total=total, status_counts=counts)
+
+
+def work_order_unverified_changes(
+    db: Session, company_id: int, user: Any, work_order_id: int
+) -> PartChangeWorkOrderUnverified:
+    """The office chip on a work order: every unverified engineering change that flags it. Pure read.
+
+    The flag rules are ``part_change_floor_view``'s (the same ones the kiosk badge uses). 404 for a
+    work order that is missing, deleted or another company's.
+    """
+    from app.services.part_change_floor_view import unverified_entries_for_work_order
+
+    work_order = _live_work_order_or_404(db, company_id, work_order_id)
+    entries = unverified_entries_for_work_order(db, company_id=company_id, work_order=work_order)
+    return PartChangeWorkOrderUnverified(
+        work_order_id=work_order.id,
+        work_order_number=work_order.work_order_number,
+        unit_number=work_order.unit_number,
+        verify_blocked_reason=unbuilt_work_order_detail(work_order),
+        can_verify=(
+            can_verify(user)
+            and is_interactive_person(user)
+            and not is_api_token_credential(user)
+            and not is_badge_only_session(user)
+        ),
+        items=_serialize(db, company_id, user, entries),
+    )
 
 
 def part_for_read_or_404(db: Session, company_id: int, part_id: int) -> Part:

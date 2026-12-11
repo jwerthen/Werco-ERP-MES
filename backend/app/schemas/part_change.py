@@ -257,3 +257,35 @@ class PartChangeEntryList(UTCModel):
     items: List[PartChangeEntryResponse]
     total: int
     status_counts: Dict[str, int]
+
+
+class PartChangeWorkOrderUnverified(UTCModel):
+    """The unverified engineering changes that flag one work order (the office "changed -- verify" chip)."""
+
+    work_order_id: int
+    work_order_number: str
+    unit_number: Optional[str] = None
+    # Static text when the verify verb would refuse THIS job whatever the change (draft or cancelled);
+    # None when the job itself can carry a verification.
+    verify_blocked_reason: Optional[str] = None
+    # True when the caller's role may verify and the session is not badge-only. The per-change
+    # independence rule (never the author or an editor) is still the verb's, answered 403 there.
+    can_verify: bool = False
+    items: List[PartChangeEntryResponse] = Field(default_factory=list)
+
+
+class PartChangeFloorFlag(UTCModel):
+    """One unverified engineering change flagged on a job (``services/part_change_floor_view``). Label and
+    title only -- never the description (owner Q4)."""
+
+    entry_id: int
+    label: str
+    title: Optional[str] = None
+    scope: str
+    # Which viewer tab the change belongs on: "drawing" or "nest".
+    target: str
+    version: int
+    find_number: Optional[str] = None
+    component_part_number: Optional[str] = None
+    # The date the change happened (the entry's occurred_on), not an instant.
+    recorded_on: Optional[date] = None

@@ -1,4 +1,5 @@
 import type { ClockPrompt } from './laborAi';
+import type { FloorChangeFlag, OperationDocumentChanges } from './partChange';
 
 export interface User {
   id: number;
@@ -244,6 +245,11 @@ export interface WorkOrder {
   customer_po?: string;
   /** Unit # this work order builds — null on the work orders that do not track one. */
   unit_number?: string | null;
+  /**
+   * Unverified engineering changes flagged on any of this work order's operations (Unit Change
+   * Log PR 5b), deduped by entry — the WO-page "Changed — verify" chip. Optional for deploy skew.
+   */
+  engineering_changes?: FloorChangeFlag[] | null;
   notes?: string;
   special_instructions?: string;
   estimated_hours: number;
@@ -3087,6 +3093,13 @@ export interface ActiveJob extends KioskJobInstructions, OperationShortCountFiel
    * pre-137 payload still typechecks.
    */
   single_job_work_center?: boolean;
+  /** The work order's part (PR 5b) — null on a part-less laser work order. */
+  part_id?: number | null;
+  /**
+   * Unverified engineering changes on this job (PR 5b, D19): label + title only. Absent or empty
+   * renders nothing.
+   */
+  engineering_changes?: FloorChangeFlag[] | null;
 }
 
 /**
@@ -3168,6 +3181,11 @@ export interface OperationDocumentsResponse {
   /** LaserNest.material when a nest is present — the MATERIAL rail row. */
   material: string | null;
   critical_dims: OperationCriticalDim[];
+  /**
+   * Unverified engineering changes (PR 5b), split by the tab they belong on. Absent on an API
+   * that predates the field, which reads as "nothing flagged".
+   */
+  changes?: OperationDocumentChanges | null;
 }
 
 /**

@@ -209,6 +209,7 @@ from app.services.operation_action_gates import (
 # different stories about one hold. Two queries for the whole held set, tenant-scoped.
 from app.services.operation_hold_view import HoldContext, hold_contexts_for_operations
 from app.services.operational_event_service import OperationalEventService
+from app.services.part_change_floor_view import work_order_change_flags
 from app.services.part_change_service import work_order_reference_refusal
 from app.services.production_reduction_service import (
     approved_produced_total,
@@ -4489,6 +4490,13 @@ def get_work_order(
     _reconcile_and_commit(db, [work_order], current_user, company_id)
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
+    # Unit Change Log PR 5b: the office "changed -- verify" chip. One tenant-scoped read, pure.
+    work_order.engineering_changes = [
+        flag.as_payload()
+        for flag in work_order_change_flags(
+            db, company_id=company_id, work_order=work_order, operations=list(work_order.operations)
+        )
+    ]
 
     return work_order
 
@@ -4545,6 +4553,13 @@ def get_work_order_by_number(
     _normalize_work_order_header(work_order)
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
+    # Unit Change Log PR 5b: the office "changed -- verify" chip. One tenant-scoped read, pure.
+    work_order.engineering_changes = [
+        flag.as_payload()
+        for flag in work_order_change_flags(
+            db, company_id=company_id, work_order=work_order, operations=list(work_order.operations)
+        )
+    ]
     return work_order
 
 

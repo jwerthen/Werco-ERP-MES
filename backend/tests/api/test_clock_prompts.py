@@ -212,7 +212,8 @@ def test_past_shift_end_prompt_and_payload_shape(client: TestClient, h):
     body = resp.json()
     assert set(body) == {"active_jobs", "active_job", "server_time", "dispatch_notices", "clock_prompts"}
     (job,) = body["active_jobs"]
-    assert set(job) == PRE_EXISTING_JOB_KEYS | {"single_job_work_center"}
+    # PR 5b added the "changed -- verify" keys (part_id, engineering_changes) to every job.
+    assert set(job) == PRE_EXISTING_JOB_KEYS | {"single_job_work_center", "part_id", "engineering_changes"}
     assert job["single_job_work_center"] is False
     (prompt,) = body["clock_prompts"]
     assert set(prompt) == PROMPT_KEYS
