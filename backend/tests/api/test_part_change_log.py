@@ -120,12 +120,19 @@ def _bom_line(db: Session, part: Part, *, find_number: str = "7-2") -> BOMItem:
     return item
 
 
-def _work_order(db: Session, part: Part, *, unit: str | None = "TU-1000-A", deleted: bool = False) -> WorkOrder:
+def _work_order(
+    db: Session,
+    part: Part,
+    *,
+    unit: str | None = "TU-1000-A",
+    deleted: bool = False,
+    status: WorkOrderStatus = WorkOrderStatus.RELEASED,
+) -> WorkOrder:
     work_order = WorkOrder(
         work_order_number=f"WO-ZZ-{_next():05d}",
         part_id=part.id,
         quantity_ordered=1,
-        status=WorkOrderStatus.RELEASED,
+        status=status,
         priority=3,
         unit_number=unit,
         company_id=part.company_id,
@@ -310,6 +317,36 @@ class TestRecord:
         assert _record(client, people, part, occurred_on="2999-01-01").status_code == 422
         assert _record(client, people, part, source="import").status_code == 422
         assert _record(client, people, part, legacy_initials="xyz").status_code == 422
+
+    def test_a_part_with_no_revision_is_refused_rather_than_given_one(self, client, db_session, people):
+        part = _part(db_session, revision="A")
+        part.revision = None
+        db_session.commit()
+        before = _counts(db_session)
+        response = _record(client, people, part)
+        assert response.status_code == 409 and "revision" in response.json()["detail"]
+        assert _counts(db_session) == before
+
+    def test_editing_only_the_unit_rechecks_it_against_the_linked_work_order(self, client, db_session, people):
+        part = _part(db_session)
+        work_order = _work_order(db_session, part, unit="TU-1000-A")
+        body = _recorded(client, people, part, work_order_id=work_order.id)
+        assert body["unit_number"] == "TU-1000-A"
+        response = client.patch(
+            f"{LOG}/{body['id']}", headers=_h(people, "admin"), json={"expected_version": 1, "unit_number": "TU-2000-B"}
+        )
+        assert response.status_code == 422, response.text
+        db_session.expire_all()
+        assert db_session.get(PartChangeEntry, body["id"]).unit_number == "TU-1000-A"
+
+    def test_a_nest_copied_from_its_revision_must_be_live(self, client, db_session, people):
+        part = _part(db_session)
+        nest = _nest(db_session, _work_order(db_session, part))
+        revision = _nest_revision(db_session, nest)
+        nest.is_deleted = True
+        db_session.commit()
+        response = _record(client, people, part, laser_nest_revision_id=revision.id)
+        assert response.status_code == 404 and response.json()["detail"] == "Laser nest not found"
 
     def test_a_deleted_part_is_404(self, client, db_session, people):
         part = _part(db_session)
@@ -594,6 +631,33 @@ class TestWithdrawAndSupersede:
             == 403
         )
 
+    def test_the_supersession_chain_never_points_at_a_retired_change_or_loops(self, client, db_session, people):
+        part = _part(db_session)
+        old, new, newest = (_recorded(client, people, part) for _ in range(3))
+        assert (
+            _post(
+                client, people, old["id"], "supersede", expected_version=1, reason="r", superseded_by_entry_id=new["id"]
+            ).status_code
+            == 200
+        )
+        # B cannot be superseded by A: A is already retired (and naming A would loop the chain).
+        response = _post(
+            client, people, new["id"], "supersede", expected_version=1, reason="r", superseded_by_entry_id=old["id"]
+        )
+        assert response.status_code == 409 and "superseded" in response.json()["detail"]
+        # A third change cannot point at the superseded one either.
+        response = _post(
+            client, people, newest["id"], "supersede", expected_version=1, reason="r", superseded_by_entry_id=old["id"]
+        )
+        assert response.status_code == 409
+        # A floor suggestion cannot be implemented by a superseded change.
+        suggestion = _recorded(client, people, part, who="operator", kind="floor_suggestion")
+        response = _post(
+            client, people, suggestion["id"], "implemented", expected_version=1, implemented_by_entry_id=old["id"]
+        )
+        assert response.status_code == 409
+        assert db_session.get(PartChangeEntry, newest["id"]).status == "recorded"
+
 
 # --------------------------------------------------------------------------- verify
 
@@ -660,6 +724,13 @@ class TestVerify:
         assert (
             _post(client, people, body["id"], "verify", "supervisor", expected_version=1, work_order_id=deleted.id)
         ).status_code == 404
+        for status in (WorkOrderStatus.DRAFT, WorkOrderStatus.CANCELLED):
+            unbuilt = _work_order(db_session, part, status=status)
+            response = _post(
+                client, people, body["id"], "verify", "supervisor", expected_version=1, work_order_id=unbuilt.id
+            )
+            assert response.status_code == 409, status
+            assert "released job" in response.json()["detail"]
         foreign = _work_order(db_session, _part(db_session, company_id=2))
         assert (
             _post(client, people, body["id"], "verify", "supervisor", expected_version=1, work_order_id=foreign.id)
@@ -758,6 +829,15 @@ class TestReads:
         assert client.get(f"{base}?limit=1", headers=_h(people, "viewer")).json()["items"][0]["id"] == withdrawn["id"]
         assert change["id"] in [row["id"] for row in listing["items"]]
 
+    def test_search_treats_percent_and_underscore_literally(self, client, db_session, people):
+        part = _part(db_session)
+        _recorded(client, people, part, title="Trim 50% off")
+        _recorded(client, people, part, title="Trim 50 in off")
+        response = client.get(f"{LOG}", params={"search": "50%"}, headers=_h(people, "viewer"))
+        assert response.status_code == 200, response.text
+        assert [row["title"] for row in response.json()["items"]] == ["Trim 50% off"]
+        assert client.get(f"{LOG}", params={"search": "Trim_5"}, headers=_h(people, "viewer")).json()["total"] == 0
+
     def test_company_log_search(self, client, db_session, people):
         part = _part(db_session)
         _recorded(client, people, part, title="Shorten the gusset")
@@ -820,8 +900,6 @@ class TestIntegrity:
         part = _part(db_session)
         for field in ("work_order", "verified"):
             work_order = _work_order(db_session, part)
-            work_order.status = WorkOrderStatus.DRAFT
-            db_session.commit()
             body = _recorded(
                 client,
                 people,
@@ -842,6 +920,11 @@ class TestIntegrity:
                     ).status_code
                     == 200
                 )
+            # Verified on a released job; hard delete is a draft-only door, so put it back to draft.
+            db_session.expire_all()
+            work_order = db_session.get(WorkOrder, work_order.id)
+            work_order.status = WorkOrderStatus.DRAFT
+            db_session.commit()
             response = client.delete(f"{API}/work-orders/{work_order.id}?hard_delete=true", headers=_h(people, "admin"))
             assert response.status_code == 409, response.text
             assert "part change log" in response.json()["detail"]

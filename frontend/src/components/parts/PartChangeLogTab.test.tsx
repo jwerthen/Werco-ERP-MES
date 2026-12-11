@@ -11,6 +11,7 @@ import { PartChangeLogTab } from './PartChangeLogTab';
 import { bomItems, makeEntry, makeSuggestion, makeUser } from '../../test-utils/partChangeFixtures';
 import { selectComboBoxOption } from '../../test-utils/comboBox';
 import type { User } from '../../types';
+import type { BOMItem } from '../../types/engineering';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -29,12 +30,12 @@ function SearchProbe() {
   return <output data-testid="search">{useLocation().search}</output>;
 }
 
-const renderTab = (user: User = makeUser(), initial = '/parts/7?tab=changes') => {
+const renderTab = (user: User = makeUser(), initial = '/parts/7?tab=changes', items: BOMItem[] = bomItems) => {
   const onOpenEntry = jest.fn();
   render(
     <MemoryRouter initialEntries={[initial]}>
       <ToastProvider>
-        <PartChangeLogTab part={part} bomItems={bomItems} user={user} onOpenEntry={onOpenEntry} />
+        <PartChangeLogTab part={part} bomItems={items} user={user} onOpenEntry={onOpenEntry} />
         <SearchProbe />
       </ToastProvider>
     </MemoryRouter>
@@ -53,7 +54,14 @@ beforeEach(() => {
     status_counts: { recorded: 1, open: 1 },
   });
   mockApi.getPartRevisions.mockResolvedValue([
-    { id: 1, part_id: 7, revision: 'A', previous_revision: '0', reason: 'Customer rev', effective_at: '2026-11-01T00:00:00Z' },
+    {
+      id: 1,
+      part_id: 7,
+      revision: 'A',
+      previous_revision: '0',
+      reason: 'Customer rev',
+      effective_at: '2026-11-01T00:00:00Z',
+    },
   ]);
   mockApi.getWorkOrders.mockResolvedValue([]);
 });
@@ -99,6 +107,23 @@ describe('PartChangeLogTab', () => {
     selectComboBoxOption(screen.getByRole('combobox', { name: /^item/i }), /7-2 — TU-1000-A-7-2/);
     await waitFor(() => expect(lastListParams()?.find_number).toBe('7-2'));
     expect(urlParam('cl_item')).toBe('7-2');
+  });
+
+  it('a BOM line with no find # filters by its component, not its item number', async () => {
+    const items = [
+      ...bomItems,
+      { ...bomItems[0], id: 799, find_number: undefined, item_number: 9, component_part_id: 999 },
+    ];
+    items[3] = {
+      ...items[3],
+      component_part: { ...bomItems[0].component_part!, id: 999, part_number: 'TU-1000-A-NOFIND' },
+    };
+    renderTab(makeUser(), '/parts/7?tab=changes', items);
+    await screen.findByText('Widen slot on item 7-1');
+    selectComboBoxOption(screen.getByRole('combobox', { name: /^item/i }), /TU-1000-A-NOFIND/);
+    await waitFor(() => expect(lastListParams()?.component_part_id).toBe(999));
+    expect(lastListParams()?.find_number).toBeUndefined();
+    expect(urlParam('cl_item')).toBe('component:999');
   });
 
   it('reads filters from the URL (the Overview links land filtered)', async () => {

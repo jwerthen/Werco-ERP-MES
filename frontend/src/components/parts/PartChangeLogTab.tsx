@@ -54,7 +54,30 @@ const STATUS_PRESETS: Array<{ value: string; label: string }> = [
   { value: UNVERIFIED_CHANGE_STATUSES.join(','), label: 'Changes awaiting verification' },
 ];
 
-export function PartChangeLogTab({ part, bomItems, user, reloadKey = 0, onOpenEntry, onChanged }: PartChangeLogTabProps) {
+/**
+ * Item filter values: a BOM line's find # as-is, or — for a line with no find # — this prefix plus
+ * its component part id. An entry linked to such a line stores no find #, so filtering it by the
+ * line's item number would match nothing; the server filters it by component instead.
+ */
+const COMPONENT_ITEM_PREFIX = 'component:';
+
+function itemFilterParams(value: string): { find_number?: string; component_part_id?: number } {
+  if (!value) return {};
+  if (value.startsWith(COMPONENT_ITEM_PREFIX)) {
+    const id = Number(value.slice(COMPONENT_ITEM_PREFIX.length));
+    return Number.isInteger(id) && id > 0 ? { component_part_id: id } : {};
+  }
+  return { find_number: value };
+}
+
+export function PartChangeLogTab({
+  part,
+  bomItems,
+  user,
+  reloadKey = 0,
+  onOpenEntry,
+  onChanged,
+}: PartChangeLogTabProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const revisionFilter = searchParams.get('cl_rev') ?? part.revision;
   const itemFilter = searchParams.get('cl_item') ?? '';
@@ -107,7 +130,8 @@ export function PartChangeLogTab({ part, bomItems, user, reloadKey = 0, onOpenEn
     api
       .getPartChangeLog(part.id, {
         revision: revisionFilter === ALL ? undefined : revisionFilter,
-        find_number: itemFilter || undefined,
+        find_number: undefined,
+        ...itemFilterParams(itemFilter),
         kind: kindFilter || undefined,
         status: statusFilter ? (statusFilter.split(',') as PartChangeStatus[]) : undefined,
         limit: LIST_LIMIT,
@@ -138,14 +162,17 @@ export function PartChangeLogTab({ part, bomItems, user, reloadKey = 0, onOpenEn
     const seen = new Set<string>();
     return [...bomItems]
       .sort((a, b) => a.item_number - b.item_number)
-      .filter(item => {
-        const find = item.find_number || String(item.item_number);
-        if (seen.has(find)) return false;
-        seen.add(find);
+      .map(item => ({
+        item,
+        value: item.find_number || `${COMPONENT_ITEM_PREFIX}${item.component_part_id}`,
+      }))
+      .filter(({ value }) => {
+        if (seen.has(value)) return false;
+        seen.add(value);
         return true;
       })
-      .map(item => ({
-        value: item.find_number || String(item.item_number),
+      .map(({ item, value }) => ({
+        value,
         label: `${item.find_number || item.item_number} — ${item.component_part?.part_number ?? ''}`,
         group: item.splice_group ? `Splice ${item.splice_group}` : undefined,
       }));
@@ -197,7 +224,8 @@ export function PartChangeLogTab({ part, bomItems, user, reloadKey = 0, onOpenEn
         accessor: row => row.scope,
         render: row =>
           row.scope === 'this_unit_only' ? `Unit ${row.unit_number ?? '—'}` : PART_CHANGE_SCOPE_LABELS[row.scope],
-        csv: row => (row.scope === 'this_unit_only' ? `Unit ${row.unit_number ?? ''}` : PART_CHANGE_SCOPE_LABELS[row.scope]),
+        csv: row =>
+          row.scope === 'this_unit_only' ? `Unit ${row.unit_number ?? ''}` : PART_CHANGE_SCOPE_LABELS[row.scope],
       },
       {
         key: 'author',

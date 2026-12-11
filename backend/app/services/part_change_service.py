@@ -77,7 +77,7 @@ from app.models.part_change import (
     entry_label,
 )
 from app.models.user import User, UserRole
-from app.models.work_order import WorkOrder
+from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.schemas.part_change import (
     PartChangeEntryCreate,
     PartChangeEntryDetail,
@@ -99,6 +99,7 @@ from app.services.engineering_access import can_engineer
 RESOURCE_TYPE = "part_change_entry"
 REQUIRED_AUDIT_DETAIL = "The audit record for this change-log entry could not be saved; nothing was changed. Retry."
 STALE_DETAIL = "This change-log entry changed. Refresh it before saving again."
+CONFLICT_DETAIL = "The change could not be saved because a linked record changed at the same time. Try again."
 ENTRY_NOT_FOUND = "Change-log entry not found"
 PART_NOT_FOUND = "Part not found"
 INSUFFICIENT = "Insufficient permissions"
@@ -218,6 +219,15 @@ def _same_unit(left: Optional[str], right: Optional[str]) -> bool:
     return (left or "").strip().casefold() == (right or "").strip().casefold()
 
 
+# A draft job was never authorized for production and a cancelled one was never built: neither
+# can carry evidence that a change was seen on a unit.
+UNBUILT_WORK_ORDER_STATUSES = frozenset({WorkOrderStatus.DRAFT.value, WorkOrderStatus.CANCELLED.value})
+
+
+def _status_value(status: Any) -> str:
+    return str(getattr(status, "value", status))
+
+
 def _live_work_order_or_404(db: Session, company_id: int, work_order_id: int) -> WorkOrder:
     work_order = (
         tenant_query(db, WorkOrder, company_id)
@@ -243,6 +253,12 @@ def _same_part_engineering_change(
         )
     if other.status == STATUS_WITHDRAWN:
         raise HTTPException(status_code=409, detail=f"{entry_label(other.id)} was withdrawn.")
+    # A replacement that is itself retired, or that already names this entry as ITS replacement,
+    # would leave the record with an ambiguous (or circular) chain of which change stands.
+    if other.status == STATUS_SUPERSEDED:
+        raise HTTPException(status_code=409, detail=f"{entry_label(other.id)} was itself superseded.")
+    if other.superseded_by_entry_id == entry.id:
+        raise HTTPException(status_code=409, detail=f"{entry_label(other.id)} is already superseded by this entry.")
     return other
 
 
@@ -337,7 +353,15 @@ def _resolve_links(
             if revision.laser_nest_id is None:
                 raise HTTPException(status_code=422, detail="That nest revision is not a work-order nest's revision")
             if merged.get("laser_nest_id") is None and not nest_sent:
-                put("laser_nest_id", revision.laser_nest_id)
+                # The revision's laser_nest_id is a plain integer (no FK): resolve it live before linking.
+                copied = (
+                    tenant_query(db, LaserNest, company_id)
+                    .filter(LaserNest.id == revision.laser_nest_id, LaserNest.is_deleted == False)  # noqa: E712
+                    .first()
+                )
+                if copied is None:
+                    raise HTTPException(status_code=404, detail="Laser nest not found")
+                put("laser_nest_id", copied.id)
         put("laser_nest_revision_id", revision_id)
     if ("laser_nest_id" in updates or "laser_nest_revision_id" in updates) and merged.get("laser_nest_revision_id"):
         revision = db.get(LaserNestRevision, merged["laser_nest_revision_id"])
@@ -360,8 +384,11 @@ def _resolve_links(
                 raise HTTPException(status_code=404, detail="Engineering change order not found")
         put("eco_id", eco_id)
 
-    if "work_order_id" in sent:
-        work_order_id = sent["work_order_id"]
+    # The linked work order is where the change was noticed or made; it is deliberately NOT required
+    # to be for this part (a change can surface on a sub-assembly's job). Verify, the evidence
+    # verb, is the one that requires a work order for this part.
+    if "work_order_id" in sent or ("unit_number" in sent and merged.get("work_order_id") is not None):
+        work_order_id = merged.get("work_order_id") if "work_order_id" not in sent else sent["work_order_id"]
         if work_order_id is not None:
             work_order = _live_work_order_or_404(db, company_id, work_order_id)
             wo_unit = _clean(work_order.unit_number)
@@ -372,7 +399,8 @@ def _resolve_links(
                     raise HTTPException(
                         status_code=422, detail=f"unit_number does not match work order {work_order.work_order_number}"
                     )
-        put("work_order_id", work_order_id)
+        if "work_order_id" in sent:
+            put("work_order_id", work_order_id)
 
     if merged.get("scope") == SCOPE_THIS_UNIT_ONLY and not merged.get("unit_number"):
         raise HTTPException(status_code=422, detail="A this_unit_only change needs a unit_number")
@@ -463,6 +491,10 @@ def record_entry(
     if payload.kind == KIND_ENGINEERING_CHANGE:
         _require_engineering(user)
     part = _live_part_or_404(db, company_id, payload.part_id)
+    revision = (part.revision or "").strip()
+    if not revision:
+        # The snapshot is a traceability record: never invent a revision the part does not carry.
+        raise HTTPException(status_code=409, detail="Set the part's revision before recording a change against it.")
     sent = payload.model_dump(include=set(LINK_FIELDS), exclude_unset=True)
     sent["description"] = payload.description
     sent.setdefault("occurred_on", None)
@@ -474,7 +506,7 @@ def record_entry(
     entry = PartChangeEntry(
         company_id=company_id,
         part_id=part.id,
-        part_revision=(part.revision or "").strip() or "A",
+        part_revision=revision,
         kind=payload.kind,
         status=status,
         author_id=user.id,
@@ -674,6 +706,14 @@ def verify(
         raise HTTPException(status_code=403, detail="A person who wrote or edited a change cannot verify it.")
 
     work_order = _live_work_order_or_404(db, company_id, payload.work_order_id)
+    if _status_value(work_order.status) in UNBUILT_WORK_ORDER_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Work order {work_order.work_order_number} is {_status_value(work_order.status)}: a change is "
+                "verified on a unit from a released job."
+            ),
+        )
     if work_order.part_id != entry.part_id:
         raise HTTPException(
             status_code=422, detail=f"Work order {work_order.work_order_number} is not for this change's part."
@@ -1007,12 +1047,13 @@ def list_entries(
         unit = unit_number.strip()
         query = query.filter(or_(PartChangeEntry.unit_number == unit, PartChangeEntry.verified_unit_number == unit))
     if search:
-        pattern = f"%{search.strip()}%"
+        escaped = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         query = query.filter(
             or_(
-                PartChangeEntry.title.ilike(pattern),
-                PartChangeEntry.description.ilike(pattern),
-                PartChangeEntry.find_number.ilike(pattern),
+                PartChangeEntry.title.ilike(pattern, escape="\\"),
+                PartChangeEntry.description.ilike(pattern, escape="\\"),
+                PartChangeEntry.find_number.ilike(pattern, escape="\\"),
             )
         )
     counts = {
@@ -1098,6 +1139,7 @@ def part_reference_count(db: Session, company_id: int, part_id: int) -> int:
 
 __all__ = [
     "REQUIRED_AUDIT_DETAIL",
+    "CONFLICT_DETAIL",
     "STALE_DETAIL",
     "VERIFY_ROLES",
     "assert_person_writer",

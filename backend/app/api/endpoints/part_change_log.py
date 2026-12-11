@@ -43,9 +43,14 @@ def _write(db: Session, company_id: int, user: User, operation: Callable[[], Par
         with required_audit(db, service.REQUIRED_AUDIT_DETAIL):
             entry = operation()
             db.commit()
-    except (IntegrityError, StaleDataError) as exc:
+    except StaleDataError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=service.STALE_DETAIL) from exc
+    except IntegrityError as exc:
+        # A constraint the service's pre-checks did not catch (usually a concurrent write on a linked
+        # record): "refresh the entry" would be the wrong advice, so say what actually happened.
+        db.rollback()
+        raise HTTPException(status_code=409, detail=service.CONFLICT_DETAIL) from exc
     return service.entry_detail(db, company_id, user, entry.id)
 
 

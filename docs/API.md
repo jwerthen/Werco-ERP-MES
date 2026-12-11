@@ -1357,7 +1357,7 @@ company-scoped.
 | GET | `/work-orders/by-number/{wo_number}` | Get work order by number: the **same body** as by ID (every computed field included). A soft-deleted work order is **404**, as by ID. Unlike the read by ID it does **not** reconcile on read — it writes nothing | Yes |
 | GET | `/work-orders/{id}/timeline` | Chronological job history with category, actor and time filters; opaque cursor, `limit` 1–100 (default 30). Returns business events and source links, not raw audit payloads. Each item a single operation owns (its start / finish, production receipts, process-step evidence, labor, a blocker filed against it) carries `operation_id`; the job's own items carry `null` | Yes |
 | PUT | `/work-orders/{id}` | Update work order (an absent, other-company **or soft-deleted** work order is **404** `Work order not found` — restore is its own verb; body requires the WO's current `version` — stale → 409; also 409 if it moves a terminal WO back to a non-terminal status, **or sets `status` to COMPLETE/CLOSED from any status other than COMPLETE/CLOSED** — see "Terminal-state lock" below). **`due_date` is the one non-`status` field that IS status-gated: changing it on a COMPLETE/CLOSED/CANCELLED work order returns 409** (see "Due date on a finished job" below). Other non-`status` fields such as `notes` / `special_instructions` / `unit_number` carry **no status gate**: they are editable at any status, including terminal ones (send `unit_number: null` — or `""`, which is trimmed to NULL — to clear it). **The flip verb for `sequential_operations`** — turning it *on* returns **409** on a laser nest WO, and **409 naming the operations** when work is already under way out of sequence; otherwise it demotes un-worked blocked operations READY → PENDING, one audit row each (see "READY promotion" below). **`status: on_hold` on a DRAFT work order returns 409** (a draft has nothing on the floor to hold — release it first); this `PUT` is the "Hold Work Order" write for a released / in-progress job, and the door that puts a held job back on the floor is `POST /work-orders/{id}/resume` (this `PUT` can still move a held job to `draft` or `cancelled`, which keeps it off the floor; its blind move to `released` / `in_progress` is a known gap — see "Draft and on-hold work orders refuse every start" below). **Any move to `draft`** (from released / in progress / on hold) returns every un-worked READY operation — laser nests included — to PENDING with one **required** audit row each; **503**, nothing changed, when those rows cannot be written (see "Returning a job to draft" below). **Lowering `quantity_ordered` below what a whole-order operation has already accounted for (its good + scrap) returns 409** naming the operation, before any field is written — lower the order only by units no operation has started; **raising** it once a whole-order or component operation has completed returns 409 too; whole-order targets restated as `component_quantity` move with the order (audited); an API token lowering it once work is recorded gets 403, as does an API token raising the header's `quantity_scrapped` (only a person declares scrap — owner decision 2026-11-07), changing `scrap_reason`, or changing the header's `quantity_complete` / `quantity_scrapped` in either direction (this PR's extension); and a `sequential_operations` flip that would re-interpret a declared short returns 409 (see "Short count at completion" below) | Admin / Manager / Supervisor |
-| DELETE | `/work-orders/{id}` | Delete work order (soft by default; `hard_delete=true` only for draft/cancelled, and refused **409** when ledger-backed ties or saved templates reference it, or when it has comments) | Admin / Manager |
+| DELETE | `/work-orders/{id}` | Delete work order (soft by default; `hard_delete=true` only for draft/cancelled, and refused **409** when ledger-backed ties or saved templates reference it, when it has comments, or when the part change log names it as where a change was made or verified — see [Part change log](#part-change-log)) | Admin / Manager |
 | POST | `/work-orders/{id}/restore` | Restore a soft-deleted work order (**400** if it is not deleted). Re-opens the ties the delete cancelled — **except** any whose part has since been reclassified into one the shop produces. Returns an **envelope** (`message` + `skipped_material_allocations`), not a bare message; see "Restoring a work order" below. Reached from Work Orders → **Deleted** (`deleted_only=true` above) | Admin / Manager |
 | POST | `/work-orders/{id}/release` | Release to production. **400** `Only draft work orders can be released` when not DRAFT, **400** `Work order must have at least one operation` when it has none — the only two checks; there is no material, blocker or readiness gate (see "Releasing work orders" below). **404** when missing or soft-deleted | Admin / Manager / Supervisor |
 | POST | `/work-orders/bulk-release` | **Release several DRAFT work orders in one call.** Body `{"work_order_ids": [...]}`: 1–50 positive ids (repeats count toward the 50 and are de-duplicated, first occurrence kept); any other key → **422**. Each id is judged and released exactly as `POST /work-orders/{id}/release` would, all in **one** commit. **200** once the body validates — even when every item was refused — with `{results, released_count, error_count}`, one result per distinct id in request order, unless the whole request fails after the per-item phase (the audit rows or the commit: **409** on a lost lock race, otherwise 5xx, nothing saved). Not an MCP tool. See "Releasing several work orders at once" below | Admin / Manager / Supervisor |
@@ -5552,13 +5552,14 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/` | Create part | Yes |
 | GET | `/parts/{id}` | Get part by ID | Yes |
 | PUT | `/parts/{id}` | Update part — resolves **any** part in the company, engineering or material/supply. (**409** when it turns `backflush_components` on and the part's readiness check reports blockers, and **409** when it reclassifies a material part into a produced one while an **unfinished** work order still ties it — see below). Also sets `supply_scope`, `customer_supplied` and `customer_id` (see [Part Schema](#part-schema)). **409** when `revision` differs from the stored value — the revision moves only through `POST /parts/{id}/revision`; an unchanged `revision` is accepted and ignored (see [Part revision history](#part-revision-history)) | Admin / Manager / Supervisor |
-| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check), or while the part has revision history (`Cannot hard delete: Part has N revision history row(s). Revision history is append-only, so the record must stay; soft delete it instead.`; the materials door says `Material`). `part_revisions` is append-only with no `ON DELETE`, so this is checked before anything is written | Admin |
+| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check), or while the part has revision history (`Cannot hard delete: Part has N revision history row(s). Revision history is append-only, so the record must stay; soft delete it instead.`; the materials door says `Material`), or while a part change-log entry names it as its part or its changed component (`Cannot hard delete: N part change-log entries name this part. The change log is a permanent record, so the record must stay; soft delete it instead.`; migration `142`, both doors). `part_revisions` and `part_change_entries` carry no `ON DELETE`, so this is checked before anything is written | Admin |
 | POST | `/parts/{id}/restore` | Restore a soft-deleted part, **returning it to the `is_active` it had when it was deleted** — not an unconditional re-activate, and an unknowable prior value comes back **inactive**. **400** if it is not actually deleted. See note below | Admin / Manager |
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
 | GET | `/parts/{id}/bom` | Get BOM for part | Yes |
 | POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. The only writer of `parts.revision` after create. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
+| GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
@@ -5663,6 +5664,98 @@ environment variable or deployment configuration change is needed.
 > `PUT` body entirely (so a legacy stored label that fails the `Revision` pattern cannot 422 an
 > unrelated save). Work orders do not yet snapshot
 > the part revision they were built at.
+
+<a id="part-change-log"></a>
+> **Part change log (migration `142`, Unit Change Log PR 4a).** Replaces the per-unit Excel change
+> workbook. Each entry (`CL-0001`, computed from the id, never stored) is one change against one part
+> at one revision, of one of two kinds:
+>
+> | `kind` | Starts | Statuses |
+> |---|---|---|
+> | `engineering_change` — a recorded change ("cut 1 in off the DXF") | `recorded` | `recorded`, `verified`, `superseded`, `withdrawn`, `needs_reconfirmation` (reserved for a new customer revision; no verb sets it yet) |
+> | `floor_suggestion` — raised by anyone from the part page | `open` | `open`, `under_review`, `approved`, `rejected`, `implemented` |
+>
+> The kind × status pairing, `implemented` needing `implemented_by_entry_id`, `this_unit_only` needing
+> `unit_number`, `verified` needing a verifier and a work order or unit (except for imported legacy
+> rows), and an author id or legacy initials are database CHECKs. `part_revision` is a **snapshot** of
+> `parts.revision` when the entry is recorded (stored as the part carries it, e.g. `0`), not a link to
+> the revision history; a part with a blank revision is refused **409** rather than given one. The BOM line is identified by the `find_number` snapshot plus
+> `component_part_id`; `bom_item_id` is a convenience link that is set to null if the line is later
+> deleted, and `laser_nest_id` likewise if the nest is re-imported away. Every entry change writes one
+> row to the append-only `part_change_events` (ORM guards, and on PostgreSQL triggers refusing
+> `UPDATE` / `DELETE` / `TRUNCATE`). No verb deletes an entry.
+>
+> | Method | Endpoint | Description | Who |
+> |---|---|---|---|
+> | GET | `/parts/{part_id}/change-log` | One part's log. Filters: `revision`, `find_number`, `component_part_id`, `kind`, `status` (repeatable), `work_order_id` (recorded or verified on), `unit_number`, `open_only`, `skip`, `limit` (≤ 200). **404** for a part not in the company; a soft-deleted part is readable | Any authenticated user |
+> | GET | `/part-change-log` | Company-wide log, same filters plus `part_id` and `search` (title, description or find number; `%` and `_` match literally) | Any authenticated user |
+> | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first | Any authenticated user |
+> | POST | `/part-change-log` | Record an entry. Body `{kind, part_id, description, title?, bom_item_id?, find_number?, component_part_id?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?}`. **201** | `engineering_change`: Admin / Manager or the [Engineering grant](#users-admin). `floor_suggestion`: any person signed in to the app |
+> | PATCH | `/part-change-log/{entry_id}` | Edit text / links while `recorded` or `open`. Only fields sent change; `null` clears a link; an unchanged submit writes nothing. Needs `expected_version` | Admin / Manager or Engineering grant |
+> | POST | `/part-change-log/{entry_id}/respond` | Respond to a floor suggestion, optionally deciding it. Body `{expected_version, response_text, decision?}` (`under_review` / `approved` / `rejected`) | Admin / Manager or Engineering grant |
+> | POST | `/part-change-log/{entry_id}/implemented` | Close a floor suggestion as implemented. Body `{expected_version, implemented_by_entry_id, note?}` — an engineering change on the **same part** that is not withdrawn or superseded | Admin / Manager or Engineering grant |
+> | POST | `/part-change-log/{entry_id}/verify` | Mark an engineering change production-verified on a unit. Body `{expected_version, work_order_id, unit_number?, note?}` | Supervisor / Quality / Admin / Manager, never the author or an editor (below) |
+> | POST | `/part-change-log/{entry_id}/withdraw` | Withdraw an engineering change. Body `{expected_version, reason}` | Admin / Manager or Engineering grant |
+> | POST | `/part-change-log/{entry_id}/supersede` | Mark an engineering change superseded. Body `{expected_version, reason, superseded_by_entry_id?}` (an engineering change on the same part, not withdrawn or superseded, and not one this entry already supersedes — **409**) | Admin / Manager or Engineering grant |
+>
+> **Lists** return `{items, total, status_counts}`, newest first. `status_counts` counts every status
+> under the other filters (ignoring `status` and `open_only`), so a status chip can show what it would
+> select. `open_only` keeps `recorded`, `needs_reconfirmation`, `open`, `under_review` and `approved`.
+> A linked document's `document_title` is returned only when the caller may open that document, so a
+> restricted title is never shown in a list. Each row carries display names (`part_number`,
+> `component_part_number`, `work_order_number`, `verified_work_order_number`, `eco_number`,
+> `verified_by_name`, `response_by_name`), all resolved within the active company.
+>
+> **Verify.** By role, from an explicit list (Supervisor, Quality, Admin, Manager): a superuser flag or
+> the Platform Admin role does not verify unless the account's role is on the list, and the
+> Engineering grant does not add it. Refused **403** for the entry's author and for anyone who wrote a
+> `recorded` or `edited` event on it. The work order must be a live work order of the company
+> (**404**) for the entry's part (**422**) that was released — a `draft` or `cancelled` work order is
+> **409**, since no unit was built on it; a given `unit_number` must equal the work order's unit
+> (**422**), and the work order's unit is used when none is given; a `this_unit_only` entry must be
+> verified on its own unit (**422**). Only a `recorded` change can be verified (**409**). A legacy entry
+> with no author id is verifiable, and its audit row carries `extra_data.author_unknown: true`.
+>
+> **Links.** Every id in a create or edit is checked against the active company before the first
+> write, **404** when missing or another company's: the part (live), the BOM line (on this part's BOM,
+> not deleted; its find number and component are snapshotted, and a sent `find_number` /
+> `component_part_id` that disagrees is **422**), component part, laser nest, nest revision (must
+> belong to the nest, **422**), work order, ECO, and the document (one the caller may open). A given
+> `unit_number` must match the linked work order's unit (**422**), and a blank one takes the work
+> order's unit, and an edit that changes only `unit_number` is re-checked against the entry's
+> work order. The linked work order is where the change was noticed and need not be for this part
+> (verify's is); a `this_unit_only` entry needs a `unit_number` (**422**). `occurred_on` defaults to the
+> company's today and cannot be in the future (**422**).
+>
+> **Status moves.** Respond moves `open` to `under_review` / `approved` / `rejected`, and between those
+> three; anything else is **409**. Withdraw and supersede apply to an engineering change that is
+> `recorded`, `verified` or `needs_reconfirmation`; a floor suggestion is rejected through respond,
+> not withdrawn (**409**). Implemented applies to an `open`, `under_review` or `approved` suggestion.
+>
+> **Every write**: refuses any API token **403** (`API_TOKEN_PART_CHANGE`) and any non-person
+> credential (a crew-station badge or station token, **403**) before reading anything; compares
+> `expected_version` with the locked row (**409** *"This change-log entry changed. Refresh it before
+> saving again."*, also on a lost concurrent write; a database constraint a concurrent write trips on a
+> linked record is a separate **409**, *"…a linked record changed at the same time. Try again."*); writes one event and one required audit row
+> (`resource_type="part_change_entry"`, `resource_identifier` the `CL-` label, `extra_data.event`
+> `part_change_<event kind>`) in the same transaction, **503** and nothing saved when the audit row
+> cannot be written. None of the seven writes is an MCP tool; the three reads are
+> (`list_part_change_log`, `list_change_log`, `get_change_log_entry`), under the `Part Change Log` tag,
+> and none is on the AI-external allowlist, since entry text carries dimensions. See
+> `docs/RBAC_PERMISSIONS.md` → Parts and → Credential policy, and `docs/MCP.md`.
+>
+> **Records that must stay.** The part, the changed component, the document and any work order an
+> entry or event names cannot be physically deleted while it does: both part hard-delete doors
+> (**400**), the work-order hard delete (**409**) and `DELETE /documents/{id}` (**409**) refuse,
+> naming the change log, before anything is written. Soft delete is unaffected.
+>
+> **In the app**, the part page has a **Change Log** tab right after Revisions (loaded on first
+> open), with revision / item / kind / status filters; `?entry=<id>` on the part page opens one
+> entry's detail from any tab. The Overview shows counts of open floor suggestions and changes not yet
+> verified, and the tab badge shows their sum. Buttons follow the server's gates
+> (`frontend/src/utils/recordWriteAccess.ts`); every verb waits for the server's answer (no optimistic
+> UI). The workbook importer and the spreadsheet export come later (PR 4d); recording a change from a
+> BOM row is PR 4c.
 
 > **Renumbering a part (`POST /parts/{id}/renumber`).** Changes the number ON THE PART. Everything
 > pointing at it follows automatically — stock, open work orders, BOM lines, POs, material ties and
@@ -10561,6 +10654,7 @@ included, and there is no verb that lets go of it:
 | `document_files.document_id` | *"This document is held by a governed file record…"* (retention policy / legal hold) | — |
 | `laser_nest_revisions.old_document_id` / `new_document_id` (migration `138`) | *"This document is a nest PDF named in the change record of laser nest CNC-… on work order WO-… (rev B). Nest change records are append-only and keep both the old and the new PDF, so it must remain available."* | the nest is detached, removed or re-imported away (the record is append-only and has no release verb) |
 | `part_revisions.source_document_id` (migration `139`) | *"This document is the drawing of record for part P-… revision B. Part revision history is append-only, so it must remain available."* | the part is removed (the history is append-only and has no release verb) |
+| `part_change_entries.document_id` (migration `142`) | *"This document is linked to part change-log entry CL-0001. The change log is a permanent record of what changed, so the document must remain available."* | the entry is withdrawn, superseded or rejected (no verb deletes an entry or clears its link once retired; only `PATCH` while it is still `recorded` / `open` can change it) |
 
 A receipt reprint stores a new label document and points the receipt at it, so only the label the
 receipt currently names is protected by this check; an earlier print is no longer referenced.

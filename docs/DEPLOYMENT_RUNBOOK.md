@@ -294,6 +294,38 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Part change log.** Apply **142_part_change_log** after **141_wo_company_part_idx** through the
+normal API boot migration path. It creates two new, empty tenant tables, `part_change_entries` and the
+append-only `part_change_events` (RLS enabled, Supabase roles and `PUBLIC` revoked, and on PostgreSQL
+the function `part_change_events_refuse_mutation()` with triggers refusing `UPDATE`, `DELETE` and
+`TRUNCATE` on the events). It reads and writes no existing row. The new foreign keys take a brief
+SHARE ROW EXCLUSIVE lock on `parts`, `bom_items`, `laser_nests`, `laser_nest_revisions`, `documents`,
+`work_orders`, `engineering_change_orders` and `users` while the tables are created, under `SET LOCAL
+lock_timeout = '5s'` (a timeout leaves the database at `141`). No environment
+variable, secret, cron or worker change. Deploy the API (runs the migration) before the frontend; the
+part page's new **Change Log** tab and Overview counts call `GET /parts/{id}/change-log`, which an
+older API does not have.
+
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT relname, relrowsecurity FROM pg_class
+     WHERE relname IN ('part_change_entries', 'part_change_events');   -- both true
+    SELECT tgname FROM pg_trigger
+     WHERE tgrelid = 'public.part_change_events'::regclass AND NOT tgisinternal;
+    -- trg_part_change_events_no_update_delete, trg_part_change_events_no_truncate
+    ```
+
+  In a test company, record an engineering change on a test part from its **Change Log** tab and
+  confirm it shows as `CL-…` with one `CREATE` row (`part_change_entry`) in the Audit Log.
+- **Behavior change.** A part, work order or document that a change-log entry names can no longer be
+  hard-deleted (both part doors **400**, work order and document **409**); soft delete is unaffected.
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  141_wo_company_part_idx` before redeploying a pre-142 API image and leave the tables in place: older
+  code ignores them, and a later re-upgrade is a guarded no-op that keeps every entry. `alembic
+  downgrade 141_wo_company_part_idx` is **lossy**: it drops both tables and every change-log row (the
+  audit rows stay on the chain). See [API.md → Part change log](API.md#part-change-log).
+
 **Part workspace tabs and document upload limits.** Apply additive **141_wo_company_part_idx** after
 **140_engineering_authorization** through the normal API boot migration path. It adds one non-unique
 index, `ix_work_orders_company_part` on `work_orders(company_id, part_id)`, and nothing else: no
