@@ -482,7 +482,7 @@ class MRPSupplyService:
             status=WorkOrderStatus.DRAFT,
             **data.model_dump(exclude={'operations', 'serial_numbers'}),
         )
-        # The BOM this job is built from (migration 143), in the INSERT itself.
+        # The BOM this job is built from (migration 144), in the INSERT itself.
         pin_work_order_bom(self.db, wo, self.company_id)
         self.db.add(wo)
         self.db.flush()

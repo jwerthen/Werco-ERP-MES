@@ -92,10 +92,10 @@ class WorkOrder(Base, SoftDeleteMixin, TenantMixin):
     # (standalone nest WOs) -- see the table CHECK constraint above.
     part_id = Column(Integer, ForeignKey("parts.id"), nullable=True)
     parent_work_order_id = Column(Integer, ForeignKey("work_orders.id"), nullable=True, index=True)
-    # The BOM this work order was BUILT from (migration 143, D18): stamped at every create
+    # The BOM this work order was BUILT from (migration 144, D18): stamped at every create
     # door, read ONLY through ``work_orders.bom_for_work_order``, never by clients (absent from
-    # every request schema). NULL -- every pre-143 row, and a job whose part had no active BOM at
-    # creation -- means "follow the part's active BOM", the pre-143 behavior byte-for-byte.
+    # every request schema). NULL -- every pre-144 row, and a job whose part had no active BOM at
+    # creation -- means "follow the part's active BOM", the pre-144 behavior byte-for-byte.
     # Named FK with no ON DELETE: a BOM is soft-deleted, never physically removed.
     bom_id = Column(Integer, ForeignKey("boms.id", name="fk_work_orders_bom_id"), nullable=True, index=True)
     work_order_type = Column(String(50), default=WorkOrderType.PRODUCTION.value, nullable=False, index=True)

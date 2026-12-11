@@ -350,7 +350,7 @@ def _existing_bom_conflict_detail(
     Shared by the importer (``_reject_existing_bom``) and ``POST /bom/`` because they hold the
     SAME rule: those doors create a part's FIRST BOM only, so any existing row of the part --
     deleted or inactive included -- refuses (a second revision's BOM is PR 7b's verb, though
-    the schema allows one per (company, part, revision) since migration 143). Now that
+    the schema allows one per (company, part, revision) since migration 144). Now that
     ``delete_bom`` is a SOFT delete that leaves the row in place, the deleted branch is the
     common case rather than the theoretical one -- and both doors name the same recovery,
     ``POST /bom/{bom_id}/restore``.
@@ -369,7 +369,7 @@ def _reject_existing_bom(db: Session, assembly_part: Part, company_id: int, *, r
     old ``is_active == True`` lookup made soft-deleted or inactive BOM rows invisible, so the
     import tried to create a second BOM and died with an IntegrityError 500. Branch on the
     row's state instead and return an actionable 400. With several rows (a BOM per revision,
-    migration 143) the ACTIVE live one is the one described.
+    migration 144) the ACTIVE live one is the one described.
 
     Without ``reconcile_existing_draft`` (the legacy import and a plain Unit Setup) this
     refuses *any* pre-existing BOM row, so that path can never reach a released BOM's lines.
@@ -406,7 +406,7 @@ def _flush_new_bom(db: Session, part_number: Optional[str], *, retry: str, rollb
 
     The LAST line of defence behind ``_reject_existing_bom`` / ``create_bom``'s probe, not a
     replacement for them: those give a specific, actionable body ("restore it", "reactivate
-    it"). Until migration 143, ``BOM.part_id`` was UNIQUE **globally** while both probes are
+    it"). Until migration 144, ``BOM.part_id`` was UNIQUE **globally** while both probes are
     company-scoped, so ANOTHER tenant's row could occupy the slot invisibly; the keys are now
     per company (``uq_boms_company_part_revision``, ``uq_boms_company_part_active``), so what
     remains is a same-company race past the probe. The body stays deliberately flat and says
@@ -954,7 +954,7 @@ def _existing_bom_for_reconcile(
     unrelease verb. Locked FOR UPDATE on commit so two re-runs cannot append the same find #.
 
     The part's ACTIVE live BOM is the one probed (``live_active_bom_first``): once a part holds
-    a BOM per revision (migration 143), a re-run must never append to whichever row happens to
+    a BOM per revision (migration 144), a re-run must never append to whichever row happens to
     come back first. With no active live row the first remaining one keeps today's 400.
     """
     query = (

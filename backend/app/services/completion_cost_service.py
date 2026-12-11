@@ -312,7 +312,7 @@ def _estimated_bom_material_cost(db: Session, work_order: WorkOrder, company_id:
     # completion_inventory_service uses for backflush BOM resolution).
     from app.api.endpoints.work_orders import _collect_bom_components, bom_for_work_order
 
-    # The BOM the job was BUILT from (migration 143), not whatever revision is active today.
+    # The BOM the job was BUILT from (migration 144), not whatever revision is active today.
     bom = bom_for_work_order(db, work_order, company_id)
     if not bom:
         return 0.0

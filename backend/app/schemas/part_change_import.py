@@ -29,7 +29,7 @@ class ChangeLogImportFlag(UTCModel):
         ...,
         description=(
             "splice_same_size | sub_item_not_spliced | cell_comment | blank_status | drawing_mismatch | "
-            "revision_mismatch | float_item_number"
+            "revision_mismatch | float_item_number | unit_customer_not_set"
         ),
     )
     row: Optional[int] = None

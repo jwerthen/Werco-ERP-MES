@@ -533,6 +533,7 @@ def use_work_order_template(
                 skipped_operations = list(result.skipped_operations)
                 skipped_material_allocations = list(result.skipped_allocations)
                 bom_revision_warning = result.bom_revision_warning
+                nest_part_changes = list(result.nest_part_changes)
         except IntegrityError as exc:
             # Same handling and the same reasoning as the duplicate endpoint: a
             # uniqueness/constraint fault must not surface as a 500 on a poisoned session,
@@ -620,6 +621,7 @@ def use_work_order_template(
         skipped_operations=skipped_operations,
         skipped_material_allocations=skipped_material_allocations,
         bom_revision_warning=bom_revision_warning,
+        nest_part_changes=nest_part_changes,
     )
 
 

@@ -28,6 +28,7 @@ from app.models.part import ENGINEERING_PART_TYPES, Part, PartType, UnitOfMeasur
 from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
 from app.schemas.bom_revision import CustomerRevisionRequest, CustomerRevisionResponse
+from app.schemas.laser_nest_part import PartNestListResponse
 from app.schemas.part import PartCreate, PartResponse, PartUpdate
 from app.schemas.part_activation import PartActivateRequest, PartActivationResponse, PartDeactivateRequest
 from app.schemas.part_history import PartHistoryCategory, PartHistoryResponse
@@ -49,6 +50,7 @@ from app.services.completion_inventory_service import (
 )
 from app.services.import_service import ImportFileError, parse_import_file
 from app.services.inventory_combine_service import ACTIVE_PART_STATUS, OBSOLETE_PART_STATUS, part_total_on_hand
+from app.services.laser_nest_parts_read_service import list_part_nests
 from app.services.material_tie_part_gate import assert_part_type_change_allowed
 from app.services.part_customer_link_service import apply_customer_link, customer_link_candidates
 from app.services.part_history_service import list_part_history
@@ -337,7 +339,7 @@ def list_parts(
     Returns parts ordered by part number.
     """
     # ``Part.boms`` is deliberately NOT eager-loaded: nothing in the response reads it, and a part
-    # can hold one BOM per revision (migration 143).
+    # can hold one BOM per revision (migration 144).
     query = db.query(Part).filter(Part.company_id == company_id).options(selectinload(Part.inventory_items))
 
     # Filter out soft-deleted unless explicitly requested by admin
@@ -1272,12 +1274,42 @@ def get_part_where_used(
             item_type=_enum_text(item.item_type),
         )
         for item, bom, parent in rows
-        # One BOM per parent assembly (its active revision, else its newest; migration 143), so a
+        # One BOM per parent assembly (its active revision, else its newest; migration 144), so a
         # parent holding a BOM per revision is listed once, under that row's ``bom_revision``.
         if bom.id in listed_bom_ids
     ]
     used_in.sort(key=_where_used_sort_key)
     return PartWhereUsedResponse(part_id=part.id, part_number=part.part_number, used_in=used_in)
+
+
+@router.get("/{part_id}/nests", response_model=PartNestListResponse)
+def get_part_nests(
+    part_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """The laser nests that cut this part, read from each nest's parts table. Pure read.
+
+    Live entries first (``source`` ``live``): every proposed or confirmed parts-table link naming
+    the part on a live nest of a live work order, with the nest's program number, revision, runs,
+    the printed Sheet / Total / Missing quantities and the work order. Then history (``source``
+    ``record``): for each nest with no live link, the newest ledger record for the part -- the
+    nest was re-imported (``superseded_by_import``), replaced without the part (``replaced``), or
+    its work order was hard-deleted (``work_order_deleted``); ``nest_exists`` says whether the nest
+    is still live. ``Sheet`` is the pieces a program makes across all its runs; ``Total`` is the
+    whole job's count, repeated on every nest -- never add it up across nests.
+
+    Same access as ``GET /parts/{part_id}`` (a soft-deleted part's history is still readable); a
+    nest PDF you may not open is reported as no PDF and its raw reference text is withheld. Paged
+    with ``limit`` / ``offset``; 404 for a part that is not in your company.
+    """
+    part = tenant_query(db, Part, company_id).filter(Part.id == part_id).first()
+    if part is None:
+        raise HTTPException(status_code=404, detail="Part not found")
+    return list_part_nests(db, company_id, part.id, current_user, limit=limit, offset=offset)
 
 
 def _enum_text(value: Any) -> Any:

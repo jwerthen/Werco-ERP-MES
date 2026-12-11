@@ -1913,7 +1913,7 @@ def _resolve_backflush_demand(
         # Imported lazily to avoid an import cycle with the endpoints module.
         from app.api.endpoints.work_orders import bom_for_work_order
 
-        # The BOM the job was BUILT from (migration 143), not whatever revision is active at
+        # The BOM the job was BUILT from (migration 144), not whatever revision is active at
         # completion. ``include_deleted=True`` -- see ``_get_active_bom`` and
         # ``bom_for_work_order``. Resolved ONLY so the header diagnostic below can name and
         # refuse it; the BLOCKING ``deleted_active_bom`` it raises stops every unit of this leg
