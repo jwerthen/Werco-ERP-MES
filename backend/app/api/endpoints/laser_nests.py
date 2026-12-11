@@ -35,6 +35,7 @@ from app.models.document import Document
 from app.models.laser_nest import LaserNest
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder
+from app.schemas.laser_nest_part import NestPartsMatchRequest, NestPartsMatchResponse
 from app.schemas.laser_nest_revision import (
     LaserNestReplaceResponse,
     LaserNestReplaceValues,
@@ -58,6 +59,12 @@ from app.schemas.work_order import (
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import can_view_document, visible_document_or_404
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
+from app.services.laser_nest_parts_matcher import NestMatchInput, match_nests
+from app.services.laser_nest_parts_matcher import resolve_unit as resolve_nest_unit
+from app.services.laser_nest_parts_service import UNIT_NOT_FOUND_DETAIL as NEST_UNIT_NOT_FOUND_DETAIL
+from app.services.laser_nest_parts_service import merge_matches as merge_nest_matches
+from app.services.laser_nest_parts_service import rows_from_dicts as nest_rows_from_dicts
+from app.services.laser_nest_parts_table import parse_find_number
 from app.services.laser_nest_restore_service import restore_laser_nest
 from app.services.laser_nest_revision_service import (
     REQUIRED_AUDIT_DETAIL,
@@ -476,6 +483,64 @@ def _nest_old_values(nest: LaserNest) -> dict:
         "sheet_size": nest.sheet_size,
         "document_id": nest.document_id,
     }
+
+
+@router.post("/parts/match", response_model=NestPartsMatchResponse)
+def match_laser_nest_parts(
+    payload: NestPartsMatchRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Re-run the nest parts matcher after the planner picks a unit or types the unit count.
+
+    A pure read: nothing is written, no audit row, no event. Only an exact, unique find number
+    on the unit's live BOM is ever ``proposed``; everything else comes back ``unmatched`` with
+    its candidates. The find number is re-derived on the server from each row's
+    ``reference_raw`` (a client cannot send one). ``unit_part_id`` must be a live part of the
+    active company (404). The quantity cross-check runs only when ``units`` is sent and is
+    advisory.
+    """
+    if payload.unit_part_id is not None and resolve_nest_unit(db, company_id, payload.unit_part_id) is None:
+        raise HTTPException(status_code=404, detail=NEST_UNIT_NOT_FOUND_DETAIL)
+    inputs = []
+    raw_rows = {}
+    for nest in payload.nests:
+        rows = []
+        for row in nest.rows:
+            find_number, flags = parse_find_number(row.reference_raw)
+            runs = nest.runs or 0
+            rows.append(
+                {
+                    "row_index": row.row_index,
+                    "label_no": row.row_index,
+                    "reference_raw": row.reference_raw,
+                    "find_number": find_number,
+                    "flags": list(flags),
+                    "sheet_qty": row.sheet_qty,
+                    "total_qty": row.total_qty,
+                    "missing_qty": row.missing_qty,
+                    "qty_per_run": row.sheet_qty // runs if runs and row.sheet_qty % runs == 0 else None,
+                }
+            )
+        raw_rows[nest.key] = rows
+        inputs.append(NestMatchInput(key=nest.key, job=nest.job, rows=nest_rows_from_dicts(rows)))
+    result = match_nests(
+        db, company_id=company_id, nests=inputs, unit_part_id=payload.unit_part_id, units=payload.units
+    )
+    nests = []
+    for nest in payload.nests:
+        nest_result = result["nests"][nest.key]
+        nests.append(
+            {
+                "key": nest.key,
+                "unit": nest_result["unit"],
+                "unit_candidates": nest_result["unit_candidates"],
+                "rows": merge_nest_matches(raw_rows[nest.key], nest_result),
+                "warnings": nest_result["warnings"],
+            }
+        )
+    return {"nests": nests, "quantity_warnings": result["quantity_warnings"]}
 
 
 @router.patch("/{laser_nest_id}", response_model=LaserNestManualResponse)

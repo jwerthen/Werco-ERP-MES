@@ -180,6 +180,21 @@ API_TOKEN_NEST_REIMPORT = (
 )
 
 
+# Laser nest parts (migration 143). Which part a nest's parts-table row cuts is a planner's
+# judgment, read off the drawing and the BOM, so only a person confirms one (owner decision for
+# PR 6, the same principle as scrap and supplier approval). A token may still import a package
+# whose rows are left PROPOSED or unmatched.
+API_TOKEN_NEST_PART_CONFIRM = (
+    "Confirming which part a laser nest cuts is a planner's judgment, so it must be done by a person signed in "
+    "to the app, not an API token. Import without confirming; the matches stay proposed for that person."
+)
+# Owner decision Q4: a re-import replaces every nest of the job, confirmed part links included.
+API_TOKEN_NEST_PART_REIMPORT = (
+    "Re-importing a nest package replaces nests whose parts a person confirmed, so it must be done by a person "
+    "signed in to the app, not an API token. Leave the re-import for that person."
+)
+
+
 def api_token_declares_scrap(user: Any, scrap_delta: Optional[float]) -> bool:
     """True when a standing API token's request would RAISE a recorded scrap quantity.
 

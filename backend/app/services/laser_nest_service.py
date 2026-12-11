@@ -20,6 +20,7 @@ from app.core.credentials import is_api_token_credential
 from app.core.upload_limits import format_byte_limit
 from app.models.document import Document, DocumentType
 from app.models.laser_nest import MAX_PLANNED_RUNS, LaserNest, LaserNestPackage
+from app.models.laser_nest_part import NestPartRecordEvent
 from app.models.part import Part
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderType
@@ -27,6 +28,7 @@ from app.models.work_order_material import AllocationSource, AllocationStatus, W
 from app.services.audit_service import AuditService
 from app.services.document_access import can_view_document
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
+from app.services.laser_nest_parts_service import has_confirmed_links_on_work_order, record_confirmed_links
 from app.services.laser_nest_text import (
     normalize_material,
     normalize_nest_descriptors,
@@ -137,6 +139,12 @@ class ParsedLaserNest:
     # a human committed to.
     material_part_id: Optional[int] = None
     qty_per_run: Optional[float] = None
+    # PR 6 (migration 143): the PDF's parts table, read DETERMINISTICALLY from its text layer
+    # (``laser_nest_parts_table.read_nest_report``, never AI) -- ``NestReportParse.as_dict()``.
+    # Preview-only and advisory: the import re-reads the PDF itself and never trusts this.
+    # None for CNC-file rows, and left out of ``as_dict()`` when None so every pre-PR-6 row
+    # serializes byte-identically.
+    parts_table: Optional[dict] = None
 
     def as_dict(self) -> dict:
         return {
@@ -156,6 +164,7 @@ class ParsedLaserNest:
             "field_confidence": self.field_confidence,
             "warning": self.warning,
             "passes": self.passes,
+            **({"parts_table": self.parts_table} if self.parts_table is not None else {}),
         }
 
 
@@ -788,6 +797,21 @@ def import_would_wipe_recorded_work(db: Session, *, laser_work_order: Optional[W
     return float(header[0] or 0) > QTY_EPSILON or float(header[1] or 0) > QTY_EPSILON
 
 
+def import_would_wipe_confirmed_part_links(
+    db: Session, *, laser_work_order: Optional[WorkOrder], company_id: int
+) -> bool:
+    """True when a package import onto ``laser_work_order`` would replace a CONFIRMED nest <-> part link.
+
+    Owner decision Q4 (PR 6): the import wipes every nest of the job and, with them, the part links
+    a person confirmed, so a standing API token may not do it. The ledger would keep the record,
+    but the live links -- what the kiosk and the part's Nests tab read -- would be gone. ``None``
+    wipes nothing. A pure read.
+    """
+    if laser_work_order is None:
+        return False
+    return has_confirmed_links_on_work_order(db, work_order_id=laser_work_order.id, company_id=company_id)
+
+
 def build_laser_nest_child_work_order(
     db: Session,
     *,
@@ -877,6 +901,18 @@ def build_laser_nest_child_work_order(
             LaserNestPackage.child_work_order_id == child_work_order.id,
         )
         .all()
+    )
+    # The package cascade below physically deletes every nest (live and removed) and, through
+    # ``LaserNest.parts``, every parts-table row. A CONFIRMED nest <-> part link is a traceability
+    # record, so it is written to the append-only ledger first, in this transaction (migration
+    # 143). Proposed and unmatched rows are not history and go with their nests.
+    record_confirmed_links(
+        db,
+        [nest for package in existing_packages for nest in package.nests],
+        event=NestPartRecordEvent.SUPERSEDED_BY_IMPORT,
+        company_id=company_id,
+        created_by=created_by,
+        work_order=child_work_order,
     )
     for package in existing_packages:
         db.delete(package)

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.audit_guard import required_audit
+from app.api.audit_guard import REQUIRED_AUDIT_UNAVAILABLE_STATUS, required_audit
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
 
 # THE tenant-scoped ``{part_id: Part}`` resolver for BOM-line components. Imported rather
@@ -50,6 +50,7 @@ from app.db.mixins import STALE_WRITE_CONFLICT_DETAIL
 from app.db.tenant_filter import tenant_filter, tenant_query
 from app.models.bom import BOM, BOMItem
 from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import NestPartRecordEvent
 from app.models.part import Part, PartType, UnitOfMeasure, uom_label
 from app.models.routing import Routing, RoutingOperation
 from app.models.time_entry import TimeEntry, TimeEntrySource
@@ -126,6 +127,16 @@ from app.services.import_service import ImportFileError, parse_import_file
 from app.services.labor_cost_service import is_labor_cost_rollup_enabled
 from app.services.labor_estimate_fill_service import fill_after_route_write
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf, segment_nest_pdf
+from app.services.laser_nest_parts_service import (
+    annotate_preview_parts,
+    audit_nest_parts,
+    parts_table_preview_dict,
+    plan_nest_parts,
+    record_confirmed_links,
+    record_new_confirmations,
+    write_nest_parts,
+)
+from app.services.laser_nest_parts_table import read_nest_report_file
 from app.services.laser_nest_pdf_split_service import (
     get_pdf_page_count,
     is_bare_pdf_upload,
@@ -144,6 +155,7 @@ from app.services.laser_nest_service import (
     create_nest_material_allocation,
     extract_laser_nest_zip,
     extract_laser_nest_zip_within_limits,
+    import_would_wipe_confirmed_part_links,
     import_would_wipe_recorded_work,
     laser_import_wipe_operation_ids,
     manual_nest_response_dict,
@@ -162,6 +174,8 @@ from app.services.material_tie_part_gate import assert_part_is_tieable_material
 from app.services.migration_import_service import import_open_work_orders
 from app.services.operation_action_gates import (
     API_TOKEN_COUNT_JUDGMENT,
+    API_TOKEN_NEST_PART_CONFIRM,
+    API_TOKEN_NEST_PART_REIMPORT,
     API_TOKEN_NEST_REIMPORT,
     API_TOKEN_SCRAP,
     API_TOKEN_SHORT_CLOSE,
@@ -710,6 +724,13 @@ class LaserNestPreviewResponse(BaseModel):
         description=(
             "Rows whose claimed candidate ends ``short`` or ``none`` on stock, counting this package's "
             "cumulative demand. Advisory: short stock never blocks an import and never re-ranks a match."
+        ),
+    )
+    parts_quantity_warnings: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Job-level parts-table quantity cross-checks (PR 6). Advisory: amber in the review, never a block. "
+            "Re-run with the unit count through POST /laser-nests/parts/match."
         ),
     )
 
@@ -1405,6 +1426,10 @@ def _refuse_api_token_reimport_over_recorded_work(
         return
     if import_would_wipe_recorded_work(db, laser_work_order=laser_work_order, company_id=company_id):
         raise HTTPException(status_code=403, detail=API_TOKEN_NEST_REIMPORT)
+    # Owner decision Q4 (PR 6): nor over a nest whose parts a person confirmed. Same wipe, same
+    # two call sites (before the upload is unpacked and again under the import lock).
+    if import_would_wipe_confirmed_part_links(db, laser_work_order=laser_work_order, company_id=company_id):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_REIMPORT)
 
 
 def _ensure_laser_child_work_order(
@@ -1952,6 +1977,7 @@ def _build_laser_preview_response(
     segmentation_warning: Optional[str] = None,
     skipped_pages: Optional[List[int]] = None,
     sheet_matches: Optional[dict] = None,
+    parts_quantity_warnings: Optional[List[str]] = None,
 ) -> LaserNestPreviewResponse:
     """Assemble a preview response, optionally carrying sheet-stock suggestions.
 
@@ -1992,6 +2018,7 @@ def _build_laser_preview_response(
         suggested_row_count=suggested,
         shortlist_row_count=shortlist,
         short_stock_row_count=short_stock,
+        parts_quantity_warnings=list(parts_quantity_warnings or []),
     )
 
 
@@ -2050,7 +2077,16 @@ async def _parse_laser_nest_pdf_package_async(
                     filename_is_cnc_hint=filename_is_cnc_hint,
                 )
             )
-        return build_parsed_nest_from_extraction(result, abs_path=str(path), rel_path=rel_path)
+        parsed = build_parsed_nest_from_extraction(result, abs_path=str(path), rel_path=rel_path)
+        # PR 6: the parts table, read deterministically from the text layer in a bounded child
+        # process. ``read_nest_report_file`` never raises (a failure is a warning on the result),
+        # and the guard below keeps an unexpected one from costing the row its AI fields.
+        try:
+            report = await run_in_threadpool(read_nest_report_file, str(path))
+            parsed = dataclass_replace(parsed, parts_table=parts_table_preview_dict(report, parsed.cnc_number))
+        except Exception:  # noqa: BLE001 - the parts table is advisory; the nest row is not
+            logger.warning("Laser-nest parts-table read failed for %s", path.name, exc_info=True)
+        return parsed
 
     # return_exceptions=True so one bad PDF can't sink the whole preview batch
     # (the documented anti-goal). extract_nest_fields_from_pdf is itself
@@ -3063,6 +3099,7 @@ def duplicate_work_order_endpoint(
             # commit, but the lists are the only record of them outside the audit chain.
             skipped_operations = list(result.skipped_operations)
             skipped_material_allocations = list(result.skipped_allocations)
+            nest_part_changes = list(result.nest_part_changes)
     except IntegrityError as exc:
         # A uniqueness/constraint fault (a work-order-number race on a non-Postgres
         # deployment, a nest key collision) must not surface as a 500 on a poisoned
@@ -3111,6 +3148,7 @@ def duplicate_work_order_endpoint(
         work_order=WorkOrderResponse.model_validate(work_order),
         skipped_operations=skipped_operations,
         skipped_material_allocations=skipped_material_allocations,
+        nest_part_changes=nest_part_changes,
     )
 
 
@@ -3481,6 +3519,17 @@ async def _run_laser_nest_preview(
         logger.warning("sheet-stock matching failed; preview degrades to no suggestions", exc_info=True)
         sheet_matches = None
 
+    # PR 6: propose which unit BOM line each parts-table row cuts. Same posture as the sheet
+    # pass: advisory, tenant-scoped reads only, and it can never fail the preview -- on any
+    # error the rows keep the parts table as read, every row unmatched.
+    parts_quantity_warnings: List[str] = []
+    try:
+        nests, parts_quantity_warnings = await run_in_threadpool(
+            annotate_preview_parts, db, company_id=company_id, nests=nests
+        )
+    except Exception:  # noqa: BLE001 - a proposal is never worth failing the preview for
+        logger.warning("nest parts matching failed; preview degrades to no proposals", exc_info=True)
+
     # Response assembly is INSIDE the guard too. The schema caps
     # (``max_length=300`` on every diagnostic / reason) are validated here, not
     # above, and the matcher quotes the nest's own AI-extracted descriptors --
@@ -3496,6 +3545,7 @@ async def _run_laser_nest_preview(
             segmentation_warning=segmentation_warning,
             skipped_pages=skipped_pages,
             sheet_matches=sheet_matches,
+            parts_quantity_warnings=parts_quantity_warnings,
         )
     except ValidationError:
         logger.warning(
@@ -3511,6 +3561,7 @@ async def _run_laser_nest_preview(
         source_page_count=source_page_count,
         segmentation_warning=segmentation_warning,
         skipped_pages=skipped_pages,
+        parts_quantity_warnings=parts_quantity_warnings,
     )
 
 
@@ -3666,6 +3717,12 @@ async def _run_laser_nest_import(
             confirmed_rows = TypeAdapter(List[LaserNestImportRow]).validate_python(parsed)
         except ValidationError as exc:
             raise HTTPException(status_code=400, detail=f"Invalid nest rows: {exc.errors()}") from exc
+        # PR 6: confirming which part a nest cuts is a person's judgment. Refused before the
+        # upload is read and before any write; a token's unconfirmed decisions still import.
+        if is_api_token_credential(current_user) and any(
+            decision.confirm for row in confirmed_rows for decision in (row.parts or [])
+        ):
+            raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_CONFIRM)
 
     # Decoded HERE -- before ``atomic_transaction``, alongside the rows parse and
     # deliberately nowhere near the operation wipe or the tie machinery. It feeds
@@ -3753,6 +3810,29 @@ async def _run_laser_nest_import(
                 row_material_parts[nest.material_part_id] = _find_nest_material_part(
                     db, company_id, nest.material_part_id
                 )
+
+        # PR 6: the parts table of every row that sent ``parts`` (even an empty list). The rows
+        # are RE-READ from the PDF being stored -- deterministic, no AI -- and only the planner's
+        # per-row decisions come from the request; a stale or hand-made decision (a row the PDF
+        # does not have, a part that is not this company's live part, an unknown unit) is a
+        # clean 400 / 404 here, before the transaction, with nothing persisted. Rows that sent
+        # no ``parts`` read nothing, so a pre-PR-6 client's import is byte-identical.
+        planned_parts: dict[str, Any] = {}
+        rows_by_source = {row.source_file.strip(): row for row in confirmed_rows}
+        for nest in nests:
+            row = rows_by_source.get(nest.cnc_file_path or "")
+            if row is None or row.parts is None or not nest.pdf_source_path:
+                continue
+            report = await run_in_threadpool(read_nest_report_file, nest.pdf_source_path)
+            planned_parts[nest.cnc_file_path] = plan_nest_parts(
+                db,
+                company_id=company_id,
+                parse=report,
+                unit_part_id=row.unit_part_id,
+                decisions=row.parts,
+                units=row.units,
+                label=nest.cnc_number or nest.nest_name,
+            )
 
         import_source = "pdf_import" if is_pdf_import else "cnc_file_import"
 
@@ -4024,6 +4104,41 @@ async def _run_laser_nest_import(
                         },
                     )
 
+                # PR 6: each nest's parts-table rows, after the nest's CREATE row. A confirmed row
+                # gets its ``confirmed`` ledger record and a REQUIRED audit row (AuditWriteError ->
+                # the whole import rolls back, 503); an all-proposed table's audit is best-effort.
+                for nest in created_nests:
+                    plan = planned_parts.get(nest.cnc_file_path or "")
+                    if plan is None:
+                        continue
+                    part_rows = write_nest_parts(
+                        db,
+                        nest=nest,
+                        planned=plan.rows,
+                        runs=plan.runs,
+                        company_id=company_id,
+                        user_id=current_user.id,
+                    )
+                    record_new_confirmations(
+                        db,
+                        part_rows,
+                        nest=nest,
+                        company_id=company_id,
+                        created_by=current_user.id,
+                        work_order=child_work_order,
+                    )
+                    audit_nest_parts(
+                        audit,
+                        nest=nest,
+                        rows=part_rows,
+                        source=import_source,
+                        extra={
+                            "child_work_order_id": child_work_order.id,
+                            "unit_part_id": plan.unit_part_id,
+                            "units": plan.units,
+                        },
+                    )
+
                 # Labor AI (spec 6.6): fill the new nest operations' blank estimates from learned
                 # history, AFTER their CREATE audit rows. Contained in its own savepoint: it never
                 # fails the import, and with no learned standard it writes nothing.
@@ -4049,6 +4164,15 @@ async def _run_laser_nest_import(
                         "source": "pdf_import" if is_pdf_import else "cnc_files",
                     },
                 )
+        except AuditWriteError as exc:
+            # A confirmed nest <-> part link's REQUIRED audit row could not be written. The
+            # transaction already rolled back; reap its blobs and answer the required-audit 503.
+            _reap_saved_blobs()
+            raise HTTPException(
+                status_code=REQUIRED_AUDIT_UNAVAILABLE_STATUS,
+                detail="The audit record for the confirmed nest parts could not be saved; nothing was imported. "
+                "Retry.",
+            ) from exc
         except StaleDataError as exc:
             # A row the rebuild deletes or rewrites (a nest operation, the laser work
             # order) was changed by someone else after this request read it -- the
@@ -5253,6 +5377,28 @@ def delete_work_order(
                     "instead — the work order and its comment thread stay intact."
                 ),
             )
+
+        # PR 6 (migration 143): a CONFIRMED nest <-> part link on this job's nests is a
+        # traceability record, so it goes to the append-only ledger before the job is removed --
+        # the ledger names the work order by number, not by FK, so it outlives the row.
+        record_confirmed_links(
+            db,
+            (
+                db.query(LaserNest)
+                .join(WorkOrderOperation, LaserNest.work_order_operation_id == WorkOrderOperation.id)
+                .filter(
+                    LaserNest.company_id == company_id,
+                    WorkOrderOperation.company_id == company_id,
+                    WorkOrderOperation.work_order_id == wo_id,
+                )
+                .order_by(LaserNest.id)
+                .all()
+            ),
+            event=NestPartRecordEvent.WORK_ORDER_DELETED,
+            company_id=company_id,
+            created_by=current_user.id,
+            work_order=work_order,
+        )
 
         for tie in tie_rows:
             audit.log_delete(
