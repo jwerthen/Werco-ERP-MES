@@ -1,7 +1,7 @@
 /**
  * PartDetail — the part workspace tabs (Unit Change Log PR 3a).
  *
- * - Tab order is the owner's: Overview, BOM, Routing, Documents, Revisions, Related.
+ * - Tab order is the owner's: Overview, BOM, Routing, Documents, Revisions, History, Related.
  * - Switching tabs keeps every other query param (`?document=` above all); the old handler
  *   replaced the whole query string with `{ tab }`.
  * - The URL is the tab's source of truth, so history navigation lands on the tab it names.
@@ -31,6 +31,7 @@ jest.mock('../services/api', () => ({
     getPartWhereUsed: jest.fn(),
     getWorkOrders: jest.fn(),
     getECOs: jest.fn(),
+    getPartHistory: jest.fn(),
   },
 }));
 
@@ -125,13 +126,22 @@ beforeEach(() => {
   mockedApi.getPartWhereUsed.mockResolvedValue({ part_id: 7, part_number: 'ACME-100', used_in: [] });
   mockedApi.getWorkOrders.mockResolvedValue([]);
   mockedApi.getECOs.mockResolvedValue([]);
+  mockedApi.getPartHistory.mockResolvedValue({ items: [], next_cursor: null, coverage: '' });
 });
 
 describe('PartDetail workspace tabs', () => {
   it('shows the tabs in the owner-decided order', async () => {
     renderPage();
     await screen.findByRole('tab', { name: /overview/i });
-    expect(tabLabels()).toEqual(['Overview', 'Bill of Materials', 'Routing', 'Documents', 'Revisions', 'Related']);
+    expect(tabLabels()).toEqual([
+      'Overview',
+      'Bill of Materials',
+      'Routing',
+      'Documents',
+      'Revisions',
+      'History',
+      'Related',
+    ]);
   });
 
   it('keeps the other query params when switching tabs', async () => {
@@ -206,9 +216,10 @@ describe('PartDetail workspace tabs', () => {
   });
 
   it('falls back to Overview for an unknown ?tab= value and reads no lazy tab', async () => {
-    renderPage(['/parts/7?tab=history']);
+    renderPage(['/parts/7?tab=changelog']);
     expect(await screen.findByRole('tab', { name: /overview/i })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.queryByRole('tab', { name: /history/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /changelog/i })).not.toBeInTheDocument();
+    expect(mockedApi.getPartHistory).not.toHaveBeenCalled();
     expect(mockedApi.getPartRevisions).not.toHaveBeenCalled();
     expect(mockedApi.getPartWhereUsed).not.toHaveBeenCalled();
     expect(mockedApi.getDocuments).not.toHaveBeenCalled();

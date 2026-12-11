@@ -6,9 +6,7 @@ Supplemental quality telemetry is labelled separately and does not fill holes
 in authoritative history. Actor lookup is tenant-scoped, including historically mis-parented FKs.
 """
 
-import base64
-import json
-from datetime import datetime, timezone
+from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import and_, literal, or_, select
@@ -23,13 +21,9 @@ from app.models.process_sheet import OperationStepRecord
 from app.models.production_receipt import ProductionReceipt
 from app.models.quality import FirstArticleInspection, NonConformanceReport
 from app.models.time_entry import TimeEntry
-from app.models.user import User
 from app.models.work_order import WorkOrder, WorkOrderOperation
 from app.models.work_order_blocker import WorkOrderBlocker
-
-
-def _utc(value):
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+from app.services.entity_timeline import TimelineSource, actor_in_tenant, check_window, decode_cursor, run_timeline
 
 
 def _value(value):
@@ -66,17 +60,10 @@ def list_work_order_timeline(
     )
     if wo is None:
         raise HTTPException(404, "Work order not found")
-    if actor_id is not None and tenant_query(db, User, company_id).filter(User.id == actor_id).first() is None:
+    if actor_id is not None and not actor_in_tenant(db, company_id, actor_id):
         return {"items": [], "next_cursor": None}
-    after = None
-    if cursor:
-        try:
-            after = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-            after = (_utc(datetime.fromisoformat(after[0])), str(after[1]), int(after[2]))
-        except (ValueError, TypeError, IndexError, KeyError, UnicodeError, OverflowError):
-            raise HTTPException(422, "Invalid timeline cursor")
-    if start_at and end_at and _utc(start_at) > _utc(end_at):
-        raise HTTPException(422, "Start must precede end")
+    after = decode_cursor(cursor)
+    check_window(start_at, end_at)
     op_ids = select(WorkOrderOperation.id).where(
         WorkOrderOperation.company_id == company_id, WorkOrderOperation.work_order_id == wo.id
     )
@@ -96,54 +83,25 @@ def list_work_order_timeline(
         WorkOrderBlocker.company_id == company_id, WorkOrderBlocker.work_order_id == wo.id
     )
     url = f"/work-orders/{wo.id}"
-    entries = []
+    sources = []
 
     def add(model, source, kind, at, actor, filters, render, evidence="business_record"):
-        if category and category != kind:
-            return
-        query = tenant_query(db, model, company_id).filter(at.isnot(None), *filters)
-        if actor_id is not None:
-            query = query.filter(actor == actor_id)
-
-        def bound(value):
-            utc = _utc(value)
-            return utc if getattr(at.type, "timezone", False) else utc.replace(tzinfo=None)
-
-        if start_at:
-            query = query.filter(at >= bound(start_at))
-        if end_at:
-            query = query.filter(at <= bound(end_at))
-        if after:
-            stamp, prefix, row_id = after
-            query = query.filter(
-                or_(
-                    at < bound(stamp),
-                    and_(
-                        at == bound(stamp),
-                        or_(literal(source) < prefix, and_(literal(source) == prefix, model.id < row_id)),
-                    ),
-                )
-            )
-        for row in query.order_by(at.desc(), model.id.desc()).limit(limit + 1).all():
-            title, detail, source_label, source_url = render(row)
-            entries.append(
-                {
-                    "id": f"{source}:{row.id}",
-                    "occurred_at": _utc(getattr(row, at.key)),
-                    "category": kind,
-                    "evidence": evidence,
-                    "title": title,
-                    "detail": detail,
-                    "actor_id": getattr(row, actor.key) if hasattr(actor, "class_") else None,
-                    "actor_name": None,
-                    "source_label": source_label,
-                    "source_url": source_url,
+        sources.append(
+            TimelineSource(
+                model=model,
+                source=source,
+                category=kind,
+                at=at,
+                actor=actor,
+                filters=filters,
+                render=render,
+                evidence=evidence,
+                annotate=lambda row: {
                     "operation_id": _operation_id(model, row),
-                    "_source": source,
-                    "_row_id": row.id,
                     "_part_id": row.part_id if model is InventoryTransaction else None,
-                }
+                },
             )
+        )
 
     add(
         WorkOrder,
@@ -378,26 +336,25 @@ def list_work_order_timeline(
         render_audit,
         evidence="audit",
     )
-    entries.sort(key=lambda row: (row["occurred_at"], row["_source"], row["_row_id"]), reverse=True)
-    has_next = len(entries) > limit
-    entries = entries[:limit]
-    actor_ids = {row["actor_id"] for row in entries if row["actor_id"]}
-    part_ids = {row["_part_id"] for row in entries if row["_part_id"]}
-    parts = {row.id: row.part_number for row in tenant_query(db, Part, company_id).filter(Part.id.in_(part_ids)).all()}
-    actors = {row.id: row.full_name for row in tenant_query(db, User, company_id).filter(User.id.in_(actor_ids)).all()}
-    next_cursor = None
-    if has_next:
-        last = entries[-1]
-        next_cursor = base64.urlsafe_b64encode(
-            json.dumps([last["occurred_at"].isoformat(), last["_source"], last["_row_id"]]).encode()
-        ).decode()
-    for row in entries:
-        row["actor_name"] = actors.get(row["actor_id"])
-        if row["actor_name"] is None:
-            row["actor_id"] = None
-        if row["_part_id"] is not None:
-            row["detail"] = "{} · {}".format(parts.get(row["_part_id"], "Unavailable material"), row["detail"])
-        row.pop("_part_id")
-        row.pop("_source")
-        row.pop("_row_id")
-    return {"items": entries, "next_cursor": next_cursor}
+
+    def finalize(entries):
+        part_ids = {row["_part_id"] for row in entries if row["_part_id"]}
+        parts = {
+            row.id: row.part_number for row in tenant_query(db, Part, company_id).filter(Part.id.in_(part_ids)).all()
+        }
+        for row in entries:
+            if row["_part_id"] is not None:
+                row["detail"] = "{} · {}".format(parts.get(row["_part_id"], "Unavailable material"), row["detail"])
+
+    return run_timeline(
+        db,
+        company_id,
+        sources,
+        category=category,
+        actor_id=actor_id,
+        start_at=start_at,
+        end_at=end_at,
+        after=after,
+        limit=limit,
+        finalize=finalize,
+    )

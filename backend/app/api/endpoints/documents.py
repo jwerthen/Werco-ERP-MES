@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import mimetypes
@@ -57,6 +58,18 @@ from app.services.document_revision_service import (
     prepare_document_upload,
     record_document_publication,
     store_document_bytes,
+)
+from app.services.document_upload_idempotency import (
+    IDEMPOTENCY_FINGERPRINT_FIELD,
+    IDEMPOTENCY_KEY_DOCUMENT_GONE_DETAIL,
+    IDEMPOTENCY_KEY_FIELD,
+    UPLOAD_BATCH_ID_FIELD,
+    find_prior_upload,
+    lock_idempotency_key,
+    parse_upload_uuid,
+    replay_or_409,
+    replay_original_values,
+    upload_request_fingerprint,
 )
 from app.services.document_upload_policy import document_too_large_detail, ensure_allowed_document_file_name
 from app.services.engineering_access import passes_only_by_grant
@@ -726,6 +739,8 @@ async def upload_document(
     previous_revision_id: Optional[int] = Form(None),
     revision_notes: Optional[str] = Form(None),
     access_level: Optional[str] = Form(None),
+    idempotency_key: Optional[str] = Form(None),
+    upload_batch_id: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     # + the per-user Engineering grant (migration 140): upload is also the new-revision door.
     current_user: User = Depends(require_role_or_engineering(DOCUMENT_WRITE_ROLES)),
@@ -747,6 +762,16 @@ async def upload_document(
     The file must be at most ``DOCUMENT_UPLOAD_MAX_BYTES`` (default 50 MB; 413 over it) and its
     name must end in an accepted extension (drawings, CAD/CAM, images, spreadsheets, office
     documents, mail, archives; 415 otherwise, and for a name with no extension).
+
+    ``idempotency_key`` (optional, a UUID; 422 otherwise) makes a retry safe: generate one per
+    file and resend it unchanged on every retry. A retry with the same key by the same user in
+    the same company returns the original upload's response and publishes nothing; the same key
+    with a different file or any different field is 409, and so is a key whose document has
+    since been deleted. Another user's or another company's key is never replayed. Without a
+    key, every call publishes a new document.
+
+    ``upload_batch_id`` (optional, a UUID; 422 otherwise) is recorded on the upload's audit row
+    so the files of one bulk upload can be found together. It changes nothing else.
     """
     # A caller who passes only by the Engineering grant may link a work order on a fresh upload (owner
     # decision 2026-12-10, the same verb as ``POST /documents/{id}/attach-work-order``, which the grant
@@ -762,6 +787,57 @@ async def upload_document(
     too_large = document_too_large_detail(max_bytes)
     ensure_upload_within_limit(file, max_bytes, detail=too_large)
     requested_access_level = _access_level_or_422(access_level)
+    canonical_key = parse_upload_uuid(idempotency_key, "idempotency_key")
+    canonical_batch_id = parse_upload_uuid(upload_batch_id, "upload_batch_id")
+
+    # Read before any lock is taken. The read is bounded (at most max_bytes + 1 bytes), so an upload
+    # whose size Starlette did not count is still refused 413.
+    content = await read_upload_within_limit(file, max_bytes, detail=too_large)
+    publication_extra: dict = {}
+    if canonical_batch_id is not None:
+        publication_extra[UPLOAD_BATCH_ID_FIELD] = canonical_batch_id
+    if canonical_key is not None:
+        fingerprint = upload_request_fingerprint(
+            file_name=file.filename,
+            title=title,
+            document_type=document_type,
+            description=description,
+            part_id=part_id,
+            work_order_id=work_order_id,
+            vendor_id=vendor_id,
+            revision=revision,
+            previous_revision_id=previous_revision_id,
+            revision_notes=revision_notes,
+            access_level=access_level,
+            upload_batch_id=canonical_batch_id,
+        )
+        # Held to commit, and taken before the lookup, so a concurrent request with the same key waits
+        # here and then finds this one's audit row (``document_upload_idempotency``).
+        lock_idempotency_key(db, company_id, current_user.id, canonical_key)
+        prior = find_prior_upload(db, company_id, current_user.id, canonical_key)
+        if prior is not None:
+            replay = replay_or_409(prior, fingerprint=fingerprint, content_sha256=hashlib.sha256(content).hexdigest())
+            original = _written_document_query(db, company_id).filter(Document.id == replay.document_id).first()
+            if original is None:
+                raise HTTPException(status_code=409, detail=IDEMPOTENCY_KEY_DOCUMENT_GONE_DETAIL)
+            replayed = DocumentUploadResponse.model_validate(original)
+            still_visible = (
+                _document_query(db, company_id, current_user).filter(Document.id == replay.document_id).first()
+                is not None
+            )
+            if not still_visible:
+                # Someone has since put the row out of the uploader's reach (a raised access level).
+                # Echo what the ORIGINAL answer said -- the values its CREATE audit row recorded --
+                # never the row's current state, which would disclose the later change.
+                replayed = replayed.model_copy(update=replay_original_values(prior, DocumentUploadResponse))
+            replayed.access_level_requested = replay.access_level_requested
+            replayed.access_level_raised = replay.access_level_raised
+            replayed.access_level_raised_because = replay.access_level_raised_because
+            replayed.access_level_lifted_document_ids = replay.access_level_lifted_document_ids
+            return replayed
+        publication_extra[IDEMPOTENCY_KEY_FIELD] = canonical_key
+        publication_extra[IDEMPOTENCY_FINGERPRINT_FIELD] = fingerprint
+
     # Every validation, the chain lock, the stored level and the document number: the ONE
     # implementation the laser-nest replace verbs share (``document_revision_service``).
     prepared = prepare_document_upload(
@@ -780,9 +856,7 @@ async def upload_document(
     stored_level = prepared.stored_level
     assert stored_level is not None
 
-    # Generate unique filename and persist through the configured storage backend. The read is bounded
-    # (at most max_bytes + 1 bytes), so an upload whose size Starlette did not count is still refused 413.
-    content = await read_upload_within_limit(file, max_bytes, detail=too_large)
+    # Generate unique filename and persist through the configured storage backend.
     storage = get_storage()
     file_path = store_document_bytes(
         storage, company_id=company_id, content=content, file_name=file.filename, local_dir=UPLOAD_DIR
@@ -804,7 +878,9 @@ async def upload_document(
                 mime_type=resolve_upload_mime_type(file.filename, file.content_type),
             )
             # A chain moves together: a revision stored above its history lifts the history.
-            lifted = record_document_publication(db, prepared=prepared, document=document, content=content, audit=audit)
+            lifted = record_document_publication(
+                db, prepared=prepared, document=document, content=content, audit=audit, extra_data=publication_extra
+            )
             db.commit()
         except AuditWriteError as exc:
             db.rollback()

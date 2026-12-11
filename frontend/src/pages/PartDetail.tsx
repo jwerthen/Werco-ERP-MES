@@ -17,6 +17,7 @@ import { PartRevisionDialog } from '../components/parts/PartRevisionDialog';
 import { PartDocumentsTab } from '../components/parts/PartDocumentsTab';
 import { PartRevisionsTab } from '../components/parts/PartRevisionsTab';
 import { PartRelatedTab } from '../components/parts/PartRelatedTab';
+import { PartHistoryTab } from '../components/parts/PartHistoryTab';
 import DocumentDetail from '../components/operations/DocumentDetail';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -39,21 +40,24 @@ import {
   DocumentTextIcon,
   ClockIcon,
   ArrowsRightLeftIcon,
+  Square3Stack3DIcon,
 } from '@heroicons/react/24/outline';
 
-// Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, (History — PR 3c),
-// Related. Where Used, Work Orders and ECOs are sections of the one Related tab.
+// Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, History, Related.
+// History is visible to anyone who can open the part (no role gate); the server decides what it lists. Where Used, Work Orders and ECOs are sections of the one Related tab.
+const HISTORY_PANEL_ID = 'part-history-panel';
 const TABS: Tab[] = [
   { id: 'overview', label: 'Overview', icon: CubeIcon },
   { id: 'bom', label: 'Bill of Materials', icon: ListBulletIcon },
   { id: 'routing', label: 'Routing', icon: WrenchScrewdriverIcon },
   { id: 'documents', label: 'Documents', icon: DocumentTextIcon },
-  { id: 'revisions', label: 'Revisions', icon: ClockIcon },
+  { id: 'revisions', label: 'Revisions', icon: Square3Stack3DIcon },
+  { id: 'history', label: 'History', icon: ClockIcon, panelId: HISTORY_PANEL_ID },
   { id: 'related', label: 'Related', icon: ArrowsRightLeftIcon },
 ];
 
 /** Tabs whose data is read on first activation (and then kept for this part), never eagerly. */
-type LazyTab = 'documents' | 'revisions' | 'related';
+type LazyTab = 'documents' | 'revisions' | 'history' | 'related';
 const NO_TABS: ReadonlySet<string> = new Set();
 
 interface PartReadiness {
@@ -391,6 +395,8 @@ export default function PartDetail() {
             part={part}
             bom={bom}
             onBOMChanged={loadBOM}
+            canUpload={canUploadPartDocuments}
+            onDocumentsUploaded={() => setDocumentsReloadKey(n => n + 1)}
           />
         )}
         {activeTab === 'routing' && (
@@ -419,6 +425,16 @@ export default function PartDetail() {
               reloadKey={revisionsReloadKey}
               onOpenDocument={canViewDocuments ? selectDocument : undefined}
             />
+          </div>
+        )}
+        {isMounted('history') && (
+          <div
+            role="tabpanel"
+            id={HISTORY_PANEL_ID}
+            aria-labelledby={`${HISTORY_PANEL_ID}-tab`}
+            hidden={activeTab !== 'history'}
+          >
+            <PartHistoryTab key={part.id} partId={part.id} />
           </div>
         )}
         {isMounted('related') && (

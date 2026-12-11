@@ -23,6 +23,8 @@ export interface BOMItemPart {
   revision: string;
   part_type: string;
   has_bom?: boolean;
+  /** The component's drawing number. Optional: absent on responses from an API that predates it. */
+  drawing_number?: string | null;
 }
 
 export interface BOMItem {
