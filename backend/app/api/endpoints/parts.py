@@ -28,6 +28,7 @@ from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
 from app.schemas.part import PartCreate, PartResponse, PartUpdate
 from app.schemas.part_activation import PartActivateRequest, PartActivationResponse, PartDeactivateRequest
+from app.schemas.part_history import PartHistoryCategory, PartHistoryResponse
 from app.schemas.part_renumber import (
     PartRenumberImpactResponse,
     PartRenumberRequest,
@@ -47,6 +48,7 @@ from app.services.import_service import ImportFileError, parse_import_file
 from app.services.inventory_combine_service import ACTIVE_PART_STATUS, OBSOLETE_PART_STATUS, part_total_on_hand
 from app.services.material_tie_part_gate import assert_part_type_change_allowed
 from app.services.part_customer_link_service import apply_customer_link, customer_link_candidates
+from app.services.part_history_service import list_part_history
 from app.services.part_number_resolver import find_part_number_conflict, resolve_part_by_number
 from app.services.part_number_service import generate_werco_part_number, normalize_description
 from app.services.part_renumber_service import audit_extra_data, build_renumber_impact, renumber_part
@@ -1106,6 +1108,43 @@ def list_part_revision_history(
     which also records the revision the part carried before it as a baseline row).
     """
     return list_part_revisions(db, company_id, part_id)
+
+
+@router.get("/{part_id}/history", response_model=PartHistoryResponse)
+def get_part_history(
+    part_id: int,
+    category: Optional[PartHistoryCategory] = None,
+    actor_id: Optional[int] = Query(None, gt=0),
+    start_at: Optional[datetime] = None,
+    end_at: Optional[datetime] = None,
+    cursor: Optional[str] = Query(None, max_length=1000),
+    limit: int = Query(30, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Who changed what, and when, on a part: the part itself, its revisions, its BOM and BOM lines
+    (including lines on other assemblies that use it), its routings and routing steps, and its
+    documents, plus change-log events on entries that name the part (as the part or as a BOM
+    component). Newest first; pure read. Same access as `GET /parts/{part_id}`.
+
+    Each item names the CHANGED FIELDS only ("Updated name, revision"), never their values, and
+    never a reason, note, cost or record number. `category` is one of part / revision / bom /
+    routing / document / change_log. Page with `limit` and the returned `next_cursor`. Documents you cannot
+    open are left out.
+    """
+    return list_part_history(
+        db,
+        company_id,
+        part_id,
+        viewer=current_user,
+        category=category,
+        actor_id=actor_id,
+        start_at=start_at,
+        end_at=end_at,
+        cursor=cursor,
+        limit=limit,
+    )
 
 
 def _where_used_sort_key(row: PartWhereUsedRow):

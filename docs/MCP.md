@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **813 tools** — 16 hand-written *convenience* tools plus
-**797 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **814 tools** — 16 hand-written *convenience* tools plus
+**798 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -269,6 +269,21 @@ read-only catalog is 8 convenience + **321** generated. It is not on the AI-exte
 AI-external token is refused **403** on the two new work-order list arguments. See
 [API.md → Parts](API.md#parts).
 
+**Re-checked again on 2026-12-10 after the Part History tab** (PR 3c, no migration): one read was
+added as a tool — `get_part_history` (`GET /parts/{part_id}/history`). It returns changed field
+NAMES only, never values. No existing name shifted: 16 convenience + **795** generated, 17 shadowed,
+one more than the 794 above. It is a read under the Parts tag, so the read-only catalog is 8
+convenience + **322** generated. It is not on the AI-external allowlist. See
+[API.md → Parts → Part history](API.md#part-history).
+
+**Re-checked again on 2026-12-10 after bulk "Attach files to BOM"** (PR 3d, no migration): no tool
+was added or renamed. `upload_document` gained two optional arguments, `idempotency_key` and
+`upload_batch_id` (UUID strings, **422** otherwise): an agent that retries an upload should send the
+same `idempotency_key` so the retry returns the original document instead of publishing a second
+one (see [API.md → Documents](API.md#documents)). The BOM read tools (`get_bom`, `explode_bom` and
+the rest) now carry `component_part.drawing_number`. Counts unchanged by this change: 16 convenience + **795**
+generated (with PR 3c's `get_part_history`), 17 shadowed.
+
 **Re-checked again on 2026-12-10 after the part change log** (PR 4a, migration 142): three reads were
 added as tools under the new `Part Change Log` tag — `list_part_change_log`
 (`GET /parts/{part_id}/change-log`), `list_change_log` (`GET /part-change-log`) and
@@ -276,8 +291,8 @@ added as tools under the new `Part Change Log` tag — `list_part_change_log`
 edit, respond, implemented, verify, withdraw, supersede) are NOT tools: each is a person's judgment
 and refuses every API token, so they are in `EXCLUDED_OPERATIONS`
 (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, §6.1). No existing name shifted: 16 convenience +
-**797** generated, 17 shadowed, three more than the 794 above. All three are reads, so the read-only
-catalog is 8 convenience + **324** generated. None is on the AI-external allowlist (entry text carries
+**798** generated, 17 shadowed, three more than the 795 above (PR 3c's `get_part_history` included).
+All three are reads, so the read-only catalog is 8 convenience + **325** generated. None is on the AI-external allowlist (entry text carries
 dimensions).
 
 Generated names are derived, not curated — re-run the command after changing a router before
@@ -1203,7 +1218,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **797**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

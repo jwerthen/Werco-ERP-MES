@@ -23,6 +23,8 @@ export interface BOMItemPart {
   revision: string;
   part_type: string;
   has_bom?: boolean;
+  /** The component's drawing number. Optional: absent on responses from an API that predates it. */
+  drawing_number?: string | null;
 }
 
 export interface BOMItem {
@@ -142,11 +144,21 @@ export interface ImportAssembly {
   description?: string;
   drawing_number?: string;
   part_type?: string;
+  /**
+   * Unit Setup (PR 4b): link the assembly to a customer record. The server validates a live
+   * same-company customer and writes `customer_name` from it; never sent as a name.
+   */
+  customer_id?: number | null;
 }
 
 export interface ImportItem {
+  /** Line SEQUENCE only. The item number as printed (`18a`, `29-2`) is `find_number`. */
   line_number?: number;
   part_number?: string;
+  /** PART NAME column / AI `name` (PR 4b). Blank = the server falls back to the description. */
+  name?: string;
+  /** MATERIAL column / AI `material` (PR 4b); informational. */
+  material?: string;
   description?: string;
   quantity?: number;
   unit_of_measure?: string;
@@ -159,6 +171,67 @@ export interface ImportItem {
   sourcing?: BOMSourcing;
   /** Optional; must equal the find # prefix before the first `-` (server-validated). */
   splice_group?: string;
+  /**
+   * Unit Setup only (owner decision D7): create a NEW component as customer-supplied. An
+   * existing part is never flipped by an import; the server keeps its 422 for that.
+   */
+  customer_supplied?: boolean;
+}
+
+/**
+ * An EXISTING part a Unit Setup import binds instead of creating (`ReusedPart`). Listed by the
+ * dry run so nothing binds silently; `conflict` set = the real commit refuses 409 on this bind.
+ */
+export interface ImportReusedPart {
+  find_number?: string | null;
+  role: 'component' | 'assembly' | string;
+  /** The number the import asked for (a computed `{drawing}-{find}`, or the typed one). */
+  requested_number: string;
+  part_id: number;
+  part_number: string;
+  revision?: string | null;
+  customer_name?: string | null;
+  drawing_number?: string | null;
+  customer_supplied: boolean;
+  /** The retired number the request named, when the bind went through a part-number alias. */
+  matched_alias?: string | null;
+  conflict?: string | null;
+}
+
+/** `POST /bom/import/commit` body (`BOMImportCommitRequest`). */
+export interface ImportCommitRequest {
+  document_type?: 'bom' | 'part';
+  assembly: ImportAssembly;
+  items: ImportItem[];
+  create_missing_parts: boolean;
+  /** Unit Setup: server numbers non-hardware components `{drawing}-{find}`; client part #s ignored. */
+  number_components_from_drawing?: boolean;
+  /** Unit Setup: revision for newly created components ("0" is valid). */
+  component_revision?: string;
+  /** Unit Setup: append new find #s to an existing DRAFT BOM (never edits or deletes a line). */
+  reconcile_existing_draft?: boolean;
+  /** Unit Setup mode even with no other unit field set. */
+  unit_setup?: boolean;
+  /** Plan only: resolve every number, list reused parts and conflicts, write nothing. */
+  dry_run?: boolean;
+}
+
+export interface ImportCommitResponse {
+  document_type: string;
+  /** `null` only on a dry run that would create the assembly part. */
+  assembly_part_id: number | null;
+  assembly_part_number: string;
+  bom_id?: number | null;
+  created_parts: number;
+  created_bom_items: number;
+  extraction_confidence: string;
+  warnings: string[];
+  dry_run?: boolean;
+  unit_setup?: boolean;
+  /** Existing parts bound instead of created (Unit Setup and dry run only). */
+  reused_parts?: ImportReusedPart[];
+  /** Reconcile: find #s already on the draft BOM, left untouched. */
+  skipped_find_numbers?: string[];
 }
 
 export interface ImportPreview {

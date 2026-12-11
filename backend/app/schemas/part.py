@@ -113,8 +113,11 @@ class PartUpdate(BaseModel):
         ),
     )
     # Same posture as ``backflush_components``: on PartUpdate and PartResponse only, so no
-    # create path and no importer can set it. Owner decision 2026-11-22: a customer-supplied
-    # part creates no MRP demand. Changing it is recorded by the update handlers' ``log_update``.
+    # ``POST /parts`` create and no generic importer can set it. The single exception is Unit
+    # Setup (owner decision D7, 2026-12-10): ``BOMImportItem.customer_supplied`` flags a part
+    # that import CREATES, audited; it never flips an existing part. Owner decision 2026-11-22:
+    # a customer-supplied part creates no MRP demand. Changing it is recorded by the update
+    # handlers' ``log_update``.
     customer_supplied: Optional[bool] = Field(
         None,
         description=(

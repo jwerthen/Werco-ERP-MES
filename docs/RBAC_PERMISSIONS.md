@@ -370,6 +370,7 @@ route's own fences still do):
 | **Filing a maintenance log entry** — `POST /maintenance/log` (the MCP tool `create_log`): an `inspection`, `repair`, `part_replacement`, `observation` or `note`, on a machine or asset or against a maintenance work order (open or finished) | Any credential of a user holding Admin / Manager / Supervisor / Operator, a **full** API token included, and an MCP agent on a person's own JWT (`create_log` stays a tool); read-only and AI-external tokens are refused by their own gates. The entry's `performed_by` is the credential's user. **A token's entry says so on the record itself** (migration `133`): `maintenance_logs.api_token_id` is set, every log read serves `filed_via_api_token: true`, and the Maintenance timeline tags it *via API token*; its audit row also carries `extra_data.credential` (the only token record for an entry filed before `133`). An agent's entry on a person's JWT carries no marker and is attributed to that person. The `maintenance_log` CREATE audit row is **required** evidence (**503**, nothing saved). What any caller cannot do through it is fixed by the route: `started` and `completed` entries are the work order's Start / Complete verbs' own (**422**), and an entry on a work order is filed under that work order's machine or asset (**409** otherwise) | Owner decision 2026-11-20 for standing API tokens. **The MCP-agent-on-a-person's-JWT half was not separately put to the owner** (to be confirmed with them): it follows from `create_log` remaining a tool. Note the contrast with work-order comments, which every API token is refused (`API_TOKEN_COMMENT_WRITE`), and with comments and Hank's `add_note`, which the MCP door refuses to an agent on any credential (owner decision 2026-11-16: a comment is a person's own words); maintenance log entries are decided the other way on both counts. See [Maintenance](#maintenance-pm-schedules-maintenance-work-orders-event-log) |
 | **Building a DRAFT work order's routing, and moving a step between machines** — `POST /work-orders/{id}/operations` and every `PUT /work-orders/operations/{id}` edit on a **DRAFT** work order; on any work order, a `PUT /work-orders/operations/{id}` whose only routing change is `work_center_id` (the dispatch board and scheduling move work this way), and `POST /work-orders/{id}/operations/move-work-center`, its bulk twin (several steps to one work center at once) | Any credential of a user holding Admin / Manager / Supervisor, a standing **API token** included (the MCP tools `add_operation` — DRAFT work orders only — `work_orders_update_operation` and `move_operations_to_work_center`); no reason is asked for. The `PUT`'s own count, scrap and status rules (rows above) still apply | Owner decision 2026-11-25: the plan is still being built on a DRAFT (`create_work_order` + `add_operation` is the agent path), and dispatch-board / scheduling work-center moves stay reason-free |
 | **Changing a part's revision** — `POST /parts/{id}/revision` (the MCP tool `create_new_revision`; reason required, appends to the append-only `part_revisions` history, required audit) | Any credential of a user holding Admin / Manager, a **full** API token included; read-only and AI-external tokens are refused by their own gates. A person holding the [Engineering grant](#engineering-authorization) passes in their own session only — the grant never rides on an API token. The required audit row carries the reason, and every audit row written under a token carries `extra_data.credential` | Owner decision 2026-12-10: a **full** API token bound to an Admin / Manager may change a part's revision; read-only and AI-external tokens are refused by their own gates, and a token of a grant-only user is refused **403** (the grant is never a token's). The write is attributed to the token's bound user with `extra_data.credential`. (Until then it was a pending owner decision of Unit Change Log PR 1, migration `139`.) See [Parts](#parts) |
+| **Running Unit Setup, including flagging a new part customer-supplied** — `POST /bom/import/commit` in Unit Setup mode (the MCP tool `import_bom_commit`): creates the unit's assembly and drawn parts linked to a customer, and may create a part with `customer_supplied = true`, which takes it out of MRP demand | Any credential of a user holding Admin / Manager / Supervisor, a **full** API token included, and an MCP agent on a person's own JWT; read-only and AI-external tokens are refused by their own gates. Every part and BOM created is a **required** audit row (`extra_data.source = "unit_setup"`; **503**, nothing saved), and a token's rows carry `extra_data.credential`. No import flags or unflags an **existing** part (that stays `PUT /parts/{id}`, also open to a full token) | Owner decisions D7 and Q3 (2026-12-10): the wizard may flag a part it **creates** as customer-supplied, and Unit Setup keeps BOM import's Admin / Manager / Supervisor gate (the Engineering grant does not add it). **Whether a standing API token may do this was not separately put to the owner**: it is left open because the same flag is already open to a full token on `PUT /parts/{id}`. See [BOMs](#boms) and [API.md → Unit Setup](API.md#unit-setup-bom-import-commit) |
 
 ## Permission Matrix
 
@@ -1291,6 +1292,7 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | **Change revision** (`POST /parts/{id}/revision`, reason required) — any other role with the [Engineering grant](#engineering-authorization) too | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
 | **Link a customer record** (`customer_id`) | ✓ | ✓ | ✓ | | | | |
 | View revision history / customer-link candidates | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| View part history (`GET /parts/{id}/history`, the **History** tab; field names only, documents the viewer cannot open dropped) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | View the part change log (`GET /parts/{id}/change-log`, `/part-change-log`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Raise a floor suggestion** on the change log (`POST /part-change-log`, `kind: floor_suggestion`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Record an engineering change**, edit an entry, respond to / decide / mark implemented a suggestion, withdraw, supersede (`/part-change-log`) — any other role with the [Engineering grant](#engineering-authorization) too | ✓ | ✓ | + Engineering | + Engineering | + Engineering | + Engineering | + Engineering |
@@ -1355,7 +1357,10 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > `require_role([ADMIN, MANAGER, SUPERVISOR])`: no gate, refusal or reason of its own, and the change
 > is recorded on the handler's `log_update` row (`resource_type="part"` through either door). Like
 > `backflush_components` it is absent from `PartBase` / `PartCreate` and from both CSV importers, so a
-> part is always created unflagged. Neither route refuses an API token: a full token bound to one of
+> part is created unflagged, with one exception: a part that **Unit Setup** (`POST /bom/import/commit`)
+> creates may be born flagged (owner decision D7, 2026-12-10; never a shared hardware / consumable
+> part), on that import's Admin / Manager / Supervisor gate and recorded on the part's required CREATE audit row. No import changes the flag on
+> an existing part (see [BOMs](#boms)). Neither `PUT` route refuses an API token: a full token bound to one of
 > those roles can set it, and a read-only or AI-external token is refused by the read-only gate.
 
 > **⚠️ Role narrowing (migration `139`): changing a part's revision is Admin / Manager only, through
@@ -1397,6 +1402,24 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > page. `POST /documents/upload`'s new size cap (**413**) and file-type allow-list (**415**) apply
 > to every caller alike and change no role.
 
+> **Part history (PR 3c) adds no new gate; its protection is redaction, not role.** By **owner
+> decision 2026-12-10**, `GET /parts/{id}/history` and the part page's **History** tab are visible
+> to **anyone who can open the part**: any authenticated user of the company, with the same tenant
+> **404** as `GET /parts/{id}` and the same service of a soft-deleted part. The tab carries no role
+> gate in the UI. Because every role sees it, what a row may say is fixed server-side:
+> - **field names only** — never an old or new value, a reason, a description or note, an email, an
+>   IP, or the audit row's `resource_identifier`; cost / price / rate fields, customer name,
+>   customer part number, inspection requirements, notes, installation notes and instructions are
+>   never listed even by name, and a customer-link change names no customer;
+> - **document rows the viewer may not open are dropped, not placeholdered**, using the same
+>   access-level rule as audit search (a deleted document by its last known level), applied in SQL
+>   **before** pagination so page sizes and cursors cannot reveal a hidden document;
+> - a line on another assembly reads "Used in `<parent part number>`", the numbers Where Used
+>   already shows the same readers.
+>
+> A read-only full API token is served; an AI-external token is refused **403** (not on its
+> allowlist). It writes nothing. See `docs/API.md` → Parts → "Part history".
+
 > **The part change log (migration `142`, Unit Change Log PR 4a; owner decisions 2026-12-10).** Every
 > write goes through `app/services/part_change_service.py`, and every one is for a **person signed in
 > to the app**: any API token is refused **403** `API_TOKEN_PART_CHANGE`, and a crew-station badge or
@@ -1423,7 +1446,10 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 > Every write is required audit evidence (**503**, nothing saved) and `expected_version`-checked
 > (**409**). In the UI the buttons follow `recordWriteAccess.ts` (`canRecordPartChange`,
 > `canDecidePartChange`, `canSuggestPartChange`, `canVerifyPartChange`); the server gate is the
-> enforcement. See `docs/API.md` → Parts → "Part change log".
+> enforcement. Change-log events also appear on the part's **History** tab (for an entry whose part
+> or component is that part) under the same names-not-values rule as the rest of that tab: the
+> event, the entry's kind and the names of edited fields, never the entry's text. See
+> `docs/API.md` → Parts → "Part change log".
 
 > **Deactivate / reactivate a part — ADMIN / MANAGER, deliberately narrower than the Edit row.**
 > `POST /parts/{id}/deactivate` and `POST /parts/{id}/activate` (shipped with the Combine/Merge SKUs
@@ -1475,6 +1501,17 @@ v1 (2026-11-16): comment threads, @mentions and watchers on **work orders only**
 | **Restore** (`POST /bom/{id}/restore`) | ✓ | ✓ | | | | | |
 | Release (`POST /bom/{id}/release`) | ✓ | ✓ | | | | | |
 | **Unrelease** (`POST /bom/{id}/unrelease`) | ✓ | ✓ | | | | | |
+| **Import a BOM** (`POST /bom/import/preview`, `/bom/import/commit`, `/bom/import`), including **Unit Setup** (customer link, `{drawing}-{find#}` numbering, new parts flagged customer-supplied, re-run onto a draft BOM) | ✓ | ✓ | ✓ | | | | |
+
+> **Unit Setup is BOM import, at BOM import's tier** (owner decision Q3, 2026-12-10). It is a mode of
+> `POST /bom/import/commit`, so it has no gate of its own: Admin / Manager / Supervisor, and the
+> [Engineering grant](#engineering-authorization) does not add it. Within that tier it may create a
+> part **flagged customer-supplied** (owner decision D7) and link new parts to a customer; it never
+> changes an existing part, and never flags a hardware or consumable line's shared stock part (**422**:
+> that number serves every customer, so the flag would remove it from MRP demand shop-wide). The BOM it creates stays **draft**, so the Admin / Manager **Release** verb
+> above is still the approval step. A re-run appends lines to a **draft** BOM only; a released BOM is
+> **409**, and changing it is unrelease → re-run → release. Every part and BOM it creates is required
+> audit evidence. See [API.md → Unit Setup](API.md#unit-setup-bom-import-commit).
 
 > **Edit is status-dependent, and that is a second gate on top of the role.** A role tick above
 > means "may attempt the verb"; whether it succeeds depends on the BOM's `status`, which is a

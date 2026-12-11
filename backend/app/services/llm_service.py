@@ -65,6 +65,7 @@ Important:
 - Classify line_type as hardware or consumable when appropriate (bolts, nuts, washers, adhesives, paint, oil, etc.)
 - If a field is not found, set to null
 - Preserve part numbers as-is
+- Copy each item / find number into find_number exactly as printed (18a, 29-2); never turn it into a number
 {ocr_note}
 
 Document Text:

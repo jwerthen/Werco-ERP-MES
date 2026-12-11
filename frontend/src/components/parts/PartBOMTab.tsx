@@ -13,6 +13,7 @@ import { FormField } from '../ui/FormField';
 import { Modal } from '../ui/Modal';
 import { BOMItemEditor } from './BOMItemEditor';
 import { BOMImportWizard } from './BOMImportWizard';
+import { BOMAttachFilesModal } from './BOMAttachFilesModal';
 import {
   PlusIcon,
   TrashIcon,
@@ -23,6 +24,7 @@ import {
   CheckCircleIcon,
   ArrowUturnLeftIcon,
   MagnifyingGlassIcon,
+  PaperClipIcon,
 } from '@heroicons/react/24/outline';
 
 type BatchPartRow = {
@@ -42,9 +44,16 @@ interface Props {
   part: Part;
   bom: BOM | null;
   onBOMChanged: () => Promise<void>;
+  /**
+   * `canUploadDocuments` (role, or the Engineering grant): shows "Attach files to BOM", on draft
+   * AND released BOMs. The server's upload gate stays the enforcement.
+   */
+  canUpload?: boolean;
+  /** Called after "Attach files to BOM" saved at least one file, so the page can re-read documents. */
+  onDocumentsUploaded?: () => void;
 }
 
-export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
+export function PartBOMTab({ part, bom, onBOMChanged, canUpload = false, onDocumentsUploaded }: Props) {
   const navigate = useNavigate();
   const { showToast } = useToast();
 
@@ -88,6 +97,7 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
 
   // Import state
   const [showImport, setShowImport] = useState(false);
+  const [showAttachFiles, setShowAttachFiles] = useState(false);
 
   // Confirm state
   const [confirmAction, setConfirmAction] = useState<{ title: string; message: string; action: () => void | Promise<void> } | null>(null);
@@ -454,6 +464,12 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
             </button>
           </div>
 
+          {canUpload && bom.items.length > 0 && (
+            <button onClick={() => setShowAttachFiles(true)} className="btn-secondary flex items-center gap-1 text-sm">
+              <PaperClipIcon className="h-4 w-4" />
+              Attach files to BOM
+            </button>
+          )}
           {bom.status === 'draft' && (
             <>
               <button onClick={() => setShowAddItem(true)} className="btn-secondary flex items-center gap-1 text-sm">
@@ -977,6 +993,18 @@ export function PartBOMTab({ part, bom, onBOMChanged }: Props) {
         />
       )}
 
+      {showAttachFiles && (
+        <BOMAttachFilesModal
+          bom={bom}
+          onClose={uploaded => {
+            setShowAttachFiles(false);
+            if (uploaded) {
+              onDocumentsUploaded?.();
+              void onBOMChanged();
+            }
+          }}
+        />
+      )}
       {editingItem && <BOMItemEditor item={editingItem} onClose={() => setEditingItem(null)} onSaved={onBOMChanged} />}
       {/* Confirm Dialog */}
       <ConfirmDialog

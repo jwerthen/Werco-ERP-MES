@@ -1,7 +1,7 @@
 """Versioned prompts for PO/quote and BOM document extraction.
 
-Moved verbatim from ``app/services/llm_service.py`` (v1.0.0) — the text is
-byte-identical to what shipped there so extraction behavior is unchanged.
+Moved verbatim from ``app/services/llm_service.py`` (v1.0.0). ``bom_extraction`` 1.1.0 changed
+the BOM item schema (find number as printed, part name, material); see ``CHANGELOG.md``.
 """
 
 from app.services.prompts.base import Prompt
@@ -56,15 +56,17 @@ BOM_EXTRACTION_SCHEMA = """
   },
   "items": [
     {
-      "line_number": "integer",
+      "line_number": "integer or null - a purely numeric line/sequence number only; never a value like 18a or 29-2",
+      "find_number": "string or null - the ITEM / FIND number exactly as printed (e.g. 7, 18a, 29-2)",
       "part_number": "string or null",
+      "name": "string or null - the part name (e.g. a PART NAME column)",
       "description": "string",
+      "material": "string or null - material / sheet spec as printed",
       "quantity": "number",
       "unit_of_measure": "string - EA, LB, FT, IN, etc.",
       "item_type": "string - make, buy, phantom",
       "line_type": "string - component, hardware, consumable, reference",
       "reference_designator": "string or null",
-      "find_number": "string or null",
       "notes": "string or null",
       "confidence": "high, medium, or low"
     }
@@ -98,6 +100,6 @@ PO_EXTRACTION_PROMPT = Prompt(
 
 BOM_EXTRACTION_PROMPT = Prompt(
     id="bom_extraction",
-    version="1.0.0",
+    version="1.1.0",
     text=_EXTRACTION_SYSTEM_PROMPT_TEXT,
 )

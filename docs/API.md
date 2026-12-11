@@ -5561,6 +5561,7 @@ environment variable or deployment configuration change is needed.
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
+| GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, and its documents. Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
 | GET | `/parts/by-number/{part_number}` | Get a part by number, **including a number it used to carry**. Case-insensitive. A hit reached through a retired number sets the `X-Resolved-From-Alias` response header | Yes |
@@ -5590,6 +5591,81 @@ environment variable or deployment configuration change is needed.
 >   `tenant_parts_by_id`, which does not filter `is_deleted`, so it can still name a deleted parent
 >   assembly. The part-keyed route above filters it; the BOM-keyed one is unchanged and is a
 >   follow-up.
+
+<a id="part-history"></a>
+
+> **Part history: `GET /parts/{id}/history`** (the Part workspace's **History** tab, PR 3c; no
+> migration). A pure read over `audit_logs` that writes nothing. Shape:
+>
+> ```json
+> {"items": [
+>   {"id": "audit:4182", "occurred_at": "2026-12-10T15:04:05Z", "category": "part", "evidence": "audit",
+>    "title": "Part updated", "detail": "Updated name, revision", "actor_id": 7, "actor_name": "Pat Example",
+>    "source_label": "Part", "source_url": "/parts/12?tab=history#event-audit:4182"}],
+>  "next_cursor": "…", "coverage": "Audit history of this part, …"}
+> ```
+>
+> - **Access.** The same lookup as `GET /parts/{id}`: any authenticated user of the company, and a
+>   **soft-deleted part is served** (parity with the detail page); another company's part is a flat
+>   **404** ("Part not found"). Owner decision 2026-12-10: visible to anyone who can open the part.
+>   A read-only full API token is served (it is a GET under the Parts tag); an AI-external token is
+>   refused **403** (the route is not on its allowlist).
+> - **Field names only.** `detail` is "Updated a, b" built from a reviewed per-record allowlist of
+>   field **labels** (never the raw column). The response never carries an old or new value, a
+>   reason, a description or note, the audit row's `resource_identifier` (it embeds part and
+>   document numbers and reasons), an email, an IP or user agent, or any `extra_data` value. Cost,
+>   price, rate, outside cost, customer name, customer part number, inspection requirements, notes,
+>   installation notes and instructions are never listed, **not even by name**; a change touching
+>   only those fields shows a title with no `detail`. A customer-link change reads "customer link"
+>   with no customer named.
+> - **Where the names come from.** For an UPDATE, the keys of `extra_data.changes` — `log_update`
+>   stores **full** model dicts in `old_values` / `new_values`, so their keys would list every
+>   column. `new_values` keys are read only for the small explicit writers (status change, restore,
+>   access-level change, revision bump). CREATE and DELETE rows carry no `detail`.
+> - **What is in scope** (each row type resolved by its own `company_id`-scoped subselect):
+>   `part` / `material` rows for this part; its BOM header rows (soft-deleted BOMs included); BOM
+>   line rows on its BOM **and** lines on other assemblies' BOMs that use it as a component; its
+>   routings and their steps; its documents. **Hard-deleted** BOM lines, routing steps and documents
+>   are matched through the DELETE audit row's own `old_values` (their parent survives only there),
+>   in SQL as text, selecting only the id; those values are read to match and never returned.
+> - **Titles** are fixed text: Part created / updated / deleted / restored, Revision changed (a
+>   revision bump: no document, ECO or reason), Part renumbered (neither number shown), Part
+>   deactivated / reactivated; BOM created / updated / released / unreleased / status changed /
+>   deleted / restored; BOM line added / changed / removed; Routing created / released / status
+>   changed; Routing step added / changed /
+>   removed; Document uploaded / attached to a work order / access level changed / deleted. A line on
+>   another assembly reads "Used in `<parent part number>`: line added / changed / removed" — the
+>   part numbers Where Used shows the same readers, except that history also names a parent whose
+>   BOM or part has since been deleted (Where Used lists live parents only). A removed line whose
+>   DELETE row kept no `bom_id` reads "Used in another assembly: line removed". Anything unmapped is "Recorded change". A
+>   document row's `source_label` is the plain word "Document", never a number or title.
+> - **Documents you cannot open are dropped, not placeholdered,** in SQL **before** the limit (a
+>   deleted document is judged by its last known access level), so neither a page's size nor
+>   `next_cursor` reveals that one exists.
+> - **Categories** (`category` query param; anything else is **422**): `revision` (part rows tagged
+>   as a revision bump), `part` (other part rows), `bom` (BOM and BOM-line rows), `routing` (routing
+>   and routing-step rows), `document`, and `change_log` (below). The filter is a SQL `CASE`
+>   applied before the limit.
+> - **Change-log events** (PR 4a, category `change_log`, `evidence: "business_record"`,
+>   `id: "change_event:<n>"`, `source_label` "Change log", `source_url`
+>   `/parts/{id}?tab=changes&entry=<entry id>`). One row per `part_change_events` row on any entry
+>   whose part **or** component part is this part (a `company_id`-scoped subselect). Titles are
+>   fixed text from the event kind and the entry's kind: Engineering change recorded / edited /
+>   verified on a unit / withdrawn / superseded; Floor suggestion raised / answered / under review /
+>   approved / rejected / implemented. An entry on another part that uses this one as a component
+>   reads "On `<part number>`: …". Only an edit carries `detail`, the reviewed labels of the edited
+>   fields ("Updated title, unit"). The entry's title, description, response, reason, unit number
+>   and `CL-` label never appear; open the Change Log tab for those. The actor is the event's.
+> - **Paging and filters.** Keyset cursor on `(timestamp, source, id)`, opaque, ≤ 1000 chars; an unreadable
+>   one is **422** "Invalid timeline cursor", `start_at` after `end_at` is **422** "Start must
+>   precede end". `actor_id` (≥ 1) naming a user outside the company returns an empty page.
+>   `actor_name` is the user's full name; a missing or foreign actor is `null`. Only successful
+>   audit rows are read.
+> - **Known gap.** Routing header edits, routing deletion and step reorders write no audit rows
+>   today, so they do not appear (the response's `coverage` text says so).
+> - **Shared engine.** The route and `GET /work-orders/{id}/timeline` run on one timeline engine,
+>   `backend/app/services/entity_timeline.py` (cursor, window check, keyset merge, actor names); the
+>   work-order timeline's output is unchanged.
 
 <a id="part-revision-history"></a>
 > **Part revision history: one audited door (`POST /parts/{id}/revision`, migration `139`).** A part's
@@ -6184,7 +6260,10 @@ environment variable or deployment configuration change is needed.
 > [MRP → Customer-supplied parts](#customer-supplied-parts-mrp). `PartResponse` returns it on every
 > part and material read, the list helper included. Like `backflush_components` it is on `PartUpdate`
 > and `PartResponse` only: `POST /parts/` and `POST /materials/` drop the key, neither CSV importer
-> reads it, and a part is always created `false`. It is set or cleared through `PUT /parts/{id}` or
+> reads it, and a part is created `false`, with one exception: a part that
+> [Unit Setup](#unit-setup-bom-import-commit) creates may be born `true` (owner decision D7,
+> 2026-12-10; recorded on its required CREATE audit row). No import changes it on an existing part.
+> It is set or cleared through `PUT /parts/{id}` or
 > `PUT /materials/{id}` under those routes' existing Admin / Manager / Supervisor gate, with no gate or
 > refusal of its own, and the handler's `log_update` row records the change (`resource_type="part"`
 > through either door). An explicit `null` is **422**. It is never inferred from stock ownership:
@@ -6443,7 +6522,7 @@ Rules, each a **422** whose `detail` names the component part:
 
 | Rule | Refused when |
 |---|---|
-| Customer-supplied agrees with the part, both ways | The component part has `customer_supplied = true` and the line is not `customer_supplied`, or the line is `customer_supplied` and the part is not flagged. Flag the part first through `PUT /parts/{id}` |
+| Customer-supplied agrees with the part, both ways | The component part has `customer_supplied = true` and the line is not `customer_supplied`, or the line is `customer_supplied` and the part is not flagged. Flag the part first through `PUT /parts/{id}` (a part that [Unit Setup](#unit-setup-bom-import-commit) creates may be born flagged; an existing part is never flagged by an import) |
 | Outsourced means bought | `sourcing` is `outsourced` and `item_type` is not `buy` |
 | Splice group matches the find number | `splice_group` is set and is not the `find_number` up to its first `-` (a find number with no `-` cannot carry a splice group) |
 
@@ -6457,6 +6536,54 @@ MRP does not read `sourcing`. It still decides demand from the part's own `custo
 (see [MRP → Customer-supplied parts](#customer-supplied-parts-mrp)). In the app, the BOM item editor
 has a **Sourcing** select and a **Splice group** field, and the part's BOM tab tags
 outsourced, customer-supplied and splice-group lines.
+
+#### Component part `drawing_number`
+
+Every BOM response that embeds a line's `component_part` (`GET /bom/`, `GET /bom/{id}`,
+`/by-part`, `/explode`, `/flatten`, and the line write responses) now carries the component's
+`drawing_number` (`parts.drawing_number`, trimmed; `null` when blank). Additive; the other
+`component_part` fields are unchanged. The **Attach files to BOM** matcher compares it to whole
+file-name tokens.
+
+#### Attaching files to a BOM
+
+In the app, a part's **BOM** tab has an **Attach files to BOM** button for anyone who may upload
+documents (Admin / Manager / Quality, or the Engineering grant). It shows on draft **and**
+released BOMs and is hidden when the BOM has no lines. There is no dedicated endpoint: each file
+goes to `POST /documents/upload` on the matched line's **component** part.
+
+1. **Add files.** Drop or pick up to 50 files per batch (more is refused before any row is built).
+   A file over 50 MB, an empty file or a type off the [accepted list](#documents) is refused on its
+   own row; the server stays the enforcement.
+2. **Review matches.** Each file is matched against the **direct lines of the BOM being viewed**,
+   never its sub-assemblies' lines, because sub-BOMs restart their numbering. The matcher
+   (`frontend/src/utils/bomFileMatch.ts`) never guesses:
+   - an item token in the file name (`ITEM 29-2`, `ITEM -19-1`, `FIND # 7`, `FN 4`, `ITEM29`;
+     leading zeros ignored per segment) must **equal** exactly one line's find number. Two
+     different item tokens, a duplicated find number, or an item that exists only as splice pieces
+     (`ITEM 27` against `27-1` … `27-4`) is **ambiguous**;
+   - otherwise a whole file-name token (split on spaces and underscores only) must equal one
+     component's part number or drawing number;
+   - quantity and revision phrases (`QTY 1 PER UNIT`, `REV B`) are ignored; there is no substring,
+     prefix or fuzzy matching, and the line's `item_number` is never used;
+   - item and part number pointing at different lines is ambiguous.
+
+   An ambiguous or unmatched row must be assigned by hand from a picker of the BOM's lines before
+   Upload is enabled. For each component the dialog reads its latest documents; a file whose name
+   or stem matches an existing document's file name or title (case-insensitive) defaults to a **new
+   revision** of it (next label pre-filled and editable, revision note required, title and links
+   taken from the existing document) and can be switched to a new document. A new document takes
+   type `drawing` for `.pdf`, `cad` for `.dxf` / `.dwg` / `.step` / `.stp` / `.igs` / `.iges`, else
+   `other`; title = file stem; revision = the component part's current revision (else `A`).
+3. **Upload.** After a confirmation naming the file and part counts, files upload two at a time.
+   Every row carries its own `idempotency_key` (made once, reused on retry) and the batch shares
+   one `upload_batch_id`. A 409 "newer revision exists" is shown as a conflict and never retried;
+   413 / 415 / 422 / 503 show the server's detail; 429 waits for `Retry-After` and resumes. **Retry
+   failed** resends only failed rows, with the same keys, so a retry cannot duplicate a document.
+
+There is no bulk undo: a wrong attach is fixed through the normal document delete path. A file may
+duplicate a document the uploader cannot open (owner decision; no notice is shown about hidden
+documents).
 
 #### BOM line unit of measure
 
@@ -6650,7 +6777,7 @@ uploads go through text extraction + LLM. See
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | POST | `/bom/import/preview` | Upload a BOM/part document (PDF/DOC/DOCX/XLSX/XLS), get a reviewable preview (Excel: raw table + suggested mapping; PDF/Word: LLM extraction) | Admin / Manager / Supervisor |
-| POST | `/bom/import/commit` | Commit a reviewed preview payload — creates parts, the BOM, and BOM items | Admin / Manager / Supervisor |
+| POST | `/bom/import/commit` | Commit a reviewed preview payload — creates parts, the BOM, and BOM items. Also the **Unit Setup** door (see [Unit Setup](#unit-setup-bom-import-commit)); `dry_run: true` returns the plan with **200** and writes nothing | Admin / Manager / Supervisor |
 | POST | `/bom/import` | One-shot upload → LLM extraction → create parts/BOM items (`create_missing_parts` form flag, default `true`) | Admin / Manager / Supervisor |
 
 > **Optional `sourcing`, `splice_group` and find-number columns (migration `139`).** The Excel preview
@@ -6703,7 +6830,8 @@ uploads go through text extraction + LLM. See
 > writes **no** audit row, because nothing changed. What cannot happen is a *silent* promotion — see
 > [Work Orders](#work-orders) → "What may be tied" for why a tied part must not become a produced one.
 
-> **Commits are audited.** `POST /bom/import` and `POST /bom/import/commit` write tamper-evident
+> **Commits are audited.** `POST /bom/import` and `POST /bom/import/commit` (outside Unit Setup — see
+> [Unit Setup](#unit-setup-bom-import-commit) for its required rows) write tamper-evident
 > `audit_log` entries via `AuditService` tagged `extra_data.source = "bom_import"`: one CREATE per
 > part created (assembly or component), one UPDATE when an existing part is promoted to
 > `part_type = assembly` (none when that promotion was refused, above), and one CREATE for the BOM
@@ -6723,6 +6851,23 @@ uploads go through text extraction + LLM. See
 > `resource_identifier` with a substring `ILIKE`, so a search by part number still finds rows of both
 > shapes; only a search for the full new string misses the older ones.
 
+> **Item numbers that are not whole numbers (2026-12-10).** A drawing BOM's ITEM NO column holds
+> values such as `18a` or `29-2`. `line_number` is the line **sequence** and stays an integer; a
+> non-integer `line_number` in a preview item or a commit payload is no longer a **500** — it moves to
+> `find_number` (when that is blank) and the sequence is left empty. This applies to the preview, the
+> commit and the one-shot `POST /bom/import`, in either mode. The AI extraction (prompt
+> `bom_extraction` **1.1.0**) now returns the item number as printed in `find_number`, plus a part
+> `name` and `material`. `material` is shown in review only (`parts` has no material column).
+
+> **Excel column mapping (2026-12-10).** The suggested mapping tries every **exact** header alias
+> before any substring match, and a column is claimed by one field only. The preview mapping gained
+> `name` (`Part Name`, `Name`, `Item Name`) and `material` (`Material`, `Matl`). An `ITEM NO` / `Item`
+> column maps to `find_number` when the sheet has no separate find column, and the line sequence is
+> then the row order. So a header `ITEM NO | QTY | SHEET DETAIL | PART NAME | MATERIAL | DESCRIPTION`
+> maps item → find number, part name → `name`, and leaves `SHEET DETAIL` unmapped (it previously
+> mapped `PART NAME` to the part number and `SHEET DETAIL` to the description). The wizard's mapping
+> mirrors this. The mapping is a suggestion; the reviewer can change any column.
+
 > **Conflicts are refused with actionable 400s** rather than silently reusing soft-deleted rows or
 > dying with an IntegrityError **500**. On refusal the whole import rolls back — no partial
 > parts/BOM (or their audit rows) persist. The cases: an assembly or component part number matching
@@ -6733,6 +6878,114 @@ uploads go through text extraction + LLM. See
 > → `"An inactive BOM exists for part 'X' — reactivate or delete it before importing."` (previously
 > an IntegrityError 500); an **active BOM** → `"A BOM already exists for assembly part 'X'"` (now
 > names the part).
+
+<a id="unit-setup-bom-import-commit"></a>
+#### Unit Setup (`POST /bom/import/commit`)
+
+Unit Setup loads a customer unit's drawing BOM as a new assembly with its drawn component parts. It
+is a **mode** of `POST /bom/import/commit`, not a new route, under the same Admin / Manager /
+Supervisor gate. In the app it is the **Unit Setup** section of the BOM import wizard (customer,
+component revision, the "Number components {drawing}-{find#}" toggle with a live preview, the
+re-run option and the list of existing parts that will be reused) and the editable Find #, Name,
+Type, Sourcing, Customer-supplied and Splice group columns.
+
+**Mode.** The commit is in Unit Setup mode when the request sets **any** of `unit_setup: true`,
+`number_components_from_drawing: true`, a non-blank `component_revision`,
+`reconcile_existing_draft: true`, `assembly.customer_id`, or an item's `customer_supplied: true`.
+A stated `sourcing` alone does not switch it on. With none of these set the commit is the legacy
+import: the same writer, audit rows, revisions, item-type defaults and refusals as before (a
+regression test pins them). The code is `services/bom_import_service.py` (`commit_bom_import`); the endpoint
+only calls it.
+
+Request fields added to `BOMImportCommitRequest`:
+
+| Field | Meaning |
+|---|---|
+| `unit_setup` | Turns the mode on with no other field. |
+| `number_components_from_drawing` | Number every drawn component `{assembly.drawing_number}-{find_number}` on the server; a client `part_number` on such a line is ignored. **422** when the assembly has no drawing number, a line has no find number, or the number is over 100 characters. |
+| `component_revision` | Revision of the component parts this import **creates** (1–5 letters or digits; `0` is valid; **422** otherwise). Defaults to the assembly revision. |
+| `reconcile_existing_draft` | Re-run onto the assembly's existing **draft** BOM (below). Every line needs a find number (**422**). |
+| `dry_run` | Validate and resolve every part number, list the existing parts that would be reused (with any conflict), and write nothing. Returns **200** (not 201). Works in both modes. |
+| `assembly.customer_id` | The customer the unit and every drawn part it creates are linked to. Must be a live customer of the active company (**404** otherwise, the same check as `POST /parts`). |
+| items[].`name` | Part name (a PART NAME column). Names a part the import creates; blank falls back to the description. |
+| items[].`material` | Review only; not stored. |
+| items[].`customer_supplied` | A part this import **creates** is flagged customer-supplied (below). |
+
+Response fields added to `BOMImportResponse`: `dry_run`, `unit_setup`, `reused_parts` (each:
+`find_number`, `role` `assembly` or `component`, `requested_number`, `part_id`, `part_number`,
+`revision`, `customer_name`, `drawing_number`, `customer_supplied`, `matched_alias` when the number
+was a retired part-number alias, and `conflict` when the commit would refuse the bind) and
+`skipped_find_numbers`. `assembly_part_id` is `null` only on a dry run that would create the
+assembly.
+
+Rules in Unit Setup mode:
+
+- **Find numbers.** A find number may appear only once in the payload (compared case-insensitively;
+  **422** naming both lines) and is at most 20 characters (**422**). Line sequence is
+  the row order (10, 20, …).
+- **Line and item type.** A blank `line_type` is `component` (no keyword guessing). A blank
+  `item_type` is **make** (owner decision D1), except **buy** for a hardware or consumable line, a
+  customer-supplied line, or a stated `outsourced` / `customer_supplied` sourcing. An unknown
+  `item_type` is **422**. The legacy import still defaults a blank item type to buy.
+- **Hardware and consumables keep shared numbers** (owner decision Q2). `{drawing}-{find}`
+  numbering never applies to a `hardware` or `consumable` line: it binds the part number it names,
+  or, with none, gets a shared Werco number from `generate_werco_part_number`, so the same bolt on
+  two units is one part and one stock row. These lines get no customer link, drawing number or
+  component revision. **422** when such a line has no part number and the description yields no
+  specific Werco number — nothing, or only the type's no-detail number (`HDW-HDW`, `CNS`), which
+  would merge every unrecognized item into one part ("give it a part number or pick an existing
+  part"); never a one-off `AUTO-…` number. **422** too when a hardware or consumable line is
+  customer-supplied (by the flag or by its sourcing): a shared number serves every customer, and
+  flagging it would stop MRP demand for it on every job.
+- **Splice pieces.** A drawn line whose find number has a `-` (`27-2`) defaults `splice_group` to the
+  part before the `-` (`27`); send `""` for no splice group. The ordinary
+  [splice group rule](#bom-line-sourcing-and-splice-group) then applies.
+- **Created parts only.** The customer link (`customer_id` + `customer_name`), drawing number,
+  component revision and customer-supplied flag are written when the import **creates** a part. An
+  **existing part is never changed** (an existing assembly may still be promoted to
+  `part_type = assembly`, as in the legacy import).
+- **Existing parts are listed and checked.** Every existing part a line binds is returned in
+  `reused_parts`, including a bind through a retired number (the dry run adds a warning naming
+  both numbers). A drawn line's existing part is refused **409** (the whole commit, before any
+  write) when it is linked to a **different customer**, or, when numbering from the drawing, has a
+  **different drawing number**. The assembly is checked the same way. A different revision, or no
+  customer or drawing number on the existing part, is a warning, and the part is reused unchanged
+  (change its revision through `POST /parts/{id}/revision`). A part number matching a soft-deleted
+  part is the import's usual **400**.
+- **The BOM stays draft** (owner decision Q13). Release it with the existing release verb after
+  review.
+- **Required audit.** Every part created (assembly and component), and the BOM CREATE, is written
+  with `log_required` inside `required_audit`, with `extra_data.source = "unit_setup"`, the assembly
+  part number and drawing number; a component row also carries its `find_number`, `line_type` and
+  `customer_supplied`. If any of these rows cannot be written the whole import rolls back and the
+  route answers **503** (`The audit record for the unit setup could not be saved; nothing was
+  imported. Retry.`). When an existing assembly is promoted to `part_type = assembly`, that UPDATE
+  row is required evidence too (`source: "unit_setup"`, `role: "assembly"`); the legacy import's
+  promotion row stays best-effort (`source: bom_import`).
+
+**Customer-supplied parts on create (owner decision D7, 2026-12-10).** In Unit Setup only, an item
+with `customer_supplied: true` — or a stated `sourcing` of `customer_supplied` (a sheet's Sourcing
+column) — creates its part with `parts.customer_supplied = true`, recorded on that part's required
+CREATE row. A blank `sourcing` on a flagged line becomes `customer_supplied`. Never on a hardware or
+consumable line (422, above). This
+is the one create-time exception to [`customer_supplied`](#part-schema) being set only through
+`PUT /parts/{id}` / `PUT /materials/{id}`. If the line names an **existing** part that is not
+flagged, the commit is the usual **422** from the
+[sourcing rule](#bom-line-sourcing-and-splice-group): flag the part through `PUT /parts/{id}`
+first. No import ever clears or sets the flag on an existing part.
+
+**Re-run (`reconcile_existing_draft`).** Without it, an assembly that already has a BOM is refused
+**400**, as in the legacy import. With it:
+
+- the assembly's BOM must be a live **draft**. A released (or any non-draft) BOM is **409** naming
+  the unrelease verb (`POST /bom/{id}/unrelease`); a deleted or inactive BOM is the usual **400**.
+  The BOM row is locked `FOR UPDATE` so two re-runs cannot append the same find number.
+- a line whose find number is **not** on the BOM is appended after the highest existing item
+  number. A line whose find number **is** on the BOM is left untouched and returned in
+  `skipped_find_numbers`, with a warning when its part number or quantity differs from the stored
+  line. A re-run **never updates or deletes** a line; edit the BOM for that.
+- the audit row is one required UPDATE on the BOM (`reconcile: true`, `added_find_numbers`,
+  `skipped_find_numbers`, `component_part_numbers`) instead of the BOM CREATE.
 
 ### Work Centers
 
@@ -10531,7 +10784,7 @@ new financial approval workflow; automatic work-order completion keeps its exist
 | GET | `/documents/{id}` | Read document metadata | Yes |
 | GET | `/documents/{id}/revisions` | Read retained revision history | Yes |
 | GET | `/documents/{id}/download` | Download the tenant document | Yes |
-| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field. At most `DOCUMENT_UPLOAD_MAX_BYTES` (default 50 MB, **413** over it) and only an accepted file extension (**415** otherwise) — see "Upload size cap and accepted file types" below | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (the grant never widens which documents the caller may open; a grant-only caller's **fresh** upload may set `work_order_id` — owner decision 2026-12-10 — but not `vendor_id`, **403**; a revision keeps its predecessor's links) |
+| POST | `/documents/upload` | Multipart manual upload/revision, published as released; optional `access_level` form field. At most `DOCUMENT_UPLOAD_MAX_BYTES` (default 50 MB, **413** over it) and only an accepted file extension (**415** otherwise) — see "Upload size cap and accepted file types" below. Optional `idempotency_key` and `upload_batch_id` form fields (UUIDs) — see "Retrying an upload" below | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (the grant never widens which documents the caller may open; a grant-only caller's **fresh** upload may set `work_order_id` — owner decision 2026-12-10 — but not `vendor_id`, **403**; a revision keeps its predecessor's links) |
 | POST | `/documents/{id}/attach-work-order` | Body `{"work_order_id": id}`; attach an unlinked PDF. Raises it (and its revisions) to `export_controlled` when the work order's customer is export-controlled | Admin / Manager / Quality, or any role with the [Engineering grant](#users-admin) (owner decision 2026-12-10; never through an API token) |
 | POST | `/documents/{id}/access-level` | Body `{"access_level", "reason"}`; change who may open the document and every revision in its history. Refuses any API token **403**; not an MCP tool | Admin / Quality |
 | DELETE | `/documents/{id}` | Delete a document only when no retention reference protects it | Admin / Manager |
@@ -10579,6 +10832,45 @@ revision chain lock is taken:
   held to the Python list by `documentUploadPolicy.parity.test.ts`). The server stays the
   enforcement. The browser copy of the cap is the setting's **default**, so a deployment that
   changes `DOCUMENT_UPLOAD_MAX_BYTES` must change that constant too.
+
+**Retrying an upload (`idempotency_key`) and grouping a batch (`upload_batch_id`).** Two optional
+form fields on `POST /documents/upload`, both UUID strings (anything else is **422**
+`<field> must be a UUID`; blank is the same as absent). Without them the route behaves exactly as
+before: every call publishes a new document.
+
+- **`idempotency_key`** makes a retry safe. Generate one per file, once, and resend it unchanged on
+  every retry of that file. It is bound to `(active company, acting user, key)`:
+  - The same key from the same user in the same company returns the **original** upload's
+    `DocumentUploadResponse` and publishes nothing (no new row, no blob, no audit row). While the
+    uploader can still open the document it is returned as it is now; once they cannot (it was
+    stored, or later raised, above their access), the replay echoes the values the original
+    answer carried, read from its `CREATE` audit row's `new_values`, never the row's current state,
+    so a replay cannot disclose a later change to a document the uploader is not cleared for.
+    `access_level_raised` / `access_level_raised_because` always report what the original upload
+    did. A replay does not re-run the revision checks, so it answers 200 even if a newer revision
+    has been uploaded since.
+  - The key lives as long as its audit row: if audit rows are ever archived or dropped
+    (`docs/AUDIT_LOG_RETENTION_RUNBOOK.md`), a retry of an upload that old publishes again.
+  - The same key with a different file (by SHA-256) or any different form field (title, type,
+    links, revision, previous revision, notes, access level, `upload_batch_id`) is **409**
+    `This idempotency_key was already used for a different upload …`. Use a new key for a new
+    upload.
+  - A key whose document has since been deleted is **409** `This idempotency_key was already used
+    for an upload whose document has since been deleted …`.
+  - Another user's or another company's key is never found, so it publishes a fresh document.
+  - Two concurrent requests with the same key are serialized on a transaction-scoped advisory lock
+    taken before the lookup, so exactly one document is published (a no-op on SQLite, like every
+    generator lock).
+
+  No table or migration stores the key: it is written to the upload's required `CREATE` audit row
+  (`extra_data.idempotency_key` and `extra_data.idempotency_fingerprint`, beside the
+  `content_sha256` that row already carries), in the same transaction as the document, so a failed
+  attempt leaves no key behind and its retry publishes normally. Implementation:
+  `app/services/document_upload_idempotency.py`.
+- **`upload_batch_id`** is recorded on the upload's `CREATE` audit row as
+  `extra_data.upload_batch_id`, so the files of one bulk upload can be found together. It changes
+  nothing else. The **Attach files to BOM** dialog sends one per batch (see
+  [Attaching files to a BOM](#attaching-files-to-a-bom)).
 
 `part_id` is optional on `POST /documents/upload`. The Documents page's **Upload Document**
 dialog requires a part only for the part-specific types `drawing`, `inspection_plan` and `fai`
@@ -13797,7 +14089,8 @@ inventory export) still count every row.
 <a id="owned-stock-mrp-demand-open-decision"></a>
 > **Customer-supplied parts create no MRP demand (owner decision 2026-11-22).** A part the customer
 > furnishes is identified on the **part**, by `parts.customer_supplied` (migration `134`, set on
-> `PUT /parts/{id}` / `PUT /materials/{id}`; see [Part Schema](#part-schema)), never inferred from who
+> `PUT /parts/{id}` / `PUT /materials/{id}`, or on a part [Unit Setup](#unit-setup-bom-import-commit)
+> creates; see [Part Schema](#part-schema)), never inferred from who
 > owns its stock. MRP raises no requirement or action for a flagged component, and no MRP supply door
 > turns an older action for it into a purchase order, a work order or an expedite. See
 > [MRP → Customer-supplied parts](#customer-supplied-parts-mrp).

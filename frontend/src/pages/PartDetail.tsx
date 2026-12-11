@@ -22,6 +22,7 @@ import { PartChangeSummaryCard } from '../components/parts/PartChangeSummaryCard
 import { ChangeEntryDetail } from '../components/parts/changeLog/ChangeEntryDetail';
 import type { PartChangeStatus } from '../types/partChange';
 import { OPEN_SUGGESTION_STATUSES, UNVERIFIED_CHANGE_STATUSES, countStatuses } from '../utils/partChangeLabels';
+import { PartHistoryTab } from '../components/parts/PartHistoryTab';
 import DocumentDetail from '../components/operations/DocumentDetail';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -45,22 +46,27 @@ import {
   ClockIcon,
   ArrowsRightLeftIcon,
   ClipboardDocumentListIcon,
+  Square3Stack3DIcon,
 } from '@heroicons/react/24/outline';
 
 // Owner decision 2026-12-10: Overview, BOM, Routing, Documents, Revisions, Change Log (PR 4a, Q6:
-// right after Revisions), (History — PR 3c), Related. Where Used, Work Orders and ECOs are sections of the one Related tab.
+// right after Revisions), History (PR 3c), Related. History is visible to anyone who can open the
+// part (no role gate); the server decides what it lists. Where Used, Work Orders and ECOs are
+// sections of the one Related tab.
+const HISTORY_PANEL_ID = 'part-history-panel';
 const TABS: Tab[] = [
   { id: 'overview', label: 'Overview', icon: CubeIcon },
   { id: 'bom', label: 'Bill of Materials', icon: ListBulletIcon },
   { id: 'routing', label: 'Routing', icon: WrenchScrewdriverIcon },
   { id: 'documents', label: 'Documents', icon: DocumentTextIcon },
-  { id: 'revisions', label: 'Revisions', icon: ClockIcon },
+  { id: 'revisions', label: 'Revisions', icon: Square3Stack3DIcon },
   { id: 'changes', label: 'Change Log', icon: ClipboardDocumentListIcon },
+  { id: 'history', label: 'History', icon: ClockIcon, panelId: HISTORY_PANEL_ID },
   { id: 'related', label: 'Related', icon: ArrowsRightLeftIcon },
 ];
 
 /** Tabs whose data is read on first activation (and then kept for this part), never eagerly. */
-type LazyTab = 'documents' | 'revisions' | 'changes' | 'related';
+type LazyTab = 'documents' | 'revisions' | 'changes' | 'history' | 'related';
 const NO_TABS: ReadonlySet<string> = new Set();
 
 interface PartReadiness {
@@ -124,10 +130,7 @@ export default function PartDetail() {
 
   // The URL is the source of truth for the tab, so back/forward (and a where-used link to
   // another part's ?tab=related) always lands on the tab the URL names.
-  const visibleTabs = useMemo(
-    () => TABS.filter(tab => tab.id !== 'documents' || canViewDocuments),
-    [canViewDocuments]
-  );
+  const visibleTabs = useMemo(() => TABS.filter(tab => tab.id !== 'documents' || canViewDocuments), [canViewDocuments]);
   const requestedTab = searchParams.get('tab') || 'overview';
   const activeTab = visibleTabs.some(tab => tab.id === requestedTab) ? requestedTab : 'overview';
 
@@ -282,17 +285,21 @@ export default function PartDetail() {
   return (
     <div className="space-y-4">
       {/* Breadcrumbs — Parts › {part number} */}
-      <Breadcrumbs crumbs={[
-        getBreadcrumbParent(`/parts/${part.id}`) ?? { label: 'Parts', href: '/parts' },
-        { label: part.part_number },
-      ]} />
+      <Breadcrumbs
+        crumbs={[
+          getBreadcrumbParent(`/parts/${part.id}`) ?? { label: 'Parts', href: '/parts' },
+          { label: part.part_number },
+        ]}
+      />
 
       {/* Part Header */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl font-bold text-white truncate tabular-nums">{part.part_number}</h1>
-            <span className={`inline-flex px-2 py-0.5 rounded-sm text-xs font-semibold ${partTypeColors[part.part_type] || 'bg-fd-sunken text-slate-100'}`}>
+            <span
+              className={`inline-flex px-2 py-0.5 rounded-sm text-xs font-semibold ${partTypeColors[part.part_type] || 'bg-fd-sunken text-slate-100'}`}
+            >
               {part.part_type.replace('_', ' ')}
             </span>
             <StatusBadge status={part.status} />
@@ -311,11 +318,7 @@ export default function PartDetail() {
         </div>
         <div className="flex shrink-0 flex-wrap gap-2">
           {canRevisePart && (
-            <Button
-              variant="secondary"
-              onClick={() => setRevisionDialogOpen(true)}
-              className="flex items-center gap-2"
-            >
+            <Button variant="secondary" onClick={() => setRevisionDialogOpen(true)} className="flex items-center gap-2">
               <ArrowPathRoundedSquareIcon className="h-4 w-4" />
               New revision
             </Button>
@@ -405,7 +408,7 @@ export default function PartDetail() {
       {/* Readiness — compact chip row */}
       {readiness && (readiness.blockers.length > 0 || readiness.warnings.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {[...readiness.blockers, ...readiness.warnings].map((message) => (
+          {[...readiness.blockers, ...readiness.warnings].map(message => (
             <span
               key={message}
               className="inline-flex items-center gap-1.5 rounded-sm border border-fd-amber/30 bg-fd-amber/10 px-2 py-1 text-xs text-fd-amber"
@@ -457,15 +460,11 @@ export default function PartDetail() {
             part={part}
             bom={bom}
             onBOMChanged={loadBOM}
+            canUpload={canUploadPartDocuments}
+            onDocumentsUploaded={() => setDocumentsReloadKey(n => n + 1)}
           />
         )}
-        {activeTab === 'routing' && (
-          <PartRoutingTab
-            part={part}
-            routing={routing}
-            onRoutingChanged={loadRouting}
-          />
-        )}
+        {activeTab === 'routing' && <PartRoutingTab part={part} routing={routing} onRoutingChanged={loadRouting} />}
         {canViewDocuments && isMounted('documents') && (
           <div hidden={activeTab !== 'documents'}>
             <PartDocumentsTab
@@ -498,6 +497,16 @@ export default function PartDetail() {
               onOpenEntry={selectEntry}
               onChanged={() => void loadChangeCounts()}
             />
+          </div>
+        )}
+        {isMounted('history') && (
+          <div
+            role="tabpanel"
+            id={HISTORY_PANEL_ID}
+            aria-labelledby={`${HISTORY_PANEL_ID}-tab`}
+            hidden={activeTab !== 'history'}
+          >
+            <PartHistoryTab key={part.id} partId={part.id} />
           </div>
         )}
         {isMounted('related') && (

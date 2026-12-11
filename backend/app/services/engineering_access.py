@@ -27,8 +27,10 @@ The rule exists once, here:
     work order is allowed (owner decision 2026-12-10).
 
 * :func:`can_engineer` -- the role path for :data:`ENGINEERING_ROLES` OR the grant: the in-body
-  form of the ECO / part-revision gate. It has no production caller today; it is NOT a broader
-  gate and must not be used for a door the grant does not widen.
+  form of the ECO / part-revision gate, for a handler that must decide inside its body (its
+  production caller is ``part_change_service._require_engineering``: ``POST /part-change-log``
+  gates by ``kind``, so the route cannot carry the dependency). It is NOT a broader gate and must
+  not be used for a door the grant does not widen.
 """
 
 from __future__ import annotations

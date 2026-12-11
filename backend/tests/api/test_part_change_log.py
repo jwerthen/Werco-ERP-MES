@@ -1051,3 +1051,188 @@ class TestApiTokensAndMcp:
             assert key not in tools, key
         allowed = {(method, path) for method, path in AI_EXTERNAL_ALLOWED_ROUTES}
         assert not ({(m, p.replace("/api/v1", "")) for m, p in reads} | reads) & allowed
+
+
+# --------------------------------------------------------------------------- Part History feed (PR 3c x 4a)
+
+
+def _history(client, people, part, who="viewer", query=""):
+    response = client.get(f"{API}/parts/{part.id}/history?limit=100{query}", headers=_h(people, who))
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def _change_rows(items):
+    return [item for item in items if item["category"] == "change_log"]
+
+
+class TestPartHistoryFeed:
+    """Change-log events appear on the part's History tab: titles from the event kind, the edited
+    field NAMES only, never an entry's text, reason, response, unit number or ``CL-`` label."""
+
+    SECRET_DESCRIPTION = "Zz secret trim instruction 0.875 in"
+    SECRET_REASON = "zz-secret-withdraw-reason"
+    SECRET_RESPONSE = "zz-secret-response-text"
+
+    def _lifecycle(self, client, people, db_session):
+        part = _part(db_session)
+        change = _recorded(client, people, part, who="manager", description=self.SECRET_DESCRIPTION)
+        edited = client.patch(
+            f"{LOG}/{change['id']}",
+            headers=_h(people, "manager"),
+            json={"expected_version": 1, "title": "Zz secret title", "unit_number": "TU-1000-A"},
+        )
+        assert edited.status_code == 200, edited.text
+        work_order = _work_order(db_session, part)
+        verified = _post(
+            client, people, change["id"], "verify", "supervisor", expected_version=2, work_order_id=work_order.id
+        )
+        assert verified.status_code == 200, verified.text
+        withdrawn = _post(
+            client, people, change["id"], "withdraw", "manager", expected_version=3, reason=self.SECRET_REASON
+        )
+        assert withdrawn.status_code == 200, withdrawn.text
+
+        old = _recorded(client, people, part, who="manager")
+        new = _recorded(client, people, part, who="manager")
+        superseded = _post(
+            client,
+            people,
+            old["id"],
+            "supersede",
+            expected_version=1,
+            reason=self.SECRET_REASON,
+            superseded_by_entry_id=new["id"],
+        )
+        assert superseded.status_code == 200, superseded.text
+
+        suggestion = _recorded(client, people, part, who="operator", kind="floor_suggestion")
+        responded = _post(
+            client,
+            people,
+            suggestion["id"],
+            "respond",
+            expected_version=1,
+            response_text=self.SECRET_RESPONSE,
+            decision="approved",
+        )
+        assert responded.status_code == 200, responded.text
+        implemented = _post(
+            client, people, suggestion["id"], "implemented", expected_version=2, implemented_by_entry_id=new["id"]
+        )
+        assert implemented.status_code == 200, implemented.text
+        return part, change, old, new, suggestion
+
+    def test_every_event_kind_is_titled_and_categorized(self, client, db_session, people):
+        part, change, old, new, suggestion = self._lifecycle(client, people, db_session)
+        rows = _change_rows(_history(client, people, part))
+        titles = sorted(row["title"] for row in rows)
+        assert titles == sorted(
+            [
+                "Engineering change recorded",
+                "Engineering change edited",
+                "Engineering change verified on a unit",
+                "Engineering change withdrawn",
+                "Engineering change recorded",
+                "Engineering change recorded",
+                "Engineering change superseded",
+                "Floor suggestion raised",
+                "Floor suggestion approved",
+                "Floor suggestion implemented",
+            ]
+        )
+        assert {row["evidence"] for row in rows} == {"business_record"}
+        assert {row["source_label"] for row in rows} == {"Change log"}
+        edit = next(row for row in rows if row["title"] == "Engineering change edited")
+        assert edit["detail"] == "Updated title, unit"
+        assert all(row["detail"] is None for row in rows if row is not edit)
+        assert edit["source_url"] == f"/parts/{part.id}?tab=changes&entry={change['id']}"
+        assert edit["actor_id"] == people["manager"].id and edit["actor_name"]
+
+    def test_no_entry_text_reason_response_unit_or_label_leaks(self, client, db_session, people):
+        part, change, *_ = self._lifecycle(client, people, db_session)
+        # Positive control: the change log itself carries the secrets.
+        log = client.get(f"{API}/parts/{part.id}/change-log", headers=_h(people, "viewer")).text
+        assert self.SECRET_DESCRIPTION in log
+        body = client.get(f"{API}/parts/{part.id}/history?limit=100", headers=_h(people, "viewer")).text
+        for secret in (
+            self.SECRET_DESCRIPTION,
+            self.SECRET_REASON,
+            self.SECRET_RESPONSE,
+            "Zz secret title",
+            "TU-1000-A",
+            "CL-",
+            "0.875",
+        ):
+            assert secret not in body, secret
+
+    def test_category_filter_and_paging_span_both_sources(self, client, db_session, people):
+        part, *_ = self._lifecycle(client, people, db_session)
+        audit = AuditService(db_session, user=people["manager"], company_id=1)
+        audit.log_update("part", part.id, part.part_number, old_values={"name": "a"}, new_values={"name": "b"})
+        db_session.commit()
+        everything = _history(client, people, part)
+        changes = _history(client, people, part, query="&category=change_log")
+        assert changes == _change_rows(everything) and len(changes) == 10
+        assert _change_rows(_history(client, people, part, query="&category=part")) == []
+        paged, cursor = [], None
+        while True:
+            query = "?limit=1" + (f"&cursor={cursor}" if cursor else "")
+            response = client.get(f"{API}/parts/{part.id}/history{query}", headers=_h(people, "viewer"))
+            assert response.status_code == 200, response.text
+            paged.extend(response.json()["items"])
+            cursor = response.json()["next_cursor"]
+            if not cursor:
+                break
+        assert [item["id"] for item in paged] == [item["id"] for item in everything]
+        assert any(item["category"] != "change_log" for item in everything)
+
+    def test_actor_filter_applies_to_change_events(self, client, db_session, people):
+        part, *_ = self._lifecycle(client, people, db_session)
+        rows = _history(client, people, part, query=f"&actor_id={people['operator'].id}")
+        assert [row["title"] for row in rows] == ["Floor suggestion raised"]
+
+    def test_entry_naming_the_part_as_component_reads_on_parent(self, client, db_session, people):
+        assembly = _part(db_session)
+        line = _bom_line(db_session, assembly)
+        entry = _recorded(client, people, assembly, who="manager", bom_item_id=line.id)
+        assert entry["component_part_id"] == line.component_part_id
+        component = db_session.get(Part, line.component_part_id)
+        rows = _change_rows(_history(client, people, component))
+        assert [row["title"] for row in rows] == [f"On {assembly.part_number}: Engineering change recorded"]
+        # The assembly's own history carries it without the prefix.
+        assert [row["title"] for row in _change_rows(_history(client, people, assembly))] == [
+            "Engineering change recorded"
+        ]
+
+    def test_other_tenant_and_other_part_entries_are_absent(self, client, db_session, people):
+        part = _part(db_session)
+        unrelated = _part(db_session)
+        _recorded(client, people, unrelated, who="manager")
+        foreign_part = _part(db_session, company_id=2)
+        response = _record(client, people, foreign_part, who="other_admin")
+        assert response.status_code == 201, response.text
+        assert _change_rows(_history(client, people, part)) == []
+        assert len(_change_rows(_history(client, people, unrelated))) == 1
+        # The other company's reader sees its own entry; ours never sees it.
+        foreign = client.get(f"{API}/parts/{foreign_part.id}/history", headers=_h(people, "other_admin"))
+        assert [row["title"] for row in _change_rows(foreign.json()["items"])] == ["Engineering change recorded"]
+        assert client.get(f"{API}/parts/{foreign_part.id}/history", headers=_h(people, "viewer")).status_code == 404
+
+    def test_change_event_subselect_carries_its_own_company_predicate(self, client, db_session, people, monkeypatch):
+        from app.services import part_history_service
+
+        part = _part(db_session)
+        _recorded(client, people, part, who="manager")
+        captured = []
+        real = part_history_service.run_timeline
+
+        def spy(db, company_id, sources, **kwargs):
+            captured.extend(sources)
+            return real(db, company_id, sources, **kwargs)
+
+        monkeypatch.setattr(part_history_service, "run_timeline", spy)
+        _history(client, people, part)
+        change_source = next(source for source in captured if source.source == "change_event")
+        sql = str(change_source.filters[0].compile(compile_kwargs={"literal_binds": True}))
+        assert "part_change_entries.company_id = 1" in sql

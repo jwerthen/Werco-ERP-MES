@@ -1,12 +1,13 @@
 /**
  * PartDetail — the part workspace tabs (Unit Change Log PR 3a).
  *
- * - Tab order is the owner's: Overview, BOM, Routing, Documents, Revisions, Change Log, Related.
+ * - Tab order is the owner's: Overview, BOM, Routing, Documents, Revisions, Change Log, History,
+ *   Related.
  * - `?entry=<id>` opens one change-log entry by id from any tab (Unit Change Log PR 4a).
  * - Switching tabs keeps every other query param (`?document=` above all); the old handler
  *   replaced the whole query string with `{ tab }`.
  * - The URL is the tab's source of truth, so history navigation lands on the tab it names.
- * - Documents / Revisions / Related read nothing until first opened, and keep their data for
+ * - Documents / Revisions / Change Log / History / Related read nothing until first opened, and keep their data for
  *   the part after that (switching back does not re-read).
  * - The Documents tab follows the /documents route gate (work_orders:view), not /parts.
  */
@@ -34,6 +35,7 @@ jest.mock('../services/api', () => ({
     getECOs: jest.fn(),
     getPartChangeLog: jest.fn(),
     getPartChangeEntry: jest.fn(),
+    getPartHistory: jest.fn(),
   },
 }));
 
@@ -130,6 +132,7 @@ beforeEach(() => {
   mockedApi.getECOs.mockResolvedValue([]);
   mockedApi.getPartChangeLog.mockResolvedValue({ items: [], total: 0, status_counts: {} });
   mockedApi.getPartChangeEntry.mockRejectedValue({ response: { status: 404, data: { detail: 'Not found' } } });
+  mockedApi.getPartHistory.mockResolvedValue({ items: [], next_cursor: null, coverage: '' });
 });
 
 describe('PartDetail workspace tabs', () => {
@@ -143,6 +146,7 @@ describe('PartDetail workspace tabs', () => {
       'Documents',
       'Revisions',
       'Change Log',
+      'History',
       'Related',
     ]);
   });
@@ -204,6 +208,35 @@ describe('PartDetail workspace tabs', () => {
     await screen.findByText('No documents');
   });
 
+  it('mounts Change Log and History lazily, side by side, and keeps both once opened', async () => {
+    const tabReads = () =>
+      mockedApi.getPartChangeLog.mock.calls.filter(([, params]) => (params as { limit?: number })?.limit !== 1).length;
+    renderPage();
+    await screen.findByRole('tab', { name: /overview/i });
+    // Only the summary card's count read (limit 1) runs eagerly; neither tab has read anything.
+    await waitFor(() => expect(mockedApi.getPartChangeLog).toHaveBeenCalledWith(7, { limit: 1 }));
+    expect(tabReads()).toBe(0);
+    expect(mockedApi.getPartHistory).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: /history/i }));
+    await waitFor(() => expect(mockedApi.getPartHistory).toHaveBeenCalledTimes(1));
+    expect(mockedApi.getPartHistory.mock.calls[0][0]).toBe(7);
+    expect(tabReads()).toBe(0);
+
+    fireEvent.click(screen.getByRole('tab', { name: /change log/i }));
+    await waitFor(() => expect(tabReads()).toBe(1));
+    expect(screen.getByRole('tab', { name: /change log/i })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(screen.getByRole('tab', { name: /history/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /change log/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /history/i }));
+    expect(screen.getByRole('tab', { name: /history/i })).toHaveAttribute('aria-selected', 'true');
+    expect(mockedApi.getPartHistory).toHaveBeenCalledTimes(1);
+    expect(tabReads()).toBe(1);
+    const params = new URLSearchParams(screen.getByTestId('search').textContent || '');
+    expect(params.get('tab')).toBe('history');
+  });
+
   it('follows the URL forward again after going back', async () => {
     renderPage(['/parts/7?tab=related', '/parts/7?tab=revisions'], 1);
     await screen.findByText(/no revision changes recorded yet/i);
@@ -219,9 +252,10 @@ describe('PartDetail workspace tabs', () => {
   });
 
   it('falls back to Overview for an unknown ?tab= value and reads no lazy tab', async () => {
-    renderPage(['/parts/7?tab=history']);
+    renderPage(['/parts/7?tab=changelog']);
     expect(await screen.findByRole('tab', { name: /overview/i })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.queryByRole('tab', { name: /history/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /changelog/i })).not.toBeInTheDocument();
+    expect(mockedApi.getPartHistory).not.toHaveBeenCalled();
     expect(mockedApi.getPartRevisions).not.toHaveBeenCalled();
     expect(mockedApi.getPartWhereUsed).not.toHaveBeenCalled();
     expect(mockedApi.getDocuments).not.toHaveBeenCalled();

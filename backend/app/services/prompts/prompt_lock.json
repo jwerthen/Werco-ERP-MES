@@ -20,6 +20,14 @@
           "text": "5780cfd94ee631ac0eb1a3515976d41d2765b8457a1b638803bc73eeb2790244",
           "ocr": "386aec93a5a4bbe61f489782a43dc1d544073ef066d4fd00400ac687c0eef13d"
         }
+      },
+      {
+        "version": "1.1.0",
+        "sha256": "d7e1ba20ac554ea8afd5221b59861de24e23e2da2284d00b9ee9250fceb3c6be",
+        "variants": {
+          "text": "c38a8170522973203869a3bea7f1e0c09899824f9278c1a0b8eb6df5c6301161",
+          "ocr": "5689e4b24b8dbe78de492070934ccc1d093463a531c93a9dba28f9032a4c2b95"
+        }
       }
     ],
     "copilot_chat": [
