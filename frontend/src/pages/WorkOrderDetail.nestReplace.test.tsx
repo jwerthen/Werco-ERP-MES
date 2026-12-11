@@ -38,6 +38,7 @@ jest.mock('../services/api', () => ({
     replaceLaserNest: jest.fn(),
     replaceWorkOrderTemplateNest: jest.fn(),
     getLaserNestRevisions: jest.fn(),
+    getLaserNestParts: jest.fn().mockResolvedValue([]),
   },
 }));
 
