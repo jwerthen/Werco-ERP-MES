@@ -244,6 +244,9 @@ class TestMembership:
             # entries to people -- Admin / Manager only.
             ("POST", "/api/v1/part-change-log/import/preview"),
             ("POST", "/api/v1/part-change-log/import/commit"),
+            # The laser nest parts backfill (PR 6c): recording which parts a planner accepted.
+            ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
+            ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
         }
         assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)

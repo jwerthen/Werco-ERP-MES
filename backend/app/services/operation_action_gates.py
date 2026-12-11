@@ -193,6 +193,13 @@ API_TOKEN_NEST_PART_REIMPORT = (
     "Re-importing a nest package replaces nests whose parts a person confirmed, so it must be done by a person "
     "signed in to the app, not an API token. Leave the re-import for that person."
 )
+# PR 6c: the backfill re-reads stored nest PDFs and records which parts a planner accepted, so both
+# its preview (which only feeds the commit) and its commit are for a person signed in to the app
+# as themselves -- never an API token, never a crew-station badge token.
+API_TOKEN_NEST_PART_BACKFILL = (
+    "Backfilling laser nest parts from stored nest PDFs records which parts a planner accepted, so it must be "
+    "done by a person signed in to the app as themselves, not an API token or a crew-station badge."
+)
 
 
 def api_token_declares_scrap(user: Any, scrap_delta: Optional[float]) -> bool:

@@ -48,6 +48,14 @@ import type {
   UntiedSheetReportResponse,
   WorkOrderNestTieSummary,
 } from '../types/untiedNests';
+import type {
+  NestPartsBackfillCommitRequest,
+  NestPartsBackfillCommitResponse,
+  NestPartsBackfillPreviewRequest,
+  NestPartsBackfillPreviewResponse,
+  NestPartsMatchRequest,
+  NestPartsMatchResponse,
+} from '../types/laserNestPartsBackfill';
 import {
   normalizeDocumentAccessReview,
   type DocumentAccessChangeRequest,
@@ -2217,6 +2225,41 @@ class ApiService {
     const created = await this.createMaterialAllocation(workOrderId, body);
     this.invalidateCache('/laser-nests');
     return created;
+  }
+
+  // --- Laser nest parts backfill (PR 6c) --------------------------------------
+  // Office only (ADMIN / MANAGER / SUPERVISOR = work_orders:edit). The preview
+  // and the re-match are PURE READS over PDFs already stored in the ERP (no AI);
+  // the commit is a server-GATED write (409 when the nest already has parts,
+  // 403 for an API token), so callers stay non-optimistic and re-read after.
+
+  /** Re-parse stored nest PDFs of live nests with no parts rows. Writes nothing. */
+  async previewLaserNestPartsBackfill(
+    payload: NestPartsBackfillPreviewRequest = {}
+  ): Promise<NestPartsBackfillPreviewResponse> {
+    const response = await this.api.post<NestPartsBackfillPreviewResponse>(
+      '/laser-nests/parts/backfill/preview',
+      payload
+    );
+    return response.data;
+  }
+
+  /** Re-run the matcher after a unit pick / unit count (PR 6a's pure-read match). */
+  async matchBackfillNestParts(payload: NestPartsMatchRequest): Promise<NestPartsMatchResponse> {
+    const response = await this.api.post<NestPartsMatchResponse>('/laser-nests/parts/match', payload);
+    return response.data;
+  }
+
+  /** Save the planner's ACCEPTED rows only (all or nothing). 409 if a nest already has parts. */
+  async commitLaserNestPartsBackfill(
+    payload: NestPartsBackfillCommitRequest
+  ): Promise<NestPartsBackfillCommitResponse> {
+    const response = await this.api.post<NestPartsBackfillCommitResponse>(
+      '/laser-nests/parts/backfill/commit',
+      payload
+    );
+    this.invalidateCache('/laser-nests');
+    return response.data;
   }
 
   // --- Material ties (work-order material allocations) ----------------------

@@ -271,6 +271,19 @@ PART_CHANGE_IMPORT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And the laser nest parts backfill (PR 6c): re-reading stored nest PDFs and recording which parts a
+# planner accepted is a person's judgment. Both routes refuse every API token and crew-station badge
+# (``operation_action_gates.API_TOKEN_NEST_PART_BACKFILL``); a person's own JWT would still reach the
+# commit through a tool call -- an agent confirming links nobody reviewed -- and the preview goes with
+# its commit (it exists only to feed one). The matcher read (``POST /laser-nests/parts/match``) stays
+# a tool. Named on their own so the credential tests walk exactly these routes.
+LASER_NEST_PART_BACKFILL_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
+        ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -331,6 +344,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | LASER_NEST_REPLACE_OPERATIONS
     | PART_CHANGE_JUDGMENT_OPERATIONS
     | PART_CHANGE_IMPORT_OPERATIONS
+    | LASER_NEST_PART_BACKFILL_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

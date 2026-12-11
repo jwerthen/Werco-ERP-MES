@@ -436,9 +436,11 @@ def audit_nest_parts(
     rows: Sequence[LaserNestPart],
     source: str,
     extra: Optional[Dict[str, Any]] = None,
+    required: bool = False,
 ) -> None:
-    """One audit row for a nest's freshly written parts. REQUIRED when any row is confirmed
-    (``AuditWriteError`` propagates -- the caller rolls back); best-effort otherwise."""
+    """One audit row for a nest's freshly written parts. REQUIRED when any row is confirmed, or
+    when the caller asks (``required``, the backfill commit: every backfill is a planner's
+    decision) -- ``AuditWriteError`` propagates and the caller rolls back; best-effort otherwise."""
     if not rows:
         return
     confirmed = [row for row in rows if row.status == NestPartStatus.CONFIRMED.value]
@@ -456,7 +458,7 @@ def audit_nest_parts(
             **(extra or {}),
         },
     }
-    if confirmed:
+    if confirmed or required:
         audit.log_required(action="CREATE", resource_type=NEST_PART_AUDIT_RESOURCE, **kwargs)
     else:
         audit.log(action="CREATE", resource_type=NEST_PART_AUDIT_RESOURCE, **kwargs)

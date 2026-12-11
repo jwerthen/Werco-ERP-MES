@@ -18,12 +18,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.audit_guard import required_audit
 from app.api.date_window import LOCAL_DATE_FROM_DESCRIPTION, LOCAL_DATE_TO_DESCRIPTION, company_date_window
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
-from app.core.credentials import API_TOKEN_NEST_REPLACE, is_api_token_credential
+from app.core.credentials import API_TOKEN_NEST_REPLACE, is_api_token_credential, is_interactive_person
 from app.core.upload_limits import (
     ensure_upload_within_limit,
     read_upload_within_limit,
@@ -36,6 +37,12 @@ from app.models.laser_nest import LaserNest
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder
 from app.schemas.laser_nest_part import NestPartsMatchRequest, NestPartsMatchResponse
+from app.schemas.laser_nest_parts_backfill import (
+    LaserNestPartsBackfillCommitRequest,
+    LaserNestPartsBackfillCommitResponse,
+    LaserNestPartsBackfillPreviewRequest,
+    LaserNestPartsBackfillPreviewResponse,
+)
 from app.schemas.laser_nest_revision import (
     LaserNestReplaceResponse,
     LaserNestReplaceValues,
@@ -59,6 +66,7 @@ from app.schemas.work_order import (
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import can_view_document, visible_document_or_404
 from app.services.laser_nest_extraction_service import extract_nest_fields_from_pdf
+from app.services.laser_nest_parts_backfill_service import build_backfill_preview, plan_backfill, write_backfill
 from app.services.laser_nest_parts_matcher import NestMatchInput, match_nests
 from app.services.laser_nest_parts_matcher import resolve_unit as resolve_nest_unit
 from app.services.laser_nest_parts_service import UNIT_NOT_FOUND_DETAIL as NEST_UNIT_NOT_FOUND_DETAIL
@@ -83,6 +91,7 @@ from app.services.laser_nest_service import (
     sync_laser_nest_to_operation,
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
+from app.services.operation_action_gates import API_TOKEN_NEST_PART_BACKFILL
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.untied_nest_service import (
     DEFAULT_COVERAGE_MONTHS,
@@ -541,6 +550,84 @@ def match_laser_nest_parts(
             }
         )
     return {"nests": nests, "quantity_warnings": result["quantity_warnings"]}
+
+
+# --------------------------------------------------------------------------- #
+# Backfill nest parts from the stored nest PDFs (PR 6c, no migration)
+# --------------------------------------------------------------------------- #
+BACKFILL_AUDIT_UNAVAILABLE_DETAIL = (
+    "The audit record for the laser nest parts backfill could not be saved; nothing was changed. Retry."
+)
+BACKFILL_RACE_DETAIL = "A laser nest was given parts rows while this backfill ran. Refresh the backfill list."
+
+
+def refuse_non_person_nest_part_backfill(user: User) -> None:
+    """403 for an API token and for a crew-station badge token, before anything is read: the
+    backfill records which parts a planner accepted, a person's judgment in their own session."""
+    if is_api_token_credential(user) or not is_interactive_person(user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PART_BACKFILL)
+
+
+@router.post("/parts/backfill/preview", response_model=LaserNestPartsBackfillPreviewResponse)
+def preview_laser_nest_parts_backfill(
+    payload: LaserNestPartsBackfillPreviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Re-read the parts table of stored nest PDFs for nests that have no parts rows yet.
+
+    A pure read: nothing is written, no audit row, no event. Lists live nests on live work orders
+    whose stored PDF the caller may open, oldest first, one page at a time; each carries the parsed
+    table and the matcher's ADVISORY proposals (only an exact, unique find number on the unit's live
+    BOM is ever ``proposed``). Deterministic text-layer parsing only -- no AI: a PDF with no
+    readable table comes back ``can_commit: false``. API tokens and crew-station badges: 403.
+    """
+    refuse_non_person_nest_part_backfill(current_user)
+    return build_backfill_preview(
+        db,
+        company_id=company_id,
+        user=current_user,
+        limit=payload.limit,
+        offset=payload.offset,
+        work_order_id=payload.work_order_id,
+        unit_part_id=payload.unit_part_id,
+        units=payload.units,
+    )
+
+
+@router.post("/parts/backfill/commit", response_model=LaserNestPartsBackfillCommitResponse)
+def commit_laser_nest_parts_backfill(
+    payload: LaserNestPartsBackfillCommitRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Record the parts a planner accepted on nests that have no parts rows yet. All or nothing.
+
+    The rows are re-read from each nest's stored PDF on the server; the request carries only the
+    accepted ``row_index`` -> ``part_id`` pairs. Accepted rows are stored ``confirmed`` (a
+    ``confirmed`` ledger row each); every other row of the table is stored ``unmatched``, never as
+    an unreviewed proposal. 409 when a nest already has parts rows or carries a different PDF than
+    ``document_id``, or when its PDF has no readable table; 404 for a nest (or its PDF) the caller
+    cannot see. One REQUIRED audit row per nest (``source: backfill``): 503 and nothing saved when
+    it cannot be written. API tokens and crew-station badges: 403.
+    """
+    refuse_non_person_nest_part_backfill(current_user)
+    planned = plan_backfill(db, company_id=company_id, user=current_user, nests=payload.nests)
+    try:
+        with required_audit(db, BACKFILL_AUDIT_UNAVAILABLE_DETAIL):
+            results = write_backfill(db, company_id=company_id, user=current_user, audit=audit, planned=planned)
+        db.commit()
+    except IntegrityError as exc:
+        # The unique (company, nest, row_index) caught a concurrent backfill or import.
+        db.rollback()
+        raise HTTPException(status_code=409, detail=BACKFILL_RACE_DETAIL) from exc
+    except HTTPException:
+        db.rollback()
+        raise
+    return {"nests": results}
 
 
 @router.patch("/{laser_nest_id}", response_model=LaserNestManualResponse)

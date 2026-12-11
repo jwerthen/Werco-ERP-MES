@@ -42,6 +42,7 @@ export const routeTitles: Record<string, string> = {
   '/work-orders/customer-pos': 'Customer POs',
   '/work-orders/new': 'New Work Order',
   '/laser-nests/untied': 'Untied Laser Nests',
+  '/laser-nests/parts-backfill': 'Laser Nest Parts Backfill',
   '/maintenance': 'Maintenance',
   '/continuous-improvement': 'Continuous Improvement',
   '/tool-management': 'Tool Management',

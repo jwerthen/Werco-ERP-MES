@@ -148,6 +148,14 @@ const navSections: NavSection[] = [
         icon: ScissorsIcon,
         permission: 'work_orders:edit',
       },
+      // Backfill part links on existing nests from their stored PDFs (PR 6c).
+      // Same gate as the route and the endpoints (ADMIN / MANAGER / SUPERVISOR).
+      {
+        name: 'Nest Parts Backfill',
+        href: '/laser-nests/parts-backfill',
+        icon: DocumentMagnifyingGlassIcon,
+        permission: 'work_orders:edit',
+      },
       { name: 'Maintenance', href: '/maintenance', icon: WrenchIcon2 },
       { name: 'Continuous Improvement', href: '/continuous-improvement', icon: LightBulbIcon },
       { name: 'Tool Management', href: '/tool-management', icon: WrenchScrewdriverIcon },
