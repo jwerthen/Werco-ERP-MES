@@ -2,9 +2,10 @@
 
 ``parts.revision`` is the part's CURRENT revision label. After a part is created, the ONLY code that
 writes it is :func:`apply_part_revision_bump` -- reached through :func:`bump_part_revision` from
-``POST /parts/{id}/revision`` (ADMIN / MANAGER), and directly from ``POST /parts/{id}/change-log``
+``POST /parts/{id}/revision`` (ADMIN / MANAGER), directly from ``POST /parts/{id}/customer-revision``
+(``bom_revision_service.create_customer_revision``), and directly from ``POST /parts/{id}/change-log``
 when an engineering change recorded from a BOM line bumps that line's COMPONENT
-(``part_change_service.record_bom_change``). The two generic edit doors that write the same ``parts`` rows --
+(``part_change_service.record_bom_change``). ``tests/test_part_revision_single_writer.py`` holds this. The two generic edit doors that write the same ``parts`` rows --
 ``PUT /parts/{id}`` and ``PUT /materials/{id}`` -- refuse a CHANGED revision **409** through
 :func:`assert_revision_unchanged`, before their first ``setattr``. An UNCHANGED revision passes:
 the edit forms send ``revision`` on every save, and that must not start failing.
@@ -17,6 +18,9 @@ A bump:
   carried (``previous_revision`` NULL, reason ``BASELINE_REASON``) before the bump row, so a
   history always starts from a known value. Forward-only: nothing is ever backfilled;
 * writes the history row and the ``parts.revision`` change;
+* sends the part's open all-units engineering changes (``status = recorded``) back for
+  re-confirmation -- every door, one seam (unit change log PR 11) -- and refuses an API token 403
+  when there is anything to carry (owner decision Q2 (B), 2026-12-11);
 * writes a REQUIRED audit row (``AuditService.log_required``) in the same transaction. The router
   wraps the call in ``app.api.audit_guard.required_audit``, so a failed audit write rolls the whole
   bump back and answers 503.
@@ -33,12 +37,14 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.core.credentials import API_TOKEN_REVISION_CARRY, is_api_token_credential, is_interactive_person
 from app.db.tenant_filter import tenant_query
 from app.models.engineering_change import EngineeringChangeOrder
 from app.models.part import Part
+from app.models.part_change import PartChangeEntry, PartChangeEvent
 from app.models.part_revision import BASELINE_REASON, PartRevision
 from app.models.user import User
-from app.schemas.part_revision import REASON_MAX_LENGTH, PartRevisionResponse
+from app.schemas.part_revision import REASON_MAX_LENGTH, PartRevisionCarryPreviewResponse, PartRevisionResponse
 from app.services.audit_service import AuditService
 from app.services.document_access import visible_document_or_404
 
@@ -51,6 +57,14 @@ USE_REVISION_DOOR_DETAIL = (
     "revision history. Use New revision on the part page."
 )
 REQUIRED_AUDIT_DETAIL = "The audit record for this revision change could not be saved; nothing was changed. Retry."
+
+# The doors that bump a part's revision (unit change log PR 11). Every caller of
+# :func:`apply_part_revision_bump` names one as ``carry_source``; it is recorded on every carry event
+# and audit row as ``bump_source``. ``tests/test_part_revision_single_writer.py`` pins the set.
+CARRY_SOURCE_REVISION_DOOR = "revision_door"  # POST /parts/{id}/revision (New revision, incl. an ECO-cited one)
+CARRY_SOURCE_CUSTOMER_REVISION = "customer_revision"  # POST /parts/{id}/customer-revision (7b)
+CARRY_SOURCE_BOM_CHANGE = "bom_change"  # POST /parts/{id}/change-log with a component bump (4c)
+CARRY_SOURCES = (CARRY_SOURCE_REVISION_DOOR, CARRY_SOURCE_CUSTOMER_REVISION, CARRY_SOURCE_BOM_CHANGE)
 
 
 def normalize_revision_label(raw: Optional[str]) -> str:
@@ -219,6 +233,20 @@ class RevisionBump(NamedTuple):
     baseline_seeded: bool
     source_document_id: Optional[int]
     eco_id: Optional[int]
+    # The open all-units engineering changes this bump sent back for re-confirmation, with their
+    # ``status_changed`` events, in id order (unit change log PR 11). LAST, with a default, so a
+    # positional reader of the fields above does not shift.
+    carried: Tuple[Tuple[PartChangeEntry, PartChangeEvent], ...] = ()
+
+
+def _carry_refused_for(actor: Any) -> bool:
+    """Owner decision Q2 (B): only a person signed in to the app may carry open changes.
+
+    Fails closed like the other doors into the carry: an API token (``is_api_token_credential``) and
+    any caller that is not an interactive person (a scoped ``api`` / ``kiosk`` JWT, even one that lost
+    its token-id marker) are refused. The bump door and the preview share this one predicate.
+    """
+    return is_api_token_credential(actor) or not is_interactive_person(actor)
 
 
 def apply_part_revision_bump(
@@ -229,20 +257,37 @@ def apply_part_revision_bump(
     actor: User,
     *,
     company_id: int,
+    carry_source: str,
     source_document_id: Optional[int] = None,
     eco_id: Optional[int] = None,
 ) -> RevisionBump:
-    """Validate and WRITE a bump of ``part`` to ``new_revision`` -- everything but the audit row.
+    """Validate and WRITE a bump of ``part`` to ``new_revision`` -- everything but the audit rows.
 
     ``part`` must already be the active company's live part, row-locked (``lock_live_part_or_404``).
-    Raises ``HTTPException`` (422 / 404 / 409) before any write. Writes the lazy baseline row (first
-    bump only), the bump row and ``parts.revision``, then flushes. Never commits.
+    ``carry_source`` names the calling door (:data:`CARRY_SOURCES`); it has no default, so a new door
+    has to say what it is. In order:
+
+    1. validation -- label, reason, same / used label, drawing, ECO: ``HTTPException`` (422 / 404 / 409);
+    2. the carry candidates are selected and row-locked (part first -- the caller's lock -- then the
+       entries, ascending id): ``part_change_service.carry_forward_candidates``;
+    3. an API token with anything to carry is refused **403** ``API_TOKEN_REVISION_CARRY`` (owner
+       decision Q2 (B), 2026-12-11); a token bump with nothing to carry proceeds as before;
+    4. the writes: the lazy baseline row (first bump only), the bump row and ``parts.revision``, flushed;
+    5. the carry: every selected entry moves to ``needs_reconfirmation`` with one event
+       (``part_change_service.carry_forward_for_new_revision``), returned as ``RevisionBump.carried``.
+
+    Steps 1-3 write nothing, so every refusal leaves the database exactly as it was. Never commits.
 
     The caller MUST follow with :func:`log_part_revision_bump` in the same transaction (invariant 2).
     It is split from the audit so a composite verb (``POST /parts/{id}/change-log`` with a bump) can
     write and flush every row it adds -- taking each row's FK locks -- BEFORE the global audit-chain
     lock is taken (``audit_service``), so it never holds that lock while waiting on a row lock.
     """
+    # Function-local: ``part_change_service`` imports this module at load time.
+    from app.services.part_change_service import carry_forward_candidates, carry_forward_for_new_revision
+
+    if carry_source not in CARRY_SOURCES:
+        raise ValueError(f"unknown carry_source {carry_source!r}; expected one of {CARRY_SOURCES}")
     label = normalize_revision_label(new_revision)
     reason_text = normalize_reason(reason)
     current = (part.revision or "").strip()
@@ -266,6 +311,12 @@ def apply_part_revision_bump(
     if source_document_id is not None:
         document_id = visible_document_or_404(db, company_id, actor, source_document_id).id
     linked_eco_id = _validated_eco_id(db, company_id, eco_id)
+
+    # The carry set, selected and locked BEFORE the first write so the token refusal below leaves
+    # nothing behind. The same query the preview runs (``lock=False``), so the two cannot disagree.
+    candidates = carry_forward_candidates(db, part, company_id=company_id, lock=True)
+    if candidates and _carry_refused_for(actor):
+        raise HTTPException(status_code=403, detail=API_TOKEN_REVISION_CARRY.format(part_id=part.id))
 
     now = datetime.utcnow()
     seeded = False
@@ -301,6 +352,16 @@ def apply_part_revision_bump(
     db.add(row)
     part.revision = label
     db.flush()
+    carried = carry_forward_for_new_revision(
+        db,
+        candidates,
+        previous_revision=row.previous_revision,
+        new_revision=label,
+        reason=reason_text,
+        source=carry_source,
+        part_revision_id=row.id,
+        user=actor,
+    )
     return RevisionBump(
         row=row,
         stored=current,
@@ -310,6 +371,7 @@ def apply_part_revision_bump(
         baseline_seeded=seeded,
         source_document_id=document_id,
         eco_id=linked_eco_id,
+        carried=tuple(carried),
     )
 
 
@@ -321,11 +383,16 @@ def log_part_revision_bump(
     company_id: int,
     extra_data: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """The REQUIRED audit row for a bump :func:`apply_part_revision_bump` just wrote.
+    """The REQUIRED audit rows for a bump :func:`apply_part_revision_bump` just wrote.
 
-    ``extra_data`` is merged into the row's ``extra_data`` (a composite verb names its own record
-    there). Raises ``AuditWriteError`` when the row cannot be written; the caller rolls back.
+    The bump row (its ``extra_data.carried_forward_entry_ids`` lists what the bump carried), then one
+    STATUS_CHANGE row per carried entry (``part_change_service.log_carried_forward``) -- in one
+    function, so no caller can write the carry without its audit. ``extra_data`` is merged into the
+    bump row's ``extra_data`` (a composite verb names its own record there). Raises
+    ``AuditWriteError`` when a row cannot be written; the caller rolls back.
     """
+    from app.services.part_change_service import log_carried_forward
+
     audit.log_required(
         AuditService.ACTIONS["UPDATE"],
         "part",
@@ -341,10 +408,12 @@ def log_part_revision_bump(
             "baseline_seeded": bump.baseline_seeded,
             "source_document_id": bump.source_document_id,
             "eco_id": bump.eco_id,
+            "carried_forward_entry_ids": [entry.id for entry, _ in bump.carried],
             **(extra_data or {}),
         },
         company_id=company_id,
     )
+    log_carried_forward(audit, bump.carried)
 
 
 def bump_part_revision(
@@ -358,14 +427,15 @@ def bump_part_revision(
     audit: AuditService,
     source_document_id: Optional[int] = None,
     eco_id: Optional[int] = None,
-) -> PartRevision:
-    """Move ``part`` to ``new_revision``. THE only writer of ``parts.revision`` after create.
+) -> RevisionBump:
+    """Move ``part`` to ``new_revision`` through the New revision door (``POST /parts/{id}/revision``).
 
-    :func:`apply_part_revision_bump` followed by :func:`log_part_revision_bump`. ``part`` must
-    already be the active company's live part (``lock_live_part_or_404``). Raises
-    ``HTTPException`` (422 / 404 / 409) before any write, and ``AuditWriteError`` when the required
-    audit row cannot be written -- the caller rolls back (``required_audit``). Flushes; never
-    commits. Returns the new history row.
+    :func:`apply_part_revision_bump` (``carry_source="revision_door"``) followed by
+    :func:`log_part_revision_bump`. ``part`` must already be the active company's live part
+    (``lock_live_part_or_404``). Raises ``HTTPException`` (422 / 404 / 409, 403 for an API token
+    with changes to carry) before any write, and ``AuditWriteError`` when a required audit row cannot
+    be written -- the caller rolls back (``required_audit``). Flushes; never commits. Returns the
+    whole :class:`RevisionBump`, so the router can say what was carried.
     """
     bump = apply_part_revision_bump(
         db,
@@ -374,11 +444,39 @@ def bump_part_revision(
         reason,
         actor,
         company_id=company_id,
+        carry_source="revision_door",
         source_document_id=source_document_id,
         eco_id=eco_id,
     )
     log_part_revision_bump(audit, part, bump, company_id=company_id)
-    return bump.row
+    return bump
+
+
+def revision_carry_preview(db: Session, company_id: int, part_id: int, caller: Any) -> PartRevisionCarryPreviewResponse:
+    """What the next revision change of ``part_id`` would send back for re-confirmation. PURE READ.
+
+    The active company's live part (404 otherwise -- the :func:`lock_live_part_or_404` filter, without
+    the lock), then :func:`part_change_service.carry_forward_candidates` with ``lock=False``: the
+    exact query :func:`apply_part_revision_bump` runs, so the count cannot disagree with the bump.
+    Writes nothing -- no event, no audit row, no version bump. ``token_would_be_refused`` is true when
+    ``caller`` is an API token and there is anything to carry (owner decision Q2 (B)).
+    """
+    from app.models.part_change import entry_label
+    from app.services.part_change_service import carry_forward_candidates
+
+    part = tenant_query(db, Part, company_id).filter(Part.id == part_id, Part.is_deleted == False).first()  # noqa: E712
+    if part is None:
+        raise HTTPException(status_code=404, detail=PART_NOT_FOUND_DETAIL)
+    ids = [entry.id for entry in carry_forward_candidates(db, part, company_id=company_id, lock=False)]
+    return PartRevisionCarryPreviewResponse(
+        part_id=part.id,
+        part_number=part.part_number,
+        revision=part.revision,
+        entry_ids=ids,
+        count=len(ids),
+        labels=[entry_label(entry_id) for entry_id in ids],
+        token_would_be_refused=bool(ids) and _carry_refused_for(caller),
+    )
 
 
 def list_part_revisions(db: Session, company_id: int, part_id: int) -> List[PartRevisionResponse]:
@@ -421,6 +519,7 @@ def list_part_revisions(db: Session, company_id: int, part_id: int) -> List[Part
 
 __all__ = [
     "BASELINE_REASON",
+    "CARRY_SOURCES",
     "REQUIRED_AUDIT_DETAIL",
     "USE_REVISION_DOOR_DETAIL",
     "RevisionBump",
@@ -432,4 +531,5 @@ __all__ = [
     "log_part_revision_bump",
     "normalize_reason",
     "normalize_revision_label",
+    "revision_carry_preview",
 ]

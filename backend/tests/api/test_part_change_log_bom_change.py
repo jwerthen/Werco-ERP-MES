@@ -217,11 +217,13 @@ class TestBump:
             },
         )
         assert plain.status_code == 201, plain.text
-        differ = {"id", "label", "created_at", "updated_at", "events"}
+        # ``component_carried_forward_entry_ids`` (PR 11) is the record-change route's own field.
+        differ = {"id", "label", "created_at", "updated_at", "events", "component_carried_forward_entry_ids"}
         assert {k: v for k, v in here.items() if k not in differ} == {
             k: v for k, v in plain.json().items() if k not in differ
         }
         assert here["component_revision"] == "A" and here["component_part_revision_id"] is None
+        assert here["component_carried_forward_entry_ids"] == []
         assert _history(db_session, component.id) == []
 
     def test_a_sub_assembly_component_may_be_bumped(self, client, db_session, people):

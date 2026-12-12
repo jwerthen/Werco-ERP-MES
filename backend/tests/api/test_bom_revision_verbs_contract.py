@@ -520,7 +520,7 @@ class TestRow5Copy:
 
 
 class TestRow6CarryForwardAndReconfirm:
-    def test_the_brief_matrix_moves_exactly_the_three_open_entries(self, client, db_session, people, world):
+    def test_the_brief_matrix_moves_exactly_the_open_entries(self, client, db_session, people, world):
         part, admin = world["assembly"], people["admin"]
         sibling = _part(db_session, "ZZ-201-TEST-C-SUB", "assembly", revision="0")
         db_session.commit()
@@ -528,22 +528,26 @@ class TestRow6CarryForwardAndReconfirm:
         verified = _entry(db_session, part, admin, status="verified")
         this_unit = _entry(db_session, part, admin, scope="this_unit_only")
         withdrawn = _entry(db_session, part, admin, status="withdrawn")
-        older_revision = _entry(db_session, part, admin, revision="Z")  # never at the revision being left
+        # PR 11 (owner Q6 default): an entry left recorded at an OLDER label (a pre-PR 11 plain bump
+        # carried nothing) moves too -- the carry selector has no label predicate.
+        older_revision = _entry(db_session, part, admin, revision="Z")
         other_part = _entry(db_session, sibling, admin)
-        staying = [verified, this_unit, withdrawn, older_revision, other_part]
+        staying = [verified, this_unit, withdrawn, other_part]
+        carried = open_ + [older_revision]
         before = {e.id: (e.status, e.version) for e in staying}
 
         response = _customer_revision(client, _h(people, "admin"), part.id)
         assert response.status_code == 201, response.text
-        assert sorted(response.json()["carried_forward_entry_ids"]) == sorted(e.id for e in open_)
+        assert sorted(response.json()["carried_forward_entry_ids"]) == sorted(e.id for e in carried)
 
         db_session.expire_all()
         moved = (
             db_session.query(PartChangeEntry).filter(PartChangeEntry.status == "needs_reconfirmation").order_by("id")
         )
-        assert [e.id for e in moved] == [e.id for e in open_]
+        assert [e.id for e in moved] == sorted(e.id for e in carried)
         for entry in moved:
-            assert entry.part_revision == "0"  # the record keeps the revision it was made against
+            # the record keeps the revision it was made against
+            assert entry.part_revision == ("Z" if entry.id == older_revision.id else "0")
         for entry in staying:
             row = db_session.get(PartChangeEntry, entry.id)
             assert (row.status, row.version) == before[entry.id]

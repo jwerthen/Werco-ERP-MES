@@ -17,6 +17,10 @@
  * - a customer-supplied component is never offered a bump — its revision is the customer's;
  * - a splice piece is recorded on the piece only.
  *
+ * PR 11: a ticked bump also sends the COMPONENT's open all-units engineering changes back to "needs
+ * re-confirmation". While the bump is ticked the section reads the component's carry preview and
+ * says so before the click (`RevisionCarryDisclosure`); the preview is re-read after a 409.
+ *
  * A document uploaded from here is its own request. Its id is kept in state, so a retry of a
  * refused entry re-sends the same `document_id` and never uploads twice.
  */
@@ -29,6 +33,7 @@ import type { Part } from '../../../types';
 import type { BOMItem, PartEcoSummary, PartWhereUsedRow } from '../../../types/engineering';
 import type { DocumentUploadResult } from '../../../types/documentAccess';
 import type { PartChangeComponentBump } from '../../../types/partChange';
+import { RevisionCarryDisclosure, useRevisionCarryPreview } from '../RevisionCarryDisclosure';
 import {
   BOM_COPY_REASON_MAX_LENGTH,
   PART_REVISION_LABEL,
@@ -204,6 +209,8 @@ export function useBomItemChange({
   const customerSupplied = item?.sourcing === 'customer_supplied' || component?.customer_supplied === true;
   const isSubAssembly = item?.component_part?.has_bom === true;
   const canBump = !customerSupplied && !!item && item.component_part_id !== unitPartId;
+  // The component's carry preview, read only while a bump is ticked (and re-read after a 409).
+  const carryPreview = useRevisionCarryPreview(componentId, active && bump && canBump, componentReload);
 
   /** Every OTHER unit (parent) this component is on, once each. */
   const otherUnits = useMemo(() => {
@@ -338,6 +345,7 @@ export function useBomItemChange({
     canUploadDocuments,
     bumpBlocker,
     bumpPayload,
+    carryPreview,
     isDirty,
   };
 }
@@ -588,6 +596,11 @@ export function BomItemChangeFields({ state, disabled }: { state: BomItemChangeS
                     </span>
                   </label>
                 )}
+                <RevisionCarryDisclosure
+                  state={state.carryPreview}
+                  partNumber={partNumber}
+                  newRevision={state.newRevision}
+                />
                 {state.bumpBlocker && (
                   <p className="text-xs text-slate-400" data-testid="bump-blocker">
                     {state.bumpBlocker}

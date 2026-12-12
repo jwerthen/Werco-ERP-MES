@@ -6,7 +6,8 @@
 * :func:`log_part_revision_bump` writes the one required audit row, merging a caller's ``extra_data``
   without letting it drop the standard keys.
 * :func:`bump_part_revision` is exactly the two in sequence: same history rows, same audit content
-  (``old_values`` keeps the stored label, blank -> ``None``), same return value.
+  (``old_values`` keeps the stored label, blank -> ``None``). Since PR 11 it returns the whole
+  ``RevisionBump`` and every caller names its door (``carry_source``).
 
 The PR 1 route tests (``tests/api/test_part_revisions.py``) are the byte-level regression for the
 wrapper; these pin the halves directly. Every name and value is synthetic (ZZ-###-TEST-A).
@@ -81,7 +82,9 @@ def test_apply_writes_and_flushes_every_row_and_never_audits(db_session, actor, 
     monkeypatch.setattr(AuditService, "log_required", lambda self, *a, **k: called.append("log_required"))
     monkeypatch.setattr(AuditService, "log", lambda self, *a, **k: called.append("log"))
 
-    bump = apply_part_revision_bump(db_session, part, " b ", " DXF trimmed ", actor, company_id=1)
+    bump = apply_part_revision_bump(
+        db_session, part, " b ", " DXF trimmed ", actor, company_id=1, carry_source="revision_door"
+    )
 
     assert called == []
     assert list(db_session.new) == []  # flushed
@@ -95,12 +98,33 @@ def test_apply_writes_and_flushes_every_row_and_never_audits(db_session, actor, 
         True,
     )
     assert bump.row.id is not None and bump.row.revision == "B"
+    assert bump.carried == ()  # nothing to carry (PR 11)
+
+
+def test_apply_requires_a_known_carry_source(db_session, actor):
+    part = _part(db_session)
+    with pytest.raises(ValueError):
+        apply_part_revision_bump(db_session, part, "B", "x", actor, company_id=1, carry_source="somewhere_else")
+    with pytest.raises(TypeError):
+        apply_part_revision_bump(db_session, part, "B", "x", actor, company_id=1)  # type: ignore[call-arg]
+    assert part.revision == "A" and _history(db_session, part) == []
+
+
+def test_log_names_an_empty_carry_on_the_bump_row(db_session, actor):
+    part = _part(db_session)
+    bump = apply_part_revision_bump(db_session, part, "B", "x", actor, company_id=1, carry_source="revision_door")
+    log_part_revision_bump(AuditService(db_session, user=actor, company_id=1), part, bump, company_id=1)
+    db_session.commit()
+    (row,) = _audit_rows(db_session, part)
+    assert row.extra_data["carried_forward_entry_ids"] == []
 
 
 def test_apply_seeds_the_baseline_only_once(db_session, actor):
     part = _part(db_session)
-    apply_part_revision_bump(db_session, part, "B", "first", actor, company_id=1)
-    second = apply_part_revision_bump(db_session, part, "C", "second", actor, company_id=1)
+    apply_part_revision_bump(db_session, part, "B", "first", actor, company_id=1, carry_source="revision_door")
+    second = apply_part_revision_bump(
+        db_session, part, "C", "second", actor, company_id=1, carry_source="revision_door"
+    )
     assert second.baseline_seeded is False
     assert [label for label, *_ in _history(db_session, part)] == ["A", "B", "C"]
 
@@ -113,7 +137,7 @@ def test_apply_seeds_the_baseline_only_once(db_session, actor):
 def test_apply_refuses_before_any_write(db_session, actor, label, reason, status):
     part = _part(db_session)
     with pytest.raises(HTTPException) as caught:
-        apply_part_revision_bump(db_session, part, label, reason, actor, company_id=1)
+        apply_part_revision_bump(db_session, part, label, reason, actor, company_id=1, carry_source="revision_door")
     assert caught.value.status_code == status
     db_session.rollback()
     db_session.expire_all()
@@ -123,15 +147,17 @@ def test_apply_refuses_before_any_write(db_session, actor, label, reason, status
 
 def test_apply_refuses_a_reused_label_409(db_session, actor):
     part = _part(db_session)
-    apply_part_revision_bump(db_session, part, "B", "first", actor, company_id=1)
+    apply_part_revision_bump(db_session, part, "B", "first", actor, company_id=1, carry_source="revision_door")
     with pytest.raises(HTTPException) as caught:
-        apply_part_revision_bump(db_session, part, "a", "back again", actor, company_id=1)
+        apply_part_revision_bump(db_session, part, "a", "back again", actor, company_id=1, carry_source="revision_door")
     assert caught.value.status_code == 409
 
 
 def test_log_writes_one_required_row_and_merges_extra_data(db_session, actor):
     part = _part(db_session)
-    bump = apply_part_revision_bump(db_session, part, "B", "DXF trimmed", actor, company_id=1)
+    bump = apply_part_revision_bump(
+        db_session, part, "B", "DXF trimmed", actor, company_id=1, carry_source="revision_door"
+    )
     audit = AuditService(db_session, user=actor, company_id=1)
     log_part_revision_bump(audit, part, bump, company_id=1, extra_data={"part_change_entry_id": 7, "unit_part_id": 3})
     db_session.commit()
@@ -149,7 +175,9 @@ def test_log_writes_one_required_row_and_merges_extra_data(db_session, actor):
 
 def test_log_old_values_is_none_for_a_blank_stored_revision(db_session, actor):
     part = _part(db_session, revision="")
-    bump = apply_part_revision_bump(db_session, part, "B", "first real label", actor, company_id=1)
+    bump = apply_part_revision_bump(
+        db_session, part, "B", "first real label", actor, company_id=1, carry_source="revision_door"
+    )
     assert (bump.stored, bump.previous) == ("", "A")
     log_part_revision_bump(AuditService(db_session, user=actor, company_id=1), part, bump, company_id=1)
     db_session.commit()
@@ -162,11 +190,13 @@ def test_the_wrapper_equals_apply_then_log(db_session, actor):
     audit = AuditService(db_session, user=actor, company_id=1)
 
     returned = bump_part_revision(db_session, wrapped, "B", "DXF trimmed", actor, company_id=1, audit=audit)
-    bump = apply_part_revision_bump(db_session, split, "B", "DXF trimmed", actor, company_id=1)
+    bump = apply_part_revision_bump(
+        db_session, split, "B", "DXF trimmed", actor, company_id=1, carry_source="revision_door"
+    )
     log_part_revision_bump(audit, split, bump, company_id=1)
     db_session.commit()
 
-    assert isinstance(returned, PartRevision) and returned.revision == "B"
+    assert isinstance(returned.row, PartRevision) and returned.row.revision == "B"
     assert _history(db_session, wrapped) == _history(db_session, split)
 
     def comparable(row: AuditLog) -> dict:

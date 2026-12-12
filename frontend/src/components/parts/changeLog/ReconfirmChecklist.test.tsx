@@ -1,6 +1,6 @@
 /**
- * ReconfirmChecklist (Unit Change Log PR 7b) — Still needed / Obsolete on the changes a new
- * customer revision carried forward. Each decision is its own server-gated call with a reason and
+ * ReconfirmChecklist (Unit Change Log PR 7b) — Still needed / Obsolete on the changes a revision
+ * change carried forward (any of the three bump doors since PR 11). Each decision is its own server-gated call with a reason and
  * the entry's version; nothing leaves the list until the server answers. Fictitious data only.
  */
 import React from 'react';
@@ -78,6 +78,8 @@ describe('ReconfirmChecklist: the banner', () => {
     expect(screen.getByTestId('reconfirm-banner')).toHaveTextContent(
       '2 changes from an earlier revision need re-confirmation for Rev 1.'
     );
+    // PR 11: every bump door carries, so the banner names no single door.
+    expect(screen.getByTestId('reconfirm-banner')).not.toHaveTextContent(/customer/i);
     expect(mockApi.getPartChangeLog).not.toHaveBeenCalled();
   });
 

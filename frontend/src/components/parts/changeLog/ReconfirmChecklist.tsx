@@ -1,8 +1,9 @@
 /**
  * The re-confirmation checklist (Unit Change Log PR 7b, D2) on Part Detail → Change Log.
  *
- * A new customer revision flags every open "all units" engineering change recorded at the old
- * revision `needs_reconfirmation`. Engineering then answers each one:
+ * Every move of the part to a new revision (New revision, a new customer revision, or a Record
+ * change component bump — PR 11) flags every open "all units" engineering change on the part
+ * `needs_reconfirmation`. Engineering then answers each one:
  *
  * - **Still needed** — the server records a NEW entry at the part's current revision, linked from
  *   the old one (`superseded_by_entry_id`), its BOM line re-pointed by find #. The old revision's

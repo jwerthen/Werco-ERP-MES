@@ -294,6 +294,39 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Carry open changes on every revision change (Unit Change Log PR 11).** **No migration**: the head
+stays **146_part_change_carried_from** (no column, CHECK, event kind or index; the next free number
+stays 147). No environment variable, secret, cron or worker change. **Behavior change:** every door
+that moves a part's revision — Part Detail → **New revision** (`POST /parts/{id}/revision`, the MCP
+tool `create_new_revision`), **New customer revision**, and the Record change component bump — now
+sends the part's open all-units engineering changes (`recorded`, whatever revision they were recorded
+at) to `needs_reconfirmation` in the same transaction, one event and one required audit row each.
+Before this release only a new customer revision did, and only for changes at the revision being
+left. So the first revision change of a part after deploy also picks up open changes a plain bump
+left behind earlier, and each moved change loses its floor "changed — verify" badge on open work
+orders (jobs still on the old revision included) until engineering answers it on the Change Log
+tab's re-confirmation checklist. Owner decision Q2 (B): a **full API token** (an MCP agent) that
+calls `create_new_revision` on a part with anything to carry is now refused **403**
+`API_TOKEN_REVISION_CARRY` and nothing is written; with nothing to carry it works as before. A
+customer revision's audit rows now come bump row, carried rows, then the BOM `CREATE` row (content
+unchanged). Deploy the **API first**, then the frontend: the three revision dialogs read the new
+`GET /parts/{id}/revision-carry-preview`, which an older API answers **404** (the dialogs then show
+a fallback sentence and the revision change still works). One generated MCP read tool is added
+(`get_revision_carry_preview`): 810 generated, 826 in all; 334 generated in the read-only catalog;
+66 excluded routes, unchanged.
+
+- **Verify.** In a test company with a test part (e.g. `ZZ-100-TEST-A`) that has one open all-units
+  engineering change: as an Admin, open Part Detail → **New revision**. The dialog states that one
+  open change will move to "needs re-confirmation"; save with a reason. Expect a **warning** toast,
+  the change on the Change Log tab's re-confirmation checklist, and in the Audit Log the
+  `part_revision_bump` row (its `extra_data.carried_forward_entry_ids` naming the change) followed
+  by one `STATUS_CHANGE` row on `part_change_entry` with `bump_source: revision_door`. A full API
+  token calling `POST /parts/{id}/revision` on a part with an open all-units change answers **403**
+  and the part's revision is unchanged.
+- **Rollback.** A code rollback to the previous image is safe: the schema is unchanged. Entries
+  already moved stay `needs_reconfirmation` and are answered with the existing reconfirm verb, which
+  older code serves; older code simply stops carrying on a plain revision change.
+
 **Carry a change to same-as parts (Unit Change Log PR 10b).** Apply **146_part_change_carried_from**
 after **145_part_same_as** through the normal API boot migration path. It alters one existing table,
 `part_change_entries`: a nullable `carried_from_entry_id` column (NULL on every existing row; no

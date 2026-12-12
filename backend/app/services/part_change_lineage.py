@@ -37,8 +37,11 @@ from app.models.part_change import (
 )
 
 RECONFIRM_DECISION_STILL_NEEDED = "still_needed"
-# How far back a re-confirmation chain is walked (a customer revision per hop; a cycle guard too).
-CHAIN_MAX_HOPS = 20
+# How far back a re-confirmation chain is walked (one revision change per hop; a cycle guard too).
+# PR 11 (owner Q10, 2026-12-11): every revision change now adds a hop for each re-confirmed change, so
+# the bound is 100 -- one change re-confirmed across many drawing revisions must not fall off the walk
+# and be carried twice.
+CHAIN_MAX_HOPS = 100
 
 
 def reconfirm_chain(db: Session, company_id: int, entry: PartChangeEntry) -> List[PartChangeEntry]:

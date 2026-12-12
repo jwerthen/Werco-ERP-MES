@@ -3633,3 +3633,29 @@ export interface PartRevisionBumpRequest {
   source_document_id?: number;
   eco_id?: number;
 }
+
+/**
+ * Response of POST /parts/{id}/revision (Unit Change Log PR 11): the part, plus the ids of the open
+ * all-units engineering changes the bump sent back to `needs_reconfirmation`. Optional so a client
+ * talking to an API that predates PR 11 reads it as "nothing carried".
+ */
+export interface PartRevisionBumpResult extends Part {
+  carried_forward_entry_ids?: number[];
+}
+
+/**
+ * GET /parts/{id}/revision-carry-preview (PR 11): what the NEXT revision change of this part would
+ * send back for re-confirmation. The same server query the bump runs, read without locks — a
+ * pre-click disclosure, never authorization (the bump re-selects under its own locks).
+ */
+export interface PartRevisionCarryPreview {
+  part_id: number;
+  part_number: string;
+  revision: string | null;
+  entry_ids: number[];
+  count: number;
+  /** The entries' display labels, in id order. */
+  labels: string[];
+  /** True only for an API-token caller with anything to carry (the bump would answer 403). */
+  token_would_be_refused: boolean;
+}

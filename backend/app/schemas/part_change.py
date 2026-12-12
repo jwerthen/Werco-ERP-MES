@@ -346,6 +346,22 @@ class PartChangeEntryDetail(PartChangeEntryResponse):
     )
 
 
+class PartBomChangeRecordResponse(PartChangeEntryDetail):
+    """``POST /parts/{part_id}/change-log`` only (PR 11): the entry's detail, plus what its component bump carried.
+
+    A strict superset of :class:`PartChangeEntryDetail` by subclassing; the shared detail model (the
+    entry-detail GET's) does not grow the field.
+    """
+
+    component_carried_forward_entry_ids: List[int] = Field(
+        default_factory=list,
+        description=(
+            "The COMPONENT's open all-units engineering changes the bump sent back for re-confirmation, in id "
+            "order; read from the record, so a request_key replay answers the same ids. Empty without a bump."
+        ),
+    )
+
+
 class PartChangeEntryList(UTCModel):
     items: List[PartChangeEntryResponse]
     total: int

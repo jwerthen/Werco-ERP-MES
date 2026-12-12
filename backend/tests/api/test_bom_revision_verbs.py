@@ -329,19 +329,20 @@ class TestCustomerRevision:
             assert db_session.query(PartChangeEvent).filter(PartChangeEvent.entry_id == entry.id).count() == 0
 
     def test_the_old_revision_is_matched_trimmed_and_case_folded(self, client, db_session, people, world):
-        """A workbook-imported spelling of the old label is the old label; an OLDER label stays (brief)."""
+        """A workbook-imported spelling of the old label moves; since PR 11 (owner Q6 default) an OLDER label
+        moves too -- the carry selector has no label predicate, so a backlog left by an earlier bump heals."""
         part, admin = world["assembly"], people["admin"]
         part.revision = "a"
         db_session.commit()
         padded = _entry(db_session, part, admin, revision=" A ")
-        older = _entry(db_session, part, admin, revision="z")  # an older label: not the revision being left
+        older = _entry(db_session, part, admin, revision="z")  # an older label
 
         response = _customer_revision(client, _h(people, "admin"), part.id, new_revision="B")
         assert response.status_code == 201, response.text
-        assert response.json()["carried_forward_entry_ids"] == [padded.id]
+        assert response.json()["carried_forward_entry_ids"] == sorted([padded.id, older.id])
         db_session.expire_all()
         assert db_session.get(PartChangeEntry, padded.id).status == "needs_reconfirmation"
-        assert db_session.get(PartChangeEntry, older.id).status == "recorded"
+        assert db_session.get(PartChangeEntry, older.id).status == "needs_reconfirmation"
 
     @pytest.mark.parametrize("deleted", [False, True])
     def test_a_bom_already_at_the_label_is_409_and_nothing_changes(self, client, db_session, people, world, deleted):

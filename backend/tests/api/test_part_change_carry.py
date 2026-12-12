@@ -1004,13 +1004,14 @@ class TestFloorFlagAndRevisions:
         self, client, db_session, people, shop
     ):
         _, copy = _carried(client, db_session, people, shop)
-        unit_b = db_session.get(Part, shop["unit_b"].id)
-        moved = service.carry_forward_for_new_revision(
-            db_session, unit_b, old_revision="C", new_revision="D", reason="Rev D", user=people["admin"], company_id=1
+        # PR 11: any revision change of unit B (here the plain New revision door) sends the copy back.
+        bumped = client.post(
+            f"/api/v1/parts/{shop['unit_b'].id}/revision",
+            headers=_h(people, "admin"),
+            json={"new_revision": "D", "reason": "Rev D"},
         )
-        assert [entry.id for entry, _ in moved] == [copy["id"]]
-        unit_b.revision = "D"
-        db_session.commit()
+        assert bumped.status_code == 200, bumped.text
+        assert bumped.json()["carried_forward_entry_ids"] == [copy["id"]]
         answered = client.post(
             f"{LOG}/{copy['id']}/reconfirm",
             headers=_h(people, "admin"),
@@ -1022,15 +1023,15 @@ class TestFloorFlagAndRevisions:
 
 
 def _reconfirmed_copy(client, db_session, people, shop, *, author="admin", carrier_who="manager") -> tuple:
-    """A copy on unit B, sent back by unit B's customer revision and re-confirmed (by admin) into a
+    """A copy on unit B, sent back by a revision change of unit B and re-confirmed (by admin) into a
     replacement whose own ``carried_from_entry_id`` is NULL. Returns (source, copy, replacement)."""
     source, copy = _carried(client, db_session, people, shop, author=author, carrier_who=carrier_who)
-    unit_b = db_session.get(Part, shop["unit_b"].id)
-    service.carry_forward_for_new_revision(
-        db_session, unit_b, old_revision="C", new_revision="D", reason="Rev D", user=people["admin"], company_id=1
+    bumped = client.post(
+        f"/api/v1/parts/{shop['unit_b'].id}/revision",
+        headers=_h(people, "admin"),
+        json={"new_revision": "D", "reason": "Rev D"},
     )
-    unit_b.revision = "D"
-    db_session.commit()
+    assert bumped.status_code == 200, bumped.text
     answered = client.post(
         f"{LOG}/{copy['id']}/reconfirm",
         headers=_h(people, "admin"),
@@ -1330,3 +1331,82 @@ class TestCommitPaths:
         db_session.expire_all()
         assert db_session.query(OperationalEvent).count() == events_before
         assert _copies(db_session, source["id"]) == []
+
+
+# --------------------------------------------------------------------------- PR 11: every bump carries
+
+
+def _door_bump(client, people, part: Part, label: str) -> dict:
+    """``POST /parts/{id}/revision`` (the plain New revision door), which since PR 11 carries."""
+    response = client.post(
+        f"{API}/parts/{part.id}/revision",
+        headers=_h(people, "admin"),
+        json={"new_revision": label, "reason": f"Customer drawing rev {label}"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _still_needed(client, people, entry_id: int) -> dict:
+    current = client.get(f"{LOG}/{entry_id}", headers=_h(people, "admin")).json()
+    answered = client.post(
+        f"{LOG}/{entry_id}/reconfirm",
+        headers=_h(people, "admin"),
+        json={"expected_version": current["version"], "decision": "still_needed", "reason": "Still on the new rev"},
+    )
+    assert answered.status_code == 200, answered.text
+    return client.get(f"{LOG}/{answered.json()['superseded_by_entry_id']}", headers=_h(people, "admin")).json()
+
+
+class TestEveryBumpLengthensTheChain:
+    """PR 11 brief test 12 (owner Q10 / Q12): the 10b chain walk stays transitive across plain bumps, and a
+    re-confirmed copy is still a copy (10b's ``carried_source_id``), so it is never laundered into a second record."""
+
+    def test_multi_hop_chain_and_the_laundered_copy(self, client, db_session, people, shop):
+        source, copy = _carried(client, db_session, people, shop)
+
+        # Unit A moves twice through the plain door; each time the change is re-confirmed.
+        assert _door_bump(client, people, shop["unit_a"], "B")["carried_forward_entry_ids"] == [source["id"]]
+        second = _still_needed(client, people, source["id"])
+        assert _door_bump(client, people, shop["unit_a"], "C")["carried_forward_entry_ids"] == [second["id"]]
+        third = _still_needed(client, people, second["id"])
+
+        def outcome_for(entry: dict, member: str, unit: str) -> dict:
+            response = _carry(client, _h(people, "admin"), entry, [_target(shop, member, unit)])
+            assert response.status_code == 200, response.text
+            return response.json()["outcomes"][0]
+
+        # Two hops back to S, whose copy C1 already holds unit B's slot.
+        before = _state(db_session)
+        found = outcome_for(third, "b31", "unit_b")
+        assert (found["outcome"], found["entry_id"]) == ("already_carried", copy["id"])
+        assert _state(db_session) == before
+
+        # Unit B moves too: C1 goes back for re-confirmation and its replacement has no carried-from link.
+        assert _door_bump(client, people, shop["unit_b"], "D")["carried_forward_entry_ids"] == [copy["id"]]
+        copy_again = _still_needed(client, people, copy["id"])
+        assert copy_again["carried_from_entry_id"] is None
+        found = outcome_for(third, "b31", "unit_b")
+        assert found["outcome"] == "already_carried"
+
+        # Laundering: the re-confirmed copy cannot be carried back to unit A, where S's change already is.
+        before = _state(db_session)
+        refused = _carry(client, _h(people, "admin"), copy_again, [_target(shop, "a29", "unit_a")])
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == carrier.COPY_SOURCE_DETAIL.format(
+            label=copy_again["label"], source=source["label"]
+        )
+        assert _state(db_session) == before
+
+    def test_the_chain_walk_reaches_past_twenty_hops(self, client, db_session, people, shop):
+        from app.services.part_change_lineage import CHAIN_MAX_HOPS, reconfirm_chain
+
+        assert CHAIN_MAX_HOPS == 100
+        entry = _source(client, db_session, people, shop)
+        first_id = entry["id"]
+        for hop in range(25):
+            _door_bump(client, people, shop["unit_a"], f"R{hop}")
+            entry = _still_needed(client, people, entry["id"])
+        db_session.expire_all()
+        chain = reconfirm_chain(db_session, 1, db_session.get(PartChangeEntry, entry["id"]))
+        assert len(chain) == 26 and chain[-1].id == first_id
