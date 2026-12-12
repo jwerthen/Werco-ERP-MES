@@ -237,7 +237,8 @@ LASER_NEST_REPLACE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
 
 # And the part change log writes (unit change log PR 4a, migration 142): recording a change against
 # a part (or from a line of its BOM, with an optional component revision bump -- PR 4c), editing it, responding to or deciding a floor suggestion, marking one implemented,
-# verifying a change on a unit, withdrawing and superseding are each a person's judgment, attributed
+# verifying a change on a unit, withdrawing, superseding, re-confirming and carrying a change to the
+# same-as parts (PR 10b) are each a person's judgment, attributed
 # to that person. Every route refuses every API token (``app.core.credentials.API_TOKEN_PART_CHANGE``),
 # and a person's own JWT would still reach them through a tool call -- an agent recording a deviation
 # or a verification nobody made -- so none is a tool. The reads (a part's change log, the
@@ -257,6 +258,9 @@ PART_CHANGE_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
         ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
         # PR 7b: answering a change carried forward to a new customer revision (still needed / obsolete).
         ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"),
+        # PR 10b: carrying a recorded change to the same-as parts -- a person's judgment of which unit
+        # builds each sibling, with a required reason; each copy is attributed to that person.
+        ("POST", "/api/v1/part-change-log/{entry_id}/carry"),
     }
 )
 

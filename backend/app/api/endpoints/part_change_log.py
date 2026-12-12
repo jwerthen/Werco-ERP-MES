@@ -30,11 +30,14 @@ from app.api.deps import (
     require_role_or_engineering,
 )
 from app.db.database import get_db
-from app.models.part_change import REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry
+from app.models.part_change import CARRIED_FROM_UNIQUE_INDEX, REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry, entry_label
 from app.models.user import User, UserRole
 from app.schemas.part_change import (
     EntryKind,
     PartBomChangeCreate,
+    PartChangeCarryOutcome,
+    PartChangeCarryRequest,
+    PartChangeCarryResult,
     PartChangeEntryCreate,
     PartChangeEntryDetail,
     PartChangeEntryList,
@@ -48,6 +51,7 @@ from app.schemas.part_change import (
     PartChangeWorkOrderUnverified,
 )
 from app.schemas.part_change_import import ChangeLogImportResponse
+from app.services import part_change_carry_service as carrier
 from app.services import part_change_export_service as exporter
 from app.services import part_change_import_service as importer
 from app.services import part_change_service as service
@@ -72,6 +76,17 @@ def _is_request_key_collision(exc: IntegrityError) -> bool:
     """The partial unique index on (company_id, request_key): Postgres names it, SQLite names its columns."""
     text = str(getattr(exc, "orig", exc))
     return REQUEST_KEY_UNIQUE_INDEX in text or "part_change_entries.request_key" in text
+
+
+def _is_carry_collision(exc: IntegrityError) -> bool:
+    """``uq_part_change_entries_company_carried_from`` (PR 10b): Postgres names the index, SQLite its columns.
+    Neither text contains ``part_change_entries.request_key``, so :func:`_is_request_key_collision` never
+    misfires on it."""
+    text = str(getattr(exc, "orig", exc))
+    return CARRIED_FROM_UNIQUE_INDEX in text or (
+        "part_change_entries.company_id, part_change_entries.carried_from_entry_id, "
+        "part_change_entries.component_part_id" in text
+    )
 
 
 def _is_part_revision_collision(exc: IntegrityError) -> bool:
@@ -112,6 +127,31 @@ def _commit(
         # record): "refresh the entry" would be the wrong advice, so say what actually happened.
         raise HTTPException(status_code=409, detail=service.CONFLICT_DETAIL) from exc
     return result.entry, result.created
+
+
+def _commit_carry(db: Session, operation: Callable[[], carrier.CarryResult]) -> carrier.CarryResult:
+    """:func:`_commit` for the carry, whose result is many outcomes, not one entry (PR 10b).
+
+    Same ``required_audit`` scope and ``StaleDataError`` / ``IntegrityError`` mapping. A carry that
+    raced past the locks into the carried-from unique index is rolled back WHOLE and re-run ONCE: the
+    re-run re-probes, reports the winner's copy as ``already_carried`` and writes the other targets. A
+    second collision is 409 -- never a loop, never a second copy.
+    """
+    for attempt in (1, 2):
+        try:
+            with required_audit(db, service.REQUIRED_AUDIT_DETAIL):
+                result = operation()
+                db.commit()
+            return result
+        except StaleDataError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=service.STALE_DETAIL) from exc
+        except IntegrityError as exc:
+            db.rollback()
+            if attempt == 1 and _is_carry_collision(exc):
+                continue
+            raise HTTPException(status_code=409, detail=service.CONFLICT_DETAIL) from exc
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _write(db: Session, company_id: int, user: User, operation: Callable[[], PartChangeEntry]) -> PartChangeEntryDetail:
@@ -669,4 +709,61 @@ def reconfirm_change_log_entry(
         company_id,
         current_user,
         lambda: service.reconfirm(db, entry_id, payload, current_user, company_id=company_id, audit=audit),
+    )
+
+
+@router.post(BASE + "/{entry_id}/carry", response_model=PartChangeCarryResult)
+def carry_change_log_entry(
+    entry_id: int,
+    payload: PartChangeCarryRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Carry a recorded engineering change to other parts of its same-as group (PR 10b).
+
+    Admin / Manager or the Engineering grant; never an API token or a badge-only session (403). A
+    reason is required. The source must be an ``all_units`` engineering change, ``recorded`` or
+    ``verified``, not itself a copy, on a part (or naming a component) in a same-as group (409).
+
+    Each target names another member of the group (``component_part_id``) and the unit that builds it
+    (``unit_part_id``): that unit's ACTIVE BOM must list the member (409 otherwise -- an older or draft
+    revision does not count). Each copy is a new ``recorded`` change on that unit at its current
+    revision, naming the member at its current revision and the active BOM's line for it (no line and
+    no find # when several lines name it). Title and description are copied; the ECO and drawing only
+    while still valid; the nest, work order, unit #, verification and responses never. The source is
+    not changed. Nothing is bumped.
+
+    One copy per member, ever: a member that already has a copy of this change (or of the change it
+    was re-confirmed from) answers ``already_carried`` and nothing is written. An inactive or deleted
+    member or unit is skipped. Answers 200 with one outcome per target, even when nothing was written.
+    """
+    result = _commit_carry(
+        db,
+        lambda: carrier.carry_to_same_as(db, entry_id, payload, current_user, company_id=company_id, audit=audit),
+    )
+    numbers = result.part_numbers
+    return PartChangeCarryResult(
+        source=service.entry_detail(db, company_id, current_user, result.source.id),
+        outcomes=[
+            PartChangeCarryOutcome(
+                component_part_id=outcome.component_part_id,
+                component_part_number=numbers.get(outcome.component_part_id),
+                unit_part_id=outcome.unit_part_id,
+                unit_part_number=numbers.get(outcome.unit_part_id),
+                outcome=outcome.outcome,
+                entry_id=outcome.entry.id if outcome.entry is not None else None,
+                label=entry_label(outcome.entry.id) if outcome.entry is not None else None,
+                status=outcome.entry.status if outcome.entry is not None else None,
+                existing_unit_part_id=outcome.existing_unit_part_id,
+                existing_unit_part_number=(
+                    numbers.get(outcome.existing_unit_part_id) if outcome.existing_unit_part_id else None
+                ),
+                dropped_links=list(outcome.dropped_links),
+                ambiguous_bom_line=outcome.ambiguous_bom_line,
+                verifiable_now=outcome.verifiable_now,
+            )
+            for outcome in result.outcomes
+        ],
     )

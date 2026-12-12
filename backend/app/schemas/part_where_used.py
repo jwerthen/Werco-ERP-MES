@@ -17,6 +17,10 @@ class PartWhereUsedRow(UTCModel):
     bom_id: int
     bom_revision: Optional[str] = None
     bom_status: Optional[str] = None
+    # True when this row's BOM is the parent's ACTIVE revision (live, ``is_active``): what the parent builds
+    # today. A parent whose only BOMs listing the part are older or draft revisions is listed under its newest
+    # one with this False (PR 10b: carrying a change to a unit needs the unit's active BOM to list the part).
+    bom_is_active: bool = False
     parent_part_id: int
     parent_part_number: str
     parent_part_name: Optional[str] = None

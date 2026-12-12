@@ -1315,6 +1315,7 @@ def get_part_where_used(
             bom_id=bom.id,
             bom_revision=bom.revision,
             bom_status=_enum_text(bom.status),
+            bom_is_active=bool(bom.is_active) and not bom.is_deleted,
             parent_part_id=parent.id,
             parent_part_number=parent.part_number,
             parent_part_name=parent.name,

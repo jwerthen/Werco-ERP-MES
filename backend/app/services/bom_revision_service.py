@@ -121,13 +121,22 @@ def copied_line_columns() -> List[str]:
     return [column.key for column in BOMItem.__table__.columns if column.key not in NOT_COPIED_LINE_COLUMNS]
 
 
-def _active_bom(db: Session, part: Part, company_id: int) -> Optional[BOM]:
+def active_bom(db: Session, part: Part, company_id: int) -> Optional[BOM]:
+    """The part's ACTIVE BOM (live, ``is_active``): the revision it builds from today, or None.
+
+    The one service-level reader of that predicate (``work_orders._get_active_bom`` is an endpoint
+    helper and is not imported into services). Tenant-scoped; newest first if a stale second active
+    row ever exists.
+    """
     return (
         tenant_query(db, BOM, company_id)
         .filter(BOM.part_id == part.id, BOM.is_active == True, BOM.is_deleted == False)  # noqa: E712
         .order_by(BOM.id.desc())
         .first()
     )
+
+
+_active_bom = active_bom
 
 
 def _bom_at_label(db: Session, part: Part, label: str, company_id: int) -> Optional[BOM]:

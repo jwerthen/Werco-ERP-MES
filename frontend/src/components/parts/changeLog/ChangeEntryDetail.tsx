@@ -10,6 +10,12 @@
  * mounted only once the entry itself has loaded, so a refused or unknown id never shows a thread;
  * the comment routes re-check the entry's tenancy and visibility on their own. A comment
  * notification links back here (`/parts/{id}?tab=changes&entry={id}`), never to the work order.
+ *
+ * PR 10b: an all-units engineering change that is recorded / verified and is not itself a copy can
+ * be carried to the other members of its same-as group (`CarryToSameAsDialog`). The button needs
+ * the member's group, so the detail reads it (component first, else the part) only when every
+ * other condition already holds. A copy shows "Carried from CL-x" (with a chip when the source was
+ * withdrawn / superseded); a source lists its "Carried to" copies.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -30,6 +36,8 @@ import {
 import { canDecidePartChange, canVerifyPartChange, partChangeVerifyConflict } from '../../../utils/recordWriteAccess';
 import { ChangeEventHistory } from './ChangeEventHistory';
 import { ChangeActionDialog, type ChangeAction } from './ChangeActionDialog';
+import { CarryToSameAsDialog } from './CarryToSameAsDialog';
+import type { PartSameAsMember } from '../../../types/partSameAs';
 import CommentsPanel from '../../comments/CommentsPanel';
 import type { User } from '../../../types';
 
@@ -46,7 +54,49 @@ interface ChangeEntryDetailProps {
    * still live; omit to show the nest as plain text.
    */
   onOpenNest?: (entry: PartChangeEntryDetail) => void;
+  /**
+   * Opens another change-log entry (PR 10b: a copy's source, or a source's copy) on the part it
+   * belongs to. Omit to show the label as plain text.
+   */
+  onOpenEntry?: (partId: number, entryId: number) => void;
 }
+
+/**
+ * PR 10b: whether the "Carry to same-as parts" action can apply, before the same-as read — an
+ * all-units engineering change that is recorded or verified, is not itself a carried copy, and a
+ * person who may record engineering changes. The server re-checks every rule (and the group).
+ */
+export function canCarryToSameAs(entry: PartChangeEntryDetail, user: User | null | undefined): boolean {
+  return (
+    entry.kind === 'engineering_change' &&
+    entry.scope === 'all_units' &&
+    (entry.status === 'recorded' || entry.status === 'verified') &&
+    !entry.carried_from_entry_id &&
+    !entry.carried_from &&
+    canDecidePartChange(user)
+  );
+}
+
+interface CarryGroup {
+  memberPartId: number;
+  members: PartSameAsMember[];
+}
+
+/** The source member is the component when it is grouped, else the part (the server's rule). */
+async function readCarryGroup(componentPartId: number | null, partId: number): Promise<CarryGroup | null> {
+  const candidates = componentPartId ? [componentPartId, partId] : [partId];
+  for (const candidate of candidates) {
+    const read = await api.getPartSameAs(candidate);
+    if (read.group && read.group.members.length > 1) return { memberPartId: candidate, members: read.group.members };
+    if (read.group) return null;
+  }
+  return null;
+}
+
+const RETIRED_SOURCE: Partial<Record<string, string>> = {
+  withdrawn: 'Source withdrawn',
+  superseded: 'Source superseded',
+};
 
 /** "CNC# 99001 · Rev B · WO-1001" for an entry's resolved nest link. */
 export function changeNestLinkText(link: NonNullable<PartChangeEntryDetail['laser_nest_link']>): string {
@@ -106,11 +156,14 @@ export function ChangeEntryDetail({
   onChanged,
   onOpenDocument,
   onOpenNest,
+  onOpenEntry,
 }: ChangeEntryDetailProps) {
   const [entry, setEntry] = useState<PartChangeEntryDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [action, setAction] = useState<ChangeAction | null>(null);
+  const [carryGroup, setCarryGroup] = useState<CarryGroup | null>(null);
+  const [carryOpen, setCarryOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -136,6 +189,40 @@ export function ChangeEntryDetail({
   }, [entryId, attempt]);
 
   const retry = useCallback(() => setAttempt(n => n + 1), []);
+
+  // PR 10b: the same-as group, read only when the carry action could otherwise apply.
+  const carryEligible = !!entry && canCarryToSameAs(entry, user);
+  const carryComponentId = entry?.component_part_id ?? null;
+  const carryPartId = entry?.part_id ?? 0;
+  useEffect(() => {
+    setCarryGroup(null);
+    if (!carryEligible || !carryPartId) return;
+    let cancelled = false;
+    readCarryGroup(carryComponentId, carryPartId)
+      .then(group => {
+        if (!cancelled) setCarryGroup(group);
+      })
+      .catch(() => {
+        // The action stays hidden; the server would decide anyway.
+        if (!cancelled) setCarryGroup(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [carryEligible, carryComponentId, carryPartId]);
+
+  const entryLink = (partId: number, entryId: number, label: string) =>
+    onOpenEntry ? (
+      <button
+        type="button"
+        className="text-left tabular-nums text-blue-300 underline-offset-2 hover:underline"
+        onClick={() => onOpenEntry(partId, entryId)}
+      >
+        {label}
+      </button>
+    ) : (
+      <span className="tabular-nums">{label}</span>
+    );
 
   const verifyConflict =
     entry && entry.kind === 'engineering_change' && canVerifyPartChange(user)
@@ -198,7 +285,9 @@ export function ChangeEntryDetail({
             </Field>
             {(entry.work_order_number || (entry.unit_number && entry.scope !== 'this_unit_only')) && (
               <Field label="Work order / unit">
-                {[entry.work_order_number, entry.unit_number ? `unit ${entry.unit_number}` : ''].filter(Boolean).join(' · ')}
+                {[entry.work_order_number, entry.unit_number ? `unit ${entry.unit_number}` : '']
+                  .filter(Boolean)
+                  .join(' · ')}
               </Field>
             )}
             {entry.document_id && (
@@ -261,6 +350,29 @@ export function ChangeEntryDetail({
             {entry.superseded_by_entry_id && (
               <Field label="Replaced by">{changeEntryLabel(entry.superseded_by_entry_id)}</Field>
             )}
+            {(entry.carried_from || entry.carried_from_entry_id) && (
+              <Field label="Carried from">
+                <span data-testid="change-entry-carried-from">
+                  {entry.carried_from
+                    ? entryLink(entry.carried_from.part_id, entry.carried_from.entry_id, entry.carried_from.label)
+                    : (entry.carried_from_label ?? changeEntryLabel(entry.carried_from_entry_id as number))}
+                  {entry.carried_from?.part_number && (
+                    <span className="text-slate-400">
+                      {' '}
+                      · {entry.carried_from.component_part_number ?? entry.carried_from.part_number}
+                    </span>
+                  )}
+                  {entry.carried_from && RETIRED_SOURCE[entry.carried_from.status] && (
+                    <span
+                      data-testid="carried-source-retired-chip"
+                      className="ml-1 rounded-sm border border-amber-500/60 px-1 text-[10px] font-semibold uppercase tracking-wide text-amber-300"
+                    >
+                      {RETIRED_SOURCE[entry.carried_from.status]}
+                    </span>
+                  )}
+                </span>
+              </Field>
+            )}
             {entry.verified_by && (
               <Field label="Verified">
                 {entry.verified_by_name || 'Unknown'}
@@ -277,8 +389,36 @@ export function ChangeEntryDetail({
             )}
           </dl>
 
+          {entry.carried_to && entry.carried_to.length > 0 && (
+            <section className="mt-4 border-t border-fd-line pt-3" aria-labelledby="change-entry-carried-to-title">
+              <h3
+                id="change-entry-carried-to-title"
+                className="text-xs font-semibold uppercase tracking-wide text-slate-400"
+              >
+                Carried to
+              </h3>
+              <ul className="mt-1 space-y-1 text-sm text-slate-200" aria-labelledby="change-entry-carried-to-title">
+                {entry.carried_to.map(copy => (
+                  <li key={copy.entry_id} className="flex flex-wrap items-center gap-2">
+                    {entryLink(copy.unit_part_id, copy.entry_id, copy.label)}
+                    <span className="font-mono text-xs text-slate-300">
+                      {copy.component_part_number ?? `Part ${copy.component_part_id}`}
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      on {copy.unit_part_number ?? `part ${copy.unit_part_id}`}
+                    </span>
+                    <StatusBadge status={copy.status} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className="mt-4 border-t border-fd-line pt-3" aria-labelledby="change-entry-history-title">
-            <h3 id="change-entry-history-title" className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+            <h3
+              id="change-entry-history-title"
+              className="text-xs font-semibold uppercase tracking-wide text-slate-400"
+            >
               History
             </h3>
             <ChangeEventHistory events={entry.events} />
@@ -308,6 +448,11 @@ export function ChangeEntryDetail({
                 {ACTION_LABELS[name]}
               </Button>
             ))}
+            {carryEligible && carryGroup && (
+              <Button size="sm" variant="secondary" onClick={() => setCarryOpen(true)}>
+                Carry to same-as parts
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={onClose}>
               Close
             </Button>
@@ -323,6 +468,22 @@ export function ChangeEntryDetail({
               onChanged();
             }}
           />
+
+          {carryGroup && (
+            <CarryToSameAsDialog
+              open={carryOpen}
+              entry={entry}
+              memberPartId={carryGroup.memberPartId}
+              members={carryGroup.members}
+              onClose={() => setCarryOpen(false)}
+              onDone={result => {
+                setCarryOpen(false);
+                if (result.source) setEntry(result.source);
+                else retry();
+                onChanged();
+              }}
+            />
+          )}
         </>
       )}
     </Modal>

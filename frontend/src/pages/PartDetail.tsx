@@ -236,6 +236,18 @@ export default function PartDetail() {
     [navigate, partId, searchParams, setSearchParams]
   );
 
+  // PR 10b: a carried copy's source, or a source's copy, may live on another part's log.
+  const openOtherEntry = useCallback(
+    (targetPartId: number, entryId: number) => {
+      if (targetPartId !== partId) {
+        navigate(`/parts/${targetPartId}?tab=changes&entry=${entryId}`);
+        return;
+      }
+      selectEntry(entryId);
+    },
+    [navigate, partId, selectEntry]
+  );
+
   // Request-sequence guards: a slower, older response must never overwrite a newer one (a
   // ?same_as=1 deep link reads the counts twice -- before and after the group arrives -- and the
   // narrower first answer landing last would make the counters disagree with the tab).
@@ -559,6 +571,7 @@ export default function PartDetail() {
           onChanged={() => setChangesReloadKey(n => n + 1)}
           onOpenDocument={canViewDocuments ? selectDocument : undefined}
           onOpenNest={openEntryNest}
+          onOpenEntry={openOtherEntry}
         />
       )}
 

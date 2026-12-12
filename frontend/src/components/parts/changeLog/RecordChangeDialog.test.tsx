@@ -65,9 +65,7 @@ let uuidCalls = 0;
 beforeEach(() => {
   jest.clearAllMocks();
   uuidCalls = 0;
-  jest
-    .spyOn(globalThis.crypto, 'randomUUID')
-    .mockImplementation(() => KEYS[Math.min(uuidCalls++, KEYS.length - 1)]);
+  jest.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => KEYS[Math.min(uuidCalls++, KEYS.length - 1)]);
   mockApi.getWorkOrders.mockResolvedValue([
     { id: 31, work_order_number: 'WO-0031', part_id: 7, unit_number: 'U-101', status: 'complete' },
   ]);
@@ -132,7 +130,9 @@ describe('RecordChangeDialog', () => {
     await waitForPicker();
     expect(screen.queryByRole('combobox', { name: /applies to/i })).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox', { name: /^summary/i }), { target: { value: 'Relief cut' } });
-    fireEvent.change(screen.getByRole('textbox', { name: /^what should change/i }), { target: { value: 'Hard to bend' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /^what should change/i }), {
+      target: { value: 'Hard to bend' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /send suggestion/i }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(mockApi.createPartChangeEntry.mock.calls[0][0]).toMatchObject({
@@ -172,9 +172,7 @@ describe('RecordChangeDialog', () => {
   });
 
   it('keeps one request_key across retries, so a lost response cannot record twice', async () => {
-    mockApi.createPartChangeEntry
-      .mockRejectedValueOnce(new Error('Network Error'))
-      .mockResolvedValueOnce(makeEntry());
+    mockApi.createPartChangeEntry.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValueOnce(makeEntry());
     const { onSaved } = renderDialog('engineering_change');
     await waitForPicker();
     fillEngineeringChange();
@@ -192,7 +190,9 @@ describe('RecordChangeDialog', () => {
     const { setOpen, onSaved } = renderDialog('floor_suggestion');
     await waitForPicker();
     fireEvent.change(screen.getByRole('textbox', { name: /^summary/i }), { target: { value: 'Relief cut' } });
-    fireEvent.change(screen.getByRole('textbox', { name: /^what should change/i }), { target: { value: 'Hard to bend' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /^what should change/i }), {
+      target: { value: 'Hard to bend' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /send suggestion/i }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
 
@@ -206,7 +206,7 @@ describe('RecordChangeDialog', () => {
     expect(sentKeys()).toEqual([KEYS[0], KEYS[1]]);
   });
 
-  it('a badge-only session is told the server\'s words and the dialog stays open', async () => {
+  it("a badge-only session is told the server's words and the dialog stays open", async () => {
     mockApi.createPartChangeEntry.mockRejectedValue({ response: { status: 403, data: { detail: BADGE_ONLY_DETAIL } } });
     const { onSaved, onClose } = renderDialog('engineering_change');
     await waitForPicker();

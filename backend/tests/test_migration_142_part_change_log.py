@@ -379,11 +379,26 @@ def test_model_check_texts_equal_the_frozen_migration_copies():
     }
 
 
+# Later revisions that alter these tables. The model is the HEAD shape, so the parity test below
+# applies them on top of 142 (146 adds ``carried_from_entry_id`` + its FK, CHECK and partial index).
+LATER_REVISIONS = ("146_part_change_carried_from.py",)
+
+
+def _apply_later_revisions(connection):
+    for filename in LATER_REVISIONS:
+        spec = importlib.util.spec_from_file_location(filename.removesuffix(".py"), VERSIONS / filename)
+        later = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(later)
+        later.op = Operations(MigrationContext.configure(connection))
+        later.upgrade()
+
+
 @pytest.mark.parametrize("model_name,table", [("PartChangeEntry", ENTRIES), ("PartChangeEvent", EVENTS)])
 def test_model_tables_match_the_migration(local_migration, model_name, table):
     import app.models as models
 
     connection, _ = local_migration
+    _apply_later_revisions(connection)
     mapped = getattr(models, model_name).__table__
     assert mapped.name == table
     inspector = sa.inspect(connection)

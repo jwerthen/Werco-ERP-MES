@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from sqlalchemy import and_, exists, func, or_, tuple_
+from sqlalchemy.orm import aliased
 
 from app.db.locks import acquire_generator_lock
 from app.models.company import Company
@@ -161,6 +162,21 @@ class OperationalInboxService:
             PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
             PartChangeEvent.actor_id == self.user.id,
         )
+        # Owner Q12 (PR 10b): on a carried copy, the source's author and writers are left out too.
+        carried_source = aliased(PartChangeEntry)
+        wrote_source = or_(
+            exists().where(
+                carried_source.company_id == cid,
+                carried_source.id == PartChangeEntry.carried_from_entry_id,
+                carried_source.author_id == self.user.id,
+            ),
+            exists().where(
+                PartChangeEvent.company_id == cid,
+                PartChangeEvent.entry_id == PartChangeEntry.carried_from_entry_id,
+                PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
+                PartChangeEvent.actor_id == self.user.id,
+            ),
+        )
         return {
             'part_change_suggestion': (
                 PartChangeEntry,
@@ -184,6 +200,7 @@ class OperationalInboxService:
                     PartChangeEntry.status.in_(CHANGE_VERIFICATION_STATUSES),
                     or_(PartChangeEntry.author_id.is_(None), PartChangeEntry.author_id != self.user.id),
                     ~wrote_it,
+                    ~wrote_source,
                 ),
             ),
             'mrp_shortage': (

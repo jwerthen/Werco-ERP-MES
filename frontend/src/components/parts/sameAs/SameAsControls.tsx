@@ -66,3 +66,16 @@ export function SiblingChip({ partNumber }: { partNumber: string }) {
     </span>
   );
 }
+
+/** PR 10b: a change carried here from a same-as part's entry ("carried from CL-0011"). */
+export function CarriedChip({ label }: { label: string }) {
+  return (
+    <span
+      data-testid="carried-from-chip"
+      title="A copy of a change carried from a part linked as the same physical item"
+      className="mt-0.5 inline-block rounded-sm border border-werco-navy-400/50 bg-werco-navy-500/15 px-1 font-mono text-[10px] text-blue-200"
+    >
+      carried from {label}
+    </span>
+  );
+}

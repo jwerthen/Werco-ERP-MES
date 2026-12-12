@@ -74,6 +74,14 @@ kept in the ``recorded`` event's snapshot -- never the entry's CAD ``document_id
 when that photo is the same person's floor-suggestion photo from the same job
 (:func:`_floor_photo_or_404`).
 
+Carry to the same-as parts (PR 10b)
+-----------------------------------
+``app.services.part_change_carry_service.carry_to_same_as`` writes carried copies (``carried_from_entry_id``,
+migration 146) through this module's helpers (:func:`_record_event`, :func:`log_entry_carried`); it
+lives in its own module only because it reads ``part_same_as_service`` and ``bom_revision_service``,
+both of which import this one. A copy's component is frozen (:func:`edit_entry`, 409), and the
+SOURCE's writers may not verify a copy (:func:`verify`, :func:`source_writer_ids`, owner Q12).
+
 Workbook import (PR 4d)
 -----------------------
 :func:`record_imported_entry` is the import's writer (``source='import'``, the sheet's author --
@@ -145,6 +153,8 @@ from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.schemas.part_change import (
     PartBomChangeCreate,
+    PartChangeCarriedFrom,
+    PartChangeCarriedTo,
     PartChangeEntryCreate,
     PartChangeEntryDetail,
     PartChangeEntryList,
@@ -207,6 +217,13 @@ BOM_CHANGE_NO_COMPONENT_DETAIL = "This BOM line names no component part, so a ch
 BOM_CHANGE_DOCUMENT_DETAIL = (
     "That document belongs to a different part. Link a document of this part, of the line's component, or one that "
     "is not linked to any part."
+)
+CARRIED_COMPONENT_FROZEN_DETAIL = (
+    "{label} was carried from {source} to this part, so the part it names cannot be changed. Record a new change "
+    "for the other part instead."
+)
+CARRIED_SOURCE_WRITER_DETAIL = (
+    "You wrote the change this copy was carried from; someone who did not write it must verify it."
 )
 REVISION_RACE_DETAIL = (
     "This part's revision was changed by another request at the same time; nothing was saved. Reload and retry."
@@ -911,6 +928,65 @@ def log_entry_recorded(
         new_values={"status": entry.status, **_snapshot(entry)},
         extra={**({"request_key": entry.request_key} if entry.request_key else {}), **(extra or {})} or None,
     )
+
+
+def log_entry_carried(
+    audit: AuditService,
+    entry: PartChangeEntry,
+    event: PartChangeEvent,
+    *,
+    unit_part_number: Optional[str],
+    source: PartChangeEntry,
+    reason: str,
+    dropped_links: Sequence[str],
+) -> None:
+    """The REQUIRED audit row for a copy ``carry_to_same_as`` wrote (PR 10b). Written after the last flush."""
+    _audit(
+        audit,
+        entry,
+        event,
+        action="CREATE",
+        description=(
+            f"Recorded engineering change {entry_label(entry.id)} on part {unit_part_number} rev "
+            f"{entry.part_revision}, carried from {entry_label(source.id)}"
+        ),
+        new_values={"status": entry.status, **_snapshot(entry)},
+        extra={
+            "carried_from_entry_id": source.id,
+            "carried_from_label": entry_label(source.id),
+            "reason": reason,
+            **({"dropped_links": list(dropped_links)} if dropped_links else {}),
+        },
+    )
+
+
+def source_writer_ids(db: Session, company_id: int, source_id: int) -> Set[int]:
+    """Who wrote entry ``source_id``: its author and everyone with a ``recorded`` / ``edited`` event on it.
+
+    Owner Q12 (PR 10b): none of them may verify a COPY carried from it -- the copy's words are theirs.
+    Tenant-scoped. The same set :func:`verify`, ``part_change_notifications.change_verifiers``, the
+    operations inbox and the detail's ``carried_from_writer_ids`` use.
+    """
+    author = (
+        tenant_query(db, PartChangeEntry, company_id)
+        .filter(PartChangeEntry.id == source_id)
+        .with_entities(PartChangeEntry.author_id)
+        .scalar()
+    )
+    actors = {
+        row[0]
+        for row in tenant_query(db, PartChangeEvent, company_id)
+        .filter(
+            PartChangeEvent.entry_id == source_id,
+            PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
+            PartChangeEvent.actor_id.isnot(None),
+        )
+        .with_entities(PartChangeEvent.actor_id)
+        .all()
+    }
+    if author is not None:
+        actors.add(author)
+    return actors
 
 
 def record_entry_result(
@@ -1696,6 +1772,17 @@ def edit_entry(
     current = {field: getattr(entry, field) for field in LINK_FIELDS}
     updates = _resolve_links(db, company_id, user, part, sent, current)
     changes = {field: [current[field], value] for field, value in updates.items() if current[field] != value}
+    if entry.carried_from_entry_id is not None and "component_part_id" in changes:
+        # Owner Q6 (PR 10b): a carried copy names the same-as part it was carried to; changing (or
+        # clearing) that part -- directly or through a BOM line naming another component -- would make
+        # it describe a different item while still claiming to be the copy. Judged on the COMPUTED
+        # change, before the first setattr.
+        raise HTTPException(
+            status_code=409,
+            detail=CARRIED_COMPONENT_FROZEN_DETAIL.format(
+                label=entry_label(entry.id), source=entry_label(entry.carried_from_entry_id)
+            ),
+        )
     if "component_part_id" in changes:
         # The snapshot follows the component; a revision row recorded against the old one no longer applies.
         new_component = changes["component_part_id"][1]
@@ -1873,6 +1960,11 @@ def verify(
     )
     if wrote is not None:
         raise HTTPException(status_code=403, detail="A person who wrote or edited a change cannot verify it.")
+    if entry.carried_from_entry_id is not None and user.id in source_writer_ids(
+        db, company_id, entry.carried_from_entry_id
+    ):
+        # Owner Q12 (PR 10b): a carried copy's words are the source's; its writers do not verify it either.
+        raise HTTPException(status_code=403, detail=CARRIED_SOURCE_WRITER_DETAIL)
 
     work_order = _live_work_order_or_404(db, company_id, payload.work_order_id)
     unbuilt = unbuilt_work_order_detail(work_order)
@@ -2461,6 +2553,10 @@ def _serialize(
                 version=entry.version,
                 member_part_id=_member_of(entry, members),
                 member_part_number=part_numbers.get(_member_of(entry, members) or 0),
+                carried_from_entry_id=entry.carried_from_entry_id,
+                carried_from_label=(
+                    entry_label(entry.carried_from_entry_id) if entry.carried_from_entry_id is not None else None
+                ),
             )
         )
     return rows
@@ -2501,6 +2597,69 @@ def _redact_document_changes(changes: Dict[str, Any], visible: Set[int]) -> Dict
             value = changes[key]
             redacted[key] = [shown(item) for item in value] if isinstance(value, list) else shown(value)
     return redacted
+
+
+def _carry_links(
+    db: Session, company_id: int, entry: PartChangeEntry
+) -> Tuple[Optional[PartChangeCarriedFrom], List[PartChangeCarriedTo], List[int]]:
+    """PR 10b, display only: the source of a carried copy (with its status, so a copy can say "source
+    withdrawn"), the copies carried from this entry (one query on the carried-from index), and -- on a
+    copy -- the source's writers, who may not verify it (owner Q12). Tenant-scoped."""
+    source = None
+    if entry.carried_from_entry_id is not None:
+        source = (
+            tenant_query(db, PartChangeEntry, company_id)
+            .filter(PartChangeEntry.id == entry.carried_from_entry_id)
+            .first()
+        )
+    copies = (
+        tenant_query(db, PartChangeEntry, company_id)
+        .filter(PartChangeEntry.carried_from_entry_id == entry.id)
+        .order_by(PartChangeEntry.id)
+        .all()
+    )
+    part_ids = {c.part_id for c in copies} | {c.component_part_id for c in copies if c.component_part_id}
+    if source is not None:
+        part_ids |= {source.part_id} | ({source.component_part_id} if source.component_part_id else set())
+    numbers = (
+        {
+            row.id: row.part_number
+            for row in tenant_query(db, Part, company_id)
+            .filter(Part.id.in_(sorted(part_ids)))
+            .with_entities(Part.id, Part.part_number)
+            .all()
+        }
+        if part_ids
+        else {}
+    )
+    carried_from = (
+        PartChangeCarriedFrom(
+            entry_id=source.id,
+            label=entry_label(source.id),
+            part_id=source.part_id,
+            part_number=numbers.get(source.part_id),
+            component_part_id=source.component_part_id,
+            component_part_number=numbers.get(source.component_part_id) if source.component_part_id else None,
+            status=source.status,
+        )
+        if source is not None
+        else None
+    )
+    carried_to = [
+        PartChangeCarriedTo(
+            entry_id=copy.id,
+            label=entry_label(copy.id),
+            component_part_id=copy.component_part_id,
+            component_part_number=numbers.get(copy.component_part_id),
+            unit_part_id=copy.part_id,
+            unit_part_number=numbers.get(copy.part_id),
+            status=copy.status,
+        )
+        for copy in copies
+        if copy.component_part_id is not None
+    ]
+    writers = sorted(source_writer_ids(db, company_id, source.id)) if source is not None else []
+    return carried_from, carried_to, writers
 
 
 def entry_detail(db: Session, company_id: int, user: Any, entry_id: int) -> PartChangeEntryDetail:
@@ -2556,8 +2715,12 @@ def entry_detail(db: Session, company_id: int, user: Any, entry_id: int) -> Part
         if photo_id is not None
         else None
     )
+    carried_from, carried_to, source_writers = _carry_links(db, company_id, entry)
     return PartChangeEntryDetail(
         **base.model_dump(),
+        carried_from=carried_from,
+        carried_to=carried_to,
+        carried_from_writer_ids=source_writers,
         photo_document_id=photo_id,
         photo_document_title=photo_title,
         nest_work_orders=nest_work_orders,

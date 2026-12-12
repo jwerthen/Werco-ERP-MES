@@ -204,7 +204,8 @@ def suggestion_author(db: Session, event, company_id: int) -> List[User]:
 
 
 def change_verifiers(db: Session, event, company_id: int) -> List[User]:
-    """``needs_verification``: active Supervisors and Quality, minus the author and every writer/editor.
+    """``needs_verification``: active Supervisors and Quality, minus the author and every writer/editor
+    (and, on a carried copy, the source's author and writers -- owner Q12, PR 10b).
 
     The same independence rule the verify verb enforces (``part_change_service.verify``), in SQL. An
     entry no longer ``recorded`` (verified, withdrawn or superseded before the worker ran) reaches
@@ -227,6 +228,21 @@ def change_verifiers(db: Session, event, company_id: int) -> List[User]:
     )
     if entry.author_id is not None:
         query = query.filter(User.id != entry.author_id)
+    if entry.carried_from_entry_id is not None:
+        # Owner Q12 (PR 10b): a carried copy's words are the source's, so the source's author and
+        # writers are not asked to verify it either (``part_change_service.verify`` refuses them 403).
+        source_writers = select(PartChangeEvent.actor_id).where(
+            PartChangeEvent.company_id == company_id,
+            PartChangeEvent.entry_id == entry.carried_from_entry_id,
+            PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
+            PartChangeEvent.actor_id.isnot(None),
+        )
+        source_author = select(PartChangeEntry.author_id).where(
+            PartChangeEntry.company_id == company_id,
+            PartChangeEntry.id == entry.carried_from_entry_id,
+            PartChangeEntry.author_id.isnot(None),
+        )
+        query = query.filter(User.id.notin_(source_writers), User.id.notin_(source_author))
     return query.order_by(User.id).all()
 
 
