@@ -110,15 +110,22 @@ export function changeNestLinkText(link: NonNullable<PartChangeEntryDetail['lase
     .join(' · ');
 }
 
+/** The statuses `POST /part-change-log/{id}/verify` accepts (PR 13 added `needs_reconfirmation`). */
+function verifiableStatus(status: string): boolean {
+  return status === 'recorded' || status === 'needs_reconfirmation';
+}
+
 export function availableChangeActions(entry: PartChangeEntryDetail, user: User | null | undefined): ChangeAction[] {
   const actions: ChangeAction[] = [];
   const decide = canDecidePartChange(user);
-  // Status rules mirror part_change_service: verify only a `recorded` change (re-confirmation is
-  // PR 7's verb); withdraw / supersede a recorded, verified or needs-re-confirmation one; respond on
-  // any undecided-or-decided suggestion (a decision can be revisited); implemented until closed.
+  // Status rules mirror part_change_service: verify a `recorded` change, or (PR 13) a
+  // `needs_reconfirmation` one on a job of its old revision — the dialog's picker lists what the
+  // server returns and a new-revision job answers 409, shown verbatim; withdraw / supersede a
+  // recorded, verified or needs-re-confirmation one; respond on any undecided-or-decided
+  // suggestion (a decision can be revisited); implemented until closed.
   if (entry.kind === 'engineering_change') {
     const retirable = ['recorded', 'verified', 'needs_reconfirmation'].includes(entry.status);
-    if (entry.status === 'recorded' && canVerifyPartChange(user) && !partChangeVerifyConflict(user, entry)) {
+    if (verifiableStatus(entry.status) && canVerifyPartChange(user) && !partChangeVerifyConflict(user, entry)) {
       actions.push('verify');
     }
     if (decide && retirable) actions.push('withdraw');
@@ -226,7 +233,7 @@ export function ChangeEntryDetail({
 
   const verifyConflict =
     entry && entry.kind === 'engineering_change' && canVerifyPartChange(user)
-      ? entry.status === 'recorded' && partChangeVerifyConflict(user, entry)
+      ? verifiableStatus(entry.status) && partChangeVerifyConflict(user, entry)
       : null;
   const actions = entry ? availableChangeActions(entry, user) : [];
 
@@ -445,7 +452,9 @@ export function ChangeEntryDetail({
                 variant={name === 'withdraw' ? 'danger' : name === 'verify' ? 'primary' : 'secondary'}
                 onClick={() => setAction(name)}
               >
-                {ACTION_LABELS[name]}
+                {name === 'verify' && entry.status === 'needs_reconfirmation'
+                  ? `Verify on a rev ${entry.part_revision} job`
+                  : ACTION_LABELS[name]}
               </Button>
             ))}
             {carryEligible && carryGroup && (

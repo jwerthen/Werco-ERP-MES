@@ -3,9 +3,10 @@
  *
  * Every door that moves a part to a new revision — New revision, New customer revision (7b) and the
  * Record change component bump (4c) — sends the part's open all-units engineering changes back to
- * "needs re-confirmation" in the same transaction. That also takes the floor's "changed — verify"
- * badge off work orders still running on the old revision, until engineering answers each one. The
- * three dialogs say so BEFORE the click, with the count from `GET /parts/{id}/revision-carry-preview`
+ * "needs re-confirmation" in the same transaction. Work orders still running on the old revision
+ * keep the floor's badge, as "changed — verify (rev A job)" (PR 13), until the change is verified on
+ * one of them; answering Still needed records a new change that puts the badge back on every running
+ * job of the part, and Obsolete takes it off. The three dialogs say so BEFORE the click, with the count from `GET /parts/{id}/revision-carry-preview`
  * — the same server query the bump runs, so the client never re-derives which entries move.
  *
  * The preview is a snapshot, never authorization: the bump re-selects under its own locks, and the
@@ -16,6 +17,7 @@
 import React, { useEffect, useState } from 'react';
 import api from '../../services/api';
 import type { PartRevisionCarryPreview } from '../../types';
+import { oldRevisionJobTag } from '../../utils/partChangeLabels';
 
 const LABEL_LIMIT = 5;
 
@@ -88,10 +90,13 @@ export function RevisionCarryDisclosure({ state, partNumber, newRevision, classN
       at Rev <span className="tabular-nums">{target.toUpperCase()}</span>
     </>
   ) : null;
+  // Neutral tag: each carried change keeps the revision it was RECORDED at, which need not be the
+  // part's current label (PR 11 Q6 heal), so the floor chip may read a different revision.
+  const oldTag = oldRevisionJobTag(null);
   const badgeSentence = (
     <>
-      Work orders already running on the old revision lose their &ldquo;changed — verify&rdquo; badge until engineering
-      answers each one.
+      Work orders already running on the old revision keep a &ldquo;changed — verify ({oldTag})&rdquo; badge until the
+      change is verified on one of them; answering Still needed puts the badge back on every running job.
     </>
   );
 

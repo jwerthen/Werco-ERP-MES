@@ -7,18 +7,23 @@ and it is answered here once, so the queue card, the running-job panel and the v
 can never disagree.
 
 **This module is a PURE READ. It has no write path and must never grow one.** No ``AuditService``,
-no event, no reconcile: a poll is not an actor. It reads ``part_change_entries`` only; the writer of
-that table is ``part_change_service`` and nothing here imports one of its verbs.
+no event, no reconcile: a poll is not an actor. It reads ``part_change_entries`` (and, inside that
+same SELECT, two correlated subqueries over ``part_change_events``); the writer of those tables is
+``part_change_service`` and nothing here imports one of its verbs.
 
 What flags
 ----------
 An entry flags an operation when ALL of these hold:
 
-* ``kind == 'engineering_change'`` and ``status == 'recorded'``. A floor suggestion never flags.
-  ``verified`` clears it for EVERY unit, the later ones included (owner Q8: the first verification
-  is the one that counts -- verification is one state on the entry, not a per-unit record);
-  ``withdrawn`` and ``superseded`` clear it; ``needs_reconfirmation`` (PR 7) is left out until PR 7
-  defines what the floor should see for it.
+* ``kind == 'engineering_change'`` and ``status`` is ``recorded`` or ``needs_reconfirmation``. A
+  floor suggestion never flags. ``verified`` clears it for EVERY unit, the later ones included
+  (owner Q8: the first verification is the one that counts -- verification is one state on the
+  entry, not a per-unit record); ``withdrawn`` and ``superseded`` clear it.
+* ``recorded`` is revision-blind: it flags every live job that matches below. ``needs_reconfirmation``
+  (the part moved to a new revision since, PR 11) flags ONLY an old-revision job -- released (or,
+  legacy, created) before the revision change; a draft never -- and only until it is verified on one
+  such job (then on none). That is ``part_change_era``'s rule, the one the verify verb reads too
+  (unit change log PR 13). An entry with no carry event fails closed and flags nothing.
 * It is about something this operation builds -- the SAME places ``part_change_service.verify``
   accepts, so a badge is never shown on a job that could not clear it:
 
@@ -40,14 +45,16 @@ An entry flags an operation when ALL of these hold:
   that unit was built before the change and verify refuses it (422), so it is not flagged either.
 
 Owner Q7: only a recorded entry flags the floor -- a bare CAD upload with no entry does not.
+(``recorded`` here is "written in the log"; a ``needs_reconfirmation`` entry was written too.)
 
 What rides to the floor (owner Q4)
 ----------------------------------
 Label + title, never the description: the queue is read by a crew-STATION principal (an
 unattended, PIN-unlocked tablet), and the title is the one short line written to say what changed.
 The rest of a flag is ids and identifiers -- the find number and the component's part number --
-a closed-vocabulary scope / target, the entry ``version`` (so the single-operator kiosk can call the
-existing verify verb, owner Q2) and the date the change happened (``recorded_on``).
+a closed-vocabulary scope / target / ``status`` (``recorded`` | ``needs_reconfirmation``), the
+``revision`` the change was recorded at, the entry ``version`` (so the single-operator kiosk can call
+the existing verify verb, owner Q2) and the date the change happened (``recorded_on``).
 
 Query budget
 ------------
@@ -55,14 +62,15 @@ Query budget
 none for an empty page or a page with nothing to match on. It takes the already-loaded operations
 (``work_order`` and ``laser_nest`` eager-loaded by every caller) and must never touch a lazy
 relationship inside its loops; the component's part number comes from an outer join in that same
-SELECT.
+SELECT, and a ``needs_reconfirmation`` entry's carry instant and "verified on an old job since"
+from two correlated, tenant-scoped subqueries in it (never a second statement).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from datetime import date, datetime
+from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload
@@ -72,17 +80,27 @@ from app.models.part import Part
 from app.models.part_change import (
     KIND_ENGINEERING_CHANGE,
     SCOPE_THIS_UNIT_ONLY,
+    STATUS_NEEDS_RECONFIRMATION,
     STATUS_RECORDED,
     PartChangeEntry,
     entry_label,
 )
 from app.models.work_order import WorkOrder, WorkOrderOperation
 from app.services.laser_nest_service import active_laser_nest
+from app.services.part_change_era import (
+    carry_at_expr,
+    naive_utc,
+    needs_reconfirmation_flags,
+    old_job_verified_expr,
+)
 from app.services.part_change_service import same_unit
 
 # Which viewer tab the badge belongs on.
 TARGET_DRAWING = "drawing"
 TARGET_NEST = "nest"
+
+# The statuses that can flag (``part_change_era`` narrows the second to old-revision jobs).
+FLAGGING_STATUSES = (STATUS_RECORDED, STATUS_NEEDS_RECONFIRMATION)
 
 
 @dataclass(frozen=True)
@@ -103,6 +121,10 @@ class FloorChangeFlag:
     component_part_number: Optional[str]
     # The date the change happened (the entry's ``occurred_on``), not an instant.
     recorded_on: Optional[date]
+    # ``recorded`` or ``needs_reconfirmation`` (an old-revision job; PR 13). Closed vocabulary.
+    status: str = STATUS_RECORDED
+    # The part revision the change was recorded at (``entry.part_revision``); null on some legacy rows.
+    revision: Optional[str] = None
 
     def as_payload(self) -> dict:
         return {
@@ -116,6 +138,8 @@ class FloorChangeFlag:
             "find_number": self.find_number,
             "component_part_number": self.component_part_number,
             "recorded_on": self.recorded_on.isoformat() if self.recorded_on else None,
+            "status": self.status,
+            "revision": self.revision,
         }
 
 
@@ -125,7 +149,7 @@ def flags_payload(flags: Optional[Sequence[FloorChangeFlag]]) -> List[dict]:
 
 
 def _naive_utc(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo is not None else value
+    return naive_utc(value)
 
 
 def _finished_before(actual_end: Optional[datetime], created_at: Optional[datetime]) -> bool:
@@ -146,13 +170,21 @@ def flag_target(
     *,
     component_part_id: Optional[int],
     nest_id: Optional[int],
+    carry_at: Optional[datetime] = None,
+    verified_since: bool = False,
 ) -> Optional[str]:
     """Where ``entry`` flags one operation (``drawing`` / ``nest``), or None. Pure; see the module docstring.
 
     ``component_part_id`` is the operation's component (None on a main-chain operation) and
-    ``nest_id`` its ACTIVE laser nest's id (None without one).
+    ``nest_id`` its ACTIVE laser nest's id (None without one). ``carry_at`` / ``verified_since`` are
+    the entry's era facts (``part_change_era``), read only for a ``needs_reconfirmation`` entry: with
+    no ``carry_at`` it flags nothing (fail closed).
     """
-    if entry.kind != KIND_ENGINEERING_CHANGE or entry.status != STATUS_RECORDED:
+    if entry.kind != KIND_ENGINEERING_CHANGE or entry.status not in FLAGGING_STATUSES:
+        return None
+    if entry.status == STATUS_NEEDS_RECONFIRMATION and not needs_reconfirmation_flags(
+        entry, carry_at, verified_since, work_order
+    ):
         return None
     if entry.scope == SCOPE_THIS_UNIT_ONLY and not same_unit(entry.unit_number, work_order.unit_number):
         return None
@@ -172,13 +204,35 @@ def flag_target(
     return None
 
 
-# One candidate: the entry and its component's part number (from the same SELECT).
-_Candidate = Tuple[PartChangeEntry, Optional[str]]
+class _Candidate(NamedTuple):
+    """One candidate: the entry, its component's part number and its era facts (all from the same SELECT)."""
+
+    entry: PartChangeEntry
+    component_part_number: Optional[str]
+    carry_at: Optional[datetime]
+    verified_since: bool
+
+
+def _match(
+    candidate: _Candidate, work_order: WorkOrder, *, component_part_id: Optional[int], nest_id: Optional[int]
+) -> Optional[str]:
+    return flag_target(
+        candidate.entry,
+        work_order,
+        component_part_id=component_part_id,
+        nest_id=nest_id,
+        carry_at=candidate.carry_at,
+        verified_since=candidate.verified_since,
+    )
 
 
 def _candidate_entries(db: Session, company_id: int, part_ids: Set[int], nest_ids: Set[int]) -> List[_Candidate]:
-    """The ONE read: recorded engineering changes that could match these parts / nests, each with its
-    component's part number via an outer join (no second query). Tenant-scoped on both tables."""
+    """The ONE read: recorded and needs-reconfirmation engineering changes that could match these parts /
+    nests, each with its component's part number via an outer join and its era facts via two correlated
+    subqueries over ``part_change_events`` (no second query). Tenant-scoped on every table.
+
+    A ``needs_reconfirmation`` entry already verified on an old job since its revision change, or with
+    no carry event at all, flags no job, so it is dropped here, before per-job matching."""
     clauses = []
     if part_ids:
         wanted = sorted(part_ids)
@@ -194,20 +248,28 @@ def _candidate_entries(db: Session, company_id: int, part_ids: Set[int], nest_id
             Part,
             and_(Part.id == PartChangeEntry.component_part_id, Part.company_id == company_id),
         )
-        .add_columns(Part.part_number)
+        .add_columns(Part.part_number, carry_at_expr(company_id), old_job_verified_expr(company_id))
         .filter(
             PartChangeEntry.kind == KIND_ENGINEERING_CHANGE,
-            PartChangeEntry.status == STATUS_RECORDED,
+            PartChangeEntry.status.in_(FLAGGING_STATUSES),
             or_(*clauses),
         )
         .order_by(PartChangeEntry.id)
         .all()
     )
-    return [(row[0], row[1]) for row in rows]
+    candidates: List[_Candidate] = []
+    for row in rows:
+        candidate = _Candidate(row[0], row[1], row[2], bool(row[3]))
+        if candidate.entry.status == STATUS_NEEDS_RECONFIRMATION and (
+            candidate.carry_at is None or candidate.verified_since
+        ):
+            continue
+        candidates.append(candidate)
+    return candidates
 
 
 def _flag(candidate: _Candidate, target: str) -> FloorChangeFlag:
-    entry, component_part_number = candidate
+    entry, component_part_number = candidate.entry, candidate.component_part_number
     return FloorChangeFlag(
         entry_id=entry.id,
         part_id=entry.part_id,
@@ -219,6 +281,8 @@ def _flag(candidate: _Candidate, target: str) -> FloorChangeFlag:
         find_number=entry.find_number,
         component_part_number=component_part_number,
         recorded_on=entry.occurred_on,
+        status=entry.status,
+        revision=entry.part_revision,
     )
 
 
@@ -263,9 +327,7 @@ def unverified_changes_for_operations(
     flags: Dict[int, List[FloorChangeFlag]] = {}
     for operation, work_order, nest_id in probes:
         for candidate in candidates:
-            target = flag_target(
-                candidate[0], work_order, component_part_id=operation.component_part_id, nest_id=nest_id
-            )
+            target = _match(candidate, work_order, component_part_id=operation.component_part_id, nest_id=nest_id)
             if target is not None:
                 flags.setdefault(operation.id, []).append(_flag(candidate, target))
     return flags
@@ -293,7 +355,7 @@ def _work_order_matches(
     matched: List[Tuple[_Candidate, str]] = []
     for candidate in candidates:
         for component, nest in probes:
-            target = flag_target(candidate[0], work_order, component_part_id=component, nest_id=nest)
+            target = _match(candidate, work_order, component_part_id=component, nest_id=nest)
             if target is not None:
                 matched.append((candidate, target))
                 break
@@ -313,7 +375,9 @@ def work_order_change_flags(
 def unverified_entries_for_work_order(db: Session, *, company_id: int, work_order: WorkOrder) -> List[PartChangeEntry]:
     """The office chip's read (``GET /part-change-log/work-orders/{id}/unverified``): the full entries.
 
-    Two tenant-scoped reads (the operations with their nests, then the entries). Pure read.
+    Two tenant-scoped reads (the operations with their nests, then the entries with their era facts
+    in that one SELECT), so a ``needs_reconfirmation`` entry is listed only on an old-revision job,
+    exactly where the verb accepts it. Pure read.
     """
     operations = (
         tenant_query(db, WorkOrderOperation, company_id)
@@ -321,4 +385,4 @@ def unverified_entries_for_work_order(db: Session, *, company_id: int, work_orde
         .filter(WorkOrderOperation.work_order_id == work_order.id)
         .all()
     )
-    return [candidate[0] for candidate, _ in _work_order_matches(db, company_id, work_order, operations)]
+    return [candidate.entry for candidate, _ in _work_order_matches(db, company_id, work_order, operations)]

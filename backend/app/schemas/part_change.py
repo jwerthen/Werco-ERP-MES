@@ -294,6 +294,11 @@ class PartChangeEntryResponse(UTCModel):
     # PR 10b: the entry this row is a carried copy of (a change carried to a same-as part), else null.
     carried_from_entry_id: Optional[int] = None
     carried_from_label: Optional[str] = None
+    # Unit change log PR 13, on the change-log LIST read only (``GET /parts/{id}/change-log`` and
+    # ``GET /part-change-log/``): how many times this change was verified on a job built at its old
+    # revision since the revision change sent it back for re-confirmation (``verified`` events from
+    # ``needs_reconfirmation``). 0 when never; null on every other read.
+    old_revision_verifications: Optional[int] = None
 
 
 class PartChangeNestWorkOrder(UTCModel):
@@ -410,6 +415,12 @@ class PartChangeFloorFlag(UTCModel):
     component_part_number: Optional[str] = None
     # The date the change happened (the entry's occurred_on), not an instant.
     recorded_on: Optional[date] = None
+    # "recorded" (a change to verify on any running job) or "needs_reconfirmation" (unit change log PR 13:
+    # the part has moved to a new revision since; flagged only on a job released before that move, to
+    # verify that job was built per the change while engineering re-confirms it for the new revision).
+    status: Optional[str] = None
+    # The part revision the change was recorded at (the entry's part_revision); null on some legacy rows.
+    revision: Optional[str] = None
 
 
 class PartChangeReconfirmRequest(_Body):

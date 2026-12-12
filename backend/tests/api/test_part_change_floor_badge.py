@@ -7,10 +7,13 @@ Pinned here:
   (that component's operations and the main chain, never another component's), the component built
   on its own job, or the operation's ACTIVE nest (nest tab only). ``all_units`` flags every unit,
   ``this_unit_only`` only its own. Verified (the first verification clears later units, owner Q8),
-  withdrawn, superseded, needs-reconfirmation and floor suggestions never flag; neither does a job
-  that finished before the change, nor another company's entry.
-* **Pure and batched** -- one ``part_change_entries`` SELECT per poll whatever the card count, none
-  for an empty page; nothing written (no audit row, no event).
+  withdrawn, superseded and floor suggestions never flag; neither does a job that finished before the
+  change, nor another company's entry. A needs-reconfirmation change flags only an old-revision job
+  (unit change log PR 13, ``tests/api/test_part_change_reconfirm_floor.py``) -- and, with no carry
+  event, nothing (fail closed, pinned here).
+* **Pure and batched** -- one SELECT per poll whatever the card count (it names ``part_change_entries``
+  and, through correlated subqueries, ``part_change_events``; never a second statement on either),
+  none for an empty page; nothing written (no audit row, no event).
 * **Payloads** -- the queue and held rows, my-active-job (plus ``part_id``) and the documents read
   (split by tab) carry label + title and NEVER the description (owner Q4), the crew-station
   principal included.
@@ -193,6 +196,26 @@ def _entry(
     return entry
 
 
+def _carried(db: Session, part: Part, *, hours_after: float = 1.0) -> PartChangeEntry:
+    """A needs_reconfirmation entry with its carry event, written ``hours_after`` from now -- so every
+    released job created before it is old-revision work (PR 13)."""
+    entry = _entry(db, part, status="needs_reconfirmation")
+    db.add(
+        PartChangeEvent(
+            company_id=entry.company_id,
+            entry_id=entry.id,
+            kind="status_changed",
+            from_status="recorded",
+            to_status="needs_reconfirmation",
+            legacy_initials="xyz",
+            changes={"new_part_revision": "B", "previous_part_revision": "A"},
+            created_at=datetime.utcnow() + timedelta(hours=hours_after),
+        )
+    )
+    db.commit()
+    return entry
+
+
 def _flags(db: Session, operations, *, company_id: int = 1) -> Dict[int, List[view.FloorChangeFlag]]:
     db.expire_all()
     return view.unverified_changes_for_operations(db, company_id=company_id, operations=operations)
@@ -218,7 +241,22 @@ def _statements(db: Session, fn) -> List[str]:
 
 
 def _entry_reads(statements: List[str]) -> int:
-    return sum(1 for s in statements if "part_change_entries" in s and s.lstrip().upper().startswith("SELECT"))
+    """SELECTs that read the change log: ``part_change_entries`` OR ``part_change_events`` (PR 13, R6: a
+    lazy second SELECT on the events table must count against the one-SELECT budget)."""
+    return sum(
+        1
+        for s in statements
+        if s.lstrip().upper().startswith("SELECT") and ("part_change_entries" in s or "part_change_events" in s)
+    )
+
+
+def _events_only_reads(statements: List[str]) -> int:
+    """SELECTs on ``part_change_events`` that do not also name the entries -- a lazy era read. Must be 0."""
+    return sum(
+        1
+        for s in statements
+        if s.lstrip().upper().startswith("SELECT") and "part_change_events" in s and "part_change_entries" not in s
+    )
 
 
 def _writes(statements: List[str]) -> List[str]:
@@ -310,7 +348,6 @@ class TestFlagRules:
             ("verified", KIND_ENGINEERING_CHANGE),
             ("withdrawn", KIND_ENGINEERING_CHANGE),
             ("superseded", KIND_ENGINEERING_CHANGE),
-            ("needs_reconfirmation", KIND_ENGINEERING_CHANGE),
             ("open", KIND_FLOOR_SUGGESTION),
         ],
     )
@@ -319,6 +356,15 @@ class TestFlagRules:
         operation = _operation(db_session, _work_order(db_session, part), wc)
         author = make_user(db_session, role=UserRole.SUPERVISOR)
         _entry(db_session, part, status=status_, kind=kind, author=author)
+        assert _flags(db_session, [_reload(db_session, operation)]) == {}
+
+    def test_a_needs_reconfirmation_change_with_no_carry_event_fails_closed(self, db_session, wc):
+        """PR 13: a needs_reconfirmation entry flags only an old-revision job, timed by its carry event.
+        Without one (impossible through the verbs; a direct row here) it flags nothing at all."""
+        part = _part(db_session)
+        operation = _operation(db_session, _work_order(db_session, part), wc)
+        author = make_user(db_session, role=UserRole.SUPERVISOR)
+        _entry(db_session, part, status="needs_reconfirmation", author=author)
         assert _flags(db_session, [_reload(db_session, operation)]) == {}
 
     def test_a_job_finished_before_the_change_is_not_flagged(self, db_session, wc):
@@ -363,6 +409,8 @@ class TestBudget:
             ops.append(_operation(db_session, work_order, wc, component=component))
             _entry(db_session, part)
             _entry(db_session, part, component=component)
+            # PR 13: a carried (needs_reconfirmation) entry on every part rides the SAME SELECT.
+            _carried(db_session, part)
         laser_op = _operation(db_session, _work_order(db_session, None, unit=None), wc)
         _entry(db_session, _part(db_session), nest=_nest_on(db_session, laser_op))
         db_session.expire_all()
@@ -380,7 +428,11 @@ class TestBudget:
             lambda: result.update(view.unverified_changes_for_operations(db_session, company_id=1, operations=loaded)),
         )
         assert len(statements) == 1 and _entry_reads(statements) == 1, statements
+        assert _events_only_reads(statements) == 0, statements
         assert len(result) == len(loaded)
+        # The old-revision jobs carry the carried entries too, from that one statement.
+        statuses = {flag.status for flags in result.values() for flag in flags}
+        assert statuses == {"recorded", "needs_reconfirmation"}
 
 
 # --------------------------------------------------------------------------- floor payloads
@@ -434,6 +486,8 @@ class TestFloorPayloads:
                 "find_number": None,
                 "component_part_number": None,
                 "recorded_on": "2026-12-10",
+                "status": "recorded",
+                "revision": "A",
             }
         ]
         assert _row(body["queue"], queued.id)["engineering_changes"] == expected
@@ -458,6 +512,7 @@ class TestFloorPayloads:
         nine = _statements(db_session, lambda: client.get(queue_url(wc.id), headers=headers))
         assert _entry_reads(one) == 1
         assert _entry_reads(nine) == 1
+        assert _events_only_reads(one) == _events_only_reads(nine) == 0
 
     def test_my_active_job_carries_part_id_and_the_flags(self, client, db_session, wc):
         part = _part(db_session)

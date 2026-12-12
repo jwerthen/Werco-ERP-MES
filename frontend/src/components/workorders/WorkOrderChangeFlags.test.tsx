@@ -157,6 +157,69 @@ describe('WorkOrderChangeFlags', () => {
   });
 });
 
+describe('WorkOrderChangeFlags — PR 13 old-revision flags', () => {
+  const OLD: FloorChangeFlag = { ...FLAG, status: 'needs_reconfirmation', revision: 'A' };
+
+  it('says "(rev A job)" and explains it for a needs_reconfirmation flag', () => {
+    renderFlags(makeUser({ role: 'operator' }), { ...WORK_ORDER, engineering_changes: [OLD] });
+    const panel = screen.getByTestId('wo-change-flags');
+    expect(panel).toHaveTextContent('Widen slot on item 7-1(rev A job)');
+    expect(screen.getByTestId('wo-change-old-revision')).toHaveTextContent(
+      'Recorded at rev A. Engineering is re-confirming it for the new revision; verify this job was built per the change.'
+    );
+  });
+
+  it.each([
+    ['recorded', { ...FLAG, status: 'recorded' as const, revision: 'B' }],
+    ['absent (older API)', FLAG],
+  ])('keeps today\u2019s wording when status is %s', (_label, flag) => {
+    renderFlags(makeUser({ role: 'operator' }), { ...WORK_ORDER, engineering_changes: [flag] });
+    expect(screen.getByTestId('wo-change-flags')).not.toHaveTextContent('(rev');
+    expect(screen.queryByTestId('wo-change-old-revision')).not.toBeInTheDocument();
+  });
+
+  it('opens the verify form for a needs_reconfirmation entry and says the status stays', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ status: 'needs_reconfirmation', part_revision: 'A' }));
+    mockApi.verifyPartChangeEntry.mockResolvedValue(makeEntry({ status: 'needs_reconfirmation', part_revision: 'A' }));
+    const { onChanged } = renderFlags(makeUser({ id: 9, role: 'quality' }), {
+      ...WORK_ORDER,
+      engineering_changes: [OLD],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify CL-0011 on this work order' }));
+    expect(await screen.findByTestId('verify-old-revision-help')).toHaveTextContent('Rev A');
+    fireEvent.click(screen.getByRole('button', { name: 'Mark verified' }));
+    expect(
+      await screen.findByText('Verified on this job; re-confirmation still pending — CL-0011')
+    ).toBeInTheDocument();
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
+  it('shows the server 409 for a new-revision job verbatim and keeps the dialog open', async () => {
+    const detail =
+      'Work order WO-ZZ-0031 was released after this part moved past rev A; engineering must re-confirm CL-0011 ' +
+      'before it can be verified on new work.';
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ status: 'needs_reconfirmation', part_revision: 'A' }));
+    mockApi.verifyPartChangeEntry.mockRejectedValue({ response: { status: 409, data: { detail } } });
+    const { onChanged } = renderFlags(makeUser({ id: 9, role: 'supervisor' }), {
+      ...WORK_ORDER,
+      engineering_changes: [OLD],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify CL-0011 on this work order' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark verified' }));
+    expect(await screen.findByText(detail)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Mark verified in production' })).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('still treats a superseded entry as settled', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ status: 'superseded' }));
+    renderFlags(makeUser({ id: 9, role: 'manager' }), { ...WORK_ORDER, engineering_changes: [OLD] });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify CL-0011 on this work order' }));
+    expect(await screen.findByText('CL-0011 no longer needs verifying.')).toBeInTheDocument();
+    expect(mockApi.verifyPartChangeEntry).not.toHaveBeenCalled();
+  });
+});
+
 describe('mergeChangeFlags', () => {
   it('unions lists by entry id in first-seen order and skips nulls', () => {
     expect(

@@ -112,3 +112,35 @@ describe('CrewStationKiosk — changed, verify', () => {
     expect(within(detail).queryByTestId('kiosk-change-list')).not.toBeInTheDocument();
   });
 });
+
+describe('CrewStationKiosk — PR 13 old-revision jobs (still read-only at the crew station)', () => {
+  const OLD_ITEM: KioskCrewQueueItem = {
+    ...ITEM,
+    engineering_changes: [
+      {
+        entry_id: 11,
+        label: 'CL-0011',
+        title: 'Widen slot on item 7-1',
+        status: 'needs_reconfirmation',
+        revision: 'A',
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    mocked.getQueue.mockResolvedValue(queueRes(OLD_ITEM));
+  });
+
+  it('the crew card reads "(rev A job)"', async () => {
+    renderKiosk();
+    expect(await screen.findByTestId('kiosk-changed-chip')).toHaveTextContent('Changed — verify (rev A job)');
+  });
+
+  it('the job screen explains it and still offers no verify control', async () => {
+    renderKiosk();
+    const detail = await openJobDetail();
+    const list = within(detail).getByTestId('kiosk-change-list');
+    expect(list).toHaveTextContent('Recorded at rev A. Engineering is re-confirming it for the new revision');
+    expect(within(detail).queryByRole('button', { name: /verify/i })).not.toBeInTheDocument();
+  });
+});

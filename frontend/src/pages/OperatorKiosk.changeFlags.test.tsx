@@ -170,3 +170,51 @@ describe('OperatorKiosk changed-verify badge', () => {
     expect(screen.queryByRole('button', { name: /verify cl-0011/i })).not.toBeInTheDocument();
   });
 });
+
+describe('OperatorKiosk changed-verify badge — PR 13 old-revision jobs', () => {
+  const OLD_FLAG = { ...FLAG, status: 'needs_reconfirmation' as const, revision: 'A' };
+  const oldJob = { ...ACTIVE_JOB, unit_number: UNIT, part_id: 7, engineering_changes: [OLD_FLAG] };
+
+  beforeEach(() => {
+    mockedApi.getMyActiveJob.mockResolvedValue({ active_jobs: [oldJob], active_job: oldJob });
+    mockedApi.getWorkOrders.mockResolvedValue([]);
+    mockedApi.getPartChangeEntry.mockResolvedValue(makeEntry({ status: 'needs_reconfirmation', part_revision: 'A' }));
+  });
+
+  it('explains the old-revision case on the running job', async () => {
+    renderKiosk();
+    const list = await screen.findByTestId('kiosk-change-list');
+    expect(list).toHaveTextContent('(rev A job)');
+    expect(list).toHaveTextContent('Engineering is re-confirming it for the new revision');
+  });
+
+  it('lets a Supervisor verify it on the running old-revision unit; the toast says re-confirmation stays', async () => {
+    authAs({ id: 9, first_name: 'Sup', last_name: 'Test', employee_id: '9002', role: 'supervisor', email: 's@x.y' });
+    mockedApi.verifyPartChangeEntry.mockResolvedValue(
+      makeEntry({ status: 'needs_reconfirmation', part_revision: 'A' })
+    );
+    renderKiosk();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Verify CL-0011 on this unit' }));
+    expect(await screen.findByTestId('verify-old-revision-help')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Mark verified' }));
+    await waitFor(() =>
+      expect(mockedApi.verifyPartChangeEntry).toHaveBeenCalledWith(11, {
+        expected_version: 1,
+        work_order_id: 9,
+        unit_number: UNIT,
+        note: null,
+      })
+    );
+    expect(
+      await screen.findByText('Verified on this job; re-confirmation still pending — CL-0011')
+    ).toBeInTheDocument();
+  });
+
+  it('flags the queue card "(rev A job)"', async () => {
+    mockedApi.getMyActiveJob.mockResolvedValue({ active_jobs: [], active_job: null });
+    mockedApi.getWorkCenterQueue.mockResolvedValue({ queue: [{ ...QUEUE_ITEM, engineering_changes: [OLD_FLAG] }] });
+    renderKiosk();
+    expect(await screen.findByTestId('kiosk-changed-chip')).toHaveTextContent('Changed — verify (rev A job)');
+  });
+});

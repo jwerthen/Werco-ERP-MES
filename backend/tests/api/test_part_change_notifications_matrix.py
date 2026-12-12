@@ -206,6 +206,39 @@ class TestPayloadHygiene:
             assert event.company_id == 1
             assert event.entity_type == notifications.EVENT_ENTITY_TYPE
 
+    def test_an_old_revision_job_verify_emits_only_ids_label_and_a_status_word(self, client, db_session, people):
+        """Unit change log PR 13: a needs_reconfirmation change verified on an old-revision job emits the
+        existing ``part_change_verified`` with ``status=needs_reconfirmation`` -- no new catalog key, no text;
+        and ``change_verifiers`` reaches nobody for a needs_reconfirmation entry (no new prompt)."""
+        part = _part(db_session)
+        work_order = _work_order(db_session, part)
+        change = _recorded(client, people, part, who="manager", title=TITLE, description=DESCRIPTION)
+        bumped = client.post(
+            f"{API}/parts/{part.id}/revision",
+            headers=_h(people, "admin"),
+            json={"new_revision": "B", "reason": "Customer drawing moved"},
+        )
+        assert bumped.status_code == 200, bumped.text
+        recorded_event = _events(db_session, change["id"])[0]
+        assert _audience(db_session, recorded_event) == set()  # change_verifiers: not recorded any more
+        verified = _post(
+            client,
+            people,
+            change["id"],
+            "verify",
+            "quality",
+            expected_version=2,
+            work_order_id=work_order.id,
+            note=NOTE,
+        )
+        assert verified.status_code == 200, verified.text
+        assert verified.json()["status"] == "needs_reconfirmation"
+        events = [e for e in _events(db_session, change["id"]) if e.event_type == "part_change_verified"]
+        assert len(events) == 1
+        assert events[0].event_payload["status"] == "needs_reconfirmation"
+        assert "status" in dict(_DETAIL_KEYS)
+        self._assert_text_free(events, DESCRIPTION, TITLE, NOTE)
+
     def test_a_withdraw_emits_nothing_so_its_reason_cannot_leave(self, client, db_session, people):
         change = _recorded(client, people, _part(db_session), who="manager")
         withdrawn = _post(client, people, change["id"], "withdraw", "admin", expected_version=1, reason=WITHDRAW_REASON)

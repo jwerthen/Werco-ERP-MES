@@ -14,7 +14,7 @@ import NestRevisionChip from '../laser/NestRevisionChip';
 import { startBlockedLabel } from '../../utils/startBlock';
 import { KioskMovedUpChip, KioskRunOrderChip, KioskStartBlockedChip, KioskStepsChip } from './KioskQueueCard';
 import type { RosterPromptKind } from '../../types/laborAi';
-import { KioskChangedChip, changeFlags } from './KioskChangedChip';
+import { KioskChangedChip, changedAriaSuffix } from './KioskChangedChip';
 
 /**
  * Labor AI's read of a roster clock, as a label only (closed vocabulary from the server,
@@ -60,7 +60,7 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
         item.operation_name || operationNumberText(item.operation_number) || ''
       }, ${roster.length} clocked in${movedUp ? ', moved up' : ''}${
         item.start_blocked_reason ? `, ${startBlockedLabel(item.work_order_status).toLowerCase()}` : ''
-      }${changeFlags(item.engineering_changes).length > 0 ? ', changed, verify' : ''}`}
+      }${changedAriaSuffix(item.engineering_changes)}`}
       className={`grid w-full grid-cols-[1fr_auto] items-center gap-4 rounded border px-5 py-5 text-left transition-colors active:translate-y-px disabled:opacity-40 ${
         pastDue
           ? 'border-fd-red/60 bg-fd-red/5 hover:border-fd-red'

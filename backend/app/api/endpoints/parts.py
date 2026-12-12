@@ -1034,8 +1034,9 @@ def get_revision_carry_preview(
 
     Every revision change (``POST /parts/{part_id}/revision``, a new customer revision, a unit change
     log component bump) moves the part's open all-units engineering changes -- ``status = recorded``,
-    whatever revision they were recorded at -- to ``needs_reconfirmation``; their floor "changed --
-    verify" badges come off until engineering answers each one. This returns that set (``entry_ids``,
+    whatever revision they were recorded at -- to ``needs_reconfirmation``; until engineering answers
+    each one, its floor "changed -- verify" badge stays only on jobs released before the change (until
+    verified on one of them) and is not shown on newer work. This returns that set (``entry_ids``,
     ``count``, display ``labels``) using the exact query the change runs, so ask it before the change.
 
     ``token_would_be_refused`` is true when you are an API token and ``count`` is above zero: the
@@ -1091,8 +1092,9 @@ def create_new_revision(
 
     **Open changes go back for re-confirmation.** The change moves every open all-units engineering
     change on the part (``status = recorded``) to ``needs_reconfirmation``, one event and one audit
-    row each, and takes their floor "changed -- verify" badges off until engineering answers each one
-    (``POST /part-change-log/{entry_id}/reconfirm``). ``GET /parts/{part_id}/revision-carry-preview``
+    row each. Until engineering answers each one (``POST /part-change-log/{entry_id}/reconfirm``), its
+    floor "changed -- verify" badge stays only on jobs released before the change, which may still verify
+    it once, and is not shown on newer work. ``GET /parts/{part_id}/revision-carry-preview``
     lists them first. An **API token** may change the revision only when there is nothing to carry:
     otherwise **403** and nothing is written -- ask a person to make the change.
 
@@ -1187,7 +1189,8 @@ def create_customer_revision(
     * every open all-units engineering change on the part moves to ``needs_reconfirmation`` (one
       event each) for ``POST /part-change-log/{entry_id}/reconfirm`` -- the revision door does this
       on every revision change, so ``GET /parts/{part_id}/revision-carry-preview`` lists them first.
-      This-unit-only changes do not carry forward.
+      Their floor badge stays only on jobs released before the change. This-unit-only changes do not
+      carry forward.
 
     **409**: no active BOM to copy, a BOM (deleted ones count) already at that label, or any
     revision-door refusal. **404**: no such live part. **503**: an audit row could not be saved;

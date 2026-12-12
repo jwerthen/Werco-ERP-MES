@@ -1,6 +1,7 @@
 import React from 'react';
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import type { FloorChangeFlag } from '../../types/partChange';
+import { isOldRevisionFlag, oldRevisionFlagNote, oldRevisionJobTag } from '../../utils/partChangeLabels';
 
 /**
  * "Changed — verify" (Unit Change Log PR 5b, D19): an engineering change was recorded on this part,
@@ -12,6 +13,11 @@ import type { FloorChangeFlag } from '../../types/partChange';
  *
  * Shared by the kiosk queue card, the held card, the crew job card and the running-job panel so
  * the floor reads one badge one way.
+ *
+ * PR 13: a flag with `status: 'needs_reconfirmation'` is a change a revision bump carried, shown
+ * only on a job of the OLD revision. It reads "changed — verify (rev A job)": verify this job was
+ * built per the change while engineering re-confirms it for the new revision. A flag with no
+ * `status` (an older API) reads exactly as before.
  */
 
 /** Present, non-empty flags — `null`/absent/`[]` all read as "nothing flagged". */
@@ -19,10 +25,30 @@ export function changeFlags(flags: FloorChangeFlag[] | null | undefined): FloorC
   return Array.isArray(flags) ? flags.filter(flag => flag && flag.entry_id != null) : [];
 }
 
-/** "CL-0001 · Hole moved" — the one line a floor screen shows for a flag. */
+/**
+ * "CL-0001 · Hole moved" — the one line a floor screen shows for a flag; an old-revision flag adds
+ * "(rev A job)".
+ */
 export function changeFlagLine(flag: FloorChangeFlag): string {
   const title = (flag.title || '').trim();
-  return title ? `${flag.label} · ${title}` : flag.label;
+  const line = title ? `${flag.label} · ${title}` : flag.label;
+  return isOldRevisionFlag(flag) ? `${line} (${oldRevisionJobTag(flag.revision)})` : line;
+}
+
+/**
+ * The chip's suffix: " (rev A job)" when EVERY flag is an old-revision flag of one revision, else
+ * "" (a mixed set keeps today's chip; each line in the title / list still says which is which).
+ */
+export function changeChipSuffix(flags: FloorChangeFlag[]): string {
+  if (flags.length === 0 || !flags.every(isOldRevisionFlag)) return '';
+  const revisions = new Set(flags.map(flag => (flag.revision ?? '').trim()));
+  return revisions.size === 1 ? ` (${oldRevisionJobTag(flags[0].revision)})` : ' (old-revision job)';
+}
+
+/** A job card's aria-label tail: "" when nothing is flagged, ", changed, verify (rev A job)" style otherwise. */
+export function changedAriaSuffix(changes: FloorChangeFlag[] | null | undefined): string {
+  const flags = changeFlags(changes);
+  return flags.length > 0 ? `, changed, verify${changeChipSuffix(flags)}` : '';
 }
 
 export function KioskChangedChip({
@@ -49,7 +75,7 @@ export function KioskChangedChip({
       className={`inline-flex items-center gap-1 rounded-[3px] border border-fd-cyan/60 bg-fd-cyan/10 font-mono font-bold uppercase text-fd-cyan ${sizing}`}
     >
       <ExclamationTriangleIcon aria-hidden="true" className={size === 'crew' ? 'h-4 w-4' : 'h-3 w-3'} />
-      Changed{flags.length > 1 ? ` ×${flags.length}` : ''} — verify
+      Changed{flags.length > 1 ? ` ×${flags.length}` : ''} — verify{changeChipSuffix(flags)}
     </span>
   );
 }
@@ -102,8 +128,16 @@ export function KioskChangeList({
                 <div className="text-sm text-fd-ink">
                   <span className="font-mono font-semibold tabular-nums">{flag.label}</span>
                   {flag.title ? <span className="text-fd-body"> · {flag.title}</span> : null}
+                  {isOldRevisionFlag(flag) ? (
+                    <span className="font-mono text-xs text-fd-amber"> ({oldRevisionJobTag(flag.revision)})</span>
+                  ) : null}
                 </div>
                 {detail ? <div className="font-mono text-xs text-fd-mute">{detail}</div> : null}
+                {isOldRevisionFlag(flag) ? (
+                  <div data-testid="kiosk-change-old-revision" className="text-xs text-fd-amber">
+                    {oldRevisionFlagNote(flag.revision)}
+                  </div>
+                ) : null}
               </div>
               {onVerify && (
                 <button

@@ -5,6 +5,9 @@
  * - `implemented` — close a suggestion by naming the engineering change that carried it out.
  * - `verify`      — confirm an engineering change on a real unit: a work order of THIS part, its
  *                   unit #, never by the author or an editor (the server answers 403 either way).
+ *                   PR 13: a `needs_reconfirmation` change may be verified on a job of its OLD
+ *                   revision; the server records the event and leaves the status (engineering
+ *                   still re-confirms), and refuses a new-revision job with a 409 shown verbatim.
  * - `withdraw` / `supersede` — retire an engineering change, with a reason. Nothing is deleted.
  *
  * NON-OPTIMISTIC: every verb carries `expected_version` (409 on a stale read) and may be refused
@@ -127,6 +130,8 @@ export function ChangeActionDialog({ action, entry, onClose, onDone, presetWorkO
   const isDirty = open && (text.trim() !== '' || decision !== '' || workOrderId !== presetId || linkedId !== '');
   const { confirmDiscard, markSaved } = useUnsavedChanges(isDirty);
 
+  /** PR 13: verifying a carried change on an old-revision job — the status does not move. */
+  const awaitingReconfirmation = entry.status === 'needs_reconfirmation';
   const trimmed = text.trim();
   const trimmedUnit = unitNumber.trim();
   let valid = false;
@@ -181,7 +186,11 @@ export function ChangeActionDialog({ action, entry, onClose, onDone, presetWorkO
     try {
       const saved = await run();
       markSaved();
-      showToast('success', `${SUCCESS[action]} — ${saved.label}`);
+      const message =
+        action === 'verify' && awaitingReconfirmation
+          ? 'Verified on this job; re-confirmation still pending'
+          : SUCCESS[action];
+      showToast('success', `${message} — ${saved.label}`);
       onDone(saved);
     } catch (err: any) {
       showToast('error', toDisplayString(err?.response?.data?.detail) || 'The change log could not be updated.');
@@ -236,6 +245,16 @@ export function ChangeActionDialog({ action, entry, onClose, onDone, presetWorkO
               {PART_CHANGE_SCOPE_LABELS[entry.scope]}
               {entry.scope === 'this_unit_only' && entry.unit_number ? ` (unit ${entry.unit_number})` : ''}.
             </p>
+            {awaitingReconfirmation && (
+              <p
+                data-testid="verify-old-revision-help"
+                className="border border-fd-amber/30 bg-fd-amber/10 px-3 py-2 text-xs text-fd-amber"
+              >
+                This change is waiting for engineering to re-confirm it for the new revision. Verify it on a job built
+                at Rev {entry.part_revision}, released before the revision change. The change stays &ldquo;needs
+                re-confirmation&rdquo;; one verification clears the badge on every old-revision job.
+              </p>
+            )}
             <FormField
               label="Work order"
               required

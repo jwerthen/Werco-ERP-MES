@@ -149,7 +149,7 @@ describe('PartRevisionDialog', () => {
     expect(screen.queryByTestId('revision-carry-disclosure')).not.toBeInTheDocument();
   });
 
-  it('PR 11: discloses the preview count and the badge loss before the click', async () => {
+  it('PR 11 + 13: discloses the preview count and the old-revision badge before the click', async () => {
     mockApi.getRevisionCarryPreview.mockResolvedValue({
       part_id: 9,
       part_number: 'UNIT-100-A',
@@ -165,7 +165,11 @@ describe('PartRevisionDialog', () => {
     expect(line).toHaveTextContent(
       '1 open engineering change for all units on UNIT-100-A (CL-0041) will move to \u201cneeds re-confirmation\u201d at Rev C.'
     );
-    expect(line).toHaveTextContent('Work orders already running on the old revision lose their');
+    expect(line).toHaveTextContent(
+      'Work orders already running on the old revision keep a \u201cchanged — verify (old-revision job)\u201d badge until the ' +
+        'change is verified on one of them; answering Still needed puts the badge back on every running job.'
+    );
+    expect(line).not.toHaveTextContent('lose their');
     expect(mockApi.bumpPartRevision).not.toHaveBeenCalled();
   });
 

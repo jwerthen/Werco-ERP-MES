@@ -170,3 +170,44 @@ describe('ReconfirmChecklist: decisions are server-gated', () => {
     expect(onOpenEntry).toHaveBeenCalledWith(11);
   });
 });
+
+describe('ReconfirmChecklist: PR 13 old-revision disclosures (owner Q5/Q6, option C)', () => {
+  it('each row says how many old-revision jobs the change was verified on since the bump', async () => {
+    mockApi.getPartChangeLog.mockResolvedValue(
+      list([entry(11, { old_revision_verifications: 1 }), entry(12, { old_revision_verifications: 0 }), entry(13)])
+    );
+    renderChecklist(ENGINEER, 3);
+    await openReview(3);
+    expect(screen.getByTestId('reconfirm-old-jobs-11')).toHaveTextContent(
+      'Verified on 1 rev 0 job since the revision change.'
+    );
+    expect(screen.getByTestId('reconfirm-old-jobs-12')).toHaveTextContent(
+      'Not yet verified on a rev 0 job since the revision change.'
+    );
+    // An older API sends no count: the line is left out, never guessed.
+    expect(screen.queryByTestId('reconfirm-old-jobs-13')).not.toBeInTheDocument();
+  });
+
+  it('Still needed discloses that the badge comes back on every running job', async () => {
+    mockApi.getPartChangeLog.mockResolvedValue(list([entry(11, { old_revision_verifications: 2 }), entry(12)]));
+    renderChecklist();
+    const rows = await openReview(2);
+    fireEvent.click(within(within(rows).getByTestId('reconfirm-row-11')).getByRole('button', { name: 'Still needed' }));
+    const reasonDialog = await screen.findByRole('dialog', { name: /Still needed: CL-0011/ });
+    expect(reasonDialog).toHaveTextContent('Verified on 2 rev 0 jobs since the revision change.');
+    expect(reasonDialog).toHaveTextContent(
+      'Answering still needed puts a “changed — verify” badge back on every running job of this part.'
+    );
+  });
+
+  it('Obsolete discloses that the badge comes off old-revision jobs', async () => {
+    renderChecklist();
+    const rows = await openReview(2);
+    fireEvent.click(within(within(rows).getByTestId('reconfirm-row-12')).getByRole('button', { name: 'Obsolete' }));
+    const reasonDialog = await screen.findByRole('dialog', { name: /Obsolete: CL-0012/ });
+    expect(reasonDialog).toHaveTextContent('Withdraws this change; it no longer applies at the new revision.');
+    expect(reasonDialog).toHaveTextContent(
+      'Obsolete also removes the “changed — verify” badge from any rev 0 job still running.'
+    );
+  });
+});

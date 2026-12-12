@@ -860,6 +860,18 @@ class TestMcpCatalog:
         assert "revision-carry-preview" in tool.description
         assert "403" in tool.description
 
+    def test_the_disclosures_say_old_revision_jobs_keep_their_badge(self):
+        """PR 13: the carry no longer takes the floor badge off in-flight jobs -- it narrows it to jobs
+        released before the change. Neither route's description may still promise the old behavior."""
+        paths = app.openapi()["paths"]
+        for path, method in (
+            (f"{API}/parts/{{part_id}}/revision", "post"),
+            (f"{API}/parts/{{part_id}}/revision-carry-preview", "get"),
+        ):
+            text = " ".join(paths[path][method]["description"].split())
+            assert "badges off" not in text and "badges come off" not in text, path
+            assert "released before the change" in text, path
+
 
 # --------------------------------------------------------------------------- Q10: the 100-hop walk keeps its cycle guard
 

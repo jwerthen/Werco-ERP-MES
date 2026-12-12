@@ -1244,6 +1244,61 @@ class TestEngineeringChangeFlags:
         assert by_number.json()["engineering_changes"] is None
         assert not contains_canary(by_number.content)
 
+    def test_a_needs_reconfirmation_change_on_an_old_revision_job_is_withheld_too(
+        self, client: TestClient, db_session: Session, world: World, viewer: User, ai_token
+    ):
+        """PR 13: a carried change flags an old-revision job and the flag gains ``status`` / ``revision``.
+        Still never computed for an AI-external token (by id and by number)."""
+        from app.models.part_change import KIND_ENGINEERING_CHANGE, PartChangeEntry, PartChangeEvent
+
+        entry = PartChangeEntry(
+            company_id=world.company_id,
+            part_id=world.itar_part.id,
+            part_revision="A",
+            kind=KIND_ENGINEERING_CHANGE,
+            status="needs_reconfirmation",
+            title=f"{CANARY} carried assembly change title",
+            description=f"{CANARY} carried assembly change description",
+            component_part_id=world.clear_part.id,
+            find_number="7-2",
+            scope="all_units",
+            legacy_initials="xyz",
+            occurred_on=date(2026, 12, 10),
+            source="app",
+        )
+        db_session.add(entry)
+        db_session.flush()
+        db_session.add(
+            PartChangeEvent(
+                company_id=world.company_id,
+                entry_id=entry.id,
+                kind="status_changed",
+                from_status="recorded",
+                to_status="needs_reconfirmation",
+                legacy_initials="xyz",
+                changes={"new_part_revision": "B"},
+                created_at=datetime.utcnow() + timedelta(hours=1),
+            )
+        )
+        db_session.commit()
+
+        person = client.get(f"{API}/work-orders/{world.clear_wo.id}", headers=user_headers(viewer))
+        assert person.status_code == 200
+        flags = person.json()["engineering_changes"]
+        assert [(flag["entry_id"], flag["status"], flag["revision"]) for flag in flags] == [
+            (entry.id, "needs_reconfirmation", "A")
+        ], "vacuous: the carried change does not flag the old-revision job"
+
+        _id, token = ai_token
+        for url in (
+            f"{API}/work-orders/{world.clear_wo.id}",
+            f"{API}/work-orders/by-number/{world.clear_wo.work_order_number}",
+        ):
+            redacted = client.get(url, headers=bearer(token))
+            assert redacted.status_code == 200
+            assert redacted.json()["engineering_changes"] is None
+            assert not contains_canary(redacted.content)
+
 
 class TestProductionCalendar:
     """The plugin reads the production calendar (P1.2) to bucket its own figures by the shop's

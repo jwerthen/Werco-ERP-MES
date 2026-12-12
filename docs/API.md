@@ -6107,11 +6107,13 @@ environment variable or deployment configuration change is needed.
 >   Known limit: the lock covers existing rows only, so an entry recorded at the same moment and
 >   committed after the bump stays `recorded` at the old label. Nothing is changed wrongly, and the
 >   next revision change carries it (the selector has no label filter).
-> - **Floor consequence:** `needs_reconfirmation` does not flag, so the floor "changed — verify"
->   badge comes off every open work order those entries flagged — jobs still running on the old
->   revision included — and those jobs cannot verify the change until engineering answers it with
->   [`POST /part-change-log/{entry_id}/reconfirm`](#part-change-log) (floor rule unchanged, owner
->   default Q7). No notification is sent (Q8); the part's re-confirmation banner and checklist count it.
+> - **Floor consequence (since PR 13):** a `needs_reconfirmation` entry keeps its floor "changed —
+>   verify" badge only on **old-revision** jobs — released (or, with no release record, created)
+>   before the carry, never a draft — and only until it is verified on one of them; jobs released
+>   after the bump lose it, and verify refuses them **409** until engineering answers the change with
+>   [`POST /part-change-log/{entry_id}/reconfirm`](#part-change-log). See
+>   [Changed — verify → Old-revision jobs](#part-change-floor-badge-old-revision). No notification is
+>   sent on the carry (Q8); the part's re-confirmation banner and checklist count it.
 > - **API tokens (owner decision Q2 (B), 2026-12-11).** A full API token may still change a revision
 >   when the part has **nothing** to carry, exactly as before. When it has anything to carry the bump
 >   is refused **403** before anything is written: *"This part has open all-units engineering changes
@@ -6136,8 +6138,10 @@ environment variable or deployment configuration change is needed.
 >
 > **In the app**, New revision, New customer revision and the Record change component bump each show,
 > before the click, *"N open engineering changes for all units on {part} (CL-…) will move to 'needs
-> re-confirmation' at Rev X. Work orders already running on the old revision lose their 'changed —
-> verify' badge until engineering answers each one."* (nothing when the count is 0; a fallback
+> re-confirmation' at Rev X. Work orders already running on the old revision keep a 'changed — verify
+> (old-revision job)' badge until the change is verified on one of them; answering Still needed puts the
+> badge back on every running job."* (since PR 13; the disclosure names no revision, because each change
+> keeps the revision it was recorded at and the floor chip shows that one; nothing when the count is 0; a fallback
 > sentence when the preview fails, which never blocks the bump). After the save, the toast is a
 > **warning** when the server reports carried ids, pointing at Re-confirm changes on the Change Log
 > tab; the count in the toast is the server's, never the preview's.
@@ -6256,7 +6260,7 @@ environment variable or deployment configuration change is needed.
 > | PATCH | `/part-change-log/{entry_id}` | Edit text / links while `recorded` or `open`. Only fields sent change; `null` clears a link; an unchanged submit writes nothing. Needs `expected_version` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/respond` | Respond to a floor suggestion, optionally deciding it. Body `{expected_version, response_text, decision?}` (`under_review` / `approved` / `rejected`) | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/implemented` | Close a floor suggestion as implemented. Body `{expected_version, implemented_by_entry_id, note?}` — an engineering change on the **same part** that is not withdrawn or superseded | Admin / Manager or Engineering grant |
-> | POST | `/part-change-log/{entry_id}/verify` | Mark an engineering change production-verified on a unit. Body `{expected_version, work_order_id, unit_number?, note?}` | Supervisor / Quality / Admin / Manager, never the author or an editor, never a badge-only session (below) |
+> | POST | `/part-change-log/{entry_id}/verify` | Mark an engineering change production-verified on a unit. Body `{expected_version, work_order_id, unit_number?, note?}`. A `recorded` change moves to `verified`; a `needs_reconfirmation` change is accepted on an **old-revision** job only and stays `needs_reconfirmation` (PR 13, [below](#part-change-verify-old-revision)) | Supervisor / Quality / Admin / Manager, never the author or an editor, never a badge-only session (below) |
 > | POST | `/part-change-log/{entry_id}/withdraw` | Withdraw an engineering change. Body `{expected_version, reason}` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/supersede` | Mark an engineering change superseded. Body `{expected_version, reason, superseded_by_entry_id?}` (an engineering change on the same part, not withdrawn or superseded, and not one this entry already supersedes — **409**) | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/reconfirm` | **PR 7b.** Answer an engineering change a revision change sent back for re-confirmation (`needs_reconfirmation` only, else **409**; since PR 11 every revision change does this, not only a new customer revision). Body `{expected_version, decision, reason}`. `decision: "still_needed"` records a **new** `recorded` engineering change at the part's current revision (same title, description, find number, component — its revision read now — drawing and ECO; `bom_item_id` re-pointed to the one line with the same find number on the BOM at that revision, else null). The new record's links are **re-validated**, never copied blind: a component that is no longer a live part, a drawing the caller can no longer open, or an ECO no longer in the company is **dropped** from the new entry (the old entry keeps citing it) and named in `dropped_links` on its `recorded` event and its `CREATE` audit row. It then marks this entry `superseded` with `superseded_by_entry_id` naming the new one, so the old revision's record is never rewritten (**409** *"…Move the part to a new revision first."* while the part is still at the entry's revision — compared trimmed and case-folded since PR 11, so an entry at `" 0 "` on a part at `0` is refused; **404** for a deleted part). `decision: "obsolete"` withdraws this entry. Either way this entry gets one `reconfirmed` event; returns this entry | Admin / Manager or Engineering grant, never a badge-only session |
@@ -6357,8 +6361,63 @@ environment variable or deployment configuration change is needed.
 > nest; `[]` without one), and the Verify dialog's picker offers the part's work orders, the
 > component's, and those, so every work order the rule accepts can be picked in the app. The nest is
 > resolved without a deleted-row filter (a historical read); after a nest-package re-import deletes
-> the nest, `laser_nest_id` is null and the entry can no longer be verified through it. Only a `recorded` change can be verified (**409**). A legacy entry
-> with no author id is verifiable, and its audit row carries `extra_data.author_unknown: true`.
+> the nest, `laser_nest_id` is null and the entry can no longer be verified through it. Only a
+> `recorded` or `needs_reconfirmation` change can be verified (**409** otherwise; the second case is
+> below). A legacy entry with no author id is verifiable, and its audit row carries
+> `extra_data.author_unknown: true`.
+>
+> <a id="part-change-verify-old-revision"></a>
+> **Verifying a change on an old-revision job (Unit Change Log PR 13; no migration; owner decisions
+> 2026-12-12).** A revision change sends open all-units changes to `needs_reconfirmation`
+> ([below](#revision-carry-forward)), but jobs released onto the old drawing are still being built,
+> and the change applies to them as it did. So verify accepts a `needs_reconfirmation` change on an
+> **old-revision** work order, after every check above (role, independence incl. the carried-copy
+> rule, live and released work order, the link rules, finished-before, unit):
+>
+> - **Old-revision** (owner Q1, `services/part_change_era.py`, the same rule as the floor badge): the
+>   work order's `released_at` is earlier than the `created_at` of the entry's `status_changed` event
+>   from `recorded` to `needs_reconfirmation` (the carry event, never the `part_revisions` row). A
+>   non-draft work order with no `released_at` uses its `created_at`. A `draft` is never old-revision
+>   (and is already **409** above); since release re-stamps `released_at`, a job sent back to draft and
+>   re-released after the bump counts as new work. A component's own job is timed against the
+>   revision change of the part whose log holds the entry (the assembly). Otherwise **409** *"Work
+>   order {WO} was released after this part moved past rev {A}; engineering must re-confirm CL-n before
+>   it can be verified on new work."* (`rev {A}` is the entry's `part_revision`; "its recorded
+>   revision" when blank). An entry with no carry event fails closed with the same **409**.
+> - **Once per revision change** (owner Q4): the first old-job verification counts for every old
+>   job. A second is **409** *"CL-n has already been verified on a job built at rev {A} since the
+>   revision change."* It is read after the entry lock, so two concurrent verifies serialize.
+> - **What it writes (owner Q3):** it does **not** close the re-confirmation. One `verified` event
+>   with `from_status` and `to_status` both `needs_reconfirmation`, the work order and unit, the note
+>   as its body, and `changes` `{part_revision, carry_event_id, old_revision_job: true}`; one
+>   **required** audit row (action `UPDATE`, `old_values` and `new_values` both `{status:
+>   "needs_reconfirmation"}`, `extra_data` `{awaiting_reconfirmation: true, verified_work_order_id,
+>   verified_unit_number, author_unknown}`; **503** and nothing saved when it cannot be written); and
+>   the `change_log.verified` notification with `status: "needs_reconfirmation"`. **The entry row is
+>   not written at all**: status, `verified_by` / `verified_at` / `verified_work_order_id` /
+>   `verified_unit_number` (all still null) and `version` are unchanged, so an open Reconfirm dialog
+>   is not made stale. The response is the unchanged entry. Engineering still answers the change
+>   against the new drawing with `/reconfirm`.
+> - **Separation of duties and credentials are unchanged**: the author, editors and (on a carried
+>   copy) the source's writers are **403** exactly as for a `recorded` change; whoever made the
+>   revision change is not excluded; API tokens, badge-only sessions and the crew station are refused
+>   as above. Not closed by this rule (owner Q13, unchanged): a `still_needed` replacement that is not
+>   a carried copy carries its ancestor's title and description, but the ancestor's writers are not
+>   excluded from verifying it.
+> - **Reading it.** The entry's history shows the event (the part history titles it *"Engineering
+>   change verified on a rev A job (re-confirmation pending)"*). The lists (`GET /parts/{part_id}/change-log`,
+>   `GET /part-change-log`) carry `old_revision_verifications` on each row: the number of such
+>   events since the revision change, `0` when none; `null` on every other read (detail, write
+>   responses, the unverified read). It is filled by one grouped count per page. The sheet export
+>   is unchanged: the row reads `needs_reconfirmation` with blank verified cells.
+>
+> **In the app**, the Verify dialog and the entry detail offer Verify on a `needs_reconfirmation`
+> change ("Verify on a rev A job"), say the change stays open, and show a refusal verbatim. The
+> Re-confirm checklist shows each change's `old_revision_verifications` ("Verified on N rev A
+> job(s) since the revision change") and says what each answer does to the floor: Still needed
+> records a `recorded` replacement that puts the badge back on **every** running job of the part,
+> including one that verified the ancestor; Obsolete withdraws it and removes the badge from the
+> old-revision jobs still running (owner Q5/Q6, option C).
 > **On a carried copy (PR 10b, owner Q12)** the source's author and anyone with a `recorded` or
 > `edited` event on the **source** are refused **403** too (*"You wrote the change this copy was
 > carried from; someone who did not write it must verify it."*): the copy's words are theirs. The
@@ -6719,8 +6778,21 @@ environment variable or deployment configuration change is needed.
 > space-insensitive comparison). A work order that finished before the change was recorded is never
 > flagged (verify refuses it, **422**). `verified`, `withdrawn` and `superseded` clear the badge, and
 > the **first** verification clears it for every later unit too (owner decision Q8: verification is
-> one state on the entry, not a per-unit record). `needs_reconfirmation` does not flag. A floor
-> suggestion never flags, and neither does a drawing upload with no change entry (owner decision Q7).
+> one state on the entry, not a per-unit record). A `needs_reconfirmation` entry flags old-revision
+> jobs only (below). A floor suggestion never flags, and neither does a drawing upload with no
+> change entry (owner decision Q7).
+>
+> <a id="part-change-floor-badge-old-revision"></a>
+> **Old-revision jobs (Unit Change Log PR 13; owner decisions 2026-12-12).** An entry a revision
+> change sent to `needs_reconfirmation` flags a job only when the job is **old-revision** (released
+> before the carry event, or created before it when it has no release record; a draft never) and the
+> entry has not yet been verified on any old-revision job since the carry; the link, scope and
+> finished-before rules above still apply. The first old-job verification clears it on every job
+> (owner Q4). New-revision jobs show nothing (owner Q12): the change is engineering's to answer.
+> `recorded` stays revision-blind. The rule is `services/part_change_era.py`, the one the verify verb
+> reads ([Verifying a change on an old-revision job](#part-change-verify-old-revision)); the floor
+> view evaluates it with two correlated, tenant-scoped subqueries over `part_change_events` inside
+> its same one SELECT. An entry with no carry event flags nothing.
 >
 > The rule matches the verify verb's own "does this job carry the change" test, so a badge never
 > shows on a job where verify would refuse it. That makes it deliberately narrower than "the work
@@ -6730,10 +6802,13 @@ environment variable or deployment configuration change is needed.
 > nest change).
 >
 > **The floor flag.** `{entry_id, part_id, label, title, scope, target, version, find_number,
-> component_part_number, recorded_on}` — `part_id` is the part whose log holds the entry (the parent
+> component_part_number, recorded_on, status, revision}` — `part_id` is the part whose log holds the entry (the parent
 > assembly for a component change; the work-order page links the entry there), `target` is `drawing` or `nest` (the viewer tab it belongs
-> on), `version` is the entry's version for the verify call, and `recorded_on` is the entry's
-> `occurred_on` date. **Never the description** (owner decision Q4): the work-center queue is read by a
+> on), `version` is the entry's version for the verify call, `recorded_on` is the entry's
+> `occurred_on` date, `status` is `recorded` or `needs_reconfirmation` (PR 13; the floor words an
+> old-revision flag "changed — verify (rev A job)"), and `revision` is the entry's `part_revision`
+> (may be null on a legacy row). Both new fields are on the work-order detail schema too
+> (`PartChangeFloorFlag`); a client that finds no `status` treats the flag as `recorded`. **Never the description** (owner decision Q4): the work-center queue is read by a
 > crew-station token, and the title is the one short line written to say what changed. It rides:
 >
 > | Read | Field |

@@ -1481,6 +1481,21 @@ poll — and the **first** verification clears it for every later unit too (owne
 change recorded as `this_unit_only` flags only its own unit. A drawing uploaded with no change entry
 does not flag the floor (owner decision Q7).
 
+**Old-revision jobs (Unit Change Log PR 13).** When the part moves to a new revision, its open
+changes go back to engineering for re-confirmation (status `needs_reconfirmation`). A job released
+before that revision change is still being built to the old drawing, so it keeps the chip, worded
+**CHANGED — VERIFY (REV A JOB)** (the revision the change was recorded at; "old-revision job" when
+there is none, or when the job's flags are from different revisions). A job with a mix of ordinary
+and old-revision changes keeps the plain chip, and the list marks which is which. The running-job
+panel adds under each such change: *"Recorded at rev A. Engineering is re-confirming it for the new
+revision; verify this job was built per the change."* Jobs released after the revision change show
+nothing for it. Verify works as above on the single-operator kiosk (same people, same PIN rule);
+the crew station is still read-only. Verifying it on one old-revision job clears the chip on every
+old-revision job, but it does **not** close the change: engineering still answers it, and answering
+"still needed" brings the plain chip back on every running job of the part. The flag's `status`
+and `revision` fields drive this; an older API that sends no `status` gets today's wording. See
+[docs/API.md](API.md) → Parts → "Old-revision jobs".
+
 ## Process steps (Process Sheets capture)
 
 Operations whose routing carried a released process sheet get an immutable step snapshot at

@@ -506,9 +506,11 @@ def list_work_order_unverified_changes(
 ):
     """The unverified engineering changes that flag one work order -- the office "changed -- verify" chip.
 
-    A change flags the job when it is recorded and not yet verified, withdrawn or superseded, and is
-    about what the job builds: its part (whole unit), a component of it, the component when the job
-    builds that component, or a laser nest on one of its operations; a ``this_unit_only`` change only on
+    A change flags the job when it is recorded and not yet verified, withdrawn or superseded, or when
+    it is ``needs_reconfirmation`` (the part moved to a new revision since) and this job was released
+    -- or, with no release record, created -- before that revision change and the change has not yet
+    been verified on such a job (a draft is never such a job); and it is about what the job
+    builds: its part (whole unit), a component of it, the component when the job builds that component, or a laser nest on one of its operations; a ``this_unit_only`` change only on
     its own unit; never a job that finished before the change was recorded. The same rules put the
     badge on the kiosk. ``can_verify`` says whether the caller's role may verify here; the verify verb
     (``POST /part-change-log/{entry_id}/verify``) still applies its own checks. Pure read. 404 for a
@@ -638,6 +640,13 @@ def verify_change_log_entry(
     this part, for the change's component, or the laser work order carrying the change's nest; one
     that finished before the change was recorded is refused (422). A given ``unit_number`` must equal
     its unit, and a ``this_unit_only`` change must be verified on its own unit (422).
+
+    A ``recorded`` change becomes ``verified``. A ``needs_reconfirmation`` change (its part moved to a
+    new revision since) is verifiable only on a job released -- or, with no release record, created --
+    before that revision change (409 otherwise, naming the work order and revision), and only once
+    since then (409 on a second); that verification appends a ``verified`` event and an audit row but
+    leaves the entry's status, verified fields and ``version`` unchanged -- engineering still
+    re-confirms it for the new revision.
     """
     return _write(
         db,
@@ -711,6 +720,12 @@ def reconfirm_change_log_entry(
       its BOM line link re-pointed by find number to the new revision's BOM) and this entry becomes
       ``superseded`` by it, so the record at the old revision is never rewritten;
     * ``obsolete`` -- this entry is ``withdrawn``.
+
+    Until it is answered, the change still flags -- and may be verified on -- jobs released before the
+    revision change (once verified on one, on none). ``still_needed`` puts a "changed -- verify" flag
+    back on every running job of the part (the new entry is ``recorded``), including old-revision jobs
+    that had verified this one; ``obsolete`` removes it from every job. The change-log list read carries
+    ``old_revision_verifications`` so the caller can say how many old-revision jobs verified it.
 
     Returns this entry; for ``still_needed`` its ``superseded_by_entry_id`` names the new one.
     """
