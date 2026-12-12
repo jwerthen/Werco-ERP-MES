@@ -221,8 +221,9 @@ API_TOKEN_BOM_REVISION = (
 )
 
 # A part revision bump sends the part's open all-units engineering changes back for re-confirmation
-# (unit change log PR 11): it changes the status of records people wrote and takes their floor
-# "changed -- verify" badges off in-flight jobs. Owner decision Q2 (B), 2026-12-11: a full API token
+# (unit change log PR 11): it changes the status of records people wrote and narrows their floor
+# "changed -- verify" badges to jobs released before the bump (PR 13). Owner decision Q2 (B),
+# 2026-12-11: a full API token
 # may still change a part's revision (``POST /parts/{part_id}/revision``, the MCP tool
 # ``create_new_revision``; owner decision 2026-12-10) when the part has nothing to carry, but a bump
 # that WOULD carry is refused 403 with this text before anything is written. The check lives in the

@@ -28,7 +28,10 @@ Gates (owner decisions 2026-12-10)
   out (:data:`VERIFY_ROLES`) and is NOT ``require_role``, which would wave a superuser flag or the
   Platform Admin role through; neither verifies here unless their role is on the list. Never the
   entry's author, and never anyone who wrote a ``recorded`` or ``edited`` event on it (403). A
-  legacy entry with no author id is verifiable; the audit row carries ``author_unknown``.
+  legacy entry with no author id is verifiable; the audit row carries ``author_unknown``. A
+  ``needs_reconfirmation`` change is verifiable only on a job built at its old revision
+  (``part_change_era``, PR 13); that verification appends an event and an audit row and never
+  writes the entry row.
 * A badge-only kiosk session (``user._auth_methods == ["badge"]``: a badge / employee-ID sign-in
   with no PIN) may raise a floor suggestion and nothing else: every other verb answers 403
   :data:`BADGE_ONLY_DETAIL` (:func:`assert_not_badge_only`). Badge + PIN and password sessions pass.
@@ -179,6 +182,12 @@ from app.services.document_access import visible_document_ids, visible_document_
 from app.services.engineering_access import can_engineer
 from app.services.laser_nest_parts_read_service import change_entry_nest_links
 from app.services.laser_nest_service import active_laser_nest
+from app.services.part_change_era import (
+    entry_era,
+    is_old_revision_work_order,
+    naive_utc,
+    revision_phrase,
+)
 from app.services.part_change_lineage import (  # noqa: F401 -- source_writer_ids is re-exported
     RECONFIRM_DECISION_STILL_NEEDED,
     carried_source_writer_ids,
@@ -1912,10 +1921,40 @@ def mark_implemented(
     return entry
 
 
+VERIFIABLE_STATUSES = frozenset({STATUS_RECORDED, STATUS_NEEDS_RECONFIRMATION})
+
+
+def new_revision_work_detail(entry: PartChangeEntry, work_order: WorkOrder) -> str:
+    """409: a ``needs_reconfirmation`` change verified on a job that is not old-revision work."""
+    label = entry_label(entry.id)
+    return (
+        f"Work order {work_order.work_order_number} was released after this part moved past "
+        f"{revision_phrase(entry.part_revision)}; engineering must re-confirm {label} before it can be "
+        "verified on new work."
+    )
+
+
+def already_verified_since_detail(entry: PartChangeEntry) -> str:
+    """409: a ``needs_reconfirmation`` change already verified on an old-revision job."""
+    return (
+        f"{entry_label(entry.id)} has already been verified on a job built at "
+        f"{revision_phrase(entry.part_revision)} since the revision change."
+    )
+
+
 def verify(
     db: Session, entry_id: int, payload: PartChangeVerifyRequest, user: Any, *, company_id: int, audit: AuditService
 ) -> PartChangeEntry:
-    """Record that a change was seen on a unit built on a work order for this part, its component or its nest (D4)."""
+    """Record that a change was seen on a unit built on a work order for this part, its component or its nest (D4).
+
+    A ``recorded`` change moves to ``verified`` (with its ``verified_*`` snapshot). A
+    ``needs_reconfirmation`` change (the part moved to a new revision since, unit change log PR 13) is
+    verifiable only on an OLD-revision job (``part_change_era``) and only once since the revision
+    change; that verification is evidence the old-revision unit was built per the change, not
+    engineering's answer for the new drawing, so it appends a ``verified`` event (from and to
+    ``needs_reconfirmation``) and a required audit row and never writes the entry row: status,
+    ``verified_*`` and ``version`` all stay as they were (owner Q3, 2026-12-12).
+    """
     assert_person_writer(user)
     assert_not_badge_only(user)
     if not can_verify(user):
@@ -1923,7 +1962,7 @@ def verify(
     entry = _lock_entry_or_404(db, company_id, entry_id)
     _expect_version(entry, payload.expected_version)
     _require_kind(entry, KIND_ENGINEERING_CHANGE, "verified")
-    _require_status(entry, {STATUS_RECORDED}, "verified")
+    _require_status(entry, VERIFIABLE_STATUSES, "verified")
 
     # Independence: never the author, never anyone who wrote or edited the entry.
     if entry.author_id is not None and entry.author_id == user.id:
@@ -1953,7 +1992,7 @@ def verify(
         raise HTTPException(
             status_code=422, detail=f"Work order {work_order.work_order_number} is not for this change's part."
         )
-    if work_order.actual_end is not None and work_order.actual_end < entry.created_at:
+    if work_order.actual_end is not None and naive_utc(work_order.actual_end) < naive_utc(entry.created_at):
         raise HTTPException(status_code=422, detail=FINISHED_BEFORE_DETAIL)
     wo_unit = _clean(work_order.unit_number)
     unit = _clean(payload.unit_number)
@@ -1966,6 +2005,8 @@ def verify(
         raise HTTPException(
             status_code=422, detail=f"This change applies only to unit {entry.unit_number}; verify it on that unit."
         )
+    if entry.status == STATUS_NEEDS_RECONFIRMATION:
+        return _verify_on_old_revision_job(db, entry, payload, user, work_order, unit, company_id, audit)
 
     now = datetime.utcnow()
     previous = entry.status
@@ -2009,6 +2050,78 @@ def verify(
         old_values={"status": previous},
         new_values={"status": STATUS_VERIFIED, "verified_work_order_id": work_order.id, "verified_unit_number": unit},
         extra={"author_unknown": entry.author_id is None},
+    )
+    return entry
+
+
+def _verify_on_old_revision_job(
+    db: Session,
+    entry: PartChangeEntry,
+    payload: PartChangeVerifyRequest,
+    user: Any,
+    work_order: WorkOrder,
+    unit: Optional[str],
+    company_id: int,
+    audit: AuditService,
+) -> PartChangeEntry:
+    """:func:`verify`'s ``needs_reconfirmation`` branch (unit change log PR 13). The caller holds the entry
+    lock and has run every shared check (credentials, independence, the work order's link and unit).
+
+    The era is read AFTER that lock, so a second concurrent old-job verify (which the unmoved ``version``
+    cannot catch) waits and then sees the first one's event. NO attribute of the entry is assigned --
+    not even ``_touch`` -- so the mapper issues no UPDATE and ``version_id_col`` does not move: an open
+    Reconfirm dialog is not made stale by a floor verify.
+    """
+    era = entry_era(db, company_id, entry.id)
+    if era.carry_at is None or not is_old_revision_work_order(work_order, era.carry_at):
+        raise HTTPException(status_code=409, detail=new_revision_work_detail(entry, work_order))
+    if era.verified_since:
+        raise HTTPException(status_code=409, detail=already_verified_since_detail(entry))
+
+    now = datetime.utcnow()
+    event = _record_event(
+        db,
+        entry,
+        user,
+        kind=EVENT_VERIFIED,
+        from_status=STATUS_NEEDS_RECONFIRMATION,
+        to_status=STATUS_NEEDS_RECONFIRMATION,
+        body=_clean(payload.note),
+        work_order_id=work_order.id,
+        unit_number=unit,
+        changes={
+            "part_revision": entry.part_revision,
+            "carry_event_id": era.carry_event_id,
+            "old_revision_job": True,
+        },
+        now=now,
+    )
+    notifications.emit_change_event(
+        db,
+        event_type=notifications.VERIFIED_EVENT_TYPE,
+        entry=entry,
+        event=event,
+        actor=user,
+        work_order_id=work_order.id,
+        status=STATUS_NEEDS_RECONFIRMATION,
+    )
+    _audit(
+        audit,
+        entry,
+        event,
+        action="UPDATE",
+        description=(
+            f"Verified change {entry_label(entry.id)} on {revision_phrase(entry.part_revision)} work order "
+            f"{work_order.work_order_number}" + (f" unit {unit}" if unit else "") + " (re-confirmation pending)"
+        ),
+        old_values={"status": STATUS_NEEDS_RECONFIRMATION},
+        new_values={"status": STATUS_NEEDS_RECONFIRMATION},
+        extra={
+            "awaiting_reconfirmation": True,
+            "verified_work_order_id": work_order.id,
+            "verified_unit_number": unit,
+            "author_unknown": entry.author_id is None,
+        },
     )
     return entry
 
@@ -2492,6 +2605,7 @@ def _serialize(
     entries: Sequence[PartChangeEntry],
     *,
     members: Optional[Set[int]] = None,
+    old_revision_verifications: Optional[Dict[int, int]] = None,
 ) -> List[PartChangeEntryResponse]:
     """Response rows for ``entries`` with display names resolved in a handful of batched, tenant-scoped reads.
 
@@ -2500,6 +2614,9 @@ def _serialize(
 
     ``members`` (a same-as read, PR 10a) labels each row with the member it came from: the component
     when it is a member, else the part. Without it both labels stay null.
+
+    ``old_revision_verifications`` (the list read, PR 13: :func:`old_revision_verification_counts`)
+    fills each row's count, 0 when absent from the map; without it the field stays null.
     """
     part_ids = {e.part_id for e in entries} | {e.component_part_id for e in entries if e.component_part_id}
     part_numbers = (
@@ -2611,9 +2728,36 @@ def _serialize(
                 carried_from_label=(
                     entry_label(entry.carried_from_entry_id) if entry.carried_from_entry_id is not None else None
                 ),
+                old_revision_verifications=(
+                    old_revision_verifications.get(entry.id, 0) if old_revision_verifications is not None else None
+                ),
             )
         )
     return rows
+
+
+def old_revision_verification_counts(db: Session, company_id: int, entry_ids: Iterable[int]) -> Dict[int, int]:
+    """``{entry_id: n}``: how many times each entry was verified on an old-revision job since its revision
+    change (``verified`` events from ``needs_reconfirmation``, a shape only :func:`verify` writes).
+
+    ONE grouped, tenant-scoped COUNT over the given ids; no query for an empty page. Entries never so
+    verified are absent from the map. Feeds the Reconfirm checklist's disclosure (PR 13).
+    """
+    wanted = sorted({entry_id for entry_id in entry_ids if entry_id is not None})
+    if not wanted:
+        return {}
+    rows = (
+        tenant_query(db, PartChangeEvent, company_id)
+        .filter(
+            PartChangeEvent.entry_id.in_(wanted),
+            PartChangeEvent.kind == EVENT_VERIFIED,
+            PartChangeEvent.from_status == STATUS_NEEDS_RECONFIRMATION,
+        )
+        .with_entities(PartChangeEvent.entry_id, func.count(PartChangeEvent.id))
+        .group_by(PartChangeEvent.entry_id)
+        .all()
+    )
+    return {entry_id: int(count) for entry_id, count in rows}
 
 
 def _member_of(entry: PartChangeEntry, members: Optional[Set[int]]) -> Optional[int]:
@@ -2831,7 +2975,8 @@ def list_entries(
     same-as group, from ``part_same_as_service.member_part_ids``) widens both halves to every member
     and labels each row with its member. On the OR, ``revision`` reads ``part_revision`` for a row
     recorded on a member and ``component_revision`` for a row that names a member only as its
-    component; every other filter ANDs on top.
+    component; every other filter ANDs on top. Each row carries ``old_revision_verifications`` (PR 13),
+    from one grouped COUNT over the page's ids.
     """
     query = tenant_query(db, PartChangeEntry, company_id)
     members: Optional[Set[int]] = None
@@ -2896,8 +3041,11 @@ def list_entries(
         query = query.filter(PartChangeEntry.status.in_(OPEN_STATUSES))
     total = query.count()
     rows = query.order_by(PartChangeEntry.created_at.desc(), PartChangeEntry.id.desc()).offset(skip).limit(limit).all()
+    verifications = old_revision_verification_counts(db, company_id, [row.id for row in rows])
     return PartChangeEntryList(
-        items=_serialize(db, company_id, user, rows, members=members), total=total, status_counts=counts
+        items=_serialize(db, company_id, user, rows, members=members, old_revision_verifications=verifications),
+        total=total,
+        status_counts=counts,
     )
 
 

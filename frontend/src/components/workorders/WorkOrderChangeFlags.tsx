@@ -5,6 +5,7 @@ import { Button } from '../ui';
 import type { User } from '../../types';
 import type { FloorChangeFlag } from '../../types/partChange';
 import { canVerifyPartChange } from '../../utils/recordWriteAccess';
+import { isOldRevisionFlag, oldRevisionFlagNote, oldRevisionJobTag } from '../../utils/partChangeLabels';
 import { VerifyChangeOnWorkOrderDialog } from '../parts/changeLog/VerifyChangeOnWorkOrderDialog';
 
 /** Union of flag lists, deduped by entry, in first-seen order. */
@@ -55,6 +56,11 @@ export function verifyBlockedReason(workOrder: { work_order_number: string; stat
  * "Verify on this WO" opens the 4a verify dialog with this work order chosen. It shows for the
  * verify roles only (Supervisor / Quality / Admin / Manager, by role); the server still refuses the
  * author or an editor, a work order that does not qualify, and a badge-only sign-in.
+ *
+ * PR 13: a `needs_reconfirmation` flag (a change a revision bump carried) appears only on a job of
+ * the OLD revision and says so — "(rev A job)" plus one line — because verifying it here records
+ * that this job was built per the change without closing engineering's re-confirmation. A flag
+ * with no `status` (an older API) reads as before.
  */
 export function WorkOrderChangeFlags({ workOrder, user, onChanged }: WorkOrderChangeFlagsProps) {
   const [verifyEntryId, setVerifyEntryId] = useState<number | null>(null);
@@ -97,7 +103,12 @@ export function WorkOrderChangeFlags({ workOrder, user, onChanged }: WorkOrderCh
               ) : (
                 <span className="font-mono font-semibold tabular-nums text-white">{flag.label}</span>
               )}
-              <span className="min-w-0 flex-1 truncate text-slate-200">{flag.title || 'Untitled change'}</span>
+              <span className="min-w-0 flex-1 truncate text-slate-200">
+                {flag.title || 'Untitled change'}
+                {isOldRevisionFlag(flag) && (
+                  <span className="ml-1.5 font-mono text-xs text-fd-amber">({oldRevisionJobTag(flag.revision)})</span>
+                )}
+              </span>
               {(flag.find_number || flag.component_part_number) && (
                 <span className="font-mono text-xs text-slate-400">
                   {[
@@ -117,6 +128,11 @@ export function WorkOrderChangeFlags({ workOrder, user, onChanged }: WorkOrderCh
                 >
                   Verify on this WO
                 </Button>
+              )}
+              {isOldRevisionFlag(flag) && (
+                <p data-testid="wo-change-old-revision" className="basis-full text-xs text-slate-400">
+                  {oldRevisionFlagNote(flag.revision)}
+                </p>
               )}
             </li>
           );

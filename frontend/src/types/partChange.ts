@@ -137,6 +137,12 @@ export interface PartChangeEntry {
   /** PR 10b: the entry this row is a carried copy of (a change carried to a same-as part). */
   carried_from_entry_id?: number | null;
   carried_from_label?: string | null;
+  /**
+   * PR 13: on a list read, how many times a `needs_reconfirmation` entry was verified on a job built
+   * at its old revision since the revision change (the Reconfirm checklist's disclosure). Absent on
+   * an older API and on other reads.
+   */
+  old_revision_verifications?: number | null;
 }
 
 export interface PartChangeEvent {
@@ -438,9 +444,11 @@ export interface PartChangeFromBomPayload {
 /**
  * One unverified engineering change flagged on a floor job (Unit Change Log PR 5b, D19) — the
  * "Changed — verify" badge. Computed on the server by `part_change_floor_view` from the entry's
- * state (status `recorded`; scope `all_units`, or `this_unit_only` on this unit), never from events:
- * a verification, withdrawal or supersede clears it, and the first verification clears every later
- * unit (owner decision Q8).
+ * state (status `recorded`; scope `all_units`, or `this_unit_only` on this unit — or, PR 13, a
+ * `needs_reconfirmation` change on a job of the OLD revision), never on the client: a verification,
+ * withdrawal or supersede clears it, and the first verification clears every later unit (owner
+ * decision Q8) — for an old-revision flag, the first verification on an old-revision job clears it
+ * on every old-revision job (PR 13 Q4).
  *
  * Rides the kiosk queue and held rows, `GET /shop-floor/my-active-job`, the operation documents
  * read (split by tab) and `GET /work-orders/{id}`. Deliberately carries the LABEL and TITLE only —
@@ -464,6 +472,14 @@ export interface FloorChangeFlag {
   target?: 'drawing' | 'nest' | null;
   /** The entry's version when read; the verify dialog re-reads the entry and sends ITS version. */
   version?: number | null;
+  /**
+   * PR 13: `recorded` (today's badge) or `needs_reconfirmation` — a change carried by a revision
+   * bump, flagged ONLY on a job released (or, legacy, created) before that bump, until it is
+   * verified on one such job. Absent on an older API: render the `recorded` wording.
+   */
+  status?: 'recorded' | 'needs_reconfirmation' | null;
+  /** PR 13: the part revision the entry was recorded at (`A`); may be null on legacy rows. */
+  revision?: string | null;
 }
 
 /** `changes` on the operation documents read: unit/component changes on the drawing, nest changes on the nest. */

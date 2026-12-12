@@ -10,6 +10,13 @@
  *   record stays true.
  * - **Obsolete** — the server withdraws the entry with the reason.
  *
+ * PR 13 (owner decisions Q5/Q6, option C): while it waits, the change keeps its floor badge on jobs
+ * of the OLD revision until it is verified on one of them. Each row says how many such
+ * verifications there were since the revision change (`old_revision_verifications`, from the same
+ * list read; absent on an older API, then the line is left out), and the decision dialog says what
+ * the answer does to the floor: Still needed records a `recorded` change that puts the badge back
+ * on every running job of the part; Obsolete takes it off every job.
+ *
  * Both need a reason. Each decision is its own server-gated call (role or the Engineering grant,
  * expected-version CAS, never an API token), made through an InputDialog with `pending` — so the
  * row leaves the list only once the server has answered. Everyone else sees the list read-only.
@@ -29,7 +36,7 @@ import { Button, ErrorState, InputDialog, Modal, useToast } from '../../ui';
 import api from '../../../services/api';
 import type { User } from '../../../types';
 import type { PartChangeEntry, PartChangeReconfirmDecision } from '../../../types/partChange';
-import { changeEntryTitle, changeItemLabel } from '../../../utils/partChangeLabels';
+import { changeEntryTitle, changeItemLabel, oldRevisionJobTag } from '../../../utils/partChangeLabels';
 import { canReconfirmPartChange } from '../../../utils/recordWriteAccess';
 import { toDisplayString } from '../../../utils/apiError';
 
@@ -46,6 +53,41 @@ interface ReconfirmChecklistProps {
 }
 
 const LIST_LIMIT = 200; // the server cap
+
+/**
+ * "Verified on 1 rev A job since the revision change." — or "Not yet verified on a rev A job since
+ * the revision change." — or null when the server did not send the count.
+ */
+export function oldRevisionVerificationLine(
+  entry: Pick<PartChangeEntry, 'old_revision_verifications' | 'part_revision'>
+): string | null {
+  const count = entry.old_revision_verifications;
+  if (typeof count !== 'number' || !Number.isFinite(count)) return null;
+  const tag = oldRevisionJobTag(entry.part_revision);
+  if (count <= 0) return `Not yet verified on ${/^old/.test(tag) ? 'an' : 'a'} ${tag} since the revision change.`;
+  return `Verified on ${count} ${tag}${count === 1 ? '' : 's'} since the revision change.`;
+}
+
+/** What each answer does to the floor badge (owner decisions Q5/Q6, option C). */
+export function reconfirmDecisionMessage(
+  decision: PartChangeReconfirmDecision,
+  partRevision: string,
+  entry: PartChangeEntry
+): string {
+  const tag = oldRevisionJobTag(entry.part_revision);
+  const verified = oldRevisionVerificationLine(entry);
+  const prefix = verified ? `${verified} ` : '';
+  if (decision === 'still_needed') {
+    return (
+      `${prefix}Records this change again at Rev ${partRevision}, linked to the original. ` +
+      'Answering still needed puts a \u201cchanged — verify\u201d badge back on every running job of this part.'
+    );
+  }
+  return (
+    `${prefix}Withdraws this change; it no longer applies at the new revision. ` +
+    `Obsolete also removes the \u201cchanged — verify\u201d badge from any ${tag} still running.`
+  );
+}
 
 const DECISION_LABELS: Record<PartChangeReconfirmDecision, string> = {
   still_needed: 'Still needed',
@@ -190,6 +232,11 @@ export function ReconfirmChecklist({
                     <span className="tabular-nums text-xs text-slate-500">Recorded at Rev {entry.part_revision}</span>
                   </div>
                   <p className="mt-0.5 text-slate-200 [overflow-wrap:anywhere]">{changeEntryTitle(entry)}</p>
+                  {oldRevisionVerificationLine(entry) && (
+                    <p data-testid={`reconfirm-old-jobs-${entry.id}`} className="mt-0.5 text-xs text-slate-400">
+                      {oldRevisionVerificationLine(entry)}
+                    </p>
+                  )}
                 </div>
                 {canDecide && (
                   <div className="flex gap-1">
@@ -220,11 +267,7 @@ export function ReconfirmChecklist({
       <InputDialog
         open={decision !== null}
         title={decision ? `${DECISION_LABELS[decision.decision]}: ${decision.entry.label}` : ''}
-        message={
-          decision?.decision === 'still_needed'
-            ? `Records this change again at Rev ${part.revision}, linked to the original.`
-            : 'Withdraws this change; it no longer applies at the new revision.'
-        }
+        message={decision ? reconfirmDecisionMessage(decision.decision, part.revision, decision.entry) : undefined}
         label="Reason"
         submitLabel={decision ? DECISION_LABELS[decision.decision] : 'Save'}
         pending={pending}

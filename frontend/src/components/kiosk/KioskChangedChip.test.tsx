@@ -112,3 +112,80 @@ describe('the chip on every floor card', () => {
     expect(screen.getByTestId('kiosk-changed-chip')).toBeInTheDocument();
   });
 });
+
+// ── PR 13: old-revision flags ─────────────────────────────────────────────────────────────────
+describe('PR 13: a needs_reconfirmation flag on an old-revision job', () => {
+  const OLD: FloorChangeFlag = {
+    entry_id: 51,
+    label: 'CL-0051',
+    title: 'Move tab 2 in',
+    status: 'needs_reconfirmation',
+    revision: 'A',
+  };
+  const RECORDED: FloorChangeFlag = { ...FLAG, status: 'recorded', revision: 'B' };
+
+  it('reads "changed — verify (rev A job)" on the chip and in its line', () => {
+    render(<KioskChangedChip changes={[OLD]} />);
+    const chip = screen.getByTestId('kiosk-changed-chip');
+    expect(chip).toHaveTextContent('Changed — verify (rev A job)');
+    expect(chip).toHaveAttribute('title', 'CL-0051 · Move tab 2 in (rev A job)');
+  });
+
+  it('keeps today’s wording for a recorded flag and for a flag with no status (older API)', () => {
+    const { unmount } = render(<KioskChangedChip changes={[RECORDED]} />);
+    expect(screen.getByTestId('kiosk-changed-chip')).toHaveTextContent(/^Changed — verify$/);
+    unmount();
+    render(<KioskChangedChip changes={[FLAG]} />);
+    expect(screen.getByTestId('kiosk-changed-chip')).toHaveTextContent(/^Changed — verify$/);
+    expect(changeFlagLine(FLAG)).toBe('CL-0041 · Widen slot on item 3');
+  });
+
+  it('a mixed set keeps the plain chip; each line still says which is which', () => {
+    render(<KioskChangedChip changes={[RECORDED, OLD]} />);
+    const chip = screen.getByTestId('kiosk-changed-chip');
+    expect(chip).toHaveTextContent(/^Changed ×2 — verify$/);
+    expect(chip).toHaveAttribute('title', 'CL-0041 · Widen slot on item 3\nCL-0051 · Move tab 2 in (rev A job)');
+  });
+
+  it('falls back to "old-revision job" when the entry carries no revision label', () => {
+    expect(changeFlagLine({ ...OLD, revision: null })).toBe('CL-0051 · Move tab 2 in (old-revision job)');
+  });
+
+  it('the list explains the old-revision case and still offers verify', () => {
+    const onVerify = jest.fn();
+    render(<KioskChangeList changes={[OLD, RECORDED]} onVerify={onVerify} />);
+    const notes = screen.getAllByTestId('kiosk-change-old-revision');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toHaveTextContent(
+      'Recorded at rev A. Engineering is re-confirming it for the new revision; verify this job was built per the change.'
+    );
+    expect(screen.getByTestId('kiosk-change-list')).toHaveTextContent('(rev A job)');
+    fireEvent.click(screen.getByRole('button', { name: 'Verify CL-0051 on this unit' }));
+    expect(onVerify).toHaveBeenCalledWith(OLD);
+  });
+
+  it('a recorded-only list carries no old-revision line', () => {
+    render(<KioskChangeList changes={[RECORDED]} />);
+    expect(screen.queryByTestId('kiosk-change-old-revision')).not.toBeInTheDocument();
+  });
+
+  it('the queue, crew and held cards carry the old-revision chip and name', () => {
+    const { unmount } = render(<KioskQueueCard item={{ ...ROW, engineering_changes: [OLD] }} onSelect={jest.fn()} />);
+    expect(screen.getByTestId('kiosk-changed-chip')).toHaveTextContent('(rev A job)');
+    expect(screen.getByRole('button', { name: /changed, verify \(rev A job\)/i })).toBeInTheDocument();
+    unmount();
+
+    const crewRow = { ...ROW, roster: [], engineering_changes: [OLD] } as unknown as KioskCrewQueueItem;
+    const crew = render(<KioskCrewJobCard item={crewRow} nowMs={Date.now()} onSelect={jest.fn()} />);
+    expect(screen.getByRole('button', { name: /changed, verify \(rev A job\)/i })).toBeInTheDocument();
+    crew.unmount();
+
+    render(
+      <KioskHeldCard
+        item={{ ...ROW, status: 'on_hold', startable: false, hold: null, engineering_changes: [OLD] }}
+        onResume={jest.fn()}
+      />
+    );
+    expect(screen.getByTestId('kiosk-changed-chip')).toHaveTextContent('Changed — verify (rev A job)');
+  });
+});

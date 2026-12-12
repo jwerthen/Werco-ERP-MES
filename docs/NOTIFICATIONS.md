@@ -369,7 +369,13 @@ but **only entries whose source is wired today actually fire**; the rest are **d
 > **No text.** The payload is `entry_id`, `part_id`, `event_id`, `change_entry_label` ("CL-0007") and
 > statuses (`status`, or `old_status` / `new_status` on a response that decided) — never the
 > description, title, response, verification note or a part number, and nothing under `reason` (which
-> the email detail line would send). See the 2026-12-11 entry under
+> the email detail line would send). Since Unit Change Log PR 13, `change_log.verified` also fires
+> when a `needs_reconfirmation` change is verified on an old-revision job; that event carries
+> `status: "needs_reconfirmation"` (the entry stays open), with no new catalog key and the same
+> audience. The bell and email therefore read "Change verified: CL-n" with "Status:
+> needs_reconfirmation" in the body; saying "re-confirmation pending" would need a new key (owner
+> default Q9). `change_log.needs_verification` is unchanged: a carry emits nothing, and its audience
+> stays empty once an entry is no longer `recorded`. See the 2026-12-11 entry under
 > [§11.1](#email-content-rule-plan-111--relaxed-2026-07-29). All four are catalog source types, so
 > `POST /operational-events/` refuses them **400**.
 

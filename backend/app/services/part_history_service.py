@@ -51,6 +51,7 @@ from app.models.part_change import (
     KIND_FLOOR_SUGGESTION,
     STATUS_APPROVED,
     STATUS_IMPLEMENTED,
+    STATUS_NEEDS_RECONFIRMATION,
     STATUS_REJECTED,
     STATUS_SUPERSEDED,
     STATUS_UNDER_REVIEW,
@@ -532,6 +533,11 @@ def _change_event_title(event: PartChangeEvent, entry_kind: Optional[str]) -> st
             return RESPONSE_TITLES[event.to_status]
         return "Floor suggestion answered"
     if kind == EVENT_VERIFIED:
+        if event.to_status == STATUS_NEEDS_RECONFIRMATION:
+            # Unit change log PR 13: verified on a job built at the OLD revision; the entry stays open.
+            revision = (event.changes or {}).get("part_revision") if isinstance(event.changes, dict) else None
+            job = f"a rev {revision} job" if revision else "an old-revision job"
+            return f"{noun} verified on {job} (re-confirmation pending)"
         return f"{noun} verified on a unit"
     if kind == EVENT_WITHDRAWN:
         return f"{noun} withdrawn"

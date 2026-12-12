@@ -116,3 +116,41 @@ export function changeItemLabel(
     : '';
   return [entry.find_number ? `Item ${entry.find_number}` : '', component].filter(Boolean).join(' · ');
 }
+
+// ── Old-revision jobs (Unit Change Log PR 13) ───────────────────────────────────────────────
+// A revision bump moves an open all-units change to `needs_reconfirmation`. It still flags, and may
+// still be verified on, a job released before the bump (the server's era rule decides which jobs;
+// nothing here re-derives it). Verifying it there appends an event and leaves the status alone:
+// re-confirmation against the new drawing stays engineering's (owner decision Q3).
+
+/** True for a floor flag carried by a revision bump. An absent `status` (older API) is `recorded`. */
+export function isOldRevisionFlag(flag: { status?: string | null }): boolean {
+  return flag.status === 'needs_reconfirmation';
+}
+
+/** "rev A job" — or "old-revision job" when the entry carries no revision label. */
+export function oldRevisionJobTag(revision: string | null | undefined): string {
+  const label = (revision ?? '').trim();
+  return label ? `rev ${label} job` : 'old-revision job';
+}
+
+/** The one floor line explaining an old-revision flag (owner decision Q7). */
+export function oldRevisionFlagNote(revision: string | null | undefined): string {
+  const label = (revision ?? '').trim();
+  const recorded = label ? `Recorded at rev ${label}.` : 'Recorded at an earlier revision.';
+  return `${recorded} Engineering is re-confirming it for the new revision; verify this job was built per the change.`;
+}
+
+/**
+ * The history line for a verify event: "Verified on a rev A job (re-confirmation pending)" for a
+ * PR 13 old-job verification (from = to = `needs_reconfirmation`), else null.
+ */
+export function oldRevisionVerifyLabel(
+  event: Pick<PartChangeEvent, 'kind' | 'from_status' | 'to_status' | 'changes'>
+): string | null {
+  if (event.kind !== 'verified' || event.to_status !== 'needs_reconfirmation') return null;
+  const raw = event.changes?.part_revision;
+  const revision = typeof raw === 'string' ? raw : null;
+  const label = (revision ?? '').trim();
+  return `Verified on ${label ? `a rev ${label}` : 'an old-revision'} job (re-confirmation pending)`;
+}

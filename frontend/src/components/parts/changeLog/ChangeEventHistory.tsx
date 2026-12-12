@@ -6,6 +6,7 @@ import {
   PART_CHANGE_STATUS_LABELS,
   eventActorLabel,
   formatChangeDate,
+  oldRevisionVerifyLabel,
 } from '../../../utils/partChangeLabels';
 
 interface ChangeEventHistoryProps {
@@ -21,13 +22,17 @@ export function ChangeEventHistory({ events }: ChangeEventHistoryProps) {
   return (
     <ol className="mt-3 space-y-3" aria-label="Change history">
       {events.map(event => {
-        const statusLabel =
-          event.from_status && event.to_status
+        // PR 13: a verification on an old-revision job leaves the status where it was; say what it
+        // was rather than "Needs re-confirmation → Needs re-confirmation".
+        const oldJobLabel = oldRevisionVerifyLabel(event);
+        const statusLabel = oldJobLabel
+          ? oldJobLabel
+          : event.from_status && event.to_status
             ? `${PART_CHANGE_STATUS_LABELS[event.from_status] ?? event.from_status} → ${
                 PART_CHANGE_STATUS_LABELS[event.to_status] ?? event.to_status
               }`
             : event.to_status
-              ? PART_CHANGE_STATUS_LABELS[event.to_status] ?? event.to_status
+              ? (PART_CHANGE_STATUS_LABELS[event.to_status] ?? event.to_status)
               : null;
         return (
           <li key={event.id} className="border-l-2 border-fd-line pl-3">

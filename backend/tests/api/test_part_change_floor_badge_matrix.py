@@ -508,12 +508,90 @@ class TestFlagTargetRule:
             (KIND_ENGINEERING_CHANGE, "verified"),
             (KIND_ENGINEERING_CHANGE, "withdrawn"),
             (KIND_ENGINEERING_CHANGE, "superseded"),
-            (KIND_ENGINEERING_CHANGE, "needs_reconfirmation"),
         ],
     )
     def test_only_a_recorded_engineering_change_flags(self, kind, status_):
         entry = _transient_entry(kind=kind, status=status_)
         assert view.flag_target(entry, _transient_job(), component_part_id=None, nest_id=None) is None
+
+    # ---- PR 13: needs_reconfirmation flags an OLD-revision job only (part_change_era) -----------------
+
+    CARRY_AT = datetime(2026, 12, 11, 12, 0)
+
+    def _era_job(self, *, released_at=None, created_at=None, status=WorkOrderStatus.RELEASED, **kw) -> WorkOrder:
+        job = _transient_job(**kw)
+        job.status, job.released_at, job.created_at = status, released_at, created_at
+        return job
+
+    def _target(self, entry, job, *, carry_at=CARRY_AT, verified_since=False, component=None, nest=None):
+        return view.flag_target(
+            entry,
+            job,
+            component_part_id=component,
+            nest_id=nest,
+            carry_at=carry_at,
+            verified_since=verified_since,
+        )
+
+    def test_needs_reconfirmation_flags_a_job_released_before_the_carry_only(self):
+        entry = _transient_entry(status="needs_reconfirmation")
+        old = self._era_job(released_at=self.CARRY_AT - timedelta(days=1))
+        new = self._era_job(released_at=self.CARRY_AT + timedelta(minutes=1))
+        at = self._era_job(released_at=self.CARRY_AT)
+        assert self._target(entry, old) == "drawing"
+        assert self._target(entry, new) is None
+        assert self._target(entry, at) is None  # strictly before
+
+    def test_needs_reconfirmation_falls_back_to_created_at_on_a_legacy_non_draft_job(self):
+        entry = _transient_entry(status="needs_reconfirmation")
+        legacy = self._era_job(created_at=self.CARRY_AT - timedelta(days=3), status=WorkOrderStatus.IN_PROGRESS)
+        assert self._target(entry, legacy) == "drawing"
+        younger = self._era_job(created_at=self.CARRY_AT + timedelta(days=1), status=WorkOrderStatus.IN_PROGRESS)
+        assert self._target(entry, younger) is None
+
+    def test_a_draft_is_never_old_revision_work(self):
+        entry = _transient_entry(status="needs_reconfirmation")
+        draft = self._era_job(created_at=self.CARRY_AT - timedelta(days=3), status=WorkOrderStatus.DRAFT)
+        assert self._target(entry, draft) is None
+        # Even a draft that still carries an old release stamp (resumed / PUT back to draft).
+        sent_back = self._era_job(released_at=self.CARRY_AT - timedelta(days=3), status=WorkOrderStatus.DRAFT)
+        assert self._target(entry, sent_back) is None
+
+    def test_no_carry_instant_or_an_old_job_verification_flags_nothing(self):
+        entry = _transient_entry(status="needs_reconfirmation")
+        old = self._era_job(released_at=self.CARRY_AT - timedelta(days=1))
+        assert self._target(entry, old, carry_at=None) is None
+        assert self._target(entry, old, verified_since=True) is None
+        # A recorded entry ignores both era facts: still revision-blind.
+        recorded = _transient_entry()
+        new = self._era_job(released_at=self.CARRY_AT + timedelta(days=1))
+        assert self._target(recorded, new, carry_at=None) == "drawing"
+        assert self._target(recorded, new, verified_since=True) == "drawing"
+
+    def test_a_tz_aware_release_stamp_compares_as_utc_and_never_raises(self):
+        entry = _transient_entry(status="needs_reconfirmation")
+        # 11:59 UTC and 12:00 UTC, written at -06:00.
+        before = datetime(2026, 12, 11, 5, 59, tzinfo=timezone(timedelta(hours=-6)))
+        same = datetime(2026, 12, 11, 6, 0, tzinfo=timezone(timedelta(hours=-6)))
+        assert self._target(entry, self._era_job(released_at=before)) == "drawing"
+        assert self._target(entry, self._era_job(released_at=same)) is None
+        aware_carry = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        assert self._target(entry, self._era_job(released_at=before), carry_at=aware_carry) == "drawing"
+
+    def test_finished_before_and_the_link_rules_still_apply_on_old_jobs(self):
+        old_at = self.CARRY_AT - timedelta(days=1)
+        whole = _transient_entry(status="needs_reconfirmation")
+        finished = self._era_job(released_at=old_at, actual_end=whole.created_at - timedelta(hours=1))
+        assert self._target(whole, finished) is None
+        component = _transient_entry(status="needs_reconfirmation", component_part_id=20)
+        own_job = self._era_job(released_at=old_at, part_id=20)
+        assert self._target(component, own_job) == "drawing"
+        assert self._target(component, self._era_job(released_at=old_at), component=21) is None
+        assert self._target(component, self._era_job(released_at=old_at + timedelta(days=2), part_id=20)) is None
+        nest = _transient_entry(status="needs_reconfirmation", laser_nest_id=5)
+        laser = self._era_job(released_at=old_at, part_id=None)
+        assert self._target(nest, laser, nest=5) == "nest"
+        assert self._target(nest, self._era_job(released_at=self.CARRY_AT, part_id=None), nest=5) is None
 
     def test_split_by_target_puts_each_flag_on_its_tab(self):
         def flag(entry_id: int, target: str) -> view.FloorChangeFlag:

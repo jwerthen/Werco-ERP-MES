@@ -460,6 +460,22 @@ excluded (sixty-six excluded routes). No existing name shifted (`--print-catalog
 more than the 809 above; the read-only catalog is 8 convenience + **334** generated. See
 [API.md → Parts → Open changes go back for re-confirmation](API.md#revision-carry-forward).
 
+**Re-checked on 2026-12-12 after PR 13, re-confirm on the floor** (Unit Change Log PR 13, **no
+migration**): no route was added and catalog membership is unchanged; verify stays excluded
+(`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`). Payload fields only: every floor "changed — verify"
+flag gains `status` (`recorded` | `needs_reconfirmation`) and `revision` (the revision the change
+was recorded at), on `get_work_order`, `get_work_order_by_number`, `get_work_center_queue`,
+`get_my_active_job` and `get_operation_documents`, and the entries of
+`list_work_order_unverified_changes` may now be `needs_reconfirmation` (on an old-revision job). Rows
+of `list_part_change_log` and `list_change_log` gain `old_revision_verifications` (`null` on
+`get_change_log_entry`). The work-order reads still return `engineering_changes: null` to an
+AI-external token. Route docstring edits change the OpenAPI descriptions of the revision and carry
+preview routes; the first paragraph, which is the tool description, is unchanged for
+`create_new_revision`. Counts unchanged and no existing name shifted (`--print-catalog` and
+`--print-catalog --read-only`): 16 convenience + **810** generated, 17 shadowed; the read-only
+catalog is 8 convenience + **334** generated. See
+[API.md → Parts → Old-revision jobs](API.md#part-change-floor-badge-old-revision).
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`

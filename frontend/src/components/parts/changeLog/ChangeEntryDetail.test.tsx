@@ -124,12 +124,30 @@ describe('ChangeEntryDetail', () => {
     const supervisor = makeUser({ id: 9, role: 'supervisor' });
     expect(availableChangeActions(makeEntry({ status: 'verified' }), supervisor)).not.toContain('verify');
     expect(availableChangeActions(makeEntry({ status: 'withdrawn' }), supervisor)).toEqual([]);
-    // Re-confirmation is its own verb (PR 7); verify takes a recorded change only.
-    expect(availableChangeActions(makeEntry({ status: 'needs_reconfirmation' }), supervisor)).not.toContain('verify');
     // The server's VERIFY_ROLES list: a superuser flag on a non-listed role adds nothing.
     expect(
       availableChangeActions(makeEntry(), makeUser({ id: 9, role: 'operator', is_superuser: true }))
     ).not.toContain('verify');
+  });
+
+  it('PR 13: a needs-re-confirmation change offers verify (on an old-revision job) to an independent verifier', () => {
+    const supervisor = makeUser({ id: 9, role: 'supervisor' });
+    const carried = makeEntry({ status: 'needs_reconfirmation', part_revision: 'A' });
+    expect(availableChangeActions(carried, supervisor)).toContain('verify');
+    // Separation of duties is unchanged: the author still may not verify it.
+    expect(availableChangeActions(carried, makeUser({ id: 5, role: 'supervisor' }))).not.toContain('verify');
+    // Superseded / withdrawn re-confirmations are closed.
+    expect(availableChangeActions(makeEntry({ status: 'superseded' }), supervisor)).not.toContain('verify');
+  });
+
+  it('PR 13: the verify button names the old revision, and the dialog says the status stays', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ status: 'needs_reconfirmation', part_revision: 'A' }));
+    renderDetail(makeUser({ id: 9, role: 'supervisor' }));
+    const button = await screen.findByRole('button', { name: 'Verify on a rev A job' });
+    fireEvent.click(button);
+    const help = await screen.findByTestId('verify-old-revision-help');
+    expect(help).toHaveTextContent('Verify it on a job built at Rev A, released before the revision change.');
+    expect(help).toHaveTextContent('The change stays \u201cneeds re-confirmation\u201d');
   });
 
   it('a grant-only Operator sees Respond on a suggestion; a Supervisor without the grant does not', async () => {

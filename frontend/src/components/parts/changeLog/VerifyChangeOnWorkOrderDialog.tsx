@@ -9,8 +9,10 @@
  * whose badge token cannot reach `/part-change-log` at all.
  *
  * NON-OPTIMISTIC. Everything here is decided again by the server: role, not-the-author, the work
- * order qualifying, the entry still `recorded`, and a badge-only `/kiosk` sign-in (owner decision Q1,
- * 403 "sign in with PIN or password") — whose text the dialog shows verbatim, keeping the form open.
+ * order qualifying, the entry still `recorded` (or, PR 13, `needs_reconfirmation` on a job of its
+ * old revision — a new-revision job or a second old-job verification is a 409), and a badge-only
+ * `/kiosk` sign-in (owner decision Q1, 403 "sign in with PIN or password") — whose text the dialog
+ * shows verbatim, keeping the form open.
  */
 
 import React, { useEffect, useState } from 'react';
@@ -22,6 +24,9 @@ import { toDisplayString } from '../../../utils/apiError';
 import { partChangeVerifyConflict } from '../../../utils/recordWriteAccess';
 import type { WorkOrderForPartOption } from '../../workorders/WorkOrderForPartPicker';
 import { ChangeActionDialog } from './ChangeActionDialog';
+
+/** The statuses the verify verb accepts; the server decides whether THIS work order qualifies. */
+const VERIFIABLE_STATUSES = new Set<string>(['recorded', 'needs_reconfirmation']);
 
 interface VerifyChangeOnWorkOrderDialogProps {
   /** The flagged entry to verify; null renders nothing. */
@@ -52,7 +57,7 @@ export function VerifyChangeOnWorkOrderDialog({
       .getPartChangeEntry(entryId)
       .then(detail => {
         if (cancelled) return;
-        if (detail.kind !== 'engineering_change' || detail.status !== 'recorded') {
+        if (detail.kind !== 'engineering_change' || !VERIFIABLE_STATUSES.has(detail.status)) {
           // The flag was read before someone verified, withdrew or superseded it.
           showToast('info', `${detail.label} no longer needs verifying.`);
           onDone(null);

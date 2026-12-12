@@ -547,7 +547,7 @@ describe('RecordChangeDialog — from a BOM row: PR 11 carry disclosure', () => 
       '2 open engineering changes for all units on TU-1000-A-29-2 (CL-0061, CL-0062) will move to ' +
         '\u201cneeds re-confirmation\u201d at Rev 1.'
     );
-    expect(line).toHaveTextContent('lose their \u201cchanged — verify\u201d badge');
+    expect(line).toHaveTextContent('keep a \u201cchanged — verify (old-revision job)\u201d badge');
 
     // Unticking the bump takes the line away again.
     fireEvent.click(within(mainDialog()).getByRole('checkbox', { name: /also move TU-1000-A-29-2/i }));

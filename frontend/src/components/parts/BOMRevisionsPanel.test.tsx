@@ -292,7 +292,10 @@ describe('CustomerRevisionDialog: New customer revision', () => {
       '2 open engineering changes for all units on ZZ-100-TEST-A (CL-0011, CL-0012) will move to ' +
         '\u201cneeds re-confirmation\u201d at Rev 1.'
     );
-    expect(line).toHaveTextContent('lose their \u201cchanged — verify\u201d badge until engineering answers each one');
+    expect(line).toHaveTextContent(
+      'keep a \u201cchanged — verify (old-revision job)\u201d badge until the change is verified on one of them'
+    );
+    expect(line).toHaveTextContent('answering Still needed puts the badge back on every running job');
     expect(screen.getByTestId('customer-revision-effects')).not.toHaveTextContent('at Rev 0');
   });
 
