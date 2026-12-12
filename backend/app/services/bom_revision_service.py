@@ -184,8 +184,8 @@ def dead_component_lines(db: Session, bom: BOM, company_id: int) -> List[DeadCom
             or_(
                 Part.id.is_(None),
                 Part.is_deleted == True,  # noqa: E712
-                Part.is_active.is_(None),
-                Part.is_active == False,  # noqa: E712
+                # IS NOT TRUE: false and NULL both count as inactive (owner Q1), on Postgres and SQLite.
+                Part.is_active.is_not(True),
             )
         )
         .order_by(BOMItem.item_number, BOMItem.id)

@@ -1560,14 +1560,20 @@ def _plan_legacy(payload: BOMImportCommitRequest, db: Session, company_id: int) 
     warnings: List[str] = []
     if existing_assembly is not None and not existing_assembly.is_deleted:
         reused.append(_reused(existing_assembly, assembly_number or "", role="assembly", conflict=None))
-    for position, item in enumerate(payload.items or [], start=1):
+    # Label each line exactly as ``_commit_legacy`` will (its stated line number, else the
+    # previous one + 10, starting at 10), so the dry run and the commit name the same row.
+    next_line = 10
+    for item in payload.items or []:
+        item_number = int(item.line_number or next_line)
+        next_line = item_number + 10
+        line_label = f"Line {item_number}"
         number = _safe_part_number(item.part_number)
         if not number:
             continue
         found = _live_or_deleted_part(db, company_id, number)
         alias = None
         if found is not None and found.is_deleted:
-            warnings.append(f"Line {position}: part '{number}' matches a deleted part; the import would be refused.")
+            warnings.append(f"{line_label}: part '{number}' matches a deleted part; the import would be refused.")
             continue
         if found is None:
             resolution = resolve_part_by_number(db, company_id, number)
@@ -1575,7 +1581,7 @@ def _plan_legacy(payload: BOMImportCommitRequest, db: Session, company_id: int) 
                 found, alias = resolution.part, resolution.matched_alias
         if found is not None:
             if found.is_active is not True:
-                warnings.append(inactive_component_warning(f"Line {position}", found))
+                warnings.append(inactive_component_warning(line_label, found))
             reused.append(_reused(found, number, role="component", conflict=None, find=item.find_number, alias=alias))
     db.rollback()
     return BOMImportResponse(

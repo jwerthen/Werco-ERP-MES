@@ -294,6 +294,31 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Flag and refuse dead BOM component lines (Unit Change Log PR 12b).** **No migration**: the head
+stays **146_part_change_carried_from** (no column, index or CHECK; the next free number stays 147, which
+PR 12a takes). No environment variable, secret, cron or worker change, and no role change. **Behavior
+change:** a BOM line whose component part is deleted, inactive (a NULL `is_active` counts) or not in
+the company now refuses `POST /bom/{id}/release` and `POST /bom/{id}/activate` **409** with a sentence
+naming the lines, for every part; there is no override. This includes a legacy BOM that is unreleased
+and released again. `POST /bom/` and `POST /bom/{id}/items` refuse a deleted component with their
+existing not-found answer (400 / 404) and an inactive one **409**, and `POST /bom/` refuses a deleted
+parent part **404**. The importers keep binding an inactive part but add one `warnings` entry per such
+line. The two copy verbs never refuse and list dead lines in a new `dead_component_lines` response
+field; `component_part` on BOM reads gains `is_deleted` / `is_active`. **An already active BOM with a
+dead line is untouched**: it stays active and keeps building, and only shows the warning. MRP is
+unchanged. Deploy the **API first**, then the frontend: the SPA reads the new fields as optional, so
+against an older API it shows no chips and no copy warning. No new route, so the MCP tool counts are
+unchanged (810 generated, 826 in all); the generated `create_bom`, `add_bom_item` and `release_bom`
+tools now return these refusals.
+
+- **Verify.** In a test company, give a test part (e.g. `ZZ-100-TEST-A`) a draft BOM with two lines,
+  then deactivate one component (`POST /parts/{id}/deactivate` with a reason). The BOM screen shows an
+  amber *Inactive part* chip on that line and a count banner; **Release** answers **409** naming the
+  line, and the BOM stays draft. Reactivate the part (`POST /parts/{id}/activate`) and release again: **200**. Adding a line for an
+  inactive part through the BOM item editor answers **409**.
+- **Rollback.** A code rollback to the previous image is safe: the schema is unchanged and nothing was
+  written by the checks. Older code stops refusing and stops flagging.
+
 **Carry open changes on every revision change (Unit Change Log PR 11).** **No migration**: the head
 stays **146_part_change_carried_from** (no column, CHECK, event kind or index; the next free number
 stays 147). No environment variable, secret, cron or worker change. **Behavior change:** every door

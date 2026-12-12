@@ -32,7 +32,9 @@ export function deadComponentReason(line: { component_part?: ComponentFlags | nu
 }
 
 /** How many of these lines name a dead component. Single level only: a sub-assembly's lines are its own. */
-export function countDeadComponentLines(lines: ReadonlyArray<{ component_part?: ComponentFlags | null }> | null | undefined): number {
+export function countDeadComponentLines(
+  lines: ReadonlyArray<{ component_part?: ComponentFlags | null }> | null | undefined
+): number {
   if (!lines) return 0;
   return lines.reduce((count, line) => count + (deadComponentReason(line) ? 1 : 0), 0);
 }
@@ -40,15 +42,18 @@ export function countDeadComponentLines(lines: ReadonlyArray<{ component_part?: 
 export const DEAD_COMPONENT_LABELS: Record<DeadComponentReason, string> = {
   deleted: 'Deleted part',
   inactive: 'Inactive part',
-  not_in_company: 'Part not in this company',
+  // Softer than "not in this company": the API also sends `component_part: null` when it could not
+  // render the part, so this label must not assert that the part is foreign.
+  not_in_company: 'Part unavailable',
 };
 
 export const DEAD_COMPONENT_TITLES: Record<DeadComponentReason, string> = {
-  deleted: 'This component part is deleted. The BOM cannot be released or activated until the line is replaced or removed.',
+  deleted:
+    'This component part is deleted. The BOM cannot be released or activated until the line is replaced or removed.',
   inactive:
     'This component part is inactive. The BOM cannot be released or activated until the line is replaced or the part is reactivated.',
   not_in_company:
-    'This line names a part that is not in this company. The BOM cannot be released or activated until the line is replaced or removed.',
+    'This line names a part that is not available in this company. The BOM cannot be released or activated until the line is replaced or removed.',
 };
 
 /** The header banner's sentence for `count` dead lines (count > 0). */
@@ -60,6 +65,12 @@ export function deadComponentBannerText(count: number, opts: { isActive?: boolea
     : 'Replace or remove them (or reactivate the part) before this BOM can be released or activated.';
   return `${lines} ${verb} a deleted, inactive or out-of-company part. ${tail}`;
 }
+
+/**
+ * How many dead lines a copy toast names before "and N more". Deliberately shorter than the server's
+ * 409 detail cap (`DEAD_COMPONENT_DETAIL_LIMIT` = 10): a toast is a glance, the BOM view lists them all.
+ */
+export const DEAD_COMPONENT_COPY_NOTE_LIMIT = 5;
 
 /** A line's label as the server names it: its item number, else its find number. */
 function lineLabel(line: DeadComponentLine): string {
@@ -76,8 +87,9 @@ function lineLabel(line: DeadComponentLine): string {
 export function deadComponentCopyNote(lines: ReadonlyArray<DeadComponentLine> | null | undefined): string {
   if (!lines || lines.length === 0) return '';
   const count = lines.length;
-  const named = lines.slice(0, 5).map(line => {
-    const part = line.reason === 'not_in_company' ? '' : line.component_part_number ? ` (${line.component_part_number})` : '';
+  const named = lines.slice(0, DEAD_COMPONENT_COPY_NOTE_LIMIT).map(line => {
+    const part =
+      line.reason === 'not_in_company' ? '' : line.component_part_number ? ` (${line.component_part_number})` : '';
     return `${lineLabel(line)}${part}`;
   });
   const more = count > named.length ? `, and ${count - named.length} more` : '';

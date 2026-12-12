@@ -1,5 +1,5 @@
 /**
- * The per-line "Deleted part" / "Inactive part" / "Part not in this company" chip and the BOM header
+ * The per-line "Deleted part" / "Inactive part" / "Part unavailable" chip and the BOM header
  * count banner (Unit Change Log PR 12b). Read-only: the server's release / activate 409 is the gate.
  */
 
@@ -47,11 +47,21 @@ export function DeadComponentBanner({
 }) {
   const count = countDeadComponentLines(lines);
   if (count === 0) return null;
+  // Amber when every dead line is merely inactive (matching the per-line chip); red once any is
+  // deleted or unavailable.
+  const allInactive = (lines ?? []).every(line => {
+    const reason = deadComponentReason(line);
+    return reason === null || reason === 'inactive';
+  });
+  const tone = allInactive
+    ? 'border-fd-amber/30 bg-fd-amber/10 text-amber-300'
+    : 'border-fd-red/30 bg-fd-red/10 text-red-300';
   return (
     <div
       role="note"
       data-testid="dead-component-banner"
-      className={`flex items-start gap-2 border border-fd-red/30 bg-fd-red/10 px-2 py-1.5 text-xs text-red-300 ${className}`}
+      data-tone={allInactive ? 'amber' : 'red'}
+      className={`flex items-start gap-2 border px-2 py-1.5 text-xs ${tone} ${className}`}
     >
       <ExclamationTriangleIcon className="mt-px h-4 w-4 flex-shrink-0" aria-hidden="true" />
       <span>{deadComponentBannerText(count, { isActive })}</span>

@@ -107,7 +107,7 @@ describe('BOM page: dead component lines', () => {
     expect(chips.map(chip => [chip.getAttribute('data-reason'), chip.textContent])).toEqual([
       ['deleted', 'Deleted part'],
       ['inactive', 'Inactive part'],
-      ['not_in_company', 'Part not in this company'],
+      ['not_in_company', 'Part unavailable'],
     ]);
     // The live line carries no chip.
     const liveRow = screen.getByText('ZZ-201-TEST-C').closest('tr')!;

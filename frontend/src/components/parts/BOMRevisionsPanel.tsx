@@ -35,6 +35,7 @@ import { isValidPartRevisionLabel, sameRevisionLabel } from '../../utils/revisio
 import { countDeadComponentLines } from '../../utils/deadComponent';
 import { CustomerRevisionDialog } from './CustomerRevisionDialog';
 import { BOMRevisionCopyDialog } from './BOMRevisionCopyDialog';
+import { variantClass } from '../../utils/statusColors';
 
 interface BOMRevisionsPanelProps {
   part: { id: number; part_number: string; revision: string };
@@ -192,7 +193,7 @@ export function BOMRevisionsPanel({
                   <span
                     data-testid={`bom-revision-dead-${row.id}`}
                     title="Lines naming a deleted, inactive or out-of-company part. Replace or remove them (or reactivate the part) before this revision can be released or activated."
-                    className="rounded-sm bg-red-500/20 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-red-300"
+                    className={`rounded-sm px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${variantClass.red}`}
                   >
                     {deadLines} line{deadLines === 1 ? '' : 's'} to replace
                   </span>

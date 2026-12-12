@@ -25,11 +25,7 @@ import type {
   CustomerRevisionResult,
   DeadComponentLine,
 } from '../../types/engineering';
-import {
-  countDeadComponentLines,
-  deadComponentCopyNote,
-  deadComponentReason,
-} from '../../utils/deadComponent';
+import { countDeadComponentLines, deadComponentCopyNote, deadComponentReason } from '../../utils/deadComponent';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -146,8 +142,20 @@ describe('deadComponentReason', () => {
 
   it('names lines in the copy note but never a foreign part, and caps the list', () => {
     const lines: DeadComponentLine[] = [
-      { bom_item_id: 1, item_number: 20, component_part_id: 203, component_part_number: 'ZZ-203-TEST-D', reason: 'deleted' },
-      { bom_item_id: 2, item_number: 40, component_part_id: null, component_part_number: null, reason: 'not_in_company' },
+      {
+        bom_item_id: 1,
+        item_number: 20,
+        component_part_id: 203,
+        component_part_number: 'ZZ-203-TEST-D',
+        reason: 'deleted',
+      },
+      {
+        bom_item_id: 2,
+        item_number: 40,
+        component_part_id: null,
+        component_part_number: null,
+        reason: 'not_in_company',
+      },
     ];
     expect(deadComponentCopyNote(lines)).toBe(
       '2 copied lines name a deleted, inactive or out-of-company part (line 20 (ZZ-203-TEST-D), line 40). ' +
@@ -155,18 +163,21 @@ describe('deadComponentReason', () => {
     );
     expect(deadComponentCopyNote([])).toBe('');
     expect(deadComponentCopyNote(undefined)).toBe('');
-    const many = Array.from({ length: 7 }, (_, i): DeadComponentLine => ({
-      bom_item_id: i,
-      item_number: (i + 1) * 10,
-      component_part_number: `ZZ-${i}-TEST`,
-      reason: 'inactive',
-    }));
+    const many = Array.from(
+      { length: 7 },
+      (_, i): DeadComponentLine => ({
+        bom_item_id: i,
+        item_number: (i + 1) * 10,
+        component_part_number: `ZZ-${i}-TEST`,
+        reason: 'inactive',
+      })
+    );
     expect(deadComponentCopyNote(many)).toContain(', and 2 more).');
   });
 });
 
 function renderTab(bom: BOM) {
-  render(
+  return render(
     <ToastProvider>
       <MemoryRouter>
         <PartBOMTab part={part} bom={bom} onBOMChanged={jest.fn().mockResolvedValue(undefined)} />
@@ -188,7 +199,7 @@ describe('PartBOMTab: dead component chips and header count', () => {
     const foreignChip = screen
       .getAllByTestId('dead-component-chip')
       .find(chip => chip.getAttribute('data-reason') === 'not_in_company');
-    expect(foreignChip).toHaveTextContent('Part not in this company');
+    expect(foreignChip).toHaveTextContent('Part unavailable');
 
     expect(screen.getByTestId('dead-component-banner')).toHaveTextContent(
       '3 lines name a deleted, inactive or out-of-company part. Replace or remove them (or reactivate the part) ' +
@@ -209,7 +220,15 @@ describe('PartBOMTab: dead component chips and header count', () => {
     );
   });
 
-  it("shows the release 409 verbatim and changes nothing on screen", async () => {
+  it('tones the banner amber when every dead line is only inactive, red once one is deleted', () => {
+    const { unmount } = renderTab(bomWith([INACTIVE]));
+    expect(screen.getByTestId('dead-component-banner')).toHaveAttribute('data-tone', 'amber');
+    unmount();
+    renderTab(bomWith([INACTIVE, DELETED]));
+    expect(screen.getByTestId('dead-component-banner')).toHaveAttribute('data-tone', 'red');
+  });
+
+  it('shows the release 409 verbatim and changes nothing on screen', async () => {
     const detail =
       'BOM rev 0 cannot be released: line 30 (ZZ-203-TEST-D) is a deleted part. ' +
       'Replace or remove these lines (or reactivate the part) first.';
@@ -281,7 +300,7 @@ describe('BOMRevisionsPanel: dead line count, activate refusal, copy warnings', 
     expect(screen.getByTestId('bom-revision-dead-2')).toHaveTextContent('1 line to replace');
   });
 
-  it("shows the activate 409 verbatim and leaves the active BOM as it was", async () => {
+  it('shows the activate 409 verbatim and leaves the active BOM as it was', async () => {
     const detail =
       'BOM rev 1 cannot become the active BOM of part ZZ-100-TEST-A: line 70 (ZZ-207-TEST-F) is a deleted part. ' +
       'Replace or remove these lines (or reactivate the part) first.';
@@ -329,7 +348,7 @@ describe('BOMRevisionsPanel: dead line count, activate refusal, copy warnings', 
       'ZZ-100-TEST-A is now Rev 1. A draft BOM at Rev 1 was copied with 2 lines. 1 copied line names a deleted, ' +
         'inactive or out-of-company part (line 40 (ZZ-204-TEST-E)). Replace it before releasing the new BOM.'
     );
-    expect(toast.closest('[role="alert"]')).toHaveClass('bg-amber-600');
+    expect(toast.closest('[role="alert"]')).toHaveAttribute('data-toast-type', 'warning');
   });
 
   it('BOMRevisionCopyDialog: a warning toast when the copy carries a foreign line, never naming it', async () => {
@@ -342,14 +361,22 @@ describe('BOMRevisionsPanel: dead line count, activate refusal, copy warnings', 
       new_bom_id: 3,
       copied_line_count: 2,
       dead_component_lines: [
-        { bom_item_id: 9, item_number: 50, component_part_id: null, component_part_number: null, reason: 'not_in_company' },
+        {
+          bom_item_id: 9,
+          item_number: 50,
+          component_part_id: null,
+          component_part_number: null,
+          reason: 'not_in_company',
+        },
       ],
     };
     mockApi.copyBomToCurrentRevision.mockResolvedValue(result);
     const { onBomCopied } = renderPanel({ part: { ...PART, revision: '1' }, boms: [ACTIVE] });
     fireEvent.click(screen.getByRole('button', { name: 'Copy BOM Rev 0 to Rev 1' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByRole('textbox', { name: /^reason/i }), { target: { value: 'Drawing change' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^reason/i }), {
+      target: { value: 'Drawing change' },
+    });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Copy BOM' }));
 
     await waitFor(() => expect(onBomCopied).toHaveBeenCalledWith(result));
@@ -357,7 +384,7 @@ describe('BOMRevisionsPanel: dead line count, activate refusal, copy warnings', 
       'Draft BOM Rev 1 created for ZZ-100-TEST-A with 2 lines. Rev 0 stays active. 1 copied line names a deleted, ' +
         'inactive or out-of-company part (line 50). Replace it before releasing the new BOM.'
     );
-    expect(toast.closest('[role="alert"]')).toHaveClass('bg-amber-600');
+    expect(toast.closest('[role="alert"]')).toHaveAttribute('data-toast-type', 'warning');
   });
 
   it('BOMRevisionCopyDialog: still a success toast when the server lists no dead lines', async () => {
@@ -374,10 +401,14 @@ describe('BOMRevisionsPanel: dead line count, activate refusal, copy warnings', 
     renderPanel({ part: { ...PART, revision: '1' }, boms: [ACTIVE] });
     fireEvent.click(screen.getByRole('button', { name: 'Copy BOM Rev 0 to Rev 1' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByRole('textbox', { name: /^reason/i }), { target: { value: 'Drawing change' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^reason/i }), {
+      target: { value: 'Drawing change' },
+    });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Copy BOM' }));
-    const toast = await screen.findByText('Draft BOM Rev 1 created for ZZ-100-TEST-A with 2 lines. Rev 0 stays active.');
-    expect(toast.closest('[role="status"], [role="alert"]')).toHaveClass('bg-green-600');
+    const toast = await screen.findByText(
+      'Draft BOM Rev 1 created for ZZ-100-TEST-A with 2 lines. Rev 0 stays active.'
+    );
+    expect(toast.closest('[role="status"], [role="alert"]')).toHaveAttribute('data-toast-type', 'success');
   });
 });
 
@@ -393,7 +424,13 @@ describe('RecordChangeDialog: the sub-assembly copy follow-up', () => {
       new_bom_id: 5,
       copied_line_count: 3,
       dead_component_lines: [
-        { bom_item_id: 1, item_number: 10, component_part_id: 203, component_part_number: 'ZZ-203-TEST-D', reason: 'deleted' },
+        {
+          bom_item_id: 1,
+          item_number: 10,
+          component_part_id: 203,
+          component_part_number: 'ZZ-203-TEST-D',
+          reason: 'deleted',
+        },
       ],
     });
     const showToast = jest.fn();

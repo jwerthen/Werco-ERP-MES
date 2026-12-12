@@ -510,6 +510,25 @@ class TestImporterWarnings:
         assert response.status_code in (200, 201), response.text
         assert any("ZZ-203-TEST-E is an inactive part" in w for w in response.json()["warnings"])
 
+    def test_legacy_dry_run_and_commit_name_the_same_line(self, client, db_session, people, world):
+        """The dry run labels a line as the commit will: its stated number, else previous + 10."""
+        _kill(world["e"], "inactive")
+        db_session.commit()
+        payload = _legacy_payload("ZZ-120-TEST-H", ["ZZ-201-TEST-C", "ZZ-203-TEST-E"])
+        for item in payload["items"]:
+            item["line_number"] = None  # derived: 10, 20
+
+        def inactive_warnings(response):
+            assert response.status_code in (200, 201), response.text
+            return [w for w in response.json()["warnings"] if "inactive part" in w]
+
+        dry = inactive_warnings(
+            client.post(f"{API}/bom/import/commit", headers=_h(people), json={**payload, "dry_run": True})
+        )
+        committed = inactive_warnings(client.post(f"{API}/bom/import/commit", headers=_h(people), json=payload))
+        assert dry == committed
+        assert dry and dry[0].startswith("Line 20: component ZZ-203-TEST-E")
+
     def test_live_components_add_no_warning(self, client, db_session, people, world):
         response = client.post(
             f"{API}/bom/import/commit",
