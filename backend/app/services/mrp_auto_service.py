@@ -32,7 +32,12 @@ from app.models.purchasing import POStatus, PurchaseOrder, PurchaseOrderLine, Ve
 from app.models.supplier_part import SupplierPartMapping
 from app.models.user import User
 from app.services.audit_service import AuditService
-from app.services.mrp_service import CUSTOMER_SUPPLIED_SUPPLY_DETAIL, is_customer_supplied
+from app.services.bom_revision_service import dead_component_reason
+from app.services.mrp_service import (
+    CUSTOMER_SUPPLIED_SUPPLY_DETAIL,
+    RETIRED_PART_SUPPLY_DETAIL,
+    is_customer_supplied,
+)
 from app.services.supplier_approval_service import approval_warnings, not_disqualified_clause
 
 logger = logging.getLogger(__name__)
@@ -118,6 +123,13 @@ class MRPAutoService:
                 # minted before the part was flagged, so an AUTO_DRAFT pass never drafts supply for
                 # material the customer furnishes. Recorded on the action like any other refusal.
                 part = self.db.query(Part).filter(Part.id == action.part_id, Part.company_id == self.company_id).first()
+                # Nor for a retired part -- deleted, inactive or not in this company (unit change
+                # log PR 14), tested first as the explosion does. Defence in depth: a fresh run plans
+                # no demand for one, so this catches the window between the run's commit and this
+                # lock, and a direct caller handing in older actions. Symmetric with the supply
+                # review's 409; recorded on the action, nothing drafted, for every action type.
+                if dead_component_reason(part) is not None:
+                    raise ValueError(RETIRED_PART_SUPPLY_DETAIL)
                 if part is not None and is_customer_supplied(part):
                     raise ValueError(CUSTOMER_SUPPLIED_SUPPLY_DETAIL)
                 if action.action_type == PlanningAction.ORDER:

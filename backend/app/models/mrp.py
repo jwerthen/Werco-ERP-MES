@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, Column, Date, DateTime
+from sqlalchemy import JSON, Boolean, CheckConstraint, Column, Date, DateTime
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship, synonym
@@ -49,6 +49,15 @@ class MRPRun(Base, TenantMixin):
     total_parts_analyzed = Column(Integer, default=0)
     total_requirements = Column(Integer, default=0)
     total_actions = Column(Integer, default=0)
+
+    # The retired-component skip report (unit change log PR 14, migration 148; lock-step with it).
+    # ``total_skipped_lines`` is the exact number of skip-report entries: each (work order, BOM line)
+    # whose component part is deleted, inactive or not in the company, plus one per open work order
+    # whose own part is deleted (its BOM is not exploded); ``skipped_lines`` holds
+    # the first ``MRP_SKIPPED_LINES_CAP`` entries (``services/mrp_service.py``). NULL list = a pre-148
+    # run (not recorded); a post-148 run with nothing skipped stores ``[]``.
+    total_skipped_lines = Column(Integer, nullable=False, default=0, server_default="0")
+    skipped_lines = Column(JSON, nullable=True)
 
     # Audit
     created_at = Column(DateTime, default=datetime.utcnow)

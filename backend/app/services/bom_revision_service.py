@@ -53,7 +53,7 @@ Nothing here commits; the routers do.
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy import and_, func, or_
@@ -214,6 +214,49 @@ DEAD_COMPONENT_DETAIL_LIMIT = 10
 DEAD_COMPONENT_REMEDY = "Replace or remove these lines (or reactivate the part) first."
 
 
+DeadComponentReason = Literal["deleted", "inactive", "not_in_company"]
+
+
+def dead_component_reason(part: Any) -> Optional[DeadComponentReason]:
+    """THE per-part dead-component reason (PR 12b; factored out for MRP in PR 14), or None when live.
+
+    ``part`` is the component's row as read TENANT-SCOPED (a ``Part``, or any row carrying
+    ``is_deleted`` / ``is_active``); ``None`` means no row in the company:
+
+    * ``None`` -> ``not_in_company``;
+    * ``is_deleted`` -> ``deleted``, tested first (soft delete also forces ``is_active = False``);
+    * ``is_active`` anything but ``True`` (false or NULL) -> ``inactive``;
+    * otherwise ``None`` (live).
+
+    :func:`dead_component_lines` maps its rows through this, and its SQL ``WHERE`` states the same
+    rule (SQL cannot call Python): ``test_mrp_retired_components`` holds the two together over the
+    live / deleted / false / NULL / foreign matrix. Don't write a third copy.
+    """
+    if part is None:
+        return "not_in_company"
+    if part.is_deleted:
+        return "deleted"
+    if part.is_active is not True:
+        return "inactive"
+    return None
+
+
+def tenant_component_parts(db: Session, part_ids: Iterable[Optional[int]], company_id: int) -> Dict[int, Part]:
+    """``{part_id: Part}`` for BOM component ids, read TENANT-SCOPED in one query (PR 14).
+
+    Never ``BOMItem.component_part``: that relationship joins on the foreign key alone and would
+    materialise another company's part. A part that does not come back is absent from the map
+    (feed ``None`` to :func:`dead_component_reason` for it). Dead rows ARE returned -- the caller
+    decides what a deleted or inactive part means. The service-level twin of the endpoint helper
+    ``bom.tenant_parts_by_id``.
+    """
+    ids = {int(pid) for pid in part_ids if pid}
+    if not ids:
+        return {}
+    rows = db.query(Part).filter(Part.id.in_(ids), Part.company_id == company_id).all()
+    return {row.id: row for row in rows}
+
+
 def dead_component_lines(db: Session, bom: BOM, company_id: int) -> List[DeadComponentLine]:
     """The lines of ``bom`` whose component part is deleted, inactive or not in ``company_id`` (PR 12b).
 
@@ -253,7 +296,10 @@ def dead_component_lines(db: Session, bom: BOM, company_id: int) -> List[DeadCom
     )
     lines: List[DeadComponentLine] = []
     for row in rows:
-        if row.part_id is None:
+        reason = dead_component_reason(None if row.part_id is None else row)
+        if reason is None:  # pragma: no cover - the WHERE above admits dead rows only
+            continue
+        if reason == "not_in_company":
             lines.append(
                 DeadComponentLine(
                     bom_item_id=row.id,
@@ -270,7 +316,7 @@ def dead_component_lines(db: Session, bom: BOM, company_id: int) -> List[DeadCom
                 find_number=row.find_number,
                 component_part_id=row.part_id,
                 component_part_number=row.part_number,
-                reason="deleted" if row.is_deleted else "inactive",
+                reason=reason,
             )
         )
     return lines

@@ -7803,9 +7803,12 @@ same `unit_of_measure` change.
 >   `warnings` per such line (*"…component … is an inactive part; the line was imported, but the BOM
 >   cannot be released until it is replaced or the part is reactivated."*). A deleted part is still
 >   refused, as before.
-> - **Not gated:** unrelease, delete, restore, the explosion and flatten reads, the UoM-mismatch read,
->   backflush readiness and MRP. An **already active** BOM with a dead line stays active and keeps
+> - **Not gated:** unrelease, delete, restore, the explosion and flatten reads, the UoM-mismatch read
+>   and backflush readiness. An **already active** BOM with a dead line stays active and keeps
 >   building; it only shows the warning. The fix is a new revision or a line edit on a draft.
+> - **MRP skips them (Unit Change Log PR 14, migration `148`).** An MRP run plans no demand for a dead
+>   line, through the same rule, and lists it in the run's skip report. See
+>   [MRP → Retired components](#retired-components-mrp).
 >
 > **In the app**, the BOM screens (Part Detail → BOM, the BOM page and the BOM item editor) show a
 > chip on each dead line (*Deleted part* red, *Inactive part* amber, *Part unavailable* red for a line
@@ -16063,7 +16066,9 @@ furnishes, so MRP plans no supply for it:
   gets no requirement, so no shortage and no ORDER / MANUFACTURE / EXPEDITE action, and MRP does not
   recurse into its own BOM, so a customer-furnished subassembly's children create nothing either.
   The flag is read where the part is a component: a work order *for* a flagged part still explodes
-  that part's BOM.
+  that part's BOM. The retired-component check (below) runs first, so a part that is both retired
+  and customer-supplied is skipped as retired and shows in the run's skip report; a customer-supplied
+  skip is silent.
 * **No supply from an older action.** A fresh run raises no action for a flagged part. An action
   minted before the part was flagged can still be open, so every door that turns an MRP action into
   supply refuses a flagged part with one text, `mrp_service.CUSTOMER_SUPPLIED_SUPPLY_DETAIL`:
@@ -16089,6 +16094,83 @@ Netting is unchanged for an unflagged part: a part the customer furnishes that n
 still shows its demand as a shortage against company stock, which is why the flag exists. See
 [Customer- and supplier-owned property](#owned-stock-customer-supplied-parts) for how the flag
 relates to stock ownership and what it does not change.
+
+<a id="retired-components-mrp"></a>
+**Retired components create no demand, and every skip is reported (Unit Change Log PR 14, owner
+decision 2026-12-12, migration `148`).** A component is *retired* when its part is deleted, inactive
+(`is_active` false **or NULL**) or not a part of the run's company. That is the same rule that flags
+and refuses dead BOM lines ([BOM → Dead component lines](#bom-dead-component-lines));
+`bom_revision_service.dead_component_reason` is the one predicate both use.
+
+* **What is skipped.** For each BOM line, in this order:
+  1. An alternate line is ignored, as before. It is never reported.
+  2. A line whose component is retired is skipped and reported.
+  3. A customer-supplied component is skipped and not reported (above).
+  4. Any other line is demand.
+
+  A skipped line gets no requirement, shortage or action, and MRP does not recurse into it. So a
+  retired MAKE subassembly drops its whole subtree, and only the subassembly is reported. The same
+  applies to a pinned BOM (a work order built from a non-active revision). Lines and parts are read
+  scoped to the active company. A line pointing at another company's part is skipped as
+  `not_in_company` and never names that part.
+* **A work order whose own part is deleted** has no BOM exploded and is reported once. A work order
+  whose own part is only **inactive** still plans its components, because the job exists and needs
+  its material. **This is an asymmetry:** an inactive part used as a subassembly line on another BOM is
+  skipped with its subtree, but an open work order *for* that part still explodes its BOM.
+* **Backstop.** `MRPService.calculate_shortages_and_actions` also drops a retired part, so neither a
+  run nor the supply review's recheck can raise an action for one.
+* **The report.** A run stores two fields on its `mrp_runs` row:
+  * `total_skipped_lines`: the exact count. It is on `MRPRunResponse`, so `POST /mrp/runs`,
+    `GET /mrp/runs` and `GET /mrp/runs/latest` carry it. It is `0` for a run made before `148`.
+  * `skipped_lines`: the first **200** entries. It is on `MRPRunDetail` only (`GET /mrp/runs/{id}`),
+    so the run list never ships it. It is `[]` when nothing was skipped and for a run made before
+    `148`.
+
+  Entries are deduplicated per (work order, BOM line), with `quantity_skipped` summed when one line is
+  reached on several paths. They are sorted by work order number, then BOM level, then item number.
+  Each entry carries:
+
+  | Key | Value |
+  |-----|-------|
+  | `kind` | `bom_line`, or `work_order_part` for a work order whose own part is deleted |
+  | `work_order_id`, `work_order_number` | The work order whose demand was skipped |
+  | `bom_id`, `bom_revision` | The BOM the line is on |
+  | `bom_item_id`, `item_number` | The line (null for `work_order_part`) |
+  | `component_part_id`, `component_part_number` | The retired part, or the work order's own part for `work_order_part`. Null for `not_in_company` |
+  | `reason` | `deleted`, `inactive` or `not_in_company` |
+  | `quantity_skipped` | The extended quantity not planned (float) |
+  | `bom_level` | `0` for the top BOM (null for `work_order_part`) |
+
+  The 06:00 REVIEW cron persists the same report; the ARQ job's return value carries
+  `total_skipped_lines`. **No notification changes:** no new trigger and no new payload field. A run
+  whose only news is skipped lines sends nothing; the MRP page is where skips are read.
+* **Supply from an older action.** A fresh run raises no action for a retired part. An action minted
+  earlier is refused at every door that turns it into supply:
+  * The supply review and supply draft (`GET /mrp/actions/{action_id}/supply-review`,
+    `POST /mrp/actions/{action_id}/supply-draft`) and the purchase batch refuse **409** *"This part is
+    no longer available for supply planning. Refresh MRP."*, unchanged.
+  * An AUTO_DRAFT pass (`MRPAutoService.process_actions`) now refuses too, checked before the
+    customer-supplied check and for every action type. It drafts nothing and sends no
+    `mrp.expedite_required`. It writes `mrp_service.RETIRED_PART_SUPPLY_DETAIL` to the action's
+    `error_message`: *"This part is deleted, inactive or not a part of this company, so MRP does not
+    plan supply for it. Reactivate the part first if the shop still buys or makes it."* The action
+    counts as an error and stays unprocessed. This is defence in depth: the only automatic pass
+    handles the actions of the run it has just planned.
+* **Reactivation.** Nothing is stored per part. After `POST /parts/{id}/activate` (or a restore), the
+  next run plans the part again and no longer reports it. Past runs are not rewritten.
+* **What does not change.** Open POs and work orders for a retired part still net as supply. Low stock
+  already excludes deleted and inactive parts. Backflush still issues an inactive component (a deleted
+  one is blocking, as before). Scheduling material readiness reads the backflush demand, so it can still
+  call an inactive component short after MRP stops planning it; the skip report explains the gap.
+  `GET /work-orders/{id}/material-requirements` lists the physical BOM without flags. No route and no
+  role changes.
+
+**In the app**, the MRP page shows a **Skipped: retired components** tile with the count when the
+selected run (or the latest run) skipped anything. The run's details open with a collapsible list
+of the entries, one row per entry: component, reason, work order, BOM revision, item, level and
+quantity. A `work_order_part` entry is labelled **Work order not planned** and names the work
+order's own (deleted) part with "BOM not exploded", so it is not mistaken for one skipped component.
+When the list holds fewer entries than the count, it says *"Showing the first N of M."*
 
 ### Traceability
 

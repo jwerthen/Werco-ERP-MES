@@ -19,6 +19,7 @@ from app.schemas.mrp import (
     MRPRunCreate,
     MRPRunDetail,
     MRPRunResponse,
+    MRPSkippedLine,
     MRPSupplyDraftRequest,
     MRPSupplyDraftResponse,
     PartSummary,
@@ -282,9 +283,11 @@ def get_mrp_run(
         total_parts_analyzed=run.total_parts_analyzed,
         total_requirements=run.total_requirements,
         total_actions=run.total_actions,
+        total_skipped_lines=run.total_skipped_lines or 0,
         created_at=run.created_at,
         requirements=requirements,
         actions=actions,
+        skipped_lines=[MRPSkippedLine.model_validate(entry) for entry in (run.skipped_lines or [])],
     )
 
 

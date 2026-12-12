@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.validation import Money, MoneySmall
 from app.models.mrp import MRPRunStatus, PlanningAction
@@ -27,10 +27,41 @@ class MRPRunResponse(UTCModel):
     total_parts_analyzed: int
     total_requirements: int
     total_actions: int
+    # Unit change log PR 14 (migration 148): the exact number of skip-report entries -- each
+    # (work order, BOM line) whose component part is deleted, inactive or not in the company, plus one
+    # per open work order whose own part is deleted. The entries
+    # themselves are on :class:`MRPRunDetail` only, so the run LIST never ships them.
+    total_skipped_lines: int = 0
     created_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class MRPSkippedLine(UTCModel):
+    """One entry of a run's retired-component skip report (``MRPRun.skipped_lines``, capped at 200).
+
+    ``kind``: ``bom_line`` -- a BOM line whose component is dead, reported once per (work order,
+    line) with ``quantity_skipped`` summed over every path that reached it; ``work_order_part`` --
+    an open work order whose OWN part is deleted, so its BOM was not exploded (``bom_item_id``,
+    ``item_number`` and ``bom_level`` are None). A ``not_in_company`` component carries no part id
+    and no part number.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: Literal["bom_line", "work_order_part"] = "bom_line"
+    work_order_id: Optional[int] = None
+    work_order_number: Optional[str] = None
+    bom_id: Optional[int] = None
+    bom_revision: Optional[str] = None
+    bom_item_id: Optional[int] = None
+    item_number: Optional[int] = None
+    component_part_id: Optional[int] = None
+    component_part_number: Optional[str] = None
+    reason: Literal["deleted", "inactive", "not_in_company"]
+    quantity_skipped: float = 0.0
+    bom_level: Optional[int] = None
 
 
 class PartSummary(BaseModel):
@@ -89,6 +120,9 @@ class MRPActionResponse(UTCModel):
 class MRPRunDetail(MRPRunResponse):
     requirements: List[MRPRequirementResponse] = Field(default_factory=list)
     actions: List[MRPActionResponse] = Field(default_factory=list)
+    # The stored skip report (first 200 entries; ``total_skipped_lines`` is the exact count). Empty
+    # for a run with nothing skipped and for a pre-148 run.
+    skipped_lines: List[MRPSkippedLine] = Field(default_factory=list)
 
 
 class MRPPartAnalysis(BaseModel):
