@@ -43,6 +43,7 @@ import type {
 import { toDisplayString } from '../../../utils/apiError';
 import { getCentralTodayISODate } from '../../../utils/centralTime';
 import { sameRevisionLabel } from '../../../utils/revisionLabel';
+import { deadComponentCopyNote } from '../../../utils/deadComponent';
 import { useUnsavedChanges } from '../../../hooks/useUnsavedChanges';
 import { WorkOrderForPartPicker } from '../../workorders/WorkOrderForPartPicker';
 import { BomItemChangeFields, BomItemHeader, BomItemUploadModal, useBomItemChange } from './BomItemChangeSection';
@@ -91,9 +92,12 @@ export async function copyBumpedSubAssemblyBom(request: BomCopyRequest, showToas
       source_bom_id: null,
     });
     const copied = result.copied_line_count ?? 0;
+    // PR 12b: dead component lines on the new draft never refuse the copy; the toast warns instead.
+    const deadNote = deadComponentCopyNote(result.dead_component_lines);
     showToast(
-      'success',
-      `${partNumber}'s BOM copied to a draft at Rev ${result.revision ?? label} (${copied} line${copied === 1 ? '' : 's'}).`
+      deadNote ? 'warning' : 'success',
+      `${partNumber}'s BOM copied to a draft at Rev ${result.revision ?? label} (${copied} line${copied === 1 ? '' : 's'}).` +
+        (deadNote ? ` ${deadNote}` : '')
     );
   } catch (err: any) {
     // The server's sentence, verbatim, minus its closing period (the toast adds its own).

@@ -32,6 +32,7 @@ import api from '../../services/api';
 import type { BOM, BOMActivateResult, BOMRevisionCopyResult, CustomerRevisionResult } from '../../types/engineering';
 import { toDisplayString } from '../../utils/apiError';
 import { isValidPartRevisionLabel, sameRevisionLabel } from '../../utils/revisionLabel';
+import { countDeadComponentLines } from '../../utils/deadComponent';
 import { CustomerRevisionDialog } from './CustomerRevisionDialog';
 import { BOMRevisionCopyDialog } from './BOMRevisionCopyDialog';
 
@@ -166,6 +167,9 @@ export function BOMRevisionsPanel({
           {rows.map(row => {
             const viewed = row.id === viewedBomId;
             const activatable = canActivate && !row.is_active && row.status === 'released';
+            // PR 12b: lines naming a deleted, inactive or out-of-company part. Release and activate
+            // refuse (409) while any remain; an active BOM only shows the count.
+            const deadLines = countDeadComponentLines(row.items);
             return (
               <li
                 key={row.id}
@@ -184,6 +188,15 @@ export function BOMRevisionsPanel({
                 <span className="text-xs text-slate-500">
                   {row.items?.length ?? 0} line{(row.items?.length ?? 0) === 1 ? '' : 's'}
                 </span>
+                {deadLines > 0 && (
+                  <span
+                    data-testid={`bom-revision-dead-${row.id}`}
+                    title="Lines naming a deleted, inactive or out-of-company part. Replace or remove them (or reactivate the part) before this revision can be released or activated."
+                    className="rounded-sm bg-red-500/20 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-red-300"
+                  >
+                    {deadLines} line{deadLines === 1 ? '' : 's'} to replace
+                  </span>
+                )}
                 {!row.is_active && row.status === 'draft' && (
                   <span className="text-xs text-slate-500">Edit and release it, then activate it.</span>
                 )}

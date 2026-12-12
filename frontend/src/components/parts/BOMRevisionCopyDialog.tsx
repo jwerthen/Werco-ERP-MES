@@ -19,6 +19,7 @@ import api from '../../services/api';
 import type { BOM, BOMRevisionCopyResult } from '../../types/engineering';
 import { toDisplayString } from '../../utils/apiError';
 import { BOM_COPY_REASON_MAX_LENGTH } from '../../utils/revisionLabel';
+import { deadComponentCopyNote } from '../../utils/deadComponent';
 
 interface BOMRevisionCopyDialogProps {
   open: boolean;
@@ -56,10 +57,14 @@ export function BOMRevisionCopyDialog({ open, part, activeBom, onClose, onCopied
         source_bom_id: activeBom.id,
       });
       const copied = result.copied_line_count ?? 0;
+      // PR 12b: the copy is never refused for dead component lines; the server lists them and the
+      // toast turns to a warning so they are replaced before the new draft is released.
+      const deadNote = deadComponentCopyNote(result.dead_component_lines);
       showToast(
-        'success',
+        deadNote ? 'warning' : 'success',
         `Draft BOM Rev ${result.revision ?? targetRevision} created for ${part.part_number} with ${copied} line` +
-          `${copied === 1 ? '' : 's'}. Rev ${result.source_bom_revision ?? sourceRevision} stays active.`
+          `${copied === 1 ? '' : 's'}. Rev ${result.source_bom_revision ?? sourceRevision} stays active.` +
+          (deadNote ? ` ${deadNote}` : '')
       );
       onCopied(result);
     } catch (err: any) {

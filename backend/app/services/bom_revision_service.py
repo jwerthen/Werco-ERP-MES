@@ -41,7 +41,10 @@ BOM and FLUSHES before setting the new one (``uq_boms_company_part_active`` is a
 index and cannot be deferred), then re-checks backflush readiness for every armed part whose
 demand the BOM states (``armed_parts_affected_by_bom``) against the NEW structure and refuses 409
 on any blocking diagnostic -- activation is a new way to change an armed part's inputs
-(invariant 6). The old BOM stays ``released``, inactive. Activation does not wait for the
+(invariant 6). Before any of that it refuses 409, for EVERY part, a BOM with a line whose
+component is deleted, inactive or not in the company (:func:`dead_component_lines`, PR 12b; the
+release verb holds the same refusal, and the two copy verbs list such lines in their responses
+without refusing -- a copy is a faithful record). The old BOM stays ``released``, inactive. Activation does not wait for the
 re-confirmation checklist (owner decision 3) and never touches a work order: in-flight jobs keep
 the BOM they were built from (``work_orders.bom_id``, owner decision 1).
 
@@ -53,7 +56,7 @@ from __future__ import annotations
 from typing import Any, List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.credentials import API_TOKEN_BOM_REVISION, is_api_token_credential, is_interactive_person
@@ -66,6 +69,7 @@ from app.schemas.bom_revision import (
     BOMRevisionCopyResponse,
     CustomerRevisionRequest,
     CustomerRevisionResponse,
+    DeadComponentLine,
 )
 from app.schemas.part import PartResponse
 from app.services.audit_service import AuditService
@@ -143,6 +147,101 @@ def _bom_at_label(db: Session, part: Part, label: str, company_id: int) -> Optio
         .filter(BOM.part_id == part.id, func.upper(func.trim(BOM.revision)) == label)
         .first()
     )
+
+
+# How many dead lines a refusal names before it says "and N more" (the response lists every one).
+DEAD_COMPONENT_DETAIL_LIMIT = 10
+DEAD_COMPONENT_REMEDY = "Replace or remove these lines (or reactivate the part) first."
+
+
+def dead_component_lines(db: Session, bom: BOM, company_id: int) -> List[DeadComponentLine]:
+    """The lines of ``bom`` whose component part is deleted, inactive or not in ``company_id`` (PR 12b).
+
+    THE one predicate behind the copy warnings, the release refusal and the activate refusal. One
+    tenant-scoped query: the BOM's lines (``company_id`` = the active company) LEFT joined to
+    ``parts`` on the id AND the active company, so another tenant's part is never materialised:
+
+    * no part row in this company -> ``not_in_company``, with NO part id and NO part number (never
+      name another tenant's row -- the backflush foreign-component diagnostic is the precedent);
+    * ``is_deleted`` -> ``deleted``, tested FIRST (soft delete also forces ``is_active = False``);
+    * ``is_active`` false or NULL -> ``inactive`` (a NULL reads as not active, as the parts pickers read it).
+
+    Pure read, in ``(item_number, id)`` order.
+    """
+    rows = (
+        db.query(
+            BOMItem.id,
+            BOMItem.item_number,
+            BOMItem.find_number,
+            Part.id.label("part_id"),
+            Part.part_number,
+            Part.is_deleted,
+            Part.is_active,
+        )
+        .outerjoin(Part, and_(Part.id == BOMItem.component_part_id, Part.company_id == company_id))
+        .filter(BOMItem.bom_id == bom.id, BOMItem.company_id == company_id)
+        .filter(
+            or_(
+                Part.id.is_(None),
+                Part.is_deleted == True,  # noqa: E712
+                Part.is_active.is_(None),
+                Part.is_active == False,  # noqa: E712
+            )
+        )
+        .order_by(BOMItem.item_number, BOMItem.id)
+        .all()
+    )
+    lines: List[DeadComponentLine] = []
+    for row in rows:
+        if row.part_id is None:
+            lines.append(
+                DeadComponentLine(
+                    bom_item_id=row.id,
+                    item_number=row.item_number,
+                    find_number=row.find_number,
+                    reason="not_in_company",
+                )
+            )
+            continue
+        lines.append(
+            DeadComponentLine(
+                bom_item_id=row.id,
+                item_number=row.item_number,
+                find_number=row.find_number,
+                component_part_id=row.part_id,
+                component_part_number=row.part_number,
+                reason="deleted" if row.is_deleted else "inactive",
+            )
+        )
+    return lines
+
+
+def _dead_line_phrase(line: DeadComponentLine) -> str:
+    where = f"line {line.item_number}" if line.item_number is not None else "a line"
+    if line.reason == "not_in_company":
+        return f"{where} names a part that is not in this company"
+    kind = "a deleted part" if line.reason == "deleted" else "an inactive part"
+    return f"{where} ({line.component_part_number}) is {kind}"
+
+
+def dead_component_detail(lines: List[DeadComponentLine], *, lead: str) -> str:
+    """One plain 409 string naming at most :data:`DEAD_COMPONENT_DETAIL_LIMIT` dead lines.
+
+    ``lead`` says what is refused (e.g. ``"BOM rev B cannot be released"``). Plain text, not a
+    structured detail, so the existing client toasts render it verbatim.
+    """
+    shown = "; ".join(_dead_line_phrase(line) for line in lines[:DEAD_COMPONENT_DETAIL_LIMIT])
+    more = len(lines) - DEAD_COMPONENT_DETAIL_LIMIT
+    if more > 0:
+        shown += f"; and {more} more"
+    return f"{lead}: {shown}. {DEAD_COMPONENT_REMEDY}"
+
+
+def assert_no_dead_component_lines(db: Session, bom: BOM, company_id: int, *, lead: str) -> None:
+    """409 :func:`dead_component_detail` when ``bom`` has any dead component line; no override (owner Q6)."""
+    lines = dead_component_lines(db, bom, company_id)
+    if lines:
+        raise HTTPException(status_code=409, detail=dead_component_detail(lines, lead=lead))
 
 
 def copy_bom_to_label(db: Session, source: BOM, label: str, user: Any, *, company_id: int) -> Tuple[BOM, int]:
@@ -277,6 +376,7 @@ def create_customer_revision(
         new_bom_id=new_bom.id,
         copied_line_count=line_count,
         carried_forward_entry_ids=carried_ids,
+        dead_component_lines=dead_component_lines(db, new_bom, company_id),
     )
 
 
@@ -379,6 +479,7 @@ def copy_bom_to_current_revision(
         copied_line_count=line_count,
         status="draft",
         is_active=False,
+        dead_component_lines=dead_component_lines(db, new_bom, company_id),
     )
 
 
@@ -419,6 +520,11 @@ def activate_bom(db: Session, bom_id: int, user: Any, *, company_id: int, audit:
         )
     if bom.is_active:
         raise HTTPException(status_code=409, detail=f"BOM rev {bom.revision} is already the active BOM of this part.")
+    # PR 12b: every part, armed or not, BEFORE the old active BOM is cleared -- a component
+    # deleted or deactivated between release and activate is caught here and nothing changes.
+    assert_no_dead_component_lines(
+        db, bom, company_id, lead=f"BOM rev {bom.revision} cannot become the active BOM of part {part.part_number}"
+    )
 
     # Every other active row of the part (a tombstone carrying a stale is_active included): cleared
     # and FLUSHED before the new row is set, or the partial unique index refuses mid-transaction.

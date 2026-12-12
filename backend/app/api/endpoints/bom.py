@@ -194,6 +194,8 @@ def component_part_info(part: Part, *, has_bom: bool) -> ComponentPartInfo:
         part_type=part.part_type.value if part.part_type else "manufactured",
         has_bom=has_bom,
         drawing_number=(part.drawing_number or "").strip() or None,
+        is_deleted=bool(part.is_deleted),
+        is_active=part.is_active is True and not part.is_deleted,
     )
 
 
@@ -304,6 +306,19 @@ def _tenant_part_number(db: Session, part_id: Optional[int], company_id: int) ->
     if part_id is None:
         return None
     return db.query(Part.part_number).filter(Part.id == part_id, Part.company_id == company_id).scalar()
+
+
+def _assert_component_selectable(component: Part) -> None:
+    """409 when a NEW line would name an inactive (retired, or NULL-masked) component part (PR 12b).
+
+    The caller has already refused a missing or deleted component with its own not-found answer.
+    Existing lines are untouched: the line update cannot change a component.
+    """
+    if component.is_active is not True:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Component part {component.part_number} is inactive. Reactivate the part or choose another one."),
+        )
 
 
 def _assert_work_center_owned(db: Session, work_center_id: Optional[int], company_id: int) -> None:
@@ -1302,9 +1317,17 @@ def create_bom(
     line. Recording a line added later while not recording the lines the document was born
     with is not a record -- this is BOM-line write path 3 of 4, and PR #194 audited the
     other three.
+
+    **404** for a missing or deleted part; **400** for a missing or deleted component part and
+    **409** for an inactive one (choose a live part or reactivate it).
     """
     # Check if part exists
-    part = db.query(Part).filter(Part.id == bom_in.part_id, Part.company_id == company_id).first()
+    # A deleted parent part resolves like an absent one (invariant 3; PR 12b).
+    part = (
+        db.query(Part)
+        .filter(Part.id == bom_in.part_id, Part.company_id == company_id, Part.is_deleted == False)  # noqa: E712
+        .first()
+    )
     if not part:
         raise HTTPException(status_code=404, detail="Part not found")
 
@@ -1327,6 +1350,21 @@ def create_bom(
             ),
         )
 
+    # Resolve every component BEFORE the header is written, so a refused line leaves nothing staged.
+    # Validate component part exists IN THIS COMPANY (invariant #1). Unscoped, this resolved
+    # another tenant's Part -- which since the UoM change is not merely a disclosure through
+    # ``build_bom_item_response`` but a WRITE: ``_resolve_line_uom`` would stamp that foreign
+    # part's stocking unit onto this tenant's bom_items row. A deleted component resolves like an
+    # absent one, with this door's own not-found answer; an inactive one is refused 409 (PR 12b: a
+    # line selection door, like the item add).
+    components: List[Part] = []
+    for item_data in bom_in.items:
+        component = db.query(Part).filter(Part.id == item_data.component_part_id, Part.company_id == company_id).first()
+        if not component or component.is_deleted:
+            raise HTTPException(status_code=400, detail=f"Component part ID {item_data.component_part_id} not found")
+        _assert_component_selectable(component)
+        components.append(component)
+
     # Create BOM
     bom = BOM(
         part_id=bom_in.part_id,
@@ -1345,14 +1383,7 @@ def create_bom(
     created_lines: List[Tuple[BOMItem, Part]] = []
 
     # Add items
-    for item_data in bom_in.items:
-        # Validate component part exists IN THIS COMPANY (invariant #1). Unscoped, this
-        # resolved another tenant's Part -- which since the UoM change is not merely a
-        # disclosure through ``build_bom_item_response`` but a WRITE: ``_resolve_line_uom``
-        # would stamp that foreign part's stocking unit onto this tenant's bom_items row.
-        component = db.query(Part).filter(Part.id == item_data.component_part_id, Part.company_id == company_id).first()
-        if not component:
-            raise HTTPException(status_code=400, detail=f"Component part ID {item_data.component_part_id} not found")
+    for item_data, component in zip(bom_in.items, components):
 
         # Same ownership rule as the single-add path: this is BOM-line write path 3 of 4
         # and it splats ``model_dump()`` straight into ``BOMItem``, so an unchecked
@@ -1848,6 +1879,10 @@ def release_bom(
     ``status == "released"``. It was unaudited: a BOM went from draft to approved-for-
     production with nothing on the chain saying who approved it or when the state changed
     (``approved_by`` on the row is the current state, not a record of the transition).
+
+    **409** when any line's component part is deleted, inactive or not in this company: the
+    detail names the lines (at most ten). Replace or remove them, or reactivate the part, and
+    retry; there is no override.
     """
     bom = (
         db.query(BOM)
@@ -1868,6 +1903,12 @@ def release_bom(
 
     if not bom.items:
         raise HTTPException(status_code=400, detail="Cannot release BOM with no items")
+
+    # PR 12b: a line whose component is deleted, inactive or not in this company refuses the
+    # approval 409, naming the lines, before any stamp. No override (owner decision Q6).
+    bom_revision_service.assert_no_dead_component_lines(
+        db, bom, company_id, lead=f"BOM rev {bom.revision} cannot be released"
+    )
 
     # Read off the row rather than written as a literal -- but the draft-only guard above
     # pins it, so on this verb it is ALWAYS "draft". It is read anyway so the row and the
@@ -2247,6 +2288,8 @@ def add_bom_item(
     Audited as ``bom_line`` (CREATE). BOM-line writes carried NO audit row of any kind
     before this -- an AS9100D records gap on the controlled document the shop builds parts
     from, and the stated reason the UoM-mismatch worklist shipped read-only.
+
+    **404** for a missing or deleted component part; **409** for an inactive one.
     """
     try:
         bom = (
@@ -2264,8 +2307,10 @@ def add_bom_item(
         # Validate component exists IN THIS COMPANY (invariant #1) -- see the matching
         # scoping in ``create_bom``. A 404 rather than a 403 so a foreign id cannot be probed.
         component = db.query(Part).filter(Part.id == item_in.component_part_id, Part.company_id == company_id).first()
-        if not component:
+        # PR 12b: a deleted component resolves like an absent one (404); an inactive one is 409.
+        if not component or component.is_deleted:
             raise HTTPException(status_code=404, detail="Component part not found")
+        _assert_component_selectable(component)
 
         # Same rule for the OPTIONAL work center (invariant #1) -- BOM-line write path 4 of 4.
         _assert_work_center_owned(db, item_in.work_center_id, company_id)

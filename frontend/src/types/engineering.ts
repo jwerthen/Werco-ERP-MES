@@ -25,6 +25,30 @@ export interface BOMItemPart {
   has_bom?: boolean;
   /** The component's drawing number. Optional: absent on responses from an API that predates it. */
   drawing_number?: string | null;
+  /**
+   * PR 12b: the component part is soft-deleted. Optional: absent on responses from an API that
+   * predates it, and absent means live. Read before `is_active` (a deleted part is also inactive).
+   */
+  is_deleted?: boolean;
+  /** PR 12b: false for a retired part (a NULL mask on the server counts as inactive). Absent = live. */
+  is_active?: boolean;
+}
+
+/** Why a BOM line's component cannot be released: mirrors the backend `DeadComponentLine.reason`. */
+export type DeadComponentReason = 'deleted' | 'inactive' | 'not_in_company';
+
+/**
+ * Mirrors `DeadComponentLine` (backend/app/schemas/bom_revision.py, PR 12b): a line of a BOM whose
+ * component part is deleted, inactive, or not in the active company. For `not_in_company` the part
+ * is never named: both `component_part_id` and `component_part_number` are null.
+ */
+export interface DeadComponentLine {
+  bom_item_id: number;
+  item_number?: number | null;
+  find_number?: string | null;
+  component_part_id?: number | null;
+  component_part_number?: string | null;
+  reason: DeadComponentReason;
 }
 
 export interface BOMItem {
@@ -116,6 +140,12 @@ export interface CustomerRevisionResult {
   copied_line_count: number;
   /** Open all-units engineering changes at the previous revision, now `needs_reconfirmation`. */
   carried_forward_entry_ids: number[];
+  /**
+   * PR 12b: lines of the NEW draft BOM whose component is deleted, inactive or not in this company.
+   * The copy is never refused for them; release refuses until they are replaced. Optional: absent
+   * on responses from an API that predates it.
+   */
+  dead_component_lines?: DeadComponentLine[];
 }
 
 /**
@@ -144,6 +174,8 @@ export interface BOMRevisionCopyResult {
   copied_line_count: number;
   status?: string;
   is_active?: boolean;
+  /** PR 12b: as on `CustomerRevisionResult` — the new draft's dead lines; absent on an older API. */
+  dead_component_lines?: DeadComponentLine[];
 }
 
 /** `POST /bom/{id}/activate` — mirrors `BOMActivateResponse`. */

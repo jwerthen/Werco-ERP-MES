@@ -6,6 +6,9 @@ import { LoadingButton } from '../components/ui/LoadingButton';
 import { ConfirmDialog, EmptyState, ErrorState, FormField, useToast } from '../components/ui';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import { normalizeSourcingCell } from '../utils/bomSourcing';
+import { toDisplayString } from '../utils/apiError';
+import { countDeadComponentLines } from '../utils/deadComponent';
+import { DeadComponentBanner, DeadComponentChip } from '../components/parts/DeadComponentChip';
 import type { BOMSourcing } from '../types/engineering';
 import { Part, PartType } from '../types';
 import { isMaterialSupplyPartType, partTypeLabel } from '../utils/catalogGroups';
@@ -20,6 +23,16 @@ import {
 } from '@heroicons/react/24/outline';
 
 type LineType = 'component' | 'hardware' | 'consumable' | 'reference';
+
+/** PR 12b: the catalog row's count of lines naming a deleted, inactive or out-of-company part. */
+function DeadLineCount({ bomId, count }: { bomId: number; count: number }) {
+  if (count === 0) return null;
+  return (
+    <span className="ml-1 text-red-300" data-testid={`bom-dead-count-${bomId}`}>
+      | {count} line{count === 1 ? '' : 's'} to replace
+    </span>
+  );
+}
 
 interface BOMItem {
   id: number;
@@ -47,6 +60,9 @@ interface BOMItem {
     revision: string;
     part_type: string;
     has_bom?: boolean;
+    /** PR 12b; absent on an older API (= live). The API sends `component_part: null` for a foreign line. */
+    is_deleted?: boolean;
+    is_active?: boolean;
   };
   children?: BOMItem[];
   level?: number;
@@ -635,7 +651,8 @@ export default function BOMPage() {
       setSelectedBOM(updated);
       setBoms(boms.map(b => b.id === updated.id ? updated : b));
     } catch (err: any) {
-      showToast('error', err.response?.data?.detail || 'Failed to release BOM');
+      // PR 12b: a dead component line is refused 409 with a sentence naming the lines — verbatim.
+      showToast('error', toDisplayString(err?.response?.data?.detail) || 'Failed to release BOM');
     }
   };
 
@@ -698,6 +715,7 @@ export default function BOMPage() {
             <div>
               <div className="font-medium text-werco-primary">{item.component_part?.part_number}</div>
               <div className="text-sm text-slate-400">{item.component_part?.name}</div>
+              <DeadComponentChip line={item} />
             </div>
           </td>
           <td className="px-3 py-2">
@@ -782,6 +800,7 @@ export default function BOMPage() {
                 </div>
                 <div className="text-xs text-slate-500 mt-1">
                   Rev {bom.revision} | {bom.items.length} {bom.items.length === 1 ? 'item' : 'items'}
+                  <DeadLineCount bomId={bom.id} count={countDeadComponentLines(bom.items)} />
                 </div>
               </button>
             ))}
@@ -847,6 +866,12 @@ export default function BOMPage() {
               </div>
 
               {selectedBOM.status === 'released' && <p className="text-sm text-slate-400 mb-3">Released components are read-only. Use Unrelease to Draft before editing this BOM.</p>}
+              {/* PR 12b: lines naming a deleted, inactive or out-of-company part. */}
+              <DeadComponentBanner
+                lines={selectedBOM.items}
+                isActive={selectedBOM.is_active && selectedBOM.status === 'released'}
+                className="mb-3"
+              />
               {/* BOM Items Table */}
               {viewMode === 'exploded' && explosionLoading ? <p role="status" className="p-4">Loading multi-level BOM…</p> : viewMode === 'exploded' && explodeError ? (
                 <ErrorState
@@ -883,6 +908,7 @@ export default function BOMPage() {
                               <div>
                                 <div className="font-medium text-werco-primary">{item.component_part?.part_number}</div>
                                 <div className="text-sm text-slate-400">{item.component_part?.name}</div>
+                                <DeadComponentChip line={item} />
                                 {item.torque_spec && (
                                   <div className="text-xs text-amber-600">Torque: {item.torque_spec}</div>
                                 )}
