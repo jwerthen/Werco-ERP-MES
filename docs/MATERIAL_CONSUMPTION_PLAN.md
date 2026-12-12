@@ -577,7 +577,8 @@ work orders use the same resolver, so the leg and its neighbours agree on one BO
   An in-flight job pinned to an older revision is therefore not covered by the readiness check
   run against the newer one; the completion-time refusal (`BACKFLUSH_DEMAND_REFUSED`) still runs
   against the pinned BOM. Since PR 7b a part can hold a second BOM (made only by
-  `POST /parts/{id}/customer-revision`, as a draft, inactive copy), so the two can now differ.
+  `POST /parts/{id}/customer-revision` or, since PR 9, `POST /parts/{id}/bom-revision-copy`, each as a
+  draft, inactive copy), so the two can now differ.
 - **Activation re-checks armed parts (PR 7b).** `POST /bom/{id}/activate` changes which BOM an armed
   part's demand is exploded from, so it is a new way to change the leg's inputs. It flips the
   active BOM under the part's lock, then runs `backflush_readiness_for_part` for every armed part

@@ -260,16 +260,18 @@ PART_CHANGE_JUDGMENT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
-# And the BOM-revision verbs (unit change log PR 7b, D18): starting a new customer revision of a
-# part (a revision bump, a copy of its BOM to a draft at the new label, its open changes sent back
-# for re-confirmation) and making a BOM revision the one the part builds from. Each is a person's
-# judgment about what the shop builds; both routes refuse every API token
+# And the BOM-revision verbs (unit change log PR 7b, D18; PR 9): starting a new customer revision
+# of a part (a revision bump, a copy of its BOM to a draft at the new label, its open changes sent
+# back for re-confirmation), copying a part's active BOM to a draft at its current revision (no
+# bump) and making a BOM revision the one the part builds from. Each is a person's judgment about
+# what the shop builds; every route refuses every API token
 # (``app.core.credentials.API_TOKEN_BOM_REVISION``), and a person's own JWT would still reach them
-# through a tool call, so neither is a tool. Named on their own so the credential tests walk
-# exactly these routes.
+# through a tool call, so none is a tool. Named on their own so the credential tests walk exactly
+# these routes.
 BOM_REVISION_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     {
         ("POST", "/api/v1/parts/{part_id}/customer-revision"),
+        ("POST", "/api/v1/parts/{part_id}/bom-revision-copy"),
         ("POST", "/api/v1/bom/{bom_id}/activate"),
     }
 )

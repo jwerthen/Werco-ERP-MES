@@ -292,8 +292,24 @@ def _api_token(client, people, holder: User) -> dict:
     return {"Authorization": f"Bearer {response.json()['token']}", "X-Requested-With": "XMLHttpRequest"}
 
 
-def _new_revision_bom(client, db: Session, people, world) -> BOM:
-    response = _customer_revision(client, _h(people, "admin"), world["assembly"].id)
+def _new_revision_bom(client, db: Session, people, world, door: str = "customer_revision") -> BOM:
+    """A rev 1 BOM copied from rev 0 through ``door``: the 7b customer revision, or (PR 9) a plain
+    revision bump through ``POST /parts/{id}/revision`` followed by ``bom-revision-copy``."""
+    part_id = world["assembly"].id
+    if door == "customer_revision":
+        response = _customer_revision(client, _h(people, "admin"), part_id)
+    else:
+        bump = client.post(
+            f"{API}/parts/{part_id}/revision",
+            headers=_h(people, "admin"),
+            json={"new_revision": "1", "reason": "Customer drawing rev 1"},
+        )
+        assert bump.status_code == 200, bump.text
+        response = client.post(
+            f"{API}/parts/{part_id}/bom-revision-copy",
+            headers=_h(people, "admin"),
+            json={"reason": "Copy rev 0 BOM to rev 1", "expected_revision": "1"},
+        )
     assert response.status_code == 201, response.text
     db.expire_all()
     return db.get(BOM, response.json()["new_bom_id"])
@@ -312,8 +328,10 @@ def _activate(client, headers, bom_id: int):
 
 
 class TestRow5Copy:
-    def test_every_named_line_attribute_is_copied_by_value(self, client, db_session, people, world):
-        new = _new_revision_bom(client, db_session, people, world)
+    @pytest.mark.parametrize("door", ["customer_revision", "bom_revision_copy"])
+    def test_every_named_line_attribute_is_copied_by_value(self, client, db_session, people, world, door):
+        """Both copy doors share one writer (PR 9): each door's copied line equals its source by value."""
+        new = _new_revision_bom(client, db_session, people, world, door)
         copy_b = db_session.query(BOMItem).filter(BOMItem.bom_id == new.id, BOMItem.item_number == 10).one()
         assert copy_b.id != world["line_b"].id
         assert {

@@ -12,8 +12,15 @@
  * - **Activate** on a released, inactive revision (Admin / Manager by role): the server flips the
  *   old BOM inactive and this one active under the part's lock, and refuses (409) a draft, a
  *   blocking backflush diagnostic, or a lost race. Activation does not wait for the
- *   re-confirmation checklist (owner decision 3), and work orders already created keep the BOM
- *   they were built from (owner decision 1) — the confirm says both.
+ *   re-confirmation checklist (owner decision 3), and work orders already created keep this
+ *   part's BOM (owner decision 1) — the confirm says both. Parent assemblies' open work orders do
+ *   NOT pin a sub-assembly's BOM, so the confirm says that too (PR 9, Q8).
+ * - **Copy BOM Rev X to Rev Y** (PR 9; Admin / Manager / Supervisor by role): when the part is at a
+ *   revision that has no live BOM but the part has an active one, a notice row offers to copy the
+ *   active BOM into a DRAFT, inactive BOM at the part's recorded revision. See BOMRevisionCopyDialog.
+ *   The strip lists live BOMs only, so a DELETED BOM at that label still shows the prompt; the
+ *   server's 409 ("a deleted one counts: restore it") says so, verbatim. A recorded revision that is
+ *   not a valid label gets the rule as text instead, so the button never offers a certain 409.
  *
  * Both verbs are server-gated, so both are NON-OPTIMISTIC: nothing changes on screen until the
  * server answers, and a refusal is shown verbatim.
@@ -22,9 +29,11 @@
 import React, { useMemo, useState } from 'react';
 import { Button, ConfirmDialog, ErrorState, StatusBadge, useToast } from '../ui';
 import api from '../../services/api';
-import type { BOM, BOMActivateResult, CustomerRevisionResult } from '../../types/engineering';
+import type { BOM, BOMActivateResult, BOMRevisionCopyResult, CustomerRevisionResult } from '../../types/engineering';
 import { toDisplayString } from '../../utils/apiError';
+import { isValidPartRevisionLabel, sameRevisionLabel } from '../../utils/revisionLabel';
 import { CustomerRevisionDialog } from './CustomerRevisionDialog';
+import { BOMRevisionCopyDialog } from './BOMRevisionCopyDialog';
 
 interface BOMRevisionsPanelProps {
   part: { id: number; part_number: string; revision: string };
@@ -41,11 +50,8 @@ interface BOMRevisionsPanelProps {
   canActivate: boolean;
   onCustomerRevision: (result: CustomerRevisionResult) => void;
   onActivated: (result: BOMActivateResult) => void;
-}
-
-/** Revision labels compared the way the server does: trimmed, case-folded. */
-function sameRevision(a: string | null | undefined, b: string | null | undefined): boolean {
-  return (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
+  /** After a successful BOM copy to the part's revision (PR 9); receives the SERVER's result. */
+  onBomCopied?: (result: BOMRevisionCopyResult) => void;
 }
 
 /** Active first, then newest row first. */
@@ -64,14 +70,21 @@ export function BOMRevisionsPanel({
   canActivate,
   onCustomerRevision,
   onActivated,
+  onBomCopied,
 }: BOMRevisionsPanelProps) {
   const { showToast } = useToast();
   const [copyOpen, setCopyOpen] = useState(false);
+  const [revisionCopyOpen, setRevisionCopyOpen] = useState(false);
   const [activateTarget, setActivateTarget] = useState<BOM | null>(null);
   const [activating, setActivating] = useState(false);
 
   const rows = useMemo(() => (boms ? orderRevisions(boms) : []), [boms]);
   const activeBom = rows.find(row => row.is_active) ?? null;
+  /** The part is at a revision with no live BOM, and has an active BOM that could be copied there. */
+  const needsBomAtRevision =
+    !error && boms !== null && activeBom !== null && !rows.some(row => sameRevisionLabel(row.revision, part.revision));
+  const partRevisionValid = isValidPartRevisionLabel(part.revision);
+  const partRevisionLabel = part.revision.trim().toUpperCase();
 
   const confirmActivate = async () => {
     if (!activateTarget || activating) return;
@@ -115,6 +128,32 @@ export function BOMRevisionsPanel({
           </span>
         )}
       </div>
+
+      {needsBomAtRevision && activeBom && (
+        <div
+          role="note"
+          data-testid="bom-revision-copy-prompt"
+          className="mt-2 flex flex-wrap items-center gap-2 border border-fd-amber/30 bg-fd-amber/10 px-2 py-1.5 text-xs text-fd-amber"
+        >
+          {partRevisionValid ? (
+            <>
+              <span>
+                Part is at Rev {partRevisionLabel}, but its BOM is Rev {activeBom.revision}.
+              </span>
+              {canCopy && (
+                <Button size="sm" variant="secondary" className="ml-auto" onClick={() => setRevisionCopyOpen(true)}>
+                  Copy BOM Rev {activeBom.revision} to Rev {partRevisionLabel}
+                </Button>
+              )}
+            </>
+          ) : (
+            <span>
+              The part&apos;s recorded revision &apos;{part.revision}&apos; is not a valid revision label (1-5 letters
+              or digits), so its BOM cannot be copied to it. Move this part to a valid revision with New revision first.
+            </span>
+          )}
+        </div>
+      )}
 
       {error ? (
         <ErrorState message="Unable to load the BOM revisions." onRetry={onRetry} />
@@ -181,15 +220,29 @@ export function BOMRevisionsPanel({
         />
       )}
 
+      {canCopy && needsBomAtRevision && partRevisionValid && activeBom && (
+        <BOMRevisionCopyDialog
+          open={revisionCopyOpen}
+          part={part}
+          activeBom={activeBom}
+          onClose={() => setRevisionCopyOpen(false)}
+          onCopied={result => {
+            setRevisionCopyOpen(false);
+            onBomCopied?.(result);
+          }}
+        />
+      )}
+
       <ConfirmDialog
         open={activateTarget !== null}
         title={`Activate BOM Rev ${activateTarget?.revision ?? ''}`}
         message={
           `New work orders, MRP and readiness will read BOM Rev ${activateTarget?.revision ?? ''}` +
           (activeBom ? ` instead of Rev ${activeBom.revision}, which stays released but inactive` : '') +
-          '. Work orders already created keep the BOM they were built from. ' +
+          ". Work orders already created keep this part's BOM. Parent assemblies' open work orders do not " +
+          "pin this part's BOM; they will use the newly active revision for this sub-assembly. " +
           'Changes still waiting for re-confirmation stay open on the Change Log tab.' +
-          (activateTarget && !sameRevision(activateTarget.revision, part.revision)
+          (activateTarget && !sameRevisionLabel(activateTarget.revision, part.revision)
             ? ` Note: the part is at Rev ${part.revision}, so it will build from a BOM at a different revision ` +
               'than the one it is recorded at.'
             : '')

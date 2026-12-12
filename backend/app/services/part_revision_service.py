@@ -71,7 +71,8 @@ def normalize_reason(raw: Optional[str]) -> str:
     return reason
 
 
-def _same_label(left: Optional[str], right: Optional[str]) -> bool:
+def same_revision_label(left: Optional[str], right: Optional[str]) -> bool:
+    """Revision labels compared the way every revision door compares them: trimmed, case-folded."""
     return (left or "").strip().upper() == (right or "").strip().upper()
 
 
@@ -89,7 +90,7 @@ def assert_revision_unchanged(part: Part, update_data: Dict[str, Any]) -> None:
     if "revision" not in update_data:
         return
     sent = update_data["revision"]
-    if sent is None or _same_label(sent, part.revision):
+    if sent is None or same_revision_label(sent, part.revision):
         update_data.pop("revision")
         return
     raise HTTPException(status_code=409, detail=USE_REVISION_DOOR_DETAIL)
@@ -241,11 +242,11 @@ def apply_part_revision_bump(
     reason_text = normalize_reason(reason)
     current = (part.revision or "").strip()
 
-    if _same_label(label, current):
+    if same_revision_label(label, current):
         raise HTTPException(status_code=409, detail=f"Part {part.part_number} is already at revision {current}")
 
     history = _history_labels(db, company_id, part.id)
-    if any(_same_label(label, used) for used in history):
+    if any(same_revision_label(label, used) for used in history):
         raise HTTPException(
             status_code=409,
             detail=(

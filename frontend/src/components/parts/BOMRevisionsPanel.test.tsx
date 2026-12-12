@@ -9,12 +9,18 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { BOMRevisionsPanel } from './BOMRevisionsPanel';
 import api from '../../services/api';
 import { ToastProvider } from '../ui';
-import type { BOM, BOMActivateResult, BOMItem, CustomerRevisionResult } from '../../types/engineering';
+import type {
+  BOM,
+  BOMActivateResult,
+  BOMItem,
+  BOMRevisionCopyResult,
+  CustomerRevisionResult,
+} from '../../types/engineering';
 import type { Part } from '../../types';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
-  default: { activateBOM: jest.fn(), createCustomerRevision: jest.fn() },
+  default: { activateBOM: jest.fn(), createCustomerRevision: jest.fn(), copyBomToCurrentRevision: jest.fn() },
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
@@ -45,6 +51,7 @@ function renderPanel(props: Partial<React.ComponentProps<typeof BOMRevisionsPane
   const onView = jest.fn();
   const onCustomerRevision = jest.fn();
   const onActivated = jest.fn();
+  const onBomCopied = jest.fn();
   render(
     <ToastProvider>
       <BOMRevisionsPanel
@@ -56,11 +63,12 @@ function renderPanel(props: Partial<React.ComponentProps<typeof BOMRevisionsPane
         canActivate
         onCustomerRevision={onCustomerRevision}
         onActivated={onActivated}
+        onBomCopied={onBomCopied}
         {...props}
       />
     </ToastProvider>
   );
-  return { onView, onCustomerRevision, onActivated };
+  return { onView, onCustomerRevision, onActivated, onBomCopied };
 }
 
 beforeEach(() => jest.clearAllMocks());
@@ -128,7 +136,13 @@ describe('BOMRevisionsPanel: Activate is server-gated', () => {
     fireEvent.click(within(screen.getByTestId('bom-revision-2')).getByRole('button', { name: 'Activate' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('instead of Rev 0, which stays released but inactive');
-    expect(dialog).toHaveTextContent('Work orders already created keep the BOM they were built from.');
+    expect(dialog).toHaveTextContent("Work orders already created keep this part's BOM.");
+    // PR 9, Q8: a parent assembly's open work orders do NOT pin this sub-assembly's BOM.
+    expect(dialog).toHaveTextContent(
+      "Parent assemblies' open work orders do not pin this part's BOM; they will use the newly active revision " +
+        'for this sub-assembly.'
+    );
+    expect(dialog).not.toHaveTextContent('keep the BOM they were built from');
     expect(onActivated).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Activate' }));
@@ -139,7 +153,7 @@ describe('BOMRevisionsPanel: Activate is server-gated', () => {
     ).toBeInTheDocument();
   });
 
-  it('says so before the click when the BOM is not at the part\'s recorded revision (a rollback)', async () => {
+  it("says so before the click when the BOM is not at the part's recorded revision (a rollback)", async () => {
     renderPanel({
       part: { ...PART, revision: '1' },
       boms: [makeBom({ id: 2, revision: '1', is_active: true }), makeBom({ id: 1, revision: ' 0', is_active: false })],
@@ -151,7 +165,7 @@ describe('BOMRevisionsPanel: Activate is server-gated', () => {
     );
   });
 
-  it('adds no rollback note when the BOM is at the part\'s revision (compared trimmed, case-folded)', async () => {
+  it("adds no rollback note when the BOM is at the part's revision (compared trimmed, case-folded)", async () => {
     renderPanel({ part: { ...PART, revision: ' a ' }, boms: [REV0, { ...REV1_RELEASED, revision: 'A' }] });
     fireEvent.click(within(screen.getByTestId('bom-revision-2')).getByRole('button', { name: 'Activate' }));
     expect(await screen.findByRole('dialog')).not.toHaveTextContent('different revision');
@@ -234,5 +248,140 @@ describe('CustomerRevisionDialog: New customer revision', () => {
     open();
     fill('1', '   ');
     expect(screen.getByRole('button', { name: 'Record customer revision' })).toBeDisabled();
+  });
+});
+
+describe("BOMRevisionsPanel: Copy BOM to the part's revision (PR 9)", () => {
+  // The part was bumped to Rev 1 (any door); its only BOM is still Rev 0.
+  const BUMPED = { ...PART, revision: '1' };
+  const prompt = () => screen.queryByTestId('bom-revision-copy-prompt');
+  const copyButton = () => screen.queryByRole('button', { name: 'Copy BOM Rev 0 to Rev 1' });
+
+  it('prompts, naming both labels, when the part has an active BOM and no live BOM at its revision', () => {
+    renderPanel({ part: BUMPED, boms: [REV0] });
+    expect(prompt()).toHaveTextContent('Part is at Rev 1, but its BOM is Rev 0.');
+    expect(copyButton()).toBeInTheDocument();
+  });
+
+  it('names a backwards-looking legacy copy as it is (BOM Rev B, part Rev A)', () => {
+    renderPanel({ part: { ...PART, revision: ' a ' }, boms: [makeBom({ revision: 'B' })] });
+    expect(prompt()).toHaveTextContent('Part is at Rev A, but its BOM is Rev B.');
+    expect(screen.getByRole('button', { name: 'Copy BOM Rev B to Rev A' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a released one', makeBom({ id: 2, revision: '1', status: 'released', is_active: false })],
+    ['a draft one', makeBom({ id: 2, revision: '1', status: 'draft', is_active: false })],
+    ['one spelled with padding', makeBom({ id: 2, revision: ' 1 ', status: 'draft', is_active: false })],
+  ])('is hidden when a live BOM at the part revision exists (%s)', (_label, atRevision) => {
+    renderPanel({ part: BUMPED, boms: [REV0, atRevision] });
+    expect(prompt()).not.toBeInTheDocument();
+  });
+
+  it('matches the BOM label case-folded (part rev b, BOM Rev B)', () => {
+    renderPanel({
+      part: { ...PART, revision: 'b' },
+      boms: [REV0, makeBom({ id: 2, revision: 'B', is_active: false })],
+    });
+    expect(prompt()).not.toBeInTheDocument();
+  });
+
+  it('is hidden when the part has no active BOM', () => {
+    renderPanel({ part: BUMPED, boms: [makeBom({ is_active: false, status: 'draft' })] });
+    expect(prompt()).not.toBeInTheDocument();
+  });
+
+  it('is hidden while the list is loading or failed to load', () => {
+    renderPanel({ part: BUMPED, boms: null, error: true });
+    expect(prompt()).not.toBeInTheDocument();
+  });
+
+  it.each(['', '   ', 'REV-C1', 'ABCDEF'])(
+    'shows the rule as text, with no button, for an invalid recorded revision %p',
+    revision => {
+      renderPanel({ part: { ...PART, revision }, boms: [REV0] });
+      expect(prompt()).toHaveTextContent('is not a valid revision label (1-5 letters or digits)');
+      expect(prompt()).toHaveTextContent('Move this part to a valid revision with New revision first.');
+      expect(within(prompt()!).queryByRole('button')).not.toBeInTheDocument();
+    }
+  );
+
+  it('shows the notice to everyone but the button only to a user who may copy', () => {
+    renderPanel({ part: BUMPED, boms: [REV0], canCopy: false });
+    expect(prompt()).toHaveTextContent('Part is at Rev 1, but its BOM is Rev 0.');
+    expect(copyButton()).not.toBeInTheDocument();
+  });
+
+  it('says what the copy does before the click', async () => {
+    renderPanel({ part: BUMPED, boms: [REV0] });
+    fireEvent.click(copyButton()!);
+    const dialog = await screen.findByRole('dialog', { name: 'Copy BOM Rev 0 to Rev 1' });
+    const effects = within(dialog).getByTestId('bom-revision-copy-effects');
+    expect(effects).toHaveTextContent('Copies 2 lines from Rev 0 into a new draft BOM at Rev 1.');
+    expect(effects).toHaveTextContent('Rev 0 stays active. Work orders are not changed.');
+    expect(effects).toHaveTextContent('Release and activate Rev 1 when it is ready.');
+    expect(within(dialog).getByRole('button', { name: 'Copy BOM' })).toBeDisabled();
+    // The reason cannot outgrow the server's limit (a longer one would be a 422).
+    expect(within(dialog).getByRole('textbox', { name: /^reason/i })).toHaveAttribute('maxLength', '2000');
+  });
+
+  it('posts {reason, expected_revision, source_bom_id}, is pending meanwhile, and hands over the SERVER result', async () => {
+    const result: BOMRevisionCopyResult = {
+      part_id: 7,
+      part_number: 'ZZ-100-TEST-A',
+      revision: '1',
+      source_bom_id: 1,
+      source_bom_revision: '0',
+      new_bom_id: 2,
+      copied_line_count: 2,
+      status: 'draft',
+      is_active: false,
+    };
+    let resolve: (value: BOMRevisionCopyResult) => void = () => undefined;
+    mockApi.copyBomToCurrentRevision.mockImplementation(
+      () => new Promise<BOMRevisionCopyResult>(done => (resolve = done))
+    );
+    const { onBomCopied } = renderPanel({ part: BUMPED, boms: [REV0] });
+    fireEvent.click(copyButton()!);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^reason/i }), {
+      target: { value: '  Drawing change notice  ' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Copy BOM' }));
+
+    expect(mockApi.copyBomToCurrentRevision).toHaveBeenCalledWith(7, {
+      reason: 'Drawing change notice',
+      expected_revision: '1',
+      source_bom_id: 1,
+    });
+    // Non-optimistic: nothing is handed over, and Cancel is locked, while the server decides.
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled());
+    expect(onBomCopied).not.toHaveBeenCalled();
+
+    resolve(result);
+    await waitFor(() => expect(onBomCopied).toHaveBeenCalledWith(result));
+    expect(
+      await screen.findByText('Draft BOM Rev 1 created for ZZ-100-TEST-A with 2 lines. Rev 0 stays active.')
+    ).toBeInTheDocument();
+  });
+
+  it("shows the server's 409 verbatim (a deleted BOM at the label) and keeps the dialog", async () => {
+    mockApi.copyBomToCurrentRevision.mockRejectedValue(
+      axiosError(409, 'Part ZZ-100-TEST-A already has a BOM at revision 1 (a deleted one counts: restore it).')
+    );
+    const { onBomCopied } = renderPanel({ part: BUMPED, boms: [REV0] });
+    fireEvent.click(copyButton()!);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^reason/i }), {
+      target: { value: 'Drawing change' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Copy BOM' }));
+
+    expect(
+      await screen.findByText('Part ZZ-100-TEST-A already has a BOM at revision 1 (a deleted one counts: restore it).')
+    ).toBeInTheDocument();
+    expect(onBomCopied).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Copy BOM Rev 0 to Rev 1' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: /^reason/i })).toHaveValue('Drawing change');
   });
 });

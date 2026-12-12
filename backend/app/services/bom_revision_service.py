@@ -26,6 +26,13 @@ not enough):
    ``needs_reconfirmation``, one event each (``part_change_service.carry_forward_for_new_revision``;
    this-unit-only changes stay behind, owner decision 4).
 
+``copy_bom_to_current_revision`` (``POST /parts/{part_id}/bom-revision-copy``, unit change log
+PR 9; the same roles and person-only gate as a customer revision): a part already moved to a new
+revision by another door (the plain revision door, a unit change log bump of a sub-assembly) gets
+its ACTIVE BOM copied to a DRAFT inactive BOM at its CURRENT recorded revision, through the same
+copy core (:func:`copy_bom_to_label`). No bump, no carry-forward, no cascade; two compare-and-swap
+fields stand in for the version column ``Part`` / ``BOM`` lack.
+
 ``activate_bom`` (``POST /bom/{bom_id}/activate``; Admin / Manager -- the release roles):
 locks the part, refuses 409 anything but a RELEASED, not-yet-active BOM, clears the old active
 BOM and FLUSHES before setting the new one (``uq_boms_company_part_active`` is a partial unique
@@ -41,7 +48,7 @@ Nothing here commits; the routers do.
 
 from __future__ import annotations
 
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -51,7 +58,13 @@ from app.core.credentials import API_TOKEN_BOM_REVISION, is_api_token_credential
 from app.db.tenant_filter import tenant_query
 from app.models.bom import BOM, BOMItem
 from app.models.part import Part
-from app.schemas.bom_revision import BOMActivateResponse, CustomerRevisionRequest, CustomerRevisionResponse
+from app.schemas.bom_revision import (
+    BOMActivateResponse,
+    BOMRevisionCopyRequest,
+    BOMRevisionCopyResponse,
+    CustomerRevisionRequest,
+    CustomerRevisionResponse,
+)
 from app.schemas.part import PartResponse
 from app.services.audit_service import AuditService
 from app.services.bom_import_service import bom_identifier
@@ -68,16 +81,19 @@ from app.services.part_change_service import (
     log_carried_forward,
 )
 from app.services.part_revision_service import (
+    REVISION_LABEL_PATTERN,
     apply_part_revision_bump,
     lock_live_part_or_404,
     log_part_revision_bump,
     normalize_reason,
     normalize_revision_label,
+    same_revision_label,
 )
 
 CUSTOMER_REVISION_AUDIT_DETAIL = (
     "The audit record for this new customer revision could not be saved; nothing was changed. Retry."
 )
+BOM_REVISION_COPY_AUDIT_DETAIL = "The audit record for this BOM copy could not be saved; nothing was changed. Retry."
 ACTIVATE_AUDIT_DETAIL = "The audit record for activating this BOM could not be saved; nothing was changed. Retry."
 ACTIVATION_RACE_DETAIL = (
     "Another BOM of this part was activated at the same time; nothing was changed. Reload and retry."
@@ -121,6 +137,44 @@ def _bom_at_label(db: Session, part: Part, label: str, company_id: int) -> Optio
         .filter(BOM.part_id == part.id, func.upper(func.trim(BOM.revision)) == label)
         .first()
     )
+
+
+def copy_bom_to_label(db: Session, source: BOM, label: str, user: Any, *, company_id: int) -> Tuple[BOM, int]:
+    """THE BOM copy: a new DRAFT, INACTIVE header at ``label`` and every line of ``source``.
+
+    The one writer behind both copy doors (``create_customer_revision`` and
+    ``copy_bom_to_current_revision``), so a ``BOMItem`` column cannot be carried by one door and
+    dropped by the other. The header copies ``description`` and ``bom_type``; effectivity and the
+    approval stamps are not carried (a copy is an unapproved draft). Lines are copied in
+    ``(item_number, id)`` order through :func:`copied_line_columns`. Files attached to the lines
+    belong to the component parts and follow by reference. Flushes, never commits; the caller has
+    already validated the label and written no audit row yet. Returns the new header and the line count.
+    """
+    new_bom = BOM(
+        company_id=company_id,
+        part_id=source.part_id,
+        revision=label,
+        description=source.description,
+        bom_type=source.bom_type,
+        status="draft",
+        is_active=False,
+        created_by=user.id,
+    )
+    db.add(new_bom)
+    db.flush()
+    lines = (
+        tenant_query(db, BOMItem, company_id)
+        .filter(BOMItem.bom_id == source.id)
+        .order_by(BOMItem.item_number, BOMItem.id)
+        .all()
+    )
+    columns = copied_line_columns()
+    for line in lines:
+        db.add(
+            BOMItem(bom_id=new_bom.id, company_id=company_id, **{column: getattr(line, column) for column in columns})
+        )
+    db.flush()
+    return new_bom, len(lines)
 
 
 def create_customer_revision(
@@ -170,30 +224,7 @@ def create_customer_revision(
     )
 
     # 2. The copy: a DRAFT, INACTIVE header at the new label and every line.
-    new_bom = BOM(
-        company_id=company_id,
-        part_id=part.id,
-        revision=label,
-        description=source.description,
-        bom_type=source.bom_type,
-        status="draft",
-        is_active=False,
-        created_by=user.id,
-    )
-    db.add(new_bom)
-    db.flush()
-    lines = (
-        tenant_query(db, BOMItem, company_id)
-        .filter(BOMItem.bom_id == source.id)
-        .order_by(BOMItem.item_number, BOMItem.id)
-        .all()
-    )
-    columns = copied_line_columns()
-    for line in lines:
-        db.add(
-            BOMItem(bom_id=new_bom.id, company_id=company_id, **{column: getattr(line, column) for column in columns})
-        )
-    db.flush()
+    new_bom, line_count = copy_bom_to_label(db, source, label, user, company_id=company_id)
 
     # 3. Carry-forward: open all-units engineering changes at the old revision.
     moved = carry_forward_for_new_revision(
@@ -221,15 +252,15 @@ def create_customer_revision(
         resource_identifier=bom_identifier(part.part_number, label),
         description=(
             f"Copied BOM rev {source.revision or '?'} of part {part.part_number} to a draft BOM at new customer "
-            f"revision {label} ({len(lines)} lines)"
+            f"revision {label} ({line_count} lines)"
         ),
-        new_values={"revision": label, "status": "draft", "is_active": False, "line_count": len(lines)},
+        new_values={"revision": label, "status": "draft", "is_active": False, "line_count": line_count},
         extra_data={
             "event": "customer_revision_copy",
             "source_bom_id": source.id,
             "source_bom_revision": source.revision,
             "part_revision_id": bump.row.id,
-            "line_count": len(lines),
+            "line_count": line_count,
             "carried_forward_entry_ids": [entry.id for entry, _ in moved],
             "reason": reason,
         },
@@ -248,8 +279,110 @@ def create_customer_revision(
         source_bom_id=source.id,
         source_bom_revision=source.revision,
         new_bom_id=new_bom.id,
-        copied_line_count=len(lines),
+        copied_line_count=line_count,
         carried_forward_entry_ids=[entry.id for entry, _ in moved],
+    )
+
+
+def copy_bom_to_current_revision(
+    db: Session,
+    part_id: int,
+    payload: BOMRevisionCopyRequest,
+    user: Any,
+    *,
+    company_id: int,
+    audit: AuditService,
+) -> BOMRevisionCopyResponse:
+    """Copy a part's ACTIVE BOM to a DRAFT inactive BOM at the part's CURRENT recorded revision.
+
+    For a part already moved to a new revision by another door (``POST /parts/{id}/revision``, a
+    unit change log bump of a sub-assembly) and left without a BOM at that label. The target label
+    is always ``parts.revision`` -- never a free label -- so the new BOM sits at a recorded part
+    revision (owner decision 6) without a bump. No bump, no ``PartRevision`` row, no carry-forward
+    (it is not a revision event), no cascade (only this part's lines; no parent or child BOM is
+    touched), no work order touched.
+
+    Two compare-and-swap checks stand in for the version column ``Part`` and ``BOM`` do not have:
+    ``expected_revision`` (the part revision the person saw, compared trimmed and case-folded) and
+    the optional ``source_bom_id`` (the active BOM the person saw). Every refusal is raised before
+    the first write; the one required audit row is written last.
+    """
+    assert_bom_revision_person(user)
+    reason = normalize_reason(payload.reason)
+
+    part = lock_live_part_or_404(db, company_id, part_id)
+    number = part.part_number
+    raw = part.revision or ""
+    if not same_revision_label(payload.expected_revision, raw):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Part {number} is now at revision {raw.strip() or '(blank)'}, not "
+                f"{payload.expected_revision.strip()}. Reload and retry."
+            ),
+        )
+    # The part's own label: never normalize_revision_label (its 422 names a field this verb does
+    # not have) and never a blank read as "A" -- a label nobody recorded is not guessed.
+    label = raw.strip().upper()
+    if not REVISION_LABEL_PATTERN.match(label):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Part {number}'s recorded revision '{raw}' is not a valid revision label (1-5 letters or digits). "
+                "Move it to a valid revision with New revision first."
+            ),
+        )
+
+    source = _active_bom(db, part, company_id)
+    if source is None:
+        raise HTTPException(status_code=409, detail=f"Part {number} has no active BOM to copy.")
+    if payload.source_bom_id is not None and payload.source_bom_id != source.id:
+        raise HTTPException(status_code=409, detail=f"The active BOM of {number} changed. Reload and retry.")
+    if same_revision_label(source.revision, label):
+        raise HTTPException(
+            status_code=409,
+            detail=f"The active BOM of {number} is already Rev {label}; there is nothing to copy.",
+        )
+    if _bom_at_label(db, part, label, company_id) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Part {number} already has a BOM at revision {label} (a deleted one counts: restore it).",
+        )
+
+    new_bom, line_count = copy_bom_to_label(db, source, label, user, company_id=company_id)
+
+    # The required audit row, LAST: the copy is flushed before the global chain lock is taken.
+    audit.log_required(
+        AuditService.ACTIONS["CREATE"],
+        "bom",
+        resource_id=new_bom.id,
+        resource_identifier=bom_identifier(number, label),
+        description=(
+            f"Copied BOM rev {source.revision or '?'} of part {number} to a draft BOM at its current "
+            f"revision {label} ({line_count} lines)"
+        ),
+        new_values={"revision": label, "status": "draft", "is_active": False, "line_count": line_count},
+        extra_data={
+            "event": "bom_revision_copy",
+            "source_bom_id": source.id,
+            "source_bom_revision": source.revision,
+            "part_revision": label,
+            "line_count": line_count,
+            "reason": reason,
+        },
+        company_id=company_id,
+    )
+    db.flush()
+    return BOMRevisionCopyResponse(
+        part_id=part.id,
+        part_number=number,
+        revision=label,
+        source_bom_id=source.id,
+        source_bom_revision=source.revision,
+        new_bom_id=new_bom.id,
+        copied_line_count=line_count,
+        status="draft",
+        is_active=False,
     )
 
 
