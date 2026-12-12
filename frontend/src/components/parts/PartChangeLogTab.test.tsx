@@ -83,6 +83,8 @@ describe('PartChangeLogTab', () => {
       find_number: undefined,
       kind: undefined,
       status: undefined,
+      // PR 10a (owner decision Q9): an item part's log includes the changes recorded on its unit.
+      include_component: true,
       limit: 200,
     });
     fireEvent.click(screen.getByText('Widen slot on item 7-1'));
@@ -248,5 +250,61 @@ describe('PartChangeLogTab', () => {
       fireEvent.click(await screen.findByRole('button', { name: /import workbook/i }));
       expect(await screen.findByRole('heading', { name: /import change log workbook/i })).toBeInTheDocument();
     });
+  });
+});
+
+describe('PartChangeLogTab same-as (PR 10a)', () => {
+  const renderGrouped = (initial: string, siblings = 2) =>
+    render(
+      <MemoryRouter initialEntries={[initial]}>
+        <ToastProvider>
+          <PartChangeLogTab
+            part={part}
+            bomItems={bomItems}
+            user={makeUser()}
+            onOpenEntry={jest.fn()}
+            sameAsSiblingCount={siblings}
+          />
+          <SearchProbe />
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+  it('offers no toggle when the part is in no group', async () => {
+    renderTab();
+    await screen.findByText('Widen slot on item 7-1');
+    expect(screen.queryByTestId('same-as-toggle')).not.toBeInTheDocument();
+    expect(lastListParams()?.include_same_as).toBeUndefined();
+  });
+
+  it('the toggle sends include_same_as, writes ?same_as=1, and turning it off removes both', async () => {
+    renderGrouped('/parts/7?tab=changes');
+    const toggle = await screen.findByRole('checkbox', { name: 'Include same-as parts (2)' });
+    expect(lastListParams()?.include_same_as).toBeUndefined();
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(lastListParams()).toEqual(expect.objectContaining({ include_component: true, include_same_as: true }))
+    );
+    expect(urlParam('same_as')).toBe('1');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include same-as parts (2)' }));
+    await waitFor(() => expect(lastListParams()?.include_same_as).toBeUndefined());
+    expect(urlParam('same_as')).toBeNull();
+  });
+
+  it('reads the toggle from the URL and chips each sibling row with its part', async () => {
+    mockApi.getPartChangeLog.mockResolvedValue({
+      items: [
+        makeEntry({ member_part_id: 7, member_part_number: 'TU-1000-A' }),
+        makeSuggestion({ id: 12, member_part_id: 31, member_part_number: 'TU-2000-B-31-2' }),
+      ],
+      total: 2,
+      status_counts: { recorded: 1, open: 1 },
+    });
+    renderGrouped('/parts/7?tab=changes&same_as=1');
+    expect(await screen.findByRole('checkbox', { name: 'Include same-as parts (2)' })).toBeChecked();
+    await waitFor(() => expect(lastListParams()?.include_same_as).toBe(true));
+    const chips = await screen.findAllByTestId('same-as-sibling-chip');
+    // Only the sibling's row is chipped; the part on screen's own row is not.
+    expect(new Set(chips.map(chip => chip.textContent))).toEqual(new Set(['from TU-2000-B-31-2']));
   });
 });

@@ -220,6 +220,16 @@ API_TOKEN_BOM_REVISION = (
     "builds from is a person's judgment: an API token cannot do it. Sign in to the app."
 )
 
+# Same-as groups (unit change log PR 10a, migration 145): linking two parts as the identical
+# physical item, or unlinking one, is a person's assertion with their reason (owner decision Q1,
+# 2026-12-11). ``POST /parts/{part_id}/same-as`` and ``POST /parts/{part_id}/same-as/unlink`` refuse
+# ANY API token 403 with this text before they read or write anything; neither is an MCP tool
+# (``app.mcp.catalog.PART_SAME_AS_OPERATIONS``). The two reads stay open.
+API_TOKEN_PART_SAME_AS = (
+    "Linking parts as the same physical item, or unlinking one, is a person's judgment: an API token cannot do "
+    "it. Sign in to the app."
+)
+
 # Labor AI (owner ruling 2026-12-05): its settings turn on automation that writes labor records
 # under the system actor, and a clock prompt's answer is the operator's own word about their time.
 API_TOKEN_LABOR_AI_SETTINGS = (

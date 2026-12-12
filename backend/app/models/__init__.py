@@ -110,6 +110,7 @@ from .part import Part, PartType, UnitOfMeasure
 from .part_change import PartChangeEntry, PartChangeEvent
 from .part_number_alias import PartNumberAlias, normalize_alias_key
 from .part_revision import PartRevision
+from .part_same_as import PartSameAsGroup, PartSameAsMember
 from .po_flowdown import POFlowdownProfile, POQualityClause
 from .print_profile import CompanyPrintProfile
 from .process_sheet import (
@@ -270,6 +271,8 @@ __all__ = [
     "Part",
     "PartNumberAlias",
     "PartRevision",
+    "PartSameAsGroup",
+    "PartSameAsMember",
     "PartChangeEntry",
     "PartChangeEvent",
     "normalize_alias_key",

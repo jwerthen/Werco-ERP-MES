@@ -2401,10 +2401,57 @@ class ApiService {
     return response.data;
   }
 
-  /** The nests that cut a part: live links plus the ledger of confirmed links whose nest is gone. */
-  async getPartNests(partId: number, params: { limit?: number; offset?: number } = {}): Promise<PartNestList> {
+  /**
+   * The nests that cut a part: live links plus the ledger of confirmed links whose nest is gone.
+   * `include_same_as` (PR 10a) adds every member of the part's same-as group, each row labeled with
+   * `member_part_id` / `member_part_number`; it is left off the query when false.
+   */
+  async getPartNests(
+    partId: number,
+    params: { limit?: number; offset?: number; include_same_as?: boolean } = {}
+  ): Promise<PartNestList> {
     // Readable by anyone who can open the part; a PDF the caller may not open is reported as none.
-    const response = await this.api.get<PartNestList>(`/parts/${partId}/nests`, { params });
+    const { include_same_as, ...rest } = params;
+    const query = include_same_as ? { ...rest, include_same_as: true } : rest;
+    const response = await this.api.get<PartNestList>(`/parts/${partId}/nests`, { params: query });
+    return response.data;
+  }
+
+  // ── Part same-as groups (Unit Change Log PR 10a) ───────────────────────────────────────────
+  // Reads: anyone who can open the part. Writes: Admin / Manager or the Engineering grant, never an
+  // API token, a badge-only sign-in or a station; required reason; group `version` CAS (409 when
+  // stale). Callers are non-optimistic: each write returns the SERVER's group.
+
+  /** The part's same-as group, or `{group: null}`. Pure read; a soft-deleted part is still readable. */
+  async getPartSameAs(partId: number): Promise<import('../types/partSameAs').PartSameAsRead> {
+    return (await this.api.get(`/parts/${partId}/same-as`)).data;
+  }
+
+  /** Parts that MAY be linked, each with the hints that match. Hints only; ordered by part number. */
+  async getPartSameAsCandidates(
+    partId: number,
+    params: { limit?: number } = {}
+  ): Promise<import('../types/partSameAs').PartSameAsCandidateList> {
+    return (await this.api.get(`/parts/${partId}/same-as/candidates`, { params })).data;
+  }
+
+  /** Link `other_part_id` with this part as the same physical item. Returns this part's group. */
+  async linkPartSameAs(
+    partId: number,
+    payload: import('../types/partSameAs').PartSameAsLinkPayload
+  ): Promise<import('../types/partSameAs').PartSameAsRead> {
+    const response = await this.api.post(`/parts/${partId}/same-as`, payload);
+    this.invalidateCache('/parts');
+    return response.data;
+  }
+
+  /** Take this part out of its group (a group left with one member is dissolved). `group` is then null. */
+  async unlinkPartSameAs(
+    partId: number,
+    payload: import('../types/partSameAs').PartSameAsUnlinkPayload
+  ): Promise<import('../types/partSameAs').PartSameAsRead> {
+    const response = await this.api.post(`/parts/${partId}/same-as/unlink`, payload);
+    this.invalidateCache('/parts');
     return response.data;
   }
 

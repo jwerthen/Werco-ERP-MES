@@ -128,6 +128,12 @@ export interface PartChangeEntry {
   created_at: string;
   updated_at: string;
   version: number;
+  /**
+   * PR 10a: on an `include_same_as` read, the same-as member this row came from (the component when
+   * it is a member, else the part). Null otherwise; absent from older API builds.
+   */
+  member_part_id?: number | null;
+  member_part_number?: string | null;
 }
 
 export interface PartChangeEvent {
@@ -181,6 +187,13 @@ export interface PartChangeListParams {
   work_order_id?: number;
   unit_number?: string;
   open_only?: boolean;
+  /**
+   * PR 10a (owner decision Q9): also the entries recorded on an assembly that name this part as the
+   * changed component; `revision` then matches such a row's component revision. Per-part read only.
+   */
+  include_component?: boolean;
+  /** PR 10a: also every member of this part's same-as group (implies `include_component`). */
+  include_same_as?: boolean;
   skip?: number;
   limit?: number;
 }

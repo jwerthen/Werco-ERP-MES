@@ -127,7 +127,8 @@ def hard_delete_history_refusal(db: Session, company_id: int, part_id: int, noun
     The part change log (migration 142) is the same kind of record: ``part_change_entries.part_id``
     and ``component_part_id`` are plain FKs with no ``ON DELETE``, so a part an entry names -- as its
     part or as the changed component -- is refused here too. So is a part a laser nest parts-table
-    row or its ledger names (migration 143; :func:`laser_nest_part_reference_counts`).
+    row or its ledger names (migration 143; :func:`laser_nest_part_reference_counts`), and a part in a
+    same-as group (migration 145) until it is unlinked.
     """
     from app.services.part_change_service import part_reference_count
 
@@ -158,7 +159,11 @@ def hard_delete_history_refusal(db: Session, company_id: int, part_id: int, noun
             f"Cannot hard delete: {links} laser nest parts-table {rows} this {noun.lower()}. Soft delete it "
             "instead, so the nests that cut it keep saying so."
         )
-    return None
+    # Same-as groups (migration 145): ``part_same_as_members.part_id`` is a plain FK with no
+    # ``ON DELETE``; unlinking (reasoned, audited) is the way out, and it accepts a deleted member.
+    from app.services.part_same_as_service import same_as_hard_delete_refusal
+
+    return same_as_hard_delete_refusal(db, company_id, part_id, noun)
 
 
 def laser_nest_part_reference_counts(db: Session, company_id: int, part_id: int) -> Tuple[int, int]:

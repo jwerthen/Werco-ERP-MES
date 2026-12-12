@@ -15,6 +15,12 @@
  *
  * PR 7b: the re-confirmation checklist (ReconfirmChecklist) sits above the table when a new
  * customer revision has flagged changes from an earlier revision.
+ *
+ * PR 10a: the read always includes the entries recorded on an assembly that name this part as the
+ * changed component (owner decision Q9), and — when the part is in a same-as group and the
+ * "Include same-as parts" toggle (`?same_as=1`) is on — every member's entries, each sibling row
+ * chipped "from <part>". The scope comes from `changeLogScopeParams`, which the page's status-count
+ * read uses too, so the Overview counters and this tab never disagree.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -49,6 +55,8 @@ import { saveImportDownload } from '../imports/RecoverableImport';
 import { RecordChangeDialog } from './changeLog/RecordChangeDialog';
 import { ChangeLogImportDialog } from './changeLog/ChangeLogImportDialog';
 import { ReconfirmChecklist } from './changeLog/ReconfirmChecklist';
+import { SameAsToggle, SiblingChip, useSameAsFlag } from './sameAs/SameAsControls';
+import { changeLogScopeParams, siblingLabel } from '../../utils/partSameAs';
 
 interface PartChangeLogTabProps {
   part: Pick<Part, 'id' | 'part_number' | 'revision'> & Partial<Pick<Part, 'customer_id'>>;
@@ -69,6 +77,8 @@ interface PartChangeLogTabProps {
    * Above zero, the re-confirmation checklist banner shows.
    */
   reconfirmCount?: number;
+  /** PR 10a: how many other parts share this part's same-as group (0 hides the toggle). */
+  sameAsSiblingCount?: number;
 }
 
 const ALL = 'all';
@@ -108,8 +118,11 @@ export function PartChangeLogTab({
   highlightEntryId,
   onChanged,
   reconfirmCount = 0,
+  sameAsSiblingCount = 0,
 }: PartChangeLogTabProps) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const sameAs = useSameAsFlag(sameAsSiblingCount);
+  const includeSameAs = sameAs.effective;
   const revisionFilter = searchParams.get('cl_rev') ?? part.revision;
   const itemFilter = searchParams.get('cl_item') ?? '';
   const kindFilter = (searchParams.get('cl_kind') ?? '') as '' | PartChangeKind;
@@ -186,6 +199,7 @@ export function PartChangeLogTab({
         ...itemFilterParams(itemFilter),
         kind: kindFilter || undefined,
         status: statusFilter ? (statusFilter.split(',') as PartChangeStatus[]) : undefined,
+        ...changeLogScopeParams(includeSameAs),
         limit: LIST_LIMIT,
       })
       .then(result => {
@@ -202,7 +216,7 @@ export function PartChangeLogTab({
     return () => {
       cancelled = true;
     };
-  }, [part.id, revisionFilter, itemFilter, kindFilter, statusFilter, reloadKey, attempt]);
+  }, [part.id, revisionFilter, itemFilter, kindFilter, statusFilter, includeSameAs, reloadKey, attempt]);
 
   const revisionOptions = useMemo(() => {
     const values = new Set<string>([part.revision, ...revisions]);
@@ -237,8 +251,23 @@ export function PartChangeLogTab({
         header: 'Entry',
         accessor: row => row.id,
         sortable: true,
-        render: row => <span className="tabular-nums text-slate-300">{row.label}</span>,
-        csv: row => row.label,
+        render: row => {
+          const sibling = siblingLabel(row, part.id);
+          return (
+            <span className="block">
+              <span className="tabular-nums text-slate-300">{row.label}</span>
+              {sibling && (
+                <span className="block">
+                  <SiblingChip partNumber={sibling} />
+                </span>
+              )}
+            </span>
+          );
+        },
+        csv: row => {
+          const sibling = siblingLabel(row, part.id);
+          return sibling ? `${row.label} (from ${sibling})` : row.label;
+        },
       },
       {
         key: 'item',
@@ -309,7 +338,7 @@ export function PartChangeLogTab({
           ),
       },
     ],
-    []
+    [part.id]
   );
 
   const filtersActive = revisionFilter !== part.revision || !!itemFilter || !!kindFilter || !!statusFilter;
@@ -396,6 +425,7 @@ export function PartChangeLogTab({
           </optgroup>
         </select>
       </div>
+      <SameAsToggle siblingCount={sameAsSiblingCount} checked={sameAs.flag} onChange={sameAs.setFlag} />
       {filtersActive && (
         <Button
           size="sm"

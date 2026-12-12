@@ -91,7 +91,7 @@ from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.credentials import (
@@ -2340,12 +2340,20 @@ def _user_names(db: Session, company_id: int, ids: Iterable[Optional[int]]) -> D
 
 
 def _serialize(
-    db: Session, company_id: int, user: Any, entries: Sequence[PartChangeEntry]
+    db: Session,
+    company_id: int,
+    user: Any,
+    entries: Sequence[PartChangeEntry],
+    *,
+    members: Optional[Set[int]] = None,
 ) -> List[PartChangeEntryResponse]:
     """Response rows for ``entries`` with display names resolved in a handful of batched, tenant-scoped reads.
 
     A linked document -- its id as well as its title -- is returned only when ``user`` may open it;
     a document above the caller's access is left out entirely, as part history leaves it out.
+
+    ``members`` (a same-as read, PR 10a) labels each row with the member it came from: the component
+    when it is a member, else the part. Without it both labels stay null.
     """
     part_ids = {e.part_id for e in entries} | {e.component_part_id for e in entries if e.component_part_id}
     part_numbers = (
@@ -2451,9 +2459,19 @@ def _serialize(
                 created_at=entry.created_at,
                 updated_at=entry.updated_at,
                 version=entry.version,
+                member_part_id=_member_of(entry, members),
+                member_part_number=part_numbers.get(_member_of(entry, members) or 0),
             )
         )
     return rows
+
+
+def _member_of(entry: PartChangeEntry, members: Optional[Set[int]]) -> Optional[int]:
+    if not members:
+        return None
+    if entry.component_part_id in members:
+        return entry.component_part_id
+    return entry.part_id if entry.part_id in members else None
 
 
 def _document_ids_in_changes(changes: Any) -> List[Any]:
@@ -2584,13 +2602,47 @@ def list_entries(
     search: Optional[str] = None,
     skip: int = 0,
     limit: int = 50,
+    include_component: bool = False,
+    same_as_part_ids: Optional[Sequence[int]] = None,
 ) -> PartChangeEntryList:
-    """Change-log entries, newest first, with ``status_counts`` over every filter except status / open_only."""
+    """Change-log entries, newest first, with ``status_counts`` over every filter except status / open_only.
+
+    With ``part_id``: by default only entries recorded ON the part. ``include_component`` (owner
+    decision Q9, PR 10a) also returns the entries that name it as their ``component_part_id`` -- the
+    BOM-row changes and kiosk suggestions recorded on its unit. ``same_as_part_ids`` (the part's
+    same-as group, from ``part_same_as_service.member_part_ids``) widens both halves to every member
+    and labels each row with its member. On the OR, ``revision`` reads ``part_revision`` for a row
+    recorded on a member and ``component_revision`` for a row that names a member only as its
+    component; every other filter ANDs on top.
+    """
     query = tenant_query(db, PartChangeEntry, company_id)
+    members: Optional[Set[int]] = None
+    component_shaped = None
     if part_id is not None:
-        query = query.filter(PartChangeEntry.part_id == part_id)
+        if same_as_part_ids:
+            members = set(same_as_part_ids) | {part_id}
+        wanted = sorted(members) if members else [part_id]
+        if include_component or members:
+            query = query.filter(
+                or_(PartChangeEntry.part_id.in_(wanted), PartChangeEntry.component_part_id.in_(wanted))
+            )
+            component_shaped = and_(
+                PartChangeEntry.component_part_id.in_(wanted), PartChangeEntry.part_id.notin_(wanted)
+            )
+        else:
+            query = query.filter(PartChangeEntry.part_id == part_id)
     if revision:
-        query = query.filter(func.upper(PartChangeEntry.part_revision) == revision.strip().upper())
+        label = revision.strip().upper()
+        if component_shaped is not None:
+            query = query.filter(
+                case(
+                    (component_shaped, func.upper(PartChangeEntry.component_revision)),
+                    else_=func.upper(PartChangeEntry.part_revision),
+                )
+                == label
+            )
+        else:
+            query = query.filter(func.upper(PartChangeEntry.part_revision) == label)
     if find_number:
         query = query.filter(PartChangeEntry.find_number == find_number.strip())
     if component_part_id is not None:
@@ -2626,7 +2678,9 @@ def list_entries(
         query = query.filter(PartChangeEntry.status.in_(OPEN_STATUSES))
     total = query.count()
     rows = query.order_by(PartChangeEntry.created_at.desc(), PartChangeEntry.id.desc()).offset(skip).limit(limit).all()
-    return PartChangeEntryList(items=_serialize(db, company_id, user, rows), total=total, status_counts=counts)
+    return PartChangeEntryList(
+        items=_serialize(db, company_id, user, rows, members=members), total=total, status_counts=counts
+    )
 
 
 def work_order_unverified_changes(

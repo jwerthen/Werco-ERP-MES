@@ -4,8 +4,8 @@
  */
 
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import api from '../../services/api';
 import PartNestsTab, { partNestEventText } from './PartNestsTab';
 import { ToastProvider } from '../ui';
@@ -116,5 +116,51 @@ describe('PartNestsTab', () => {
     renderTab();
     await waitFor(() => expect(mockedApi.getPartNests).toHaveBeenCalled());
     expect(await screen.findByText('No laser nest names this part')).toBeInTheDocument();
+  });
+});
+
+describe('PartNestsTab same-as (PR 10a)', () => {
+  function SearchProbe() {
+    return <output data-testid="search">{useLocation().search}</output>;
+  }
+  const renderGrouped = (initial = '/parts/71?tab=nests', siblings = 1) =>
+    render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={[initial]}>
+          <PartNestsTab partId={71} sameAsSiblingCount={siblings} />
+          <SearchProbe />
+        </MemoryRouter>
+      </ToastProvider>
+    );
+  const lastParams = () => mockedApi.getPartNests.mock.calls[mockedApi.getPartNests.mock.calls.length - 1][1];
+
+  it('offers no toggle and sends no flag when the part is in no group', async () => {
+    mockedApi.getPartNests.mockResolvedValue(page([entry()]));
+    renderGrouped('/parts/71?tab=nests&same_as=1', 0);
+    await screen.findByText('WO-0077');
+    expect(screen.queryByTestId('same-as-toggle')).not.toBeInTheDocument();
+    expect(lastParams()).toEqual({ limit: 50, offset: 0 });
+  });
+
+  it('the toggle sends include_same_as and writes ?same_as=1', async () => {
+    mockedApi.getPartNests.mockResolvedValue(page([entry()]));
+    renderGrouped();
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Include same-as parts (1)' }));
+    await waitFor(() => expect(lastParams()).toEqual({ limit: 50, offset: 0, include_same_as: true }));
+    expect(screen.getByTestId('search')).toHaveTextContent('same_as=1');
+  });
+
+  it("chips a sibling's rows with its part, never the part on screen", async () => {
+    mockedApi.getPartNests.mockResolvedValue(
+      page([
+        entry({ member_part_id: 71, member_part_number: 'TU-1000-A-29-2' }),
+        entry({ row_index: 2, member_part_id: 72, member_part_number: 'TU-2000-B-31-2', work_order_number: 'WO-0078' }),
+      ])
+    );
+    renderGrouped('/parts/71?tab=nests&same_as=1');
+    await screen.findByText('WO-0078');
+    expect(lastParams()).toEqual(expect.objectContaining({ include_same_as: true }));
+    const chips = screen.getAllByTestId('same-as-sibling-chip');
+    expect(new Set(chips.map(chip => chip.textContent))).toEqual(new Set(['from TU-2000-B-31-2']));
   });
 });

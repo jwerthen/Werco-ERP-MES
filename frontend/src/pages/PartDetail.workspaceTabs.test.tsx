@@ -19,6 +19,7 @@ import { ToastProvider } from '../components/ui/Toast';
 import PartDetail from './PartDetail';
 import { Part } from '../types';
 import type { Permission } from '../utils/permissions';
+import type { PartSameAsMember, PartSameAsRead } from '../types/partSameAs';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -37,6 +38,9 @@ jest.mock('../services/api', () => ({
     getECOs: jest.fn(),
     getPartChangeLog: jest.fn(),
     getPartChangeEntry: jest.fn(),
+    // PR 10a: the page reads the part's same-as group once (ungrouped unless a test says otherwise).
+    getPartSameAs: jest.fn(),
+    getPartNests: jest.fn(),
     getPartHistory: jest.fn(),
     listComments: jest.fn(),
     getWatchState: jest.fn(),
@@ -141,6 +145,8 @@ beforeEach(() => {
   mockedApi.listComments.mockResolvedValue([]);
   mockedApi.getWatchState.mockResolvedValue({ watching: false, watcher_count: 0 });
   mockedApi.searchMentionableUsers.mockResolvedValue([]);
+  mockedApi.getPartSameAs.mockResolvedValue({ part_id: 7, group: null });
+  mockedApi.getPartNests.mockResolvedValue({ items: [], total: 0, live_count: 0, record_count: 0 });
 });
 
 describe('PartDetail workspace tabs', () => {
@@ -224,7 +230,9 @@ describe('PartDetail workspace tabs', () => {
     renderPage();
     await screen.findByRole('tab', { name: /overview/i });
     // Only the summary card's count read (limit 1) runs eagerly; neither tab has read anything.
-    await waitFor(() => expect(mockedApi.getPartChangeLog).toHaveBeenCalledWith(7, { limit: 1 }));
+    await waitFor(() =>
+      expect(mockedApi.getPartChangeLog).toHaveBeenCalledWith(7, { limit: 1, include_component: true })
+    );
     expect(tabReads()).toBe(0);
     expect(mockedApi.getPartHistory).not.toHaveBeenCalled();
 
@@ -366,7 +374,9 @@ describe('PartDetail workspace tabs', () => {
     it('reads only the counts on page open; the list waits for the tab', async () => {
       renderPage();
       await screen.findByRole('tab', { name: /overview/i });
-      await waitFor(() => expect(mockedApi.getPartChangeLog).toHaveBeenCalledWith(7, { limit: 1 }));
+      await waitFor(() =>
+        expect(mockedApi.getPartChangeLog).toHaveBeenCalledWith(7, { limit: 1, include_component: true })
+      );
       expect(mockedApi.getPartChangeLog).toHaveBeenCalledTimes(1);
 
       fireEvent.click(screen.getByRole('tab', { name: /change log/i }));
@@ -432,5 +442,92 @@ describe('PartDetail workspace tabs', () => {
       expect(await screen.findByText(/does not exist or you cannot open it/i)).toBeInTheDocument();
       expect(mockedApi.getPartChangeEntry).toHaveBeenCalledWith(999);
     });
+  });
+});
+
+describe('PartDetail same-as scope (Unit Change Log PR 10a)', () => {
+  const member = (partId: number, partNumber: string): PartSameAsMember => ({
+    member_id: partId * 10,
+    part_id: partId,
+    part_number: partNumber,
+    revision: 'A',
+    name: 'Gusset',
+    part_type: 'manufactured',
+    is_active: true,
+    is_deleted: false,
+    units: [],
+    reason: 'Same DXF, rev 2 drawing',
+    added_by: 1,
+    added_at: '2026-12-11T15:00:00Z',
+  });
+  const grouped: PartSameAsRead = {
+    part_id: 7,
+    group: {
+      id: 3,
+      version: 2,
+      created_by: 1,
+      created_at: '2026-12-11T15:00:00Z',
+      updated_at: '2026-12-11T15:00:00Z',
+      members: [member(7, 'ACME-100'), member(8, 'TU-2000-B-31-2')],
+    },
+  };
+  const tabReads = () =>
+    mockedApi.getPartChangeLog.mock.calls
+      .map(([, params]) => params)
+      .filter(params => (params as { limit?: number })?.limit !== 1);
+  const countReads = () =>
+    mockedApi.getPartChangeLog.mock.calls
+      .map(([, params]) => params)
+      .filter(params => (params as { limit?: number })?.limit === 1);
+
+  it('sends the tab scope on the count read: include_same_as only when flagged AND grouped', async () => {
+    mockedApi.getPartSameAs.mockResolvedValue(grouped);
+    renderPage(['/parts/7?tab=changes&same_as=1']);
+    await waitFor(() =>
+      expect(mockedApi.getPartChangeLog).toHaveBeenCalledWith(7, {
+        limit: 1,
+        include_component: true,
+        include_same_as: true,
+      })
+    );
+    await waitFor(() =>
+      expect(tabReads()).toContainEqual(expect.objectContaining({ include_component: true, include_same_as: true }))
+    );
+    // The last count read and the last tab read carry the same scope.
+    const scope = (params: unknown) => {
+      const p = params as { include_component?: boolean; include_same_as?: boolean };
+      return { include_component: p.include_component, include_same_as: p.include_same_as };
+    };
+    expect(scope(countReads().at(-1))).toEqual(scope(tabReads().at(-1)));
+  });
+
+  it('ignores a stale same_as flag on an ungrouped part and offers no toggle', async () => {
+    renderPage(['/parts/7?tab=changes&same_as=1']);
+    await screen.findByText('No changes recorded for this part');
+    expect(countReads().every(params => !(params as { include_same_as?: boolean }).include_same_as)).toBe(true);
+    expect(tabReads().every(params => !(params as { include_same_as?: boolean }).include_same_as)).toBe(true);
+    expect(screen.queryByTestId('same-as-toggle')).not.toBeInTheDocument();
+  });
+
+  it('turning the Change Log toggle on writes ?same_as=1 and re-reads both the tab and the counts', async () => {
+    mockedApi.getPartSameAs.mockResolvedValue(grouped);
+    renderPage(['/parts/7?tab=changes']);
+    const toggle = await screen.findByRole('checkbox', { name: 'Include same-as parts (1)' });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('same_as=1'));
+    await waitFor(() =>
+      expect(countReads().at(-1)).toEqual({ limit: 1, include_component: true, include_same_as: true })
+    );
+    await waitFor(() => expect(tabReads().at(-1)).toEqual(expect.objectContaining({ include_same_as: true })));
+  });
+
+  it('passes the sibling count to the Nests tab, which sends include_same_as when on', async () => {
+    mockedApi.getPartSameAs.mockResolvedValue(grouped);
+    renderPage(['/parts/7?tab=nests&same_as=1']);
+    await waitFor(() =>
+      expect(mockedApi.getPartNests).toHaveBeenLastCalledWith(7, expect.objectContaining({ include_same_as: true }))
+    );
+    expect(screen.getByRole('checkbox', { name: 'Include same-as parts (1)' })).toBeChecked();
   });
 });

@@ -286,6 +286,11 @@ class PartChangeEntryResponse(UTCModel):
     created_at: datetime
     updated_at: datetime
     version: int
+    # Same-as reads (PR 10a, ``include_same_as=true`` on ``GET /parts/{part_id}/change-log``): which
+    # member of the part's same-as group the row came from -- the component when it is a member, else
+    # the part. Null on every other read.
+    member_part_id: Optional[int] = None
+    member_part_number: Optional[str] = None
 
 
 class PartChangeNestWorkOrder(UTCModel):

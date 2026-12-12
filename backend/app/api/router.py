@@ -53,6 +53,7 @@ from app.api.endpoints import (
     operations_inbox,
     operator_certifications,
     part_change_log,
+    part_same_as,
     parts,
     platform,
     po_upload,
@@ -117,6 +118,8 @@ api_router.include_router(work_centers.router, prefix="/work-centers", tags=["Wo
 api_router.include_router(parts.router, prefix="/parts", tags=["Parts"])
 # The part change log: /parts/{part_id}/change-log and /part-change-log/... (migration 142).
 api_router.include_router(part_change_log.router, tags=["Part Change Log"])
+# Same-as groups (migration 145): /parts/{part_id}/same-as, its candidates and the unlink verb.
+api_router.include_router(part_same_as.router, prefix="/parts", tags=["Part Same-As"])
 api_router.include_router(materials.router, prefix="/materials", tags=["Materials & Supplies"])
 api_router.include_router(bom.router, prefix="/bom", tags=["Bill of Materials"])
 api_router.include_router(routing.router, prefix="/routing", tags=["Routing"])

@@ -17,6 +17,7 @@ jest.mock('../../services/api', () => ({
     getPartWhereUsed: jest.fn(),
     getWorkOrders: jest.fn(),
     getECOs: jest.fn(),
+    getPartSameAs: jest.fn(),
   },
 }));
 
@@ -107,6 +108,7 @@ beforeEach(() => {
   mockedApi.getPartWhereUsed.mockResolvedValue(whereUsed);
   mockedApi.getWorkOrders.mockResolvedValue([workOrder(1)]);
   mockedApi.getECOs.mockResolvedValue([eco]);
+  mockedApi.getPartSameAs.mockResolvedValue({ part_id: 7, group: null });
 });
 
 describe('PartRelatedTab', () => {
@@ -211,5 +213,16 @@ describe('PartRelatedTab', () => {
     expect(await within(whereUsedSection).findByText('ACME-900')).toBeInTheDocument();
     expect(within(whereUsedSection).queryByText(/^Rev\s*$/)).not.toBeInTheDocument();
     expect(within(whereUsedSection).getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('PartRelatedTab same-as section (PR 10a)', () => {
+  it('renders the Same as section beside the others and reads the group', async () => {
+    renderTab();
+    expect((await screen.findAllByText('Not linked to any part')).length).toBeGreaterThan(0);
+    expect(section(/same as/i)).toBeInTheDocument();
+    expect(mockedApi.getPartSameAs).toHaveBeenCalledWith(7);
+    // No user handed in: Link is not offered (the server would refuse anyway).
+    expect(screen.queryByRole('button', { name: /link same-as part/i })).not.toBeInTheDocument();
   });
 });

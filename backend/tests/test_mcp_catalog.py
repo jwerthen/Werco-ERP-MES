@@ -172,7 +172,8 @@ class TestMembership:
         # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
         # replacements (a new nest PDF with a person's reason) and the seven part change-log writes
         # (migration 142: a recorded change, a decision, a verification) and the kiosk floor-suggestion
-        # door (PR 5a: a person's own words) with its photo (PR 5c) -- nothing else.
+        # door (PR 5a: a person's own words) with its photo (PR 5c) and the two same-as verbs (PR 10a: a
+        # person's assertion that two parts are one physical item) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
             ("POST", "/api/v1/work-orders/import"),
             ("POST", "/api/v1/purchasing/purchase-orders/import"),
@@ -257,6 +258,9 @@ class TestMembership:
             ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions/photo"),
             # PR 8: the kiosk's own-suggestions read (a person's own words and the answers to them).
             ("GET", "/api/v1/shop-floor/my-change-suggestions"),
+            # PR 10a: linking two parts as the same physical item, and unlinking one (a person's assertion).
+            ("POST", "/api/v1/parts/{part_id}/same-as"),
+            ("POST", "/api/v1/parts/{part_id}/same-as/unlink"),
             # The laser nest parts backfill (PR 6c): recording which parts a planner accepted.
             ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
             ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
