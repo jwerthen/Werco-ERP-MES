@@ -136,6 +136,8 @@ def _list(
     search: Optional[str],
     skip: int,
     limit: int,
+    include_component: bool = False,
+    same_as_part_ids: Optional[List[int]] = None,
 ) -> PartChangeEntryList:
     return service.list_entries(
         db,
@@ -153,6 +155,8 @@ def _list(
         search=search,
         skip=skip,
         limit=limit,
+        include_component=include_component,
+        same_as_part_ids=same_as_part_ids,
     )
 
 
@@ -194,7 +198,7 @@ def list_part_change_log(
     """
     service.part_for_read_or_404(db, company_id, part_id)
     members = part_same_as_service.member_part_ids(db, company_id, part_id) if include_same_as else None
-    return service.list_entries(
+    return _list(
         db,
         company_id,
         current_user,
@@ -203,7 +207,7 @@ def list_part_change_log(
         find_number=find_number,
         component_part_id=component_part_id,
         kind=kind,
-        statuses=service.validate_status_filter(status),
+        status=status,
         work_order_id=work_order_id,
         unit_number=unit_number,
         open_only=open_only,

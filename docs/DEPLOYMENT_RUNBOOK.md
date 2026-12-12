@@ -294,8 +294,48 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Same-as part groups (Unit Change Log PR 10a).** Apply **145_part_same_as** after
+**144_bom_per_revision** through the normal API boot migration path. It creates two new, empty,
+tenant-scoped tables, `part_same_as_groups` and `part_same_as_members` (with
+`uq_part_same_as_members_company_part`, `ix_part_same_as_members_company_group`, the CHECKs
+`ck_part_same_as_groups_version` / `ck_part_same_as_members_reason`, and plain FKs with no
+`ON DELETE` to `parts`, `users` and the group), enables RLS on both (deny-by-default, zero policies)
+and revokes the Supabase roles and `PUBLIC`. No existing table is altered, no row is read or written,
+and nothing is backfilled: no link is ever made automatically. The FKs take SHARE ROW EXCLUSIVE on
+`parts`, `users` and `companies` for the instant of each `CREATE`, under `SET LOCAL lock_timeout =
+'5s'` (a timeout leaves the database at `144`). No environment variable, secret, cron or worker
+change. Deploy the **API first** (it runs the migration), then the frontend: the Part Detail
+**Related** tab's **Same as** section and the Change Log / Nests "Include same-as parts" toggles call
+`GET` / `POST /parts/{id}/same-as…` and send `include_same_as` / `include_component`, which an older
+API answers **404** (the section) or ignores (the parameters). The two writes are not MCP tools
+(`catalog.PART_SAME_AS_OPERATIONS`); the two reads add two generated tools (809 generated, 825 in
+all; 65 excluded routes).
+
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT tablename, rowsecurity FROM pg_tables
+     WHERE tablename IN ('part_same_as_groups', 'part_same_as_members');
+    -- both rows, rowsecurity = true
+    SELECT conname FROM pg_constraint
+     WHERE conrelid = 'public.part_same_as_members'::regclass AND contype = 'u';
+    -- uq_part_same_as_members_company_part
+    ```
+
+  In a test company with two test manufactured parts on different units (e.g. `TU-1000-A-29-2`
+  on unit `TU-1000-A` and `TU-2000-B-31-2` on unit `TU-2000-B`): as an Admin, Part Detail → Related →
+  **Same as** → **Link** one to the other with a reason. Expect both to list each other, and the Audit
+  Log to show `CREATE` rows on `part_same_as_group` and `part_same_as_member`. An API token on the
+  link route answers **403**. Unlink one with a reason: the group is dissolved (`DELETE` rows).
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  144_bom_per_revision` before redeploying a pre-145 API image and leave the tables in place: older
+  code ignores them, and a later re-upgrade is a guarded no-op that keeps every link. `alembic
+  downgrade 144_bom_per_revision` is **lossy**: it drops both tables and every link (the audit rows
+  stay on the hash chain, so the links can be reconstructed from them). While a part is a member, its
+  hard delete is refused **400** until it is unlinked; soft delete and deactivate are unaffected.
+
 **Copy a BOM to the part's current revision (Unit Change Log PR 9).** **No migration**: the head
-stays **144_bom_per_revision** (145 is still free). No environment variable, secret, cron or worker
+stays **144_bom_per_revision** (145 was still free at PR 9; PR 10a takes it, above). No environment variable, secret, cron or worker
 change. Deploy the **API first**, then the frontend: the Part Detail BOM revision strip's **Copy BOM
 Rev X to Rev Y** and the Record change dialog's sub-assembly offer call the new
 `POST /parts/{id}/bom-revision-copy`, which an older API answers **404** (in the Record change dialog

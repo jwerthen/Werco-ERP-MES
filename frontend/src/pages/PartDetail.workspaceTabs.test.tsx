@@ -12,7 +12,7 @@
  * - The Documents tab follows the /documents route gate (work_orders:view), not /parts.
  */
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { ToastProvider } from '../components/ui/Toast';
@@ -499,6 +499,28 @@ describe('PartDetail same-as scope (Unit Change Log PR 10a)', () => {
       return { include_component: p.include_component, include_same_as: p.include_same_as };
     };
     expect(scope(countReads().at(-1))).toEqual(scope(tabReads().at(-1)));
+  });
+
+  it('an older, narrower count read answering last never overwrites the newer one', async () => {
+    mockedApi.getPartSameAs.mockResolvedValue(grouped);
+    let releaseNarrow: (() => void) | undefined;
+    mockedApi.getPartChangeLog.mockImplementation(async (_id, params) => {
+      const p = (params ?? {}) as { limit?: number; include_same_as?: boolean };
+      if (p.limit !== 1) return { items: [], total: 0, status_counts: {} };
+      if (p.include_same_as) return { items: [], total: 0, status_counts: { open: 5 } };
+      await new Promise<void>(resolve => {
+        releaseNarrow = resolve;
+      });
+      return { items: [], total: 0, status_counts: { open: 2 } };
+    });
+    renderPage(['/parts/7?tab=changes&same_as=1']);
+    await waitFor(() => expect(screen.getByRole('tab', { name: /change log/i })).toHaveTextContent('5'));
+    expect(releaseNarrow).toBeDefined();
+    await act(async () => {
+      releaseNarrow?.();
+    });
+    expect(screen.getByRole('tab', { name: /change log/i })).toHaveTextContent('5');
+    expect(screen.getByRole('tab', { name: /change log/i })).not.toHaveTextContent('2');
   });
 
   it('ignores a stale same_as flag on an ungrouped part and offers no toggle', async () => {

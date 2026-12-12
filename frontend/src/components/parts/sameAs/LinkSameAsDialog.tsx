@@ -43,7 +43,7 @@ interface LinkSameAsDialogProps {
 interface Choice {
   part_id: number;
   part_number: string;
-  /** Known only for a candidate row; a searched part's group (if any) is the server's to judge. */
+  /** Known for a candidate row (null = ungrouped); a searched part's is read at submit (undefined). */
   group_version?: number | null;
 }
 
@@ -152,8 +152,14 @@ export function LinkSameAsDialog({ open, part, group, onClose, onLinked }: LinkS
     if (!choice || !canSubmit) return;
     setSaving(true);
     setServerError('');
-    const expected = group?.version ?? choice.group_version ?? undefined;
     try {
+      // Joining a group needs that group's version (the server refuses a join without one). A part
+      // picked from the search carries none, so read its group first when this part is ungrouped.
+      let expected = group?.version ?? choice.group_version ?? undefined;
+      if (choice.group_version === undefined && !group) {
+        const theirs = await api.getPartSameAs(choice.part_id);
+        expected = theirs.group?.version ?? undefined;
+      }
       const read = await api.linkPartSameAs(part.id, {
         other_part_id: choice.part_id,
         reason: reason.trim(),

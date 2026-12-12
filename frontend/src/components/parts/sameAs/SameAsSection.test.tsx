@@ -318,6 +318,36 @@ describe('SameAsSection', () => {
     );
   });
 
+  it("reads a searched part's group at submit and sends its version", async () => {
+    mockedApi.getPartSameAs.mockImplementation(async (id: number) =>
+      id === 30
+        ? { ...grouped([member({ part_id: 30, part_number: 'TU-5000-E-12' })], 9), part_id: 30 }
+        : { part_id: id, group: null }
+    );
+    mockedApi.getPartSameAsCandidates.mockResolvedValue({ ...candidates, items: [], total: 0 });
+    mockedApi.getParts.mockResolvedValue([{ id: 30, part_number: 'TU-5000-E-12', name: 'Plate' } as Part]);
+    mockedApi.linkPartSameAs.mockResolvedValue(grouped([member({})], 10));
+    renderSection();
+    fireEvent.click(await screen.findByRole('button', { name: /link same-as part/i }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByTestId('same-as-no-candidates');
+    fireEvent.change(within(dialog).getByLabelText('Search all manufactured parts'), {
+      target: { value: 'TU-5000' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Search' }));
+    fireEvent.click(await within(dialog).findByRole('radio', { name: /TU-5000-E-12/ }));
+    fireEvent.change(reasonField(), { target: { value: 'Same DXF' } });
+    fireEvent.click(within(dialog).getByTestId('same-as-link-submit'));
+    await waitFor(() =>
+      expect(mockedApi.linkPartSameAs).toHaveBeenCalledWith(21, {
+        other_part_id: 30,
+        reason: 'Same DXF',
+        expected_group_version: 9,
+      })
+    );
+    expect(mockedApi.getPartSameAs).toHaveBeenCalledWith(30);
+  });
+
   it('unlinks a member with a reason and the group version, then re-reads the group', async () => {
     mockedApi.getPartSameAs
       .mockResolvedValueOnce(grouped(threeMembers, 6))

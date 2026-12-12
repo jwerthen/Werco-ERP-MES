@@ -223,7 +223,8 @@ class TestLink:
 
     def test_transitivity_a_b_then_b_c_puts_c_in_as_group(self, client, db_session, people, shop):
         assert _link(client, _h(people, "admin"), shop["a29"].id, shop["b31"].id).status_code == 200
-        assert _link(client, _h(people, "admin"), shop["b31"].id, shop["c29"].id).status_code == 200
+        response = _link(client, _h(people, "admin"), shop["b31"].id, shop["c29"].id, expected_group_version=1)
+        assert response.status_code == 200, response.text
         members = part_same_as_service.member_part_ids(db_session, 1, shop["a29"].id)
         assert members == sorted([shop["a29"].id, shop["b31"].id, shop["c29"].id])
         assert part_same_as_service.member_part_ids(db_session, 1, shop["a30"].id) == [shop["a30"].id]
@@ -255,6 +256,66 @@ class TestLink:
         assert response.status_code == 409
         assert f"#{g1}" in response.json()["detail"] and f"#{g2}" in response.json()["detail"]
         assert _snapshot(db_session) == before
+
+
+class TestGroupWideRules:
+    """The customer and common-parent rules hold against EVERY member of the group being joined."""
+
+    def test_joining_without_the_group_version_is_422_and_writes_nothing(self, client, db_session, people, shop):
+        _link(client, _h(people, "admin"), shop["a29"].id, shop["b31"].id)
+        before = _snapshot(db_session)
+        for part_id, other_id in ((shop["c29"].id, shop["b31"].id), (shop["b31"].id, shop["c29"].id)):
+            response = _link(client, _h(people, "admin"), part_id, other_id)
+            assert response.status_code == 422, response.text
+            assert response.json()["detail"] == part_same_as_service.GROUP_VERSION_REQUIRED_DETAIL
+        assert _snapshot(db_session) == before
+
+    def test_a_part_on_a_members_unit_cannot_join_through_another_member(self, client, db_session, people, shop):
+        """A (unit A) ~ B (unit B); a30 also sits on unit A, so a30 ~ B would make a29 ~ a30: refused."""
+        _link(client, _h(people, "admin"), shop["a29"].id, shop["b31"].id)
+        before = _snapshot(db_session)
+        for part_id, other_id in ((shop["a30"].id, shop["b31"].id), (shop["b31"].id, shop["a30"].id)):
+            response = _link(client, _h(people, "admin"), part_id, other_id, expected_group_version=1)
+            assert response.status_code == 409, response.text
+            detail = response.json()["detail"]
+            assert "TU-1000-A-29-2" in detail and "TU-1000-A-30-2" in detail and "TU-1000-A" in detail
+            assert "already in the same-as group" in detail
+        assert _snapshot(db_session) == before
+
+    def test_mixed_customers_through_a_customerless_member_are_409(self, client, db_session, people, shop):
+        """a29 (customer 1) ~ c29 (no customer); foreign (customer 2) ~ c29 would mix customers: refused."""
+        _link(client, _h(people, "admin"), shop["a29"].id, shop["c29"].id)
+        before = _snapshot(db_session)
+        response = _link(client, _h(people, "admin"), shop["foreign"].id, shop["c29"].id, expected_group_version=1)
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert "different customers" in detail and "TU-1000-A-29-2" in detail and "TU-2000-B-77-1" in detail
+        assert _snapshot(db_session) == before
+
+    def test_a_deleted_member_still_defines_the_group(self, client, db_session, people, shop):
+        _link(client, _h(people, "admin"), shop["a29"].id, shop["c29"].id)
+        shop["a29"].soft_delete(people["admin"].id)
+        db_session.commit()
+        response = _link(client, _h(people, "admin"), shop["foreign"].id, shop["c29"].id, expected_group_version=1)
+        assert response.status_code == 409 and "different customers" in response.json()["detail"]
+
+    def test_candidates_apply_the_same_group_wide_rules(self, client, db_session, people, shop):
+        # Ungrouped asked part, grouped candidate: a30 shares unit A with member a29, so B is not offered.
+        _link(client, _h(people, "admin"), shop["a29"].id, shop["b31"].id)
+        a30_name = client.get(f"{API}/parts/{shop['a30'].id}/same-as/candidates", headers=_h(people, "viewer")).json()
+        assert all(item["part_id"] != shop["b31"].id for item in a30_name["items"])
+        # Grouped asked part (b31's group holds a29), ungrouped candidate a30 (same name as b31, so a
+        # hint, but on member a29's unit): not offered either.
+        from_group = client.get(f"{API}/parts/{shop['b31'].id}/same-as/candidates", headers=_h(people, "viewer")).json()
+        assert all(item["part_id"] != shop["a30"].id for item in from_group["items"])
+
+    def test_candidates_leave_out_a_group_with_another_customer(self, client, db_session, people, shop):
+        # a29 (customer 1) ~ c29 (none). foreign (customer 2) shares c29's name: c29 is not offered to it.
+        _link(client, _h(people, "admin"), shop["a29"].id, shop["c29"].id)
+        shop["foreign"].name = "ZZ SHIELD"
+        db_session.commit()
+        body = client.get(f"{API}/parts/{shop['foreign'].id}/same-as/candidates", headers=_h(people, "viewer")).json()
+        assert all(item["part_id"] != shop["c29"].id for item in body["items"])
 
 
 class TestRefusals:
@@ -963,3 +1024,12 @@ class TestCombinedNestsLive:
         # From the sibling's page, the same two rows.
         other = client.get(f"{API}/parts/{sibling.id}/nests?include_same_as=true", headers=headers).json()["items"]
         assert sorted((i["laser_nest_id"], i["member_part_id"]) for i in other) == got
+
+
+class TestDissolveRace:
+    def test_a_group_dissolved_under_a_waiting_link_is_409(self, db_session, people, shop):
+        """A concurrent unlink can dissolve the group a link read before it waited on the group lock."""
+        with pytest.raises(HTTPException) as caught:
+            part_same_as_service._lock_group(db_session, 1, 987654)
+        assert caught.value.status_code == 409
+        assert caught.value.detail == part_same_as_service.CONFLICT_DETAIL

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
@@ -236,13 +236,20 @@ export default function PartDetail() {
     [navigate, partId, searchParams, setSearchParams]
   );
 
+  // Request-sequence guards: a slower, older response must never overwrite a newer one (a
+  // ?same_as=1 deep link reads the counts twice -- before and after the group arrives -- and the
+  // narrower first answer landing last would make the counters disagree with the tab).
+  const sameAsSeq = useRef(0);
+  const changeCountsSeq = useRef(0);
+
   const loadSameAs = useCallback(async () => {
+    const seq = ++sameAsSeq.current;
     try {
       const read = await api.getPartSameAs(partId);
-      setSameAsGroup(read?.group ?? null);
+      if (seq === sameAsSeq.current) setSameAsGroup(read?.group ?? null);
     } catch {
       // Display only: without the group the tabs simply offer no same-as toggle.
-      setSameAsGroup(null);
+      if (seq === sameAsSeq.current) setSameAsGroup(null);
     }
   }, [partId]);
 
@@ -253,11 +260,14 @@ export default function PartDetail() {
   // The SAME scope the Change Log tab sends (`changeLogScopeParams`), or the counters linking into
   // the tab would count different rows than the tab lists.
   const loadChangeCounts = useCallback(async () => {
+    const seq = ++changeCountsSeq.current;
     try {
       const result = await api.getPartChangeLog(partId, { ...changeLogScopeParams(includeSameAs), limit: 1 });
+      if (seq !== changeCountsSeq.current) return;
       setChangeCounts(result.status_counts ?? {});
       setChangeCountsError(false);
     } catch {
+      if (seq !== changeCountsSeq.current) return;
       setChangeCounts(null);
       setChangeCountsError(true);
     }

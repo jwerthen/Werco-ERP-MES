@@ -37,8 +37,16 @@ Both parts live (``is_deleted``) and in the active company (404), different part
 already one part; assemblies and unit parts are ASSEMBLY), not two different customers when both
 carry one (409), not used on a common live parent assembly (409: "different units" as the ERP can
 test it, :func:`app.services.part_change_service.assemblies_using_component`). Then: neither grouped
--> a new group with both; one grouped -> the other joins it (CAS on ``expected_group_version``);
-both in the same group -> 409; two different groups -> 409 naming both (merge is out of 10a, Q4).
+-> a new group with both; one grouped -> the other joins it (CAS on ``expected_group_version``, which
+is REQUIRED then: 422 when left out); both in the same group -> 409; two different groups -> 409
+naming both (merge is out of 10a, Q4).
+
+The customer and common-parent rules hold GROUP-WIDE, not just for the requested pair: a group is
+symmetric, so a part joining a group must pass both rules against EVERY current member (deleted and
+inactive members included -- they still define the group), or A (customer X) ~ B (no customer)
+followed by C (customer Y) ~ B would mix two customers, and C ~ B with C on A's unit would make two
+items of one unit "the same". :func:`_cross_refusal` is that one probe, shared by the link verb and
+the candidates read so the dialog and the 409 cannot disagree.
 
 A member that is later deactivated or soft-deleted stays in its group (Q12) and can still be
 unlinked: unlink resolves the part through the tombstone, so the hard-delete refusal ("unlink it
@@ -61,7 +69,6 @@ from app.db.tenant_filter import tenant_query
 from app.models.bom import BOM, BOMItem
 from app.models.part import Part, PartType, normalize_part_type_value
 from app.models.part_same_as import PartSameAsGroup, PartSameAsMember
-from app.models.user import User
 from app.schemas.part_same_as import (
     CANDIDATE_DEFAULT_LIMIT,
     CANDIDATE_MAX_LIMIT,
@@ -77,6 +84,7 @@ from app.services.part_change_service import (
     INSUFFICIENT,
     PART_NOT_FOUND,
     _require_engineering,
+    _user_names,
     assert_not_badge_only,
     normalized_find_number,
     part_for_read_or_404,
@@ -92,6 +100,10 @@ CONFLICT_DETAIL = (
     "and retry."
 )
 SAME_PART_DETAIL = "A part cannot be linked to itself."
+GROUP_VERSION_REQUIRED_DETAIL = (
+    "expected_group_version is required when either part is already in a same-as group: send the group's version "
+    "as you last read it."
+)
 REASON_REQUIRED_DETAIL = "reason is required"
 
 
@@ -149,7 +161,9 @@ def _lock_group(db: Session, company_id: int, group_id: int) -> PartSameAsGroup:
         .populate_existing()
         .first()
     )
-    if group is None:  # pragma: no cover - a member row names its group by FK
+    if group is None:
+        # Reachable: a concurrent unlink that dissolved this group deleted it (and the member row this
+        # request read before it waited on the lock) without locking this request's part.
         raise HTTPException(status_code=409, detail=CONFLICT_DETAIL)
     return group
 
@@ -210,12 +224,31 @@ def parents_by_component(
     }
 
 
-def _user_names(db: Session, ids: Iterable[Optional[int]]) -> Dict[int, str]:
-    """Display names by id. Only ever called with ids read from tenant-scoped rows."""
-    wanted = sorted({value for value in ids if value is not None})
+def group_member_parts(db: Session, company_id: int, group_ids: Iterable[int]) -> Dict[int, List[Part]]:
+    """``group id -> [member Part, ...]`` (ascending part id), read THROUGH the tombstone.
+
+    Deleted and inactive members are included: they still define the group (Q12), so the group-wide
+    customer and common-parent rules are judged against them too.
+    """
+    wanted = sorted(set(group_ids))
     if not wanted:
         return {}
-    return {user.id: user.full_name for user in db.query(User).filter(User.id.in_(wanted)).all()}
+    rows = (
+        tenant_query(db, PartSameAsMember, company_id)
+        .filter(PartSameAsMember.group_id.in_(wanted))
+        .order_by(PartSameAsMember.part_id)
+        .all()
+    )
+    parts = {
+        row.id: row
+        for row in tenant_query(db, Part, company_id).filter(Part.id.in_([m.part_id for m in rows] or [-1])).all()
+    }
+    result: Dict[int, List[Part]] = {gid: [] for gid in wanted}
+    for member in rows:
+        part = parts.get(member.part_id)
+        if part is not None:
+            result[member.group_id].append(part)
+    return result
 
 
 # --------------------------------------------------------------------------- the shared probe list
@@ -244,25 +277,48 @@ def _customers_differ(part: Part, other: Part) -> bool:
     return part.customer_id is not None and other.customer_id is not None and part.customer_id != other.customer_id
 
 
+def _cross_refusal(
+    left: Sequence[Part],
+    right: Sequence[Part],
+    parents: Dict[int, List[Tuple[int, str]]],
+    *,
+    requested: Tuple[int, int],
+) -> Optional[Tuple[int, str]]:
+    """Why the parts of ``left`` and ``right`` cannot all be one group, as ``(status, detail)``, or None.
+
+    ``left`` / ``right`` are the two sides a link would merge: a lone part, or every member of the
+    group it is in. Every (left, right) pair must pass the customer rule and the common-parent rule.
+    A refusal on a pair other than the ``requested`` one says which member it is.
+    """
+    for one in left:
+        for two in right:
+            if one.id == two.id:
+                continue
+            via = ""
+            if {one.id, two.id} != set(requested):
+                via = " (one of them is already in the same-as group this link would join)"
+            if _customers_differ(one, two):
+                return 409, (
+                    f"Parts {one.part_number} and {two.part_number} belong to different customers, so they cannot "
+                    f"be the same item{via}."
+                )
+            mine = dict(parents.get(one.id, []))
+            shared = sorted(number for parent_id, number in parents.get(two.id, []) if parent_id in mine)
+            if shared:
+                return 409, (
+                    f"Parts {one.part_number} and {two.part_number} are both used on {', '.join(shared)}{via}. "
+                    "Same-as links the same item on DIFFERENT units; two items of one assembly are not the same part."
+                )
+    return None
+
+
 def _pair_refusal(part: Part, other: Part, parents: Dict[int, List[Tuple[int, str]]]) -> Optional[Tuple[int, str]]:
     """Why ``part`` and ``other`` cannot be the same item, as ``(status, detail)``, or None."""
     for candidate in (part, other):
         refusal = part_not_linkable(candidate)
         if refusal is not None:
             return refusal
-    if _customers_differ(part, other):
-        return 409, (
-            f"Parts {part.part_number} and {other.part_number} belong to different customers, so they cannot be "
-            "the same item."
-        )
-    mine = dict(parents.get(part.id, []))
-    shared = sorted(number for parent_id, number in parents.get(other.id, []) if parent_id in mine)
-    if shared:
-        return 409, (
-            f"Parts {part.part_number} and {other.part_number} are both used on {', '.join(shared)}. Same-as links "
-            "the same item on DIFFERENT units; two items of one assembly are not the same part."
-        )
-    return None
+    return _cross_refusal([part], [other], parents, requested=(part.id, other.id))
 
 
 # --------------------------------------------------------------------------- audit
@@ -386,10 +442,26 @@ def link(
                 f"(#{mine.group_id} and #{theirs.group_id}). Unlink one of them first, then link it again."
             ),
         )
-    if expected_group_version is not None:
-        current = groups[group_ids[0]].version if group_ids else None
-        if current != expected_group_version:
+    if group_ids:
+        # Joining an existing group: the person must have seen the group they are joining (CAS).
+        if expected_group_version is None:
+            raise HTTPException(status_code=422, detail=GROUP_VERSION_REQUIRED_DETAIL)
+        if groups[group_ids[0]].version != expected_group_version:
             raise HTTPException(status_code=409, detail=STALE_DETAIL)
+        # The group-wide rules: the joining part against EVERY current member, before any mutation.
+        joining = other if mine is not None else part
+        members_of = group_member_parts(db, company_id, group_ids)[group_ids[0]]
+        group_refusal = _cross_refusal(
+            [joining],
+            members_of,
+            parents_by_component(db, company_id, [joining.id] + [m.id for m in members_of]),
+            requested=(part.id, other.id),
+        )
+        if group_refusal is not None:
+            raise HTTPException(status_code=group_refusal[0], detail=group_refusal[1])
+    elif expected_group_version is not None:
+        # Neither part is grouped (any more): the version the caller saw names a group that is gone.
+        raise HTTPException(status_code=409, detail=STALE_DETAIL)
 
     now = datetime.utcnow()
     if not group_ids:
@@ -545,7 +617,7 @@ def group_for_part(db: Session, company_id: int, part_id: int) -> PartSameAsRead
         row.id: row for row in tenant_query(db, Part, company_id).filter(Part.id.in_([m.part_id for m in rows])).all()
     }
     parents = parents_by_component(db, company_id, parts.keys())
-    names = _user_names(db, [group.created_by] + [m.added_by for m in rows])
+    names = _user_names(db, company_id, [group.created_by] + [m.added_by for m in rows])
     ordered = sorted(rows, key=lambda m: (parts[m.part_id].part_number, m.part_id))
     return PartSameAsRead(
         part_id=part.id,
@@ -625,8 +697,8 @@ def candidates(
 
     Selection, so only live, active, manufactured parts of the company that the link verb would
     accept (the same probe list): not this part, not already in its group, not in another group when
-    this part is grouped (that link is refused), not another customer's, not on a common parent
-    assembly. A candidate needs at least one hint other than "same customer". Ordered by part number
+    this part is grouped (that link is refused), and neither the customer rule nor the common-parent
+    rule broken across the two sides the link would merge (this part's group, or the candidate's). A candidate needs at least one hint other than "same customer". Ordered by part number
     -- never by how many hints match -- and cut at ``limit`` with ``total`` / ``truncated``.
     """
     limit = max(1, min(int(limit), CANDIDATE_MAX_LIMIT))
@@ -697,9 +769,20 @@ def candidates(
         .all()
     }
 
-    parents = parents_by_component(db, company_id, [part.id] + [other.id for other in pool])
-    my_parents = {pid for pid, _ in parents.get(part.id, [])}
-    pool = [other for other in pool if not my_parents & {pid for pid, _ in parents.get(other.id, [])}]
+    # The group-wide rules (the link verb's ``_cross_refusal``): this part's side is its whole group when
+    # grouped; a grouped candidate's side is its whole group. Every pair across must pass.
+    sides = group_member_parts(db, company_id, set(memberships.values()))
+    my_side: List[Part] = sides.get(my_group, [part]) if my_group is not None else [part]
+    their_sides = {
+        other.id: (sides.get(memberships[other.id], [other]) if other.id in memberships else [other]) for other in pool
+    }
+    every_id = {p.id for p in my_side} | {p.id for side in their_sides.values() for p in side}
+    parents = parents_by_component(db, company_id, every_id)
+    pool = [
+        other
+        for other in pool
+        if _cross_refusal(my_side, their_sides[other.id], parents, requested=(part.id, other.id)) is None
+    ]
     keys = _line_keys(db, company_id, [other.id for other in pool])
 
     items: List[PartSameAsCandidate] = []

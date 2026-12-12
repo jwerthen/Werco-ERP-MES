@@ -123,7 +123,10 @@ export function PartChangeLogTab({
   const [searchParams, setSearchParams] = useSearchParams();
   const sameAs = useSameAsFlag(sameAsSiblingCount);
   const includeSameAs = sameAs.effective;
-  const revisionFilter = searchParams.get('cl_rev') ?? part.revision;
+  // With same-as on, the default is ALL revisions: each sibling's rows carry its OWN revision, so
+  // filtering them by this part's revision would hide a sibling at another revision.
+  const defaultRevision = includeSameAs ? ALL : part.revision;
+  const revisionFilter = searchParams.get('cl_rev') ?? defaultRevision;
   const itemFilter = searchParams.get('cl_item') ?? '';
   const kindFilter = (searchParams.get('cl_kind') ?? '') as '' | PartChangeKind;
   const statusFilter = searchParams.get('cl_status') ?? '';
@@ -341,7 +344,7 @@ export function PartChangeLogTab({
     [part.id]
   );
 
-  const filtersActive = revisionFilter !== part.revision || !!itemFilter || !!kindFilter || !!statusFilter;
+  const filtersActive = revisionFilter !== defaultRevision || !!itemFilter || !!kindFilter || !!statusFilter;
 
   const toolbar = (
     <div className="flex flex-wrap items-end gap-2">
@@ -353,7 +356,7 @@ export function PartChangeLogTab({
           id="cl-filter-rev"
           className="input input-sm"
           value={revisionFilter}
-          onChange={e => setFilter('cl_rev', e.target.value === part.revision ? null : e.target.value)}
+          onChange={e => setFilter('cl_rev', e.target.value === defaultRevision ? null : e.target.value)}
         >
           {revisionOptions.map(rev => (
             <option key={rev} value={rev}>

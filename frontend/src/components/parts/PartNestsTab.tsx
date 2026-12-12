@@ -33,6 +33,16 @@ import { siblingLabel } from '../../utils/partSameAs';
 
 const PAGE_SIZE = 50;
 
+/** The "from <part>" chip on a same-as sibling's row; nothing on the part on screen's own rows. */
+function EntrySiblingChip({ entry, partId }: { entry: PartNestEntry; partId: number }) {
+  const label = siblingLabel(entry, partId);
+  return label ? (
+    <span className="block">
+      <SiblingChip partNumber={label} />
+    </span>
+  ) : null;
+}
+
 const EVENT_TEXT: Record<string, string> = {
   confirmed: 'Confirmed (nest gone)',
   replaced: 'Nest replaced without this part',
@@ -119,11 +129,7 @@ export function PartNestsTab({ partId, highlightNestId = null, sameAsSiblingCoun
           {entry.nest_name && entry.nest_name !== entry.cnc_number && (
             <span className="block truncate text-xs text-fd-mute">{entry.nest_name}</span>
           )}
-          {siblingLabel(entry, partId) && (
-            <span className="block">
-              <SiblingChip partNumber={siblingLabel(entry, partId) as string} />
-            </span>
-          )}
+          <EntrySiblingChip entry={entry} partId={partId} />
           {highlightNestId != null && entry.laser_nest_id === highlightNestId && (
             <span
               data-testid="part-nest-highlight"
@@ -143,7 +149,10 @@ export function PartNestsTab({ partId, highlightNestId = null, sameAsSiblingCoun
         entry.work_order_number ? (
           <span className="block min-w-0">
             {entry.work_order_id != null && entry.source === 'live' ? (
-              <Link to={`/work-orders/${entry.work_order_id}`} className="font-mono text-sm text-fd-blue hover:underline">
+              <Link
+                to={`/work-orders/${entry.work_order_id}`}
+                className="font-mono text-sm text-fd-blue hover:underline"
+              >
                 {entry.work_order_number}
               </Link>
             ) : (
@@ -258,8 +267,8 @@ export function PartNestsTab({ partId, highlightNestId = null, sameAsSiblingCoun
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="max-w-3xl text-sm text-fd-mute">
           Laser nests whose parts table names this part. History rows are confirmed links whose nest was re-imported,
-          replaced or deleted. &ldquo;This nest&rdquo; counts the pieces across all of a program&apos;s runs;
-          &ldquo;Job total&rdquo; repeats on every nest of the job — never add it up.
+          replaced or deleted. &ldquo;This nest&rdquo; counts the pieces across all of a program&apos;s runs; &ldquo;Job
+          total&rdquo; repeats on every nest of the job — never add it up.
         </p>
         <div className="flex items-center gap-3">
           <SameAsToggle
@@ -288,17 +297,13 @@ export function PartNestsTab({ partId, highlightNestId = null, sameAsSiblingCoun
         empty={{
           icon: ScissorsIcon,
           title: 'No laser nest names this part',
-          description: 'A nest appears here once its parts table is linked to this part on import or from the worklist.',
+          description:
+            'A nest appears here once its parts table is linked to this part on import or from the worklist.',
         }}
         csvExport={{ filename: `part-${partId}-nests` }}
         dense
       />
-      <Modal
-        open={preview !== null}
-        onClose={() => setPreview(null)}
-        size="4xl"
-        ariaLabelledBy="part-nest-pdf-title"
-      >
+      <Modal open={preview !== null} onClose={() => setPreview(null)} size="4xl" ariaLabelledBy="part-nest-pdf-title">
         {preview && preview.laser_nest_id != null && (
           <div className="space-y-3">
             <h2 id="part-nest-pdf-title" className="text-lg font-semibold text-fd-ink">

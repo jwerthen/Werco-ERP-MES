@@ -307,4 +307,23 @@ describe('PartChangeLogTab same-as (PR 10a)', () => {
     // Only the sibling's row is chipped; the part on screen's own row is not.
     expect(new Set(chips.map(chip => chip.textContent))).toEqual(new Set(['from TU-2000-B-31-2']));
   });
+
+  it('defaults to All revisions while the toggle is on (a sibling carries its own revision)', async () => {
+    renderGrouped('/parts/7?tab=changes');
+    const toggle = await screen.findByRole('checkbox', { name: 'Include same-as parts (2)' });
+    await waitFor(() => expect(lastListParams()?.revision).toBe(part.revision));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(lastListParams()?.include_same_as).toBe(true));
+    expect(lastListParams()?.revision).toBeUndefined();
+    expect(screen.getByLabelText('Revision')).toHaveValue('all');
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
+    // Picking this part's revision is a filter the person chose, and is kept.
+    fireEvent.change(screen.getByLabelText('Revision'), { target: { value: part.revision } });
+    await waitFor(() => expect(lastListParams()?.revision).toBe(part.revision));
+    expect(urlParam('cl_rev')).toBe(part.revision);
+    // Off again: the default is this part's revision once more.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include same-as parts (2)' }));
+    await waitFor(() => expect(lastListParams()?.include_same_as).toBeUndefined());
+    expect(lastListParams()?.revision).toBe(part.revision);
+  });
 });
