@@ -35,7 +35,7 @@ FENCE_DETAIL = "Kiosk-scoped token cannot access this resource"
 # Endpoints that must stay REACHABLE for a kiosk-scoped operator token.
 # (The shop-floor mutations share the same dependency; my-active-job and the
 # queue are the cheap read representatives.)
-ALLOWED_GET_PATHS = ["/api/v1/shop-floor/my-active-job"]
+ALLOWED_GET_PATHS = ["/api/v1/shop-floor/my-active-job", "/api/v1/shop-floor/my-change-suggestions"]
 
 # Representative fenced surfaces: user admin, quoting, work-order admin.
 FENCED_GET_PATHS = ["/api/v1/users/", "/api/v1/quotes/", "/api/v1/work-orders/"]

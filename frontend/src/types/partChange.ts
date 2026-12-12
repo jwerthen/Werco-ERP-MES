@@ -368,3 +368,57 @@ export interface OperationDocumentChanges {
   drawing?: FloorChangeFlag[] | null;
   nest?: FloorChangeFlag[] | null;
 }
+
+/**
+ * One row of `GET /shop-floor/my-change-suggestions` (Unit Change Log PR 8): a floor suggestion
+ * the signed-in person (the /kiosk session user, or the crew station's badge holder) authored.
+ *
+ * Deliberately NOT a `PartChangeEntry`, and must never extend it: the payload carries no
+ * `description`, no photo and no author fields, and a shared `PartChangeEntry`-typed helper
+ * (`changeEntryTitle` falls back to the description) is exactly how a later edit would put the
+ * description back on a floor screen. Every field but `id` and `label` is optional because the
+ * SPA and API deploy independently (the `FloorChangeFlag` precedent).
+ */
+export interface MySuggestionItem {
+  id: number;
+  /** `CL-0042`. */
+  label: string;
+  /** May be null; the floor fallback is "Suggestion on {part_number}", never the description. */
+  title?: string | null;
+  /** A suggestion status: open, under_review, approved, rejected or implemented. */
+  status?: PartChangeStatus | string | null;
+  part_number?: string | null;
+  part_revision?: string | null;
+  work_order_number?: string | null;
+  unit_number?: string | null;
+  /** UTC instant the suggestion was recorded. */
+  created_at?: string | null;
+  /**
+   * The office's latest response, verbatim free text. Null (with `response_text_withheld` true) when
+   * the reader is a crew-station badge token minted WITHOUT a floor PIN (owner decision Q1,
+   * 2026-12-11); the UI then says a response exists and points at /kiosk or a desk.
+   */
+  response_text?: string | null;
+  response_by_name?: string | null;
+  /** The response DATE (date-only), from the snapshot. Shown when `responded_at` is null. */
+  response_on?: string | null;
+  /** UTC instant of the latest LIVE `responded` event; null for a workbook-only response. */
+  responded_at?: string | null;
+  /** Server-computed: a live response inside the last 72 hours. */
+  has_new_response?: boolean | null;
+  /** True when the server withheld the response text from this credential (see `response_text`). */
+  response_text_withheld?: boolean | null;
+  /** Server-computed: the office has answered, whether or not the text rides on this payload. */
+  has_response?: boolean | null;
+  /** UTC instant of the latest live response / status change, else `created_at` (the window's clock). */
+  last_activity_at?: string | null;
+}
+
+/** `GET /shop-floor/my-change-suggestions`. Counts cover the whole window, not just `items`. */
+export interface MySuggestionsResponse {
+  items?: MySuggestionItem[] | null;
+  /** open + under_review + approved — wider than the office tab's open-suggestion count. */
+  open_count?: number | null;
+  new_response_count?: number | null;
+  server_time?: string | null;
+}

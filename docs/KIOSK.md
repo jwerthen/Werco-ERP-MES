@@ -412,9 +412,11 @@ sheet.
    lost answer returns the suggestion already recorded instead of a second one; editing the words
    after a failed send takes a fresh key. Disabled offline. The office answers it on the part's
    Change Log tab (`docs/API.md` → Parts → "Suggesting from the kiosk"). The new suggestion notifies
-   Admins, Managers and Engineering-grant holders (never Supervisors), and the engineer's response
-   reaches the author through the notification bell — the kiosk itself shows no change-log thread
-   or comments (`docs/API.md` → Parts → "Notifications, Action Inbox and comments").
+   Admins, Managers and Engineering-grant holders (never Supervisors). The engineer's response reaches
+   the author through the notification bell at a desk and, since PR 8, on the kiosk itself: the
+   operator's own suggestions and the office's answers sit behind a **My suggestions** chip in the
+   header (see [My suggestions](#my-suggestions-unit-change-log-pr-8)). The kiosk still shows no
+   change-log thread or comments (`docs/API.md` → Parts → "Notifications, Action Inbox and comments").
 
    Beside and below the three primary verbs the panel carries two **lower-emphasis** actions —
    deliberately styled apart so they can't be tapped by mistake:
@@ -820,6 +822,59 @@ jobs look exactly as they did before. Work orders raised before `083` keep whate
 Notes; nothing parses it out, and the open jobs are re-keyed by hand. See
 [docs/API.md](API.md) → Work Orders → "Unit #" and Shop Floor → "Unit # on operator and display
 reads" for the payload contract.
+
+## My suggestions (Unit Change Log PR 8)
+
+An operator who sends a **SUGGEST** sees what became of it on the kiosk, without a desk. Both
+modes read one route, `GET /shop-floor/my-change-suggestions` (contract: `docs/API.md` → Parts →
+"My suggestions on the kiosk"): the signed-in person's own floor suggestions (raised at a kiosk or
+from the office), on live parts, in the active company. It is a pure read, writes nothing, and is
+refused to every API token. Never the suggestion's description or its photo.
+
+**Which rows.** Sent, under review and approved suggestions always; not-adopted and implemented ones
+for 30 days after their last activity; at most 20, newest responses first. A suggestion loaded from
+the workbook shows while it is open and is never flagged new for its sheet answer.
+
+**Each row** shows the `CL-` label, the title (or *"Suggestion on {part number}"* when it has none
+— never the first line of the description), a status chip, the part / revision / work order / unit
+context, and the office's latest response: *"Response · {who} · {when}"* (Central time; the day
+alone for a workbook answer) and the text, as plain text. A response written in the last **72
+hours** carries a cyan **NEW** tag; the server decides that, so both modes and the desk agree, and
+nothing records "seen". The chips (`components/kiosk/kioskSuggestionStatus.ts`):
+
+| Status | Chip |
+|---|---|
+| open | Sent (blue) |
+| under_review | Under review (amber) |
+| approved | Approved (green) |
+| rejected | Not adopted (grey) |
+| implemented | Implemented (green) |
+
+**Implemented** is the floor's only signal of that close: marking a suggestion implemented notifies
+nobody.
+
+**Single-operator `/kiosk`.**
+
+- **Header chip.** *"My suggestions · n"* in cyan between the operator block and Log out, `n` being
+  the open count (sent + under review + approved, so it can be higher than the office's "Open
+  suggestions" count, which leaves approved out). An amber dot means a new response. Hidden when the
+  operator has no rows. Tapping it opens the **My suggestions** modal (`KioskModal`, cyan edge),
+  which refetches the list and shows the full response text.
+- **Strip.** *"Engineering responded to CL-0042 — View"* (with *"and n more"*) when a response is
+  new. It sits **below** every other strip (offline, one-tap, idle countdown, clock prompt, dispatch
+  notice), never in place of one, and is hidden behind the doc viewer. It names the entry only: the
+  response text is read in the modal, never on the strip. **×** dismisses it for this sign-in only
+  (in memory, no browser storage): a different operator signing in brings it back, a workstation
+  change does not.
+- **Polling.** Read on sign-in and every **60 s**, paused while the doc viewer is open. A failed read
+  keeps the last list and does not touch the Online/Offline chip (the queue poll owns it). An answer
+  for the previous operator that arrives after a sign-out is dropped, so one person's list never
+  lands on the next person's screen, and so is an older answer that lands after a newer one (a slow
+  poll behind the refetch the modal fires on open).
+
+**Crew station.** A **Your suggestions** section on the badge's "My jobs" sheet, read once per scan
+with the badge's own token; the response text only for a badge minted with its PIN. See
+[What the crew sees and does](#what-the-crew-sees-and-does).
 
 ## Dispatch notice (RUN NEXT strip)
 
@@ -1960,6 +2015,19 @@ measurement.
   the job screen. The idempotency key is kept for a retry by the **same** badge with the same words;
   a different badge takes a fresh key, because the server binds a key to its author and would
   answer anyone else's re-send 409 without saving their suggestion.
+- **Your suggestions** (Unit Change Log PR 8). The board's **My jobs — scan or type ID** sheet
+  carries a section under "Your open jobs" listing the badge holder's own suggestions and the
+  office's answers. It is read with the **same** badge-minted token as the open jobs
+  (`GET /shop-floor/my-change-suggestions` beside `GET /shop-floor/my-active-job`, in parallel, each
+  failing on its own: a failed suggestions read leaves the section off and the sheet still opens),
+  never the station token. It is one read per scan, not polled, and carried on the sheet, so the
+  90 s idle reset discards it. The office's response text shows **only when the badge was minted
+  with its floor PIN** (owner decision Q1, 2026-12-11): a badge alone, or a typed employee ID, gets
+  the rows and *"Engineering responded — open it at /kiosk or a desk"* instead, and the server
+  enforces it by leaving the whole response out of the payload (the text, who answered and when).
+  A scan with no suggestions to show renders no section at all. There is **no station-wide strip**: the
+  station token has no person. Rows and chips as on the single-operator kiosk
+  ([My suggestions](#my-suggestions-unit-change-log-pr-8)).
 - **RESUME.** Held jobs sit in an **ON HOLD** section under the joinable board, each card
   carrying why it stopped — category, severity and who held it, but **not** the blocker's
   free-text note, which the server does not send to a shared station — and a single RESUME

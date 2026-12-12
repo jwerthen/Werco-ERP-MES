@@ -368,3 +368,47 @@ class PartChangeReconfirmRequest(_Body):
         "the new one); obsolete: withdraw it.",
     )
     reason: str = Field(..., min_length=1, max_length=TEXT_MAX_LENGTH)
+
+
+class MySuggestionItem(UTCModel):
+    """One of the caller's own floor suggestions, as a kiosk shows it (PR 8,
+    ``GET /shop-floor/my-change-suggestions``; ``services/part_change_my_suggestions``).
+
+    Never the description, the photo or the author: the reader is the author, and the rows are shown
+    on a shared screen. ``response_text`` is the office's latest answer. For a crew-station badge token
+    minted without a PIN the whole response snapshot (``response_text``, ``response_by_name``,
+    ``response_on``, ``responded_at``) is ``None`` and ``response_text_withheld`` is true.
+    """
+
+    id: int
+    label: str
+    title: Optional[str] = None
+    status: str
+    part_number: Optional[str] = None
+    part_revision: Optional[str] = None
+    work_order_number: Optional[str] = None
+    unit_number: Optional[str] = None
+    created_at: datetime
+    # True when the office has answered, whether or not the text rides on this payload.
+    has_response: bool = False
+    response_text: Optional[str] = None
+    response_text_withheld: bool = False
+    response_by_name: Optional[str] = None
+    # The day of the latest response (company-local date); the exact instant is responded_at.
+    response_on: Optional[date] = None
+    # The created_at of the latest LIVE responded event; None when the only answer came from the workbook.
+    responded_at: Optional[datetime] = None
+    # The latest live responded / status_changed event, else created_at: the window's and the sort's clock.
+    last_activity_at: datetime
+    has_new_response: bool = False
+
+
+class MySuggestionsResponse(UTCModel):
+    """``GET /shop-floor/my-change-suggestions``: the caller's own floor suggestions. The counts cover the
+    whole window, not only the ``items`` page."""
+
+    items: List[MySuggestionItem]
+    # open + under_review + approved (wider than the office tab's open-suggestion count, which excludes approved).
+    open_count: int
+    new_response_count: int
+    server_time: datetime

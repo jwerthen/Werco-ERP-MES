@@ -254,6 +254,8 @@ class TestMembership:
             ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
             # ... and its photo upload (PR 5c), which exists only to feed one suggestion.
             ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions/photo"),
+            # PR 8: the kiosk's own-suggestions read (a person's own words and the answers to them).
+            ("GET", "/api/v1/shop-floor/my-change-suggestions"),
             # The laser nest parts backfill (PR 6c): recording which parts a planner accepted.
             ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
             ("POST", "/api/v1/laser-nests/parts/backfill/commit"),

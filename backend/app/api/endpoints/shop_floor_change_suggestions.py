@@ -1,5 +1,9 @@
 """Floor suggestions from the kiosk (PR 5a): ``POST /shop-floor/operations/{operation_id}/change-suggestions``.
 
+PR 8 adds the read: ``GET /shop-floor/my-change-suggestions`` -- the caller's own suggestions and the
+office's answers, for the kiosk strip and the crew station's "My jobs" sheet
+(``services/part_change_my_suggestions``, a pure read).
+
 PR 5c adds the optional photo: ``POST /shop-floor/operations/{operation_id}/change-suggestions/photo``
 stores it (the step-evidence path, same gate), and the suggestion names it as ``photo_document_id``.
 
@@ -14,7 +18,7 @@ words, and every API token is refused 403 (``API_TOKEN_PART_CHANGE``) before any
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,10 +28,12 @@ from app.db.database import get_db
 from app.models.part_change import REQUEST_KEY_UNIQUE_INDEX, PartChangeEntry
 from app.models.user import User
 from app.schemas.part_change import (
+    MySuggestionsResponse,
     PartChangeEntryDetail,
     PartChangeFloorPhotoResponse,
     PartChangeFloorSuggestionCreate,
 )
+from app.services import part_change_my_suggestions as my_suggestions_view
 from app.services import part_change_service as service
 from app.services.audit_service import AuditService
 from app.services.process_sheet_service import MAX_STEP_ATTACHMENT_BYTES
@@ -142,3 +148,28 @@ async def upload_change_suggestion_photo(
         mime_type=document.mime_type,
         file_size=document.file_size,
     )
+
+
+@router.get("/my-change-suggestions", response_model=MySuggestionsResponse)
+def list_my_change_suggestions(
+    limit: int = Query(
+        my_suggestions_view.MY_SUGGESTIONS_DEFAULT_LIMIT, ge=1, le=my_suggestions_view.MY_SUGGESTIONS_MAX_LIMIT
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Your own floor suggestions and the office's answers, for the kiosk.
+
+    The person signed in (the ``/kiosk`` session, a badge alone included, or an office session) or the
+    crew-station badge just scanned; only that person's own suggestions, in the active company. Open,
+    under-review and approved suggestions always; rejected and implemented ones for 30 days after their
+    last activity; at most ``limit`` rows (default 20, 1-50), new responses first. ``open_count`` and
+    ``new_response_count`` cover the whole window. A response is "new" for 72 hours.
+
+    Never the description or the photo. The response text is left out (``response_text_withheld``)
+    for a crew-station badge token minted without a PIN. Reads only: nothing is written. Refused to
+    every API token (403); not an MCP tool.
+    """
+    service.assert_floor_person(current_user)
+    return my_suggestions_view.my_suggestions(db, company_id, current_user, limit=limit)
