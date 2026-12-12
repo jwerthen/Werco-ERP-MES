@@ -140,13 +140,73 @@ def active_bom(db: Session, part: Part, company_id: int) -> Optional[BOM]:
     )
 
 
-def _bom_at_label(db: Session, part: Part, label: str, company_id: int) -> Optional[BOM]:
-    """Any BOM row of the part already carrying ``label`` -- tombstones included (the unique key counts them)."""
-    return (
-        tenant_query(db, BOM, company_id)
-        .filter(BOM.part_id == part.id, func.upper(func.trim(BOM.revision)) == label)
-        .first()
+# --------------------------------------------------------------------------- BOM labels (PR 12a)
+#
+# Every door that writes ``boms.revision`` -- ``POST /bom/``, ``POST /bom/import``, the legacy
+# ``POST /bom/import/commit``, the ``PUT /bom/{id}`` rename, and the two copy verbs here -- stores
+# a label through :func:`normalize_bom_label`, and every door that can put a SECOND label beside an
+# existing one (the rename and both copies) probes with :func:`assert_bom_label_free` under the
+# part row lock. Unit Setup normalizes its own label through ``normalize_import_revision`` (a
+# stricter pattern), so it is not a caller. Migration 147's ``uq_boms_company_part_revision_norm``
+# is the database backstop: ``(company_id, part_id, upper(trim(revision)))``. Forward only:
+# nothing rewrites an existing label (owner Q2).
+
+# ``boms.revision`` is ``String(20)``: longer is a 422 here, never a database error at the flush.
+BOM_LABEL_MAX_LENGTH = 20
+BOM_LABEL_BLANK_DETAIL = "A BOM revision label cannot be blank."
+BOM_LABEL_TOO_LONG_DETAIL = f"A BOM revision label must be {BOM_LABEL_MAX_LENGTH} characters or fewer."
+# The one label-taken text: the 7b / PR 9 wording (pinned by ``test_bom_revision_copy``), now also
+# the rename's (``PUT /bom/{id}``), including its IntegrityError backstop.
+BOM_LABEL_TAKEN_DETAIL = "Part {number} already has a BOM at revision {label} (a deleted one counts: restore it)."
+
+
+def normalize_bom_label(raw: str) -> str:
+    """A BOM revision label as stored: every end whitespace stripped, upper-cased; **422** blank or over 20.
+
+    Takes no ``None``: each door decides what a missing label means before calling (the importers
+    keep their ``"A"`` fallback; the rename ignores an explicit null). No label pattern here (owner
+    Q5): the first-BOM doors and the rename accept any label up to the column width; the two copy
+    verbs keep the 1-5 letters-or-digits pattern they already enforce.
+    """
+    label = raw.strip().upper()
+    if not label:
+        raise HTTPException(status_code=422, detail=BOM_LABEL_BLANK_DETAIL)
+    if len(label) > BOM_LABEL_MAX_LENGTH:
+        raise HTTPException(status_code=422, detail=BOM_LABEL_TOO_LONG_DETAIL)
+    return label
+
+
+def bom_label_taken_detail(part_number: Optional[str], label: str) -> str:
+    return BOM_LABEL_TAKEN_DETAIL.format(number=part_number, label=label)
+
+
+def _bom_at_label(
+    db: Session, part: Part, label: str, company_id: int, *, exclude_bom_id: Optional[int] = None
+) -> Optional[BOM]:
+    """Any BOM row of the part already carrying ``label`` -- tombstones included (both unique keys count them).
+
+    Compares ``upper(trim(revision))``, the expression migration 147's index is built on, against
+    the normalized ``label``. A NULL stored label never matches (NULLs are distinct under both keys).
+    """
+    query = tenant_query(db, BOM, company_id).filter(
+        BOM.part_id == part.id, func.upper(func.trim(BOM.revision)) == label
     )
+    if exclude_bom_id is not None:
+        query = query.filter(BOM.id != exclude_bom_id)
+    return query.first()
+
+
+def assert_bom_label_free(
+    db: Session, part: Part, label: str, company_id: int, *, exclude_bom_id: Optional[int] = None
+) -> None:
+    """**409** :data:`BOM_LABEL_TAKEN_DETAIL` when another BOM row of the part (deleted ones count) has ``label``.
+
+    ``label`` must already be normalized (:func:`normalize_bom_label` or the revision pattern). Call
+    it with the part row locked (``lock_live_part_or_404``): the lock serializes every door that can
+    add a second label to a part, and the index is the backstop where the lock is absent (SQLite).
+    """
+    if _bom_at_label(db, part, label, company_id, exclude_bom_id=exclude_bom_id) is not None:
+        raise HTTPException(status_code=409, detail=bom_label_taken_detail(part.part_number, label))
 
 
 # How many dead lines a refusal names before it says "and N more" (the response lists every one).
@@ -308,11 +368,7 @@ def create_customer_revision(
                 "with New revision, or give the part a BOM first."
             ),
         )
-    if _bom_at_label(db, part, label, company_id) is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Part {part.part_number} already has a BOM at revision {label} (a deleted one counts: restore it).",
-        )
+    assert_bom_label_free(db, part, label, company_id)
 
     # 1. The revision door: validation, history rows, parts.revision and the carry-forward of the
     #    part's open all-units engineering changes (PR 11: the one seam). Flushed, not yet audited.
@@ -439,11 +495,7 @@ def copy_bom_to_current_revision(
             status_code=409,
             detail=f"The active BOM of {number} is already Rev {label}; there is nothing to copy.",
         )
-    if _bom_at_label(db, part, label, company_id) is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Part {number} already has a BOM at revision {label} (a deleted one counts: restore it).",
-        )
+    assert_bom_label_free(db, part, label, company_id)
 
     new_bom, line_count = copy_bom_to_label(db, source, label, user, company_id=company_id)
 

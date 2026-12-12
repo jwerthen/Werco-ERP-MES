@@ -356,6 +356,42 @@ class TestCustomerRevision:
         assert _counts(db_session) == before
         assert db_session.get(Part, world["assembly"].id).revision == "0"
 
+    @pytest.mark.parametrize("deleted", [False, True])
+    @pytest.mark.parametrize("spelling", [" 1", "1 ", " 1 "])
+    def test_a_legacy_spelling_of_the_label_is_the_shared_409(
+        self, client, db_session, people, world, spelling, deleted
+    ):
+        """PR 12a: the door probes through ``assert_bom_label_free`` -- one text with the copy and the rename."""
+        existing = BOM(part_id=world["assembly"].id, revision=spelling, status="draft", is_active=False, company_id=1)
+        existing.is_deleted = deleted
+        db_session.add(existing)
+        db_session.commit()
+        before = _counts(db_session)
+        response = _customer_revision(client, _h(people, "admin"), world["assembly"].id)
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == bom_revision_service.bom_label_taken_detail("ZZ-100-TEST-A", "1")
+        assert response.json()["detail"] == (
+            "Part ZZ-100-TEST-A already has a BOM at revision 1 (a deleted one counts: restore it)."
+        )
+        assert _counts(db_session) == before
+        assert db_session.get(Part, world["assembly"].id).revision == "0"
+
+    def test_the_normalized_index_backstops_a_probe_that_misses(self, client, db_session, people, world, monkeypatch):
+        """Migration 147: a spaced legacy ``" 1"`` passes the RAW key; the normalized index refuses the copy.
+
+        The probe is switched off to stand in for a racing writer (SQLite ignores the part lock); the
+        route's existing IntegrityError catch answers 409 and nothing -- not even the revision bump -- is kept.
+        """
+        db_session.add(BOM(part_id=world["assembly"].id, revision=" 1", status="draft", is_active=False, company_id=1))
+        db_session.commit()
+        monkeypatch.setattr(bom_revision_service, "_bom_at_label", lambda *args, **kwargs: None)
+        before = _counts(db_session)
+        response = _customer_revision(client, _h(people, "admin"), world["assembly"].id)
+        assert response.status_code == 409, response.text
+        assert "changed by another request at the same time" in response.json()["detail"]
+        assert _counts(db_session) == before
+        assert db_session.get(Part, world["assembly"].id).revision == "0"
+
     def test_no_active_bom_is_409(self, client, db_session, people, world):
         world["rev0"].is_active = False
         db_session.commit()
