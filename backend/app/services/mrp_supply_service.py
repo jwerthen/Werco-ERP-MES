@@ -23,6 +23,7 @@ from app.schemas.mrp import MRPSupplyDraftRequest, MRPSupplyDraftResponse
 from app.schemas.purchasing import POCreate, POLineCreate
 from app.schemas.work_order import WorkOrderCreate, WorkOrderCreateOperation
 from app.services.audit_service import AuditService
+from app.services.bom_revision_service import dead_component_reason
 from app.services.mrp_service import CUSTOMER_SUPPLIED_SUPPLY_DETAIL, MRPService, is_customer_supplied
 from app.services.operational_event_service import OperationalEventService
 from app.services.supplier_approval_service import (
@@ -83,7 +84,7 @@ class MRPSupplyService:
             .first()
         )
         part = self.db.query(Part).filter(Part.id == action.part_id, Part.company_id == self.company_id).first()
-        if not part or part.is_deleted or not part.is_active:
+        if dead_component_reason(part) is not None:  # the one retired-part rule (PR 14), NULL is_active refused
             raise HTTPException(409, 'This part is no longer available for supply planning. Refresh MRP.')
         link = self._link(action_id)
         if action.action_type not in (PlanningAction.ORDER, PlanningAction.MANUFACTURE, PlanningAction.EXPEDITE):

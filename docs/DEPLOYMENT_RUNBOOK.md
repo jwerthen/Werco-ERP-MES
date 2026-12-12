@@ -294,6 +294,54 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**MRP skips retired BOM components (Unit Change Log PR 14).** Apply **148_mrp_run_skipped_lines** after
+**147_bom_label_normalized_unique** through the normal API boot migration path. It adds two columns to
+the existing `mrp_runs` table: `total_skipped_lines INTEGER NOT NULL DEFAULT '0'` and
+`skipped_lines JSON NULL`. Each column is guarded on its own. There is no new table (RLS on `mrp_runs`
+is unchanged since `059`), no Supabase role named, no backfill and no data read or written. Every
+earlier run reads a count of 0 and an empty list. Both adds are metadata-only on PostgreSQL but hold
+an ACCESS EXCLUSIVE lock on the small `mrp_runs` table until the migration commits.
+`SET LOCAL lock_timeout = '5s'` bounds lock acquisition; a timeout leaves the database at `147`.
+There is no pre-flight query.
+
+No environment variable, secret, cron or worker configuration change, and no role change. The worker
+runs the same backend code. Once it is on the new code, an MRP run it makes (the REVIEW cron, where
+enabled, or an enqueued run) writes the report too. A worker still on older code keeps planning
+retired components until it is updated.
+
+**Behavior change:** an MRP run (manual, cron or AUTO_DRAFT) no longer plans demand for a BOM line
+whose component part is deleted, inactive (a NULL `is_active` counts) or not in the company. It does
+not recurse under such a line, and it records the line in the run's skip report. An open work order
+whose own part is deleted has no BOM exploded and is reported once; one whose part is only inactive
+still plans. An AUTO_DRAFT pass refuses a retired part on the action's `error_message`. So the first
+run after deploy can show fewer requirements and actions than the last one before it.
+
+No notification changes. No new route, so the MCP tool counts are unchanged; the `create_mrp_run` and
+`get_latest_mrp_run` responses gain `total_skipped_lines`. Deploy the **API first**, then the
+frontend: the SPA reads the new fields as optional, so against an older API it shows no tile and no
+list. See [API.md → MRP → Retired components](API.md#retired-components-mrp).
+
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+     WHERE table_name = 'mrp_runs' AND column_name IN ('total_skipped_lines', 'skipped_lines');
+    -- total_skipped_lines integer NO '0'; skipped_lines json YES (null default)
+    ```
+
+  Then, in a test company:
+  1. Give a test assembly (e.g. `ZZ-900-TEST-A`) an open work order whose BOM has one live component
+     and one component deactivated with `POST /parts/{id}/deactivate`.
+  2. Run MRP. Only the live component is planned.
+  3. The MRP page shows **Skipped: retired components (1)**, and the run's details list the inactive
+     line with reason *Inactive part*.
+  4. Reactivate the part and run again. The component is planned and the skip count is 0.
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  147_bom_label_normalized_unique` before redeploying a pre-148 API image, and leave the columns in
+  place. Older code ignores them, and a later re-upgrade is a guarded no-op. Older code plans retired
+  components again. `alembic downgrade 147_bom_label_normalized_unique` drops both columns and loses
+  the skip report of every run made since the upgrade.
+
 **Normalize and lock BOM revision labels (Unit Change Log PR 12a).** Apply
 **147_bom_label_normalized_unique** after **146_part_change_carried_from** through the normal API boot
 migration path. It adds one unique expression index to the existing `boms` table,

@@ -8,18 +8,19 @@ Calculates material requirements based on:
 """
 
 from datetime import date, datetime, timedelta
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.db.locks import acquire_generator_lock
-from app.models.bom import BOM, BOMItemType
+from app.models.bom import BOM, BOMItem, BOMItemType
 from app.models.inventory import InventoryItem
 from app.models.mrp import MRPAction, MRPRequirement, MRPRun, MRPRunStatus, PlanningAction
 from app.models.part import Part, is_material_supply_part_type
 from app.models.purchasing import POStatus, PurchaseOrder, PurchaseOrderLine
 from app.models.work_order import WorkOrder, WorkOrderStatus
+from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.owned_property_service import COMPANY_OWNED_ITEM_CLAUSES
 
 
@@ -41,6 +42,33 @@ CUSTOMER_SUPPLIED_SUPPLY_DETAIL = (
 )
 
 
+RETIRED_PART_SUPPLY_DETAIL = (
+    "This part is deleted, inactive or not a part of this company, so MRP does not plan supply for it. "
+    "Reactivate the part first if the shop still buys or makes it."
+)
+
+# How many skip-report entries a run stores in ``MRPRun.skipped_lines`` (migration 148); the exact
+# count is always ``MRPRun.total_skipped_lines``.
+MRP_SKIPPED_LINES_CAP = 200
+
+# ``kind`` of a skip-report entry: a BOM line whose component is dead, or an open work order whose
+# OWN part is deleted (its BOM is not exploded at all; reported once per work order).
+SKIP_KIND_BOM_LINE = "bom_line"
+SKIP_KIND_WORK_ORDER_PART = "work_order_part"
+
+
+def _skipped_line_sort_key(entry: Dict[str, Any]) -> Tuple:
+    return (
+        entry.get("work_order_number") or "",
+        entry.get("work_order_id") or 0,
+        0 if entry.get("kind") == SKIP_KIND_WORK_ORDER_PART else 1,
+        entry.get("bom_level") if entry.get("bom_level") is not None else -1,
+        entry.get("bom_id") or 0,
+        entry.get("item_number") if entry.get("item_number") is not None else -1,
+        entry.get("bom_item_id") or 0,
+    )
+
+
 class MRPService:
     def __init__(self, db: Session, company_id: int):
         """Create an MRP service scoped to a single tenant.
@@ -50,6 +78,10 @@ class MRPService:
         """
         self.db = db
         self.company_id = company_id
+        # The retired-component skip report of the LAST ``get_work_order_requirements`` call,
+        # kept BESIDE its return value, never in it: ``MRPSupplyService.review`` filters that list
+        # with ``r['part_id'] == part.id`` and must never see a skip entry.
+        self.last_skipped_lines: List[Dict[str, Any]] = []
 
     def generate_run_number(self) -> str:
         """Generate unique MRP run number"""
@@ -173,8 +205,20 @@ class MRPService:
         return float(on_hand_result), float(allocated_result), float(on_order)
 
     def get_work_order_requirements(self, horizon_end: date, include_allocated: bool = True) -> List[Dict]:
-        """Get material requirements from work orders"""
+        """Material requirements from this tenant's open work orders (components only).
+
+        Retired components (unit change log PR 14, owner decision Q1 2026-12-12) are not planned:
+        a BOM line whose component part is deleted, inactive (``is_active`` false or NULL) or not a
+        part of this company -- :func:`bom_revision_service.dead_component_reason`, the PR 12b rule
+        -- creates no requirement, and a work order whose OWN part is DELETED has no BOM exploded
+        at all (an inactive work-order part still plans: the job exists). Every skip is recorded in
+        ``self.last_skipped_lines`` -- deduplicated by (work order, BOM line), quantities summed --
+        and NEVER appended to the returned list, whose ``part_id`` contract
+        ``MRPSupplyService.review`` relies on.
+        """
         requirements = []
+        skipped_report: List[Dict[str, Any]] = []
+        self.last_skipped_lines = skipped_report
 
         # Get active work orders within planning horizon (scoped to this tenant)
         work_orders = (
@@ -191,6 +235,9 @@ class MRPService:
         # Lazy: the endpoints module imports services at load time.
         from app.api.endpoints.work_orders import bom_for_work_order
 
+        # Each work order's OWN part, tenant-scoped, in one read (a part-less laser job has none).
+        wo_parts = tenant_component_parts(self.db, (wo.part_id for wo in work_orders), self.company_id)
+
         for wo in work_orders:
             # The BOM this work order was BUILT from (migration 144; NULL pin = the part's
             # active BOM), scoped to this tenant. Invariant 3 -- MRP must not plan demand off a
@@ -205,9 +252,33 @@ class MRPService:
             if qty_remaining <= 0:
                 continue
 
-            # Explode BOM to get all requirements
+            # A work order whose own part was DELETED is not exploded (owner Q3b): reported once.
+            # Only deleted -- an inactive part's open job still needs its material.
+            wo_part = wo_parts.get(wo.part_id) if wo.part_id else None
+            if wo_part is not None and dead_component_reason(wo_part) == "deleted":
+                skipped_report.append(
+                    {
+                        "kind": SKIP_KIND_WORK_ORDER_PART,
+                        "work_order_id": wo.id,
+                        "work_order_number": wo.work_order_number,
+                        "bom_id": bom.id,
+                        "bom_revision": bom.revision,
+                        "bom_item_id": None,
+                        "item_number": None,
+                        "component_part_id": wo_part.id,
+                        "component_part_number": wo_part.part_number,
+                        "reason": "deleted",
+                        "quantity_skipped": float(qty_remaining),
+                        "bom_level": None,
+                    }
+                )
+                continue
+
+            # Explode BOM to get all requirements; dead lines land in ``wo_skipped`` (one entry per
+            # BOM line however many paths of this work order reach it).
+            wo_skipped: Dict[int, Dict[str, Any]] = {}
             bom_requirements = self.explode_bom_for_mrp(
-                bom.id, qty_remaining, wo.due_date or date.today() + timedelta(days=7), 0
+                bom.id, qty_remaining, wo.due_date or date.today() + timedelta(days=7), 0, skipped=wo_skipped
             )
 
             for req in bom_requirements:
@@ -216,12 +287,35 @@ class MRPService:
                 req['source_number'] = wo.work_order_number
                 requirements.append(req)
 
+            for entry in wo_skipped.values():
+                skipped_report.append({"work_order_id": wo.id, "work_order_number": wo.work_order_number, **entry})
+
+        skipped_report.sort(key=_skipped_line_sort_key)
         return requirements
 
+    @staticmethod
+    def _extended_quantity(item: BOMItem, parent_qty: float) -> float:
+        return item.quantity * parent_qty * (1 + (item.scrap_factor or 0))
+
     def explode_bom_for_mrp(
-        self, bom_id: int, parent_qty: float, required_date: date, level: int, visited: set = None
+        self,
+        bom_id: int,
+        parent_qty: float,
+        required_date: date,
+        level: int,
+        visited: Optional[set] = None,
+        skipped: Optional[Dict[int, Dict[str, Any]]] = None,
     ) -> List[Dict]:
-        """Recursively explode BOM for MRP requirements"""
+        """Recursively explode BOM for MRP requirements.
+
+        Lines and component parts are read TENANT-SCOPED (never ``bom.items`` /
+        ``item.component_part``, whose joins carry no company predicate). Per line, in this order:
+        an alternate is ignored; a dead component (:func:`dead_component_reason`) is skipped and,
+        when ``skipped`` is given, recorded there keyed by BOM line id (a foreign part is recorded
+        with no id and no number); a customer-supplied component is skipped silently; otherwise
+        the line is demand, and a MAKE line recurses into the child part's active BOM. A skipped
+        line never recurses, so a dead or customer-supplied subassembly suppresses its subtree.
+        """
         if visited is None:
             visited = set()
 
@@ -229,7 +323,7 @@ class MRPService:
             return []  # Prevent circular reference
 
         visited.add(bom_id)
-        requirements = []
+        requirements: List[Dict] = []
 
         bom = (
             self.db.query(BOM)
@@ -239,21 +333,58 @@ class MRPService:
         if not bom:
             return requirements
 
-        for item in bom.items:
+        items = (
+            self.db.query(BOMItem)
+            .filter(BOMItem.bom_id == bom.id, BOMItem.company_id == self.company_id)
+            .order_by(BOMItem.item_number, BOMItem.id)
+            .all()
+        )
+        parts = tenant_component_parts(
+            self.db, (item.component_part_id for item in items if not item.is_alternate), self.company_id
+        )
+
+        for item in items:
             if item.is_alternate:  # Skip alternates for now
                 continue
-
-            part = item.component_part
-            if not part:
+            if not item.component_part_id:
                 continue
+
+            part = parts.get(item.component_part_id)
+            ext_qty = self._extended_quantity(item, parent_qty)
+
+            # A retired component (deleted / inactive / not in this company) creates no demand
+            # (unit change log PR 14) and no recursion; tested BEFORE customer-supplied so a part
+            # that is both is reported.
+            reason = dead_component_reason(part)
+            if reason is not None:
+                if skipped is not None:
+                    entry = skipped.get(item.id)
+                    if entry is None:
+                        # ``not_in_company`` never names the other row (PR 12b / backflush precedent).
+                        named = part if reason != "not_in_company" else None
+                        skipped[item.id] = {
+                            "kind": SKIP_KIND_BOM_LINE,
+                            "bom_id": bom.id,
+                            "bom_revision": bom.revision,
+                            "bom_item_id": item.id,
+                            "item_number": item.item_number,
+                            "component_part_id": named.id if named is not None else None,
+                            "component_part_number": named.part_number if named is not None else None,
+                            "reason": reason,
+                            "quantity_skipped": float(ext_qty),
+                            "bom_level": level,
+                        }
+                    else:
+                        entry["quantity_skipped"] = float(entry["quantity_skipped"]) + float(ext_qty)
+                continue
+            if part is None:  # pragma: no cover - a live reason implies a row
+                continue
+
             # A customer-supplied component creates no demand (owner decision 2026-11-22): no
             # requirement, so no shortage and no action, and no recursion -- if the customer
             # furnishes a subassembly, the shop neither buys nor makes what is inside it.
             if is_customer_supplied(part):
                 continue
-
-            # Calculate extended quantity with scrap
-            ext_qty = item.quantity * parent_qty * (1 + item.scrap_factor)
 
             # Adjust required date by lead time offset
             item_required_date = required_date - timedelta(days=item.lead_time_offset)
@@ -294,6 +425,7 @@ class MRPService:
                         item_required_date - timedelta(days=part.lead_time_days),
                         level + 1,
                         visited.copy(),
+                        skipped=skipped,
                     )
                     requirements.extend(child_requirements)
 
@@ -348,7 +480,10 @@ class MRPService:
 
         for part_id, data in aggregated.items():
             part = self.db.query(Part).filter(Part.id == part_id, Part.company_id == self.company_id).first()
-            if not part:
+            # Backstop (unit change log PR 14): a retired part never gets a requirement row or an
+            # action, whatever path brought it here. ``MRPSupplyService.review`` recomputes the
+            # reviewed quantity through this method too, so review and run agree.
+            if not part or dead_component_reason(part) is not None:
                 continue
 
             on_hand, allocated, on_order = self.get_inventory_summary(part_id)
@@ -444,8 +579,9 @@ class MRPService:
         try:
             horizon_end = date.today() + timedelta(days=planning_horizon_days)
 
-            # Get requirements from work orders
+            # Get requirements from work orders (the skip report is collected beside them)
             requirements = self.get_work_order_requirements(horizon_end, include_allocated)
+            skipped_lines = list(self.last_skipped_lines)
 
             # Aggregate by part
             aggregated = self.aggregate_requirements(requirements)
@@ -468,6 +604,8 @@ class MRPService:
             mrp_run.total_parts_analyzed = len(aggregated)
             mrp_run.total_requirements = len(req_records)
             mrp_run.total_actions = len(action_records)
+            mrp_run.total_skipped_lines = len(skipped_lines)
+            mrp_run.skipped_lines = skipped_lines[:MRP_SKIPPED_LINES_CAP]
 
             self.db.commit()
             self.db.refresh(mrp_run)

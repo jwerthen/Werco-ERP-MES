@@ -126,6 +126,7 @@ async def _run_mrp_for_company(db, company_id: int, mode: str, planning_horizon_
             "mrp_run_id": mrp_run.id,
             "mrp_run_number": mrp_run.run_number,
             "total_actions": mrp_run.total_actions,
+            "total_skipped_lines": mrp_run.total_skipped_lines,
             "auto_processing": results,
         }
 
@@ -157,5 +158,6 @@ async def _run_mrp_for_company(db, company_id: int, mode: str, planning_horizon_
         "mrp_run_id": mrp_run.id,
         "mrp_run_number": mrp_run.run_number,
         "total_actions": mrp_run.total_actions,
+        "total_skipped_lines": mrp_run.total_skipped_lines,
         "mode": "REVIEW",
     }

@@ -8,6 +8,14 @@ import { formatCentralDate, formatCentralDateTime } from '../utils/centralTime';
 import { MiniStat, MiniStatStrip, CockpitPanel } from '../components/cockpit';
 import { EmptyState, ErrorState, useToast } from '../components/ui';
 import {
+  MRPRunSkipFields,
+  MRPSkippedLine,
+  getSkippedLines,
+  getTotalSkippedLines,
+  isWorkOrderPartSkip,
+  skipReasonLabel,
+} from '../utils/mrpSkippedLines';
+import {
   PlayIcon,
   ExclamationTriangleIcon,
   CheckCircleIcon,
@@ -17,9 +25,10 @@ import {
   CubeIcon,
   ClipboardDocumentListIcon,
   BoltIcon,
+  ArchiveBoxXMarkIcon,
 } from '@heroicons/react/24/outline';
 
-interface MRPRun {
+interface MRPRun extends MRPRunSkipFields {
   id: number;
   run_number: string;
   planning_horizon_days: number;
@@ -81,6 +90,115 @@ const actionTypeConfig: Record<string, { label: string; color: string; icon: any
   reschedule_out: { label: 'Reschedule Out', color: 'bg-slate-800/50 text-slate-100', icon: ClockIcon },
   cancel: { label: 'Cancel', color: 'bg-slate-800/50 text-slate-400', icon: ClockIcon },
 };
+
+/**
+ * The run's skip report: BOM lines MRP planned no demand for because the
+ * component part is deleted, inactive, or not in this company, plus open work
+ * orders whose own part is deleted (their whole BOM went unplanned). Collapsed
+ * by default; the list is capped server-side, so a shortfall is disclosed.
+ */
+function SkippedLinesSection({
+  total,
+  lines,
+  loading,
+  error,
+  onRetry,
+}: {
+  total: number;
+  lines: MRPSkippedLine[] | null;
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <details className="border-b border-fd-line" data-testid="mrp-skipped-lines">
+      <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-fd-amber">
+        Skipped: retired components ({total})
+      </summary>
+      <div className="px-3 pb-3 space-y-2">
+        <p className="text-xs text-slate-300">
+          This run planned no demand for these entries. A BOM line is skipped when its component is deleted, inactive or
+          not in this company; a work order is skipped whole when its own part is deleted, so none of its material was
+          planned. Reactivate or restore the part (or fix the BOM) and the next run plans it again.
+        </p>
+        {loading ? (
+          <p role="status" className="text-xs text-slate-400">
+            Loading skipped lines…
+          </p>
+        ) : error ? (
+          <ErrorState message="Could not load the skipped lines for this run." onRetry={onRetry} />
+        ) : lines && lines.length > 0 ? (
+          <>
+            {lines.length < total && (
+              <p className="text-xs text-slate-400">
+                Showing the first {lines.length} of {total}.
+              </p>
+            )}
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs tabular-nums">
+                <thead>
+                  <tr className="border-b border-fd-line text-left text-[10px] uppercase tracking-wide text-slate-400">
+                    <th scope="col" className="px-2 py-1 font-medium">
+                      Component / Part
+                    </th>
+                    <th scope="col" className="px-2 py-1 font-medium">
+                      Reason
+                    </th>
+                    <th scope="col" className="px-2 py-1 font-medium">
+                      Work Order
+                    </th>
+                    <th scope="col" className="px-2 py-1 font-medium">
+                      BOM Rev
+                    </th>
+                    <th scope="col" className="px-2 py-1 font-medium">
+                      Item
+                    </th>
+                    <th scope="col" className="px-2 py-1 font-medium">
+                      Level
+                    </th>
+                    <th scope="col" className="px-2 py-1 text-right font-medium">
+                      Qty Skipped
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-fd-line">
+                  {lines.map((line, index) => (
+                    <tr
+                      key={`${line.kind ?? 'bom_line'}-${line.bom_id ?? 'x'}-${line.item_number ?? 'x'}-${line.work_order_number ?? 'x'}-${index}`}
+                      data-skip-kind={isWorkOrderPartSkip(line) ? 'work_order_part' : 'bom_line'}
+                    >
+                      <td className="px-2 py-1">
+                        {isWorkOrderPartSkip(line) ? (
+                          <>
+                            <span className="text-fd-amber">Work order not planned</span>
+                            <span className="block text-slate-400">
+                              WO part <span className="font-mono">{line.component_part_number || '—'}</span>: BOM not
+                              exploded
+                            </span>
+                          </>
+                        ) : (
+                          <span className="font-mono">{line.component_part_number || '—'}</span>
+                        )}
+                      </td>
+                      <td className="px-2 py-1">{skipReasonLabel(line.reason)}</td>
+                      <td className="px-2 py-1">{line.work_order_number || '—'}</td>
+                      <td className="px-2 py-1">{line.bom_revision || '—'}</td>
+                      <td className="px-2 py-1">{line.item_number ?? '—'}</td>
+                      <td className="px-2 py-1">{line.bom_level ?? '—'}</td>
+                      <td className="px-2 py-1 text-right">{line.quantity_skipped ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-slate-400">The line-by-line list is not available for this run.</p>
+        )}
+      </div>
+    </details>
+  );
+}
 
 /** Normalized shape consumed by the shared ActionRow — both the shortages table
  *  and the run-detail list feed this, so the action data is rendered through one
@@ -210,6 +328,10 @@ export default function MRPPage() {
   const [reviewingIds, setReviewingIds] = useState<Set<number>>(new Set());
   const reviewingRef = useRef(new Set<number>());
   const actionsRequestRef = useRef(0);
+  const skippedRequestRef = useRef(0);
+  const [skippedLines, setSkippedLines] = useState<MRPSkippedLine[] | null>(null);
+  const [skippedLoading, setSkippedLoading] = useState(false);
+  const [skippedError, setSkippedError] = useState(false);
   const [reviewNotice, setReviewNotice] = useState('');
 
   // Run parameters
@@ -276,9 +398,33 @@ export default function MRPPage() {
     }
   };
 
+  // The skipped-line list rides only on GET /mrp/runs/{id}; fetch it when the
+  // selected run reports skips and the object in hand does not carry the list.
+  const loadSkippedLines = async (run: MRPRun) => {
+    const requestId = ++skippedRequestRef.current;
+    setSkippedError(false);
+    const inHand = getSkippedLines(run);
+    if (getTotalSkippedLines(run) === 0 || inHand) {
+      setSkippedLines(inHand);
+      setSkippedLoading(false);
+      return;
+    }
+    setSkippedLines(null);
+    setSkippedLoading(true);
+    try {
+      const detail: MRPRun = await api.getMRPRun(run.id);
+      if (requestId === skippedRequestRef.current) setSkippedLines(getSkippedLines(detail));
+    } catch {
+      if (requestId === skippedRequestRef.current) setSkippedError(true);
+    } finally {
+      if (requestId === skippedRequestRef.current) setSkippedLoading(false);
+    }
+  };
+
   const loadRunActions = async (run: MRPRun) => {
     const requestId = ++actionsRequestRef.current;
     setSelectedRun(run);
+    void loadSkippedLines(run);
     setActionsError(false);
     setActionsLoading(true);
     setRunActions([]);
@@ -344,6 +490,9 @@ export default function MRPPage() {
   }
 
   const latestRun = runs[0];
+  const skipRun = selectedRun ?? latestRun;
+  const skipRunTotal = getTotalSkippedLines(skipRun);
+  const selectedRunSkipTotal = getTotalSkippedLines(selectedRun);
   const firstRun = !loadError && runs.length === 0 && !shortages?.mrp_run_id;
   const shortageRunLabel = shortages?.mrp_run_number || (shortages?.mrp_run_id ? `#${shortages.mrp_run_id}` : 'not yet available');
   const totalShortages = shortages?.total_shortages ?? 0;
@@ -413,7 +562,7 @@ export default function MRPPage() {
         </p>
       )}
       {/* KPI strip */}
-      {!firstRun && <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-5 gap-2">
+      {!firstRun && <MiniStatStrip className={`grid grid-cols-2 ${skipRunTotal > 0 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2`}>
         <MiniStat
           icon={ExclamationTriangleIcon}
           iconBg={totalShortages > 0 ? 'bg-amber-500/20' : 'bg-fd-green/15'}
@@ -453,6 +602,17 @@ export default function MRPPage() {
           label="Actions"
           value={latestRun?.total_actions ?? 0}
         />
+        {skipRunTotal > 0 && skipRun && (
+          <MiniStat
+            icon={ArchiveBoxXMarkIcon}
+            iconBg="bg-amber-500/20"
+            iconColor="text-amber-600"
+            label="Skipped: retired components"
+            value={skipRunTotal}
+            valueColor="text-fd-amber"
+            subtitle={`Run ${skipRun.run_number || `#${skipRun.id}`}`}
+          />
+        )}
       </MiniStatStrip>}
 
       {!firstRun && <div className="card p-3 text-sm text-slate-300">
@@ -637,6 +797,15 @@ export default function MRPPage() {
             <ErrorState message="Could not load actions for this run." onRetry={() => loadRunActions(selectedRun)} />
           ) : (
             <div className="divide-y divide-fd-line">
+              {selectedRunSkipTotal > 0 && (
+                <SkippedLinesSection
+                  total={selectedRunSkipTotal}
+                  lines={skippedLines}
+                  loading={skippedLoading}
+                  error={skippedError}
+                  onRetry={() => loadSkippedLines(selectedRun)}
+                />
+              )}
               {runActions.map(action => (
                 <ActionRow
                   key={action.id}
