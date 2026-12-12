@@ -232,7 +232,7 @@ API_TOKEN_REVISION_CARRY = (
     "This part has open all-units engineering changes that a new revision would send back for re-confirmation. "
     "That is a person's judgment: an API token cannot do it. Ask a person to make the revision change signed in "
     "to the app (GET /parts/{part_id}/revision-carry-preview lists the changes first)."
-)
+)  # ``{part_id}`` is filled with the part's id at the raise site (``.format(part_id=...)``).
 
 # Same-as groups (unit change log PR 10a, migration 145): linking two parts as the identical
 # physical item, or unlinking one, is a person's assertion with their reason (owner decision Q1,

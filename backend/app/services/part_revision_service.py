@@ -37,7 +37,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.credentials import API_TOKEN_REVISION_CARRY, is_api_token_credential
+from app.core.credentials import API_TOKEN_REVISION_CARRY, is_api_token_credential, is_interactive_person
 from app.db.tenant_filter import tenant_query
 from app.models.engineering_change import EngineeringChangeOrder
 from app.models.part import Part
@@ -239,6 +239,16 @@ class RevisionBump(NamedTuple):
     carried: Tuple[Tuple[PartChangeEntry, PartChangeEvent], ...] = ()
 
 
+def _carry_refused_for(actor: Any) -> bool:
+    """Owner decision Q2 (B): only a person signed in to the app may carry open changes.
+
+    Fails closed like the other doors into the carry: an API token (``is_api_token_credential``) and
+    any caller that is not an interactive person (a scoped ``api`` / ``kiosk`` JWT, even one that lost
+    its token-id marker) are refused. The bump door and the preview share this one predicate.
+    """
+    return is_api_token_credential(actor) or not is_interactive_person(actor)
+
+
 def apply_part_revision_bump(
     db: Session,
     part: Part,
@@ -305,8 +315,8 @@ def apply_part_revision_bump(
     # The carry set, selected and locked BEFORE the first write so the token refusal below leaves
     # nothing behind. The same query the preview runs (``lock=False``), so the two cannot disagree.
     candidates = carry_forward_candidates(db, part, company_id=company_id, lock=True)
-    if candidates and is_api_token_credential(actor):
-        raise HTTPException(status_code=403, detail=API_TOKEN_REVISION_CARRY)
+    if candidates and _carry_refused_for(actor):
+        raise HTTPException(status_code=403, detail=API_TOKEN_REVISION_CARRY.format(part_id=part.id))
 
     now = datetime.utcnow()
     seeded = False
@@ -344,15 +354,13 @@ def apply_part_revision_bump(
     db.flush()
     carried = carry_forward_for_new_revision(
         db,
-        part,
         candidates,
-        previous_revision=current or "A",
+        previous_revision=row.previous_revision,
         new_revision=label,
         reason=reason_text,
         source=carry_source,
         part_revision_id=row.id,
         user=actor,
-        company_id=company_id,
     )
     return RevisionBump(
         row=row,
@@ -405,7 +413,7 @@ def log_part_revision_bump(
         },
         company_id=company_id,
     )
-    log_carried_forward(audit, bump.carried, new_revision=bump.label)
+    log_carried_forward(audit, bump.carried)
 
 
 def bump_part_revision(
@@ -467,7 +475,7 @@ def revision_carry_preview(db: Session, company_id: int, part_id: int, caller: A
         entry_ids=ids,
         count=len(ids),
         labels=[entry_label(entry_id) for entry_id in ids],
-        token_would_be_refused=bool(ids) and is_api_token_credential(caller),
+        token_would_be_refused=bool(ids) and _carry_refused_for(caller),
     )
 
 

@@ -129,6 +129,18 @@ describe('PartRevisionDialog', () => {
     expect((screen.getByRole('textbox', { name: /^new revision/i }) as HTMLInputElement).value).toBe('A');
   });
 
+  it('PR 11: re-reads the carry preview after a refused save', async () => {
+    mockApi.bumpPartRevision.mockRejectedValue({
+      response: { status: 409, data: { detail: 'Changed by another request' } },
+    });
+    renderDialog();
+    await waitFor(() => expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledTimes(1));
+    fill('C', 'Rev C');
+    submit();
+    expect(await screen.findByText('Changed by another request')).toBeInTheDocument();
+    await waitFor(() => expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledTimes(2));
+  });
+
   it('PR 11: shows no carry line when the preview says nothing would move', async () => {
     renderDialog();
     await screen.findByText('Customer ECN 12');

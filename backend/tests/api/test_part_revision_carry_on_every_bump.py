@@ -26,6 +26,7 @@ from datetime import date, datetime
 from typing import Dict, List
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
@@ -426,7 +427,8 @@ class TestApiTokens:
 
         response = _door(client, headers, sub)
         assert response.status_code == 403, response.text
-        assert response.json()["detail"] == API_TOKEN_REVISION_CARRY
+        assert response.json()["detail"] == API_TOKEN_REVISION_CARRY.format(part_id=sub.id)
+        assert f"/parts/{sub.id}/revision-carry-preview" in response.json()["detail"]
         assert _snapshot(db_session) == before  # no baseline row, no bump row, entry recorded, no event, no audit
         assert _status(db_session, [entry]) == ["recorded"]
 
@@ -465,7 +467,7 @@ class TestApiTokens:
         before = _snapshot(db_session)
         response = _door(client, headers, sub)
         assert response.status_code == 403, response.text
-        assert response.json()["detail"] != API_TOKEN_REVISION_CARRY
+        assert response.json()["detail"] != API_TOKEN_REVISION_CARRY.format(part_id=sub.id)
         assert _snapshot(db_session) == before
 
     async def test_the_mcp_tool_returns_the_403_verbatim(self, client, db_session, people):
@@ -483,8 +485,30 @@ class TestApiTokens:
         )
         assert result.is_error
         assert result.structured_content["status"] == 403, result.structured_content
-        assert result.structured_content["detail"] == API_TOKEN_REVISION_CARRY
+        assert result.structured_content["detail"] == API_TOKEN_REVISION_CARRY.format(part_id=sub.id)
         assert _snapshot(db_session) == before
+
+    def test_a_scoped_jwt_without_the_token_marker_still_fails_closed(self, db_session, people):
+        """Should-fix (compliance): the gate is ``is_api_token_credential`` OR not an interactive person,
+        so a scoped ``api`` / ``kiosk`` principal that lost its ``_api_token_id`` marker is not a person."""
+        from types import SimpleNamespace
+
+        from app.services.part_revision_service import apply_part_revision_bump, revision_carry_preview
+
+        sub = _part(db_session, "ZZ-310-TEST-F")
+        entry = _entry(db_session, sub, people["admin"])
+        for scope in ("api", "kiosk"):
+            stub = SimpleNamespace(id=people["admin"].id, _token_scope=scope)
+            before = _snapshot(db_session)
+            with pytest.raises(HTTPException) as refused:
+                apply_part_revision_bump(
+                    db_session, sub, "1", "Rev 1", stub, company_id=sub.company_id, carry_source="revision_door"
+                )
+            assert refused.value.status_code == 403
+            assert refused.value.detail == API_TOKEN_REVISION_CARRY.format(part_id=sub.id)
+            assert _snapshot(db_session) == before  # refused before the first write
+            assert revision_carry_preview(db_session, sub.company_id, sub.id, stub).token_would_be_refused is True
+        assert _status(db_session, [entry]) == ["recorded"]
 
 
 # --------------------------------------------------------------------------- 10: the preview
@@ -779,6 +803,27 @@ class TestStale:
         assert "changed by another request" in response.json()["detail"]
         assert _snapshot(db_session) == before
         assert _status(db_session, [entry]) == ["recorded"]
+
+
+class TestCarriedIdsReadback:
+    """The replay readback reads the bump's own ``part_revisions`` row, never the change-log entry."""
+
+    def test_ids_come_from_the_bump_row_and_stay_in_its_company(self, client, db_session, people):
+        from app.services.part_change_service import carried_entry_ids_for_bump
+
+        sub = _part(db_session, "ZZ-310-TEST-F")
+        entries = [_entry(db_session, sub, people["admin"]) for _ in range(2)]
+        first = _door(client, _h(people, "admin"), sub, label="1")
+        assert first.status_code == 200, first.text
+        second = _door(client, _h(people, "admin"), sub, label="2")  # nothing left to carry
+        assert second.status_code == 200, second.text
+        db_session.expire_all()
+        rows = {r.revision: r.id for r in db_session.query(PartRevision).filter(PartRevision.part_id == sub.id)}
+        ids = sorted(e.id for e in entries)
+        assert carried_entry_ids_for_bump(db_session, sub.company_id, rows["1"]) == ids
+        assert carried_entry_ids_for_bump(db_session, sub.company_id, rows["2"]) == []
+        assert carried_entry_ids_for_bump(db_session, sub.company_id, None) == []
+        assert carried_entry_ids_for_bump(db_session, sub.company_id + 999, rows["1"]) == []
 
 
 # --------------------------------------------------------------------------- 14: the MCP catalog

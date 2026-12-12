@@ -5891,7 +5891,8 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
 | GET | `/parts/{id}/bom` | Get BOM for part | Yes |
-| POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. With `POST /parts/{id}/change-log`'s `bump` (which moves a BOM line's component) and `POST /parts/{id}/customer-revision` (PR 7b), the only doors that change `parts.revision` after create; all three go through the one revision writer. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
+| POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. With `POST /parts/{id}/change-log`'s `bump` (which moves a BOM line's component) and `POST /parts/{id}/customer-revision` (PR 7b), the only doors that change `parts.revision` after create; all three go through the one revision writer. **PR 11:** every revision change also sends the part's open all-units engineering changes back to `needs_reconfirmation`; the response is the part plus `carried_forward_entry_ids`, and an API token is refused **403** `API_TOKEN_REVISION_CARRY` when there is anything to carry. See [Part revision history](#part-revision-history) and [Open changes go back for re-confirmation](#revision-carry-forward) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
+| GET | `/parts/{id}/revision-carry-preview` | **PR 11.** Pure read: which open engineering changes the **next** revision change of this part would send back for re-confirmation, `{part_id, part_number, revision, entry_ids, count, labels, token_would_be_refused}`. The exact query the bump runs. See [Open changes go back for re-confirmation](#revision-carry-forward) | Yes (any authenticated user of the company; a read-only token too; not on the AI-external allowlist) |
 | POST | `/parts/{id}/customer-revision` | **PR 7b.** Start a new customer revision: the revision bump (through the same door as `POST /parts/{id}/revision`), a copy of the active BOM to a **draft, inactive** BOM at the new label, and the part's open all-units engineering changes sent back for re-confirmation, in one transaction. Body `{new_revision, reason, source_document_id?, eco_id?}`; **201**. See [New customer revision and BOM activation](#customer-revision-and-bom-activation) | **Admin / Manager / Supervisor** (the Engineering grant alone is not enough); never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | POST | `/parts/{id}/bom-revision-copy` | **PR 9.** Copy the part's **active** BOM to a **draft, inactive** BOM at the part's **current** recorded revision, with **no** revision bump, no carry-forward and no cascade — for a part already moved to a new revision by `POST /parts/{id}/revision` or a change-log `bump`. Body `{reason, expected_revision, source_bom_id?}` (two compare-and-swap fields; unknown fields **422**); **201**. See [Copying a BOM to the part's current revision](#bom-revision-copy) | **Admin / Manager / Supervisor** (the Engineering grant alone is not enough); never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
@@ -6060,19 +6061,86 @@ environment variable or deployment configuration change is needed.
 > | **409** | The part is already at that revision (case-insensitive) |
 > | **409** | The part has been at that revision before. A revision label is never reused |
 > | **409** | Another request changed the part's revision at the same moment: *"This part's revision was changed by another request at the same time; nothing was saved. Reload and retry."* The part row lock serializes bumps on PostgreSQL; where it does not (SQLite), the unique key on `part_revisions` catches the second one. Nothing is saved |
+> | **403** | **PR 11.** The caller is an API token and the part has open all-units engineering changes the bump would carry: `API_TOKEN_REVISION_CARRY` (exact text in [below](#revision-carry-forward)). Nothing is written, not even the baseline row |
+> | **409** | **PR 11.** One of the part's open engineering changes was edited by another request between the carry's select and its write: *"An engineering change on this part was changed by another request at the same time; nothing was saved. Reload and retry."* Nothing is saved |
 > | **422** | Missing or invalid `new_revision` or `reason` (above) |
-> | **503** | The required audit row could not be saved: *"The audit record for this revision change could not be saved; nothing was changed. Retry."* Nothing is saved, the history row included |
+> | **503** | A required audit row (the bump row, or a carried entry's row) could not be saved: *"The audit record for this revision change could not be saved; nothing was changed. Retry."* Nothing is saved, the history row and the carry included |
 >
 > ⚠️ **The response changed.** It used to be `{message, part_number, new_revision}`. It is now the
-> updated part (`PartResponse`).
+> updated part. Since PR 11 it is `PartRevisionBumpResponse`, a strict superset of `PartResponse` (by
+> subclassing) that adds `carried_forward_entry_ids` (the changes this bump sent back for
+> re-confirmation, id order; `[]` when there were none).
 >
 > **History starts at the first change; there is no backfill.** The first change of a part with no
 > history rows first writes a **baseline row** for the revision the part already carried
 > (`previous_revision` null, `reason` `"baseline (pre-history)"`), then the change row. A part never
 > changed through this verb has no history rows. The audit row is `resource_type="part"`, action
 > `UPDATE`, old and new `revision`, with `extra_data` `{event: "part_revision_bump", reason,
-> part_revision_id, baseline_seeded, source_document_id, eco_id}`. The part row is locked for the
-> change.
+> part_revision_id, baseline_seeded, source_document_id, eco_id, carried_forward_entry_ids}` (the
+> last since PR 11). The part row is locked for the change.
+>
+<a id="revision-carry-forward"></a>
+> **Open changes go back for re-confirmation on every revision change (Unit Change Log PR 11, no
+> migration).** Owner decision D2 ("active changes carry forward as 'needs re-confirmation'") used to
+> apply only to a new customer revision; it now applies to **every** door that moves a part's
+> revision — `POST /parts/{id}/revision` (New revision, an ECO-cited one included), `POST
+> /parts/{id}/customer-revision`, and the component bump on `POST /parts/{id}/change-log`. The carry
+> lives inside the one writer (`part_revision_service.apply_part_revision_bump`, which every door
+> calls with its `carry_source`), so no door can bump without carrying. In the same transaction:
+>
+> - **What moves:** every engineering change on the bumped part with `scope = all_units` and `status
+>   = recorded`, **whatever revision it was recorded at** (no label match: every entry is written at
+>   the label its part carried then, so each was recorded against the drawing being left or an earlier
+>   one). That heals entries left `recorded` by a plain bump made before PR 11, and an entry at an old
+>   label the bump re-uses. `this_unit_only` changes, floor suggestions, and `verified`, `withdrawn`
+>   and `superseded` entries stay as they are (owner defaults Q3/Q4). An entry already
+>   `needs_reconfirmation` from an earlier bump is not selected again and gets no new event or audit
+>   row (Q5); reconfirm answers it against the part's current revision. No backfill pass (Q6).
+> - **Each moved entry** gets one `status_changed` event (body *"Part moved to revision {new}:
+>   {reason}"*, `changes` `{new_part_revision, previous_part_revision, bump_source,
+>   part_revision_id}`, where `bump_source` is `revision_door`, `customer_revision` or `bom_change`)
+>   and one **required** `STATUS_CHANGE` audit row (*"Change-log entry CL-n needs re-confirmation at
+>   revision {new}"*, `extra_data` `{new_part_revision, bump_source, part_revision_id}`). Audit order:
+>   the bump row, then the carried rows. A failed row rolls everything back (**503**).
+> - **Locks:** the bumped part first (the door's own lock), then the entries in ascending id; the
+>   entries are selected and locked **before** the first write, so every refusal leaves nothing behind.
+>   Known limit: the lock covers existing rows only, so an entry recorded at the same moment and
+>   committed after the bump stays `recorded` at the old label. Nothing is changed wrongly, and the
+>   next revision change carries it (the selector has no label filter).
+> - **Floor consequence:** `needs_reconfirmation` does not flag, so the floor "changed — verify"
+>   badge comes off every open work order those entries flagged — jobs still running on the old
+>   revision included — and those jobs cannot verify the change until engineering answers it with
+>   [`POST /part-change-log/{entry_id}/reconfirm`](#part-change-log) (floor rule unchanged, owner
+>   default Q7). No notification is sent (Q8); the part's re-confirmation banner and checklist count it.
+> - **API tokens (owner decision Q2 (B), 2026-12-11).** A full API token may still change a revision
+>   when the part has **nothing** to carry, exactly as before. When it has anything to carry the bump
+>   is refused **403** before anything is written: *"This part has open all-units engineering changes
+>   that a new revision would send back for re-confirmation. That is a person's judgment: an API token
+>   cannot do it. Ask a person to make the revision change signed in to the app (GET
+>   /parts/{part_id}/revision-carry-preview lists the changes first)."* (`API_TOKEN_REVISION_CARRY`;
+>   `{part_id}` arrives filled with the part's id). The check fails closed: any caller that is not a
+>   person signed in to the app is refused the same way, so a scoped token that lost its API-token
+>   marker is not treated as a person.
+>   The other two doors refuse every token earlier anyway. An agent on a person's own JWT carries like
+>   the person.
+>
+> **`GET /parts/{id}/revision-carry-preview`** (pure read, PR 11) answers `{part_id, part_number,
+> revision, entry_ids, count, labels, token_would_be_refused}` for the active company's **live** part
+> (**404** otherwise, a soft-deleted part included). It runs the exact selector the bump runs, without
+> locks, so the count shown before the click is the set the bump would move at that moment — a
+> snapshot, never authorization: the bump re-selects under its own locks. `labels` are the entries'
+> display labels (`CL-n`), id order. `token_would_be_refused` is true when the caller is not a person
+> signed in to the app (an API token, by the same predicate the bump uses) and `count > 0`, so an agent learns the 403 before trying. Writes nothing: no event, no audit row,
+> no version change. Open to any authenticated user of the company and to a read-only token; not on
+> the AI-external allowlist.
+>
+> **In the app**, New revision, New customer revision and the Record change component bump each show,
+> before the click, *"N open engineering changes for all units on {part} (CL-…) will move to 'needs
+> re-confirmation' at Rev X. Work orders already running on the old revision lose their 'changed —
+> verify' badge until engineering answers each one."* (nothing when the count is 0; a fallback
+> sentence when the preview fails, which never blocks the bump). After the save, the toast is a
+> **warning** when the server reports carried ids, pointing at Re-confirm changes on the Change Log
+> tab; the count in the toast is the server's, never the preview's.
 >
 > **`GET /parts/{id}/revisions`** returns the history newest first: `{id, part_id, revision,
 > previous_revision, reason, effective_at, source_document_id, eco_id, created_by, created_by_name,
@@ -6164,7 +6232,7 @@ environment variable or deployment configuration change is needed.
 >
 > | `kind` | Starts | Statuses |
 > |---|---|---|
-> | `engineering_change` — a recorded change ("cut 1 in off the DXF") | `recorded` | `recorded`, `verified`, `superseded`, `withdrawn`, `needs_reconfirmation` (set by `POST /parts/{id}/customer-revision` on open all-units changes at the old revision; answered by `/reconfirm`) |
+> | `engineering_change` — a recorded change ("cut 1 in off the DXF") | `recorded` | `recorded`, `verified`, `superseded`, `withdrawn`, `needs_reconfirmation` (set on open all-units changes by every revision change of the part since PR 11 — see [Open changes go back for re-confirmation](#revision-carry-forward); answered by `/reconfirm`) |
 > | `floor_suggestion` — raised by anyone from the part page or a kiosk | `open` | `open`, `under_review`, `approved`, `rejected`, `implemented` |
 >
 > The kind × status pairing, `implemented` needing `implemented_by_entry_id`, `this_unit_only` needing
@@ -6191,7 +6259,7 @@ environment variable or deployment configuration change is needed.
 > | POST | `/part-change-log/{entry_id}/verify` | Mark an engineering change production-verified on a unit. Body `{expected_version, work_order_id, unit_number?, note?}` | Supervisor / Quality / Admin / Manager, never the author or an editor, never a badge-only session (below) |
 > | POST | `/part-change-log/{entry_id}/withdraw` | Withdraw an engineering change. Body `{expected_version, reason}` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/supersede` | Mark an engineering change superseded. Body `{expected_version, reason, superseded_by_entry_id?}` (an engineering change on the same part, not withdrawn or superseded, and not one this entry already supersedes — **409**) | Admin / Manager or Engineering grant |
-> | POST | `/part-change-log/{entry_id}/reconfirm` | **PR 7b.** Answer an engineering change carried forward to a new customer revision (`needs_reconfirmation` only, else **409**). Body `{expected_version, decision, reason}`. `decision: "still_needed"` records a **new** `recorded` engineering change at the part's current revision (same title, description, find number, component — its revision read now — drawing and ECO; `bom_item_id` re-pointed to the one line with the same find number on the BOM at that revision, else null). The new record's links are **re-validated**, never copied blind: a component that is no longer a live part, a drawing the caller can no longer open, or an ECO no longer in the company is **dropped** from the new entry (the old entry keeps citing it) and named in `dropped_links` on its `recorded` event and its `CREATE` audit row. It then marks this entry `superseded` with `superseded_by_entry_id` naming the new one, so the old revision's record is never rewritten (**409** while the part is still at the entry's revision; **404** for a deleted part). `decision: "obsolete"` withdraws this entry. Either way this entry gets one `reconfirmed` event; returns this entry | Admin / Manager or Engineering grant, never a badge-only session |
+> | POST | `/part-change-log/{entry_id}/reconfirm` | **PR 7b.** Answer an engineering change a revision change sent back for re-confirmation (`needs_reconfirmation` only, else **409**; since PR 11 every revision change does this, not only a new customer revision). Body `{expected_version, decision, reason}`. `decision: "still_needed"` records a **new** `recorded` engineering change at the part's current revision (same title, description, find number, component — its revision read now — drawing and ECO; `bom_item_id` re-pointed to the one line with the same find number on the BOM at that revision, else null). The new record's links are **re-validated**, never copied blind: a component that is no longer a live part, a drawing the caller can no longer open, or an ECO no longer in the company is **dropped** from the new entry (the old entry keeps citing it) and named in `dropped_links` on its `recorded` event and its `CREATE` audit row. It then marks this entry `superseded` with `superseded_by_entry_id` naming the new one, so the old revision's record is never rewritten (**409** *"…Move the part to a new revision first."* while the part is still at the entry's revision — compared trimmed and case-folded since PR 11, so an entry at `" 0 "` on a part at `0` is refused; **404** for a deleted part). `decision: "obsolete"` withdraws this entry. Either way this entry gets one `reconfirmed` event; returns this entry | Admin / Manager or Engineering grant, never a badge-only session |
 > | POST | `/part-change-log/{entry_id}/carry` | **PR 10b.** Carry an all-units engineering change (`recorded` or `verified`) to other members of its [same-as group](#part-same-as). Body `{expected_version, reason, targets: [{component_part_id, unit_part_id}]}` (1–50 targets). Each created copy is a new `recorded` engineering change on the chosen unit, `carried_from_entry_id` naming this entry. Returns **200** `{source, outcomes}` even when nothing was written ([below](#part-change-log-carry)) | Admin / Manager or Engineering grant, never a badge-only session |
 >
 > **Lists** return `{items, total, status_counts}`, newest first. `status_counts` counts every status
@@ -6297,7 +6365,7 @@ environment variable or deployment configuration change is needed.
 > detail carries that set as `carried_from_writer_ids` (empty on an entry that is not a copy), and the
 > `change_log.needs_verification` audience, the Action Inbox's `part_change_verification` items and
 > the Verify button leave the same people out. "Carried copy" is read **through the re-confirmation
-> chain**: a copy that a customer revision sent back and that was re-confirmed as still needed is
+> chain**: a copy that a revision change sent back and that was re-confirmed as still needed is
 > replaced by an entry whose own `carried_from_entry_id` is null, and that replacement is still a copy
 > of the same source for this rule (`part_change_lineage.carried_source_id`). A copy has no nest, so it is verified only on a work
 > order for its unit or for its component part, never on a part-less laser work order.
@@ -6317,8 +6385,8 @@ environment variable or deployment configuration change is needed.
 > three; anything else is **409**. Withdraw and supersede apply to an engineering change that is
 > `recorded`, `verified` or `needs_reconfirmation`; a floor suggestion is rejected through respond,
 > not withdrawn (**409**). Implemented applies to an `open`, `under_review` or `approved` suggestion.
-> Reconfirm applies to `needs_reconfirmation` only, which only `POST /parts/{id}/customer-revision`
-> sets. Carry (PR 10b) reads a `recorded` or `verified` all-units change and never moves its status.
+> Reconfirm applies to `needs_reconfirmation` only, which only a revision change sets (every door
+> since PR 11, [below](#revision-carry-forward)). Carry (PR 10b) reads a `recorded` or `verified` all-units change and never moves its status.
 >
 > **Every write**: refuses any API token **403** (`API_TOKEN_PART_CHANGE`) and any non-person
 > credential (a crew-station badge or station token, **403**) before reading anything — except the
@@ -6419,8 +6487,9 @@ environment variable or deployment configuration change is needed.
 >   Q11). Each copy is verified on its own unit (owner D4), and lights the floor "changed — verify"
 >   flag for its unit's and member's work orders like any recorded change.
 > - **One copy per member, ever.** A member that already has a copy of this change — or of an entry
->   earlier in its **re-confirmation** chain (a change re-confirmed as still needed after a customer
->   revision; a manual supersede does not join the chain) — answers `already_carried` with that copy,
+>   earlier in its **re-confirmation** chain (a change re-confirmed as still needed after a revision
+>   change, walked up to 100 links back with a cycle guard — raised from 20 by PR 11, since every
+>   revision change now adds a link; a manual supersede does not join the chain) — answers `already_carried` with that copy,
 >   whatever its status, and nothing is written (owner Q2b, Q5); a re-carry writes nothing. The
 >   partial unique index `uq_part_change_entries_company_carried_from` on `(company_id,
 >   carried_from_entry_id, component_part_id) WHERE carried_from_entry_id IS NOT NULL` backs this
@@ -6730,10 +6799,19 @@ environment variable or deployment configuration change is needed.
 >   the entry's `component_revision` snapshots the **new** label and `component_part_revision_id` the
 >   bump row. A concurrent bump of the same component is **409** *"This part's revision was changed by
 >   another request at the same time; nothing was saved. Reload and retry."*
-> - **Audit.** Two required rows, written last: the component's `part_revision_bump` row (as on
+> - **The bump carries the COMPONENT's open changes (PR 11).** Like every revision change, the bump
+>   sends the **component's** own open all-units engineering changes back to `needs_reconfirmation`
+>   ([details](#revision-carry-forward), `bump_source = "bom_change"`); the unit's entries, and the
+>   new entry (written on the unit, after the carry), are not touched. The response is
+>   `PartBomChangeRecordResponse`, a strict superset of `PartChangeEntryDetail` (by subclassing; the
+>   entry-detail GET's model does not grow) adding `component_carried_forward_entry_ids` (id order,
+>   `[]` without a bump). It is read from the record — the carry events naming the bump's
+>   `part_revisions` row — so a `request_key` replay re-carries nothing and answers the same ids.
+> - **Audit.** Required rows, written last: the component's `part_revision_bump` row (as on
 >   `POST /parts/{id}/revision`, with `extra_data` also naming `part_change_entry_id`, `unit_part_id` and
->   `bom_item_id`), then the entry's `part_change_recorded` row (with `extra_data` `part_revision_id`,
->   `component_revision_from`, `component_revision_to`). If either cannot be saved, nothing is (**503**).
+>   `bom_item_id`), one `STATUS_CHANGE` row per carried component entry, then the entry's
+>   `part_change_recorded` row (with `extra_data` `part_revision_id`, `component_revision_from`,
+>   `component_revision_to`). If any cannot be saved, nothing is (**503**).
 > - **`request_key`** works as on `POST /part-change-log` and shares its key space; a replay must also
 >   match on whether a bump was asked for and to which label (**409** otherwise); the bump's reason,
 >   `expected_current_revision` and confirmation list are not compared, so a retyped reason replays
@@ -7453,19 +7531,21 @@ same `unit_of_measure` change.
 >    `company_id` and the timestamps. Files attached to BOM lines are documents on the component part
 >    and follow by reference. The part keeps building from the old BOM until the new one is released
 >    and activated;
-> 3. every open **all-units** engineering change recorded at the old revision (`kind =
->    engineering_change`, `scope = all_units`, `status = recorded`, `part_revision` = the old label,
->    compared trimmed and case-folded) moves to `needs_reconfirmation`, one `status_changed` event and
->    one required audit row each. **Known limit:** only the revision being left is matched. The plain
->    `POST /parts/{id}/revision` bump carries nothing forward, so after a plain A → B and a customer
->    B → C, a change still `recorded` at A stays `recorded` and does not reach the checklist.
->    `this_unit_only` changes, floor suggestions and closed entries stay as they are (owner decision
->    2026-12-11). Answer each with [`POST /part-change-log/{entry_id}/reconfirm`](#part-change-log).
+> 3. every open **all-units** engineering change on the part (`kind = engineering_change`, `scope =
+>    all_units`, `status = recorded`, whatever revision it was recorded at) moves to
+>    `needs_reconfirmation`, one `status_changed` event and one required audit row each. Since PR 11
+>    this is **not this verb's own step**: the revision door in step 1 carries on every revision change
+>    (`bump_source = "customer_revision"`), see [Open changes go back for
+>    re-confirmation](#revision-carry-forward). The former known limit (only entries at the revision
+>    being left were matched, and a plain bump carried nothing) is closed: there is no label match any
+>    more. `this_unit_only` changes, floor suggestions and closed entries stay as they are (owner
+>    decision 2026-12-11). Answer each with [`POST /part-change-log/{entry_id}/reconfirm`](#part-change-log).
 >
 > Audit: the revision-door row (`extra_data` adds `customer_revision: true`, `source_bom_id`,
-> `new_bom_id`), a `CREATE` on `bom` (`extra_data.event = "customer_revision_copy"`, with the source
-> BOM, the line count, the carried-forward entry ids and the reason), and one row per carried-forward
-> entry. Refusals: **404** no live part; **409** no active BOM to copy (*"…Change the revision alone
+> `new_bom_id`, and since PR 11 `carried_forward_entry_ids`), one row per carried-forward entry, then
+> a `CREATE` on `bom` (`extra_data.event = "customer_revision_copy"`, with the source BOM, the line
+> count, the carried-forward entry ids and the reason). ⚠️ **Order changed in PR 11:** the carried
+> rows used to come last, after the BOM row; the content is unchanged. Refusals: **404** no live part; **409** no active BOM to copy (*"…Change the revision alone
 > with New revision, or give the part a BOM first."*), a BOM of the part already at that label
 > (deleted ones count: restore it), any revision-door refusal, or a concurrent change to the same
 > part (*"This part was changed by another request at the same time; nothing was saved. Reload and

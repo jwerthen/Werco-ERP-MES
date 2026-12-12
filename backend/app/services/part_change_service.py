@@ -2130,7 +2130,6 @@ def carry_forward_candidates(db: Session, part: Part, *, company_id: int, lock: 
 
 def carry_forward_for_new_revision(
     db: Session,
-    part: Part,
     entries: Sequence[PartChangeEntry],
     *,
     previous_revision: str,
@@ -2139,7 +2138,6 @@ def carry_forward_for_new_revision(
     source: str,
     part_revision_id: int,
     user: Any,
-    company_id: int,
 ) -> List[Tuple[PartChangeEntry, PartChangeEvent]]:
     """Move ``entries`` -- the rows :func:`carry_forward_candidates` just selected and LOCKED -- to
     ``needs_reconfirmation``, one ``status_changed`` event each.
@@ -2179,12 +2177,14 @@ def carry_forward_for_new_revision(
     return moved
 
 
-def log_carried_forward(
-    audit: AuditService, moved: Sequence[Tuple[PartChangeEntry, PartChangeEvent]], *, new_revision: str
-) -> None:
-    """One REQUIRED audit row per entry :func:`carry_forward_for_new_revision` moved."""
+def log_carried_forward(audit: AuditService, moved: Sequence[Tuple[PartChangeEntry, PartChangeEvent]]) -> None:
+    """One REQUIRED audit row per entry :func:`carry_forward_for_new_revision` moved.
+
+    Every value is read from the entry's own event, so the audit row cannot disagree with it.
+    """
     for entry, event in moved:
         changes = event.changes or {}
+        new_revision = changes.get("new_part_revision")
         _audit(
             audit,
             entry,
@@ -2201,25 +2201,35 @@ def log_carried_forward(
         )
 
 
-def carried_entry_ids_for_bump(
-    db: Session, company_id: int, part_id: int, part_revision_id: Optional[int]
-) -> List[int]:
-    """Ids of the entries on ``part_id`` that the bump which wrote ``part_revision_id`` carried forward.
+def carried_entry_ids_for_bump(db: Session, company_id: int, part_revision_id: Optional[int]) -> List[int]:
+    """Ids of the entries the bump which wrote ``part_revision_id`` carried forward.
 
     Read from the record, never from a call: the carry events name their ``part_revisions`` row, so a
-    replayed ``POST /parts/{id}/change-log`` answers the same ids as the request that bumped. Tenant-scoped;
-    ``[]`` when there was no bump.
+    replayed ``POST /parts/{id}/change-log`` answers the same ids as the request that bumped. The part is
+    taken from that ``part_revisions`` row (never from the change-log entry, whose component an edit may
+    have changed since), and only that bump's window of events is read. Tenant-scoped; ``[]`` when there
+    was no bump.
     """
     if part_revision_id is None:
+        return []
+    bump = (
+        tenant_query(db, PartRevision, company_id)
+        .filter(PartRevision.id == part_revision_id)
+        .with_entities(PartRevision.part_id, PartRevision.created_at)
+        .first()
+    )
+    if bump is None:
         return []
     rows = (
         tenant_query(db, PartChangeEvent, company_id)
         .join(PartChangeEntry, PartChangeEntry.id == PartChangeEvent.entry_id)
         .filter(
             PartChangeEntry.company_id == company_id,
-            PartChangeEntry.part_id == part_id,
+            PartChangeEntry.part_id == bump.part_id,
             PartChangeEvent.kind == EVENT_STATUS_CHANGED,
+            PartChangeEvent.from_status == STATUS_RECORDED,
             PartChangeEvent.to_status == STATUS_NEEDS_RECONFIRMATION,
+            PartChangeEvent.created_at >= bump.created_at,
         )
         .with_entities(PartChangeEvent.entry_id, PartChangeEvent.changes)
         .all()

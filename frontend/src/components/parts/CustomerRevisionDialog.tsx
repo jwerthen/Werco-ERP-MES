@@ -37,7 +37,9 @@ export function CustomerRevisionDialog({ open, part, activeBom, onClose, onCreat
   const [newRevision, setNewRevision] = useState('');
   const [reason, setReason] = useState('');
   const [pending, setPending] = useState(false);
-  const carryPreview = useRevisionCarryPreview(part.id, open);
+  // Re-read after a refused save: what the server would carry may have changed under the dialog.
+  const [carryReload, setCarryReload] = useState(0);
+  const carryPreview = useRevisionCarryPreview(part.id, open, carryReload);
 
   useEffect(() => {
     if (!open) return;
@@ -71,6 +73,7 @@ export function CustomerRevisionDialog({ open, part, activeBom, onClose, onCreat
       onCreated(result);
     } catch (err: any) {
       showToast('error', toDisplayString(err?.response?.data?.detail) || 'Could not record the customer revision.');
+      setCarryReload(key => key + 1);
     } finally {
       setPending(false);
     }

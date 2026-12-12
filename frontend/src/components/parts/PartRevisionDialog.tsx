@@ -40,7 +40,9 @@ export function PartRevisionDialog({ open, part, onClose, onRevised }: PartRevis
   const [pending, setPending] = useState(false);
   const [history, setHistory] = useState<PartRevisionHistoryEntry[] | null>(null);
   const [historyError, setHistoryError] = useState(false);
-  const carryPreview = useRevisionCarryPreview(part.id, open);
+  // Re-read after a refused save: what the server would carry may have changed under the dialog.
+  const [carryReload, setCarryReload] = useState(0);
+  const carryPreview = useRevisionCarryPreview(part.id, open, carryReload);
 
   useEffect(() => {
     if (!open) return;
@@ -82,6 +84,7 @@ export function PartRevisionDialog({ open, part, onClose, onRevised }: PartRevis
       onRevised(updated);
     } catch (err: any) {
       showToast('error', toDisplayString(err?.response?.data?.detail) || 'Could not change the revision.');
+      setCarryReload(key => key + 1);
     } finally {
       setPending(false);
     }

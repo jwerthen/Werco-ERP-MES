@@ -305,11 +305,7 @@ def record_part_bom_change(
         response.status_code = 200
     detail = service.entry_detail(db, company_id, current_user, entry.id)
     # Read from the record, not from the call: a replay re-carries nothing but answers the same ids.
-    carried = (
-        service.carried_entry_ids_for_bump(db, company_id, entry.component_part_id, entry.component_part_revision_id)
-        if entry.component_part_id is not None
-        else []
-    )
+    carried = service.carried_entry_ids_for_bump(db, company_id, entry.component_part_revision_id)
     return PartBomChangeRecordResponse(**detail.model_dump(), component_carried_forward_entry_ids=carried)
 
 
