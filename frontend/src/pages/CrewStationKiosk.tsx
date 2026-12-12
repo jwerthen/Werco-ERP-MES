@@ -55,6 +55,7 @@ import KioskModal from '../components/kiosk/KioskModal';
 import KioskReasonGrid from '../components/kiosk/KioskReasonGrid';
 import KioskCompleteConfirmModal from '../components/kiosk/KioskCompleteConfirmModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
+import KioskMySuggestionsList, { RESPONSE_WITHHELD_CREW } from '../components/kiosk/KioskMySuggestionsList';
 import { resolveSuggestionPhoto, type UploadedSuggestionPhoto } from '../components/kiosk/suggestionPhoto';
 import KioskNcrFiledScreen from '../components/kiosk/KioskNcrFiledScreen';
 import KioskStepsPanel, { StepsTransport } from '../components/kiosk/KioskStepsPanel';
@@ -110,7 +111,7 @@ import type { ResumeOpenBlocker } from '../types';
 import type { KioskStationSummary } from '../types/kioskStation';
 import type { ScrapReasonCodeOption } from '../types/scrapReason';
 import type { MissingStepInfo, QualityHoldResult } from '../types/processSheet';
-import type { FloorSuggestionPayload } from '../types/partChange';
+import type { FloorSuggestionPayload, MySuggestionItem } from '../types/partChange';
 
 const POLL_INTERVAL_MS = 10_000;
 /** The crew station's acknowledgement is per DEVICE per work center (one shared terminal). */
@@ -210,7 +211,18 @@ type CrewView =
       startBlockedReason?: string | null;
       workOrderStatus?: string | null;
     }
-  | { name: 'operatorSheet'; operator: OperatorSession; openJobs: OperatorOpenJob[]; clockPrompts: ClockPrompt[] }
+  | {
+      name: 'operatorSheet';
+      operator: OperatorSession;
+      openJobs: OperatorOpenJob[];
+      clockPrompts: ClockPrompt[];
+      /**
+       * PR 8: the badge holder's own suggestions, read once per scan with the same minted token.
+       * Carried ON the view so the 90 s idle reset discards it. null = the read failed (or an
+       * older API): the section is simply not shown.
+       */
+      suggestions: MySuggestionItem[] | null;
+    }
   // Process steps: a badge scan gates entry so every record is attributed to
   // the badge-identified operator (5-minute token; a 401 mid-flow re-scans).
   | { name: 'stepsSign'; operationId: number; missing?: MissingStepInfo[] | null }
@@ -932,14 +944,27 @@ export default function CrewStationKiosk() {
         const operator: OperatorSession = { token: minted.access_token, user: minted.user };
         let openJobs: OperatorOpenJob[] = [];
         let clockPrompts: ClockPrompt[] = [];
-        try {
-          const active = await kioskClient.getMyActiveJob(operator.token, 'crew');
-          openJobs = active.active_jobs || [];
-          clockPrompts = active.clock_prompts ?? [];
-        } catch {
-          // sheet still works for joining; open entries just won't list
+        let suggestions: MySuggestionItem[] | null = null;
+        // The SAME minted operator token for both reads, in parallel, each fail-soft on its own:
+        // the sheet still opens for joining when either one fails. The suggestions read is wrapped
+        // in an async lambda so an older client module without the function rejects instead of
+        // throwing synchronously.
+        const [activeResult, suggestionsResult] = await Promise.allSettled([
+          kioskClient.getMyActiveJob(operator.token, 'crew'),
+          (async () => {
+            const fetchSuggestions = (kioskClient as Partial<typeof kioskClient>).getMyChangeSuggestions;
+            if (typeof fetchSuggestions !== 'function') throw new Error('unavailable');
+            return fetchSuggestions(operator.token);
+          })(),
+        ]);
+        if (activeResult.status === 'fulfilled' && activeResult.value) {
+          openJobs = activeResult.value.active_jobs || [];
+          clockPrompts = activeResult.value.clock_prompts ?? [];
         }
-        setView({ name: 'operatorSheet', operator, openJobs, clockPrompts });
+        if (suggestionsResult.status === 'fulfilled' && suggestionsResult.value) {
+          suggestions = Array.isArray(suggestionsResult.value.items) ? suggestionsResult.value.items : [];
+        }
+        setView({ name: 'operatorSheet', operator, openJobs, clockPrompts, suggestions });
       } catch (err) {
         // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
         if (isBadgeSignOnCancelled(err)) return;
@@ -2771,6 +2796,21 @@ export default function CrewStationKiosk() {
                 </ul>
               )}
             </div>
+
+            {view.suggestions && (
+              <div className="mt-6" data-testid="crew-my-suggestions">
+                <p className="mb-2 font-mono text-xs font-bold uppercase tracking-[0.25em] text-fd-mute">
+                  Your suggestions · {view.suggestions.length}
+                </p>
+                {/* Response text appears only when the badge was minted with a floor PIN: the
+                    server withholds it otherwise (owner decision Q1), and the list then says
+                    where it can be read. Never the description. */}
+                <KioskMySuggestionsList
+                  items={view.suggestions}
+                  withheldMessage={RESPONSE_WITHHELD_CREW}
+                />
+              </div>
+            )}
 
             <div className="mt-6">
               <p className="mb-2 font-mono text-xs font-bold uppercase tracking-[0.25em] text-fd-mute">

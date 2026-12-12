@@ -295,6 +295,10 @@ PART_CHANGE_FLOOR_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
         ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions"),
         # Its photo (PR 5c) goes with it: a multipart upload that exists only to feed one suggestion.
         ("POST", "/api/v1/shop-floor/operations/{operation_id}/change-suggestions/photo"),
+        # PR 8: the kiosk's own-suggestions read -- a person's own words and the office's answers to
+        # them. Every API token is refused 403 at the route; a person's JWT through the MCP door is
+        # what this exclusion closes.
+        ("GET", "/api/v1/shop-floor/my-change-suggestions"),
     }
 )
 

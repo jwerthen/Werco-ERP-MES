@@ -21,7 +21,12 @@
  *    the station token really is dead the next 10s queue poll 401s and locks.
  */
 
-import type { FloorSuggestionPayload, FloorSuggestionPhotoResult, PartChangeEntryDetail } from '../types/partChange';
+import type {
+  FloorSuggestionPayload,
+  FloorSuggestionPhotoResult,
+  MySuggestionsResponse,
+  PartChangeEntryDetail,
+} from '../types/partChange';
 import type {
   DispatchNotice,
   OperationDocumentsResponse,
@@ -451,6 +456,16 @@ export async function holdOperation(
   data: { category: string; severity: string; note?: string; source: string }
 ): Promise<unknown> {
   return operatorFetch(operatorToken, 'PUT', `/shop-floor/operations/${operationId}/hold`, data);
+}
+
+/**
+ * GET /shop-floor/my-change-suggestions — the BADGE HOLDER's own floor suggestions and the
+ * office's responses (Unit Change Log PR 8). Always the freshly minted operator token, never the
+ * station token: the station has no person, and the server answers 401 to it. For a badge minted
+ * without a floor PIN the server omits the response text (owner decision Q1).
+ */
+export async function getMyChangeSuggestions(operatorToken: string): Promise<MySuggestionsResponse> {
+  return operatorFetch(operatorToken, 'GET', '/shop-floor/my-change-suggestions');
 }
 
 /**

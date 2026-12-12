@@ -33,13 +33,15 @@ import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskReportModal from '../components/kiosk/KioskReportModal';
 import KioskHoldModal from '../components/kiosk/KioskHoldModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
+import KioskMySuggestionsList, { RESPONSE_WITHHELD_DESK } from '../components/kiosk/KioskMySuggestionsList';
+import { useMySuggestions } from '../hooks/useMySuggestions';
 import { resolveSuggestionPhoto, type UploadedSuggestionPhoto } from '../components/kiosk/suggestionPhoto';
 import KioskCompleteModal from '../components/kiosk/KioskCompleteModal';
 import type { KioskCompleteMode } from '../components/kiosk/KioskCompleteModal';
 import KioskDocViewer, { KioskDocTab, KioskDocTransport } from '../components/kiosk/KioskDocViewer';
 import KioskStepsPanel, { StepsTransport } from '../components/kiosk/KioskStepsPanel';
 import KioskOneTapLane from '../components/kiosk/KioskOneTapLane';
-import KioskModal from '../components/kiosk/KioskModal';
+import KioskModal, { KioskModalClose } from '../components/kiosk/KioskModal';
 import { useOneTapPieces, isDefinitiveHttpRefusal } from '../components/kiosk/useOneTapPieces';
 import type { OneTapBinding } from '../components/kiosk/useOneTapPieces';
 import {
@@ -121,6 +123,9 @@ type KioskView =
   // job. Production keeps running — no status flip, no clock-out. Non-optimistic: the
   // overlay stays up with the server's refusal until the operator cancels.
   | { name: 'suggest'; job: ActiveJob }
+  // MY SUGGESTIONS (Unit Change Log PR 8): the operator's own suggestions and the office's
+  // responses. Read-only; opening it refetches the list.
+  | { name: 'mySuggestions' }
   // Lifting a hold from the queue. Server-gated (400 when the op is not held)
   // ⇒ non-optimistic: the confirm stays up until the server answers.
   | { name: 'resumeConfirm'; item: KioskQueueItem }
@@ -315,6 +320,16 @@ export default function OperatorKiosk() {
   const [online, setOnline] = useState(true);
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [view, setView] = useState<KioskView>({ name: 'queue' });
+  // PR 8: the operator's own suggestions. Paused behind the full-screen doc viewer; a different
+  // operator's list is cleared at once and a late answer for the previous one is dropped.
+  const mySuggestions = useMySuggestions({
+    sessionKey,
+    enabled: isAuthenticated && companyReady,
+    paused: view.name === 'viewer',
+  });
+  // The "Engineering responded" strip, dismissed for THIS session only (in memory, never browser
+  // storage). Keyed by sessionKey and cleared on a user change, but NOT on a workstation change.
+  const [responseStripDismissedFor, setResponseStripDismissedFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_operator');
   // Server refusal for the over-count correction, rendered INLINE on the
@@ -419,6 +434,7 @@ export default function OperatorKiosk() {
       setOpenJobs([]);
       setClockPrompts([]);
       setSessionNcr(null);
+      setResponseStripDismissedFor(null);
       previousSession.current = sessionKey;
     }
   }, [sessionKey, workCenterId]);
@@ -1381,10 +1397,13 @@ export default function OperatorKiosk() {
     view.name === 'complete' ||
     view.name === 'hold' ||
     view.name === 'suggest' ||
+    view.name === 'mySuggestions' ||
     // The queue must stay rendered behind the resume confirm: the operator is
     // checking the overlay against the held card they just tapped.
     view.name === 'resumeConfirm';
   const showChrome = view.name !== 'viewer';
+  // The newest answered suggestion (the server sorts new responses first).
+  const newResponseItem = mySuggestions.items.find((item) => item.has_new_response) ?? null;
 
   /**
    * The one-tap lane renders ONLY when a real server ceiling can be worked out,
@@ -1491,6 +1510,31 @@ export default function OperatorKiosk() {
             </span>
             <span className="font-mono text-[11px] text-fd-body min-[1100px]:hidden">{user?.employee_id || '—'}</span>
           </div>
+          {mySuggestions.items.length > 0 && (
+            <button
+              type="button"
+              data-testid="kiosk-my-suggestions-chip"
+              aria-label={`My suggestions, ${mySuggestions.openCount} open${
+                mySuggestions.newResponseCount > 0 ? ', new response' : ''
+              }`}
+              onClick={() => {
+                setView({ name: 'mySuggestions' });
+                void mySuggestions.refetch();
+              }}
+              className="inline-flex h-11 items-center gap-2 rounded-[3px] border border-fd-cyan/50 bg-fd-cyan/10 px-3 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-fd-cyan transition-transform duration-150 ease-out active:scale-[0.98]"
+            >
+              <span className="hidden min-[900px]:inline">My suggestions ·</span>
+              <span className="min-[900px]:hidden">Suggestions ·</span>
+              <span className="tabular-nums">{mySuggestions.openCount}</span>
+              {mySuggestions.newResponseCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  data-testid="kiosk-my-suggestions-new-dot"
+                  className="h-2 w-2 rounded-full bg-fd-amber shadow-[0_0_6px_var(--fd-amber)]"
+                />
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleLogoutTap}
@@ -1616,6 +1660,44 @@ export default function OperatorKiosk() {
           onAcknowledge={dispatchNotice.acknowledge}
           showWorkCenter={dispatchNotice.active.some(entry => entry.notice.work_center_id !== workCenterId)}
         />
+      )}
+
+      {/* PR 8: the office answered one of this operator's suggestions. BELOW every other strip,
+          never in place of one; hidden behind the doc viewer. Names the entry only — the
+          response text is read in the modal, never on the shared screen's strip. */}
+      {view.name !== 'viewer' && newResponseItem && responseStripDismissedFor !== sessionKey && (
+        <div
+          data-testid="kiosk-my-suggestions-strip"
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-fd-cyan/60 bg-fd-cyan/10 px-5 py-3.5 text-fd-cyan min-[1100px]:px-6"
+        >
+          <p role="status" className="min-w-0 flex-1 text-lg leading-snug">
+            Engineering responded to{' '}
+            <span className="font-mono font-bold text-fd-ink">{newResponseItem.label}</span>
+            {mySuggestions.newResponseCount > 1 && (
+              <span className="text-fd-body"> and {mySuggestions.newResponseCount - 1} more</span>
+            )}
+          </p>
+          <button
+            type="button"
+            data-testid="kiosk-my-suggestions-strip-view"
+            onClick={() => {
+              setView({ name: 'mySuggestions' });
+              void mySuggestions.refetch();
+            }}
+            className="min-h-11 shrink-0 rounded-[3px] border border-fd-cyan/60 px-4 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-fd-cyan transition-transform duration-150 ease-out active:scale-[0.98]"
+          >
+            View
+          </button>
+          <button
+            type="button"
+            data-testid="kiosk-my-suggestions-strip-dismiss"
+            aria-label="Dismiss the engineering response notice"
+            onClick={() => setResponseStripDismissedFor(sessionKey)}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border border-fd-line font-mono text-lg text-fd-body transition-transform duration-150 ease-out active:scale-[0.98]"
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
       )}
 
       {/* Toasts — full width, plain language, above overlays */}
@@ -2402,6 +2484,30 @@ export default function OperatorKiosk() {
           }}
           onSubmit={(payload, photo) => void handleSuggest(view.job, payload, photo)}
         />
+      )}
+
+      {view.name === 'mySuggestions' && (
+        <KioskModal
+          onClose={() => setView({ name: 'queue' })}
+          widthClassName="max-w-[720px]"
+          topEdgeClassName="border-t-2 border-t-fd-cyan"
+          ariaLabelledBy="kiosk-my-suggestions-title"
+        >
+          <div className="flex items-center gap-3 border-b border-fd-line px-5 py-4">
+            <h2
+              id="kiosk-my-suggestions-title"
+              className="font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-cyan"
+            >
+              My suggestions
+            </h2>
+            <span className="font-mono text-[11px] uppercase text-fd-mute">{mySuggestions.openCount} open</span>
+            <div className="flex-1" />
+            <KioskModalClose onClose={() => setView({ name: 'queue' })} />
+          </div>
+          <div className="p-5">
+            <KioskMySuggestionsList items={mySuggestions.items} withheldMessage={RESPONSE_WITHHELD_DESK} />
+          </div>
+        </KioskModal>
       )}
 
       {resumeConfirmItem && (

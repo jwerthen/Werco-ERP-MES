@@ -1219,6 +1219,19 @@ class ApiService {
     return (await this.api.get(`/parts/${partId}/change-log`, { params: query })).data;
   }
 
+  /**
+   * The signed-in person's own floor suggestions and the office's responses
+   * (`GET /shop-floor/my-change-suggestions`, Unit Change Log PR 8). A plain GET on purpose, NOT
+   * `fetchWithETag`: the ETag cache is keyed by URL, and this URL is the same for every operator
+   * who signs in at a shared kiosk tablet, so a cached 304 could hand one person another's list.
+   */
+  async getMyChangeSuggestions(
+    params: { limit?: number } = {}
+  ): Promise<import('../types/partChange').MySuggestionsResponse> {
+    const query = params.limit !== undefined ? { params: { limit: params.limit } } : undefined;
+    return (await this.api.get('/shop-floor/my-change-suggestions', query)).data;
+  }
+
   /** One entry with its events, oldest first. 404 when it is not this company's. */
   async getPartChangeEntry(entryId: number): Promise<import('../types/partChange').PartChangeEntryDetail> {
     return (await this.api.get(`/part-change-log/${entryId}`)).data;
