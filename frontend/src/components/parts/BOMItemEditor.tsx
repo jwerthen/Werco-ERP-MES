@@ -4,6 +4,8 @@ import useUnsavedChanges from '../../hooks/useUnsavedChanges';
 import { FormField, Modal } from '../ui';
 import { useToast } from '../ui/Toast';
 import { BOM_SOURCING_LABELS, BOMSourcing } from '../../types/engineering';
+import { DeadComponentChip } from './DeadComponentChip';
+import { deadComponentReason } from '../../utils/deadComponent';
 
 export interface EditableBOMItem {
   id: number;
@@ -17,7 +19,8 @@ export interface EditableBOMItem {
   notes?: string;
   torque_spec?: string;
   installation_notes?: string;
-  component_part?: { part_number: string; name: string };
+  /** `is_deleted` / `is_active` (PR 12b) are optional; `null` is a line whose part is not in this company. */
+  component_part?: { part_number: string; name: string; is_deleted?: boolean; is_active?: boolean } | null;
 }
 
 /** Updates only editable fields: component identity and historical line ID stay intact. */
@@ -73,6 +76,8 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
   return <Modal open onClose={requestClose} ariaLabelledBy="bom-item-edit-title">
     <h2 id="bom-item-edit-title" className="text-lg font-semibold mb-2">Edit BOM component</h2>
     <p className="text-sm text-slate-400 mb-4">{item.component_part?.part_number} {item.component_part?.name}</p>
+    {/* PR 12b: the line edit cannot change the component, so a dead one is flagged, not blocked. */}
+    {deadComponentReason(item) && <div className="-mt-3 mb-4"><DeadComponentChip line={item} /></div>}
     <form onSubmit={save} className="space-y-3">
       {error && <p role="alert" className="text-red-300">{error}</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -98,6 +98,12 @@ class ComponentPartInfo(BaseModel):
     # The component's drawing number (``parts.drawing_number``), when it has one. The bulk
     # "Attach files to BOM" matcher compares it to whole file-name tokens.
     drawing_number: Optional[str] = None
+    # PR 12b: the component's state, so every BOM view can flag a dead line. ``is_deleted`` is
+    # tested first by readers (a soft-deleted part is also inactive); ``is_active`` is False for a
+    # NULL mask too, as the parts pickers read it. A line whose part is not in the active company
+    # renders ``component_part: null`` instead (it is never named).
+    is_deleted: bool = False
+    is_active: bool = True
 
     class Config:
         from_attributes = True

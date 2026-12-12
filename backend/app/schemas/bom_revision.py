@@ -7,13 +7,28 @@
 See ``services/bom_revision_service.py`` for the rules.
 """
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.base import UTCModel
 from app.schemas.part import PartResponse
 from app.schemas.part_revision import REASON_MAX_LENGTH
+
+
+class DeadComponentLine(UTCModel):
+    """A BOM line whose component part is deleted, inactive, or not a part of the active company (PR 12b).
+
+    ``not_in_company`` never names the other row: ``component_part_id`` and ``component_part_number``
+    are None for it (the backflush foreign-component diagnostic is the precedent).
+    """
+
+    bom_item_id: int
+    item_number: Optional[int] = None
+    find_number: Optional[str] = None
+    component_part_id: Optional[int] = None
+    component_part_number: Optional[str] = None
+    reason: Literal["deleted", "inactive", "not_in_company"]
 
 
 class CustomerRevisionRequest(BaseModel):
@@ -52,6 +67,13 @@ class CustomerRevisionResponse(UTCModel):
     carried_forward_entry_ids: List[int] = Field(
         default_factory=list,
         description="Open all-units engineering changes at the previous revision, now needs_reconfirmation.",
+    )
+    dead_component_lines: List[DeadComponentLine] = Field(
+        default_factory=list,
+        description=(
+            "Copied lines whose component part is deleted, inactive or not in this company. The copy is made; "
+            "the new BOM cannot be released until they are replaced or removed."
+        ),
     )
 
 
@@ -94,6 +116,13 @@ class BOMRevisionCopyResponse(UTCModel):
     copied_line_count: int
     status: str = "draft"
     is_active: bool = False
+    dead_component_lines: List[DeadComponentLine] = Field(
+        default_factory=list,
+        description=(
+            "Copied lines whose component part is deleted, inactive or not in this company. The copy is made; "
+            "the new BOM cannot be released until they are replaced or removed."
+        ),
+    )
 
 
 class BOMActivateResponse(UTCModel):

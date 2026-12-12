@@ -88,6 +88,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             // A warning earns the interruption for the same reason an error
             // does — it reports something the user has to act on now.
             role={toast.type === 'error' || toast.type === 'warning' ? 'alert' : 'status'}
+            // The variant, for tests to read without pinning the palette class.
+            data-toast-type={toast.type}
             className={`${colors[toast.type]} text-white px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 animate-slide-up pointer-events-auto max-w-sm`}
           >
             {icons[toast.type]}

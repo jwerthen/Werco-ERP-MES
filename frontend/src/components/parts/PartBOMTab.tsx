@@ -14,6 +14,8 @@ import { Modal } from '../ui/Modal';
 import { BOMItemEditor } from './BOMItemEditor';
 import { BOMImportWizard } from './BOMImportWizard';
 import { BOMAttachFilesModal } from './BOMAttachFilesModal';
+import { DeadComponentBanner, DeadComponentChip } from './DeadComponentChip';
+import { toDisplayString } from '../../utils/apiError';
 import {
   PlusIcon,
   TrashIcon,
@@ -381,7 +383,8 @@ export function PartBOMTab({
       await onBOMChanged();
       showToast('success', 'BOM released');
     } catch (err: any) {
-      showToast('error', err.response?.data?.detail || 'Failed to release BOM');
+      // PR 12b: a dead component line is refused 409 with a sentence naming the lines — verbatim.
+      showToast('error', toDisplayString(err?.response?.data?.detail) || 'Failed to release BOM');
     }
   };
 
@@ -520,6 +523,9 @@ export function PartBOMTab({
           )}
         </div>
       </div>
+
+      {/* PR 12b: lines naming a deleted, inactive or out-of-company part (single level, this BOM's own). */}
+      <DeadComponentBanner lines={bom.items} isActive={bom.is_active && bom.status === 'released'} />
 
       {/* Items Table — the placeholder rows span every column, the change-log one included. */}
       <div className="card overflow-hidden p-0">
@@ -1114,6 +1120,7 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordC
               {item.component_part?.part_number}
             </button>
             <div className="text-xs text-slate-400">{item.component_part?.name}</div>
+            <DeadComponentChip line={item} />
             {item.torque_spec && <div className="text-xs text-amber-600">Torque: {item.torque_spec}</div>}
             {item.installation_notes && <div className="text-xs text-slate-500 italic">{item.installation_notes}</div>}
           </div>
@@ -1175,6 +1182,7 @@ function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordC
         <td className="px-3 py-2">
           <div className="font-medium text-sm text-werco-navy-600">{item.component_part?.part_number}</div>
           <div className="text-xs text-slate-400">{item.component_part?.name}</div>
+          <DeadComponentChip line={item} />
         </td>
         <td className="px-3 py-2">
           <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${lineTypeColors[item.line_type || 'component']}`}>

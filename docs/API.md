@@ -7429,7 +7429,7 @@ environment variable or deployment configuration change is needed.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/bom/` | List BOMs, ordered by id (`skip` ≥ 0, `limit` default 100, **1–10000** — the one list endpoint above the standard 5000 ceiling; see [Pagination](#pagination)). `active_only` (default `true`) returns only each part's active BOM; `status` filters by status; `part_id` (≥ 1) narrows to one part — with `active_only=false`, every live revision of it (what Part Detail's BOM revision strip and revision picker read) | Yes |
-| POST | `/bom/` | Create BOM | Yes |
+| POST | `/bom/` | Create BOM. **404** `Part not found` for a missing or **deleted** part; for an inline line, **400** `Component part ID n not found` for a missing or deleted component and **409** for an inactive one (PR 12b, see [Dead component lines](#bom-dead-component-lines)) | Yes |
 | GET | `/bom/uom-mismatches` | **PR 4.5** — BOM lines whose stated unit of measure disagrees with the component part's. Pure read (writes nothing). **Has a UI:** `/bom/uom-mismatches`, sidebar **Engineering → BOM Unit Mismatches** — see [below](#where-this-is-worked--the-bom-unit-mismatches-screen) | Admin / Manager / Supervisor |
 | GET | `/bom/compare` | **PR 7c** — two BOMs (revisions) of one part, line by line. Query `from_bom_id`, `to_bom_id` (both ≥ 1). Pure read (writes nothing). **404** when either is not a live BOM in your company, **422** when they are the same BOM or belong to different parts. See [BOM revision compare and export](#bom-revision-compare-and-export). **Has a UI:** `/parts/{id}/bom-compare` | Yes |
 | GET | `/bom/{id}` | Get BOM by ID | Yes |
@@ -7437,12 +7437,12 @@ environment variable or deployment configuration change is needed.
 | GET | `/bom/{id}/flatten` | Flattened multi-level view for reports/MRP (`max_levels` **1–20**, default 10) — same scoping | Yes |
 | GET | `/bom/{id}/where-used` | Parent assemblies using this BOM's part — same scoping. Keyed by BOM, so a part with no BOM of its own is **404** here; use [`GET /parts/{id}/where-used`](#part-where-used) for any part. Each row also carries `bom_revision`, and a parent is listed from **one** of its BOMs (its active one, else its newest) — see [BOM per revision](#bom-per-revision) | Yes |
 | PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state). Renaming a draft's `revision` to a label another BOM of the same part already uses (deleted ones included; compared trimmed and case-folded since PR 9, so `b` or ` B` clashes with `B`) is **409** `This part already has a BOM at revision '…' — a BOM revision label is used once per part.`, before anything is written | Admin / Manager / Supervisor |
-| POST | `/bom/{id}/release` | Approve the BOM for production. Requires a draft with at least one line, else **400** | Admin / Manager |
-| POST | `/bom/{id}/activate` | **PR 7b.** Make this **released** BOM revision the one its part builds from; the part's previous active BOM goes inactive and stays released. **409** on a draft, on a BOM that is already active, on a blocking backflush readiness diagnostic for an armed part, or on a lost activation race. Never changes a work order. See [New customer revision and BOM activation](#customer-revision-and-bom-activation) | Admin / Manager; never an API token, a station token or a badge-only session (**403**); not an MCP tool |
+| POST | `/bom/{id}/release` | Approve the BOM for production. Requires a draft with at least one line, else **400**. **409** when a line's component part is deleted, inactive or not in this company, naming the lines (PR 12b, see [Dead component lines](#bom-dead-component-lines)) | Admin / Manager |
+| POST | `/bom/{id}/activate` | **PR 7b.** Make this **released** BOM revision the one its part builds from; the part's previous active BOM goes inactive and stays released. **409** on a draft, on a BOM that is already active, on a line whose component part is deleted, inactive or not in this company (PR 12b, any part, see [Dead component lines](#bom-dead-component-lines)), on a blocking backflush readiness diagnostic for an armed part, or on a lost activation race. Never changes a work order. See [New customer revision and BOM activation](#customer-revision-and-bom-activation) | Admin / Manager; never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | POST | `/bom/{id}/unrelease` | Withdraw the approval back to draft, clearing `approved_by` / `approved_at` / `effective_date` | Admin / Manager |
 | DELETE | `/bom/{id}` | **Soft**-delete a draft BOM; its lines are retained. Returns `{"message": "BOM deleted", "can_restore": true}` | Admin / Manager |
 | POST | `/bom/{id}/restore` | Restore a soft-deleted BOM (**400** if it is not deleted). It comes back **active** unless another BOM of the same part is already active, in which case it comes back **inactive** (`{"message": "BOM restored as inactive — another BOM of this part is active", "bom_id": …, "is_active": false}`); a concurrent activation between the check and the commit is **409**. See [BOM per revision](#bom-per-revision) | Admin / Manager |
-| POST | `/bom/{id}/items` | Add a line to a BOM. ⚠️ **`unit_of_measure` changed behaviour on 2026-07-27** — see [below](#bom-line-unit-of-measure) | Admin / Manager / Supervisor |
+| POST | `/bom/{id}/items` | Add a line to a BOM. ⚠️ **`unit_of_measure` changed behaviour on 2026-07-27** — see [below](#bom-line-unit-of-measure). **404** `Component part not found` for a missing or deleted component, **409** for an inactive one (PR 12b, see [Dead component lines](#bom-dead-component-lines)) | Admin / Manager / Supervisor |
 | PUT | `/bom/items/{id}` | Update a BOM line. ⚠️ Same — an omitted `unit_of_measure` is left alone; an explicit clear re-inherits | Admin / Manager / Supervisor |
 | DELETE | `/bom/items/{id}` | Remove a BOM line | Admin / Manager |
 
@@ -7521,7 +7521,8 @@ same `unit_of_measure` change.
 > `{new_revision, reason, source_document_id?, eco_id?}` — the same fields and rules as
 > `POST /parts/{id}/revision`; unknown fields **422**. **201** with
 > `{part, part_id, part_number, previous_revision, revision, part_revision_id, source_bom_id,
-> source_bom_revision, new_bom_id, copied_line_count, carried_forward_entry_ids}`. In one transaction:
+> source_bom_revision, new_bom_id, copied_line_count, carried_forward_entry_ids, dead_component_lines}`
+> (`dead_component_lines` since PR 12b, see [Dead component lines](#bom-dead-component-lines)). In one transaction:
 >
 > 1. the part moves to `new_revision` **through the revision door** (`apply_part_revision_bump`), so the
 >    new label is a recorded part revision with a history row, and every refusal of
@@ -7571,13 +7572,16 @@ same `unit_of_measure` change.
 > - The **active** BOM's header and every line are copied into a new BOM, **`status = draft`,
 >   `is_active = false`**, through the same copy writer as `customer-revision` (every `BOMItem` column
 >   except `id`, `bom_id`, `company_id` and the timestamps; files on lines follow by reference). Lines
->   are copied verbatim, including a line whose component has since been deleted or deactivated.
+>   are copied verbatim, including a line whose component has since been deleted or deactivated (since PR 12b
+>   the response lists such lines in `dead_component_lines`, and release refuses the copy until they are
+>   replaced; see [Dead component lines](#bom-dead-component-lines)).
 > - **No bump, no carry-forward, no cascade.** No `PartRevision` row is written, no engineering change
 >   moves to `needs_reconfirmation`, only this part's lines are copied (no parent or child BOM is
 >   touched), and no work order is changed. Release and activate the copy with the existing verbs.
 >
 > **201** with `{part_id, part_number, revision, source_bom_id, source_bom_revision, new_bom_id,
-> copied_line_count, status: "draft", is_active: false}`. Refusals, every one before the first write:
+> copied_line_count, status: "draft", is_active: false, dead_component_lines}` (`dead_component_lines` since
+> PR 12b). Refusals, every one before the first write:
 > **422** a blank `reason`; **404** no live part in the company (a deactivated part is accepted);
 > **409** the stale `expected_revision`, a recorded revision that is not a valid label (*"Part …'s
 > recorded revision '…' is not a valid revision label (1-5 letters or digits). Move it to a valid
@@ -7592,7 +7596,9 @@ same `unit_of_measure` change.
 >
 > **`POST /bom/{id}/activate`** — Admin / Manager (the release roles), no body. The BOM must be
 > **released** (**409** *"Only a released BOM can become the BOM part … builds from … Release it
-> first."*) and not already active (**409**). Under the part's row lock, the part's previously active
+> first."*) and not already active (**409**). Since PR 12b, a BOM with a line whose component part is
+> deleted, inactive or not in this company is then refused **409** for every part, armed or not, before
+> anything changes (see [Dead component lines](#bom-dead-component-lines)). Under the part's row lock, the part's previously active
 > BOM row(s) go inactive (they stay `released`) and this one becomes active. Every part armed for
 > automatic backflush whose demand this BOM states (the BOM's own part, or an armed ancestor that
 > reaches it through a non-`buy` line) is then re-checked with the part-scope readiness check against
@@ -7636,6 +7642,62 @@ same `unit_of_measure` change.
 > it from the BOM tab. The Change Log tab
 > shows a re-confirmation banner and checklist (Still needed / Obsolete, reason required) while any
 > entry is `needs_reconfirmation`. Every verb waits for the server's answer (no optimistic UI).
+
+<a id="bom-dead-component-lines"></a>
+> **Dead component lines (Unit Change Log PR 12b, no migration).** A BOM line is *dead* when its
+> component part is **deleted**, **inactive** (`parts.is_active` false, or NULL, read as inactive the
+> way the parts pickers read it), or **not a part of the active company**. One tenant-scoped predicate
+> decides it (`bom_revision_service.dead_component_lines`), and a deleted part is reported as
+> `deleted`, not `inactive`. A line whose part is not in the company is never named: it is reported as
+> `not_in_company` with no part id and no part number.
+>
+> - **Release refuses.** `POST /bom/{id}/release` answers **409** before anything is stamped, with one
+>   plain-text detail naming at most ten lines and then *"and N more"*, e.g. *"BOM rev B cannot be
+>   released: line 3 (HW-0001) is a deleted part; line 7 (HW-0002) is an inactive part; line 9 names a
+>   part that is not in this company. Replace or remove these lines (or reactivate the part) first."*
+>   This applies to a legacy BOM that is unreleased and released again, too.
+> - **Activate refuses.** `POST /bom/{id}/activate` runs the same check for **every** part (not only
+>   parts armed for backflush), after the released and already-active checks and before the part's old
+>   active BOM is cleared, so a component deleted or deactivated between release and activate is caught
+>   and nothing changes (no audit row). The detail leads with *"BOM rev X cannot become the active BOM of
+>   part …"*. For an armed part with a dead line, this text comes before the backflush readiness one.
+> - **There is no override** (owner decision 2026-12-11). Replace or remove the line on a draft, or
+>   reactivate the part with the audited `POST /parts/{id}/activate`, and retry. A deleted part can be
+>   restored with `POST /parts/{id}/restore`.
+> - **Copies are never refused.** `POST /parts/{id}/customer-revision` and
+>   `POST /parts/{id}/bom-revision-copy` copy every line, dead ones included, and list them in a new
+>   response field, `dead_component_lines` (empty when there are none). Each entry is `{bom_item_id,
+>   item_number, find_number, component_part_id, component_part_number, reason}`, `reason` one of
+>   `deleted`, `inactive`, `not_in_company` (the last with `component_part_id` and
+>   `component_part_number` null).
+> - **Every BOM read flags them.** `component_part` on a BOM line (`GET /bom/`, `GET /bom/{id}`,
+>   `/by-part`, `/explode`, `/flatten` and the line write responses) gains `is_deleted` and `is_active`
+>   (`is_active` is false for a deleted part and for a NULL mask). A line whose part is not in the
+>   company already serves `component_part: null`. Additive fields.
+> - **Line selection doors.** `POST /bom/` (inline lines) and `POST /bom/{id}/items` resolve a deleted
+>   component like a missing one, with each door's existing not-found answer (**400** *"Component part ID
+>   n not found"* and **404** *"Component part not found"*), and refuse an inactive one **409** *"Component
+>   part … is inactive. Reactivate the part or choose another one."*. On `POST /bom/` every line is
+>   checked before the header is written. `POST /bom/` also answers **404** *"Part not found"* for a
+>   deleted parent part. `PUT /bom/items/{id}` cannot change a line's component and is not gated, so an
+>   existing dead line can still be edited.
+> - **Importers warn instead.** `POST /bom/import`, `POST /bom/import/commit` (and its `dry_run`) and
+>   Unit Setup bind an existing inactive part as before, and add one entry to the response's
+>   `warnings` per such line (*"…component … is an inactive part; the line was imported, but the BOM
+>   cannot be released until it is replaced or the part is reactivated."*). A deleted part is still
+>   refused, as before.
+> - **Not gated:** unrelease, delete, restore, the explosion and flatten reads, the UoM-mismatch read,
+>   backflush readiness and MRP. An **already active** BOM with a dead line stays active and keeps
+>   building; it only shows the warning. The fix is a new revision or a line edit on a draft.
+>
+> **In the app**, the BOM screens (Part Detail → BOM, the BOM page and the BOM item editor) show a
+> chip on each dead line (*Deleted part* red, *Inactive part* amber, *Part unavailable* red for a line
+> whose part is not in this company) and a count banner on the BOM (amber when every dead line is only
+> inactive, else red); the Part Detail revision strip and the BOM list show *"N lines to
+> replace"*. The three copy callers (New customer revision, Copy BOM Rev X to Rev Y and the Record
+> change sub-assembly copy) show a **warning** toast naming the lines. A release or activate refusal is
+> shown verbatim. The SPA reads the new fields as optional, so against an older API every line reads
+> as live.
 
 <a id="bom-revision-compare-and-export"></a>
 > **BOM revision compare and export (Unit Change Log PR 7c; no migration).** Two pure reads over the

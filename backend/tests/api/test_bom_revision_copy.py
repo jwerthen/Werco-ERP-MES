@@ -222,6 +222,7 @@ class TestCopy:
             "copied_line_count": 3,
             "status": "draft",
             "is_active": False,
+            "dead_component_lines": [],
         }
 
         old, new = _boms(db_session, sub)

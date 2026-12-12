@@ -21,6 +21,7 @@ import api from '../../services/api';
 import type { BOM, CustomerRevisionResult } from '../../types/engineering';
 import { toDisplayString } from '../../utils/apiError';
 import { RevisionCarryDisclosure, carriedChangesNote, useRevisionCarryPreview } from './RevisionCarryDisclosure';
+import { deadComponentCopyNote } from '../../utils/deadComponent';
 
 interface CustomerRevisionDialogProps {
   open: boolean;
@@ -66,9 +67,13 @@ export function CustomerRevisionDialog({ open, part, activeBom, onClose, onCreat
       const copied = result.copied_line_count ?? 0;
       const bomNote = ` A draft BOM at Rev ${revision} was copied with ${copied} line${copied === 1 ? '' : 's'}.`;
       const carriedNote = carried > 0 ? ` ${carriedChangesNote(carried)}` : '';
+      // PR 12b: dead component lines on the new draft never refuse the copy; they turn the toast to
+      // a warning, because release will refuse until they are replaced.
+      const dead = deadComponentCopyNote(result.dead_component_lines);
+      const deadNote = dead ? ` ${dead}` : '';
       showToast(
-        carried > 0 ? 'warning' : 'success',
-        `${part.part_number} is now Rev ${revision}.${bomNote}${carriedNote}`
+        carried > 0 || dead ? 'warning' : 'success',
+        `${part.part_number} is now Rev ${revision}.${bomNote}${carriedNote}${deadNote}`
       );
       onCreated(result);
     } catch (err: any) {
