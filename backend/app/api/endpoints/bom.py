@@ -15,7 +15,16 @@ from app.core.parse_limits import holds_parse_slot
 from app.core.time_utils import to_utc_iso
 from app.core.upload_limits import ensure_upload_within_limit, read_upload_within_limit
 from app.db.database import get_db
-from app.models.bom import BOM, BOMItem, BOMItemType, BOMLineType, BOMSourcing, representative_bom_ids
+from app.models.bom import (
+    BOM,
+    UNIQUE_BOM_REVISION,
+    UNIQUE_BOM_REVISION_NORMALIZED,
+    BOMItem,
+    BOMItemType,
+    BOMLineType,
+    BOMSourcing,
+    representative_bom_ids,
+)
 from app.models.part import Part, UnitOfMeasure, uom_disagrees, uom_label
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
@@ -93,6 +102,7 @@ from app.services.import_service import (
     ImportFileError,
 )
 from app.services.llm_service import extract_bom_data_with_llm
+from app.services.part_revision_service import lock_live_part_or_404, same_revision_label
 from app.services.pdf_service import (
     SUPPORTED_EXTENSIONS,
     extract_text_from_document,
@@ -961,6 +971,14 @@ async def import_bom_or_part(
         assembly_name = (assembly.get("name") or assembly.get("description") or assembly_number).strip()
         assembly_description = (assembly.get("description") or assembly.get("name") or "").strip()
         assembly_revision = (assembly.get("revision") or "A").strip()
+        # The BOM's label (PR 12a): normalized, 422 blank / over 20, refused before any write. The
+        # assembly PART keeps ``assembly_revision`` as today (stripped, not upper-cased): this
+        # changes BOM labels, not part labels. A part-only import writes no BOM and is not checked.
+        bom_label = (
+            None
+            if doc_type == "part" and not items
+            else bom_revision_service.normalize_bom_label(assembly_revision or "A")
+        )
         assembly_drawing = _safe_part_number(assembly.get("drawing_number"))
         assembly_part_type = _resolve_import_parent_part_type(doc_type, assembly.get("part_type"))
 
@@ -1017,9 +1035,11 @@ async def import_bom_or_part(
         # If any BOM row already occupies the assembly part, block the import.
         _reject_existing_bom(db, assembly_part, company_id)
 
+        if bom_label is None:  # unreachable: the part-only branch returned above
+            raise RuntimeError("BOM import reached the BOM branch without a BOM label")
         bom = BOM(
             part_id=assembly_part.id,
-            revision=assembly_revision or "A",
+            revision=bom_label,
             description=assembly_description,
             status="draft",
             bom_type="standard",
@@ -1321,6 +1341,10 @@ def create_bom(
     **404** for a missing or deleted part; **400** for a missing or deleted component part and
     **409** for an inactive one (choose a live part or reactivate it).
     """
+    # The label as stored (PR 12a): stripped and upper-cased, 422 blank or over 20 characters --
+    # before anything is read or written. No label pattern on this door (owner Q5).
+    label = bom_revision_service.normalize_bom_label(bom_in.revision)
+
     # Check if part exists
     # A deleted parent part resolves like an absent one (invariant 3; PR 12b).
     part = (
@@ -1368,7 +1392,7 @@ def create_bom(
     # Create BOM
     bom = BOM(
         part_id=bom_in.part_id,
-        revision=bom_in.revision,
+        revision=label,
         description=bom_in.description,
         bom_type=bom_in.bom_type,
         created_by=current_user.id,
@@ -1765,6 +1789,11 @@ def update_bom(
     metadata about the document, not the configuration; re-stamping it would overwrite the
     record of who approved the actual configuration in order to record a typo fix.
 
+    ``revision`` (a draft's rename, PR 12a) is stored stripped and upper-cased (**422** blank or
+    over 20 characters); a ``null`` or the label already stored (up to case and end spaces) is
+    ignored; a rename locks the part, then the BOM, and is **404** when the part is deleted and
+    **409** when another BOM of the part (a deleted one counts) already has the label.
+
     Audited as ``bom`` (UPDATE), and only when something actually changed.
     """
     bom = (
@@ -1776,6 +1805,46 @@ def update_bom(
         raise HTTPException(status_code=404, detail="BOM not found")
 
     update_data = bom_in.model_dump(exclude_unset=True)
+
+    # The rename (PR 12a). Settled BEFORE ``changed_fields`` and the status gate, and before the
+    # first ``setattr`` -- whose loop walks ``update_data``, so a label that must not be written
+    # is POPPED from it, never merely left out of ``changed_fields``:
+    #
+    # * ``"revision": null`` is ignored (owner Q10; ``assert_revision_unchanged``'s rule: an edit
+    #   form never clears the label). It used to store NULL and then 500 on the response;
+    # * the label already stored, up to case and end whitespace, is ignored too, so a form-shaped
+    #   PUT echoing a legacy ``"b"`` is not a rename to ``"B"`` (no existing label is rewritten,
+    #   owner Q2) and does not trip a released BOM's freeze on a description edit;
+    # * anything else is a rename: normalized (``normalize_bom_label``: 422 blank / over 20), then
+    #   the PART row is locked and the BOM re-read ``FOR UPDATE`` -- part, then BOM, the canonical
+    #   order (the copy verbs and activate take the same part lock, so every door that can add a
+    #   second label to a part is serialized; the BOM lock closes the race with ``release_bom``).
+    #   A deleted part's BOM is not renamed (404, owner Q8). The status gate below reads the
+    #   locked row, and the label probe runs after it.
+    # Set only on a real rename: the locked part the label probe and the clash 409 name.
+    rename_part: Optional[Part] = None
+    if "revision" in update_data:
+        sent = update_data["revision"]
+        if sent is None or same_revision_label(sent, bom.revision):
+            update_data.pop("revision")
+        else:
+            label = bom_revision_service.normalize_bom_label(sent)
+            part = lock_live_part_or_404(db, company_id, bom.part_id)
+            locked = (
+                db.query(BOM)
+                .filter(BOM.id == bom_id, BOM.company_id == company_id, BOM.is_deleted == False)  # noqa: E712
+                .with_for_update()
+                .populate_existing()
+                .first()
+            )
+            if locked is None:
+                raise HTTPException(status_code=404, detail="BOM not found")
+            bom = locked
+            if same_revision_label(label, bom.revision):
+                update_data.pop("revision")
+            else:
+                update_data["revision"] = label
+                rename_part = part
 
     # Only fields present in the payload AND different from the current value count as
     # changes (semantics copied from ``routing.update_operation``). Without this, a
@@ -1811,33 +1880,18 @@ def update_bom(
         elif bom.status != "draft":
             raise HTTPException(status_code=400, detail=_BOM_NOT_DRAFT_MSG.format(status=bom.status))
 
-    # A draft's revision label is unique per (company, part) (migration 144). Probed before the
-    # first setattr, so a clash is a clean 409 naming the label rather than an IntegrityError
-    # 500 at the flush -- and it counts deleted rows too, because the constraint does. The probe
-    # compares TRIMMED and CASE-FOLDED (PR 9, owner Q12), the rule both copy doors apply
-    # (``bom_revision_service._bom_at_label``): the raw unique would let a draft be renamed to
-    # "b" or " B" beside a "B", one revision under two spellings. A NULL label is skipped: NULLs
-    # are distinct under the unique, so ``revision IS NULL`` matching another NULL-labelled row
-    # would be a false 409 the constraint itself allows.
-    if "revision" in changed_fields and update_data["revision"] is not None:
-        clash = (
-            db.query(BOM.id)
-            .filter(
-                BOM.company_id == company_id,
-                BOM.part_id == bom.part_id,
-                func.upper(func.trim(BOM.revision)) == update_data["revision"].strip().upper(),
-                BOM.id != bom.id,
-            )
-            .first()
+    # A BOM revision label is used once per part (migrations 144 and 147). Probed under the part
+    # lock and before the first setattr, so a clash is a clean 409 rather than an IntegrityError at
+    # the flush -- deleted rows count, because both unique keys count them. One probe and one text
+    # with the copy verbs (``bom_revision_service.assert_bom_label_free``), comparing the
+    # normalized label against ``upper(trim(revision))``, the expression migration 147 indexes.
+    clash_detail: Optional[str] = None
+    if rename_part is not None:
+        bom_revision_service.assert_bom_label_free(
+            db, rename_part, update_data["revision"], company_id, exclude_bom_id=bom.id
         )
-        if clash is not None:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"This part already has a BOM at revision '{update_data['revision']}' — "
-                    "a BOM revision label is used once per part."
-                ),
-            )
+        # Built now, not after the rollback below, which would expire ``rename_part``.
+        clash_detail = bom_revision_service.bom_label_taken_detail(rename_part.part_number, update_data["revision"])
 
     # Named as the document was BEFORE the edit, so the identifier matches what an auditor
     # searching the chain for the prior state would look for; the new revision is in
@@ -1850,8 +1904,15 @@ def update_bom(
 
     if changed_fields:
         # BEFORE the terminal commit -- see ``add_bom_item`` for why that ordering is
-        # load-bearing.
-        db.flush()
+        # load-bearing. A label a racing writer stored past the probe (or a door that skipped
+        # the lock) is refused by a unique key here: 409 with the probe's own text, nothing saved.
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            if clash_detail is not None and _is_bom_label_clash(exc):
+                raise HTTPException(status_code=409, detail=clash_detail) from exc
+            raise
         audit.log_update(
             "bom",
             bom.id,
@@ -1884,9 +1945,14 @@ def release_bom(
     detail names the lines (at most ten). Replace or remove them, or reactivate the part, and
     retry; there is no override.
     """
+    # The BOM row FOR UPDATE (PR 12a): a rename holds the same row lock (part, then BOM), so a
+    # rename judged against a draft can no longer land on a BOM released a moment later, nor a
+    # release approve a label renamed under it. Release takes no part lock, so no new ordering.
     bom = (
         db.query(BOM)
         .filter(BOM.id == bom_id, BOM.company_id == company_id, BOM.is_deleted == False)  # noqa: E712
+        .with_for_update()
+        .populate_existing()
         .first()
     )
     if not bom:
@@ -2271,6 +2337,25 @@ def _is_active_bom_clash(exc: IntegrityError) -> bool:
         return bool(name == "uq_boms_company_part_active")
     text = str(orig if orig is not None else exc).strip()
     return "uq_boms_company_part_active" in text or text == _ACTIVE_BOM_CLASH_SQLITE
+
+
+# SQLite reports the raw label key by its columns and an expression index by name; Postgres
+# names either on ``orig.diag``.
+_BOM_LABEL_KEYS = frozenset({UNIQUE_BOM_REVISION, UNIQUE_BOM_REVISION_NORMALIZED})
+_BOM_LABEL_CLASH_SQLITE = "UNIQUE constraint failed: boms.company_id, boms.part_id, boms.revision"
+
+
+def _is_bom_label_clash(exc: IntegrityError) -> bool:
+    """True only when ``exc`` is a BOM label key refusing: the raw ``uq_boms_company_part_revision``
+    or migration 147's normalized ``uq_boms_company_part_revision_norm``. The twin of
+    :func:`_is_active_bom_clash`; the active-BOM index is not a label clash and is never answered as one.
+    """
+    orig = getattr(exc, "orig", None)
+    name = getattr(getattr(orig, "diag", None), "constraint_name", None)
+    if name:
+        return bool(name in _BOM_LABEL_KEYS)
+    text = str(orig if orig is not None else exc).strip()
+    return text == _BOM_LABEL_CLASH_SQLITE or any(key in text for key in _BOM_LABEL_KEYS)
 
 
 # BOM Item operations

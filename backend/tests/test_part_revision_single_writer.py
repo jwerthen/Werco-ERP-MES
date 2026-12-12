@@ -47,6 +47,7 @@ PART_EDIT_SCHEMAS = {"Part", "PartUpdate", "MaterialUpdate"}
 # (file, function, setattr receiver) -> why that variable-key setattr loop does not write a ``parts`` row,
 # although the function names ``Part``. Kept honest the same way as the assignment allow-list.
 ALLOWED_NON_PART_SETATTR: Dict[Tuple[str, str, str], str] = {
+    ("api/endpoints/bom.py", "update_bom", "bom"): "a BOM header (boms row); Part is only locked for a rename",
     ("api/endpoints/bom.py", "update_bom_item", "item"): "a BOMItem (bom_items row); Part is only read for checks",
     ("api/endpoints/purchasing.py", "update_purchase_order", "po"): "a PurchaseOrder header row",
     ("api/endpoints/purchasing.py", "update_purchase_order", "line"): "a PurchaseOrderLine row",

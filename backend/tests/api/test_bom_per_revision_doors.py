@@ -397,11 +397,12 @@ def test_draft_revision_rename_to_null_is_not_a_false_clash(client, db_session, 
     db.commit()
 
     response = client.put(f"/api/v1/bom/{draft.id}", json={"revision": None}, headers=admin_headers)
-    # Only the probe is under test: before 144 there was no probe, and a NULL label still reaches
-    # the pre-existing handling unchanged (``BOMResponse.revision`` is a required str, so that is a
-    # 500 at serialization -- a pre-144 defect outside this slice, not this probe's answer).
-    assert response.status_code != 409, response.text
-    assert "BOM at revision" not in response.text
+    # PR 12a (owner Q10): an explicit null is ignored, never stored -- it used to store NULL and
+    # then 500 serializing ``BOMResponse.revision`` after the commit.
+    assert response.status_code == 200, response.text
+    assert response.json()["revision"] == "1"
+    db.expire_all()
+    assert db.get(BOM, draft.id).revision == "1"
 
 
 def test_restore_409_is_reserved_for_the_active_bom_constraint():

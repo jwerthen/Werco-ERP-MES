@@ -597,6 +597,12 @@ def _commit_legacy(
     assembly_name = (assembly.name or assembly.description or assembly_number).strip()
     assembly_description = (assembly.description or assembly.name or "").strip()
     assembly_revision = (assembly.revision or "A").strip()
+    # The BOM's label (PR 12a): normalized, 422 blank / over 20, refused before any write. The
+    # assembly PART keeps ``assembly_revision`` as today. Imported here, not at module level:
+    # ``bom_revision_service`` imports this module.
+    from app.services.bom_revision_service import normalize_bom_label
+
+    bom_label = None if doc_type == "part" and not items else normalize_bom_label(assembly_revision or "A")
     assembly_drawing = _safe_part_number(assembly.drawing_number)
     assembly_part_type = _resolve_import_parent_part_type(doc_type, assembly.part_type)
 
@@ -649,9 +655,11 @@ def _commit_legacy(
 
     _reject_existing_bom(db, assembly_part, company_id)
 
+    if bom_label is None:  # unreachable: the part-only branch returned above
+        raise RuntimeError("BOM import reached the BOM branch without a BOM label")
     bom = BOM(
         part_id=assembly_part.id,
-        revision=assembly_revision or "A",
+        revision=bom_label,
         description=assembly_description,
         status="draft",
         bom_type="standard",
@@ -974,6 +982,14 @@ def _existing_bom_for_reconcile(
     a BOM per revision (migration 144), a re-run must never append to whichever row happens to
     come back first. With no active live row the first remaining one keeps today's 400.
     """
+    if lock:
+        # The assembly PART row first (PR 12a): part, then BOM, the canonical order every other
+        # BOM writer takes (the copy verbs, activate, the ``PUT /bom/{id}`` rename). Without it
+        # this path locked the BOM and could then UPDATE the part (``_promote_existing_part_to_assembly``)
+        # -- a cycle against a rename or an activation. A column select: it only takes the lock and
+        # leaves the identity map alone (``autoflush`` is off, so a refreshed instance could drop a
+        # caller's unflushed change). PR 4d already holds this row; re-locking one's own row is a no-op.
+        db.query(Part.id).filter(Part.id == assembly_part.id, Part.company_id == company_id).with_for_update().first()
     query = (
         db.query(BOM)
         .filter(BOM.part_id == assembly_part.id, BOM.company_id == company_id)

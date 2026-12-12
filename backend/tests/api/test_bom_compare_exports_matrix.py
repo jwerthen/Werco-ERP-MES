@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pytest
 from openpyxl import load_workbook
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.endpoints import exports as exports_endpoint
@@ -44,7 +45,7 @@ from app.mcp.catalog import build_catalog
 from app.mcp.convenience import CONVENIENCE_TOOL_NAMES, CONVENIENCE_TOOLS, SHADOWED_OPERATIONS
 from app.mcp.server import ai_external_view, read_only_view
 from app.models.audit_log import AuditLog
-from app.models.bom import BOM, BOMItem
+from app.models.bom import BOM, UNIQUE_BOM_REVISION_NORMALIZED, BOMItem
 from app.models.company import Company
 from app.models.part import Part
 from app.models.user import UserRole
@@ -62,6 +63,13 @@ BOM_EXPORT = f"{API}/exports/bom/export"
 
 # (find_number, item_number, component, quantity, overrides for any other BOMItem column)
 Line = Tuple[Optional[str], int, Part, float, Dict[str, Any]]
+
+
+def _as_pre_147_database(db: Session) -> None:
+    """Drop migration 147's normalized label index for this test only (``db_session`` rebuilds the
+    schema per test). Since 147 two live BOMs of one part whose labels differ only in case or
+    spaces cannot be stored; the exports' 409 stays as a defence for a database that predates it."""
+    db.execute(text(f"DROP INDEX {UNIQUE_BOM_REVISION_NORMALIZED}"))
 
 
 def _bom(db: Session, part: Part, revision: str, lines: Sequence[Line], *, is_active: bool) -> BOM:
@@ -394,6 +402,7 @@ def exporter_headers(db_session: Session) -> dict:
 class TestBomExport:
     def test_two_labels_differing_only_in_case_are_409_and_unaudited(self, client, db_session, parts, exporter_headers):
         b = parts["b"]
+        _as_pre_147_database(db_session)
         _bom(db_session, parts["a"], "a", [("1", 10, b, 1.0, {})], is_active=False)
         _bom(db_session, parts["a"], "A", [("1", 10, b, 2.0, {})], is_active=True)
         db_session.commit()
@@ -516,6 +525,7 @@ class TestChangeLogByRevision:
     def test_two_live_boms_sharing_the_label_are_409_as_the_bom_export_refuses(
         self, client, auth_headers, db_session, parts
     ):
+        _as_pre_147_database(db_session)
         _bom(db_session, parts["a"], "0", [("1", 10, parts["b"], 1.0, {})], is_active=False)
         _bom(db_session, parts["a"], " 0 ", [("2", 20, parts["c"], 1.0, {})], is_active=True)
         db_session.commit()
