@@ -7429,14 +7429,14 @@ environment variable or deployment configuration change is needed.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/bom/` | List BOMs, ordered by id (`skip` ≥ 0, `limit` default 100, **1–10000** — the one list endpoint above the standard 5000 ceiling; see [Pagination](#pagination)). `active_only` (default `true`) returns only each part's active BOM; `status` filters by status; `part_id` (≥ 1) narrows to one part — with `active_only=false`, every live revision of it (what Part Detail's BOM revision strip and revision picker read) | Yes |
-| POST | `/bom/` | Create BOM. **404** `Part not found` for a missing or **deleted** part; for an inline line, **400** `Component part ID n not found` for a missing or deleted component and **409** for an inactive one (PR 12b, see [Dead component lines](#bom-dead-component-lines)) | Yes |
+| POST | `/bom/` | Create BOM. The `revision` label is stored stripped and upper-cased, **422** when blank or over 20 characters (PR 12a, see [BOM revision labels](#bom-revision-labels)). **404** `Part not found` for a missing or **deleted** part; for an inline line, **400** `Component part ID n not found` for a missing or deleted component and **409** for an inactive one (PR 12b, see [Dead component lines](#bom-dead-component-lines)) | Yes |
 | GET | `/bom/uom-mismatches` | **PR 4.5** — BOM lines whose stated unit of measure disagrees with the component part's. Pure read (writes nothing). **Has a UI:** `/bom/uom-mismatches`, sidebar **Engineering → BOM Unit Mismatches** — see [below](#where-this-is-worked--the-bom-unit-mismatches-screen) | Admin / Manager / Supervisor |
 | GET | `/bom/compare` | **PR 7c** — two BOMs (revisions) of one part, line by line. Query `from_bom_id`, `to_bom_id` (both ≥ 1). Pure read (writes nothing). **404** when either is not a live BOM in your company, **422** when they are the same BOM or belong to different parts. See [BOM revision compare and export](#bom-revision-compare-and-export). **Has a UI:** `/parts/{id}/bom-compare` | Yes |
 | GET | `/bom/{id}` | Get BOM by ID | Yes |
 | GET | `/bom/{id}/explode` | Multi-level explosion (`max_levels` **1–20**, default 10) — see tenant-scoping note below | Yes |
 | GET | `/bom/{id}/flatten` | Flattened multi-level view for reports/MRP (`max_levels` **1–20**, default 10) — same scoping | Yes |
 | GET | `/bom/{id}/where-used` | Parent assemblies using this BOM's part — same scoping. Keyed by BOM, so a part with no BOM of its own is **404** here; use [`GET /parts/{id}/where-used`](#part-where-used) for any part. Each row also carries `bom_revision`, and a parent is listed from **one** of its BOMs (its active one, else its newest) — see [BOM per revision](#bom-per-revision) | Yes |
-| PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state). Renaming a draft's `revision` to a label another BOM of the same part already uses (deleted ones included; compared trimmed and case-folded since PR 9, so `b` or ` B` clashes with `B`) is **409** `This part already has a BOM at revision '…' — a BOM revision label is used once per part.`, before anything is written | Admin / Manager / Supervisor |
+| PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state). Renaming a draft's `revision` stores the label stripped and upper-cased (**422** blank or over 20 characters); a `null` `revision`, or the label already stored up to case and end spaces, is ignored. A rename is **404** when the part is deleted, and **409** `Part … already has a BOM at revision … (a deleted one counts: restore it).` when another BOM of the same part already uses the label (deleted ones included), before anything is written — see [BOM revision labels](#bom-revision-labels) | Admin / Manager / Supervisor |
 | POST | `/bom/{id}/release` | Approve the BOM for production. Requires a draft with at least one line, else **400**. **409** when a line's component part is deleted, inactive or not in this company, naming the lines (PR 12b, see [Dead component lines](#bom-dead-component-lines)) | Admin / Manager |
 | POST | `/bom/{id}/activate` | **PR 7b.** Make this **released** BOM revision the one its part builds from; the part's previous active BOM goes inactive and stays released. **409** on a draft, on a BOM that is already active, on a line whose component part is deleted, inactive or not in this company (PR 12b, any part, see [Dead component lines](#bom-dead-component-lines)), on a blocking backflush readiness diagnostic for an armed part, or on a lost activation race. Never changes a work order. See [New customer revision and BOM activation](#customer-revision-and-bom-activation) | Admin / Manager; never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | POST | `/bom/{id}/unrelease` | Withdraw the approval back to draft, clearing `approved_by` / `approved_at` / `effective_date` | Admin / Manager |
@@ -7472,7 +7472,8 @@ same `unit_of_measure` change.
 > - **`PUT /bom/{id}`** refuses **409** a draft `revision` rename onto a label the part already uses
 >   (deleted rows included). Since PR 9 the probe compares trimmed and case-folded, the rule both copy
 >   doors apply, so a draft cannot be renamed to `b` or ` B` beside a `B`. It still does not require the
->   new label to be a recorded part revision.
+>   new label to be a recorded part revision. Since PR 12a the rename also locks the part, stores the
+>   label normalized, and answers with the copy verbs' 409 text — see [BOM revision labels](#bom-revision-labels).
 > - **Where-used.** `GET /bom/{id}/where-used` and `GET /parts/{id}/where-used` list each parent
 >   assembly from one of its BOMs (the active one, else the newest), and `GET /bom/{id}/where-used`
 >   rows now carry `bom_revision`. With one BOM per part this returns exactly what it did before.
@@ -7505,6 +7506,47 @@ same `unit_of_measure` change.
 >   sub-assembly's BOM changes the sub-assembly explosion of its parents' open work orders; a work order
 >   for the sub-assembly itself keeps its pin. Creating or copying a draft BOM changes nothing until it is
 >   activated.
+
+<a id="bom-revision-labels"></a>
+> **BOM revision labels (migration `147`, Unit Change Log PR 12a).** One rule for every door that writes
+> `boms.revision`, so a part cannot hold two BOMs whose labels differ only in case or surrounding spaces.
+>
+> - **Stored normalized.** `POST /bom/`, `POST /bom/import`, the legacy `POST /bom/import/commit` and a
+>   `PUT /bom/{id}` rename store the BOM label with all end whitespace stripped and upper-cased
+>   (` c` → `C`). A blank label is **422** *"A BOM revision label cannot be blank."*; one over 20
+>   characters (the column width; previously a database error) is **422** *"A BOM revision label must be
+>   20 characters or fewer."* Both are refused before anything is written. The importers keep their `A`
+>   fallback for a missing label, and the assembly **part's** own `revision` is stored as before (stripped,
+>   not upper-cased): this changes BOM labels only. Unit Setup already normalized its label and is
+>   unchanged. No letters-or-digits pattern is applied on these doors (owner decision); the two copy verbs
+>   (`POST /parts/{id}/customer-revision`, `POST /parts/{id}/bom-revision-copy`) keep the 1-5 letters or
+>   digits rule they already enforced. **Existing labels are not rewritten** (no backfill): a legacy
+>   lower-case label stays as stored until someone renames it.
+> - **Rename (`PUT /bom/{id}` with `revision`).** A `null` `revision` is ignored (it used to store NULL
+>   and then answer 500 after saving). A label equal to the stored one up to case and end spaces is also
+>   ignored and writes nothing, so a form that sends back a legacy `b` with a description edit is not a
+>   rename, and on a released BOM still counts as a description-only edit. Any other label is a rename: the
+>   part row is locked, then the BOM row is re-read locked, and the draft-only rule is judged on that
+>   locked row. A rename is **404** *"Part not found"* when the BOM's part is deleted, and **409**
+>   *"Part … already has a BOM at revision … (a deleted one counts: restore it)."* when another BOM of the
+>   part, deleted ones included, has the label — the same text as the copy verbs (the rename's own text
+>   before PR 12a was *"This part already has a BOM at revision '…' — a BOM revision label is used once per
+>   part."*). A label clash that a racing writer stores past the check is caught at the database and
+>   answered with that same 409, nothing saved. A `PUT` that does not send `revision` takes no lock and is
+>   unchanged. The deleted-part **404** covers the rename only: a description-only `PUT`, and
+>   `POST /bom/{id}/release`, on a deleted part's BOM still succeed (audited) as before, so the 404 does
+>   not mean a deleted part's BOM is frozen.
+> - **Locks.** The rename, both copy verbs and `POST /bom/{id}/activate` lock the part row before any BOM
+>   row, so two of them on one part run one after the other. `POST /bom/{id}/release` now reads the BOM row
+>   locked, so a rename and a release of the same BOM cannot overlap. Unit Setup's re-run into an existing
+>   draft (`reconcile_existing_draft`) locks the assembly part before the BOM, the same order.
+> - **Database key.** Migration `147` adds `uq_boms_company_part_revision_norm`, a unique index on
+>   `(company_id, part_id, upper(trim(revision)))`. Deleted BOMs count; NULL labels do not collide. The raw
+>   `uq_boms_company_part_revision` from `144` stays. `trim` strips spaces only, so a legacy label with a
+>   trailing tab is the one case the index can miss; every new write is fully stripped.
+>
+> No new route, field or role. The generated MCP tools `create_bom`, `update_bom`, `import_bom_or_part`
+> and `import_bom_commit` return these 404 / 409 / 422 answers; tool counts are unchanged.
 
 <a id="customer-revision-and-bom-activation"></a>
 > **New customer revision and BOM activation (Unit Change Log PR 7b, no migration; the BOM copy verb

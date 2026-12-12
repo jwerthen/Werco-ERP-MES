@@ -253,6 +253,62 @@ def test_offline_upgrade_skips_the_pre_flight_and_renders_the_index_under_the_lo
     assert "UPDATE boms" not in sql and "btrim" not in sql
 
 
+def test_offline_upgrade_renders_the_share_lock_before_the_index():
+    migration = module()
+    sql = _render(migration, migration.upgrade)
+    assert sql.index("SET LOCAL lock_timeout = '5s'") < sql.index("LOCK TABLE boms IN SHARE MODE")
+    assert sql.index("LOCK TABLE boms IN SHARE MODE") < sql.index("CREATE UNIQUE INDEX")
+
+
+def test_online_postgres_upgrade_locks_boms_before_the_pre_flight(monkeypatch):
+    """The SHARE lock comes first, so no twin can commit between the pre-flight and the build."""
+    migration = module()
+    calls = []
+
+    class _Op:
+        def execute(self, statement):
+            calls.append(str(statement))
+
+        def create_index(self, name, *args, **kwargs):
+            calls.append(f"CREATE {name}")
+
+    monkeypatch.setattr(migration, "op", _Op())
+    monkeypatch.setattr(migration, "_offline", lambda: False)
+    monkeypatch.setattr(migration, "_dialect", lambda: "postgresql")
+    monkeypatch.setattr(migration, "_has_table", lambda table: True)
+    monkeypatch.setattr(migration, "_has_index", lambda table, name: False)
+    monkeypatch.setattr(migration, "_refuse_normalized_label_twins", lambda: calls.append("PRE-FLIGHT"))
+    migration.upgrade()
+    assert calls == [
+        "SET LOCAL lock_timeout = '5s'",
+        "LOCK TABLE boms IN SHARE MODE",
+        "PRE-FLIGHT",
+        f"CREATE {INDEX}",
+        "SET LOCAL lock_timeout = DEFAULT",
+    ]
+
+
+def test_online_sqlite_upgrade_takes_no_table_lock(monkeypatch):
+    migration = module()
+    calls = []
+
+    class _Op:
+        def execute(self, statement):
+            calls.append(str(statement))
+
+        def create_index(self, name, *args, **kwargs):
+            calls.append(f"CREATE {name}")
+
+    monkeypatch.setattr(migration, "op", _Op())
+    monkeypatch.setattr(migration, "_offline", lambda: False)
+    monkeypatch.setattr(migration, "_dialect", lambda: "sqlite")
+    monkeypatch.setattr(migration, "_has_table", lambda table: True)
+    monkeypatch.setattr(migration, "_has_index", lambda table, name: False)
+    monkeypatch.setattr(migration, "_refuse_normalized_label_twins", lambda: calls.append("PRE-FLIGHT"))
+    migration.upgrade()
+    assert calls == ["PRE-FLIGHT", f"CREATE {INDEX}"]
+
+
 def test_offline_downgrade_renders_a_guarded_drop():
     migration = module()
     sql = _render(migration, migration.downgrade)

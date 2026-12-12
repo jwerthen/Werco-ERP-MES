@@ -25,8 +25,9 @@ added later that forgets the helper:
   quality records with no audit row (invariants 2 and 5).
 - The raw ``uq_boms_company_part_revision`` stays. The normalized key implies it, but ``144``'s
   tests and ``_is_active_bom_clash``'s exact SQLite message match lean on the raw one.
-- ``trim``, never ``btrim``: SQLite has no ``btrim``, and PostgreSQL stores either spelling as
-  ``btrim`` anyway. Both dialects' ``trim()`` strip SPACES ONLY, while the Python helper strips all
+- ``trim``, never ``btrim``: SQLite has no ``btrim``. PostgreSQL may display the stored
+  expression as ``btrim(...)`` or ``TRIM(BOTH FROM ...)`` depending on the server version; the
+  index is the same either way. Both dialects' ``trim()`` strip SPACES ONLY, while the Python helper strips all
   whitespace. That is safe one way: every new write is fully stripped, so a legacy ``"B\\t"`` (if
   one exists) is the only label the index can miss; the runbook's census query 2 finds those.
 - Built on BOTH dialects (SQLite supports expression indexes), so a stale local dev DB upgraded
@@ -77,9 +78,11 @@ Idempotent and reversible
 Locking / operations note
 -------------------------
 ``CREATE UNIQUE INDEX`` holds SHARE on ``boms`` (blocks BOM writes, not reads) for the instant of
-the build; the table is small. Not ``CONCURRENTLY``, so the revision stays one transaction and the
-pre-flight and the build see the same rows. ``SET LOCAL lock_timeout = '5s'`` is taken around the
-DDL and handed back afterwards (precedent ``114``-``146``), so a long transaction on ``boms`` fails
+the build; the table is small. Not ``CONCURRENTLY``, so the revision stays one transaction. On
+PostgreSQL the upgrade takes that same SHARE lock explicitly (``LOCK TABLE boms IN SHARE MODE``)
+BEFORE the pre-flight, so no BOM write can commit between the pre-flight and the build and the two
+see the same rows (READ COMMITTED alone would not guarantee that). ``SET LOCAL lock_timeout = '5s'``
+is taken around the lock, the pre-flight and the DDL and handed back afterwards (precedent ``114``-``146``), so a long transaction on ``boms`` fails
 the deploy fast instead of queueing BOM writes behind it. Apply BEFORE (or with) the release that
 ships PR 12a: the new rename path maps this index's ``IntegrityError`` to a 409.
 
@@ -106,6 +109,7 @@ LABEL_KEY_SQL = "upper(trim(revision))"
 
 LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '5s'"
 RESET_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = DEFAULT"
+LOCK_BOMS_SQL = f"LOCK TABLE {BOMS} IN SHARE MODE"
 
 # The BOM ids of every (company, part, normalized label) group the index would refuse. Deleted
 # rows count (the index is full); NULL labels are distinct, so they never form a group.
@@ -182,10 +186,15 @@ def upgrade() -> None:
         return  # no table at all: create_all builds it (and this index) from the model
     if not offline and _has_index(BOMS, NORMALIZED_INDEX):
         return  # already built (create_all bootstrap or a re-run): no DDL, no pre-flight needed
-    if not offline:
-        # Before any DDL, so a refused upgrade leaves the schema untouched.
-        _refuse_normalized_label_twins()
     with _lock_timeout():
+        if _dialect() == "postgresql":
+            # The SHARE lock the CREATE UNIQUE INDEX takes anyway, taken FIRST so no BOM write can
+            # commit between the pre-flight and the build (READ COMMITTED would otherwise let a twin
+            # slip in and surface as a raw UniqueViolation instead of the ids-only refusal below).
+            op.execute(LOCK_BOMS_SQL)
+        if not offline:
+            # Before any DDL, so a refused upgrade leaves the schema untouched.
+            _refuse_normalized_label_twins()
         op.create_index(
             NORMALIZED_INDEX,
             BOMS,

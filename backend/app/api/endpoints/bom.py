@@ -1035,7 +1035,8 @@ async def import_bom_or_part(
         # If any BOM row already occupies the assembly part, block the import.
         _reject_existing_bom(db, assembly_part, company_id)
 
-        assert bom_label is not None  # the part-only branch returned above
+        if bom_label is None:  # unreachable: the part-only branch returned above
+            raise RuntimeError("BOM import reached the BOM branch without a BOM label")
         bom = BOM(
             part_id=assembly_part.id,
             revision=bom_label,
@@ -1820,8 +1821,8 @@ def update_bom(
     #   second label to a part is serialized; the BOM lock closes the race with ``release_bom``).
     #   A deleted part's BOM is not renamed (404, owner Q8). The status gate below reads the
     #   locked row, and the label probe runs after it.
-    renaming = False
-    part: Optional[Part] = None
+    # Set only on a real rename: the locked part the label probe and the clash 409 name.
+    rename_part: Optional[Part] = None
     if "revision" in update_data:
         sent = update_data["revision"]
         if sent is None or same_revision_label(sent, bom.revision):
@@ -1843,7 +1844,7 @@ def update_bom(
                 update_data.pop("revision")
             else:
                 update_data["revision"] = label
-                renaming = True
+                rename_part = part
 
     # Only fields present in the payload AND different from the current value count as
     # changes (semantics copied from ``routing.update_operation``). Without this, a
@@ -1884,8 +1885,13 @@ def update_bom(
     # the flush -- deleted rows count, because both unique keys count them. One probe and one text
     # with the copy verbs (``bom_revision_service.assert_bom_label_free``), comparing the
     # normalized label against ``upper(trim(revision))``, the expression migration 147 indexes.
-    if renaming and part is not None:
-        bom_revision_service.assert_bom_label_free(db, part, update_data["revision"], company_id, exclude_bom_id=bom.id)
+    clash_detail: Optional[str] = None
+    if rename_part is not None:
+        bom_revision_service.assert_bom_label_free(
+            db, rename_part, update_data["revision"], company_id, exclude_bom_id=bom.id
+        )
+        # Built now, not after the rollback below, which would expire ``rename_part``.
+        clash_detail = bom_revision_service.bom_label_taken_detail(rename_part.part_number, update_data["revision"])
 
     # Named as the document was BEFORE the edit, so the identifier matches what an auditor
     # searching the chain for the prior state would look for; the new revision is in
@@ -1904,11 +1910,8 @@ def update_bom(
             db.flush()
         except IntegrityError as exc:
             db.rollback()
-            if renaming and part is not None and _is_bom_label_clash(exc):
-                raise HTTPException(
-                    status_code=409,
-                    detail=bom_revision_service.bom_label_taken_detail(part.part_number, update_data["revision"]),
-                ) from exc
+            if clash_detail is not None and _is_bom_label_clash(exc):
+                raise HTTPException(status_code=409, detail=clash_detail) from exc
             raise
         audit.log_update(
             "bom",

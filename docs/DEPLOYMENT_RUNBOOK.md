@@ -294,6 +294,94 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Normalize and lock BOM revision labels (Unit Change Log PR 12a).** Apply
+**147_bom_label_normalized_unique** after **146_part_change_carried_from** through the normal API boot
+migration path. It adds one unique expression index to the existing `boms` table,
+`uq_boms_company_part_revision_norm` on `(company_id, part_id, upper(trim(revision)))`: deleted BOMs
+count, NULL labels do not collide, and the raw `uq_boms_company_part_revision` from `144` stays. No new
+table (RLS on `boms` is unchanged since `059`), no Supabase role named, no business row written, and
+**no backfill**: existing labels are left exactly as stored. The index is built in the migration's one
+transaction (not `CONCURRENTLY`). On PostgreSQL it first takes `LOCK TABLE boms IN SHARE MODE` (the
+same lock `CREATE UNIQUE INDEX` takes) so its duplicate pre-flight and the build see the same rows; that
+blocks BOM writes, not reads, for the pre-flight and the build, and the table is small.
+`SET LOCAL lock_timeout = '5s'` bounds lock acquisition (a timeout leaves the
+database at `146`). No environment variable, secret, cron or worker change, and no role change.
+**Behavior change:** new BOM labels (`POST /bom/`, `POST /bom/import`, the legacy `POST /bom/import/commit`,
+a `PUT /bom/{id}` rename) are stored stripped and upper-cased, **422** when blank or over 20 characters
+(over 20 was a 500); `"revision": null` on `PUT /bom/{id}` is ignored instead of storing NULL and
+answering 500; a rename that only changes case or spaces writes nothing; a rename locks the part, is
+**404** on a deleted part, and its label-taken **409** now uses the copy verbs' text (*"Part … already
+has a BOM at revision … (a deleted one counts: restore it)."*). `POST /bom/{id}/release` now locks the
+BOM row, and a Unit Setup re-run into an existing draft locks the assembly part before the BOM. No new
+route, so the MCP tool counts are unchanged (810 generated, 826 in all). The frontend needs no deploy
+for this change; deploy the API alone.
+
+- **Pre-flight (REQUIRED, before merging or deploying).** The migration refuses to build the index if
+  any part already has two BOMs whose labels match after `upper(trim(…))`, and a refusing migration stops
+  the API boot (`start.sh` runs under `set -e`). So a person runs this read-only query against the
+  production database first (Supabase SQL editor; it returns ids and counts only):
+
+    ```sql
+    BEGIN READ ONLY;
+    -- 1. Would the index build fail? (spaces-only trim, what the index uses)
+    SELECT company_id, part_id, upper(trim(revision)) AS norm_label, count(*) AS n,
+           array_agg(id ORDER BY id) AS bom_ids, array_agg(is_deleted ORDER BY id) AS deleted
+    FROM boms WHERE revision IS NOT NULL
+    GROUP BY company_id, part_id, upper(trim(revision)) HAVING count(*) > 1;
+    -- 2. Same with all-whitespace trimming (Python .strip() semantics)
+    SELECT company_id, part_id, count(*)
+    FROM boms WHERE revision IS NOT NULL
+    GROUP BY company_id, part_id, upper(regexp_replace(revision, '^\s+|\s+$', '', 'g')) HAVING count(*) > 1;
+    -- 3. Census: labels not in normalized form / failing the 1-5 alnum pattern / NULL / over 20 chars
+    SELECT count(*) AS total,
+           count(*) FILTER (WHERE revision IS NULL) AS null_labels,
+           count(*) FILTER (WHERE revision <> upper(trim(revision))) AS not_normalized,
+           count(*) FILTER (WHERE revision !~ '^[A-Za-z0-9]{1,5}$') AS fails_pattern
+    FROM boms;
+    -- 4. Parts with more than one BOM row (only possible after 144)
+    SELECT count(*) FROM (SELECT 1 FROM boms GROUP BY company_id, part_id HAVING count(*) > 1) t;
+    ROLLBACK;
+    ```
+
+  Query **1 must return no rows**. Queries 2-4 are information only: a row from query 2 that query 1
+  did not return is a legacy label with a tab or other non-space whitespace at an end; the index cannot
+  see it and the migration will not refuse it, but note the BOM ids. Query 3's `not_normalized` and
+  `fails_pattern` counts are legacy labels that stay as stored (expected, not an error).
+- **If query 1 returns rows.** Do not deploy. Each row names a company, a part and the BOM ids that
+  share one label up to case and spaces (`deleted` says which are soft-deleted). Which BOM changes is a
+  person's decision, made through the audited verbs, never by SQL on `boms`: rename a **draft** one to an
+  unused label (`PUT /bom/{id}` with a new `revision`, on the code currently deployed), or, when one of
+  the pair is a deleted BOM, restore it and rename it, or rename the live one. A released BOM cannot be
+  renamed; unrelease it first (Admin / Manager) if it really must change. Re-run query 1 until it is
+  empty, then deploy. If the migration refuses anyway (a twin created in between), the API does not boot
+  on the new image: its log names the group count and the BOM ids (no part numbers, no labels). Roll back
+  to the previous image (the database is still at `146`; nothing was created), resolve the twins as
+  above, and redeploy.
+- **Offline SQL.** Offline mode (`alembic upgrade … --sql`) cannot query the database, so it **skips** the
+  in-migration pre-flight and only renders the `CREATE UNIQUE INDEX`. Whoever applies rendered SQL must
+  run query 1 first.
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT indexname, indexdef FROM pg_indexes
+     WHERE tablename = 'boms' AND indexname = 'uq_boms_company_part_revision_norm';
+    -- one UNIQUE index on (company_id, part_id, upper(<trim of revision>))
+    ```
+
+  (The trim shows as `btrim((revision)::text)` or `TRIM(BOTH FROM (revision)::text)` depending on the
+  PostgreSQL version; either is correct.) In a test company, on a test part (e.g. `ZZ-100-TEST-A`) with
+  a draft BOM at `A`: `PUT /bom/{id}` with `"revision": " b "` answers **200** and the BOM reads `B`;
+  `"revision": null` answers **200** and the label is unchanged; a 21-character label answers **422**.
+  On a part with two BOM rows (one made by a copy verb), renaming the draft one to the other's label in
+  lower case answers **409** naming the part and label, and nothing is saved.
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  146_part_change_carried_from` before redeploying a pre-147 API image and leave the index in place:
+  older code stores labels as typed, and the index then refuses (as a 500 on that older code) only a
+  label that would duplicate another of the same part up to case and spaces, which its own probe
+  already refused as 409 on the rename and copy doors. A later re-upgrade is a guarded no-op.
+  `alembic downgrade 146_part_change_carried_from` drops the index; labels already stored normalized
+  stay normalized.
+
 **Flag and refuse dead BOM component lines (Unit Change Log PR 12b).** **No migration**: the head
 stays **146_part_change_carried_from** (no column, index or CHECK; the next free number stays 147, which
 PR 12a takes). No environment variable, secret, cron or worker change, and no role change. **Behavior

@@ -655,7 +655,8 @@ def _commit_legacy(
 
     _reject_existing_bom(db, assembly_part, company_id)
 
-    assert bom_label is not None  # the part-only branch returned above
+    if bom_label is None:  # unreachable: the part-only branch returned above
+        raise RuntimeError("BOM import reached the BOM branch without a BOM label")
     bom = BOM(
         part_id=assembly_part.id,
         revision=bom_label,

@@ -67,8 +67,8 @@ UNIQUE_BOM_REVISION = "uq_boms_company_part_revision"
 UNIQUE_ACTIVE_BOM = "uq_boms_company_part_active"
 
 # The normalized BOM label key (migration 147 carries a frozen copy; the migration test pins them
-# equal). ``trim``, never ``btrim``: SQLite has no ``btrim`` and PostgreSQL stores either as
-# ``btrim``. Both dialects' ``trim()`` strip SPACES only (Python ``.strip()`` strips all
+# equal). ``trim``, never ``btrim``: SQLite has no ``btrim`` (PostgreSQL may display the stored
+# expression as ``btrim(...)`` or ``TRIM(BOTH FROM ...)``, depending on version). Both dialects' ``trim()`` strip SPACES only (Python ``.strip()`` strips all
 # whitespace); every new write is fully stripped and upper-cased, so only a legacy ``"B\t"`` could
 # slip past the index. The ``_bom_at_label`` probe compares the same expression.
 BOM_LABEL_KEY_SQL = "upper(trim(revision))"
