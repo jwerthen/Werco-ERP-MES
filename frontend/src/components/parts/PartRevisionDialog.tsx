@@ -8,6 +8,10 @@
  * as an error toast and the dialog stays open with the typed values intact; on
  * success the caller receives the SERVER's part and closes the dialog via `open`.
  *
+ * PR 11: the bump also sends the part's open all-units engineering changes back to "needs
+ * re-confirmation". The dialog says so before the click (`RevisionCarryDisclosure`, the server's
+ * preview count) and, when the SERVER reports carried ids, the post-save toast is a `warning`.
+ *
  * The compact history list reads `GET /parts/{id}/revisions` (newest first). It is a
  * pure read and degrades to a one-line notice if it fails, so a history read error
  * never blocks recording a revision.
@@ -19,6 +23,7 @@ import api from '../../services/api';
 import { Part, PartRevisionHistoryEntry } from '../../types';
 import { toDisplayString } from '../../utils/apiError';
 import { PartRevisionHistoryList } from './PartRevisionHistoryList';
+import { RevisionCarryDisclosure, carriedChangesNote, useRevisionCarryPreview } from './RevisionCarryDisclosure';
 
 interface PartRevisionDialogProps {
   open: boolean;
@@ -35,6 +40,7 @@ export function PartRevisionDialog({ open, part, onClose, onRevised }: PartRevis
   const [pending, setPending] = useState(false);
   const [history, setHistory] = useState<PartRevisionHistoryEntry[] | null>(null);
   const [historyError, setHistoryError] = useState(false);
+  const carryPreview = useRevisionCarryPreview(part.id, open);
 
   useEffect(() => {
     if (!open) return;
@@ -66,7 +72,13 @@ export function PartRevisionDialog({ open, part, onClose, onRevised }: PartRevis
     setPending(true);
     try {
       const updated = await api.bumpPartRevision(part.id, { new_revision: trimmedRevision, reason: trimmedReason });
-      showToast('success', `${part.part_number} is now Rev ${updated.revision}`);
+      // What the SERVER carried decides the toast, never the pre-click preview.
+      const carried = updated.carried_forward_entry_ids?.length ?? 0;
+      if (carried > 0) {
+        showToast('warning', `${part.part_number} is now Rev ${updated.revision}. ${carriedChangesNote(carried)}`);
+      } else {
+        showToast('success', `${part.part_number} is now Rev ${updated.revision}`);
+      }
       onRevised(updated);
     } catch (err: any) {
       showToast('error', toDisplayString(err?.response?.data?.detail) || 'Could not change the revision.');
@@ -106,6 +118,7 @@ export function PartRevisionDialog({ open, part, onClose, onRevised }: PartRevis
             <textarea {...field} className="input" rows={3} value={reason} onChange={e => setReason(e.target.value)} />
           )}
         </FormField>
+        <RevisionCarryDisclosure state={carryPreview} partNumber={part.part_number} newRevision={trimmedRevision} />
         <div className="flex justify-end gap-2">
           <Button variant="secondary" type="button" onClick={requestClose} disabled={pending}>
             Cancel

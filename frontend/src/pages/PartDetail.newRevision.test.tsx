@@ -19,6 +19,7 @@ jest.mock('../services/api', () => ({
   __esModule: true,
   default: {
     getPart: jest.fn(),
+    getRevisionCarryPreview: jest.fn(),
     getBOMByPart: jest.fn(),
     // PR 7c: the BOM tab's revision picker lists the part's BOMs.
     getBOMsForPart: jest.fn(() => Promise.resolve([])),
@@ -51,6 +52,17 @@ jest.mock('../context/AuthContext', () => ({
 
 const mockedApi = api as jest.Mocked<typeof api>;
 
+/** PR 11: nothing would carry -- the disclosure renders nothing. */
+const NO_CARRY = {
+  part_id: 0,
+  part_number: '',
+  revision: null,
+  entry_ids: [],
+  count: 0,
+  labels: [],
+  token_would_be_refused: false,
+};
+
 const part: Part = {
   id: 7,
   part_number: 'UNIT-100-A',
@@ -82,6 +94,7 @@ const renderPage = () =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockedApi.getRevisionCarryPreview.mockResolvedValue(NO_CARRY);
   mockEngineering = false;
   mockActive = true;
   mockedApi.getPart.mockResolvedValue(part);

@@ -44,7 +44,13 @@ from app.schemas.part_renumber import (
     RenumberDiagnosticSchema,
     SheetSpecDeltaSchema,
 )
-from app.schemas.part_revision import PartCustomerLinkCandidate, PartRevisionBumpRequest, PartRevisionResponse
+from app.schemas.part_revision import (
+    PartCustomerLinkCandidate,
+    PartRevisionBumpRequest,
+    PartRevisionBumpResponse,
+    PartRevisionCarryPreviewResponse,
+    PartRevisionResponse,
+)
 from app.schemas.part_where_used import PartWhereUsedResponse, PartWhereUsedRow
 from app.services import bom_revision_service, part_same_as_service
 from app.services.audit_service import AuditService
@@ -69,6 +75,7 @@ from app.services.part_revision_service import (
     hard_delete_history_refusal,
     list_part_revisions,
     lock_live_part_or_404,
+    revision_carry_preview,
 )
 
 router = APIRouter()
@@ -1014,7 +1021,32 @@ def get_part_backflush_readiness(
     )
 
 
-@router.post("/{part_id}/revision", response_model=PartResponse)
+@router.get("/{part_id}/revision-carry-preview", response_model=PartRevisionCarryPreviewResponse)
+def get_revision_carry_preview(
+    part_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Which open engineering changes the NEXT revision change of this part would send back for re-confirmation.
+    Pure read. ``token_would_be_refused`` true means that revision change would answer 403 for you (an
+    API token): ask a person to make it.
+
+    Every revision change (``POST /parts/{part_id}/revision``, a new customer revision, a unit change
+    log component bump) moves the part's open all-units engineering changes -- ``status = recorded``,
+    whatever revision they were recorded at -- to ``needs_reconfirmation``; their floor "changed --
+    verify" badges come off until engineering answers each one. This returns that set (``entry_ids``,
+    ``count``, display ``labels``) using the exact query the change runs, so ask it before the change.
+
+    ``token_would_be_refused`` is true when you are an API token and ``count`` is above zero: the
+    revision change would then answer **403** (only a person may send those changes back); ask a
+    person to make it. **Pure read** -- writes nothing. **404**: no such live part in your company.
+    A snapshot, not a promise: the change re-selects under its own locks.
+    """
+    return revision_carry_preview(db, company_id, part_id, current_user)
+
+
+@router.post("/{part_id}/revision", response_model=PartRevisionBumpResponse)
 def create_new_revision(
     part_id: int,
     payload: Optional[PartRevisionBumpRequest] = Body(None),
@@ -1034,6 +1066,9 @@ def create_new_revision(
     audit: AuditService = Depends(get_audit_service),
 ):
     """Move a part to a new revision, with a required reason (AS9100D revision control).
+    It also sends every open all-units engineering change on the part back to
+    ``needs_reconfirmation``; ``GET /parts/{part_id}/revision-carry-preview`` lists them first.
+    An API token is refused 403 when there is anything to carry: ask a person to make the change.
 
     **Required roles**: Admin or Manager. This is the ONLY way to change a part's revision:
     ``PUT /parts/{part_id}`` and ``PUT /materials/{material_id}`` refuse a changed revision 409.
@@ -1052,9 +1087,18 @@ def create_new_revision(
 
     The first change of a part with no recorded history also records its current revision as a
     baseline row. Every change appends an immutable row to ``GET /parts/{part_id}/revisions`` and
-    a required audit row; if the audit row cannot be saved nothing changes (503).
+    a required audit row; if an audit row cannot be saved nothing changes (503).
 
-    **Returns**: the updated part.
+    **Open changes go back for re-confirmation.** The change moves every open all-units engineering
+    change on the part (``status = recorded``) to ``needs_reconfirmation``, one event and one audit
+    row each, and takes their floor "changed -- verify" badges off until engineering answers each one
+    (``POST /part-change-log/{entry_id}/reconfirm``). ``GET /parts/{part_id}/revision-carry-preview``
+    lists them first. An **API token** may change the revision only when there is nothing to carry:
+    otherwise **403** and nothing is written -- ask a person to make the change.
+
+    **409** also when the part or one of its changes was changed by another request at the same time.
+
+    **Returns**: the updated part, plus ``carried_forward_entry_ids`` (the changes sent back).
     """
     if payload is not None:
         if new_revision is not None and new_revision.strip().upper() != payload.new_revision.strip().upper():
@@ -1073,7 +1117,7 @@ def create_new_revision(
     part = lock_live_part_or_404(db, company_id, part_id)
     try:
         with required_audit(db, REVISION_REQUIRED_AUDIT_DETAIL):
-            bump_part_revision(
+            bump = bump_part_revision(
                 db,
                 part,
                 target,
@@ -1084,7 +1128,20 @@ def create_new_revision(
                 source_document_id=source_document_id,
                 eco_id=eco_id,
             )
+            carried_ids = [entry.id for entry, _ in bump.carried]
             db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except StaleDataError as exc:
+        # The carry flushes version-locked part_change_entries rows (PR 11): one edited by another
+        # request between the select and the flush. Nothing was saved.
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="An engineering change on this part was changed by another request at the same time; nothing "
+            "was saved. Reload and retry.",
+        ) from exc
     except IntegrityError as exc:
         # The row lock serializes bumps on Postgres; where it is not honored (SQLite) two
         # concurrent bumps meet at uq_part_revisions_company_part_revision instead. Nothing
@@ -1098,7 +1155,7 @@ def create_new_revision(
             "Reload and retry.",
         ) from exc
     db.refresh(part)
-    return part
+    return PartRevisionBumpResponse.model_validate(part).model_copy(update={"carried_forward_entry_ids": carried_ids})
 
 
 # Owner decision 5 (2026-12-11): a new customer revision copies the BOM, so it takes the BOM-create
@@ -1127,8 +1184,9 @@ def create_customer_revision(
       **draft and inactive** -- the part keeps building from the old BOM until
       ``POST /bom/{bom_id}/activate`` makes the new one active (after it is released). Files
       attached to BOM lines belong to the component parts and follow by reference;
-    * every open all-units engineering change recorded at the old revision moves to
-      ``needs_reconfirmation`` (one event each) for ``POST /part-change-log/{entry_id}/reconfirm``.
+    * every open all-units engineering change on the part moves to ``needs_reconfirmation`` (one
+      event each) for ``POST /part-change-log/{entry_id}/reconfirm`` -- the revision door does this
+      on every revision change, so ``GET /parts/{part_id}/revision-carry-preview`` lists them first.
       This-unit-only changes do not carry forward.
 
     **409**: no active BOM to copy, a BOM (deleted ones count) already at that label, or any

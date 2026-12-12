@@ -1627,11 +1627,12 @@ def record_bom_change(
        flag or the line's ``sourcing`` (422) -- or
        when its revision is not ``expected_current_revision`` (409) or when another assembly using
        it was not confirmed (409); then the bump is written and flushed, citing the entry's
-       document and ECO;
+       document and ECO -- which also sends the COMPONENT's open all-units engineering changes back
+       for re-confirmation (PR 11; the component's entries are locked after the component);
     6. the entry and its ``recorded`` event are written and flushed, snapshotting the component's
        revision (the new one, after a bump) and the bump row;
-    7. the REQUIRED audit rows last -- the bump's, then the entry's -- so the global audit-chain lock
-       is never held while a row lock is awaited.
+    7. the REQUIRED audit rows last -- the bump's and its carried rows, then the entry's -- so the
+       global audit-chain lock is never held while a row lock is awaited.
     """
     assert_person_writer(user)
     assert_not_badge_only(user)
@@ -1686,6 +1687,8 @@ def record_bom_change(
                 ),
             )
         _assert_where_used_confirmed(db, company_id, component, unit.id, payload.bump.confirm_used_on_part_ids)
+        # The writer also carries the COMPONENT's own open all-units changes forward (PR 11); the new
+        # entry below is on the unit and is inserted after, so it is never carried.
         bump = apply_part_revision_bump(
             db,
             component,
@@ -1693,6 +1696,7 @@ def record_bom_change(
             reason,
             user,
             company_id=company_id,
+            carry_source="bom_change",
             source_document_id=prepared.values.get("document_id"),
             eco_id=prepared.values.get("eco_id"),
         )
@@ -2078,49 +2082,77 @@ def _retire(
     return entry
 
 
-# --------------------------------------------------------------------------- new customer revision (PR 7b)
+# --------------------------------------------------------------------------- carry forward on a revision bump (PR 7b, PR 11)
 
 # RECONFIRM_DECISION_STILL_NEEDED lives in ``part_change_lineage`` (the re-confirmation chain reads it).
 RECONFIRM_DECISION_OBSOLETE = "obsolete"
 RECONFIRM_SAME_REVISION_DETAIL = (
     "This part is still at the revision the change was recorded against, so there is nothing to re-confirm it "
-    "against. Start the new customer revision first."
+    "against. Move the part to a new revision first."
 )
 
 
-def carry_forward_for_new_revision(
-    db: Session, part: Part, *, old_revision: str, new_revision: str, reason: str, user: Any, company_id: int
-) -> List[Tuple[PartChangeEntry, PartChangeEvent]]:
-    """Send the part's open all-units engineering changes at ``old_revision`` back for re-confirmation.
+def carry_forward_candidates(db: Session, part: Part, *, company_id: int, lock: bool) -> List[PartChangeEntry]:
+    """The part's open all-units engineering changes a revision bump sends back for re-confirmation.
 
-    Called by ``bom_revision_service.create_customer_revision`` inside its transaction, AFTER the
-    part is row-locked and BEFORE any audit row (the audit-chain lock is global and taken last). An
-    entry moves when it is an ``engineering_change``, ``scope = all_units``, ``status = recorded``
-    and its ``part_revision`` snapshot is ``old_revision`` -- compared trimmed and case-folded (the
-    ``_bom_at_label`` rule), so a workbook-imported ``" 0 "`` is the same revision as ``0``. Only the
-    revision being left (PR 7 brief): an entry still ``recorded`` at an OLDER label -- possible after
-    a plain ``POST /parts/{id}/revision`` bump, which carries nothing forward -- stays where it is;
-    that gap is a known limit flagged for an owner decision, not decided here. Verified, withdrawn
-    and superseded entries are closed records and stay as they are; ``this_unit_only`` changes stay with the unit
-    they were made on (owner decision 4, 2026-12-11); floor suggestions are open questions, not
-    decisions, and are not on the checklist. Each moved entry gets one ``status_changed`` event.
-    Writes and flushes; NO audit row -- the caller writes one per entry with
-    :func:`log_carried_forward`. Returns the moved entries with their events, in id order.
+    THE carry selector (unit change log PR 11), shared by the bump (``lock=True``, inside
+    ``part_revision_service.apply_part_revision_bump``) and the pure-read preview
+    ``GET /parts/{id}/revision-carry-preview`` (``lock=False``), so the count a dialog shows before
+    the click is the set the bump moves. Active company only; ``part_id == part.id``,
+    ``kind = engineering_change``, ``scope = all_units``, ``status = recorded``; id order.
+
+    No revision-label predicate (owner Q6 default, 2026-12-11): every entry is written at the label
+    its part carried at the time (``_prepare_entry``, the workbook import, ``reconfirm`` and a same-as
+    copy all snapshot it), so at bump time each ``recorded`` entry was recorded against the drawing
+    being left or an earlier one. That heals an entry left ``recorded`` by a bump made before PR 11,
+    and an entry recorded at a pre-history label the bump re-uses. ``this_unit_only`` changes stay
+    with their unit (owner decision 4); verified, withdrawn and superseded entries are closed; an
+    entry already ``needs_reconfirmation`` is not selected again (owner Q5); floor suggestions are not
+    decisions.
+
+    ``lock=True`` row-locks the entries (ascending id) and refreshes them; the caller has already
+    locked the part, so the order is part, then entries -- the order ``reconfirm`` takes them.
     """
-    entries = (
+    query = (
         tenant_query(db, PartChangeEntry, company_id)
         .filter(
             PartChangeEntry.part_id == part.id,
             PartChangeEntry.kind == KIND_ENGINEERING_CHANGE,
             PartChangeEntry.scope == SCOPE_ALL_UNITS,
             PartChangeEntry.status == STATUS_RECORDED,
-            func.upper(func.trim(PartChangeEntry.part_revision)) == old_revision.strip().upper(),
         )
         .order_by(PartChangeEntry.id)
-        .with_for_update()
-        .populate_existing()
-        .all()
     )
+    if lock:
+        query = query.with_for_update().populate_existing()
+    return query.all()
+
+
+def carry_forward_for_new_revision(
+    db: Session,
+    part: Part,
+    entries: Sequence[PartChangeEntry],
+    *,
+    previous_revision: str,
+    new_revision: str,
+    reason: str,
+    source: str,
+    part_revision_id: int,
+    user: Any,
+    company_id: int,
+) -> List[Tuple[PartChangeEntry, PartChangeEvent]]:
+    """Move ``entries`` -- the rows :func:`carry_forward_candidates` just selected and LOCKED -- to
+    ``needs_reconfirmation``, one ``status_changed`` event each.
+
+    Called only from ``part_revision_service.apply_part_revision_bump`` (every revision door: New
+    revision, a new customer revision, a unit change log component bump), after the bump row and
+    ``parts.revision`` are written and flushed and BEFORE any audit row (the audit-chain lock is
+    global and taken last). It does not re-select. Each event's ``changes`` names the new and previous
+    part revision, the door (``bump_source``) and the ``part_revisions`` row, which is how a replayed
+    unit change log record finds what its bump carried. Writes and flushes; NO audit row --
+    :func:`log_carried_forward` writes one per entry (``part_revision_service.log_part_revision_bump``
+    calls it). Returns the moved entries with their events, in id order.
+    """
     now = datetime.utcnow()
     moved: List[Tuple[PartChangeEntry, PartChangeEvent]] = []
     for entry in entries:
@@ -2134,8 +2166,13 @@ def carry_forward_for_new_revision(
             kind=EVENT_STATUS_CHANGED,
             from_status=STATUS_RECORDED,
             to_status=STATUS_NEEDS_RECONFIRMATION,
-            body=f"New customer revision {new_revision}: {reason}",
-            changes={"new_part_revision": new_revision},
+            body=f"Part moved to revision {new_revision}: {reason}",
+            changes={
+                "new_part_revision": new_revision,
+                "previous_part_revision": previous_revision,
+                "bump_source": source,
+                "part_revision_id": part_revision_id,
+            },
             now=now,
         )
         moved.append((entry, event))
@@ -2147,18 +2184,49 @@ def log_carried_forward(
 ) -> None:
     """One REQUIRED audit row per entry :func:`carry_forward_for_new_revision` moved."""
     for entry, event in moved:
+        changes = event.changes or {}
         _audit(
             audit,
             entry,
             event,
             action="STATUS_CHANGE",
-            description=(
-                f"Change-log entry {entry_label(entry.id)} needs re-confirmation at new customer revision {new_revision}"
-            ),
+            description=f"Change-log entry {entry_label(entry.id)} needs re-confirmation at revision {new_revision}",
             old_values={"status": STATUS_RECORDED},
             new_values={"status": STATUS_NEEDS_RECONFIRMATION},
-            extra={"new_part_revision": new_revision},
+            extra={
+                "new_part_revision": new_revision,
+                "bump_source": changes.get("bump_source"),
+                "part_revision_id": changes.get("part_revision_id"),
+            },
         )
+
+
+def carried_entry_ids_for_bump(
+    db: Session, company_id: int, part_id: int, part_revision_id: Optional[int]
+) -> List[int]:
+    """Ids of the entries on ``part_id`` that the bump which wrote ``part_revision_id`` carried forward.
+
+    Read from the record, never from a call: the carry events name their ``part_revisions`` row, so a
+    replayed ``POST /parts/{id}/change-log`` answers the same ids as the request that bumped. Tenant-scoped;
+    ``[]`` when there was no bump.
+    """
+    if part_revision_id is None:
+        return []
+    rows = (
+        tenant_query(db, PartChangeEvent, company_id)
+        .join(PartChangeEntry, PartChangeEntry.id == PartChangeEvent.entry_id)
+        .filter(
+            PartChangeEntry.company_id == company_id,
+            PartChangeEntry.part_id == part_id,
+            PartChangeEvent.kind == EVENT_STATUS_CHANGED,
+            PartChangeEvent.to_status == STATUS_NEEDS_RECONFIRMATION,
+        )
+        .with_entities(PartChangeEvent.entry_id, PartChangeEvent.changes)
+        .all()
+    )
+    return sorted(
+        {entry_id for entry_id, changes in rows if (changes or {}).get("part_revision_id") == part_revision_id}
+    )
 
 
 def normalized_find_number(value: Optional[str]) -> Optional[str]:
@@ -2305,7 +2373,8 @@ def reconfirm(
         # A retired part builds nothing new; withdrawing (obsolete) stays possible.
         raise HTTPException(status_code=404, detail=PART_NOT_FOUND)
     revision = (part.revision or "").strip()
-    if not revision or revision == entry.part_revision:
+    # Trimmed and case-folded, the carry's rule: an entry at " 0 " is at revision 0.
+    if not revision or revision.upper() == (entry.part_revision or "").strip().upper():
         raise HTTPException(status_code=409, detail=RECONFIRM_SAME_REVISION_DETAIL)
     component_part_id, document_id, eco_id, dropped = _reconfirm_links(db, entry, user, company_id=company_id)
     replacement = PartChangeEntry(

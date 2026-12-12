@@ -35,6 +35,7 @@ from app.models.user import User, UserRole
 from app.schemas.part_change import (
     EntryKind,
     PartBomChangeCreate,
+    PartBomChangeRecordResponse,
     PartChangeCarryOutcome,
     PartChangeCarryRequest,
     PartChangeCarryResult,
@@ -259,7 +260,7 @@ def list_part_change_log(
     )
 
 
-@router.post("/parts/{part_id}/change-log", response_model=PartChangeEntryDetail, status_code=201)
+@router.post("/parts/{part_id}/change-log", response_model=PartBomChangeRecordResponse, status_code=201)
 def record_part_bom_change(
     part_id: int,
     payload: PartBomChangeCreate,
@@ -282,9 +283,11 @@ def record_part_bom_change(
     document and ECO. Refused when the component's revision is no longer ``expected_current_revision``
     (409), when it is customer-supplied (422), and when another assembly also uses it and is not in
     ``confirm_used_on_part_ids`` (409 naming them). Without ``bump`` this is ``POST /part-change-log``
-    for an engineering change on that line.
+    for an engineering change on that line. A bump, like every revision change, sends the COMPONENT's
+    open all-units engineering changes back for re-confirmation (``needs_reconfirmation``); their ids
+    are in ``component_carried_forward_entry_ids`` (the same ids on a ``request_key`` replay).
 
-    Everything commits together: if either required audit row cannot be saved, nothing is (503).
+    Everything commits together: if any required audit row cannot be saved, nothing is (503).
     ``request_key`` makes a retry safe (the same person gets the same entry back with 200, nothing
     written twice). Not available to API tokens (403) or a badge-only kiosk session (403), and not an
     MCP tool.
@@ -300,7 +303,14 @@ def record_part_bom_change(
     )
     if not created:
         response.status_code = 200
-    return service.entry_detail(db, company_id, current_user, entry.id)
+    detail = service.entry_detail(db, company_id, current_user, entry.id)
+    # Read from the record, not from the call: a replay re-carries nothing but answers the same ids.
+    carried = (
+        service.carried_entry_ids_for_bump(db, company_id, entry.component_part_id, entry.component_part_revision_id)
+        if entry.component_part_id is not None
+        else []
+    )
+    return PartBomChangeRecordResponse(**detail.model_dump(), component_carried_forward_entry_ids=carried)
 
 
 @router.get(BASE, response_model=PartChangeEntryList)
@@ -692,7 +702,11 @@ def reconfirm_change_log_entry(
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
-    """Answer an engineering change carried forward to a new customer revision (``needs_reconfirmation``).
+    """Answer an engineering change a revision change sent back for re-confirmation (``needs_reconfirmation``).
+
+    Any revision change of the part carries its open all-units changes forward: New revision, a new
+    customer revision, or a unit change log component bump. Refused **409** while the part is still at
+    the revision the change was recorded against (compared trimmed and case-folded).
 
     Admin / Manager or the Engineering grant; never an API token or a badge-only session (403). A
     reason is required. ``decision``:

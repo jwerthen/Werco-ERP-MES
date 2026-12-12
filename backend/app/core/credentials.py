@@ -220,6 +220,20 @@ API_TOKEN_BOM_REVISION = (
     "builds from is a person's judgment: an API token cannot do it. Sign in to the app."
 )
 
+# A part revision bump sends the part's open all-units engineering changes back for re-confirmation
+# (unit change log PR 11): it changes the status of records people wrote and takes their floor
+# "changed -- verify" badges off in-flight jobs. Owner decision Q2 (B), 2026-12-11: a full API token
+# may still change a part's revision (``POST /parts/{part_id}/revision``, the MCP tool
+# ``create_new_revision``; owner decision 2026-12-10) when the part has nothing to carry, but a bump
+# that WOULD carry is refused 403 with this text before anything is written. The check lives in the
+# one revision writer (``part_revision_service.apply_part_revision_bump``), so every door inherits it;
+# ``GET /parts/{part_id}/revision-carry-preview`` answers ``token_would_be_refused`` first.
+API_TOKEN_REVISION_CARRY = (
+    "This part has open all-units engineering changes that a new revision would send back for re-confirmation. "
+    "That is a person's judgment: an API token cannot do it. Ask a person to make the revision change signed in "
+    "to the app (GET /parts/{part_id}/revision-carry-preview lists the changes first)."
+)
+
 # Same-as groups (unit change log PR 10a, migration 145): linking two parts as the identical
 # physical item, or unlinking one, is a person's assertion with their reason (owner decision Q1,
 # 2026-12-11). ``POST /parts/{part_id}/same-as`` and ``POST /parts/{part_id}/same-as/unlink`` refuse

@@ -102,6 +102,8 @@ import {
   FloorPinPolicyResponse,
   Part,
   PartRevisionBumpRequest,
+  PartRevisionBumpResult,
+  PartRevisionCarryPreview,
   PartRevisionHistoryEntry,
   PartRenumberImpact,
   PartRenumberResult,
@@ -1189,8 +1191,18 @@ class ApiService {
    * history row and a required audit row; a same-value or already-used label is 409, a
    * missing reason 422. `PUT /parts/{id}` refuses a changed revision (409).
    */
-  async bumpPartRevision(id: number, data: PartRevisionBumpRequest): Promise<Part> {
-    const response = await this.api.post<Part>(`/parts/${id}/revision`, data);
+  async bumpPartRevision(id: number, data: PartRevisionBumpRequest): Promise<PartRevisionBumpResult> {
+    const response = await this.api.post<PartRevisionBumpResult>(`/parts/${id}/revision`, data);
+    return response.data;
+  }
+
+  /**
+   * What the part's NEXT revision change would send back to `needs_reconfirmation`
+   * (`GET /parts/{id}/revision-carry-preview`, PR 11). Pure read; the same server query every bump
+   * door runs. A plain GET, not `fetchWithETag`: the dialogs read it on open and want it fresh.
+   */
+  async getRevisionCarryPreview(id: number): Promise<PartRevisionCarryPreview> {
+    const response = await this.api.get<PartRevisionCarryPreview>(`/parts/${id}/revision-carry-preview`);
     return response.data;
   }
 
@@ -1251,7 +1263,7 @@ class ApiService {
   async recordPartChangeFromBom(
     partId: number,
     payload: import('../types/partChange').PartChangeFromBomPayload
-  ): Promise<import('../types/partChange').PartChangeEntryDetail> {
+  ): Promise<import('../types/partChange').PartBomChangeRecordResponse> {
     return (await this.api.post(`/parts/${partId}/change-log`, payload)).data;
   }
 

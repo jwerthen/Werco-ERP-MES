@@ -18,6 +18,7 @@ import { comboBoxOptions, openComboBox, selectComboBoxOption } from '../../../te
 import type { Part } from '../../../types';
 import type { BOMItem, PartEcoSummary, PartWhereUsedRow } from '../../../types/engineering';
 import type { DocumentUploadResult } from '../../../types/documentAccess';
+import type { PartBomChangeRecordResponse } from '../../../types/partChange';
 
 jest.mock('../../../services/api', () => ({
   __esModule: true,
@@ -26,6 +27,7 @@ jest.mock('../../../services/api', () => ({
     recordPartChangeFromBom: jest.fn(),
     getWorkOrders: jest.fn(),
     getPart: jest.fn(),
+    getRevisionCarryPreview: jest.fn(),
     getPartWhereUsed: jest.fn(),
     getECOs: jest.fn(),
     getDocuments: jest.fn(),
@@ -40,6 +42,17 @@ jest.mock('../../../utils/centralTime', () => ({
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
+
+/** PR 11: nothing would carry -- the disclosure renders nothing. */
+const NO_CARRY = {
+  part_id: 0,
+  part_number: '',
+  revision: null,
+  entry_ids: [],
+  count: 0,
+  labels: [],
+  token_would_be_refused: false,
+};
 const unit = { id: 1, part_number: 'TU-1000-A', revision: '0' };
 const KEY = '33333333-3333-4333-8333-333333333333';
 
@@ -167,6 +180,7 @@ const waitForLoaded = async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockApi.getRevisionCarryPreview.mockResolvedValue(NO_CARRY);
   jest.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => KEY);
   mockApi.getWorkOrders.mockResolvedValue([]);
   mockApi.getPart.mockResolvedValue(makeComponent());
@@ -498,6 +512,118 @@ describe('RecordChangeDialog — from a BOM row', () => {
     fireEvent.click(within(mainDialog()).getByRole('button', { name: 'Cancel' }));
     expect(confirm).toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('RecordChangeDialog — from a BOM row: PR 11 carry disclosure', () => {
+  const COMPONENT_CARRY = {
+    part_id: 129,
+    part_number: 'TU-1000-A-29-2',
+    revision: '0',
+    entry_ids: [61, 62],
+    count: 2,
+    labels: ['CL-0061', 'CL-0062'],
+    token_would_be_refused: false,
+  };
+  const tickBump = () => {
+    fireEvent.click(within(mainDialog()).getByRole('checkbox', { name: /also move TU-1000-A-29-2/i }));
+    fireEvent.change(within(mainDialog()).getByRole('textbox', { name: /^revision reason/i }), {
+      target: { value: 'Slot widened' },
+    });
+  };
+
+  it("reads the COMPONENT's preview only once a bump is ticked, and shows its count", async () => {
+    mockApi.getRevisionCarryPreview.mockResolvedValue(COMPONENT_CARRY);
+    renderDialog();
+    await waitForLoaded();
+    fillChange();
+    expect(mockApi.getRevisionCarryPreview).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('revision-carry-disclosure')).not.toBeInTheDocument();
+
+    tickBump();
+    const line = await within(mainDialog()).findByTestId('revision-carry-disclosure');
+    expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledWith(129);
+    expect(line).toHaveTextContent(
+      '2 open engineering changes for all units on TU-1000-A-29-2 (CL-0061, CL-0062) will move to ' +
+        '\u201cneeds re-confirmation\u201d at Rev 1.'
+    );
+    expect(line).toHaveTextContent('lose their \u201cchanged — verify\u201d badge');
+
+    // Unticking the bump takes the line away again.
+    fireEvent.click(within(mainDialog()).getByRole('checkbox', { name: /also move TU-1000-A-29-2/i }));
+    expect(screen.queryByTestId('revision-carry-disclosure')).not.toBeInTheDocument();
+  });
+
+  it('shows nothing when the component has nothing to carry', async () => {
+    renderDialog();
+    await waitForLoaded();
+    fillChange();
+    tickBump();
+    await waitFor(() => expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledWith(129));
+    await waitFor(() => expect(screen.queryByTestId('revision-carry-loading')).not.toBeInTheDocument());
+    expect(screen.queryByTestId('revision-carry-disclosure')).not.toBeInTheDocument();
+  });
+
+  it('a WARNING toast with the carried count when the server reports component_carried_forward_entry_ids', async () => {
+    mockApi.getRevisionCarryPreview.mockResolvedValue(COMPONENT_CARRY);
+    const saved: PartBomChangeRecordResponse = {
+      ...makeEntry({
+        label: 'CL-0070',
+        component_part_id: 129,
+        component_part_number: 'TU-1000-A-29-2',
+        component_revision: '1',
+        component_part_revision_id: 78,
+      }),
+      component_carried_forward_entry_ids: [61, 62],
+    };
+    mockApi.recordPartChangeFromBom.mockResolvedValue(saved);
+    const { onSaved } = renderDialog();
+    await waitForLoaded();
+    fillChange();
+    tickBump();
+    fireEvent.click(submitButton());
+    const toast = await screen.findByText(
+      'CL-0070 recorded · TU-1000-A-29-2 now Rev 1. 2 open TU-1000-A-29-2 changes need re-confirmation: ' +
+        'answer them under Re-confirm changes on the Change Log tab.'
+    );
+    expect(toast.closest('[role="alert"]')).toHaveClass('bg-amber-600');
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
+  });
+
+  it('a success toast when the response carries an empty list (a bump that moved nothing)', async () => {
+    mockApi.recordPartChangeFromBom.mockResolvedValue({
+      ...makeEntry({
+        label: 'CL-0071',
+        component_part_id: 129,
+        component_part_number: 'TU-1000-A-29-2',
+        component_revision: '1',
+        component_part_revision_id: 79,
+      }),
+      component_carried_forward_entry_ids: [],
+    });
+    renderDialog();
+    await waitForLoaded();
+    fillChange();
+    tickBump();
+    fireEvent.click(submitButton());
+    const toast = await screen.findByText('CL-0071 recorded · TU-1000-A-29-2 now Rev 1');
+    expect(toast.closest('[role="status"]')).toHaveClass('bg-green-600');
+  });
+
+  it('re-reads the preview after a 409', async () => {
+    mockApi.getRevisionCarryPreview.mockResolvedValue(COMPONENT_CARRY);
+    mockApi.recordPartChangeFromBom.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: 'TU-1000-A-29-2 moved to Rev 1 since you opened this.' } },
+    });
+    renderDialog();
+    await waitForLoaded();
+    fillChange();
+    tickBump();
+    await within(mainDialog()).findByTestId('revision-carry-disclosure');
+    expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledTimes(1);
+    fireEvent.click(submitButton());
+    expect(await screen.findByText(/moved to Rev 1 since you opened this/)).toBeInTheDocument();
+    await waitFor(() => expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledTimes(2));
   });
 });
 

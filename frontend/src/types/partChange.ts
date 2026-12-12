@@ -203,6 +203,16 @@ export interface PartChangeEntryDetail extends PartChangeEntry {
   carried_from_writer_ids?: number[];
 }
 
+/**
+ * `POST /parts/{part_id}/change-log` only (PR 11): the entry's detail plus the COMPONENT's open
+ * all-units engineering changes its bump sent back for re-confirmation. Read from the record by the
+ * server, so a request-key replay answers the same ids; empty without a bump. Optional so an API
+ * that predates PR 11 reads as "nothing carried".
+ */
+export interface PartBomChangeRecordResponse extends PartChangeEntryDetail {
+  component_carried_forward_entry_ids?: number[];
+}
+
 export interface PartChangeListResponse {
   items: PartChangeEntry[];
   total: number;

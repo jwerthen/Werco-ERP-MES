@@ -26,6 +26,7 @@ jest.mock('../../../services/api', () => ({
     getPartBOMs: jest.fn(),
     getWorkOrders: jest.fn(),
     getPart: jest.fn(),
+    getRevisionCarryPreview: jest.fn(),
     getPartWhereUsed: jest.fn(),
     getECOs: jest.fn(),
     getDocuments: jest.fn(),
@@ -39,6 +40,17 @@ jest.mock('../../../utils/centralTime', () => ({
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
+
+/** PR 11: nothing would carry -- the disclosure renders nothing. */
+const NO_CARRY = {
+  part_id: 0,
+  part_number: '',
+  revision: null,
+  entry_ids: [],
+  count: 0,
+  labels: [],
+  token_would_be_refused: false,
+};
 const unit = { id: 1, part_number: 'ZZ-100-TEST-A', revision: 'A' };
 const KEY = '44444444-4444-4444-8444-444444444444';
 
@@ -155,6 +167,7 @@ const loadAndFill = async ({ bump = true }: { bump?: boolean } = {}) => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockApi.getRevisionCarryPreview.mockResolvedValue(NO_CARRY);
   jest.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => KEY);
   mockApi.getWorkOrders.mockResolvedValue([]);
   mockApi.getPart.mockResolvedValue(component);

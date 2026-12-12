@@ -757,20 +757,27 @@ def _change_entry(db: Session, part: Part, author: User, revision: str, **fields
 
 class TestNoCarryForward:
     def test_open_all_units_changes_stay_recorded_whatever_their_revision(self, client, db_session, people, tree):
-        """The 7b customer revision would send the rev-0 entry back for re-confirmation; the copy is not a
-        revision event and moves nothing -- not the entry at the revision being left, not the current one."""
+        """The copy is not a revision event and moves nothing. Since PR 11 the plain bump that precedes it
+        DOES carry the rev-0 entry (every revision door carries); the copy then leaves both entries -- the
+        carried one and the one recorded at the current revision -- exactly as they were."""
         sub = tree["sub"]
         at_old = _change_entry(db_session, sub, people["admin"], "0")
         _bump(client, people, sub)
+        db_session.expire_all()
+        assert db_session.get(PartChangeEntry, at_old.id).status == "needs_reconfirmation"  # the bump (PR 11)
         at_new = _change_entry(db_session, sub, people["admin"], " 1 ")
         events_before = db_session.query(PartChangeEvent).count()
+        audits_before = db_session.query(AuditLog).filter(AuditLog.resource_type == "part_change_entry").count()
 
         assert _copy(client, _h(people, "admin"), sub.id).status_code == 201
 
         db_session.expire_all()
-        assert [db_session.get(PartChangeEntry, e.id).status for e in (at_old, at_new)] == ["recorded", "recorded"]
+        assert [db_session.get(PartChangeEntry, e.id).status for e in (at_old, at_new)] == [
+            "needs_reconfirmation",
+            "recorded",
+        ]
         assert db_session.query(PartChangeEvent).count() == events_before
-        assert db_session.query(AuditLog).filter(AuditLog.resource_type == "part_change_entry").count() == 0
+        assert db_session.query(AuditLog).filter(AuditLog.resource_type == "part_change_entry").count() == audits_before
 
         # Control: the fixture is one the 7b door DOES carry forward, so the assertions above are not vacuous.
         moved = client.post(

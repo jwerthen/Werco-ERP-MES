@@ -22,9 +22,11 @@ not enough):
    is copied except identity and timestamps (:data:`NOT_COPIED_LINE_COLUMNS`). Files attached to
    the BOM's lines (PR 3d) are documents on the COMPONENT part, not rows of the BOM, so they follow
    the copy by reference with nothing to copy;
-4. carries forward every open all-units engineering change recorded at the old revision to
-   ``needs_reconfirmation``, one event each (``part_change_service.carry_forward_for_new_revision``;
-   this-unit-only changes stay behind, owner decision 4).
+4. the revision door itself (unit change log PR 11) carries forward every open all-units
+   engineering change on the part to ``needs_reconfirmation``, one event each
+   (``part_change_service.carry_forward_for_new_revision``; this-unit-only changes stay behind,
+   owner decision 4). This door no longer carries on its own: every bump does. Audit order: the
+   bump row, the carried STATUS_CHANGE rows, then the BOM CREATE row.
 
 ``copy_bom_to_current_revision`` (``POST /parts/{part_id}/bom-revision-copy``, unit change log
 PR 9; the same roles and person-only gate as a customer revision): a part already moved to a new
@@ -76,9 +78,7 @@ from app.services.completion_inventory_service import (
 from app.services.part_change_service import (
     BADGE_ONLY_DETAIL,
     INSUFFICIENT,
-    carry_forward_for_new_revision,
     is_badge_only_session,
-    log_carried_forward,
 )
 from app.services.part_revision_service import (
     REVISION_LABEL_PATTERN,
@@ -192,8 +192,8 @@ def create_customer_revision(
     company_id: int,
     audit: AuditService,
 ) -> CustomerRevisionResponse:
-    """Bump the part to the customer's new revision, copy its active BOM to a DRAFT inactive BOM at that
-    label, and send its open all-units engineering changes back for re-confirmation. See the module docstring.
+    """Bump the part to the customer's new revision (which sends its open all-units engineering changes back
+    for re-confirmation) and copy its active BOM to a DRAFT inactive BOM at that label. See the module docstring.
     """
     assert_bom_revision_person(user)
     label = normalize_revision_label(payload.new_revision)
@@ -215,9 +215,8 @@ def create_customer_revision(
             detail=f"Part {part.part_number} already has a BOM at revision {label} (a deleted one counts: restore it).",
         )
 
-    old_revision = (part.revision or "").strip()
-
-    # 1. The revision door: validation, history rows, parts.revision. Flushed, not yet audited.
+    # 1. The revision door: validation, history rows, parts.revision and the carry-forward of the
+    #    part's open all-units engineering changes (PR 11: the one seam). Flushed, not yet audited.
     bump = apply_part_revision_bump(
         db,
         part,
@@ -225,25 +224,17 @@ def create_customer_revision(
         reason,
         user,
         company_id=company_id,
+        carry_source="customer_revision",
         source_document_id=payload.source_document_id,
         eco_id=payload.eco_id,
     )
+    carried_ids = [entry.id for entry, _ in bump.carried]
 
     # 2. The copy: a DRAFT, INACTIVE header at the new label and every line.
     new_bom, line_count = copy_bom_to_label(db, source, label, user, company_id=company_id)
 
-    # 3. Carry-forward: open all-units engineering changes at the old revision.
-    moved = carry_forward_for_new_revision(
-        db,
-        part,
-        old_revision=old_revision,
-        new_revision=label,
-        reason=reason,
-        user=user,
-        company_id=company_id,
-    )
-
-    # 4. Required audit rows, LAST: every row above is flushed before the global chain lock is taken.
+    # 3. Required audit rows, LAST: every row above is flushed before the global chain lock is taken.
+    #    The bump row and the carried STATUS_CHANGE rows (log_part_revision_bump), then the BOM CREATE row.
     log_part_revision_bump(
         audit,
         part,
@@ -267,12 +258,11 @@ def create_customer_revision(
             "source_bom_revision": source.revision,
             "part_revision_id": bump.row.id,
             "line_count": line_count,
-            "carried_forward_entry_ids": [entry.id for entry, _ in moved],
+            "carried_forward_entry_ids": carried_ids,
             "reason": reason,
         },
         company_id=company_id,
     )
-    log_carried_forward(audit, moved, new_revision=label)
 
     db.flush()
     return CustomerRevisionResponse(
@@ -286,7 +276,7 @@ def create_customer_revision(
         source_bom_revision=source.revision,
         new_bom_id=new_bom.id,
         copied_line_count=line_count,
-        carried_forward_entry_ids=[entry.id for entry, _ in moved],
+        carried_forward_entry_ids=carried_ids,
     )
 
 

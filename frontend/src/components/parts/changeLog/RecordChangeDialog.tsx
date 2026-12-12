@@ -34,13 +34,19 @@ import api from '../../../services/api';
 import type { Part } from '../../../types';
 import type { BOMItem } from '../../../types/engineering';
 import type { BomItemChangeState } from './BomItemChangeSection';
-import type { PartChangeEntryDetail, PartChangeKind, PartChangeScope } from '../../../types/partChange';
+import type {
+  PartBomChangeRecordResponse,
+  PartChangeEntryDetail,
+  PartChangeKind,
+  PartChangeScope,
+} from '../../../types/partChange';
 import { toDisplayString } from '../../../utils/apiError';
 import { getCentralTodayISODate } from '../../../utils/centralTime';
 import { sameRevisionLabel } from '../../../utils/revisionLabel';
 import { useUnsavedChanges } from '../../../hooks/useUnsavedChanges';
 import { WorkOrderForPartPicker } from '../../workorders/WorkOrderForPartPicker';
 import { BomItemChangeFields, BomItemHeader, BomItemUploadModal, useBomItemChange } from './BomItemChangeSection';
+import { carriedChangesNote } from '../RevisionCarryDisclosure';
 
 interface RecordChangeDialogProps {
   open: boolean;
@@ -253,7 +259,21 @@ export function RecordChangeDialog({
       const savedBump =
         fromBom && saved.component_part_revision_id && saved.component_revision ? saved.component_revision : null;
       const bumped = savedBump ? ` · ${saved.component_part_number ?? 'component'} now Rev ${savedBump}` : '';
-      showToast('success', isEngineering ? `${saved.label} recorded${bumped}` : `${saved.label} sent to engineering`);
+      // PR 11: what the component bump carried, read by the server from the record (a replay
+      // answers the same ids). Any carried change makes the outcome a WARNING: the change was
+      // recorded, but it left re-confirmation work for engineering on the component.
+      const carriedIds: number[] | undefined = fromBom
+        ? (saved as PartBomChangeRecordResponse).component_carried_forward_entry_ids
+        : undefined;
+      const componentCarried = Array.isArray(carriedIds) ? carriedIds.length : 0;
+      if (isEngineering && componentCarried > 0) {
+        showToast(
+          'warning',
+          `${saved.label} recorded${bumped}. ${carriedChangesNote(componentCarried, saved.component_part_number ?? undefined)}`
+        );
+      } else {
+        showToast('success', isEngineering ? `${saved.label} recorded${bumped}` : `${saved.label} sent to engineering`);
+      }
       // The change is saved: the copy is its own request and its own outcome (never a rollback).
       if (bomCopy && savedBump && saved.component_part_id === bomCopy.componentPartId) {
         await copyBumpedSubAssemblyBom({ ...bomCopy, label: savedBump.trim().toUpperCase() }, showToast);

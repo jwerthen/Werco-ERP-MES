@@ -14,10 +14,21 @@ import { Part } from '../../types';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
-  default: { bumpPartRevision: jest.fn(), getPartRevisions: jest.fn() },
+  default: { bumpPartRevision: jest.fn(), getPartRevisions: jest.fn(), getRevisionCarryPreview: jest.fn() },
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
+
+/** PR 11: nothing would carry -- the disclosure renders nothing. */
+const NO_CARRY = {
+  part_id: 0,
+  part_number: '',
+  revision: null,
+  entry_ids: [],
+  count: 0,
+  labels: [],
+  token_would_be_refused: false,
+};
 
 const part: Part = {
   id: 9,
@@ -54,6 +65,7 @@ const submit = () => fireEvent.click(screen.getByRole('button', { name: /record 
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockApi.getRevisionCarryPreview.mockResolvedValue(NO_CARRY);
   mockApi.getPartRevisions.mockResolvedValue([
     {
       id: 2,
@@ -115,6 +127,77 @@ describe('PartRevisionDialog', () => {
     expect(onRevised).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect((screen.getByRole('textbox', { name: /^new revision/i }) as HTMLInputElement).value).toBe('A');
+  });
+
+  it('PR 11: shows no carry line when the preview says nothing would move', async () => {
+    renderDialog();
+    await screen.findByText('Customer ECN 12');
+    await waitFor(() => expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledWith(9));
+    await waitFor(() => expect(screen.queryByTestId('revision-carry-loading')).not.toBeInTheDocument());
+    expect(screen.queryByTestId('revision-carry-disclosure')).not.toBeInTheDocument();
+  });
+
+  it('PR 11: discloses the preview count and the badge loss before the click', async () => {
+    mockApi.getRevisionCarryPreview.mockResolvedValue({
+      part_id: 9,
+      part_number: 'UNIT-100-A',
+      revision: 'B',
+      entry_ids: [41],
+      count: 1,
+      labels: ['CL-0041'],
+      token_would_be_refused: false,
+    });
+    renderDialog();
+    fill('c', 'Drawing change');
+    const line = await screen.findByTestId('revision-carry-disclosure');
+    expect(line).toHaveTextContent(
+      '1 open engineering change for all units on UNIT-100-A (CL-0041) will move to \u201cneeds re-confirmation\u201d at Rev C.'
+    );
+    expect(line).toHaveTextContent('Work orders already running on the old revision lose their');
+    expect(mockApi.bumpPartRevision).not.toHaveBeenCalled();
+  });
+
+  it('PR 11: lists at most five labels, then a count of the rest', async () => {
+    const ids = [1, 2, 3, 4, 5, 6, 7];
+    mockApi.getRevisionCarryPreview.mockResolvedValue({
+      part_id: 9,
+      part_number: 'UNIT-100-A',
+      revision: 'B',
+      entry_ids: ids,
+      count: 7,
+      labels: ids.map(id => `CL-000${id}`),
+      token_would_be_refused: false,
+    });
+    renderDialog();
+    expect(await screen.findByTestId('revision-carry-disclosure')).toHaveTextContent(
+      '7 open engineering changes for all units on UNIT-100-A (CL-0001, CL-0002, CL-0003, CL-0004, CL-0005 and 2 more)'
+    );
+  });
+
+  it('PR 11: a WARNING toast when the server reports carried changes', async () => {
+    mockApi.bumpPartRevision.mockResolvedValue({
+      ...part,
+      revision: 'C',
+      version: 3,
+      carried_forward_entry_ids: [41, 42],
+    });
+    const { onRevised } = renderDialog();
+    fill('C', 'Drawing change');
+    submit();
+    const toast = await screen.findByText(
+      'UNIT-100-A is now Rev C. 2 open changes need re-confirmation: answer them under Re-confirm changes on the Change Log tab.'
+    );
+    expect(toast.closest('[role="alert"]')).toHaveClass('bg-amber-600');
+    expect(onRevised).toHaveBeenCalled();
+  });
+
+  it('PR 11: a success toast when the server carried nothing (or an older API omits the key)', async () => {
+    mockApi.bumpPartRevision.mockResolvedValue({ ...part, revision: 'C', version: 3, carried_forward_entry_ids: [] });
+    renderDialog();
+    fill('C', 'Drawing change');
+    submit();
+    const toast = await screen.findByText('UNIT-100-A is now Rev C');
+    expect(toast.closest('[role="status"]')).toHaveClass('bg-green-600');
   });
 
   it('degrades to a notice when the history read fails', async () => {

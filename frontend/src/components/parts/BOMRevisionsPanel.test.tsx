@@ -20,10 +20,26 @@ import type { Part } from '../../types';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
-  default: { activateBOM: jest.fn(), createCustomerRevision: jest.fn(), copyBomToCurrentRevision: jest.fn() },
+  default: {
+    activateBOM: jest.fn(),
+    createCustomerRevision: jest.fn(),
+    copyBomToCurrentRevision: jest.fn(),
+    getRevisionCarryPreview: jest.fn(),
+  },
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
+
+/** PR 11: nothing would carry -- the disclosure renders nothing. */
+const NO_CARRY = {
+  part_id: 0,
+  part_number: '',
+  revision: null,
+  entry_ids: [],
+  count: 0,
+  labels: [],
+  token_would_be_refused: false,
+};
 
 const PART = { id: 7, part_number: 'ZZ-100-TEST-A', revision: '0' };
 
@@ -71,7 +87,10 @@ function renderPanel(props: Partial<React.ComponentProps<typeof BOMRevisionsPane
   return { onView, onCustomerRevision, onActivated, onBomCopied };
 }
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockApi.getRevisionCarryPreview.mockResolvedValue(NO_CARRY);
+});
 
 describe('BOMRevisionsPanel: the revision list', () => {
   it('lists every revision with status, the Active badge and its line count', () => {
@@ -224,11 +243,66 @@ describe('CustomerRevisionDialog: New customer revision', () => {
       new_revision: '1',
       reason: 'Customer drawing change notice',
     });
-    expect(
-      await screen.findByText(
-        'ZZ-100-TEST-A is now Rev 1. A draft BOM at Rev 1 was copied with 2 lines. 3 changes need re-confirmation.'
-      )
-    ).toBeInTheDocument();
+    // PR 11: the server carried changes, so the outcome is a WARNING (amber, role=alert), not success.
+    const toast = await screen.findByText(
+      'ZZ-100-TEST-A is now Rev 1. A draft BOM at Rev 1 was copied with 2 lines. 3 open changes need ' +
+        're-confirmation: answer them under Re-confirm changes on the Change Log tab.'
+    );
+    expect(toast.closest('[role="alert"]')).toHaveClass('bg-amber-600');
+  });
+
+  it('PR 11: a success toast, not a warning, when the server carried nothing', async () => {
+    mockApi.createCustomerRevision.mockResolvedValue({
+      part: { id: 7, part_number: 'ZZ-100-TEST-A', revision: '1' } as Part,
+      part_id: 7,
+      part_number: 'ZZ-100-TEST-A',
+      previous_revision: '0',
+      revision: '1',
+      part_revision_id: 31,
+      source_bom_id: 1,
+      source_bom_revision: '0',
+      new_bom_id: 2,
+      copied_line_count: 1,
+      carried_forward_entry_ids: [],
+    });
+    renderPanel({ boms: [REV0] });
+    open();
+    fill('1', 'Drawing change');
+    submit();
+    const toast = await screen.findByText('ZZ-100-TEST-A is now Rev 1. A draft BOM at Rev 1 was copied with 1 line.');
+    expect(toast.closest('[role="status"]')).toHaveClass('bg-green-600');
+  });
+
+  it('PR 11: shows the preview count before the click, and no longer names the old revision', async () => {
+    mockApi.getRevisionCarryPreview.mockResolvedValue({
+      part_id: 7,
+      part_number: 'ZZ-100-TEST-A',
+      revision: '0',
+      entry_ids: [11, 12],
+      count: 2,
+      labels: ['CL-0011', 'CL-0012'],
+      token_would_be_refused: false,
+    });
+    renderPanel();
+    open();
+    fill('1', 'Drawing change');
+    const line = await screen.findByTestId('revision-carry-disclosure');
+    expect(mockApi.getRevisionCarryPreview).toHaveBeenCalledWith(7);
+    expect(line).toHaveTextContent(
+      '2 open engineering changes for all units on ZZ-100-TEST-A (CL-0011, CL-0012) will move to ' +
+        '\u201cneeds re-confirmation\u201d at Rev 1.'
+    );
+    expect(line).toHaveTextContent('lose their \u201cchanged — verify\u201d badge until engineering answers each one');
+    expect(screen.getByTestId('customer-revision-effects')).not.toHaveTextContent('at Rev 0');
+  });
+
+  it('PR 11: a failed preview never blocks the revision and still says what open changes will do', async () => {
+    mockApi.getRevisionCarryPreview.mockRejectedValue(axiosError(500, 'boom'));
+    renderPanel();
+    open();
+    fill('1', 'Drawing change');
+    expect(await screen.findByTestId('revision-carry-disclosure')).toHaveTextContent('could not be checked');
+    expect(screen.getByRole('button', { name: 'Record customer revision' })).toBeEnabled();
   });
 
   it('keeps the dialog and the typed values on a refusal', async () => {
