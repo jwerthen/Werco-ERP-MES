@@ -31,7 +31,7 @@ import { Button, ConfirmDialog, ErrorState, StatusBadge, useToast } from '../ui'
 import api from '../../services/api';
 import type { BOM, BOMActivateResult, BOMRevisionCopyResult, CustomerRevisionResult } from '../../types/engineering';
 import { toDisplayString } from '../../utils/apiError';
-import { isValidPartRevisionLabel } from '../../utils/revisionLabel';
+import { isValidPartRevisionLabel, sameRevisionLabel } from '../../utils/revisionLabel';
 import { CustomerRevisionDialog } from './CustomerRevisionDialog';
 import { BOMRevisionCopyDialog } from './BOMRevisionCopyDialog';
 
@@ -52,11 +52,6 @@ interface BOMRevisionsPanelProps {
   onActivated: (result: BOMActivateResult) => void;
   /** After a successful BOM copy to the part's revision (PR 9); receives the SERVER's result. */
   onBomCopied?: (result: BOMRevisionCopyResult) => void;
-}
-
-/** Revision labels compared the way the server does: trimmed, case-folded. */
-function sameRevision(a: string | null | undefined, b: string | null | undefined): boolean {
-  return (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
 }
 
 /** Active first, then newest row first. */
@@ -87,7 +82,7 @@ export function BOMRevisionsPanel({
   const activeBom = rows.find(row => row.is_active) ?? null;
   /** The part is at a revision with no live BOM, and has an active BOM that could be copied there. */
   const needsBomAtRevision =
-    !error && boms !== null && activeBom !== null && !rows.some(row => sameRevision(row.revision, part.revision));
+    !error && boms !== null && activeBom !== null && !rows.some(row => sameRevisionLabel(row.revision, part.revision));
   const partRevisionValid = isValidPartRevisionLabel(part.revision);
   const partRevisionLabel = part.revision.trim().toUpperCase();
 
@@ -247,7 +242,7 @@ export function BOMRevisionsPanel({
           ". Work orders already created keep this part's BOM. Parent assemblies' open work orders do not " +
           "pin this part's BOM; they will use the newly active revision for this sub-assembly. " +
           'Changes still waiting for re-confirmation stay open on the Change Log tab.' +
-          (activateTarget && !sameRevision(activateTarget.revision, part.revision)
+          (activateTarget && !sameRevisionLabel(activateTarget.revision, part.revision)
             ? ` Note: the part is at Rev ${part.revision}, so it will build from a BOM at a different revision ` +
               'than the one it is recorded at.'
             : '')

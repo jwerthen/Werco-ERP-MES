@@ -37,6 +37,7 @@ import type { BomItemChangeState } from './BomItemChangeSection';
 import type { PartChangeEntryDetail, PartChangeKind, PartChangeScope } from '../../../types/partChange';
 import { toDisplayString } from '../../../utils/apiError';
 import { getCentralTodayISODate } from '../../../utils/centralTime';
+import { sameRevisionLabel } from '../../../utils/revisionLabel';
 import { useUnsavedChanges } from '../../../hooks/useUnsavedChanges';
 import { WorkOrderForPartPicker } from '../../workorders/WorkOrderForPartPicker';
 import { BomItemChangeFields, BomItemHeader, BomItemUploadModal, useBomItemChange } from './BomItemChangeSection';
@@ -71,9 +72,6 @@ interface RecordChangeDialogProps {
 type BomCopyRequest = NonNullable<BomItemChangeState['bomCopyRequest']>;
 type ShowToast = ReturnType<typeof useToast>['showToast'];
 
-const sameLabel = (a: string | null | undefined, b: string | null | undefined) =>
-  (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
-
 /**
  * The follow-up copy after a saved sub-assembly bump. Never throws: every outcome is a toast, and
  * none of them undoes or hides the change that was already recorded.
@@ -99,7 +97,7 @@ export async function copyBumpedSubAssemblyBom(request: BomCopyRequest, showToas
       // component's live BOMs before calling it a failure.
       try {
         const boms = await api.getPartBOMs(componentPartId);
-        if (boms.some(row => sameLabel(row.revision, label))) {
+        if (boms.some(row => sameRevisionLabel(row.revision, label))) {
           showToast('info', `${partNumber} already has a BOM at Rev ${label}.`);
           return;
         }
@@ -249,13 +247,17 @@ export function RecordChangeDialog({
               request_key: requestKey.current,
             });
       markSaved();
-      const bumped =
-        fromBom && bomChange.bumpPayload && saved.component_revision
-          ? ` · ${saved.component_part_number ?? 'component'} now Rev ${saved.component_revision}`
-          : '';
+      // What the SERVER saved decides the bump, never the form: a retry after a lost response
+      // replays the earlier entry (same request key), which may carry no bump or another label.
+      // `component_part_revision_id` is set on the BOM door only when a bump produced a revision row.
+      const savedBump =
+        fromBom && saved.component_part_revision_id && saved.component_revision ? saved.component_revision : null;
+      const bumped = savedBump ? ` · ${saved.component_part_number ?? 'component'} now Rev ${savedBump}` : '';
       showToast('success', isEngineering ? `${saved.label} recorded${bumped}` : `${saved.label} sent to engineering`);
       // The change is saved: the copy is its own request and its own outcome (never a rollback).
-      if (bomCopy) await copyBumpedSubAssemblyBom(bomCopy, showToast);
+      if (bomCopy && savedBump && saved.component_part_id === bomCopy.componentPartId) {
+        await copyBumpedSubAssemblyBom({ ...bomCopy, label: savedBump.trim().toUpperCase() }, showToast);
+      }
       onSaved(saved);
     } catch (err: any) {
       // The dialog stays open on every refusal (incl. the badge-only 403): the server's own words.

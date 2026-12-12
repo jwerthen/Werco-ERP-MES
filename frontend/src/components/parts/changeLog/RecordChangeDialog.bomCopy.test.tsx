@@ -168,6 +168,7 @@ beforeEach(() => {
       component_part_id: 200,
       component_part_number: 'ZZ-200-TEST-B',
       component_revision: 'B',
+      component_part_revision_id: 77,
     })
   );
   mockApi.copyBomToCurrentRevision.mockResolvedValue(copyResult);
@@ -244,6 +245,7 @@ describe('RecordChangeDialog — the follow-up copy request', () => {
         component_part_id: 200,
         component_part_number: 'ZZ-200-TEST-B',
         component_revision: 'B',
+        component_part_revision_id: 77,
       })
     );
     const { onSaved } = renderDialog();
@@ -251,6 +253,48 @@ describe('RecordChangeDialog — the follow-up copy request', () => {
     fireEvent.click(submitButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(mockApi.copyBomToCurrentRevision).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not called when the replayed entry carries no bump, whatever the form now says', async () => {
+    // A retry after a lost response replays the EARLIER entry (same request key): it was saved
+    // without a bump, so there is no new revision to copy to even though the form now asks for one.
+    mockApi.recordPartChangeFromBom.mockResolvedValue(
+      makeEntry({
+        label: 'CL-0090',
+        component_part_id: 200,
+        component_part_number: 'ZZ-200-TEST-B',
+        component_revision: 'A',
+        component_part_revision_id: null,
+      })
+    );
+    const { onSaved } = renderDialog();
+    await loadAndFill();
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(mockApi.copyBomToCurrentRevision).not.toHaveBeenCalled();
+    expect(await screen.findByText('CL-0090 recorded')).toBeInTheDocument();
+    expect(screen.queryByText(/now Rev/)).not.toBeInTheDocument();
+  });
+
+  it('copies to the label the SERVER saved when a replay carries another bump than the form', async () => {
+    mockApi.recordPartChangeFromBom.mockResolvedValue(
+      makeEntry({
+        label: 'CL-0090',
+        component_part_id: 200,
+        component_part_number: 'ZZ-200-TEST-B',
+        component_revision: 'c',
+        component_part_revision_id: 78,
+      })
+    );
+    const { onSaved } = renderDialog();
+    await loadAndFill();
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(mockApi.copyBomToCurrentRevision).toHaveBeenCalledWith(200, {
+      reason: 'Copied with revision change: Gusset added',
+      expected_revision: 'C',
+      source_bom_id: null,
+    });
   });
 
   it('is not called when the box is unticked', async () => {

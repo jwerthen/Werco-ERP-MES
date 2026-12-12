@@ -5889,6 +5889,7 @@ environment variable or deployment configuration change is needed.
 | GET | `/parts/{id}/bom` | Get BOM for part | Yes |
 | POST | `/parts/{id}/revision` | Move the part to a new revision with a required reason. Body `{new_revision, reason, source_document_id?, eco_id?}`; the `?new_revision=` query form is **deprecated**. Appends to the revision history and writes a required audit row. With `POST /parts/{id}/change-log`'s `bump` (which moves a BOM line's component) and `POST /parts/{id}/customer-revision` (PR 7b), the only doors that change `parts.revision` after create; all three go through the one revision writer. See [Part revision history](#part-revision-history) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin) |
 | POST | `/parts/{id}/customer-revision` | **PR 7b.** Start a new customer revision: the revision bump (through the same door as `POST /parts/{id}/revision`), a copy of the active BOM to a **draft, inactive** BOM at the new label, and the part's open all-units engineering changes sent back for re-confirmation, in one transaction. Body `{new_revision, reason, source_document_id?, eco_id?}`; **201**. See [New customer revision and BOM activation](#customer-revision-and-bom-activation) | **Admin / Manager / Supervisor** (the Engineering grant alone is not enough); never an API token, a station token or a badge-only session (**403**); not an MCP tool |
+| POST | `/parts/{id}/bom-revision-copy` | **PR 9.** Copy the part's **active** BOM to a **draft, inactive** BOM at the part's **current** recorded revision, with **no** revision bump, no carry-forward and no cascade — for a part already moved to a new revision by `POST /parts/{id}/revision` or a change-log `bump`. Body `{reason, expected_revision, source_bom_id?}` (two compare-and-swap fields; unknown fields **422**); **201**. See [Copying a BOM to the part's current revision](#bom-revision-copy) | **Admin / Manager / Supervisor** (the Engineering grant alone is not enough); never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
 | GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/change-log/export` | The part's change log as an `.xlsx` in the retired unit change log workbook's layout. Query `revision` (only entries recorded at that revision; omitted = every revision; since PR 7c the sheet's rows are also that revision's BOM lines, falling back to the active BOM when no BOM carries the label — a fallback the sheet prints in D3 as *BOM lines: Rev. X*; two live BOMs sharing the label **409**, nothing audited). The audit row's `filters` record `revision`, `bom_id` and `bom_revision` — the BOM whose lines were actually disclosed. Audited `EXPORT` row before the file is built. See [Change-log workbook import and export](#change-log-workbook-import-and-export) | Admin / Manager / Quality, or the Engineering grant. A read-only or AI-external API token **403** |
@@ -6541,7 +6542,10 @@ environment variable or deployment configuration change is needed.
 > carry it (a sub-assembly's lines are recorded from that sub-assembly's page). The dialog shows the
 > line, lets the user pick or upload a drawing (an upload is its own request and is re-used on retry),
 > and offers **Also move `<component>` to a new revision**: never for a customer-supplied component; with a
-> warning for a sub-assembly (the new revision does not create a new BOM); and, when other assemblies
+> sub-assembly, either the offer to also copy its active BOM to the new revision as a draft (ticked by
+> default; Admin / Manager / Supervisor; a second request after the save, see
+> [Copying a BOM to the part's current revision](#bom-revision-copy), PR 9) or, for anyone else, a
+> warning that the new revision does not create a new BOM; and, when other assemblies
 > use the component, only after each one is ticked in the where-used list (a where-used read that
 > failed or is still loading blocks the bump). When the server answers **409** the dialog stays open
 > and re-reads the component's revision and where-used list; a change in the list of other units
@@ -7149,7 +7153,7 @@ environment variable or deployment configuration change is needed.
 | GET | `/bom/{id}/explode` | Multi-level explosion (`max_levels` **1–20**, default 10) — see tenant-scoping note below | Yes |
 | GET | `/bom/{id}/flatten` | Flattened multi-level view for reports/MRP (`max_levels` **1–20**, default 10) — same scoping | Yes |
 | GET | `/bom/{id}/where-used` | Parent assemblies using this BOM's part — same scoping. Keyed by BOM, so a part with no BOM of its own is **404** here; use [`GET /parts/{id}/where-used`](#part-where-used) for any part. Each row also carries `bom_revision`, and a parent is listed from **one** of its BOMs (its active one, else its newest) — see [BOM per revision](#bom-per-revision) | Yes |
-| PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state). Renaming a draft's `revision` to a label another BOM of the same part already uses (deleted ones included) is **409** `This part already has a BOM at revision '…' — a BOM revision label is used once per part.`, before anything is written | Admin / Manager / Supervisor |
+| PUT | `/bom/{id}` | Update BOM header. **`status` is not accepted**, and a released BOM accepts only `description` — see [Controlled-document state](#bom-controlled-document-state). Renaming a draft's `revision` to a label another BOM of the same part already uses (deleted ones included; compared trimmed and case-folded since PR 9, so `b` or ` B` clashes with `B`) is **409** `This part already has a BOM at revision '…' — a BOM revision label is used once per part.`, before anything is written | Admin / Manager / Supervisor |
 | POST | `/bom/{id}/release` | Approve the BOM for production. Requires a draft with at least one line, else **400** | Admin / Manager |
 | POST | `/bom/{id}/activate` | **PR 7b.** Make this **released** BOM revision the one its part builds from; the part's previous active BOM goes inactive and stays released. **409** on a draft, on a BOM that is already active, on a blocking backflush readiness diagnostic for an armed part, or on a lost activation race. Never changes a work order. See [New customer revision and BOM activation](#customer-revision-and-bom-activation) | Admin / Manager; never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | POST | `/bom/{id}/unrelease` | Withdraw the approval back to draft, clearing `approved_by` / `approved_at` / `effective_date` | Admin / Manager |
@@ -7174,12 +7178,18 @@ same `unit_of_measure` change.
 >   part**. "The BOM" of a part is still the active one. NULL `revision` labels are left as they are
 >   (no backfill).
 > - **Creation is unchanged.** `POST /bom/`, `POST /bom/import`, `POST /bom/import/commit` and the Unit Setup BOM import
->   still refuse when **any** BOM row of the part exists, with the same bodies as before. The only door
->   that makes a part's second BOM is `POST /parts/{id}/customer-revision` (PR 7b).
+>   still refuse when **any** BOM row of the part exists, with the same bodies as before. The two doors
+>   that make a part's second BOM are `POST /parts/{id}/customer-revision` (PR 7b) and
+>   `POST /parts/{id}/bom-revision-copy` (PR 9); both go through one copy writer
+>   (`bom_revision_service.copy_bom_to_label`). A re-run import appends only to the part's **active**
+>   draft, so it never appends to an inactive copy.
 > - **Restore** comes back inactive when another BOM of the part is already active (a restore returns
 >   the record, not the permission to build from it). Since PR 7b a part can hold several BOM rows, so
 >   this branch is reachable.
-> - **`PUT /bom/{id}`** refuses **409** a draft `revision` rename onto a label the part already uses.
+> - **`PUT /bom/{id}`** refuses **409** a draft `revision` rename onto a label the part already uses
+>   (deleted rows included). Since PR 9 the probe compares trimmed and case-folded, the rule both copy
+>   doors apply, so a draft cannot be renamed to `b` or ` B` beside a `B`. It still does not require the
+>   new label to be a recorded part revision.
 > - **Where-used.** `GET /bom/{id}/where-used` and `GET /parts/{id}/where-used` list each parent
 >   assembly from one of its BOMs (the active one, else the newest), and `GET /bom/{id}/where-used`
 >   rows now carry `bom_revision`. With one BOM per part this returns exactly what it did before.
@@ -7208,17 +7218,20 @@ same `unit_of_measure` change.
 >   active BOM when it was created and every part-less laser job, so their behavior is byte-identical.
 >   A pin that does not resolve to a BOM of the same company and part falls back to the active BOM.
 > - **Known limit.** Only the top-level BOM is pinned. A sub-assembly's child BOM is still that child
->   part's active BOM on every descent (explosion, backflush, MRP).
+>   part's active BOM on every descent (explosion, backflush, MRP). So **activating** a new revision of a
+>   sub-assembly's BOM changes the sub-assembly explosion of its parents' open work orders; a work order
+>   for the sub-assembly itself keeps its pin. Creating or copying a draft BOM changes nothing until it is
+>   activated.
 
 <a id="customer-revision-and-bom-activation"></a>
-> **New customer revision and BOM activation (Unit Change Log PR 7b, no migration).** Two verbs, both
-> a person's judgment about what the shop builds, both one transaction with required audit rows
-> (`services/bom_revision_service.py`). Both refuse **any API token 403** (`API_TOKEN_BOM_REVISION`,
-> *"Starting a new customer revision or choosing which BOM revision a part builds from is a person's
-> judgment: an API token cannot do it. Sign in to the app."*), a crew-station badge or station token
-> **403** `Insufficient permissions`, and a **badge-only session** **403** *"Sign in with your PIN or
-> password to do this."*, before they read anything. Neither is an MCP tool
-> (`catalog.BOM_REVISION_OPERATIONS`).
+> **New customer revision and BOM activation (Unit Change Log PR 7b, no migration; the BOM copy verb
+> PR 9, no migration).** Three verbs, each a person's judgment about what the shop builds, each one
+> transaction with required audit rows (`services/bom_revision_service.py`). All three refuse **any API
+> token 403** (`API_TOKEN_BOM_REVISION`, *"Starting a new customer revision, copying a BOM to a new
+> revision or choosing which BOM revision a part builds from is a person's judgment: an API token cannot
+> do it. Sign in to the app."*), a crew-station badge or station token **403** `Insufficient
+> permissions`, and a **badge-only session** **403** *"Sign in with your PIN or password to do this."*,
+> before they read anything. None is an MCP tool (`catalog.BOM_REVISION_OPERATIONS`).
 >
 > **`POST /parts/{id}/customer-revision`** — Admin / Manager / Supervisor (the BOM-create roles,
 > owner decision 2026-12-11; the [Engineering grant](#users-admin) alone does not reach it). Body
@@ -7253,6 +7266,45 @@ same `unit_of_measure` change.
 > part (*"This part was changed by another request at the same time; nothing was saved. Reload and
 > retry."*); **422** body validation; **503** an audit row could not be saved, nothing changed.
 >
+<a id="bom-revision-copy"></a>
+> **Copying a BOM to the part's current revision — `POST /parts/{id}/bom-revision-copy` (PR 9).**
+> Admin / Manager / Supervisor by role (the [Engineering grant](#users-admin) alone does not reach it).
+> For a part already moved to a new revision by another door — `POST /parts/{id}/revision`, or a
+> sub-assembly bumped through `POST /parts/{id}/change-log` — that has no BOM at the new label yet.
+> `customer-revision` cannot do it (it would be a second bump) and `POST /bom/` makes a first BOM only.
+> Body `{reason, expected_revision, source_bom_id?}`; unknown fields **422**.
+>
+> - **The target label is always the part's recorded `revision`** (trimmed, upper-cased), never a free
+>   label, so the new BOM sits at a recorded part revision without a bump.
+> - **`expected_revision`** (required) is the part revision the person saw. Compared trimmed and
+>   case-folded with `parts.revision` under the part's row lock; a mismatch is **409** *"Part … is now
+>   at revision …, not …. Reload and retry."* `Part` and `BOM` carry no `version` column, so this
+>   compare-and-swap is what stops a concurrent bump redirecting the copy.
+> - **`source_bom_id`** (optional) is the active BOM the person saw; when sent and it is no longer the
+>   part's active BOM, **409** *"The active BOM of … changed. Reload and retry."* The BOM tab sends it;
+>   the change-log follow-up sends `null`.
+> - The **active** BOM's header and every line are copied into a new BOM, **`status = draft`,
+>   `is_active = false`**, through the same copy writer as `customer-revision` (every `BOMItem` column
+>   except `id`, `bom_id`, `company_id` and the timestamps; files on lines follow by reference). Lines
+>   are copied verbatim, including a line whose component has since been deleted or deactivated.
+> - **No bump, no carry-forward, no cascade.** No `PartRevision` row is written, no engineering change
+>   moves to `needs_reconfirmation`, only this part's lines are copied (no parent or child BOM is
+>   touched), and no work order is changed. Release and activate the copy with the existing verbs.
+>
+> **201** with `{part_id, part_number, revision, source_bom_id, source_bom_revision, new_bom_id,
+> copied_line_count, status: "draft", is_active: false}`. Refusals, every one before the first write:
+> **422** a blank `reason`; **404** no live part in the company (a deactivated part is accepted);
+> **409** the stale `expected_revision`, a recorded revision that is not a valid label (*"Part …'s
+> recorded revision '…' is not a valid revision label (1-5 letters or digits). Move it to a valid
+> revision with New revision first."* — a blank revision is not read as `A`), no active BOM (*"Part …
+> has no active BOM to copy."*), the stale `source_bom_id`, the active BOM already at the label (*"…
+> there is nothing to copy."*), any other BOM of the part at the label (*"…(a deleted one counts:
+> restore it)."*), or a concurrent change (*"This part was changed by another request at the same
+> time; nothing was saved. Reload and retry."*); **503** the audit row could not be saved, nothing
+> changed. Audit: one required `CREATE` on `bom`, written last (`extra_data.event =
+> "bom_revision_copy"`, `source_bom_id`, `source_bom_revision`, `part_revision`, `line_count`,
+> `reason`). Like the 7b copy, no per-line `bom_line` rows are written.
+>
 > **`POST /bom/{id}/activate`** — Admin / Manager (the release roles), no body. The BOM must be
 > **released** (**409** *"Only a released BOM can become the BOM part … builds from … Release it
 > first."*) and not already active (**409**). Under the part's row lock, the part's previously active
@@ -7273,6 +7325,9 @@ same `unit_of_measure` change.
 >
 > Activation **never touches a work order**: jobs already created keep the BOM they were pinned to
 > (owner decision 2026-12-11), and it does **not** wait for the re-confirmation checklist to be empty.
+> Only the top-level BOM is pinned, though: a **parent** assembly's open work orders do not pin this
+> part's BOM and use the newly active revision for this sub-assembly from then on (see the known limit
+> under [BOM per revision](#bom-per-revision)). The app's activate confirm says so.
 >
 > **Copying an old-revision job keeps its BOM, with a warning.** `POST /work-orders/{id}/duplicate`
 > and `POST /work-order-templates/{id}/use` carry the source's BOM pin (above). When that pin is no
@@ -7285,7 +7340,15 @@ same `unit_of_measure` change.
 >
 > **In the app**, Part Detail → BOM shows a revision strip above the BOM: every live BOM revision with
 > its status and an Active badge, **View** (`?bom=<id>`), **New customer revision** (Admin / Manager /
-> Supervisor) and **Activate** on a released, inactive revision (Admin / Manager). The Change Log tab
+> Supervisor) and **Activate** on a released, inactive revision (Admin / Manager). When the part has an
+> active BOM but no live BOM at its recorded revision, the strip shows *"Part is at Rev Y, but its BOM is
+> Rev X."* with **Copy BOM Rev X to Rev Y** (Admin / Manager / Supervisor; PR 9), or the
+> not-a-valid-label rule as text when the part's revision cannot be copied to. In the Record change
+> dialog, bumping a sub-assembly component offers *"Also copy {part}'s active BOM to the new revision (as
+> a draft)"*, ticked by default, to Admin / Manager / Supervisor; it is a second request sent after the
+> change is saved, so a failed copy leaves the change saved and shows a warning toast pointing at the
+> BOM tab. Others see the old "does not create a new BOM" note and that a supervisor or manager can copy
+> it from the BOM tab. The Change Log tab
 > shows a re-confirmation banner and checklist (Still needed / Obsolete, reason required) while any
 > entry is `needs_reconfirmation`. Every verb waits for the server's answer (no optimistic UI).
 

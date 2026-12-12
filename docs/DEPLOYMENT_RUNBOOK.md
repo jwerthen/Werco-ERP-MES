@@ -294,6 +294,26 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Copy a BOM to the part's current revision (Unit Change Log PR 9).** **No migration**: the head
+stays **144_bom_per_revision** (145 is still free). No environment variable, secret, cron or worker
+change. Deploy the **API first**, then the frontend: the Part Detail BOM revision strip's **Copy BOM
+Rev X to Rev Y** and the Record change dialog's sub-assembly offer call the new
+`POST /parts/{id}/bom-revision-copy`, which an older API answers **404** (in the Record change dialog
+that is a warning toast after the change is saved; nothing is lost). The route is not an MCP tool
+(`catalog.BOM_REVISION_OPERATIONS`), so the MCP tool counts are unchanged; the excluded-route count
+goes up by one. The same release makes `PUT /bom/{id}`'s revision-rename probe compare trimmed and
+case-folded, so a rename that differs only in case or spaces from another BOM of the part is now
+**409**.
+
+- **Verify.** In a test company with a test part (e.g. `ZZ-200-TEST-B`) that has an active BOM: as an
+  Admin, move the part to a new revision with Part Detail → **New revision**, then on the BOM tab
+  click **Copy BOM Rev X to Rev Y** with a reason. Expect a new BOM at the part's revision that is
+  **draft and inactive**, with the same line count; the old BOM stays active; the Audit Log shows one
+  `CREATE` on `bom` with `event: bom_revision_copy`. A second copy answers **409**, and an API token
+  on the route answers **403**.
+- **Rollback.** A code rollback to the previous image is safe: the schema is unchanged, and a BOM
+  made by the copy is an ordinary draft, inactive BOM row that 7b code already handles.
+
 **New customer revision and BOM activation (Unit Change Log PR 7b).** **No migration**: the head
 stays **144_bom_per_revision**, so deploy 144 first (above). No environment variable, secret, cron or
 worker change; API and frontend ship together, API first as usual (the Part Detail BOM revision strip
@@ -339,7 +359,7 @@ the API (runs the migration) before or with the code that ships it: new code sta
   In a test company, create a work order for a test part that has an active BOM and confirm its
   `work_orders.bom_id` is that BOM's id; a work order created before the deploy stays NULL.
 - **Behavior change.** None visible at 7a: `POST /bom/` and the BOM imports still refuse a second BOM per
-  part (PR 7b's `POST /parts/{id}/customer-revision` is the one door that makes one). The pin is recorded and read (reconcile, material requirements, cost, backflush, MRP), but
+  part (PR 7b's `POST /parts/{id}/customer-revision` and, since PR 9, `POST /parts/{id}/bom-revision-copy` are the doors that make one). The pin is recorded and read (reconcile, material requirements, cost, backflush, MRP), but
   with one BOM per part it always names the BOM those readers already used. See
   [API.md → BOM per revision](API.md#bom-per-revision).
 - **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp

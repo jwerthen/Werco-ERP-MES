@@ -2,7 +2,8 @@
 
 ``POST /parts/{part_id}/customer-revision`` takes :class:`CustomerRevisionRequest` and returns
 :class:`CustomerRevisionResponse`; ``POST /parts/{part_id}/bom-revision-copy`` (PR 9) takes
-:class:`BOMRevisionCopyRequest` and returns :class:`BOMRevisionCopyResponse`; ``POST /bom/{bom_id}/activate`` returns :class:`BOMActivateResponse`.
+:class:`BOMRevisionCopyRequest` and returns :class:`BOMRevisionCopyResponse`;
+``POST /bom/{bom_id}/activate`` returns :class:`BOMActivateResponse`.
 See ``services/bom_revision_service.py`` for the rules.
 """
 

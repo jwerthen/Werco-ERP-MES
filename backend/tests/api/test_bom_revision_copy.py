@@ -915,3 +915,20 @@ def test_the_response_schema_is_a_utc_model():
     from app.schemas.bom_revision import BOMRevisionCopyResponse
 
     assert issubclass(BOMRevisionCopyResponse, UTCModel)
+
+
+# --------------------------------------------------------------------------- frontend parity
+
+
+def test_the_frontend_reason_limit_matches_the_server():
+    """The 4c follow-up cuts its prefixed reason to ``BOM_COPY_REASON_MAX_LENGTH`` so the copy is not a 422;
+    that constant is a hand copy of the server limit, held equal here."""
+    import re
+    from pathlib import Path
+
+    from app.schemas.part_revision import REASON_MAX_LENGTH
+
+    source = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "utils" / "revisionLabel.ts").read_text()
+    match = re.search(r"export const BOM_COPY_REASON_MAX_LENGTH = (\d+);", source)
+    assert match, "BOM_COPY_REASON_MAX_LENGTH not found in frontend/src/utils/revisionLabel.ts"
+    assert int(match.group(1)) == REASON_MAX_LENGTH

@@ -384,6 +384,8 @@ describe('RecordChangeDialog — from a BOM row', () => {
         component_part_id: 129,
         component_part_number: 'TU-1000-A-29-2',
         component_revision: 'C',
+        // Set only when the bump produced a revision row: what the toast reads, never the form.
+        component_part_revision_id: 77,
       })
     );
     renderDialog();

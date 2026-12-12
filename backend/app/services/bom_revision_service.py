@@ -87,6 +87,7 @@ from app.services.part_revision_service import (
     log_part_revision_bump,
     normalize_reason,
     normalize_revision_label,
+    same_revision_label,
 )
 
 CUSTOMER_REVISION_AUDIT_DETAIL = (
@@ -283,10 +284,6 @@ def create_customer_revision(
     )
 
 
-def _same_label(a: Optional[str], b: Optional[str]) -> bool:
-    return (a or "").strip().upper() == (b or "").strip().upper()
-
-
 def copy_bom_to_current_revision(
     db: Session,
     part_id: int,
@@ -316,7 +313,7 @@ def copy_bom_to_current_revision(
     part = lock_live_part_or_404(db, company_id, part_id)
     number = part.part_number
     raw = part.revision or ""
-    if not _same_label(payload.expected_revision, raw):
+    if not same_revision_label(payload.expected_revision, raw):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -341,7 +338,7 @@ def copy_bom_to_current_revision(
         raise HTTPException(status_code=409, detail=f"Part {number} has no active BOM to copy.")
     if payload.source_bom_id is not None and payload.source_bom_id != source.id:
         raise HTTPException(status_code=409, detail=f"The active BOM of {number} changed. Reload and retry.")
-    if _same_label(source.revision, label):
+    if same_revision_label(source.revision, label):
         raise HTTPException(
             status_code=409,
             detail=f"The active BOM of {number} is already Rev {label}; there is nothing to copy.",

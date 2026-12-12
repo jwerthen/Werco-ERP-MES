@@ -95,7 +95,12 @@ export function isValidPartRevisionLabel(revision: string | null | undefined): b
 
 /**
  * The BOM copy's `reason` limit (`schemas/bom_revision.BOMRevisionCopyRequest.reason`, which takes
- * `part_revision.REASON_MAX_LENGTH`). Over it the server answers 422, so a reason built from another
+ * `REASON_MAX_LENGTH` from `backend/app/schemas/part_revision.py`; a backend test holds the two equal). Over it the server answers 422, so a reason built from another
  * one (the 4c follow-up prefixes the bump reason) is cut to fit.
  */
 export const BOM_COPY_REASON_MAX_LENGTH = 2000;
+
+/** Revision labels compared the way the server does (`same_revision_label`): trimmed, case-folded. */
+export function sameRevisionLabel(a: string | null | undefined, b: string | null | undefined): boolean {
+  return (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
+}

@@ -1310,10 +1310,11 @@ def create_bom(
 
     # Check if ANY BOM row already occupies this part -- not just an active one, and not just
     # one at this revision. This door creates a part's FIRST BOM only: a second revision's BOM
-    # comes from the customer-revision verb (PR 7b) or the BOM revision copy (PR 9), even though the schema now allows one per
-    # (company, part, revision) (migration 144). The old ``is_active == True`` probe could not
-    # see a soft-deleted (or merely deactivated) row and died on the then-global unique with an
-    # IntegrityError 500. Scoped to the active company, which the old probe also was not.
+    # comes from the customer-revision verb (PR 7b) or the BOM revision copy (PR 9), even though
+    # the schema now allows one per (company, part, revision) (migration 144). The old
+    # ``is_active == True`` probe could not see a soft-deleted (or merely deactivated) row and
+    # died on the then-global unique with an IntegrityError 500. Scoped to the active company,
+    # which the old probe also was not.
     existing = db.query(BOM).filter(BOM.part_id == bom_in.part_id, BOM.company_id == company_id).first()
     if existing:
         raise HTTPException(
