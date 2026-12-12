@@ -118,6 +118,34 @@ export interface CustomerRevisionResult {
   carried_forward_entry_ids: number[];
 }
 
+/**
+ * `POST /parts/{id}/bom-revision-copy` (PR 9) — copy the part's ACTIVE BOM into a DRAFT, inactive
+ * BOM at the part's CURRENT recorded revision. No bump, no carry-forward, no work order touched.
+ * `expected_revision` is the compare-and-swap on `parts.revision`; `source_bom_id`, when sent, must
+ * still be the active BOM (409 otherwise).
+ */
+export interface BOMRevisionCopyRequest {
+  reason: string;
+  /** The part revision the person saw (compared trimmed, case-folded). */
+  expected_revision: string;
+  /** The active BOM the person saw; `null` lets the server copy whichever BOM is active. */
+  source_bom_id?: number | null;
+}
+
+/** Mirrors `BOMRevisionCopyResponse` (backend/app/schemas/bom_revision.py). */
+export interface BOMRevisionCopyResult {
+  part_id: number;
+  part_number: string;
+  /** The label the new BOM was created at: the part's recorded revision, upper-cased. */
+  revision: string;
+  source_bom_id: number;
+  source_bom_revision?: string | null;
+  new_bom_id: number;
+  copied_line_count: number;
+  status?: string;
+  is_active?: boolean;
+}
+
 /** `POST /bom/{id}/activate` — mirrors `BOMActivateResponse`. */
 export interface BOMActivateResult {
   bom_id: number;

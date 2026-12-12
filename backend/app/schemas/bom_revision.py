@@ -1,7 +1,8 @@
 """Request / response contracts for a new customer revision and BOM activation (unit change log PR 7b, D18).
 
 ``POST /parts/{part_id}/customer-revision`` takes :class:`CustomerRevisionRequest` and returns
-:class:`CustomerRevisionResponse`; ``POST /bom/{bom_id}/activate`` returns :class:`BOMActivateResponse`.
+:class:`CustomerRevisionResponse`; ``POST /parts/{part_id}/bom-revision-copy`` (PR 9) takes
+:class:`BOMRevisionCopyRequest` and returns :class:`BOMRevisionCopyResponse`; ``POST /bom/{bom_id}/activate`` returns :class:`BOMActivateResponse`.
 See ``services/bom_revision_service.py`` for the rules.
 """
 
@@ -51,6 +52,47 @@ class CustomerRevisionResponse(UTCModel):
         default_factory=list,
         description="Open all-units engineering changes at the previous revision, now needs_reconfirmation.",
     )
+
+
+class BOMRevisionCopyRequest(BaseModel):
+    """Body of ``POST /parts/{part_id}/bom-revision-copy``. Unknown fields are refused (422)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(
+        ...,
+        min_length=1,
+        max_length=REASON_MAX_LENGTH,
+        description="Why the BOM is copied. Required; recorded on the audit row.",
+    )
+    expected_revision: str = Field(
+        ...,
+        min_length=1,
+        max_length=20,
+        description=(
+            "The part revision the person saw (the copy's target label). Compared trimmed and case-folded with "
+            "the part's recorded revision; a mismatch is 409."
+        ),
+    )
+    source_bom_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="The active BOM the person saw. When sent and no longer the part's active BOM, 409.",
+    )
+
+
+class BOMRevisionCopyResponse(UTCModel):
+    """The DRAFT inactive BOM a copy created at the part's current revision, and where it came from."""
+
+    part_id: int
+    part_number: str
+    revision: str = Field(..., description="The part's recorded revision: the new BOM's label.")
+    source_bom_id: int
+    source_bom_revision: Optional[str] = None
+    new_bom_id: int
+    copied_line_count: int
+    status: str = "draft"
+    is_active: bool = False
 
 
 class BOMActivateResponse(UTCModel):

@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
-import { BOM, BOMItem, CustomerRevisionResult, Routing } from '../types/engineering';
+import { BOM, BOMItem, BOMRevisionCopyResult, CustomerRevisionResult, Routing } from '../types/engineering';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
 import { getBreadcrumbParent } from '../utils/routeMeta';
 import { Tabs, Tab } from '../components/ui/Tabs';
@@ -342,6 +342,12 @@ export default function PartDetail() {
     if (result.new_bom_id) selectBom(result.new_bom_id);
   };
 
+  const handleBomCopied = (result: BOMRevisionCopyResult) => {
+    void reloadBoms();
+    // Land on the new draft so its lines can be edited, released and activated.
+    if (result.new_bom_id) selectBom(result.new_bom_id);
+  };
+
   const handleBomActivated = () => {
     selectBom(null);
     void reloadBoms();
@@ -485,6 +491,7 @@ export default function PartDetail() {
           part={part}
           bomItems={bom?.items ?? []}
           fromBomItem={recordFromItem}
+          canCopyBomRevision={canCopyRevision}
           canViewDocuments={canViewDocuments}
           canUploadDocuments={canUploadPartDocuments}
           onClose={() => setRecordFromItem(null)}
@@ -621,6 +628,7 @@ export default function PartDetail() {
               canActivate={canActivateRevision}
               onCustomerRevision={handleCustomerRevision}
               onActivated={handleBomActivated}
+              onBomCopied={handleBomCopied}
             />
             <BOMRevisionBar
               partId={part.id}

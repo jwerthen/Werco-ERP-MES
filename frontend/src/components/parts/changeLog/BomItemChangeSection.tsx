@@ -9,7 +9,11 @@
  * Owner decisions (2026-12-10):
  * - a component other units also use may be bumped only after the user confirms the where-used
  *   list (a failed or pending where-used read blocks the bump: the confirmation needs the list);
- * - a sub-assembly (a component with its own BOM) may be bumped, with a warning;
+ * - a sub-assembly (a component with its own BOM) may be bumped. PR 9: a user who may copy a BOM
+ *   (`canCopyBomRevision`) is offered "Also copy its active BOM to the new revision", ticked by
+ *   default; RecordChangeDialog sends that copy as a SECOND request after the change is saved, so a
+ *   failed copy never undoes the recorded change. Anyone else keeps the "does not create a new BOM"
+ *   warning, with where the copy can be made;
  * - a customer-supplied component is never offered a bump — its revision is the customer's;
  * - a splice piece is recorded on the piece only.
  *
@@ -25,10 +29,14 @@ import type { Part } from '../../../types';
 import type { BOMItem, PartEcoSummary, PartWhereUsedRow } from '../../../types/engineering';
 import type { DocumentUploadResult } from '../../../types/documentAccess';
 import type { PartChangeComponentBump } from '../../../types/partChange';
-import { nextRevisionLabelOrBlank } from '../../../utils/revisionLabel';
+import {
+  BOM_COPY_REASON_MAX_LENGTH,
+  PART_REVISION_LABEL,
+  nextRevisionLabelOrBlank,
+} from '../../../utils/revisionLabel';
 
 /** The part revision door's label rule (`part_revision_service`): 1-5 letters or digits. */
-export const PART_REVISION_LABEL = /^[A-Za-z0-9]{1,5}$/;
+export { PART_REVISION_LABEL };
 
 /** ECO statuses that are finished; hidden from the picker unless "show all" is ticked. */
 const TERMINAL_ECO_STATUSES: ReadonlySet<string> = new Set(['completed', 'rejected', 'cancelled']);
@@ -59,6 +67,8 @@ interface UseBomItemChangeArgs {
   item: BOMItem | null;
   canViewDocuments: boolean;
   canUploadDocuments: boolean;
+  /** `canCopyBomRevision` (Admin / Manager / Supervisor by role): offer the sub-assembly BOM copy. */
+  canCopyBom?: boolean;
 }
 
 export function useBomItemChange({
@@ -67,6 +77,7 @@ export function useBomItemChange({
   item,
   canViewDocuments,
   canUploadDocuments,
+  canCopyBom = false,
 }: UseBomItemChangeArgs) {
   const componentId = item?.component_part_id ?? 0;
   const active = open && !!item;
@@ -86,6 +97,9 @@ export function useBomItemChange({
   const [newRevision, setNewRevision] = useState('');
   const [bumpReason, setBumpReason] = useState('');
   const [sharedConfirmed, setSharedConfirmed] = useState(false);
+  // PR 9, owner Q3: ticked by default — unticked, most sub-assembly bumps would leave the new
+  // revision without a BOM, which is the gap the copy closes.
+  const [copyBom, setCopyBom] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [whereUsedReload, setWhereUsedReload] = useState(0);
@@ -108,6 +122,7 @@ export function useBomItemChange({
     setNewRevision('');
     setBumpReason('');
     setSharedConfirmed(false);
+    setCopyBom(true);
     setUploadOpen(false);
     setUploadBusy(false);
   }, [active, componentId]);
@@ -258,6 +273,23 @@ export function useBomItemChange({
     void loadDocuments();
   };
 
+  /** The sub-assembly BOM copy is offered (bump on a sub-assembly, by a user who may copy). */
+  const copyBomOffered = bump && isSubAssembly && canCopyBom;
+  /**
+   * The follow-up BOM copy to send after the change saves, or null. Built from the same values as
+   * the bump it follows; `expected_revision` is the bump label (the server compares it upper-cased).
+   */
+  const bomCopyRequest =
+    bumpPayload && copyBomOffered && copyBom && item
+      ? {
+          componentPartId: item.component_part_id,
+          partNumber: item.component_part?.part_number ?? `Part ${item.component_part_id}`,
+          label: bumpPayload.new_revision.trim().toUpperCase(),
+          // The bump reason may already use the whole limit; the prefix must not push it over (422).
+          reason: `Copied with revision change: ${bumpPayload.reason}`.slice(0, BOM_COPY_REASON_MAX_LENGTH),
+        }
+      : null;
+
   const isDirty = active && (documentId !== '' || ecoId !== '' || bump);
 
   return {
@@ -292,6 +324,11 @@ export function useBomItemChange({
     setBumpReason,
     sharedConfirmed,
     setSharedConfirmed,
+    canCopyBom,
+    copyBom,
+    setCopyBom,
+    copyBomOffered,
+    bomCopyRequest,
     uploadOpen,
     setUploadOpen,
     uploadBusy,
@@ -477,10 +514,32 @@ export function BomItemChangeFields({ state, disabled }: { state: BomItemChangeS
             </label>
             {state.bump && (
               <>
-                {state.isSubAssembly && (
-                  <p role="note" className="text-xs text-fd-amber">
-                    {partNumber} is a sub-assembly with its own BOM. The new revision does not create a new BOM.
-                  </p>
+                {state.copyBomOffered ? (
+                  <label className="flex items-start gap-2 text-sm text-slate-200">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={state.copyBom}
+                      onChange={e => state.setCopyBom(e.target.checked)}
+                      disabled={disabled}
+                    />
+                    <span>
+                      Also copy {partNumber}&apos;s active BOM to the new revision (as a draft)
+                      <span className="block text-xs text-slate-400">
+                        Sent after the change is saved. The current BOM stays active until the copy is released and
+                        activated; work orders are not changed.
+                      </span>
+                    </span>
+                  </label>
+                ) : (
+                  state.isSubAssembly && (
+                    <p role="note" className="text-xs text-fd-amber" data-testid="sub-assembly-bom-warning">
+                      {partNumber} is a sub-assembly with its own BOM. The new revision does not create a new BOM.
+                      {!state.canCopyBom && (
+                        <> A supervisor or manager can copy its BOM from the part&apos;s BOM tab.</>
+                      )}
+                    </p>
+                  )
                 )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <FormField

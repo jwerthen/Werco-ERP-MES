@@ -25,7 +25,10 @@ const NUMBERED_SUFFIX = /^(.*)-(\d+)$/;
 const ASCII_LETTERS = /^[A-Za-z]+$/;
 const ASCII_DIGITS = /^[0-9]+$/;
 
-export function nextRevisionLabel(label: string | null | undefined, maxLength: number = REVISION_LABEL_MAX_LENGTH): string {
+export function nextRevisionLabel(
+  label: string | null | undefined,
+  maxLength: number = REVISION_LABEL_MAX_LENGTH
+): string {
   const current = (label ?? '').trim() || 'A';
   let result: string;
   if (ASCII_LETTERS.test(current)) {
@@ -74,3 +77,25 @@ export function nextRevisionLabelOrBlank(label: string | null | undefined): stri
     return '';
   }
 }
+
+/**
+ * The part revision door's label rule (`part_revision_service.REVISION_LABEL_PATTERN`): 1-5 letters
+ * or digits. A part's revision passes through the door only with such a label.
+ */
+export const PART_REVISION_LABEL = /^[A-Za-z0-9]{1,5}$/;
+
+/**
+ * Whether a part's RECORDED revision is a label the BOM copy (`POST /parts/{id}/bom-revision-copy`)
+ * accepts: trimmed, then the door's rule. A blank revision is NOT read as `A` here — the copy refuses
+ * it (409), so the UI must not offer it.
+ */
+export function isValidPartRevisionLabel(revision: string | null | undefined): boolean {
+  return PART_REVISION_LABEL.test((revision ?? '').trim());
+}
+
+/**
+ * The BOM copy's `reason` limit (`schemas/bom_revision.BOMRevisionCopyRequest.reason`, which takes
+ * `part_revision.REASON_MAX_LENGTH`). Over it the server answers 422, so a reason built from another
+ * one (the 4c follow-up prefixes the bump reason) is cut to fit.
+ */
+export const BOM_COPY_REASON_MAX_LENGTH = 2000;

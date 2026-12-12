@@ -17,6 +17,15 @@
  * engineering change, and the form gains the component's document, an ECO and an optional bump of
  * the COMPONENT's revision (`BomItemChangeSection`). It then posts `POST /parts/{id}/change-log`,
  * where the entry and the bump commit together or not at all.
+ *
+ * SUB-ASSEMBLY BOM COPY (PR 9): when the bumped component has its own BOM and the user may copy
+ * (`canCopyBomRevision`), a ticked-by-default box asks for its active BOM to be copied to the new
+ * revision. That is a SECOND request (`POST /parts/{component}/bom-revision-copy`), sent only after
+ * the change saved (201, or a 200 replay) — never when the box is unticked, there was no bump, or
+ * the change failed. It is not atomic with the change on purpose (owner Q2): a failed copy leaves
+ * the change recorded and the component bumped, says so in a WARNING toast (never an error toast for
+ * the saved change), and the component's BOM tab shows the copy prompt. A 409 whose cause is that
+ * the copy already exists (a replay, a second tab) is re-read and reported as INFO.
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -24,6 +33,7 @@ import { Modal, FormField, Button, LoadingButton, ComboBox, useToast } from '../
 import api from '../../../services/api';
 import type { Part } from '../../../types';
 import type { BOMItem } from '../../../types/engineering';
+import type { BomItemChangeState } from './BomItemChangeSection';
 import type { PartChangeEntryDetail, PartChangeKind, PartChangeScope } from '../../../types/partChange';
 import { toDisplayString } from '../../../utils/apiError';
 import { getCentralTodayISODate } from '../../../utils/centralTime';
@@ -51,6 +61,58 @@ interface RecordChangeDialogProps {
   canViewDocuments?: boolean;
   /** Offer "Upload new" next to the document picker (`canUploadDocuments`). */
   canUploadDocuments?: boolean;
+  /**
+   * `canCopyBomRevision` (Admin / Manager / Supervisor by role): offer to copy a bumped
+   * sub-assembly's active BOM to its new revision (PR 9). The Engineering grant alone does not.
+   */
+  canCopyBomRevision?: boolean;
+}
+
+type BomCopyRequest = NonNullable<BomItemChangeState['bomCopyRequest']>;
+type ShowToast = ReturnType<typeof useToast>['showToast'];
+
+const sameLabel = (a: string | null | undefined, b: string | null | undefined) =>
+  (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
+
+/**
+ * The follow-up copy after a saved sub-assembly bump. Never throws: every outcome is a toast, and
+ * none of them undoes or hides the change that was already recorded.
+ */
+export async function copyBumpedSubAssemblyBom(request: BomCopyRequest, showToast: ShowToast): Promise<void> {
+  const { componentPartId, partNumber, label, reason } = request;
+  try {
+    const result = await api.copyBomToCurrentRevision(componentPartId, {
+      reason,
+      expected_revision: label,
+      source_bom_id: null,
+    });
+    const copied = result.copied_line_count ?? 0;
+    showToast(
+      'success',
+      `${partNumber}'s BOM copied to a draft at Rev ${result.revision ?? label} (${copied} line${copied === 1 ? '' : 's'}).`
+    );
+  } catch (err: any) {
+    // The server's sentence, verbatim, minus its closing period (the toast adds its own).
+    const detail = (toDisplayString(err?.response?.data?.detail) || 'the copy request failed').replace(/[.\s]+$/, '');
+    if (err?.response?.status === 409) {
+      // A 409 may only mean the copy is already there (a replayed save, a second tab): re-read the
+      // component's live BOMs before calling it a failure.
+      try {
+        const boms = await api.getPartBOMs(componentPartId);
+        if (boms.some(row => sameLabel(row.revision, label))) {
+          showToast('info', `${partNumber} already has a BOM at Rev ${label}.`);
+          return;
+        }
+      } catch {
+        // Fall through to the warning: the re-read could not show the copy exists.
+      }
+    }
+    showToast(
+      'warning',
+      `Change recorded and ${partNumber} moved to Rev ${label}, but its BOM was not copied: ${detail}. ` +
+        `Copy it from ${partNumber}'s BOM tab.`
+    );
+  }
 }
 
 const TITLE_MAX = 200;
@@ -82,6 +144,7 @@ export function RecordChangeDialog({
   fromBomItem = null,
   canViewDocuments = false,
   canUploadDocuments = false,
+  canCopyBomRevision = false,
 }: RecordChangeDialogProps) {
   const { showToast } = useToast();
   const fromBom = !!fromBomItem && kind === 'engineering_change';
@@ -92,6 +155,7 @@ export function RecordChangeDialog({
     item: fromBom ? fromBomItem : null,
     canViewDocuments,
     canUploadDocuments,
+    canCopyBom: canCopyBomRevision,
   });
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -154,6 +218,8 @@ export function RecordChangeDialog({
     if (!canSubmit) return;
     setPending(true);
     if (!requestKey.current) requestKey.current = newChangeRequestKey();
+    // What the follow-up copy will send, fixed at submit time with the bump it follows.
+    const bomCopy = fromBom ? bomChange.bomCopyRequest : null;
     try {
       const saved =
         fromBom && fromBomItem
@@ -188,6 +254,8 @@ export function RecordChangeDialog({
           ? ` · ${saved.component_part_number ?? 'component'} now Rev ${saved.component_revision}`
           : '';
       showToast('success', isEngineering ? `${saved.label} recorded${bumped}` : `${saved.label} sent to engineering`);
+      // The change is saved: the copy is its own request and its own outcome (never a rollback).
+      if (bomCopy) await copyBumpedSubAssemblyBom(bomCopy, showToast);
       onSaved(saved);
     } catch (err: any) {
       // The dialog stays open on every refusal (incl. the badge-only 403): the server's own words.

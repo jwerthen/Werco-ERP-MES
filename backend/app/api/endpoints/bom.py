@@ -1310,7 +1310,7 @@ def create_bom(
 
     # Check if ANY BOM row already occupies this part -- not just an active one, and not just
     # one at this revision. This door creates a part's FIRST BOM only: a second revision's BOM
-    # comes from the customer-revision verb (PR 7b), even though the schema now allows one per
+    # comes from the customer-revision verb (PR 7b) or the BOM revision copy (PR 9), even though the schema now allows one per
     # (company, part, revision) (migration 144). The old ``is_active == True`` probe could not
     # see a soft-deleted (or merely deactivated) row and died on the then-global unique with an
     # IntegrityError 500. Scoped to the active company, which the old probe also was not.
@@ -1781,16 +1781,19 @@ def update_bom(
 
     # A draft's revision label is unique per (company, part) (migration 144). Probed before the
     # first setattr, so a clash is a clean 409 naming the label rather than an IntegrityError
-    # 500 at the flush -- and it counts deleted rows too, because the constraint does. A NULL
-    # label is skipped: NULLs are distinct under the unique, so ``revision IS NULL`` matching
-    # another NULL-labelled row would be a false 409 the constraint itself allows.
+    # 500 at the flush -- and it counts deleted rows too, because the constraint does. The probe
+    # compares TRIMMED and CASE-FOLDED (PR 9, owner Q12), the rule both copy doors apply
+    # (``bom_revision_service._bom_at_label``): the raw unique would let a draft be renamed to
+    # "b" or " B" beside a "B", one revision under two spellings. A NULL label is skipped: NULLs
+    # are distinct under the unique, so ``revision IS NULL`` matching another NULL-labelled row
+    # would be a false 409 the constraint itself allows.
     if "revision" in changed_fields and update_data["revision"] is not None:
         clash = (
             db.query(BOM.id)
             .filter(
                 BOM.company_id == company_id,
                 BOM.part_id == bom.part_id,
-                BOM.revision == update_data["revision"],
+                func.upper(func.trim(BOM.revision)) == update_data["revision"].strip().upper(),
                 BOM.id != bom.id,
             )
             .first()

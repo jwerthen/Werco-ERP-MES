@@ -27,7 +27,12 @@ from app.models.bom import BOM, BOMItem, representative_bom_ids
 from app.models.part import ENGINEERING_PART_TYPES, Part, PartType, UnitOfMeasure, is_engineering_part_type
 from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
-from app.schemas.bom_revision import CustomerRevisionRequest, CustomerRevisionResponse
+from app.schemas.bom_revision import (
+    BOMRevisionCopyRequest,
+    BOMRevisionCopyResponse,
+    CustomerRevisionRequest,
+    CustomerRevisionResponse,
+)
 from app.schemas.laser_nest_part import PartNestListResponse
 from app.schemas.part import PartCreate, PartResponse, PartUpdate
 from app.schemas.part_activation import PartActivateRequest, PartActivationResponse, PartDeactivateRequest
@@ -1142,6 +1147,55 @@ def create_customer_revision(
     except (IntegrityError, StaleDataError) as exc:
         # A concurrent bump of the same part or a concurrent copy to the same label (the part row lock
         # serializes them on Postgres; SQLite ignores it). Nothing was saved.
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This part was changed by another request at the same time; nothing was saved. Reload and retry.",
+        ) from exc
+    return result
+
+
+@router.post("/{part_id}/bom-revision-copy", response_model=BOMRevisionCopyResponse, status_code=201)
+def copy_bom_to_current_revision(
+    part_id: int,
+    payload: BOMRevisionCopyRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(CUSTOMER_REVISION_ROLES)),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Copy a part's active BOM to a draft BOM at the part's current revision (no revision bump).
+
+    For a part already moved to a new revision by another door (New revision, or a unit change log
+    bump of a sub-assembly) that has no BOM at that label yet. **Required roles**: Admin, Manager
+    or Supervisor (the BOM-create roles; the Engineering grant alone is not enough); never an API
+    token, a station token or a badge-only session (403).
+
+    * The target label is always the part's recorded ``revision``; ``expected_revision`` must
+      match it (trimmed, case-folded) or the request is **409** -- a concurrent bump cannot redirect
+      the copy. ``source_bom_id``, when sent, must still be the part's active BOM (**409**).
+    * The ACTIVE BOM's header and every line are copied into a new BOM, **draft and inactive**;
+      release it and ``POST /bom/{bom_id}/activate`` it when it is ready. No part revision is
+      recorded, no engineering change is carried forward, no other part's BOM and no work order is
+      touched.
+
+    **409**: no active BOM, the active BOM already at the label, any other BOM (deleted ones count)
+    at the label, a part revision that is not a valid label, or a stale compare-and-swap field.
+    **404**: no such live part. **422**: a blank ``reason`` or an unknown field. **503**: the audit
+    row could not be saved; nothing was changed.
+    """
+    try:
+        with required_audit(db, bom_revision_service.BOM_REVISION_COPY_AUDIT_DETAIL):
+            result = bom_revision_service.copy_bom_to_current_revision(
+                db, part_id, payload, current_user, company_id=company_id, audit=audit
+            )
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except (IntegrityError, StaleDataError) as exc:
+        # A concurrent copy to the same label (the part row lock serializes them on Postgres; SQLite
+        # ignores it and uq_boms_company_part_revision refuses the second). Nothing was saved.
         db.rollback()
         raise HTTPException(
             status_code=409,

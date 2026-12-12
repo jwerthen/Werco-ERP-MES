@@ -1613,6 +1613,23 @@ class ApiService {
   }
 
   /**
+   * Copy a part's ACTIVE BOM to its current recorded revision (PR 9): a DRAFT, inactive BOM at
+   * `parts.revision`, nothing else. Admin / Manager / Supervisor by role; API tokens 403. The server
+   * refuses (409) a stale `expected_revision`, a changed active BOM, an invalid label, and a label
+   * that already has a BOM (a deleted one counts). Non-optimistic.
+   */
+  async copyBomToCurrentRevision(
+    partId: number,
+    data: import('../types/engineering').BOMRevisionCopyRequest
+  ): Promise<import('../types/engineering').BOMRevisionCopyResult> {
+    const response = await this.api.post<import('../types/engineering').BOMRevisionCopyResult>(
+      `/parts/${partId}/bom-revision-copy`,
+      data
+    );
+    return response.data;
+  }
+
+  /**
    * One BOM revision as a spreadsheet (PR 7c; ADMIN / MANAGER — the `/exports/*` roles). The
    * export is audited server-side and written through export_safety.
    */
