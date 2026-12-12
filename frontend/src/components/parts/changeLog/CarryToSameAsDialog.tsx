@@ -66,7 +66,11 @@ export function carryUnitOptions(rows: PartWhereUsedRow[], sourceUnitId: number 
     .sort((a, b) => a.part_number.localeCompare(b.part_number));
 }
 
-/** Why a member cannot be selected at all, or null. `carried` comes from the source's `carried_to`. */
+/**
+ * Why a member cannot be selected at all, or null. `carried` comes from the source's `carried_to`,
+ * which lists only copies carried from THIS entry: a copy of a re-confirmation ancestor is not shown
+ * here, so the server reports it as `already_carried` and the result toast says so (a warning).
+ */
 export function carryMemberBlock(
   member: PartSameAsMember,
   carried: PartChangeEntryDetail['carried_to']
@@ -255,6 +259,17 @@ export function CarryToSameAsDialog({ open, entry, memberPartId, members, onClos
         description are copied as written; the find # comes from that unit&apos;s active BOM. Nothing is revised: if a
         part needs a revision bump, use Record change on it.
       </p>
+      {entry.component_part_revision_id != null && entry.component_part_id != null ? (
+        // Owner Q11: the source bumped its member; a copy never does, so say so before the pick.
+        <p
+          className="mt-2 border border-fd-amber/40 bg-fd-amber/10 px-3 py-2 text-xs text-slate-200"
+          data-testid="carry-bump-note"
+        >
+          {entry.label} also moved {entry.component_part_number ?? 'its part'}
+          {entry.component_revision ? ` to rev ${entry.component_revision}` : ' to a new revision'}. The parts you carry
+          it to stay at their own revisions: bump one through Record change if it needs one.
+        </p>
+      ) : null}
 
       <form
         className="mt-4 space-y-3"

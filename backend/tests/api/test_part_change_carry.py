@@ -49,10 +49,12 @@ from app.models.part_change import (
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.services import part_change_carry_service as carrier
+from app.services import part_change_lineage as lineage
 from app.services import part_change_notifications as notifications
 from app.services import part_change_service as service
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.company_time import company_today
+from app.services.part_change_export_service import load_change_log_sheet
 from tests.api.kiosk_test_helpers import (
     _next,
     bearer,
@@ -1017,6 +1019,129 @@ class TestFloorFlagAndRevisions:
         assert answered.status_code == 200, answered.text
         replacement = db_session.get(PartChangeEntry, answered.json()["superseded_by_entry_id"])
         assert replacement.carried_from_entry_id is None and replacement.part_revision == "D"
+
+
+def _reconfirmed_copy(client, db_session, people, shop, *, author="admin", carrier_who="manager") -> tuple:
+    """A copy on unit B, sent back by unit B's customer revision and re-confirmed (by admin) into a
+    replacement whose own ``carried_from_entry_id`` is NULL. Returns (source, copy, replacement)."""
+    source, copy = _carried(client, db_session, people, shop, author=author, carrier_who=carrier_who)
+    unit_b = db_session.get(Part, shop["unit_b"].id)
+    service.carry_forward_for_new_revision(
+        db_session, unit_b, old_revision="C", new_revision="D", reason="Rev D", user=people["admin"], company_id=1
+    )
+    unit_b.revision = "D"
+    db_session.commit()
+    answered = client.post(
+        f"{LOG}/{copy['id']}/reconfirm",
+        headers=_h(people, "admin"),
+        json={"expected_version": copy["version"] + 1, "decision": "still_needed", "reason": "Still on rev D"},
+    )
+    assert answered.status_code == 200, answered.text
+    replacement = client.get(f"{LOG}/{answered.json()['superseded_by_entry_id']}", headers=_h(people, "admin")).json()
+    assert replacement["carried_from_entry_id"] is None
+    return source, copy, replacement
+
+
+class TestReconfirmedCopy:
+    """A copy re-confirmed at a new revision is still a copy (review S1 / S2): read through its chain."""
+
+    def test_its_replacement_is_not_carried_back_or_on(self, client, db_session, people, shop):
+        source, _, replacement = _reconfirmed_copy(client, db_session, people, shop)
+        before = _state(db_session)
+        for member, unit in (("a29", "unit_a"), ("c29", "unit_c")):
+            response = _carry(client, _h(people, "admin"), replacement, [_target(shop, member, unit)])
+            assert response.status_code == 409, response.text
+            assert response.json()["detail"] == carrier.COPY_SOURCE_DETAIL.format(
+                label=replacement["label"], source=source["label"]
+            )
+        assert _state(db_session) == before
+        assert len(_copies(db_session, source["id"])) == 1  # the original copy, nothing more
+
+    def test_the_sources_writers_cannot_verify_its_replacement(self, client, db_session, people, shop):
+        source, _, replacement = _reconfirmed_copy(
+            client, db_session, people, shop, author="granted_supervisor", carrier_who="manager"
+        )
+        edited = client.patch(
+            f"{LOG}/{source['id']}", headers=_h(people, "manager2"), json={"expected_version": 1, "title": "Tab"}
+        )
+        assert edited.status_code == 200, edited.text
+        wo = _work_order(db_session, shop["unit_b"])
+        body = {"expected_version": replacement["version"], "work_order_id": wo.id}
+        for who in ("granted_supervisor", "manager2"):
+            response = client.post(f"{LOG}/{replacement['id']}/verify", headers=_h(people, who), json=body)
+            assert response.status_code == 403, (who, response.text)
+            assert response.json()["detail"] == service.CARRIED_SOURCE_WRITER_DETAIL
+        detail = client.get(f"{LOG}/{replacement['id']}", headers=_h(people, "admin")).json()
+        assert sorted(detail["carried_from_writer_ids"]) == sorted(
+            [people["granted_supervisor"].id, people["manager2"].id]
+        )
+        verified = client.post(f"{LOG}/{replacement['id']}/verify", headers=_h(people, "quality"), json=body)
+        assert verified.status_code == 200, verified.text
+
+    def test_the_sources_writers_get_no_prompt_and_no_inbox_row_for_its_replacement(
+        self, client, db_session, people, shop
+    ):
+        _, _, replacement = _reconfirmed_copy(
+            client, db_session, people, shop, author="granted_supervisor", carrier_who="manager"
+        )
+        event = (
+            db_session.query(PartChangeEvent)
+            .filter(PartChangeEvent.entry_id == replacement["id"], PartChangeEvent.kind == "recorded")
+            .one()
+        )
+        stub = type("Event", (), {"event_payload": {"entry_id": replacement["id"]}, "entity_id": event.id})()
+        audience = {u.id for u in notifications.change_verifiers(db_session, stub, 1)}
+        assert people["supervisor"].id in audience and people["quality"].id in audience
+        assert people["granted_supervisor"].id not in audience
+
+        def inbox(user: User):
+            response = client.get(f"{API}/operations-inbox/", headers=user_headers(user))
+            assert response.status_code == 200, response.text
+            return [i["source_id"] for i in response.json()["items"] if i["source_kind"] == "part_change_verification"]
+
+        assert replacement["id"] not in inbox(people["granted_supervisor"])
+        assert replacement["id"] in inbox(people["supervisor"])
+
+    def test_a_plain_reconfirmed_change_is_not_a_copy(self, db_session, people, shop, client):
+        source = _source(client, db_session, people, shop)
+        entry = db_session.get(PartChangeEntry, source["id"])
+        assert lineage.carried_source_id(db_session, 1, entry) is None
+        assert lineage.carried_source_writer_ids(db_session, 1, entry) == set()
+
+
+class TestProbeOrderAndObsolete:
+    def test_re_carry_after_the_unit_stops_listing_the_member_is_already_carried(
+        self, client, db_session, people, shop
+    ):
+        source = _source(client, db_session, people, shop)
+        first = _carry(client, _h(people, "admin"), source, [_target(shop, "b31", "unit_b")]).json()
+        bom = db_session.query(BOM).filter(BOM.part_id == shop["unit_b"].id).one()
+        db_session.query(BOMItem).filter(BOMItem.bom_id == bom.id).delete(synchronize_session=False)
+        db_session.commit()
+        before = _state(db_session)
+        outcome = _carry(client, _h(people, "admin"), source, [_target(shop, "b31", "unit_b")]).json()["outcomes"][0]
+        assert (outcome["outcome"], outcome["entry_id"]) == ("already_carried", first["outcomes"][0]["entry_id"])
+        assert _state(db_session) == before
+
+    def test_an_active_but_obsolete_bom_builds_nothing(self, client, db_session, people, shop):
+        source = _source(client, db_session, people, shop)
+        bom = db_session.query(BOM).filter(BOM.part_id == shop["unit_b"].id).one()
+        bom.status = "obsolete"
+        db_session.commit()
+        before = _state(db_session)
+        response = _carry(client, _h(people, "admin"), source, [_target(shop, "b31", "unit_b")])
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == carrier.NO_ACTIVE_BOM_DETAIL.format(unit="TU-2000-B", part="TU-2000-B-31-2")
+        assert _state(db_session) == before
+
+
+def test_the_change_log_export_says_a_copy_was_carried(client, db_session, people, shop):
+    source, copy = _carried(client, db_session, people, shop)
+    sheet = load_change_log_sheet(db_session, 1, db_session.get(Part, shop["unit_b"].id), revision=None)
+    row = next(r for r in sheet.entries if r.id == copy["id"])
+    assert row.description == f"Trim 1 in off the tab. (carried from {source['label']})"
+    sheet_a = load_change_log_sheet(db_session, 1, db_session.get(Part, shop["unit_a"].id), revision=None)
+    assert next(r for r in sheet_a.entries if r.id == source["id"]).description == "Trim 1 in off the tab."
 
 
 # --------------------------------------------------------------------------- test-engineer pass: the remaining brief rows

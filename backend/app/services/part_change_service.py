@@ -179,6 +179,11 @@ from app.services.document_access import visible_document_ids, visible_document_
 from app.services.engineering_access import can_engineer
 from app.services.laser_nest_parts_read_service import change_entry_nest_links
 from app.services.laser_nest_service import active_laser_nest
+from app.services.part_change_lineage import (  # noqa: F401 -- source_writer_ids is re-exported
+    RECONFIRM_DECISION_STILL_NEEDED,
+    carried_source_writer_ids,
+    source_writer_ids,
+)
 from app.services.part_revision_service import (
     RevisionBump,
     apply_part_revision_bump,
@@ -958,35 +963,6 @@ def log_entry_carried(
             **({"dropped_links": list(dropped_links)} if dropped_links else {}),
         },
     )
-
-
-def source_writer_ids(db: Session, company_id: int, source_id: int) -> Set[int]:
-    """Who wrote entry ``source_id``: its author and everyone with a ``recorded`` / ``edited`` event on it.
-
-    Owner Q12 (PR 10b): none of them may verify a COPY carried from it -- the copy's words are theirs.
-    Tenant-scoped. The same set :func:`verify`, ``part_change_notifications.change_verifiers``, the
-    operations inbox and the detail's ``carried_from_writer_ids`` use.
-    """
-    author = (
-        tenant_query(db, PartChangeEntry, company_id)
-        .filter(PartChangeEntry.id == source_id)
-        .with_entities(PartChangeEntry.author_id)
-        .scalar()
-    )
-    actors = {
-        row[0]
-        for row in tenant_query(db, PartChangeEvent, company_id)
-        .filter(
-            PartChangeEvent.entry_id == source_id,
-            PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
-            PartChangeEvent.actor_id.isnot(None),
-        )
-        .with_entities(PartChangeEvent.actor_id)
-        .all()
-    }
-    if author is not None:
-        actors.add(author)
-    return actors
 
 
 def record_entry_result(
@@ -1960,10 +1936,9 @@ def verify(
     )
     if wrote is not None:
         raise HTTPException(status_code=403, detail="A person who wrote or edited a change cannot verify it.")
-    if entry.carried_from_entry_id is not None and user.id in source_writer_ids(
-        db, company_id, entry.carried_from_entry_id
-    ):
+    if user.id in carried_source_writer_ids(db, company_id, entry):
         # Owner Q12 (PR 10b): a carried copy's words are the source's; its writers do not verify it either.
+        # Read through the re-confirmation chain: a copy re-confirmed at a new revision is still that copy.
         raise HTTPException(status_code=403, detail=CARRIED_SOURCE_WRITER_DETAIL)
 
     work_order = _live_work_order_or_404(db, company_id, payload.work_order_id)
@@ -2105,7 +2080,7 @@ def _retire(
 
 # --------------------------------------------------------------------------- new customer revision (PR 7b)
 
-RECONFIRM_DECISION_STILL_NEEDED = "still_needed"
+# RECONFIRM_DECISION_STILL_NEEDED lives in ``part_change_lineage`` (the re-confirmation chain reads it).
 RECONFIRM_DECISION_OBSOLETE = "obsolete"
 RECONFIRM_SAME_REVISION_DETAIL = (
     "This part is still at the revision the change was recorded against, so there is nothing to re-confirm it "
@@ -2658,7 +2633,8 @@ def _carry_links(
         for copy in copies
         if copy.component_part_id is not None
     ]
-    writers = sorted(source_writer_ids(db, company_id, source.id)) if source is not None else []
+    # Through the re-confirmation chain, so a re-confirmed copy still names its source's writers (Q12).
+    writers = sorted(carried_source_writer_ids(db, company_id, entry))
     return carried_from, carried_to, writers
 
 

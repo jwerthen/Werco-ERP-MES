@@ -59,12 +59,14 @@ Idempotent and reversible
 
 Locking / operations note
 -------------------------
-The column add is metadata-only (NULL). The FK validates an all-NULL column and takes SHARE ROW
-EXCLUSIVE on ``part_change_entries`` for that scan; the CHECK validates the existing rows (all
-pass: the column is NULL); the plain ``CREATE UNIQUE INDEX`` builds over the (empty) predicate under
-SHARE. Not ``CONCURRENTLY``, so the revision stays one transaction; the table is small.
-``SET LOCAL lock_timeout = '5s'`` is taken around the DDL and handed back afterwards (precedent
-``114``-``145``). Apply BEFORE (or with) the release that ships it: new code reads the column.
+The column add is metadata-only (NULL) but takes ACCESS EXCLUSIVE on ``part_change_entries``,
+which (one transaction) is held from the ``ADD COLUMN`` onward until the migration commits -- reads
+and writes of the table wait for it. The CHECK and the FK each scan the table to validate (every
+row passes: the column is NULL), and the plain ``CREATE UNIQUE INDEX`` scans it too (the predicate
+only limits which rows enter the index). Not ``CONCURRENTLY`` and not ``NOT VALID``, so the
+revision stays one transaction; the table is small (if it ever grows large, ``NOT VALID`` +
+``VALIDATE CONSTRAINT`` is the option). ``SET LOCAL lock_timeout = '5s'`` bounds lock ACQUISITION
+only, and is reset to the session default afterwards (precedent ``114``-``145``). Apply BEFORE (or with) the release that ships it: new code reads the column.
 
 Revision id ``146_part_change_carried_from`` is 28 chars (<= 32, ``alembic_version.version_num``).
 """

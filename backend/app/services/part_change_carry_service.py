@@ -48,7 +48,6 @@ from app.models.document import Document
 from app.models.engineering_change import EngineeringChangeOrder
 from app.models.part import Part
 from app.models.part_change import (
-    EVENT_RECONFIRMED,
     EVENT_RECORDED,
     KIND_ENGINEERING_CHANGE,
     SCOPE_ALL_UNITS,
@@ -67,6 +66,7 @@ from app.services.audit_service import AuditService
 from app.services.bom_revision_service import active_bom
 from app.services.company_time import company_today
 from app.services.document_access import visible_document_ids
+from app.services.part_change_lineage import carried_source_id, reconfirm_chain
 from app.services.part_same_as_service import member_part_ids
 
 OUTCOME_CREATED = "created"
@@ -75,8 +75,6 @@ OUTCOME_SKIPPED_INACTIVE = "skipped_inactive"
 OUTCOME_SKIPPED_DELETED = "skipped_deleted"
 
 CARRYABLE_STATUSES = frozenset({STATUS_RECORDED, STATUS_VERIFIED})
-# How far back the re-confirmation chain is walked (a customer revision per hop; a cycle guard too).
-CHAIN_MAX_HOPS = 20
 # Source links a copy never takes (owner Q3): disclosed on the copy's ``recorded`` event when the source had one.
 NOT_CARRIED_FIELDS = (
     "laser_nest_id",
@@ -147,48 +145,6 @@ def _skip(part: Part) -> Optional[str]:
     return None
 
 
-def _reconfirm_chain(db: Session, company_id: int, source: PartChangeEntry) -> List[int]:
-    """The source plus its RE-CONFIRMATION ancestors (owner Q2b), newest first.
-
-    An ancestor A of S counts only when S's ``recorded`` event says it was re-confirmed from A AND A
-    names S as its replacement (``reconfirm``'s two marks). A manual supersede names a DIFFERENT change
-    and never joins the chain. Bounded, with a cycle guard; tenant-scoped.
-    """
-    chain = [source.id]
-    current = source
-    for _ in range(CHAIN_MAX_HOPS):
-        recorded = (
-            tenant_query(db, PartChangeEvent, company_id)
-            .filter(PartChangeEvent.entry_id == current.id, PartChangeEvent.kind == EVENT_RECORDED)
-            .order_by(PartChangeEvent.id)
-            .first()
-        )
-        ancestor_id = (recorded.changes or {}).get("reconfirmed_from_entry_id") if recorded is not None else None
-        if not isinstance(ancestor_id, int) or ancestor_id in chain:
-            break
-        ancestor = (
-            tenant_query(db, PartChangeEntry, company_id)
-            .filter(PartChangeEntry.id == ancestor_id, PartChangeEntry.superseded_by_entry_id == current.id)
-            .first()
-        )
-        if ancestor is None:
-            break
-        still_needed = (
-            tenant_query(db, PartChangeEvent, company_id)
-            .filter(
-                PartChangeEvent.entry_id == ancestor.id,
-                PartChangeEvent.kind == EVENT_RECONFIRMED,
-                PartChangeEvent.decision == change_log.RECONFIRM_DECISION_STILL_NEEDED,
-            )
-            .first()
-        )
-        if still_needed is None:
-            break
-        chain.append(ancestor.id)
-        current = ancestor
-    return chain
-
-
 def _existing_copy(db: Session, company_id: int, chain: List[int], component_id: int) -> Optional[PartChangeEntry]:
     return (
         tenant_query(db, PartChangeEntry, company_id)
@@ -205,7 +161,8 @@ def _active_bom_lines(db: Session, company_id: int, unit: Part, target: Part) ->
     happens to list the part (``assemblies_using_component`` would accept those).
     """
     bom = active_bom(db, unit, company_id)
-    if bom is None:
+    if bom is None or bom.status == "obsolete":
+        # An obsolete BOM builds nothing today, active flag or not (``single_bom_line_id``'s rule too).
         return None
     return (
         tenant_query(db, BOMItem, company_id)
@@ -337,10 +294,14 @@ def carry_to_same_as(
     if source.scope != SCOPE_ALL_UNITS:
         raise HTTPException(status_code=409, detail=THIS_UNIT_ONLY_DETAIL.format(label=label, unit=source.unit_number))
     change_log._require_status(source, CARRYABLE_STATUSES, "carried")
-    if source.carried_from_entry_id is not None:
+    # The source's re-confirmation chain (owner Q2b), newest first. A copy re-confirmed at a new
+    # revision has no carried-from column of its own but is still a copy: read through the chain, or
+    # carrying it would write a second record of the original change (even back onto its own unit).
+    chain_entries = reconfirm_chain(db, company_id, source)
+    copied_from = carried_source_id(db, company_id, source, chain=chain_entries)
+    if copied_from is not None:
         raise HTTPException(
-            status_code=409,
-            detail=COPY_SOURCE_DETAIL.format(label=label, source=entry_label(source.carried_from_entry_id)),
+            status_code=409, detail=COPY_SOURCE_DETAIL.format(label=label, source=entry_label(copied_from))
         )
     member_id: Optional[int] = None
     members: List[int] = []
@@ -356,7 +317,7 @@ def carry_to_same_as(
     member = parts[member_id]
 
     # 5b. Target probes, in request order. Refusals raise; skips and existing copies are outcomes.
-    chain = _reconfirm_chain(db, company_id, source)
+    chain = [entry.id for entry in chain_entries]
     outcomes: List[Optional[CarryOutcome]] = []
     plans: List[Optional[_Plan]] = []
     for request in payload.targets:
@@ -374,7 +335,8 @@ def carry_to_same_as(
             outcomes.append(CarryOutcome(target.id, unit.id, skipped))
             plans.append(None)
             continue
-        plan = _plan_target(db, company_id, unit, target, source)
+        # An existing copy is reported before the unit is judged, so a re-carry answers ``already_carried``
+        # whichever unit was picked this time (even one whose active BOM has since stopped listing it).
         existing = _existing_copy(db, company_id, chain, target.id)
         if existing is not None:
             outcomes.append(
@@ -384,6 +346,7 @@ def carry_to_same_as(
             )
             plans.append(None)
             continue
+        plan = _plan_target(db, company_id, unit, target, source)
         outcomes.append(None)
         plans.append(plan)
 

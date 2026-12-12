@@ -136,9 +136,6 @@ def active_bom(db: Session, part: Part, company_id: int) -> Optional[BOM]:
     )
 
 
-_active_bom = active_bom
-
-
 def _bom_at_label(db: Session, part: Part, label: str, company_id: int) -> Optional[BOM]:
     """Any BOM row of the part already carrying ``label`` -- tombstones included (the unique key counts them)."""
     return (
@@ -203,7 +200,7 @@ def create_customer_revision(
     reason = normalize_reason(payload.reason)
 
     part = lock_live_part_or_404(db, company_id, part_id)
-    source = _active_bom(db, part, company_id)
+    source = active_bom(db, part, company_id)
     if source is None:
         raise HTTPException(
             status_code=409,
@@ -342,7 +339,7 @@ def copy_bom_to_current_revision(
             ),
         )
 
-    source = _active_bom(db, part, company_id)
+    source = active_bom(db, part, company_id)
     if source is None:
         raise HTTPException(status_code=409, detail=f"Part {number} has no active BOM to copy.")
     if payload.source_bom_id is not None and payload.source_bom_id != source.id:

@@ -226,6 +226,20 @@ describe('CarryToSameAsDialog', () => {
     expect(mockApi.getPartWhereUsed).not.toHaveBeenCalledWith(95);
   });
 
+  it('notes a revision bump the source made, which no copy makes (owner Q11)', async () => {
+    renderDialog(source({ component_part_revision_id: 5, component_revision: 'C' }));
+    expect(screen.getByTestId('carry-bump-note')).toHaveTextContent(
+      'CL-0011 also moved TU-1000-A-29-2 to rev C. The parts you carry it to stay at their own revisions'
+    );
+    await waitFor(() => expect(mockApi.getPartWhereUsed).toHaveBeenCalledWith(81));
+  });
+
+  it('shows no bump note when the source bumped nothing', async () => {
+    renderDialog(source({ component_revision: 'B' }));
+    expect(screen.queryByTestId('carry-bump-note')).not.toBeInTheDocument();
+    await waitFor(() => expect(mockApi.getPartWhereUsed).toHaveBeenCalledWith(81));
+  });
+
   it('disables a member no unit active BOM lists (owner Q3)', async () => {
     mockApi.getPartWhereUsed.mockImplementation(async partId =>
       whereUsed(partId, [row({ parent_part_id: 30, parent_part_number: 'TU-3000-C', bom_is_active: false })])

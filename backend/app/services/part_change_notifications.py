@@ -53,6 +53,7 @@ from app.models.part_change import (
     entry_label,
 )
 from app.models.user import User, UserRole
+from app.services import part_change_lineage as lineage
 from app.services.operational_event_service import OperationalEventService
 
 logger = logging.getLogger(__name__)
@@ -228,21 +229,12 @@ def change_verifiers(db: Session, event, company_id: int) -> List[User]:
     )
     if entry.author_id is not None:
         query = query.filter(User.id != entry.author_id)
-    if entry.carried_from_entry_id is not None:
-        # Owner Q12 (PR 10b): a carried copy's words are the source's, so the source's author and
-        # writers are not asked to verify it either (``part_change_service.verify`` refuses them 403).
-        source_writers = select(PartChangeEvent.actor_id).where(
-            PartChangeEvent.company_id == company_id,
-            PartChangeEvent.entry_id == entry.carried_from_entry_id,
-            PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
-            PartChangeEvent.actor_id.isnot(None),
-        )
-        source_author = select(PartChangeEntry.author_id).where(
-            PartChangeEntry.company_id == company_id,
-            PartChangeEntry.id == entry.carried_from_entry_id,
-            PartChangeEntry.author_id.isnot(None),
-        )
-        query = query.filter(User.id.notin_(source_writers), User.id.notin_(source_author))
+    # Owner Q12 (PR 10b): a carried copy's words are the source's, so the source's author and writers
+    # are not asked to verify it either (``part_change_service.verify`` refuses them 403). Read through
+    # the re-confirmation chain, so a copy re-confirmed at a new revision still excludes them.
+    source_writers = lineage.carried_source_writer_ids(db, company_id, entry)
+    if source_writers:
+        query = query.filter(User.id.notin_(sorted(source_writers)))
     return query.order_by(User.id).all()
 
 

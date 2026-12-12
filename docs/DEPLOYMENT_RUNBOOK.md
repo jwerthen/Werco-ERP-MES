@@ -294,6 +294,54 @@ statement, writes no row, and adds no environment variable, secret, cron or work
   under, and the migration will not pick which company's record to change.
   See [API.md → Customer Complaints & RMA](API.md#customer-complaints--rma).
 
+**Carry a change to same-as parts (Unit Change Log PR 10b).** Apply **146_part_change_carried_from**
+after **145_part_same_as** through the normal API boot migration path. It alters one existing table,
+`part_change_entries`: a nullable `carried_from_entry_id` column (NULL on every existing row; no
+backfill), a plain self-FK `fk_part_change_entries_carried_from` with no `ON DELETE`, the CHECK
+`ck_part_change_entries_carried_from` (`carried_from_entry_id IS NULL OR component_part_id IS NOT
+NULL`, which every existing row passes) and the partial unique index
+`uq_part_change_entries_company_carried_from` on `(company_id, carried_from_entry_id,
+component_part_id) WHERE carried_from_entry_id IS NOT NULL`. No new table (RLS on the table is
+unchanged since `142`), no Supabase role named, no business row read or written; `part_change_events`
+and the audit chain are untouched. The `ADD COLUMN` takes ACCESS EXCLUSIVE on `part_change_entries`
+and, the revision being one transaction, holds it until the migration commits (reads and writes of
+that table wait); the CHECK, the FK and the index (not `CONCURRENTLY`) each scan the table.
+`SET LOCAL lock_timeout = '5s'` bounds lock acquisition (a timeout leaves the database at `145`);
+the table is small. No environment
+variable, secret, cron or worker change. Deploy the **API first** (it runs the migration, and the new
+code reads the column), then the frontend: the change-entry detail's **Carry to same-as parts** button
+calls `POST /part-change-log/{id}/carry`, which an older API answers **404**, and the dialog reads
+`bom_is_active` from `GET /parts/{id}/where-used`, which an older API leaves out (the dialog then
+disables no unit on that ground and leaves the active-BOM check to the server's **409**). The carry is not an MCP tool (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`); counts
+unchanged at 809 generated, 825 in all; 66 excluded routes.
+
+- **Verify.** On PostgreSQL:
+
+    ```sql
+    SELECT column_name, is_nullable FROM information_schema.columns
+     WHERE table_name = 'part_change_entries' AND column_name = 'carried_from_entry_id';
+    -- one row, is_nullable = YES
+    SELECT indexname, indexdef FROM pg_indexes
+     WHERE tablename = 'part_change_entries'
+       AND indexname IN ('uq_part_change_entries_company_carried_from',
+                         'uq_part_change_entries_company_request_key');
+    -- both rows, each with its WHERE ... IS NOT NULL predicate
+    ```
+
+  In a test company with two test parts linked as same-as on different units (e.g. `ZZ-100-TEST-A`
+  on unit `TU-1000-A` and a sibling on a second test unit whose active BOM lists it): as an Admin,
+  record an all-units engineering change on the first, open it, **Carry to same-as parts**, pick the
+  sibling and its unit, give a reason. Expect a new `recorded` entry on the second unit with a
+  "carried from CL-…" chip, the source unchanged, and an Audit Log `CREATE` row on
+  `part_change_entry` carrying `carried_from_entry_id`. Carrying it again answers `already_carried`
+  and writes nothing. An API token on the carry route answers **403**.
+- **Rollback.** For a code rollback, `railway run --service werco-api alembic stamp
+  145_part_same_as` before redeploying a pre-146 API image and leave the column in place: older code
+  ignores it, and a later re-upgrade is a guarded no-op that keeps every link. `alembic downgrade
+  145_part_same_as` drops the index, CHECK, FK and column: the copies stay as ordinary `recorded`
+  entries, and only their link to the source is lost from the row (the copies' `recorded` events and
+  audit rows still carry `carried_from_entry_id`).
+
 **Same-as part groups (Unit Change Log PR 10a).** Apply **145_part_same_as** after
 **144_bom_per_revision** through the normal API boot migration path. It creates two new, empty,
 tenant-scoped tables, `part_same_as_groups` and `part_same_as_members` (with
