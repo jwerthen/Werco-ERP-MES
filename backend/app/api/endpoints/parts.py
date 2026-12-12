@@ -46,7 +46,7 @@ from app.schemas.part_renumber import (
 )
 from app.schemas.part_revision import PartCustomerLinkCandidate, PartRevisionBumpRequest, PartRevisionResponse
 from app.schemas.part_where_used import PartWhereUsedResponse, PartWhereUsedRow
-from app.services import bom_revision_service
+from app.services import bom_revision_service, part_same_as_service
 from app.services.audit_service import AuditService
 from app.services.completion_inventory_service import (
     BACKFLUSH_BLOCKING,
@@ -1341,6 +1341,7 @@ def get_part_nests(
     part_id: int,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    include_same_as: bool = Query(False, description="Also every member of this part's same-as group"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -1359,11 +1360,17 @@ def get_part_nests(
     Same access as ``GET /parts/{part_id}`` (a soft-deleted part's history is still readable); a
     nest PDF you may not open is reported as no PDF and its raw reference text is withheld. Paged
     with ``limit`` / ``offset``; 404 for a part that is not in your company.
+
+    ``include_same_as=true`` adds the nests of every part in this part's same-as group (deleted and
+    inactive members included), each member's history judged against that member's own live rows,
+    and labels every row with ``member_part_id`` / ``member_part_number`` (null when false). Display
+    only.
     """
     part = tenant_query(db, Part, company_id).filter(Part.id == part_id).first()
     if part is None:
         raise HTTPException(status_code=404, detail="Part not found")
-    return list_part_nests(db, company_id, part.id, current_user, limit=limit, offset=offset)
+    members = part_same_as_service.member_part_ids(db, company_id, part.id) if include_same_as else None
+    return list_part_nests(db, company_id, part.id, current_user, limit=limit, offset=offset, same_as_part_ids=members)
 
 
 def _enum_text(value: Any) -> Any:

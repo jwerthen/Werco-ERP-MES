@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, not_, or_
 from sqlalchemy.orm import Session
 
 from app.db.tenant_filter import tenant_query
@@ -130,6 +130,7 @@ def list_part_nests(
     *,
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
+    same_as_part_ids: Optional[Sequence[int]] = None,
 ) -> PartNestListResponse:
     """The nests that cut ``part_id``: live links first, then history from the ledger.
 
@@ -138,41 +139,53 @@ def list_part_nests(
     nest id with NO such live row, the newest ``laser_nest_part_records`` row for the part. Ledger
     rows are read whatever happened to their nest or work order since -- a historical record
     (invariant 3's records-vs-selection exception): it names what was cut, not what can be picked.
+
+    ``same_as_part_ids`` (PR 10a, the part's same-as group) runs the same rule PER MEMBER -- the
+    ledger is grouped by ``(part, nest)`` and a member's history is hidden only by that SAME member's
+    live row, so a nest live for member A never hides member B's history on it -- and labels each row
+    with ``member_part_id`` / ``member_part_number``. Without it both labels stay null.
     """
+    members = sorted(set(same_as_part_ids) | {part_id}) if same_as_part_ids else [part_id]
+    label_members = bool(same_as_part_ids)
     live_rows = (
         _live_nest_query(db, company_id)
         .join(
             LaserNestPart,
             and_(LaserNestPart.laser_nest_id == LaserNest.id, LaserNestPart.company_id == company_id),
         )
-        .filter(LaserNestPart.part_id == part_id, LaserNestPart.status.in_(LINKED_STATUSES))
+        .filter(LaserNestPart.part_id.in_(members), LaserNestPart.status.in_(LINKED_STATUSES))
         .with_entities(LaserNestPart, LaserNest, WorkOrder)
-        .order_by(WorkOrder.work_order_number.desc(), LaserNest.id.desc(), LaserNestPart.row_index)
+        .order_by(
+            WorkOrder.work_order_number.desc(), LaserNest.id.desc(), LaserNestPart.part_id, LaserNestPart.row_index
+        )
         .all()
     )
-    live_nest_ids = {nest.id for _link, nest, _wo in live_rows}
+    live_nests_by_member: Dict[int, Set[int]] = {}
+    for link_row, nest_row, _wo in live_rows:
+        live_nests_by_member.setdefault(link_row.part_id, set()).add(nest_row.id)
 
-    # One group per nest id. ``laser_nest_id`` is a nullable plain int; today's only writer
+    # One group per (member, nest id). ``laser_nest_id`` is a nullable plain int; today's only writer
     # (``nest_part_record``) always sets it, but a NULL must never merge unrelated records into one
     # group or vanish under NOT IN, so a NULL groups by its own record id (``-id`` cannot collide
     # with a real, positive nest id) and is kept explicitly below.
     newest = (
         tenant_query(db, LaserNestPartRecord, company_id)
-        .filter(LaserNestPartRecord.part_id == part_id)
+        .filter(LaserNestPartRecord.part_id.in_(members))
         .with_entities(func.max(LaserNestPartRecord.id).label("id"))
-        .group_by(func.coalesce(LaserNestPartRecord.laser_nest_id, -LaserNestPartRecord.id))
+        .group_by(
+            LaserNestPartRecord.part_id, func.coalesce(LaserNestPartRecord.laser_nest_id, -LaserNestPartRecord.id)
+        )
         .subquery()
     )
     record_query = tenant_query(db, LaserNestPartRecord, company_id).filter(
         LaserNestPartRecord.id.in_(db.query(newest.c.id))
     )
-    if live_nest_ids:
-        record_query = record_query.filter(
-            or_(
-                LaserNestPartRecord.laser_nest_id.is_(None),
-                LaserNestPartRecord.laser_nest_id.notin_(sorted(live_nest_ids)),
-            )
-        )
+    hidden = [
+        and_(LaserNestPartRecord.part_id == member, LaserNestPartRecord.laser_nest_id.in_(sorted(nest_ids)))
+        for member, nest_ids in sorted(live_nests_by_member.items())
+    ]
+    if hidden:
+        record_query = record_query.filter(or_(LaserNestPartRecord.laser_nest_id.is_(None), not_(or_(*hidden))))
     records = record_query.order_by(LaserNestPartRecord.created_at.desc(), LaserNestPartRecord.id.desc()).all()
 
     # Paged in Python, deliberately: the list interleaves two sources (live links, then ledger
@@ -195,7 +208,9 @@ def list_part_nests(
     units = _part_numbers(
         db,
         company_id,
-        [link.unit_part_id for link, _n, _w in page_live] + [record.unit_part_id for record in page_records],
+        [link.unit_part_id for link, _n, _w in page_live]
+        + [record.unit_part_id for record in page_records]
+        + (members if label_members else []),
     )
     people = _user_names(
         db,
@@ -238,6 +253,8 @@ def list_part_nests(
                     confirmed_by=link.confirmed_by,
                     confirmed_by_name=people.get(link.confirmed_by) if link.confirmed_by else None,
                     confirmed_at=link.confirmed_at,
+                    member_part_id=link.part_id if label_members else None,
+                    member_part_number=units.get(link.part_id, (None, None))[0] if label_members else None,
                 )
             )
         else:
@@ -270,6 +287,8 @@ def list_part_nests(
                     confirmed_by_name=people.get(record.link_confirmed_by) if record.link_confirmed_by else None,
                     confirmed_at=record.link_confirmed_at,
                     recorded_at=record.created_at,
+                    member_part_id=record.part_id if label_members else None,
+                    member_part_number=units.get(record.part_id, (None, None))[0] if label_members else None,
                 )
             )
     return PartNestListResponse(items=items, total=total, live_count=len(live_rows), record_count=len(records))

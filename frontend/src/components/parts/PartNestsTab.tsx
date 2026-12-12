@@ -12,6 +12,10 @@
  *
  * Readable by anyone who can open the part; a nest PDF the caller may not open comes back as no
  * PDF (the server decides), so the Open PDF button simply does not appear.
+ *
+ * PR 10a: when the part is in a same-as group, "Include same-as parts" (`?same_as=1`) adds every
+ * member's nests, each member's history judged against that member's own live rows (server-side),
+ * and every sibling row is chipped "from <part>". Display only.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -24,8 +28,20 @@ import LaserNestPdfPreview from '../laser/LaserNestPdfPreview';
 import { formatCentralDateTime } from '../../utils/centralTime';
 import { apiErrorDetail } from '../../utils/apiError';
 import type { PartNestEntry, PartNestList } from '../../types/nestParts';
+import { SameAsToggle, SiblingChip, useSameAsFlag } from './sameAs/SameAsControls';
+import { siblingLabel } from '../../utils/partSameAs';
 
 const PAGE_SIZE = 50;
+
+/** The "from <part>" chip on a same-as sibling's row; nothing on the part on screen's own rows. */
+function EntrySiblingChip({ entry, partId }: { entry: PartNestEntry; partId: number }) {
+  const label = siblingLabel(entry, partId);
+  return label ? (
+    <span className="block">
+      <SiblingChip partNumber={label} />
+    </span>
+  ) : null;
+}
 
 const EVENT_TEXT: Record<string, string> = {
   confirmed: 'Confirmed (nest gone)',
@@ -41,7 +57,10 @@ export function partNestEventText(event: string | null | undefined): string {
 }
 
 function entryKey(entry: PartNestEntry): string {
-  return `${entry.source}-${entry.laser_nest_id ?? 'x'}-${entry.row_index ?? 'x'}-${entry.recorded_at ?? ''}`;
+  // The member keeps two siblings' rows on one nest apart on a same-as read.
+  return `${entry.source}-${entry.member_part_id ?? 'x'}-${entry.laser_nest_id ?? 'x'}-${entry.row_index ?? 'x'}-${
+    entry.recorded_at ?? ''
+  }`;
 }
 
 function runsText(entry: PartNestEntry): string {
@@ -54,10 +73,14 @@ interface PartNestsTabProps {
   partId: number;
   /** A nest to highlight (a change-log link lands here with `?nest=<id>`). */
   highlightNestId?: number | null;
+  /** PR 10a: how many other parts share this part's same-as group (0 hides the toggle). */
+  sameAsSiblingCount?: number;
 }
 
-export function PartNestsTab({ partId, highlightNestId = null }: PartNestsTabProps) {
+export function PartNestsTab({ partId, highlightNestId = null, sameAsSiblingCount = 0 }: PartNestsTabProps) {
   const [page, setPage] = useState(1);
+  const sameAs = useSameAsFlag(sameAsSiblingCount);
+  const includeSameAs = sameAs.effective;
   const [list, setList] = useState<PartNestList | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +92,11 @@ export function PartNestsTab({ partId, highlightNestId = null }: PartNestsTabPro
     setLoading(true);
     setError(null);
     try {
-      const value = await api.getPartNests(partId, { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
+      const value = await api.getPartNests(partId, {
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+        ...(includeSameAs ? { include_same_as: true } : {}),
+      });
       if (request !== requestRef.current) return;
       setList(value);
     } catch (err) {
@@ -78,7 +105,7 @@ export function PartNestsTab({ partId, highlightNestId = null }: PartNestsTabPro
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
-  }, [partId, page]);
+  }, [partId, page, includeSameAs]);
 
   useEffect(() => {
     void load();
@@ -102,6 +129,7 @@ export function PartNestsTab({ partId, highlightNestId = null }: PartNestsTabPro
           {entry.nest_name && entry.nest_name !== entry.cnc_number && (
             <span className="block truncate text-xs text-fd-mute">{entry.nest_name}</span>
           )}
+          <EntrySiblingChip entry={entry} partId={partId} />
           {highlightNestId != null && entry.laser_nest_id === highlightNestId && (
             <span
               data-testid="part-nest-highlight"
@@ -121,7 +149,10 @@ export function PartNestsTab({ partId, highlightNestId = null }: PartNestsTabPro
         entry.work_order_number ? (
           <span className="block min-w-0">
             {entry.work_order_id != null && entry.source === 'live' ? (
-              <Link to={`/work-orders/${entry.work_order_id}`} className="font-mono text-sm text-fd-blue hover:underline">
+              <Link
+                to={`/work-orders/${entry.work_order_id}`}
+                className="font-mono text-sm text-fd-blue hover:underline"
+              >
                 {entry.work_order_number}
               </Link>
             ) : (
@@ -236,14 +267,24 @@ export function PartNestsTab({ partId, highlightNestId = null }: PartNestsTabPro
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="max-w-3xl text-sm text-fd-mute">
           Laser nests whose parts table names this part. History rows are confirmed links whose nest was re-imported,
-          replaced or deleted. &ldquo;This nest&rdquo; counts the pieces across all of a program&apos;s runs;
-          &ldquo;Job total&rdquo; repeats on every nest of the job — never add it up.
+          replaced or deleted. &ldquo;This nest&rdquo; counts the pieces across all of a program&apos;s runs; &ldquo;Job
+          total&rdquo; repeats on every nest of the job — never add it up.
         </p>
-        {list && (
-          <span className="text-xs text-fd-mute">
-            {list.live_count} live · {list.record_count} history
-          </span>
-        )}
+        <div className="flex items-center gap-3">
+          <SameAsToggle
+            siblingCount={sameAsSiblingCount}
+            checked={sameAs.flag}
+            onChange={value => {
+              setPage(1);
+              sameAs.setFlag(value);
+            }}
+          />
+          {list && (
+            <span className="text-xs text-fd-mute">
+              {list.live_count} live · {list.record_count} history
+            </span>
+          )}
+        </div>
       </div>
       <DataTable<PartNestEntry>
         columns={columns}
@@ -256,17 +297,13 @@ export function PartNestsTab({ partId, highlightNestId = null }: PartNestsTabPro
         empty={{
           icon: ScissorsIcon,
           title: 'No laser nest names this part',
-          description: 'A nest appears here once its parts table is linked to this part on import or from the worklist.',
+          description:
+            'A nest appears here once its parts table is linked to this part on import or from the worklist.',
         }}
         csvExport={{ filename: `part-${partId}-nests` }}
         dense
       />
-      <Modal
-        open={preview !== null}
-        onClose={() => setPreview(null)}
-        size="4xl"
-        ariaLabelledBy="part-nest-pdf-title"
-      >
+      <Modal open={preview !== null} onClose={() => setPreview(null)} size="4xl" ariaLabelledBy="part-nest-pdf-title">
         {preview && preview.laser_nest_id != null && (
           <div className="space-y-3">
             <h2 id="part-nest-pdf-title" className="text-lg font-semibold text-fd-ink">

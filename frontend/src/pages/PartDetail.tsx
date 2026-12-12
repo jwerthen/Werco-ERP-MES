@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
@@ -27,6 +27,8 @@ import { RecordChangeDialog } from '../components/parts/changeLog/RecordChangeDi
 import type { PartChangeEntryDetail, PartChangeStatus } from '../types/partChange';
 import { OPEN_SUGGESTION_STATUSES, UNVERIFIED_CHANGE_STATUSES, countStatuses } from '../utils/partChangeLabels';
 import { PartHistoryTab } from '../components/parts/PartHistoryTab';
+import type { PartSameAsGroup } from '../types/partSameAs';
+import { changeLogScopeParams, readSameAsFlag, sameAsSiblingCount } from '../utils/partSameAs';
 import DocumentDetail from '../components/operations/DocumentDetail';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -151,8 +153,13 @@ export default function PartDetail() {
   // tab itself stays lazy.
   const [changeCounts, setChangeCounts] = useState<Partial<Record<PartChangeStatus, number>> | null>(null);
   const [changeCountsError, setChangeCountsError] = useState(false);
+  // PR 10a: the part's same-as group, read once here so the Change Log and Nests tabs know whether
+  // to offer "Include same-as parts" and the change counts can send the SAME scope as the tab.
+  const [sameAsGroup, setSameAsGroup] = useState<PartSameAsGroup | null>(null);
 
   const partId = Number(id);
+  const sameAsSiblings = sameAsSiblingCount(sameAsGroup);
+  const includeSameAs = readSameAsFlag(searchParams) && sameAsSiblings > 0;
 
   // The URL is the source of truth for the tab, so back/forward (and a where-used link to
   // another part's ?tab=related) always lands on the tab the URL names.
@@ -229,16 +236,42 @@ export default function PartDetail() {
     [navigate, partId, searchParams, setSearchParams]
   );
 
-  const loadChangeCounts = useCallback(async () => {
+  // Request-sequence guards: a slower, older response must never overwrite a newer one (a
+  // ?same_as=1 deep link reads the counts twice -- before and after the group arrives -- and the
+  // narrower first answer landing last would make the counters disagree with the tab).
+  const sameAsSeq = useRef(0);
+  const changeCountsSeq = useRef(0);
+
+  const loadSameAs = useCallback(async () => {
+    const seq = ++sameAsSeq.current;
     try {
-      const result = await api.getPartChangeLog(partId, { limit: 1 });
+      const read = await api.getPartSameAs(partId);
+      if (seq === sameAsSeq.current) setSameAsGroup(read?.group ?? null);
+    } catch {
+      // Display only: without the group the tabs simply offer no same-as toggle.
+      if (seq === sameAsSeq.current) setSameAsGroup(null);
+    }
+  }, [partId]);
+
+  useEffect(() => {
+    void loadSameAs();
+  }, [loadSameAs]);
+
+  // The SAME scope the Change Log tab sends (`changeLogScopeParams`), or the counters linking into
+  // the tab would count different rows than the tab lists.
+  const loadChangeCounts = useCallback(async () => {
+    const seq = ++changeCountsSeq.current;
+    try {
+      const result = await api.getPartChangeLog(partId, { ...changeLogScopeParams(includeSameAs), limit: 1 });
+      if (seq !== changeCountsSeq.current) return;
       setChangeCounts(result.status_counts ?? {});
       setChangeCountsError(false);
     } catch {
+      if (seq !== changeCountsSeq.current) return;
       setChangeCounts(null);
       setChangeCountsError(true);
     }
-  }, [partId]);
+  }, [partId, includeSameAs]);
 
   useEffect(() => {
     void loadChangeCounts();
@@ -680,6 +713,7 @@ export default function PartDetail() {
               highlightEntryId={highlightEntryId || undefined}
               onChanged={() => void loadChangeCounts()}
               reconfirmCount={changeCounts?.needs_reconfirmation ?? 0}
+              sameAsSiblingCount={sameAsSiblings}
             />
           </div>
         )}
@@ -689,6 +723,7 @@ export default function PartDetail() {
               key={part.id}
               partId={part.id}
               highlightNestId={Number(searchParams.get('nest') || 0) || null}
+              sameAsSiblingCount={sameAsSiblings}
             />
           </div>
         )}
@@ -704,7 +739,7 @@ export default function PartDetail() {
         )}
         {isMounted('related') && (
           <div hidden={activeTab !== 'related'}>
-            <PartRelatedTab key={part.id} part={part} />
+            <PartRelatedTab key={part.id} part={part} user={user} onSameAsChanged={() => void loadSameAs()} />
           </div>
         )}
       </div>

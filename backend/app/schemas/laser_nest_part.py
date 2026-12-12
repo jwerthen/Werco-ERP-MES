@@ -210,6 +210,10 @@ class PartNestEntry(UTCModel):
     confirmed_by_name: Optional[str] = None
     confirmed_at: Optional[datetime] = None
     recorded_at: Optional[datetime] = Field(None, description="record rows: when the ledger row was written")
+    # Same-as reads (PR 10a, ``include_same_as=true``): the member of the part's same-as group the row
+    # names. Null otherwise.
+    member_part_id: Optional[int] = None
+    member_part_number: Optional[str] = None
 
 
 class PartNestListResponse(UTCModel):

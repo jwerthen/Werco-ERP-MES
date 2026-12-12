@@ -311,6 +311,9 @@ export interface PartNestEntry {
   confirmed_at?: string | null;
   /** Record rows: when the ledger row was written. UTC `Z`. */
   recorded_at?: string | null;
+  /** PR 10a: on an `include_same_as` read, the same-as member this row cuts. Null otherwise. */
+  member_part_id?: number | null;
+  member_part_number?: string | null;
 }
 
 export interface PartNestList {

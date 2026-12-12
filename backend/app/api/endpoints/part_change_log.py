@@ -51,6 +51,7 @@ from app.schemas.part_change_import import ChangeLogImportResponse
 from app.services import part_change_export_service as exporter
 from app.services import part_change_import_service as importer
 from app.services import part_change_service as service
+from app.services import part_same_as_service
 from app.services.audit_service import AuditService
 from app.services.export_audit import log_export
 from app.services.export_safety import attachment_content_disposition
@@ -135,6 +136,8 @@ def _list(
     search: Optional[str],
     skip: int,
     limit: int,
+    include_component: bool = False,
+    same_as_part_ids: Optional[List[int]] = None,
 ) -> PartChangeEntryList:
     return service.list_entries(
         db,
@@ -152,6 +155,8 @@ def _list(
         search=search,
         skip=skip,
         limit=limit,
+        include_component=include_component,
+        same_as_part_ids=same_as_part_ids,
     )
 
 
@@ -166,6 +171,12 @@ def list_part_change_log(
     work_order_id: Optional[int] = Query(None, ge=1, description="Recorded or verified on this work order"),
     unit_number: Optional[str] = Query(None, max_length=50, description="Recorded for or verified on this unit"),
     open_only: bool = Query(False, description="Only unverified changes and undecided / unimplemented suggestions"),
+    include_component: bool = Query(
+        False, description="Also entries recorded on an assembly that name this part as the changed component"
+    ),
+    include_same_as: bool = Query(
+        False, description="Also every member of this part's same-as group (implies include_component)"
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -177,8 +188,16 @@ def list_part_change_log(
     Paged (``skip`` / ``limit``). Returns ``{items, total, status_counts}``; ``status_counts`` counts
     every status under the other filters, so a status chip shows how many it would select. A
     soft-deleted part's log is still readable. 404 for a part that is not in your company.
+
+    By default only entries recorded ON this part. ``include_component=true`` adds the entries that
+    name it as their component (a BOM-row change or kiosk suggestion recorded on its unit);
+    ``revision`` then matches such a row's ``component_revision``. ``include_same_as=true`` does the
+    same for every part in this part's same-as group (deleted and inactive members included) and
+    labels each row with ``member_part_id`` / ``member_part_number``; display only. Both are false
+    by default, and then those two keys are null.
     """
     service.part_for_read_or_404(db, company_id, part_id)
+    members = part_same_as_service.member_part_ids(db, company_id, part_id) if include_same_as else None
     return _list(
         db,
         company_id,
@@ -195,6 +214,8 @@ def list_part_change_log(
         search=None,
         skip=skip,
         limit=limit,
+        include_component=include_component,
+        same_as_part_ids=members,
     )
 
 

@@ -276,6 +276,20 @@ BOM_REVISION_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And the same-as verbs (unit change log PR 10a, migration 145): linking two parts as the identical
+# physical item, and unlinking one, is a person's assertion with their reason (owner decision Q1,
+# 2026-12-11). Both routes refuse every API token (``app.core.credentials.API_TOKEN_PART_SAME_AS``),
+# and a person's own JWT would still reach them through a tool call -- an agent asserting two parts
+# are one item nobody looked at -- so neither is a tool. The two reads (the group, the candidate
+# hints) stay tools under the ``Part Same-As`` tag. Named on their own so the credential tests walk
+# exactly these routes.
+PART_SAME_AS_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/parts/{part_id}/same-as"),
+        ("POST", "/api/v1/parts/{part_id}/same-as/unlink"),
+    }
+)
+
 # And the change-log workbook import (PR 4d): loading the retired unit change log workbook creates
 # unit parts and BOM lines and records change-log entries attributed to the people the importer maps
 # initials to -- a person's judgment, Admin / Manager only. Both routes refuse every API token
@@ -391,6 +405,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | PART_CHANGE_IMPORT_OPERATIONS
     | PART_CHANGE_FLOOR_OPERATIONS
     | BOM_REVISION_OPERATIONS
+    | PART_SAME_AS_OPERATIONS
     | LASER_NEST_PART_BACKFILL_OPERATIONS
     | LASER_NEST_PART_AI_READ_OPERATIONS
 )

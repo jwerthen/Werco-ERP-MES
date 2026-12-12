@@ -5841,6 +5841,10 @@ environment variable or deployment configuration change is needed.
 >   `total_qty` up across nests. Response `{items, total, live_count, record_count}`, paged by `limit`
 >   (1–200, default 50) / `offset` over live-then-record. Same access as `GET /parts/{part_id}` (a
 >   soft-deleted part's list is still readable); another company's part is **404** `Part not found`.
+>   `include_same_as=true` (PR 10a) adds the nests of every member of the part's same-as group
+>   (Parts → "Same-as groups"), deleted and inactive members included, each member's history judged
+>   against that member's own live rows; every row then carries `member_part_id` /
+>   `member_part_number` (`null` when the flag is false).
 > - **The floor line** — every floor `laser_nest` payload now carries `parts` (Shop Floor →
 >   "Laser-nest payload on operator reads"): **confirmed** links to a live part only, as
 >   `{find_number, part_id, part_number, part_name, sheet_qty, qty_per_run, total_qty}`, never the
@@ -5882,7 +5886,7 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/` | Create part | Yes |
 | GET | `/parts/{id}` | Get part by ID | Yes |
 | PUT | `/parts/{id}` | Update part — resolves **any** part in the company, engineering or material/supply. (**409** when it turns `backflush_components` on and the part's readiness check reports blockers, and **409** when it reclassifies a material part into a produced one while an **unfinished** work order still ties it — see below). Also sets `supply_scope`, `customer_supplied` and `customer_id` (see [Part Schema](#part-schema)). **409** when `revision` differs from the stored value — the revision moves only through `POST /parts/{id}/revision`; an unchanged `revision` is accepted and ignored (see [Part revision history](#part-revision-history)) | Admin / Manager / Supervisor |
-| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check), or while the part has revision history (`Cannot hard delete: Part has N revision history row(s). Revision history is append-only, so the record must stay; soft delete it instead.`; the materials door says `Material`), or while a part change-log entry names it as its part or its changed component (`Cannot hard delete: N part change-log entries name this part. The change log is a permanent record, so the record must stay; soft delete it instead.`; migration `142`, both doors), or while a laser nest parts-table ledger row (`Cannot hard delete: N laser nest part ledger entries name this part. …`) or a live laser nest parts-table row (`Cannot hard delete: N laser nest parts-table rows name this part. …`) names it as the cut part or the unit (migration `143`, both doors). `part_revisions`, `part_change_entries`, `laser_nest_parts` and `laser_nest_part_records` carry no `ON DELETE`, so this is checked before anything is written | Admin |
+| DELETE | `/parts/{id}` | Delete part (soft delete — restorable). `hard_delete=true` is refused **400** while work orders, BOMs or BOM lines reference the part, or while a CAR names it (`Cannot hard delete: Part is named on N corrective action report(s); soft delete it instead`; `DELETE /materials/{id}?hard_delete=true` applies the same CAR check), or while the part has revision history (`Cannot hard delete: Part has N revision history row(s). Revision history is append-only, so the record must stay; soft delete it instead.`; the materials door says `Material`), or while a part change-log entry names it as its part or its changed component (`Cannot hard delete: N part change-log entries name this part. The change log is a permanent record, so the record must stay; soft delete it instead.`; migration `142`, both doors), or while a laser nest parts-table ledger row (`Cannot hard delete: N laser nest part ledger entries name this part. …`) or a live laser nest parts-table row (`Cannot hard delete: N laser nest parts-table rows name this part. …`) names it as the cut part or the unit (migration `143`, both doors), or while the part is in a same-as group (`Cannot hard delete: this part is in same-as group #N. Unlink it from its same-as group first.`; migration `145`, both doors; unlinking accepts a soft-deleted member, so this is never a dead end). `part_revisions`, `part_change_entries`, `laser_nest_parts`, `laser_nest_part_records` and `part_same_as_members` carry no `ON DELETE`, so this is checked before anything is written | Admin |
 | POST | `/parts/{id}/restore` | Restore a soft-deleted part, **returning it to the `is_active` it had when it was deleted** — not an unconditional re-activate, and an unknowable prior value comes back **inactive**. **400** if it is not actually deleted. See note below | Admin / Manager |
 | POST | `/parts/{id}/deactivate` | Take a part out of use — `is_active=false` + `status='obsolete'`. **Not** a delete; `is_deleted` is never written. Reason required. **409** if it still has stock and `acknowledge_remaining_stock` was not set | **Admin / Manager** |
 | POST | `/parts/{id}/activate` | Put a retired part back into use. Reason optional | **Admin / Manager** |
@@ -5891,12 +5895,16 @@ environment variable or deployment configuration change is needed.
 | POST | `/parts/{id}/customer-revision` | **PR 7b.** Start a new customer revision: the revision bump (through the same door as `POST /parts/{id}/revision`), a copy of the active BOM to a **draft, inactive** BOM at the new label, and the part's open all-units engineering changes sent back for re-confirmation, in one transaction. Body `{new_revision, reason, source_document_id?, eco_id?}`; **201**. See [New customer revision and BOM activation](#customer-revision-and-bom-activation) | **Admin / Manager / Supervisor** (the Engineering grant alone is not enough); never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | POST | `/parts/{id}/bom-revision-copy` | **PR 9.** Copy the part's **active** BOM to a **draft, inactive** BOM at the part's **current** recorded revision, with **no** revision bump, no carry-forward and no cascade — for a part already moved to a new revision by `POST /parts/{id}/revision` or a change-log `bump`. Body `{reason, expected_revision, source_bom_id?}` (two compare-and-swap fields; unknown fields **422**); **201**. See [Copying a BOM to the part's current revision](#bom-revision-copy) | **Admin / Manager / Supervisor** (the Engineering grant alone is not enough); never an API token, a station token or a badge-only session (**403**); not an MCP tool |
 | GET | `/parts/{id}/revisions` | The part's revision history, newest first. Pure read (writes nothing). Resolves a soft-deleted part of the company too | Yes |
-| GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
+| GET | `/parts/{id}/change-log` | The part's change log: recorded engineering changes and floor suggestions, newest first, paged. Returns `{items, total, status_counts}`. Pure read; a soft-deleted part's log is still readable. `include_component=true` (PR 10a) also returns the entries that name the part as their changed component; `include_same_as=true` widens that to every member of the part's [same-as group](#part-same-as) and labels each row with `member_part_id` / `member_part_number`. See [Part change log](#part-change-log) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/change-log/export` | The part's change log as an `.xlsx` in the retired unit change log workbook's layout. Query `revision` (only entries recorded at that revision; omitted = every revision; since PR 7c the sheet's rows are also that revision's BOM lines, falling back to the active BOM when no BOM carries the label — a fallback the sheet prints in D3 as *BOM lines: Rev. X*; two live BOMs sharing the label **409**, nothing audited). The audit row's `filters` record `revision`, `bom_id` and `bom_revision` — the BOM whose lines were actually disclosed. Audited `EXPORT` row before the file is built. See [Change-log workbook import and export](#change-log-workbook-import-and-export) | Admin / Manager / Quality, or the Engineering grant. A read-only or AI-external API token **403** |
 | POST | `/parts/{id}/change-log` | Record an engineering change from a line of the part's BOM (released BOMs included), optionally bumping that line's **component** to a new revision in the same transaction. **201**; **200** on a `request_key` replay. See [Recording a change from a BOM line](#part-change-log-bom-line) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin). Never an API token or a badge-only session (**403**); not an MCP tool |
 | GET | `/parts/{id}/where-used` | Every live BOM in the active company that lists this part as a component — one level up. Works for leaf and purchased parts with no BOM of their own (unlike `GET /bom/{id}/where-used`, which is keyed by BOM). Pure read. See [Part where-used](#part-where-used) | Yes. Not on the AI-external allowlist (**403** to an AI-external token) |
-| GET | `/parts/{id}/nests` | The laser nests that cut this part (Unit Change Log PR 6b; the Part workspace's **Nests** tab): live parts-table links (`proposed` / `confirmed`) first, then, for each nest with no live link, the newest ledger record (`event` `confirmed` / `replaced` / `superseded_by_import` / `work_order_deleted`). `limit` 1–200 (default 50), `offset`. A nest PDF the caller may not open reads as no PDF and its raw reference text is withheld. Pure read. See Laser Nests → "Nest parts table" → "Reads" | Yes (anyone who can open the part; a soft-deleted part is served, another company's is **404**). Not on the AI-external allowlist (**403** to an AI-external token) |
+| GET | `/parts/{id}/nests` | The laser nests that cut this part (Unit Change Log PR 6b; the Part workspace's **Nests** tab): live parts-table links (`proposed` / `confirmed`) first, then, for each nest with no live link, the newest ledger record (`event` `confirmed` / `replaced` / `superseded_by_import` / `work_order_deleted`). `limit` 1–200 (default 50), `offset`. A nest PDF the caller may not open reads as no PDF and its raw reference text is withheld. `include_same_as=true` (PR 10a) adds the nests of every member of the part's [same-as group](#part-same-as), each row labeled with `member_part_id` / `member_part_number`. Pure read. See Laser Nests → "Nest parts table" → "Reads" | Yes (anyone who can open the part; a soft-deleted part is served, another company's is **404**). Not on the AI-external allowlist (**403** to an AI-external token) |
 | GET | `/parts/{id}/history` | Who changed what, and when, on the part, its revisions, its BOM and BOM lines (including lines on other assemblies that use it), its routings and routing steps, its documents, and its part change-log events (entries whose part or component is this part; category `change_log`). Newest first; **changed field names only, never values**. Query `category`, `actor_id`, `start_at`, `end_at`, `cursor`, `limit` 1–100 (default 30). Pure read. See [Part history](#part-history) | Yes (anyone who can open the part). Not on the AI-external allowlist (**403** to an AI-external token) |
+| GET | `/parts/{id}/same-as` | **PR 10a (migration `145`).** The part's same-as group — the parts a person asserted are the identical physical item — as `{part_id, group}`; `group` is `null` when the part is in none. A soft-deleted part's group is still readable. Pure read. MCP tool `get_part_same_as`. See [Same-as groups](#part-same-as) | Yes (anyone who can open the part; another company's is **404**). Not on the AI-external allowlist |
+| GET | `/parts/{id}/same-as/candidates` | **PR 10a.** Parts that MAY be linked to this one, each with the hints that match (`signals`). Hints only: nothing proposed, scored or pre-selected; part-number order. Query `limit` 1–100 (default 25). Pure read. MCP tool `list_part_same_as_candidates`. See [Same-as groups](#part-same-as) | Yes (anyone who can open the part). Not on the AI-external allowlist |
+| POST | `/parts/{id}/same-as` | **PR 10a.** Link this part and `other_part_id` as the identical physical item. Body `{other_part_id, reason, expected_group_version?}` (unknown fields **422**). Required audit (**503**, nothing saved). See [Same-as groups](#part-same-as) | **Admin / Manager**, or any role with the [Engineering grant](#users-admin). Never an API token, a station or badge token, or a badge-only session (**403**); not an MCP tool |
+| POST | `/parts/{id}/same-as/unlink` | **PR 10a.** Remove this part from its same-as group. Body `{reason, expected_version}`. A group left with one member is dissolved. Required audit (**503**, nothing saved). See [Same-as groups](#part-same-as) | Same as linking |
 | GET | `/parts/customer-link-candidates` | Unlinked parts whose free-text `customer_name` exactly matches a live customer's `name` or `code` (case-insensitive, trimmed). A proposal report only: pure read, links nothing. See [Part Schema](#part-schema) → `customer_id` | Yes |
 | GET | `/parts/{id}/backflush-readiness` | **PR 4.5** — may this part opt into automatic BOM component backflush, and what refuses it if not. Pure read (writes nothing) | Yes |
 | GET | `/parts/by-number/{part_number}` | Get a part by number, **including a number it used to carry**. Case-insensitive. A hit reached through a retired number sets the `X-Resolved-From-Alias` response header | Yes |
@@ -6082,6 +6090,66 @@ environment variable or deployment configuration change is needed.
 > unrelated save). Work orders do not yet snapshot
 > the part revision they were built at.
 
+<a id="part-same-as"></a>
+> **Same-as groups (migration `145`, Unit Change Log PR 10a).** A same-as group is a set of parts a
+> **person asserted** are the identical physical item on different units — same drawing geometry,
+> cut from the same DXF — with a required reason (owner decision Q1, 2026-12-11). The ERP cannot
+> test that (find numbers shift between units, part numbers differ by construction, and no part
+> carries a geometry hash), so nothing proposes, scores or auto-links: the candidates read returns
+> hints a person reads. A group is **symmetric** (linking A~B and then B~C puts all three in one
+> group) and **display only**: the part page reads it to show change-log entries and laser-nest
+> history together. Verification, carry-forward to a new revision, the floor "changed — verify"
+> flags, the per-part change-log export, part history, the laser nest parts matcher, MRP,
+> inventory, costing, BOM alternates and renumber never read a group.
+>
+> Storage: `part_same_as_groups` (`id`, `label`, `note`, `version`, `created_by`, `created_at`,
+> `updated_at`) and `part_same_as_members` (`group_id`, `part_id`, `reason`, `added_by`,
+> `added_at`), both tenant-scoped with deny-by-default RLS. A part is in at most one group
+> (`uq_part_same_as_members_company_part`). Member rows are a resolver index: unlink deletes the
+> row, and the **required** audit rows (`part_same_as_group` / `part_same_as_member`, `CREATE` /
+> `DELETE`, with the group id, part number and reason) are the record.
+>
+> | Method | Endpoint | Description | Who |
+> |---|---|---|---|
+> | GET | `/parts/{part_id}/same-as` | `{part_id, group}`; `group` is `null` when the part is in none, else `{id, label, note, version, created_by, created_by_name, created_at, updated_at, members}`. Each member: `member_id`, `part_id`, `part_number`, `revision`, `name`, `part_type`, `customer_id`, `customer_name`, `is_active`, `is_deleted`, `units` (`[{part_id, part_number}]`, the live assemblies whose live BOM lists it, as `GET /parts/{id}/where-used` shows), `reason`, `added_by`, `added_by_name`, `added_at`. A deactivated or soft-deleted member **stays in its group** (Q12) and is listed with its flag. A soft-deleted part's group is readable; another company's part is **404**. Pure read | Anyone who can open the part |
+> | GET | `/parts/{part_id}/same-as/candidates` | Parts that MAY be linked: live, active, `manufactured` parts of the company that the link would accept, judged **group-wide** as the link is (no part on this part's side — the part, or its whole group — may share a live parent assembly with, or belong to a different customer than, any part on the candidate's side), and not already in its group. Each item: `part_id`, `part_number`, `revision`, `name`, `customer_id`, `customer_name`, `units`, `signals` (any of `customer`, `name`, `find_number` on its BOM line, `splice_group`, `customer_part_number`), `matching_find_numbers`, and `same_as_group_id` / `same_as_group_version` when the candidate is already grouped (linking then adds this part to that group: send `same_as_group_version` as `expected_group_version`). A candidate needs a signal other than `customer`. Rows are in **part-number order**, never ranked by how many hints match; `limit` 1–100 (default 25) with `total`, `truncated` and `limit`. `blocked_reason` says why this part itself cannot be linked (deleted, inactive, not manufactured), and `items` is then empty. A matching hint never means the parts ARE the same item. Pure read | Anyone who can open the part |
+> | POST | `/parts/{part_id}/same-as` | Link. Body `{other_part_id, reason, expected_group_version?}` (`reason` 1–2000 chars, blank **422**; unknown fields **422**). Neither part grouped: a new group with both. One grouped: the other joins it; `expected_group_version` is then **required** (**422** when left out) and must equal that group's `version` (**409** when it moved). Sent when neither part is grouped, it names a group that is gone (**409**). Returns the part's group, as the GET | Admin / Manager or the Engineering grant |
+> | POST | `/parts/{part_id}/same-as/unlink` | Unlink. Body `{reason, expected_version}` (the group's `version`, **409** when it moved). The part is resolved through the tombstone, so a soft-deleted member can be unlinked. A group left with one member is **dissolved** (that member row and the group are deleted too, one audit row each). **409** when the part is in no group. Returns the part's group (`null` once it is out) | Admin / Manager or the Engineering grant |
+>
+> **Link refusals**, all raised before anything is written: a deleted or another company's part
+> **404**; the same part twice **422**; an inactive part **409**; a part whose `part_type` is not
+> `manufactured` **409** (shared hardware, consumables and purchased parts are already one part;
+> assemblies and unit parts are `assembly`); two parts with different `customer_id`s **409**; two
+> parts used on a common live parent assembly **409** ("different units" as the ERP can test it).
+> Those two rules hold **group-wide**: a part joining a group is checked against every current
+> member (deleted and inactive members included), so A (customer X) ~ B (no customer) then C
+> (customer Y) ~ B is **409**, and so is C ~ B when C sits on A's unit; the detail names the member
+> it conflicts with. Then: joining a group without `expected_group_version` **422**;
+> parts already in one group **409**; parts in two different groups **409** naming both (unlink one
+> first; there is no merge verb in 10a). A concurrent link or unlink that slips past the row locks
+> is **409** with nothing saved. If the audit rows cannot be written, nothing is saved (**503**).
+>
+> **Credentials.** Both writes refuse **any** API token **403** with `API_TOKEN_PART_SAME_AS`
+> (`Linking parts as the same physical item, or unlinking one, is a person's judgment: an API token
+> cannot do it. Sign in to the app.`), then a station or badge token **403** `Insufficient
+> permissions`, then a badge-only session **403** `Sign in with your PIN or password to do this.`,
+> then the role (Admin / Manager or the Engineering grant, **403**). Neither is an MCP tool
+> (`catalog.PART_SAME_AS_OPERATIONS`); the two reads are (`get_part_same_as`,
+> `list_part_same_as_candidates`). See `docs/RBAC_PERMISSIONS.md` → Credential policy for judgment
+> writes.
+>
+> **Combined reads.** `include_same_as=true` on `GET /parts/{part_id}/change-log`
+> ([below](#part-change-log-component-or)) and on `GET /parts/{part_id}/nests` widens the read to
+> every member of the part's group, deleted and inactive members included (a deleted member is a
+> historical record), and labels every row with `member_part_id` / `member_part_number`. For the
+> nests read, each member's history is judged against that member's own live rows. With the flag
+> false (the default) both reads return the same rows, order and values as before, with the two
+> labels `null`. Hard delete of a member is refused **400** until it is unlinked (Parts table above).
+> In the app: the Part workspace's **Related** tab carries a **Same as** section (members, Link with
+> the candidates list and a required reason, Unlink per member with a reason); the **Change Log**
+> and **Nests** tabs gain an "Include same-as parts" toggle when the part is grouped (kept in the URL
+> as `?same_as=1`), and a sibling's row carries a "from …" chip.
+
 <a id="part-change-log"></a>
 > **Part change log (migration `142`, Unit Change Log PR 4a).** Replaces the per-unit Excel change
 > workbook. Each entry (`CL-0001`, computed from the id, never stored) is one change against one part
@@ -6104,7 +6172,7 @@ environment variable or deployment configuration change is needed.
 >
 > | Method | Endpoint | Description | Who |
 > |---|---|---|---|
-> | GET | `/parts/{part_id}/change-log` | One part's log. Filters: `revision`, `find_number`, `component_part_id`, `kind`, `status` (repeatable), `work_order_id` (recorded or verified on), `unit_number`, `open_only`, `skip`, `limit` (≤ 200). **404** for a part not in the company; a soft-deleted part is readable | Any authenticated user |
+> | GET | `/parts/{part_id}/change-log` | One part's log. Filters: `revision`, `find_number`, `component_part_id`, `kind`, `status` (repeatable), `work_order_id` (recorded or verified on), `unit_number`, `open_only`, `include_component`, `include_same_as` (PR 10a, [below](#part-change-log-component-or)), `skip`, `limit` (≤ 200). **404** for a part not in the company; a soft-deleted part is readable | Any authenticated user |
 > | GET | `/part-change-log` | Company-wide log, same filters plus `part_id` and `search` (title, description or find number; `%` and `_` match literally) | Any authenticated user |
 > | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first; a kiosk suggestion's photo as `photo_document_id` / `photo_document_title` (PR 5c, [below](#part-change-log-kiosk)) | Any authenticated user |
 > | GET | `/part-change-log/work-orders/{work_order_id}/unverified` | The unverified engineering changes that flag one work order (PR 5b, [below](#part-change-floor-badge)). Returns `{work_order_id, work_order_number, unit_number, verify_blocked_reason, can_verify, items}`; `items` are full entries. **404** for a work order that is missing, soft-deleted or another company's. Pure read | Any authenticated user |
@@ -6130,6 +6198,21 @@ environment variable or deployment configuration change is needed.
 > who may not open it. The stored rows are untouched. Each row carries display names (`part_number`,
 > `component_part_number`, `work_order_number`, `verified_work_order_number`, `eco_number`,
 > `verified_by_name`, `response_by_name`), all resolved within the active company.
+>
+> <a id="part-change-log-component-or"></a>
+> **Component and same-as reads on one part's log (PR 10a, owner decision Q9).** By default
+> `GET /parts/{part_id}/change-log` returns only entries recorded **on** the part.
+> `include_component=true` also returns the entries that name it as their `component_part_id` —
+> the BOM-row changes and kiosk suggestions recorded on its unit — i.e. `part_id = X OR
+> component_part_id = X`. On that OR, `revision` matches `part_revision` for a row recorded on the
+> part and `component_revision` for a row that names it only as its component; every other filter
+> (`find_number`, `component_part_id`, `kind`, `status`, …) ANDs on top, and `status_counts` follows
+> the same OR. `include_same_as=true` does the same for every member of the part's
+> [same-as group](#part-same-as) (it implies `include_component`) and labels each row with
+> `member_part_id` / `member_part_number` — the component when it is a member, else the part.
+> Display only. Both default to false, and then the two labels are `null`; the company-wide
+> `GET /part-change-log` takes neither and always returns them `null`. The app's Change Log tab
+> and the tab count send `include_component=true`.
 >
 > **The nest link (`laser_nest_link`, PR 6b).** An entry that names a laser nest or a nest revision
 > carries `laser_nest_link` (null otherwise): `{laser_nest_id, nest_exists, resolved_via,

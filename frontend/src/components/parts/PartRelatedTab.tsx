@@ -8,6 +8,10 @@
  *     cancelled jobs included (the default list hides them; a part's history needs them).
  *   - ECOs — `GET /eco/eco/?part_id=`, summaries only (never an ECO's affected documents).
  *
+ *   - Same as (Unit Change Log PR 10a) — `GET /parts/{id}/same-as`: the parts a person linked as
+ *     the identical physical item on another unit, with Link / Unlink for Admin / Manager or the
+ *     Engineering grant (`sameAs/SameAsSection.tsx`).
+ *
  * Each section loads, fails and empties on its own, so one refused read never blanks the
  * others. A link whose destination route the viewer cannot open renders as plain text
  * (`canAccessPath`, the PrivateRoute predicate), never as a dead link. The ECO page has no
@@ -18,12 +22,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowsRightLeftIcon, ClipboardDocumentListIcon, DocumentDuplicateIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
-import { Part, WorkOrderSummary } from '../../types';
+import { Part, User, WorkOrderSummary } from '../../types';
 import { BOM_SOURCING_LABELS, PartEcoSummary, PartWhereUsedRow } from '../../types/engineering';
 import { DataTable, DataTableColumn, StatusBadge } from '../ui';
 import { usePermissions } from '../../hooks/usePermissions';
 import { canAccessPath } from '../../utils/routeAccess';
 import { formatCentralDate } from '../../utils/centralTime';
+import { SameAsSection } from './sameAs/SameAsSection';
 
 export const PART_WORK_ORDERS_PAGE_SIZE = 50;
 
@@ -364,11 +369,23 @@ function EcosSection({ part, canOpenEcos }: { part: Part; canOpenEcos: boolean }
 
 // ── Tab ────────────────────────────────────────────────────────────────────
 
-export function PartRelatedTab({ part }: { part: Part }) {
+export function PartRelatedTab({
+  part,
+  user,
+  onSameAsChanged,
+}: {
+  part: Part;
+  /** The signed-in user: decides whether Link / Unlink are offered (the server still gates). */
+  user?: User | null;
+  /** After a same-as link or unlink, so the page can re-read the group it shares with the tabs. */
+  onSameAsChanged?: () => void;
+}) {
   const { can } = usePermissions();
+  const canOpenParts = canAccessPath('/parts', can);
   return (
     <div className="space-y-6">
-      <WhereUsedSection part={part} canOpenParts={canAccessPath('/parts', can)} />
+      <WhereUsedSection part={part} canOpenParts={canOpenParts} />
+      <SameAsSection part={part} user={user} canOpenParts={canOpenParts} onChanged={onSameAsChanged} />
       <WorkOrdersSection part={part} canOpenWorkOrders={canAccessPath('/work-orders', can)} />
       <EcosSection part={part} canOpenEcos={canAccessPath('/engineering-changes', can)} />
     </div>
