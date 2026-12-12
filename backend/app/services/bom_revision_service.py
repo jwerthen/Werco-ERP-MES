@@ -121,7 +121,13 @@ def copied_line_columns() -> List[str]:
     return [column.key for column in BOMItem.__table__.columns if column.key not in NOT_COPIED_LINE_COLUMNS]
 
 
-def _active_bom(db: Session, part: Part, company_id: int) -> Optional[BOM]:
+def active_bom(db: Session, part: Part, company_id: int) -> Optional[BOM]:
+    """The part's ACTIVE BOM (live, ``is_active``): the revision it builds from today, or None.
+
+    The one service-level reader of that predicate (``work_orders._get_active_bom`` is an endpoint
+    helper and is not imported into services). Tenant-scoped; newest first if a stale second active
+    row ever exists.
+    """
     return (
         tenant_query(db, BOM, company_id)
         .filter(BOM.part_id == part.id, BOM.is_active == True, BOM.is_deleted == False)  # noqa: E712
@@ -194,7 +200,7 @@ def create_customer_revision(
     reason = normalize_reason(payload.reason)
 
     part = lock_live_part_or_404(db, company_id, part_id)
-    source = _active_bom(db, part, company_id)
+    source = active_bom(db, part, company_id)
     if source is None:
         raise HTTPException(
             status_code=409,
@@ -333,7 +339,7 @@ def copy_bom_to_current_revision(
             ),
         )
 
-    source = _active_bom(db, part, company_id)
+    source = active_bom(db, part, company_id)
     if source is None:
         raise HTTPException(status_code=409, detail=f"Part {number} has no active BOM to copy.")
     if payload.source_bom_id is not None and payload.source_bom_id != source.id:

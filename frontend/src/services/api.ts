@@ -1333,6 +1333,20 @@ class ApiService {
   }
 
   /**
+   * PR 10b: carry an engineering change to other members of its same-as group. One outcome per
+   * target (created / already carried / skipped); a refusal (wrong group, wrong unit, stale
+   * version) stops the whole call and writes nothing. Non-optimistic: callers render the result.
+   */
+  async carryPartChangeEntry(
+    entryId: number,
+    payload: import('../types/partChange').PartChangeCarryPayload
+  ): Promise<import('../types/partChange').PartChangeCarryResult> {
+    const response = await this.api.post(`/part-change-log/${entryId}/carry`, payload);
+    this.invalidateCache('/parts');
+    return response.data;
+  }
+
+  /**
    * The unit's change log as an XLSX in the legacy workbook's own layout (PR 4d). Admin / Manager /
    * Quality or the Engineering grant; audited server-side before the file is built.
    */

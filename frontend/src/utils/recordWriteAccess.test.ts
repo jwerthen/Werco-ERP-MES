@@ -159,6 +159,14 @@ describe('Part change log (Unit Change Log PR 4a)', () => {
     // A legacy entry with no author: only the event writers are excluded.
     expect(partChangeVerifyConflict({ id: 5, role: 'quality' }, { author_id: null, events: [] })).toBeNull();
   });
+
+  it("a carried copy also excludes the source's writers, from the server-sent list (PR 10b, Q12)", () => {
+    const copy = { author_id: 9, events: [{ kind: 'recorded', actor_id: 9 }], carried_from_writer_ids: [5, 6] };
+    expect(partChangeVerifyConflict({ id: 5, role: 'supervisor' }, copy)).toMatch(/carried from/i);
+    expect(partChangeVerifyConflict({ id: 6, role: 'quality' }, copy)).toMatch(/carried from/i);
+    expect(partChangeVerifyConflict({ id: 7, role: 'quality' }, copy)).toBeNull();
+    expect(partChangeVerifyConflict({ id: 9, role: 'quality' }, copy)).toMatch(/you recorded this change/i);
+  });
 });
 
 describe('Change-log workbook import / export (Unit Change Log PR 4d)', () => {

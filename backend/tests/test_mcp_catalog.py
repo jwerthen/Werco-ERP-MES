@@ -170,8 +170,9 @@ class TestMembership:
         # (its settings write and Run now: an Admin's judgment), issuing a Certificate of Conformance
         # (a person's conformance judgment) and the three routing changes on a released work order
         # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
-        # replacements (a new nest PDF with a person's reason) and the seven part change-log writes
-        # (migration 142: a recorded change, a decision, a verification) and the kiosk floor-suggestion
+        # replacements (a new nest PDF with a person's reason) and the ten part change-log writes
+        # (migration 142: a recorded change, a decision, a verification, a re-confirmation, a carry to
+        # the same-as parts -- PR 10b) and the kiosk floor-suggestion
         # door (PR 5a: a person's own words) with its photo (PR 5c) and the two same-as verbs (PR 10a: a
         # person's assertion that two parts are one physical item) -- nothing else.
         assert set(EXCLUDED_OPERATIONS) == {
@@ -244,6 +245,8 @@ class TestMembership:
             ("POST", "/api/v1/part-change-log/{entry_id}/supersede"),
             # PR 7b: answering a change carried forward to a new customer revision.
             ("POST", "/api/v1/part-change-log/{entry_id}/reconfirm"),
+            # PR 10b: carrying a recorded change to the same-as parts.
+            ("POST", "/api/v1/part-change-log/{entry_id}/carry"),
             # PR 7b: a new customer revision (bump + BOM copy + carry-forward) and BOM activation.
             ("POST", "/api/v1/parts/{part_id}/customer-revision"),
             ("POST", "/api/v1/parts/{part_id}/bom-revision-copy"),

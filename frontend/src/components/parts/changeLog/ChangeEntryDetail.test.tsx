@@ -3,18 +3,22 @@
  * and this status allow. The server is the authority; these tests pin that the buttons agree.
  */
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import api from '../../../services/api';
 import { ToastProvider } from '../../ui';
-import { ChangeEntryDetail, availableChangeActions } from './ChangeEntryDetail';
+import { ChangeEntryDetail, availableChangeActions, canCarryToSameAs } from './ChangeEntryDetail';
 import { makeEntry, makeEvent, makeSuggestion, makeUser } from '../../../test-utils/partChangeFixtures';
 import type { User } from '../../../types';
+import type { PartSameAsGroup, PartSameAsMember } from '../../../types/partSameAs';
 
 jest.mock('../../../services/api', () => ({
   __esModule: true,
   default: {
     getPartChangeEntry: jest.fn(),
     getPartChangeLog: jest.fn(),
+    getPartSameAs: jest.fn(),
+    getPartWhereUsed: jest.fn(),
+    carryPartChangeEntry: jest.fn(),
     getWorkOrders: jest.fn(),
     respondPartChangeEntry: jest.fn(),
     verifyPartChangeEntry: jest.fn(),
@@ -45,6 +49,8 @@ beforeEach(() => {
   mockApi.listComments.mockResolvedValue([]);
   mockApi.getWatchState.mockResolvedValue({ watching: false, watcher_count: 0 });
   mockApi.searchMentionableUsers.mockResolvedValue([]);
+  mockApi.getPartSameAs.mockImplementation(async partId => ({ part_id: partId, group: null }));
+  mockApi.getPartWhereUsed.mockResolvedValue({ part_id: 0, part_number: '', used_in: [] });
 });
 
 describe('ChangeEntryDetail', () => {
@@ -121,9 +127,9 @@ describe('ChangeEntryDetail', () => {
     // Re-confirmation is its own verb (PR 7); verify takes a recorded change only.
     expect(availableChangeActions(makeEntry({ status: 'needs_reconfirmation' }), supervisor)).not.toContain('verify');
     // The server's VERIFY_ROLES list: a superuser flag on a non-listed role adds nothing.
-    expect(availableChangeActions(makeEntry(), makeUser({ id: 9, role: 'operator', is_superuser: true }))).not.toContain(
-      'verify'
-    );
+    expect(
+      availableChangeActions(makeEntry(), makeUser({ id: 9, role: 'operator', is_superuser: true }))
+    ).not.toContain('verify');
   });
 
   it('a grant-only Operator sees Respond on a suggestion; a Supervisor without the grant does not', async () => {
@@ -269,7 +275,13 @@ describe('ChangeEntryDetail — laser nest link', () => {
     mockApi.getPartChangeEntry.mockResolvedValue(makeEntry({ laser_nest_id: 301, laser_nest_link: link }));
     render(
       <ToastProvider>
-        <ChangeEntryDetail entryId={11} user={makeUser()} onClose={jest.fn()} onChanged={jest.fn()} onOpenNest={onOpenNest} />
+        <ChangeEntryDetail
+          entryId={11}
+          user={makeUser()}
+          onClose={jest.fn()}
+          onChanged={jest.fn()}
+          onOpenNest={onOpenNest}
+        />
       </ToastProvider>
     );
     fireEvent.click(await screen.findByRole('button', { name: 'CNC# 99001 · Rev B · WO-0042' }));
@@ -281,12 +293,24 @@ describe('ChangeEntryDetail — laser nest link', () => {
       makeEntry({
         laser_nest_id: null,
         laser_nest_revision_id: 77,
-        laser_nest_link: { ...link, laser_nest_id: null, nest_exists: false, resolved_via: 'revision', current_revision: null },
+        laser_nest_link: {
+          ...link,
+          laser_nest_id: null,
+          nest_exists: false,
+          resolved_via: 'revision',
+          current_revision: null,
+        },
       })
     );
     render(
       <ToastProvider>
-        <ChangeEntryDetail entryId={11} user={makeUser()} onClose={jest.fn()} onChanged={jest.fn()} onOpenNest={jest.fn()} />
+        <ChangeEntryDetail
+          entryId={11}
+          user={makeUser()}
+          onClose={jest.fn()}
+          onChanged={jest.fn()}
+          onOpenNest={jest.fn()}
+        />
       </ToastProvider>
     );
     const text = await screen.findByTestId('change-entry-nest-text');
@@ -300,5 +324,279 @@ describe('ChangeEntryDetail — laser nest link', () => {
     renderDetail(makeUser());
     await screen.findByText('Widen slot on item 7-1');
     expect(screen.queryByText('Laser nest')).not.toBeInTheDocument();
+  });
+});
+
+// PR 10b: carry to same-as parts, and the carried-from / carried-to fields.
+describe('ChangeEntryDetail — carry to same-as parts (PR 10b)', () => {
+  const engineer = makeUser({ id: 9, role: 'manager' });
+  const member = (part_id: number, part_number: string, extra: Partial<PartSameAsMember> = {}): PartSameAsMember => ({
+    member_id: part_id,
+    part_id,
+    part_number,
+    name: 'Plate',
+    part_type: 'manufactured',
+    is_active: true,
+    is_deleted: false,
+    reason: 'Same drawing',
+    added_by: 5,
+    added_at: '2026-12-01T15:00:00Z',
+    ...extra,
+  });
+  const group = (members: PartSameAsMember[]): PartSameAsGroup => ({
+    id: 3,
+    version: 1,
+    created_by: 5,
+    created_at: '2026-12-01T15:00:00Z',
+    updated_at: '2026-12-01T15:00:00Z',
+    members,
+  });
+
+  const carryInDetail = async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry());
+    mockApi.getPartSameAs.mockImplementation(async partId =>
+      partId === 71
+        ? { part_id: 71, group: group([member(71, 'TU-1000-A-7-1'), member(81, 'TU-2000-B-31-2')]) }
+        : { part_id: partId, group: null }
+    );
+    mockApi.getPartWhereUsed.mockResolvedValue({
+      part_id: 81,
+      part_number: 'TU-2000-B-31-2',
+      used_in: [
+        {
+          bom_item_id: 31,
+          bom_id: 3,
+          bom_revision: 'A',
+          bom_status: 'released',
+          bom_is_active: true,
+          parent_part_id: 20,
+          parent_part_number: 'TU-2000-B',
+          parent_part_name: 'Unit B',
+          parent_part_revision: 'C',
+          find_number: '31',
+          item_number: 31,
+          splice_group: null,
+          sourcing: 'in_house',
+          quantity: 1,
+          unit_of_measure: 'EA',
+          item_type: 'make',
+        },
+      ],
+    });
+    const rendered = renderDetail(engineer);
+    fireEvent.click(await screen.findByRole('button', { name: /carry to same-as parts/i }));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Record on unit', { selector: '#carry-unit-81' }) as HTMLSelectElement).value).toBe(
+        '20'
+      )
+    );
+    fireEvent.click(screen.getByLabelText('TU-2000-B-31-2'));
+    fireEvent.change(screen.getByLabelText(/reason/i), { target: { value: 'Same DXF on unit B' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Carry…' }));
+    const confirm = await screen.findByRole('button', { name: 'Carry' });
+    // The request settles inside act, so the toast / dialog / detail updates it causes are wrapped.
+    await act(async () => {
+      fireEvent.click(confirm);
+    });
+    return rendered;
+  };
+
+  it('a successful carry shows the server-read source with its copy and tells the page to re-read', async () => {
+    mockApi.carryPartChangeEntry.mockResolvedValue({
+      source: makeEntry({
+        carried_to: [
+          {
+            entry_id: 45,
+            label: 'CL-0045',
+            component_part_id: 81,
+            component_part_number: 'TU-2000-B-31-2',
+            unit_part_id: 20,
+            unit_part_number: 'TU-2000-B',
+            status: 'recorded',
+          },
+        ],
+      }),
+      outcomes: [
+        {
+          component_part_id: 81,
+          component_part_number: 'TU-2000-B-31-2',
+          unit_part_id: 20,
+          unit_part_number: 'TU-2000-B',
+          outcome: 'created',
+          entry_id: 45,
+          label: 'CL-0045',
+          status: 'recorded',
+          verifiable_now: true,
+        },
+      ],
+    });
+    const { onChanged } = await carryInDetail();
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(mockApi.carryPartChangeEntry).toHaveBeenCalledWith(11, {
+      expected_version: 1,
+      reason: 'Same DXF on unit B',
+      targets: [{ component_part_id: 81, unit_part_id: 20 }],
+    });
+    const carriedTo = await screen.findByRole('list', { name: 'Carried to' });
+    expect(carriedTo).toHaveTextContent('CL-0045');
+    expect(carriedTo).toHaveTextContent('TU-2000-B');
+  });
+
+  it('a refused carry tells the page nothing and keeps the dialog open', async () => {
+    mockApi.carryPartChangeEntry.mockRejectedValue({
+      response: { status: 409, data: { detail: 'CL-0011 is withdrawn and cannot be carried.' } },
+    });
+    const { onChanged } = await carryInDetail();
+    expect(await screen.findByText('CL-0011 is withdrawn and cannot be carried.')).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('TU-2000-B-31-2')).toBeChecked();
+  });
+
+  it('the action matrix: kind, scope, status, copy and access', () => {
+    expect(canCarryToSameAs(makeEntry(), engineer)).toBe(true);
+    expect(canCarryToSameAs(makeEntry({ status: 'verified' }), engineer)).toBe(true);
+    expect(canCarryToSameAs(makeEntry({ status: 'needs_reconfirmation' }), engineer)).toBe(false);
+    expect(canCarryToSameAs(makeEntry({ status: 'withdrawn' }), engineer)).toBe(false);
+    expect(canCarryToSameAs(makeEntry({ status: 'superseded' }), engineer)).toBe(false);
+    expect(canCarryToSameAs(makeEntry({ scope: 'this_unit_only' }), engineer)).toBe(false);
+    expect(canCarryToSameAs(makeSuggestion(), engineer)).toBe(false);
+    expect(canCarryToSameAs(makeEntry({ carried_from_entry_id: 4 }), engineer)).toBe(false);
+    expect(canCarryToSameAs(makeEntry(), makeUser({ id: 9, role: 'supervisor' }))).toBe(false);
+    expect(canCarryToSameAs(makeEntry(), makeUser({ id: 9, role: 'quality' }))).toBe(false);
+    expect(canCarryToSameAs(makeEntry(), makeUser({ id: 9, role: 'operator', engineering_authorized: true }))).toBe(
+      true
+    );
+  });
+
+  it('offers the action only when the member is grouped (component first, then the part)', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry());
+    mockApi.getPartSameAs.mockImplementation(async partId =>
+      partId === 71
+        ? { part_id: 71, group: group([member(71, 'TU-1000-A-7-1'), member(81, 'TU-2000-B-31-2')]) }
+        : { part_id: partId, group: null }
+    );
+    renderDetail(engineer);
+    expect(await screen.findByRole('button', { name: /carry to same-as parts/i })).toBeInTheDocument();
+    expect(mockApi.getPartSameAs).toHaveBeenCalledWith(71);
+    expect(mockApi.getPartSameAs).not.toHaveBeenCalledWith(7);
+  });
+
+  it('falls back to the part when the component is not grouped, and hides the action when neither is', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry());
+    renderDetail(engineer);
+    await screen.findByText('Widen slot on item 7-1');
+    await waitFor(() => expect(mockApi.getPartSameAs).toHaveBeenCalledWith(7));
+    expect(mockApi.getPartSameAs).toHaveBeenCalledWith(71);
+    expect(screen.queryByRole('button', { name: /carry to same-as parts/i })).not.toBeInTheDocument();
+  });
+
+  it('never reads the group for a Supervisor (no carry access)', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(makeEntry());
+    renderDetail(makeUser({ id: 9, role: 'supervisor' }));
+    await screen.findByText('Widen slot on item 7-1');
+    expect(mockApi.getPartSameAs).not.toHaveBeenCalled();
+  });
+
+  it('a copy shows Carried from with a link to the source and a retired-source chip', async () => {
+    const onOpenEntry = jest.fn();
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({
+        id: 45,
+        label: 'CL-0045',
+        part_id: 20,
+        part_number: 'TU-2000-B',
+        component_part_id: 81,
+        component_part_number: 'TU-2000-B-31-2',
+        carried_from_entry_id: 11,
+        carried_from_label: 'CL-0011',
+        carried_from: {
+          entry_id: 11,
+          label: 'CL-0011',
+          part_id: 7,
+          part_number: 'TU-1000-A',
+          component_part_id: 71,
+          component_part_number: 'TU-1000-A-7-1',
+          status: 'withdrawn',
+        },
+      })
+    );
+    render(
+      <ToastProvider>
+        <ChangeEntryDetail
+          entryId={45}
+          user={engineer}
+          onClose={jest.fn()}
+          onChanged={jest.fn()}
+          onOpenEntry={onOpenEntry}
+        />
+      </ToastProvider>
+    );
+    const field = await screen.findByTestId('change-entry-carried-from');
+    expect(field).toHaveTextContent('TU-1000-A-7-1');
+    expect(screen.getByTestId('carried-source-retired-chip')).toHaveTextContent('Source withdrawn');
+    fireEvent.click(screen.getByRole('button', { name: 'CL-0011' }));
+    expect(onOpenEntry).toHaveBeenCalledWith(7, 11);
+    // A copy is never carried again.
+    expect(mockApi.getPartSameAs).not.toHaveBeenCalled();
+  });
+
+  it('a live source shows no retired chip, and a label-only copy renders as text', async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({ carried_from_entry_id: 4, carried_from_label: 'CL-0004' })
+    );
+    renderDetail(engineer);
+    expect(await screen.findByTestId('change-entry-carried-from')).toHaveTextContent('CL-0004');
+    expect(screen.queryByTestId('carried-source-retired-chip')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'CL-0004' })).not.toBeInTheDocument();
+  });
+
+  it('a source lists its Carried to copies', async () => {
+    const onOpenEntry = jest.fn();
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({
+        carried_to: [
+          {
+            entry_id: 45,
+            label: 'CL-0045',
+            component_part_id: 81,
+            component_part_number: 'TU-2000-B-31-2',
+            unit_part_id: 20,
+            unit_part_number: 'TU-2000-B',
+            status: 'verified',
+          },
+        ],
+      })
+    );
+    render(
+      <ToastProvider>
+        <ChangeEntryDetail
+          entryId={11}
+          user={engineer}
+          onClose={jest.fn()}
+          onChanged={jest.fn()}
+          onOpenEntry={onOpenEntry}
+        />
+      </ToastProvider>
+    );
+    const list = await screen.findByRole('list', { name: /carried to/i });
+    expect(list).toHaveTextContent('TU-2000-B-31-2');
+    expect(list).toHaveTextContent('on TU-2000-B');
+    fireEvent.click(screen.getByRole('button', { name: 'CL-0045' }));
+    expect(onOpenEntry).toHaveBeenCalledWith(20, 45);
+  });
+
+  it("hides Mark verified on a copy for the source's writers, from the server-sent list (Q12)", async () => {
+    mockApi.getPartChangeEntry.mockResolvedValue(
+      makeEntry({
+        author_id: 9,
+        events: [makeEvent({ actor_id: 9 })],
+        carried_from_entry_id: 4,
+        carried_from_writer_ids: [12],
+      })
+    );
+    renderDetail(makeUser({ id: 12, role: 'quality' }));
+    await screen.findByText('Widen slot on item 7-1');
+    expect(screen.queryByRole('button', { name: /mark verified/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/carried from; someone who did not write it/i)).toBeInTheDocument();
   });
 });

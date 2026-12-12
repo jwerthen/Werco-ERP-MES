@@ -308,6 +308,20 @@ describe('PartChangeLogTab same-as (PR 10a)', () => {
     expect(new Set(chips.map(chip => chip.textContent))).toEqual(new Set(['from TU-2000-B-31-2']));
   });
 
+  it('chips a carried copy with its source label (PR 10b)', async () => {
+    mockApi.getPartChangeLog.mockResolvedValue({
+      items: [
+        makeEntry({ id: 45, label: 'CL-0045', carried_from_entry_id: 11, carried_from_label: 'CL-0011' }),
+        makeSuggestion(),
+      ],
+      total: 2,
+      status_counts: { recorded: 1, open: 1 },
+    });
+    renderGrouped('/parts/7?tab=changes');
+    const chips = await screen.findAllByTestId('carried-from-chip');
+    expect(chips.map(chip => chip.textContent)).toEqual(['carried from CL-0011']);
+  });
+
   it('defaults to All revisions while the toggle is on (a sibling carries its own revision)', async () => {
     renderGrouped('/parts/7?tab=changes');
     const toggle = await screen.findByRole('checkbox', { name: 'Include same-as parts (2)' });

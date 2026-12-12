@@ -49,6 +49,7 @@ from app.models.part_change import (
     STATUS_WITHDRAWN,
     PartChangeEntry,
     PartChangeEvent,
+    entry_label,
 )
 from app.models.user import User
 from app.services.export_safety import harden_workbook, write_cell
@@ -226,7 +227,12 @@ def load_change_log_sheet(db: Session, company_id: int, part: Part, *, revision:
             kind=entry.kind,
             status=entry.status,
             find_number=_clean(entry.find_number),
-            description=entry.description,
+            # A copy carried to a same-as part (PR 10b) says where it came from, in the change's own cell.
+            description=(
+                f"{entry.description} (carried from {entry_label(entry.carried_from_entry_id)})"
+                if entry.carried_from_entry_id is not None
+                else entry.description
+            ),
             occurred_on=entry.occurred_on,
             initials=person(entry.legacy_initials, entry.author_id, entry.author_name),
             implemented_by_entry_id=entry.implemented_by_entry_id,

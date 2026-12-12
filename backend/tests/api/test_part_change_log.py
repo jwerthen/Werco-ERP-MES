@@ -1035,6 +1035,12 @@ def _writer_calls(entry_id: int, part_id: int):
             f"{LOG}/{entry_id}/reconfirm",
             {"expected_version": 1, "decision": "obsolete", "reason": "x"},
         ),
+        # PR 10b: carrying a recorded change to the same-as parts.
+        ("POST", "/api/v1/part-change-log/{entry_id}/carry"): (
+            "post",
+            f"{LOG}/{entry_id}/carry",
+            {"expected_version": 1, "reason": "x", "targets": [{"component_part_id": 1, "unit_part_id": 1}]},
+        ),
     }
 
 

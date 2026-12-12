@@ -450,6 +450,11 @@ export interface PartWhereUsedRow {
   bom_id: number;
   bom_revision: string | null;
   bom_status: BOMStatus | null;
+  /**
+   * PR 10b: this row's BOM is the parent's ACTIVE revision (what it builds today). False when the
+   * parent is listed under an older or draft revision only. Absent from older API builds.
+   */
+  bom_is_active?: boolean;
   parent_part_id: number;
   parent_part_number: string;
   parent_part_name: string | null;

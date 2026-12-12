@@ -426,6 +426,19 @@ shadowed (825 tools); the read-only catalog is 8 convenience + **333** generated
 in it: `Part Same-As` is not in `WERCO_MCP_READ_ONLY_DENY_TAGS`). Neither new read is on the
 AI-external allowlist.
 
+**Re-checked on 2026-12-12 after PR 10b, carry a change to same-as parts** (Unit Change Log PR 10b,
+migration `146`): `POST /part-change-log/{entry_id}/carry` copies one recorded engineering change to
+other members of its same-as group, each copy a new change attributed to the person who carried it,
+on the unit that person picked, with a required reason. It refuses every API token **403**
+(`API_TOKEN_PART_CHANGE`) and joined the other change-log writes in `EXCLUDED_OPERATIONS`
+(`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, now ten, §6.1), so it adds no tool. The reads ride
+existing tools with additive output fields only: every change-log entry gained
+`carried_from_entry_id` / `carried_from_label`, `get_change_log_entry` gained `carried_from`,
+`carried_to` and `carried_from_writer_ids`, and each `get_part_where_used` row gained
+`bom_is_active`. Sixty-six excluded routes. Counts unchanged and no existing name shifted
+(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **809** generated, 17
+shadowed (825 tools); the read-only catalog is 8 convenience + **333** generated.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`
@@ -1315,11 +1328,12 @@ minus two further, named sets:
     refuse every API token **403** (`app.core.credentials.API_TOKEN_NEST_REPLACE`), and the exclusion
     closes the door a person's own JWT would leave open. The change-record reads stay tools:
     `list_laser_nest_revisions`, `get_laser_nest_revisions` and `list_work_order_template_nests`.
-  - The nine **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
+  - The ten **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
     `POST /part-change-log`, `POST /parts/{part_id}/change-log` (from a BOM line, with an optional
     component revision bump), `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`
-    `respond`, `…/implemented`, `…/verify`, `…/withdraw`, `…/supersede` and `…/reconfirm` (PR 7b). Recording a change against a
-    part, deciding a floor suggestion and verifying a change on a unit are each a person's judgment,
+    `respond`, `…/implemented`, `…/verify`, `…/withdraw`, `…/supersede`, `…/reconfirm` (PR 7b) and `…/carry` (PR 10b, migration 146). Recording a change against a
+    part, deciding a floor suggestion, verifying a change on a unit and carrying a change to the
+    same-as parts are each a person's judgment,
     attributed to that person. The routes refuse every API token **403**
     (`app.core.credentials.API_TOKEN_PART_CHANGE`), and the exclusion closes the door a person's own
     JWT would leave open. The reads stay tools: `list_part_change_log`, `list_change_log` and
@@ -1390,7 +1404,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the laser nest parts matcher (migration 143) made it **800**; the same day the laser nest parts backfill (PR 6c) added two routes and excluded both (fifty-four), so it stayed **800**. The same day the laser nest parts reads (PR 6b: `get_part_nests`, `list_unmatched_laser_nest_parts`) made it **802**. The PR 6b review fixes (`get_laser_nest_parts`, `update_laser_nest_part`) made it **804**. The same day the laser nest parts AI read (PR 6d) added two routes and excluded both (fifty-six), so it stayed **804**. The same day the BOM-revision verbs (PR 7b) added three excluded writes (fifty-nine), so it stays **804**. The same day BOM revision compare and the BOM export (PR 7c) added two reads: **806**. The same day the kiosk floor-suggestion door (PR 5a) joined the exclusions (sixty), so it stays **806**; the same day the work-order "changed — verify" read (PR 5b) made it **807**. The same day the kiosk suggestion's photo upload (PR 5c) joined the exclusions (sixty-one), so it stays **807**; the same day the kiosk's "my suggestions" read (PR 8) joined them (sixty-two), and so did the BOM revision copy (PR 9; sixty-three), so it stays **807**. On 2026-12-12 same-as part groups (PR 10a, migration 145) added two reads and two excluded writes (sixty-five): **809**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the laser nest parts matcher (migration 143) made it **800**; the same day the laser nest parts backfill (PR 6c) added two routes and excluded both (fifty-four), so it stayed **800**. The same day the laser nest parts reads (PR 6b: `get_part_nests`, `list_unmatched_laser_nest_parts`) made it **802**. The PR 6b review fixes (`get_laser_nest_parts`, `update_laser_nest_part`) made it **804**. The same day the laser nest parts AI read (PR 6d) added two routes and excluded both (fifty-six), so it stayed **804**. The same day the BOM-revision verbs (PR 7b) added three excluded writes (fifty-nine), so it stays **804**. The same day BOM revision compare and the BOM export (PR 7c) added two reads: **806**. The same day the kiosk floor-suggestion door (PR 5a) joined the exclusions (sixty), so it stays **806**; the same day the work-order "changed — verify" read (PR 5b) made it **807**. The same day the kiosk suggestion's photo upload (PR 5c) joined the exclusions (sixty-one), so it stays **807**; the same day the kiosk's "my suggestions" read (PR 8) joined them (sixty-two), and so did the BOM revision copy (PR 9; sixty-three), so it stays **807**. On 2026-12-12 same-as part groups (PR 10a, migration 145) added two reads and two excluded writes (sixty-five): **809**; the same day the carry to same-as parts (PR 10b, migration 146) joined the exclusions (sixty-six), so it stays **809**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 

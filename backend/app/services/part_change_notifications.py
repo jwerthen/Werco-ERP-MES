@@ -53,6 +53,7 @@ from app.models.part_change import (
     entry_label,
 )
 from app.models.user import User, UserRole
+from app.services import part_change_lineage as lineage
 from app.services.operational_event_service import OperationalEventService
 
 logger = logging.getLogger(__name__)
@@ -204,7 +205,8 @@ def suggestion_author(db: Session, event, company_id: int) -> List[User]:
 
 
 def change_verifiers(db: Session, event, company_id: int) -> List[User]:
-    """``needs_verification``: active Supervisors and Quality, minus the author and every writer/editor.
+    """``needs_verification``: active Supervisors and Quality, minus the author and every writer/editor
+    (and, on a carried copy, the source's author and writers -- owner Q12, PR 10b).
 
     The same independence rule the verify verb enforces (``part_change_service.verify``), in SQL. An
     entry no longer ``recorded`` (verified, withdrawn or superseded before the worker ran) reaches
@@ -227,6 +229,12 @@ def change_verifiers(db: Session, event, company_id: int) -> List[User]:
     )
     if entry.author_id is not None:
         query = query.filter(User.id != entry.author_id)
+    # Owner Q12 (PR 10b): a carried copy's words are the source's, so the source's author and writers
+    # are not asked to verify it either (``part_change_service.verify`` refuses them 403). Read through
+    # the re-confirmation chain, so a copy re-confirmed at a new revision still excludes them.
+    source_writers = lineage.carried_source_writer_ids(db, company_id, entry)
+    if source_writers:
+        query = query.filter(User.id.notin_(sorted(source_writers)))
     return query.order_by(User.id).all()
 
 

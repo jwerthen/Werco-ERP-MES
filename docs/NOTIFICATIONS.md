@@ -1240,7 +1240,9 @@ today; it is listed so gaining one cannot re-admit it.
 
 **Three change-log events are excluded too (2026-12-11, Unit Change Log PR 5c).**
 `change_log.response_posted` and `change_log.verified` are addressed to an entry's author, and
-`change_log.needs_verification` must **exclude** the change's author and editors (independence) —
+`change_log.needs_verification` must **exclude** the change's author and editors — and, on a copy
+carried to a same-as part (PR 10b, read through its re-confirmation chain), the source's author and
+editors (independence) —
 a saved list could re-admit either. `change_log.suggestion_created` (Admin, Manager and
 Engineering-grant holders) is a role audience and remains configurable.
 

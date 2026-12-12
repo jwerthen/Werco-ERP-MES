@@ -133,7 +133,11 @@ export const canVerifyPartChange = (actor: Actor): boolean =>
  */
 export function partChangeVerifyConflict(
   actor: Actor,
-  entry: { author_id?: number | null; events?: Array<{ kind: string; actor_id?: number | null }> }
+  entry: {
+    author_id?: number | null;
+    events?: Array<{ kind: string; actor_id?: number | null }>;
+    carried_from_writer_ids?: number[];
+  }
 ): string | null {
   if (!actor || actor.id === undefined) return null;
   if (entry.author_id === actor.id) {
@@ -142,7 +146,13 @@ export function partChangeVerifyConflict(
   const wrote = (entry.events ?? []).some(
     event => (event.kind === 'recorded' || event.kind === 'edited') && event.actor_id === actor.id
   );
-  return wrote ? 'You edited this change; someone who did not write it must verify it.' : null;
+  if (wrote) return 'You edited this change; someone who did not write it must verify it.';
+  // PR 10b, owner Q12: a carried copy's words are the source's. The list comes from the server
+  // (`carried_from_writer_ids`), so this never re-derives who wrote the source.
+  if ((entry.carried_from_writer_ids ?? []).includes(actor.id)) {
+    return 'You wrote the change this copy was carried from; someone who did not write it must verify it.';
+  }
+  return null;
 }
 
 // ── BOM per revision (Unit Change Log PR 7b, owner decision 5, 2026-12-11) ─────────────────

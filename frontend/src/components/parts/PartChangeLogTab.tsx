@@ -40,6 +40,7 @@ import {
   PART_CHANGE_STATUS_LABELS,
   UNVERIFIED_CHANGE_STATUSES,
   changeAuthorLabel,
+  changeEntryLabel,
   changeEntryTitle,
   changeItemLabel,
   formatChangeDate,
@@ -55,7 +56,7 @@ import { saveImportDownload } from '../imports/RecoverableImport';
 import { RecordChangeDialog } from './changeLog/RecordChangeDialog';
 import { ChangeLogImportDialog } from './changeLog/ChangeLogImportDialog';
 import { ReconfirmChecklist } from './changeLog/ReconfirmChecklist';
-import { SameAsToggle, SiblingChip, useSameAsFlag } from './sameAs/SameAsControls';
+import { CarriedChip, SameAsToggle, SiblingChip, useSameAsFlag } from './sameAs/SameAsControls';
 import { changeLogScopeParams, siblingLabel } from '../../utils/partSameAs';
 
 interface PartChangeLogTabProps {
@@ -264,12 +265,20 @@ export function PartChangeLogTab({
                   <SiblingChip partNumber={sibling} />
                 </span>
               )}
+              {row.carried_from_entry_id && (
+                <span className="block">
+                  <CarriedChip label={row.carried_from_label ?? changeEntryLabel(row.carried_from_entry_id)} />
+                </span>
+              )}
             </span>
           );
         },
         csv: row => {
           const sibling = siblingLabel(row, part.id);
-          return sibling ? `${row.label} (from ${sibling})` : row.label;
+          const carried = row.carried_from_entry_id
+            ? ` (carried from ${row.carried_from_label ?? changeEntryLabel(row.carried_from_entry_id)})`
+            : '';
+          return (sibling ? `${row.label} (from ${sibling})` : row.label) + carried;
         },
       },
       {

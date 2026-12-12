@@ -287,6 +287,8 @@ def test_where_used_with_no_active_revision_lists_the_newest_once(client, db_ses
 
     rows = client.get(f"/api/v1/parts/{world['b'].id}/where-used", headers=admin_headers).json()["used_in"]
     assert [(row["parent_part_number"], row["bom_revision"]) for row in rows] == [("ZZ-100-TEST-A", "1")]
+    # PR 10b: the row says its BOM is not the parent's active revision.
+    assert [row["bom_is_active"] for row in rows] == [False]
     b_bom = db.query(BOM).filter(BOM.part_id == world["b"].id).one()
     rows = client.get(f"/api/v1/bom/{b_bom.id}/where-used", headers=admin_headers).json()["used_in"]
     assert [(row["bom_id"], row["bom_revision"]) for row in rows] == [(rev1.id, "1")]

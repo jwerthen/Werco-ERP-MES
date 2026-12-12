@@ -134,6 +134,9 @@ export interface PartChangeEntry {
    */
   member_part_id?: number | null;
   member_part_number?: string | null;
+  /** PR 10b: the entry this row is a carried copy of (a change carried to a same-as part). */
+  carried_from_entry_id?: number | null;
+  carried_from_label?: string | null;
 }
 
 export interface PartChangeEvent {
@@ -164,10 +167,40 @@ export interface PartChangeNestWorkOrder {
   status?: string | null;
 }
 
+/** PR 10b: the source a carried copy was made from, with its status ("source withdrawn"). */
+export interface PartChangeCarriedFrom {
+  entry_id: number;
+  label: string;
+  part_id: number;
+  part_number?: string | null;
+  component_part_id?: number | null;
+  component_part_number?: string | null;
+  status: PartChangeStatus;
+}
+
+/** PR 10b: one copy of this entry carried to a same-as part. */
+export interface PartChangeCarriedTo {
+  entry_id: number;
+  label: string;
+  component_part_id: number;
+  component_part_number?: string | null;
+  unit_part_id: number;
+  unit_part_number?: string | null;
+  status: PartChangeStatus;
+}
+
 export interface PartChangeEntryDetail extends PartChangeEntry {
   events: PartChangeEvent[];
   /** Empty when the entry has no nest. Older API builds omit it. */
   nest_work_orders?: PartChangeNestWorkOrder[];
+  /** PR 10b. Older API builds omit them. */
+  carried_from?: PartChangeCarriedFrom | null;
+  carried_to?: PartChangeCarriedTo[];
+  /**
+   * PR 10b, owner Q12: on a carried copy, the source's author and writers -- none of them may verify
+   * the copy. Server-computed; the client never re-derives it. Empty on an entry that is not a copy.
+   */
+  carried_from_writer_ids?: number[];
 }
 
 export interface PartChangeListResponse {
@@ -253,6 +286,53 @@ export interface PartChangeSupersedePayload {
   reason: string;
   /** The engineering change that replaces it (optional). */
   superseded_by_entry_id?: number | null;
+}
+
+/**
+ * PR 10b: carry a recorded / verified all-units engineering change to other members of its same-as
+ * group (`POST /part-change-log/{id}/carry`). Each target names the member and the unit (an
+ * assembly whose ACTIVE BOM lists it) the copy is recorded on. Engineering gate, required reason,
+ * `expected_version` CAS on the source; never an API token, a badge-only sign-in or a station.
+ */
+export interface PartChangeCarryTarget {
+  component_part_id: number;
+  unit_part_id: number;
+}
+
+export interface PartChangeCarryPayload {
+  expected_version: number;
+  reason: string;
+  targets: PartChangeCarryTarget[];
+}
+
+/** `created` wrote a copy; the other three wrote nothing for that target. */
+export type PartChangeCarryOutcomeKind = 'created' | 'already_carried' | 'skipped_inactive' | 'skipped_deleted';
+
+export interface PartChangeCarryOutcome {
+  component_part_id: number;
+  component_part_number?: string | null;
+  unit_part_id: number;
+  unit_part_number?: string | null;
+  outcome: PartChangeCarryOutcomeKind;
+  /** The copy created, or (already_carried) the copy that already holds the slot. */
+  entry_id?: number | null;
+  label?: string | null;
+  status?: PartChangeStatus | null;
+  /** already_carried: the existing copy's unit, which may differ from the one asked for. */
+  existing_unit_part_id?: number | null;
+  existing_unit_part_number?: string | null;
+  /** Source links that were not carried because they no longer pass (`eco_id`, `document_id`). */
+  dropped_links?: string[];
+  /** The unit's active BOM lists the part on several lines: the copy names no line / find #. */
+  ambiguous_bom_line?: boolean;
+  /** Created copies only: false when no open work order could verify the copy today (advisory). */
+  verifiable_now?: boolean | null;
+}
+
+export interface PartChangeCarryResult {
+  /** The source entry, unchanged by the carry (re-read, with its new `carried_to`). */
+  source: PartChangeEntryDetail;
+  outcomes: PartChangeCarryOutcome[];
 }
 
 /**

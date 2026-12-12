@@ -527,8 +527,19 @@ class TestFieldNamesOnly:
         assert entry["title"] == "Part updated"
         assert entry["detail"] == "Updated customer link"
         text = json.dumps(entry)
-        for secret in [SECRET_CUSTOMER, SECRET_COST, "customer_name", "standard_cost", "cost", "77"]:
+        for secret in [SECRET_CUSTOMER, SECRET_COST, "customer_name", "standard_cost", "cost"]:
             assert secret not in text, secret
+        # The customer id is two digits, which a server-generated field can contain by chance (the
+        # timestamp's microseconds, an audit row id, a user id). Pin those fields to their exact
+        # generated value, then require the id to be absent from every other field.
+        assert entry["id"] == f"audit:{row.id}"
+        assert entry["actor_id"] == world["manager"].id
+        assert entry["source_url"] == f"/parts/{world['part'].id}?tab=history#event-audit:{row.id}"
+        datetime.fromisoformat(entry["occurred_at"].replace("Z", "+00:00"))
+        rest = {
+            key: value for key, value in entry.items() if key not in {"id", "source_url", "occurred_at", "actor_id"}
+        }
+        assert "77" not in json.dumps(rest)
 
     def test_revision_bump_row_carries_no_document_eco_or_reason(self, client, world):
         items = _all_items(client, world["part"], user_headers(world["operator"]), "&category=revision")

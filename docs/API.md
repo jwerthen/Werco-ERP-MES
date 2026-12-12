@@ -5919,7 +5919,7 @@ environment variable or deployment configuration change is needed.
 > ```json
 > {"part_id": 12, "part_number": "ACME-100", "used_in": [
 >   {"bom_item_id": 7, "bom_id": 3, "bom_revision": "A", "bom_status": "released",
->    "parent_part_id": 9, "parent_part_number": "ACME-900", "parent_part_name": "Frame weldment",
+>    "bom_is_active": true, "parent_part_id": 9, "parent_part_number": "ACME-900", "parent_part_name": "Frame weldment",
 >    "parent_part_revision": "B", "find_number": "4", "item_number": 40, "splice_group": null,
 >    "sourcing": "in_house", "quantity": 2.0, "unit_of_measure": "each", "item_type": "make"}]}
 > ```
@@ -5930,6 +5930,11 @@ environment variable or deployment configuration change is needed.
 > - **Order.** Parent part number (case-insensitive), then BOM id, then find number (numeric find
 >   numbers first, in numeric order), then item number.
 > - **Walking up.** To go another level, call it again with a `parent_part_id`.
+> - **`bom_is_active` (PR 10b).** `true` when the row's BOM is the parent's **active** revision (live
+>   and `is_active`), i.e. what the parent builds today. A parent whose only BOMs listing the part are
+>   older or draft revisions is listed under its newest one with `false`. Additive; the carry dialog
+>   uses it to disable a unit whose active BOM does not list the part
+>   ([Carry to same-as parts](#part-change-log-carry)).
 > - **Known gap in the BOM-keyed twin.** `GET /bom/{id}/where-used` resolves parent parts through
 >   `tenant_parts_by_id`, which does not filter `is_deleted`, so it can still name a deleted parent
 >   assembly. The part-keyed route above filters it; the BOM-keyed one is unchanged and is a
@@ -6100,7 +6105,9 @@ environment variable or deployment configuration change is needed.
 > group) and **display only**: the part page reads it to show change-log entries and laser-nest
 > history together. Verification, carry-forward to a new revision, the floor "changed — verify"
 > flags, the per-part change-log export, part history, the laser nest parts matcher, MRP,
-> inventory, costing, BOM alternates and renumber never read a group.
+> inventory, costing, BOM alternates and renumber never read a group. The one write that reads a
+> group is the PR 10b carry verb ([Carry to same-as parts](#part-change-log-carry)), which a person
+> invokes per target with a required reason; nothing reaches a sibling on its own.
 >
 > Storage: `part_same_as_groups` (`id`, `label`, `note`, `version`, `created_by`, `created_at`,
 > `updated_at`) and `part_same_as_members` (`group_id`, `part_id`, `reason`, `added_by`,
@@ -6174,7 +6181,7 @@ environment variable or deployment configuration change is needed.
 > |---|---|---|---|
 > | GET | `/parts/{part_id}/change-log` | One part's log. Filters: `revision`, `find_number`, `component_part_id`, `kind`, `status` (repeatable), `work_order_id` (recorded or verified on), `unit_number`, `open_only`, `include_component`, `include_same_as` (PR 10a, [below](#part-change-log-component-or)), `skip`, `limit` (≤ 200). **404** for a part not in the company; a soft-deleted part is readable | Any authenticated user |
 > | GET | `/part-change-log` | Company-wide log, same filters plus `part_id` and `search` (title, description or find number; `%` and `_` match literally) | Any authenticated user |
-> | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first; a kiosk suggestion's photo as `photo_document_id` / `photo_document_title` (PR 5c, [below](#part-change-log-kiosk)) | Any authenticated user |
+> | GET | `/part-change-log/{entry_id}` | One entry with its `events`, oldest first; a kiosk suggestion's photo as `photo_document_id` / `photo_document_title` (PR 5c, [below](#part-change-log-kiosk)); `carried_from`, `carried_to` and `carried_from_writer_ids` (PR 10b, [below](#part-change-log-carry)) | Any authenticated user |
 > | GET | `/part-change-log/work-orders/{work_order_id}/unverified` | The unverified engineering changes that flag one work order (PR 5b, [below](#part-change-floor-badge)). Returns `{work_order_id, work_order_number, unit_number, verify_blocked_reason, can_verify, items}`; `items` are full entries. **404** for a work order that is missing, soft-deleted or another company's. Pure read | Any authenticated user |
 > | POST | `/part-change-log` | Record an entry. Body `{kind, part_id, description, title?, bom_item_id?, find_number?, component_part_id?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?}`. **201**; **200** with the existing entry when `request_key` replays (below). A new entry notifies (PR 5c, [below](#part-change-log-notifications)) | `engineering_change`: Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session. `floor_suggestion`: any person signed in to the app, a badge-only session included |
 > | POST | `/parts/{part_id}/change-log` | Record an **engineering change** from a line of this part's BOM, optionally bumping the line's component (PR 4c, [below](#part-change-log-bom-line)). Body `{bom_item_id, description, title?, laser_nest_id?, laser_nest_revision_id?, document_id?, work_order_id?, unit_number?, eco_id?, scope?, occurred_on?, request_key?, bump?}`. **201**; **200** on a `request_key` replay | Admin / Manager or the [Engineering grant](#users-admin), never a badge-only session |
@@ -6185,6 +6192,7 @@ environment variable or deployment configuration change is needed.
 > | POST | `/part-change-log/{entry_id}/withdraw` | Withdraw an engineering change. Body `{expected_version, reason}` | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/supersede` | Mark an engineering change superseded. Body `{expected_version, reason, superseded_by_entry_id?}` (an engineering change on the same part, not withdrawn or superseded, and not one this entry already supersedes — **409**) | Admin / Manager or Engineering grant |
 > | POST | `/part-change-log/{entry_id}/reconfirm` | **PR 7b.** Answer an engineering change carried forward to a new customer revision (`needs_reconfirmation` only, else **409**). Body `{expected_version, decision, reason}`. `decision: "still_needed"` records a **new** `recorded` engineering change at the part's current revision (same title, description, find number, component — its revision read now — drawing and ECO; `bom_item_id` re-pointed to the one line with the same find number on the BOM at that revision, else null). The new record's links are **re-validated**, never copied blind: a component that is no longer a live part, a drawing the caller can no longer open, or an ECO no longer in the company is **dropped** from the new entry (the old entry keeps citing it) and named in `dropped_links` on its `recorded` event and its `CREATE` audit row. It then marks this entry `superseded` with `superseded_by_entry_id` naming the new one, so the old revision's record is never rewritten (**409** while the part is still at the entry's revision; **404** for a deleted part). `decision: "obsolete"` withdraws this entry. Either way this entry gets one `reconfirmed` event; returns this entry | Admin / Manager or Engineering grant, never a badge-only session |
+> | POST | `/part-change-log/{entry_id}/carry` | **PR 10b.** Carry an all-units engineering change (`recorded` or `verified`) to other members of its [same-as group](#part-same-as). Body `{expected_version, reason, targets: [{component_part_id, unit_part_id}]}` (1–50 targets). Each created copy is a new `recorded` engineering change on the chosen unit, `carried_from_entry_id` naming this entry. Returns **200** `{source, outcomes}` even when nothing was written ([below](#part-change-log-carry)) | Admin / Manager or Engineering grant, never a badge-only session |
 >
 > **Lists** return `{items, total, status_counts}`, newest first. `status_counts` counts every status
 > under the other filters (ignoring `status` and `open_only`), so a status chip can show what it would
@@ -6236,7 +6244,9 @@ environment variable or deployment configuration change is needed.
 > /parts/{part_id}/change-log` when it bumps the component, so null on every other entry, and cleared
 > when an edit changes the component). `source` is `app`, `import` (the workbook importer, PR 4d) or `kiosk` (a floor suggestion
 > raised from a kiosk screen through `POST /shop-floor/operations/{operation_id}/change-suggestions`,
-> PR 5a, [below](#part-change-log-kiosk); the detail view reads it as "from the kiosk"). None of these can be sent: the request bodies forbid unknown fields (**422**).
+> PR 5a, [below](#part-change-log-kiosk); the detail view reads it as "from the kiosk"). Every entry
+> also carries `carried_from_entry_id` / `carried_from_label` (PR 10b): the entry this row is a
+> carried copy of, set only by `/carry` ([below](#part-change-log-carry)), else `null`. None of these can be sent: the request bodies forbid unknown fields (**422**).
 >
 > **Idempotent create (`request_key`).** `POST /part-change-log` takes an optional `request_key`, 8–80
 > characters of `A-Z a-z 0-9 _ -` (anything else **422**; the length is also a database CHECK). Under a
@@ -6281,6 +6291,16 @@ environment variable or deployment configuration change is needed.
 > resolved without a deleted-row filter (a historical read); after a nest-package re-import deletes
 > the nest, `laser_nest_id` is null and the entry can no longer be verified through it. Only a `recorded` change can be verified (**409**). A legacy entry
 > with no author id is verifiable, and its audit row carries `extra_data.author_unknown: true`.
+> **On a carried copy (PR 10b, owner Q12)** the source's author and anyone with a `recorded` or
+> `edited` event on the **source** are refused **403** too (*"You wrote the change this copy was
+> carried from; someone who did not write it must verify it."*): the copy's words are theirs. The
+> detail carries that set as `carried_from_writer_ids` (empty on an entry that is not a copy), and the
+> `change_log.needs_verification` audience, the Action Inbox's `part_change_verification` items and
+> the Verify button leave the same people out. "Carried copy" is read **through the re-confirmation
+> chain**: a copy that a customer revision sent back and that was re-confirmed as still needed is
+> replaced by an entry whose own `carried_from_entry_id` is null, and that replacement is still a copy
+> of the same source for this rule (`part_change_lineage.carried_source_id`). A copy has no nest, so it is verified only on a work
+> order for its unit or for its component part, never on a part-less laser work order.
 >
 > **Links.** Every id in a create or edit is checked against the active company before the first
 > write, **404** when missing or another company's: the part (live), the BOM line (on this part's BOM,
@@ -6298,7 +6318,7 @@ environment variable or deployment configuration change is needed.
 > `recorded`, `verified` or `needs_reconfirmation`; a floor suggestion is rejected through respond,
 > not withdrawn (**409**). Implemented applies to an `open`, `under_review` or `approved` suggestion.
 > Reconfirm applies to `needs_reconfirmation` only, which only `POST /parts/{id}/customer-revision`
-> sets.
+> sets. Carry (PR 10b) reads a `recorded` or `verified` all-units change and never moves its status.
 >
 > **Every write**: refuses any API token **403** (`API_TOKEN_PART_CHANGE`) and any non-person
 > credential (a crew-station badge or station token, **403**) before reading anything — except the
@@ -6307,7 +6327,7 @@ environment variable or deployment configuration change is needed.
 > session** — a person signed in with a badge / employee ID and no PIN, i.e. a session whose `amr` is
 > exactly `["badge"]` (see [Badge sign-on and the floor PIN](#badge-sign-on-and-the-floor-pin-as9100d-852))
 > — may raise a **floor suggestion** and nothing else: recording an engineering change, edit, respond,
-> implemented, verify, withdraw, supersede and reconfirm answer **403** *"Sign in with your PIN or password to do
+> implemented, verify, withdraw, supersede, reconfirm and carry answer **403** *"Sign in with your PIN or password to do
 > this."* before anything else is read (owner ruling 2026-12-10). A badge + PIN session (`["badge",
 > "pin"]`), a password session, and a session from before the `amr` claim existed are not badge-only
 > and are judged on role as usual. Each write then compares
@@ -6316,7 +6336,7 @@ environment variable or deployment configuration change is needed.
 > linked record is a separate **409**, *"…a linked record changed at the same time. Try again."*); writes one event and one required audit row
 > (`resource_type="part_change_entry"`, `resource_identifier` the `CL-` label, `extra_data.event`
 > `part_change_<event kind>`) in the same transaction, **503** and nothing saved when the audit row
-> cannot be written. None of the ten writes (the eight above, `POST /parts/{part_id}/change-log` and
+> cannot be written. None of the eleven writes (the eight above, `/carry`, `POST /parts/{part_id}/change-log` and
 > the kiosk door) is an MCP tool, nor is the kiosk door's photo upload (PR 5c); the four reads are
 > (`list_part_change_log`, `list_change_log`, `get_change_log_entry`, `list_work_order_unverified_changes`), under the `Part Change Log` tag,
 > and none is on the AI-external allowlist, since entry text carries dimensions. The PR 4d sheet export
@@ -6340,6 +6360,106 @@ environment variable or deployment configuration change is needed.
 > (`entity_type=part_change_entry`, [Comments and watchers](#comments-and-watchers)) and a kiosk
 > suggestion's **Floor photo** link, and the row a `?entry=` link (or the last-opened entry) names
 > stays highlighted after the detail closes.
+
+<a id="part-change-log-carry"></a>
+> **Carry to same-as parts (`POST /part-change-log/{entry_id}/carry`, migration `146`, Unit Change
+> Log PR 10b; owner decisions 2026-12-11, Q1–Q12 defaults).** A [same-as group](#part-same-as) says
+> its parts are one physical item on different units, so a change recorded against one usually
+> applies to the others. This verb copies **one** recorded change to the members a person picks, each
+> copy recorded on the unit (assembly) the person picked for it. The writer is
+> `services/part_change_carry_service.carry_to_same_as`.
+>
+> - **Body.** `{expected_version, reason, targets}`: `expected_version` is the source's (**409**
+>   when it moved), `reason` 1+ characters (blank **422**), `targets` 1–50 items of
+>   `{component_part_id, unit_part_id}` — another member of the group, and the assembly the copy is
+>   recorded on. A member listed twice is **422** (*"Each part may be listed once."*); unknown fields
+>   **422**; a part id that is not the company's **404**.
+> - **Gates**, before anything is read: any API token **403** `API_TOKEN_PART_CHANGE`, a crew-station
+>   badge or station token **403**, a badge-only session **403** *"Sign in with your PIN or password
+>   to do this."*, then Admin / Manager or the [Engineering grant](#users-admin) (**403**). Supervisor
+>   and Quality cannot carry without the grant (they verify). Not an MCP tool
+>   (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`).
+> - **What can be carried** (each refusal stops the whole call before anything is written): the
+>   entry must exist in the company (**404**); be an `engineering_change` (a floor suggestion is
+>   **409**); have scope `all_units` (a `this_unit_only` change **409**: *"… applies only to unit …;
+>   a this-unit-only change is not carried to other parts."*); be `recorded` or `verified` (never
+>   `needs_reconfirmation`, `withdrawn` or `superseded`, **409**); not itself be a copy (**409**
+>   *"CL-x is itself a copy carried from CL-y. Carry CL-y instead."*) — read through its
+>   re-confirmation chain, so the re-confirmed replacement of a copy is refused the same way, naming
+>   the original source; and name a part in a same-as
+>   group — its component when that part is grouped, else its part (**409** *"… is not on a part in
+>   a same-as group, so there is nothing to carry it to."*).
+> - **Each target.** `component_part_id` must be another member of that group (the source's own
+>   member **422**; a part outside the group **409** *"X is not in Y's same-as group."*). An
+>   **inactive or soft-deleted** member, or unit, is **skipped** (`skipped_inactive` /
+>   `skipped_deleted`, nothing written for it) while the other targets are still carried (owner Q1).
+>   A member that already has a copy is reported `already_carried` next (below), before the unit is
+>   judged, so a re-carry answers the same whichever unit was picked.
+>   Otherwise the unit must not be the source's own part (**422**), must have an **active BOM** that is
+>   not `obsolete` (**409**
+>   *"U has no active BOM, so it does not build X. …"*) that lists the member on at least one line
+>   (**409** *"U's active BOM does not list X. Pick the unit that builds X."*; an older or draft
+>   revision that lists it does not count — owner Q3, the server never guesses that a unit builds the
+>   item), and must carry a non-blank revision (**409**).
+> - **Each copy** is a new `engineering_change`, status `recorded`, scope `all_units`, on the unit at
+>   its current revision, naming the member as `component_part_id` at the member's current revision
+>   (`component_part_revision_id` null), linked to the active BOM's one line naming it and that line's
+>   find number — with **no** line and no find number when several lines name it
+>   (`ambiguous_bom_line: true`, never guessed). Title and description are copied; the ECO is kept
+>   while it is still in the company and the drawing while the carrier may open it and it belongs to
+>   no part or to the unit or member; a dropped one is named in `dropped_links` (`eco_id`,
+>   `document_id`). The nest, nest revision, work order, unit number and component revision row are
+>   never carried (listed in the event's `changes.not_carried`), nor are a verification or responses.
+>   Author is the carrier, `occurred_on` the company's today, `source` `app`, `carried_from_entry_id`
+>   the source. Each copy gets one `recorded` event (body *"Carried from CL-x: <reason>"*), the
+>   `change_log.needs_verification` notification as any recorded change, and one **required** `CREATE`
+>   audit row (`extra_data.carried_from_entry_id`, `carried_from_label`, `reason`, `dropped_links`;
+>   **503** and nothing saved when it cannot be written). The source is not changed and nothing is
+>   bumped (when the source bumped its member's revision, the dialog says the copies are not, owner
+>   Q11). Each copy is verified on its own unit (owner D4), and lights the floor "changed — verify"
+>   flag for its unit's and member's work orders like any recorded change.
+> - **One copy per member, ever.** A member that already has a copy of this change — or of an entry
+>   earlier in its **re-confirmation** chain (a change re-confirmed as still needed after a customer
+>   revision; a manual supersede does not join the chain) — answers `already_carried` with that copy,
+>   whatever its status, and nothing is written (owner Q2b, Q5); a re-carry writes nothing. The
+>   partial unique index `uq_part_change_entries_company_carried_from` on `(company_id,
+>   carried_from_entry_id, component_part_id) WHERE carried_from_entry_id IS NOT NULL` backs this
+>   (a CHECK makes every copy name a component). Two carries that race past the row locks meet the
+>   index; the route rolls the loser back whole and re-runs it **once**, so it reports the winner's
+>   copy as `already_carried` and writes its other targets; a second collision is **409**
+>   (*"…a linked record changed at the same time. Try again."*). Nothing cascades from the source to
+>   its copies later: withdrawing, superseding or editing the source leaves them as they are.
+> - **Response** (**200** in every case, even when nothing was created): `{source, outcomes}` —
+>   `source` the source entry's detail, unchanged, and one outcome per target in request order:
+>   `{component_part_id, component_part_number, unit_part_id, unit_part_number, outcome, entry_id,
+>   label, status, existing_unit_part_id, existing_unit_part_number, dropped_links,
+>   ambiguous_bom_line, verifiable_now}`. `outcome` is `created`, `already_carried`,
+>   `skipped_inactive` or `skipped_deleted`; `entry_id` / `label` / `status` name the created copy or,
+>   for `already_carried`, the existing one (whose unit, `existing_unit_part_id`, may differ from the
+>   one asked for). `verifiable_now` (created copies only) is `false` when no live, released,
+>   unfinished work order for the unit or the member exists, i.e. nothing could verify the copy today;
+>   advisory, the verify verb decides.
+> - **Reading copies.** Every entry carries `carried_from_entry_id` / `carried_from_label`. The detail
+>   (`GET /part-change-log/{entry_id}`) adds `carried_from` (`{entry_id, label, part_id, part_number,
+>   component_part_id, component_part_number, status}`, so a copy can say its source was withdrawn),
+>   `carried_to` (`[{entry_id, label, component_part_id, component_part_number, unit_part_id,
+>   unit_part_number, status}]`, the copies made from this entry) and `carried_from_writer_ids` (see
+>   Verify above). The unit's change-log workbook export (`load_change_log_sheet`) appends
+>   *" (carried from CL-x)"* to a copy's change text.
+> - **A copy's component is frozen.** `PATCH /part-change-log/{entry_id}` on a copy refuses **409** a
+>   change that would change or clear its `component_part_id` — sent directly or derived from a
+>   `bom_item_id` on a line naming another component — before anything is written (owner Q6). Text,
+>   find number, drawing, ECO, a `bom_item_id` naming the same component, and `scope` stay editable
+>   under the usual rules.
+> - **In the app**, an entry's detail on the part's Change Log tab shows **Carry to same-as parts**
+>   for an all-units, recorded or verified change that is not a copy, to a caller who may record
+>   engineering changes, when the part (or its component) is grouped. The dialog lists every other
+>   member, with inactive / deleted members and members already carrying a copy disabled, and a unit
+>   picker per member from `GET /parts/{id}/where-used` (a unit is disabled when `bom_is_active` is
+>   `false`, and an API that omits the field leaves the check to the server's **409**; a unit is
+>   pre-selected only when exactly one qualifies). A copy's row carries a "carried from
+>   CL-x" chip, and the detail links to the source and to every copy (on another part's log when it
+>   lives there). A partial result is a warning toast; a refusal is shown verbatim.
 
 <a id="part-change-log-kiosk"></a>
 > **Suggesting from the kiosk (`POST /shop-floor/operations/{operation_id}/change-suggestions`, Unit
@@ -6480,8 +6600,10 @@ environment variable or deployment configuration change is needed.
 >   created, from the kiosk door or `POST /part-change-log`; to Admins, Managers and Engineering-grant
 >   holders, **no Supervisors** — owner ruling Q5), `change_log.response_posted` (`/respond`; to the
 >   suggestion's author only — a floor author hears it in the bell, Q9), `change_log.needs_verification`
->   (an engineering change recorded, on `POST /part-change-log` or `POST /parts/{part_id}/change-log`;
->   to Supervisors and Quality **minus** the author and everyone who wrote or edited the entry) and
+>   (an engineering change recorded, on `POST /part-change-log` or `POST /parts/{part_id}/change-log`,
+>   or a copy carried by `/carry` (PR 10b);
+>   to Supervisors and Quality **minus** the author and everyone who wrote or edited the entry, and on
+>   a carried copy minus the source's author and writers too, owner Q12) and
 >   `change_log.verified` (`/verify`; to the change's author plus the authors of the suggestions it
 >   implemented). A `request_key` replay, an edit, mark-implemented, withdraw, supersede and the
 >   workbook import emit nothing. None is SMS-eligible, and the payload carries the entry label,
@@ -6494,7 +6616,7 @@ environment variable or deployment configuration change is needed.
 >   or an Engineering-grant holder (who answers them); and `part_change_verification` — engineering
 >   changes still `recorded`, shown by role to Supervisor / Quality / Admin / Manager (the verify verb's
 >   list, no superuser or Platform Admin wave-through), **never** a change the caller authored, recorded
->   or edited (filtered in SQL, the verify verb's independence rule). Both sit on a live part of the
+>   or edited, nor a carried copy of one (PR 10b, owner Q12) (filtered in SQL, the verify verb's independence rule). Both sit on a live part of the
 >   active company and need `parts:view`. The `PATCH` sets only triage (owner, next action, snooze);
 >   the answer itself is the change log's own verb. A read-only company context cannot triage.
 > - **Comments.** A change-log entry is the second commentable record (`entity_type=part_change_entry`,

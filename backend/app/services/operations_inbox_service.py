@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
-from sqlalchemy import and_, exists, func, or_, tuple_
+from sqlalchemy import and_, exists, func, or_, true, tuple_
+from sqlalchemy.orm import aliased
 
 from app.db.locks import acquire_generator_lock
 from app.models.company import Company
@@ -36,6 +37,7 @@ from app.schemas.work_order_blocker import WorkOrderBlockerUpdate
 from app.services import notification_links as links
 from app.services.engineering_access import ENGINEERING_ROLES, can_engineer, passes_by_role
 from app.services.low_stock_service import low_stock_query
+from app.services.part_change_lineage import reconfirmed_copies_written_by
 from app.services.part_change_service import VERIFY_ROLES
 from app.services.work_order_blocker_service import WorkOrderBlockerService
 
@@ -161,6 +163,27 @@ class OperationalInboxService:
             PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
             PartChangeEvent.actor_id == self.user.id,
         )
+        # Owner Q12 (PR 10b): on a carried copy, the source's author and writers are left out too.
+        carried_source = aliased(PartChangeEntry)
+        wrote_source = or_(
+            exists().where(
+                carried_source.company_id == cid,
+                carried_source.id == PartChangeEntry.carried_from_entry_id,
+                carried_source.author_id == self.user.id,
+            ),
+            exists().where(
+                PartChangeEvent.company_id == cid,
+                PartChangeEvent.entry_id == PartChangeEntry.carried_from_entry_id,
+                PartChangeEvent.kind.in_((EVENT_RECORDED, EVENT_EDITED)),
+                PartChangeEvent.actor_id == self.user.id,
+            ),
+        )
+        # ...and a re-confirmed copy, whose own carried-from column is NULL, is resolved through its
+        # re-confirmation chain (``part_change_lineage``) -- the same rule ``verify`` applies.
+        reconfirmed_copies = sorted(
+            reconfirmed_copies_written_by(self.db, cid, self.user.id, CHANGE_VERIFICATION_STATUSES)
+        )
+        not_reconfirmed_copy = PartChangeEntry.id.notin_(reconfirmed_copies) if reconfirmed_copies else true()
         return {
             'part_change_suggestion': (
                 PartChangeEntry,
@@ -184,6 +207,8 @@ class OperationalInboxService:
                     PartChangeEntry.status.in_(CHANGE_VERIFICATION_STATUSES),
                     or_(PartChangeEntry.author_id.is_(None), PartChangeEntry.author_id != self.user.id),
                     ~wrote_it,
+                    ~wrote_source,
+                    not_reconfirmed_copy,
                 ),
             ),
             'mrp_shortage': (

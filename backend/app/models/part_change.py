@@ -143,6 +143,13 @@ REQUEST_KEY_MAX_LENGTH = 80
 REQUEST_KEY_UNIQUE_INDEX = "uq_part_change_entries_company_request_key"
 REQUEST_KEY_PREDICATE = "request_key IS NOT NULL"
 
+# A copy of a recorded change carried to a same-as part (PR 10b, migration 146): at most one copy
+# of one source per (company, BOM component). Partial, so only copies collide. A copy always names
+# its component (CARRIED_FROM_CHECK), so Postgres' NULLs-are-distinct cannot let two copies through.
+CARRIED_FROM_FK = "fk_part_change_entries_carried_from"
+CARRIED_FROM_UNIQUE_INDEX = "uq_part_change_entries_company_carried_from"
+CARRIED_FROM_PREDICATE = "carried_from_entry_id IS NOT NULL"
+
 EVENT_RECORDED = "recorded"
 EVENT_EDITED = "edited"
 EVENT_STATUS_CHANGED = "status_changed"
@@ -186,6 +193,7 @@ VERSION_CHECK = "version >= 1"
 REQUEST_KEY_CHECK = (
     f"request_key IS NULL OR length(request_key) BETWEEN {REQUEST_KEY_MIN_LENGTH} AND {REQUEST_KEY_MAX_LENGTH}"
 )
+CARRIED_FROM_CHECK = "carried_from_entry_id IS NULL OR component_part_id IS NOT NULL"
 EVENT_KIND_CHECK = f"kind IN ({_in(EVENT_KINDS)})"
 EVENT_ACTOR_CHECK = "actor_id IS NOT NULL OR legacy_initials IS NOT NULL"
 
@@ -215,6 +223,7 @@ class PartChangeEntry(Base, TenantMixin):
         CheckConstraint(DESCRIPTION_CHECK, name="ck_part_change_entries_description"),
         CheckConstraint(VERSION_CHECK, name="ck_part_change_entries_version"),
         CheckConstraint(REQUEST_KEY_CHECK, name="ck_part_change_entries_request_key"),
+        CheckConstraint(CARRIED_FROM_CHECK, name="ck_part_change_entries_carried_from"),
         UniqueConstraint("company_id", "import_source_ref", name="uq_part_change_entries_company_import_ref"),
         Index("ix_part_change_entries_company_part_rev", "company_id", "part_id", "part_revision", "created_at", "id"),
         Index("ix_part_change_entries_company_status", "company_id", "status"),
@@ -228,6 +237,16 @@ class PartChangeEntry(Base, TenantMixin):
             unique=True,
             postgresql_where=text(REQUEST_KEY_PREDICATE),
             sqlite_where=text(REQUEST_KEY_PREDICATE),
+        ),
+        # Partial: only carried copies collide (mirrored in migration 146).
+        Index(
+            CARRIED_FROM_UNIQUE_INDEX,
+            "company_id",
+            "carried_from_entry_id",
+            "component_part_id",
+            unique=True,
+            postgresql_where=text(CARRIED_FROM_PREDICATE),
+            sqlite_where=text(CARRIED_FROM_PREDICATE),
         ),
     )
 
@@ -290,6 +309,9 @@ class PartChangeEntry(Base, TenantMixin):
     superseded_by_entry_id = Column(
         Integer, ForeignKey("part_change_entries.id", name="fk_part_change_entries_superseded_by"), nullable=True
     )
+    # The entry this row is a carried copy of (PR 10b, migration 146): a plain self-FK, no ON DELETE
+    # (entries are never physically deleted). NULL on every entry that is not a copy.
+    carried_from_entry_id = Column(Integer, ForeignKey("part_change_entries.id", name=CARRIED_FROM_FK), nullable=True)
     scope = Column(String(20), nullable=False, default=SCOPE_ALL_UNITS)
 
     # Authorship. legacy_initials is the workbook's initials kept as written (D14).

@@ -291,6 +291,9 @@ class PartChangeEntryResponse(UTCModel):
     # the part. Null on every other read.
     member_part_id: Optional[int] = None
     member_part_number: Optional[str] = None
+    # PR 10b: the entry this row is a carried copy of (a change carried to a same-as part), else null.
+    carried_from_entry_id: Optional[int] = None
+    carried_from_label: Optional[str] = None
 
 
 class PartChangeNestWorkOrder(UTCModel):
@@ -302,8 +305,38 @@ class PartChangeNestWorkOrder(UTCModel):
     status: Optional[str] = None
 
 
+class PartChangeCarriedFrom(UTCModel):
+    """The source a carried copy was made from (PR 10b): enough to say "source withdrawn"."""
+
+    entry_id: int
+    label: str
+    part_id: int
+    part_number: Optional[str] = None
+    component_part_id: Optional[int] = None
+    component_part_number: Optional[str] = None
+    status: str
+
+
+class PartChangeCarriedTo(UTCModel):
+    """One copy of this entry carried to a same-as part (PR 10b)."""
+
+    entry_id: int
+    label: str
+    component_part_id: int
+    component_part_number: Optional[str] = None
+    unit_part_id: int
+    unit_part_number: Optional[str] = None
+    status: str
+
+
 class PartChangeEntryDetail(PartChangeEntryResponse):
     events: List[PartChangeEventResponse] = Field(default_factory=list)
+    carried_from: Optional[PartChangeCarriedFrom] = None
+    carried_to: List[PartChangeCarriedTo] = Field(default_factory=list)
+    # PR 10b, owner Q12: on a carried copy, the people who wrote the SOURCE (its author and everyone with a
+    # ``recorded`` / ``edited`` event on it). None of them may verify the copy (403); the client reads this
+    # list rather than re-deriving the rule. Empty on an entry that is not a copy.
+    carried_from_writer_ids: List[int] = Field(default_factory=list)
     # A kiosk suggestion's photo (PR 5c): both only when the caller may open it.
     photo_document_id: Optional[int] = None
     photo_document_title: Optional[str] = None
@@ -417,3 +450,54 @@ class MySuggestionsResponse(UTCModel):
     open_count: int
     new_response_count: int
     server_time: datetime
+
+
+CarryOutcome = Literal["created", "already_carried", "skipped_inactive", "skipped_deleted"]
+
+
+class PartChangeCarryTarget(_Body):
+    """One same-as part to carry the change to, and the unit (an assembly) the copy is recorded on."""
+
+    component_part_id: int = Field(..., ge=1, description="Another member of the source part's same-as group")
+    unit_part_id: int = Field(
+        ..., ge=1, description="The assembly whose ACTIVE BOM lists component_part_id; the copy is recorded on it"
+    )
+
+
+class PartChangeCarryRequest(_Body):
+    """Body of ``POST /part-change-log/{entry_id}/carry`` (PR 10b)."""
+
+    expected_version: int = Field(..., ge=1, description="The source entry's version as you saw it (409 if it moved)")
+    reason: str = Field(..., min_length=1, max_length=TEXT_MAX_LENGTH)
+    targets: List[PartChangeCarryTarget] = Field(..., min_length=1, max_length=50)
+
+
+class PartChangeCarryOutcome(UTCModel):
+    """What the carry did for one target. ``entry_id`` / ``label`` / ``status`` name the copy it created, or
+    -- ``already_carried`` -- the copy that already holds the slot (with that copy's unit, which may differ
+    from the unit asked for this time)."""
+
+    component_part_id: int
+    component_part_number: Optional[str] = None
+    unit_part_id: int
+    unit_part_number: Optional[str] = None
+    outcome: CarryOutcome
+    entry_id: Optional[int] = None
+    label: Optional[str] = None
+    status: Optional[str] = None
+    existing_unit_part_id: Optional[int] = None
+    existing_unit_part_number: Optional[str] = None
+    # Links of the source that were not carried because they no longer pass (``eco_id``, ``document_id``).
+    dropped_links: List[str] = Field(default_factory=list)
+    # True when the unit's active BOM lists the part on several lines: the copy names no line / find #.
+    ambiguous_bom_line: bool = False
+    # Created copies only: False when no live, released, unfinished work order for the unit or the part
+    # could verify it today (advisory; the verify verb decides).
+    verifiable_now: Optional[bool] = None
+
+
+class PartChangeCarryResult(UTCModel):
+    """``POST /part-change-log/{entry_id}/carry``: the source (unchanged) and one outcome per target."""
+
+    source: PartChangeEntryDetail
+    outcomes: List[PartChangeCarryOutcome]
