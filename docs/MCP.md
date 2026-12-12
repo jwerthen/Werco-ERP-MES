@@ -391,6 +391,15 @@ kinds ride the existing operations-inbox routes. Sixty-one excluded routes; coun
 convenience + **807** generated, 17 shadowed; the read-only catalog is 8 convenience + **331**
 generated; no existing name shifted.
 
+**Re-checked on 2026-12-11 after the kiosk's "my suggestions" read** (Unit Change Log PR 8, no
+migration): the one new route, `GET /shop-floor/my-change-suggestions` (a person's own floor
+suggestions and the office's answers, for the kiosk), is a read but refuses every API token, so a
+tool would always 403; it joined `catalog.PART_CHANGE_FLOOR_OPERATIONS` (§6.1, now three) and adds no
+tool. The exclusion matters even so: the HTTP door also takes a person's own access JWT, and without
+it an agent on that JWT could read the person's suggestions and the office's answers. Sixty-two
+excluded routes; counts unchanged: 16 convenience + **807** generated, 17 shadowed; the read-only
+catalog is 8 convenience + **331** generated; no existing name shifted.
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`

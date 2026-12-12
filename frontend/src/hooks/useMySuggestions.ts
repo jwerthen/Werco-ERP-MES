@@ -54,16 +54,27 @@ interface UseMySuggestionsOptions {
  * reads as an empty list.
  *
  * An answer is dropped when the session it was asked for is no longer the signed-in one, so one
- * operator's list can never land on the next operator's screen on a shared tablet.
+ * operator's list can never land on the next operator's screen on a shared tablet, and when a
+ * newer request has been issued since (out-of-order answers for the same session).
  */
 export function useMySuggestions({ sessionKey, enabled, paused = false }: UseMySuggestionsOptions) {
-  const [state, setState] = useState<MySuggestionsState>(EMPTY_MY_SUGGESTIONS);
+  // The list remembers whose it is, so a session change blanks it during the very render that
+  // sees the new key — no frame shows the previous operator's chip while an effect catches up.
+  const [owned, setOwned] = useState<{ owner: string; state: MySuggestionsState }>({
+    owner: sessionKey,
+    state: EMPTY_MY_SUGGESTIONS,
+  });
   const sessionRef = useRef(sessionKey);
   sessionRef.current = sessionKey;
+  // Every request takes a number; only the newest one may land. A slow 60 s poll answering after
+  // the refetch the modal fired on open must not replace fresher data with older data.
+  const requestSeq = useRef(0);
 
-  // A different person (or signed out): the previous list goes immediately.
+  const state = owned.owner === sessionKey ? owned.state : EMPTY_MY_SUGGESTIONS;
+
+  // ...and the stored list is dropped too, so switching back (A → B → A) never revives A's old list.
   useEffect(() => {
-    setState(EMPTY_MY_SUGGESTIONS);
+    setOwned({ owner: sessionKey, state: EMPTY_MY_SUGGESTIONS });
   }, [sessionKey]);
 
   const refetch = useCallback(async () => {
@@ -71,10 +82,12 @@ export function useMySuggestions({ sessionKey, enabled, paused = false }: UseMyS
     const fetcher = (api as Partial<typeof api>).getMyChangeSuggestions;
     if (typeof fetcher !== 'function') return;
     const askedFor = sessionKey;
+    requestSeq.current += 1;
+    const seq = requestSeq.current;
     try {
       const res = await fetcher.call(api);
-      if (sessionRef.current !== askedFor) return;
-      setState(toState(res));
+      if (sessionRef.current !== askedFor || seq !== requestSeq.current) return;
+      setOwned({ owner: askedFor, state: toState(res) });
     } catch {
       // Keep the last-known list; the queue poll reports connectivity.
     }

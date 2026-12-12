@@ -92,11 +92,11 @@ describe('KioskMySuggestionsList', () => {
   it('says a response exists, without words, when the server withheld the text', () => {
     const { rerender } = render(
       <KioskMySuggestionsList
-        items={[{ ...BASE, response_text: null, response_by_name: 'Eng Test', responded_at: '2026-12-10T21:30:00Z' }]}
+        items={[{ ...BASE, response_text: null, response_text_withheld: true, has_response: true }]}
       />
     );
     expect(screen.getByTestId('kiosk-my-suggestion-response-withheld')).toHaveTextContent(RESPONSE_WITHHELD_CREW);
-    expect(screen.queryByText(/Eng Test/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('kiosk-my-suggestion-response')).not.toBeInTheDocument();
     rerender(
       <KioskMySuggestionsList
         items={[{ ...BASE, response_text_withheld: true, has_response: true }]}
@@ -104,6 +104,26 @@ describe('KioskMySuggestionsList', () => {
       />
     );
     expect(screen.getByTestId('kiosk-my-suggestion-response-withheld')).toHaveTextContent(RESPONSE_WITHHELD_DESK);
+  });
+
+  it('never says "withheld" when nothing was withheld: a response without text shows only the by-line', () => {
+    render(
+      <KioskMySuggestionsList
+        items={[
+          {
+            ...BASE,
+            has_response: true,
+            response_text: null,
+            response_text_withheld: false,
+            response_by_name: 'Eng Test',
+            responded_at: '2026-12-10T21:30:00Z',
+          },
+        ]}
+        withheldMessage={RESPONSE_WITHHELD_DESK}
+      />
+    );
+    expect(screen.queryByTestId('kiosk-my-suggestion-response-withheld')).toBeNull();
+    expect(screen.getByTestId('kiosk-my-suggestion-response')).toHaveTextContent('Response · Eng Test');
   });
 
   it('shows no response block when nobody has answered', () => {
@@ -131,9 +151,10 @@ describe('KioskMySuggestionsList', () => {
             has_response: true,
             response_text: null,
             response_text_withheld: true,
-            response_by_name: 'Eng Test',
-            responded_at: '2026-12-10T21:30:00Z',
-            response_on: '2026-12-10',
+            response_by_name: null,
+            responded_at: null,
+            response_on: null,
+            has_new_response: true,
           },
         ]}
       />

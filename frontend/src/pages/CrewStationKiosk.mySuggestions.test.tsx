@@ -186,6 +186,15 @@ describe('CrewStationKiosk — your suggestions on the My jobs sheet', () => {
     expect(screen.queryByTestId('crew-my-suggestions')).not.toBeInTheDocument();
   });
 
+  it('an empty list renders no section (no "Your suggestions · 0" on every scan)', async () => {
+    mocked.getMyChangeSuggestions.mockResolvedValue(suggestions([]));
+    renderKiosk();
+    await scanMyJobs();
+
+    expect(await screen.findByText(/your open jobs · 1/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('crew-my-suggestions')).not.toBeInTheDocument();
+  });
+
   it('a failed jobs read still shows the suggestions', async () => {
     mocked.getMyActiveJob.mockRejectedValue(new Error('network down'));
     renderKiosk();

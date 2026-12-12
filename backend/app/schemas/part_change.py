@@ -375,8 +375,9 @@ class MySuggestionItem(UTCModel):
     ``GET /shop-floor/my-change-suggestions``; ``services/part_change_my_suggestions``).
 
     Never the description, the photo or the author: the reader is the author, and the rows are shown
-    on a shared screen. ``response_text`` is the office's latest answer, omitted (``None`` with
-    ``response_text_withheld`` true) for a crew-station badge token minted without a PIN.
+    on a shared screen. ``response_text`` is the office's latest answer. For a crew-station badge token
+    minted without a PIN the whole response snapshot (``response_text``, ``response_by_name``,
+    ``response_on``, ``responded_at``) is ``None`` and ``response_text_withheld`` is true.
     """
 
     id: int

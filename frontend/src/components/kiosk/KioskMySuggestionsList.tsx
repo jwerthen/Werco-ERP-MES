@@ -127,7 +127,7 @@ export default function KioskMySuggestionsList({
             {context && <p className="font-mono text-[13px] text-fd-body">{context}</p>}
 
             {responded &&
-              (text ? (
+              (text || !item.response_text_withheld ? (
                 <div
                   data-testid="kiosk-my-suggestion-response"
                   className="mt-2.5 rounded-[3px] border-l-2 border-fd-cyan bg-fd-panel px-3 py-2"
@@ -135,7 +135,7 @@ export default function KioskMySuggestionsList({
                   <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-fd-cyan">
                     {byLine}
                   </p>
-                  <p className="mt-1 whitespace-pre-wrap break-words text-base text-fd-ink">{text}</p>
+                  {text && <p className="mt-1 whitespace-pre-wrap break-words text-base text-fd-ink">{text}</p>}
                 </div>
               ) : (
                 <p

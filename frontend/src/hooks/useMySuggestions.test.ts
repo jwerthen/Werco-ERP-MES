@@ -66,6 +66,41 @@ describe('useMySuggestions', () => {
     expect(result.current.openCount).toBe(0);
   });
 
+  it('drops an older answer that lands after a newer one for the same session', async () => {
+    let resolveSlowPoll: (v: MySuggestionsResponse) => void = () => undefined;
+    mockedGet
+      .mockImplementationOnce(() => new Promise<MySuggestionsResponse>((r) => (resolveSlowPoll = r)))
+      .mockResolvedValueOnce(LIST('CL-FRESH'));
+    const { result } = renderHook(() => useMySuggestions({ sessionKey: '1:3', enabled: true }));
+    // The modal opens and refetches while the first read is still in flight.
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(result.current.items[0]?.label).toBe('CL-FRESH');
+    await act(async () => {
+      resolveSlowPoll(LIST('CL-STALE'));
+    });
+    expect(result.current.items[0].label).toBe('CL-FRESH');
+  });
+
+  it('blanks the list in the very render that sees a new session', async () => {
+    mockedGet.mockResolvedValueOnce(LIST('CL-0001')).mockImplementation(() => new Promise(() => undefined));
+    const seen: string[] = [];
+    const { result, rerender } = renderHook(
+      ({ key }) => {
+        const out = useMySuggestions({ sessionKey: key, enabled: true });
+        seen.push(`${key}=${out.items.map((i) => i.label).join(',')}`);
+        return out;
+      },
+      { initialProps: { key: '1:3' } }
+    );
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    seen.length = 0;
+    rerender({ key: '1:4' });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((entry) => !entry.startsWith('1:4=CL-0001'))).toBe(true);
+  });
+
   it('clears on a user change and drops a late answer for the previous user', async () => {
     let resolveFirst: (v: MySuggestionsResponse) => void = () => undefined;
     mockedGet

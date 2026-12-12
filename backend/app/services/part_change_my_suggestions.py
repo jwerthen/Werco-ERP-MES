@@ -35,8 +35,10 @@ What rides to the floor
 Label, title, status, part / work order / unit context and the response snapshot. NEVER the
 description, the photo or the author fields. The response text itself is withheld for a crew-station
 badge token minted without a PIN (owner decision 2026-12-11, Q1): on that shared tablet a typed
-employee ID is enough to mint one, so the office's free text needs the PIN. The ``/kiosk`` session
-(badge-only included) and the office get the text.
+employee ID is enough to mint one, so the office's free text needs the PIN. Withholding omits the
+whole response snapshot -- the text, the responder's name, ``response_on`` and ``responded_at`` --
+leaving only ``has_response`` / ``has_new_response`` / ``response_text_withheld``. The ``/kiosk``
+session (badge-only included) and the office get all of it.
 
 Query budget: ONE SELECT for the whole window (entries + the grouped event subquery + part, work
 order and responder joins), whatever the row count.
@@ -144,7 +146,12 @@ def my_suggestions(
         tenant_query(db, entry, company_id)
         .join(Part, and_(Part.id == entry.part_id, Part.company_id == company_id, Part.is_deleted.is_(False)))
         .outerjoin(live_events, live_events.c.entry_id == entry.id)
+        # No is_deleted filter on the work order, on purpose: the number the suggestion was raised
+        # against is a historical record (invariant 3), not a live selection.
         .outerjoin(WorkOrder, and_(WorkOrder.id == entry.work_order_id, WorkOrder.company_id == company_id))
+        # No company_id term on the responder, on purpose: only the name of the user stored on a row of
+        # THIS tenant is read, and a platform admin answering in a switched context lives in another
+        # company -- a tenant term would drop the name of exactly that responder.
         .outerjoin(responder, responder.id == entry.response_by)
         .filter(
             entry.author_id == user_id,
@@ -186,8 +193,11 @@ def my_suggestions(
         last_event_at = _as_datetime(row.last_event_at)
         activity = last_event_at or row.created_at
         has_response = bool(row.response_text) or responded_at is not None
+        has_new_response = responded_at is not None and responded_at >= new_cutoff
         responder_name = (
-            f"{row.first_name} {row.last_name}".strip() if row.response_by is not None and row.first_name else None
+            " ".join(part for part in (row.first_name, row.last_name) if part) or None
+            if row.response_by is not None
+            else None
         )
         item = MySuggestionItem(
             id=row.id,
@@ -200,13 +210,15 @@ def my_suggestions(
             unit_number=row.unit_number,
             created_at=row.created_at,
             has_response=has_response,
+            # Withheld = the whole response snapshot is omitted (text, who, which day, exactly when);
+            # has_response / has_new_response alone carry the "Engineering responded" signal.
             response_text=row.response_text if show_text else None,
-            response_text_withheld=bool(row.response_text) and not show_text,
-            response_by_name=responder_name,
-            response_on=row.response_on,
-            responded_at=responded_at,
+            response_text_withheld=has_response and not show_text,
+            response_by_name=responder_name if show_text else None,
+            response_on=row.response_on if show_text else None,
+            responded_at=responded_at if show_text else None,
             last_activity_at=activity,
-            has_new_response=responded_at is not None and responded_at >= new_cutoff,
+            has_new_response=has_new_response,
         )
         built.append(_Row(item=item, sort_activity=activity))
 

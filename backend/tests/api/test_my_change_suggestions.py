@@ -264,18 +264,41 @@ class TestResponseTextPinGate:
         assert item["response_text_withheld"] is True
         assert item["has_response"] is True
         assert item["has_new_response"] is True
-        assert item["response_by_name"] == "Eng Xyz"
+        # The whole response snapshot is omitted, not only the text: who answered and when stay off
+        # the shared tablet too.
+        assert item["response_by_name"] is None
+        assert item["responded_at"] is None
+        assert item["response_on"] is None
+        assert "Use <REF> dims" not in str(item)
+
+    def test_badge_only_crew_counts_still_carry_the_new_signal(self, client, db_session):
+        operator, _ = self._answered(db_session)
+        body = client.get(URL, headers=_badge_token(operator)).json()
+        assert body["new_response_count"] == 1
 
     def test_badge_and_pin_crew_token_gets_the_text(self, client, db_session):
         operator, _ = self._answered(db_session)
         (item,) = client.get(URL, headers=_badge_token(operator, pin=True)).json()["items"]
         assert item["response_text"] == "Use <REF> dims"
         assert item["response_text_withheld"] is False
+        assert item["response_by_name"] == "Eng Xyz"
+        assert item["responded_at"] is not None
+        assert item["response_on"] is not None
 
     def test_badge_only_kiosk_session_gets_the_text(self, client, db_session):
         operator, _ = self._answered(db_session)
         (item,) = client.get(URL, headers=_kiosk_session(operator)).json()["items"]
         assert item["response_text"] == "Use <REF> dims"
+
+    def test_responder_name_survives_a_blank_first_name(self, client, db_session):
+        operator = make_user(db_session)
+        engineer = make_user(db_session, role=UserRole.ADMIN, last_name="Xyz")
+        engineer.first_name = ""
+        db_session.commit()
+        entry = _entry(db_session, operator)
+        _respond(db_session, entry, engineer, at=datetime.utcnow(), text="Noted")
+        (item,) = client.get(URL, headers=_kiosk_session(operator)).json()["items"]
+        assert item["response_by_name"] == "Xyz"
 
     def test_unanswered_is_not_withheld(self, client, db_session):
         operator = make_user(db_session)
@@ -591,6 +614,8 @@ class TestRealBadgeMint:
         (item,) = client.get(URL, headers=bearer(minted.json()["access_token"])).json()["items"]
         assert item["response_text"] == "Use <REF> dims"
         assert item["response_text_withheld"] is False
+        assert item["response_by_name"] is not None
+        assert item["responded_at"] is not None
 
 
 # --------------------------------------------------------------------------- activity clock is not updated_at

@@ -6251,7 +6251,8 @@ environment variable or deployment configuration change is needed.
 > (`frontend/src/utils/recordWriteAccess.ts`); every verb waits for the server's answer (no optimistic
 > UI). The tab also carries **Export sheet** and **Import workbook** (PR 4d, below); each line of the
 > BOM tab carries **Record change** (PR 4c, below). Both kiosks carry **SUGGEST** on the running job
-> (PR 5a, below). Since PR 5c the entry detail carries an office **comment thread**
+> (PR 5a, below), and since PR 8 show each operator their own suggestions and the office's answers
+> ([below](#part-change-log-my-suggestions)). Since PR 5c the entry detail carries an office **comment thread**
 > (`entity_type=part_change_entry`, [Comments and watchers](#comments-and-watchers)) and a kiosk
 > suggestion's **Floor photo** link, and the row a `?entry=` link (or the last-opened entry) names
 > stays highlighted after the detail closes.
@@ -6326,6 +6327,64 @@ environment variable or deployment configuration change is needed.
 > - **In the app**: a **SUGGEST** button beside HOLD on the single-operator kiosk's running-job panel
 >   and on the crew station's job screen, with an optional photo; see `docs/KIOSK.md`. The office reads and answers the
 >   suggestion on the part's Change Log tab as usual (the photo shows there as **Floor photo**).
+
+<a id="part-change-log-my-suggestions"></a>
+> **My suggestions on the kiosk (`GET /shop-floor/my-change-suggestions`, Unit Change Log PR 8; no
+> migration; owner decisions 2026-12-11).** The floor's read of its own suggestions. Before it, an
+> answer reached a floor author only through the bell, which neither kiosk renders. It sits under
+> `/shop-floor` for the same reason as the door above (the crew badge token's path fence), in the same
+> router. The builder is `services/part_change_my_suggestions.py`, a **pure read**: no audit row, no
+> event, no reconcile, no commit, and one SELECT whatever the row count.
+>
+> - **Who.** The door's own gate, `assert_floor_person`, with no role gate. A `/kiosk` session
+>   (badge-only, badge + PIN or password) and an office session (any role, a platform admin in a
+>   switched context included) get **200**; a crew-station badge token gets **200** with its badge
+>   holder's rows. Any full or read-only API token is **403** `API_TOKEN_PART_CHANGE`; an AI-external
+>   token is **403** from `get_current_user` before the route runs (the route is not on its allowlist).
+>   The station token itself is **401**. Not an MCP tool (`catalog.PART_CHANGE_FLOOR_OPERATIONS`).
+> - **Whose rows.** Only the caller's: `author_id` = the signed-in person (on the crew station, the
+>   badge holder whose 5-minute token made the call), `kind = floor_suggestion`, in the active company,
+>   on a **live** part (a suggestion on a soft-deleted part is left out, matching who hears
+>   `change_log.response_posted`). There is no `user_id` parameter. Every source counts: a suggestion
+>   raised from the office (`source: app`) lists beside a kiosk one. Engineering changes never list.
+> - **Which rows.** `open`, `under_review` and `approved` always, whatever their age; `rejected` and
+>   `implemented` for **30 days** after their last activity. A suggestion is never `withdrawn` or
+>   `superseded` (those verbs take engineering changes only), so there is no filter for them. The
+>   activity clock, `last_activity_at`, is the latest **live** `responded` or `status_changed` event
+>   (mark-implemented writes one), else the entry's `created_at` — never `updated_at`, which moves on
+>   an office edit of the title or links. At most `limit` rows (default **20**, 1–50; **422** outside),
+>   sorted new responses first, then `last_activity_at`, then id, all descending.
+> - **Workbook rows (`source: import`).** The import stamps the sheet's response event with the
+>   entry's own `created_at`; "live" means an event strictly later than that, so the sheet's answer is
+>   never live. An imported row lists while it is open; once closed it lists only after a live respond
+>   or status change inside the 30 days. Its sheet answer is never new, `responded_at` is `null` and
+>   the day shows as `response_on`; `response_by_name` is the mapped user, or `null` when the sheet had
+>   initials only. A later live respond sets `responded_at` and the new flag as on any row.
+> - **Response.** `{items, open_count, new_response_count, server_time}`. Each item: `id`, `label`
+>   (`CL-0042`), `title` (may be `null`; the kiosk then shows "Suggestion on {part_number}"),
+>   `status`, `part_number`, `part_revision`, `work_order_number`, `unit_number`, `created_at`,
+>   `has_response`, `response_text`, `response_text_withheld`, `response_by_name`, `response_on` (a
+>   company-local date), `responded_at` (the latest live `responded` event; a response with no
+>   decision counts), `last_activity_at` and `has_new_response` (a live response in the last **72
+>   hours**, computed by the server so both kiosks and the desk agree; there is no `seen_at` and the
+>   read writes none). **Never** the description, the photo or the author fields. The counts cover the
+>   whole window, not just the page. `open_count` is open + under review + **approved**, so it is
+>   wider than the office's open-suggestion count (the part page's Overview and Change Log badge,
+>   `OPEN_SUGGESTION_STATUSES` in `frontend/src/utils/partChangeLabels.ts`: open + under review) and
+>   the two numbers will not match.
+> - **Response text and the PIN (owner decision Q1).** On the crew station a typed employee ID mints
+>   a badge token unless the person has a floor PIN or the company requires one, so the server
+>   withholds the office's free text from a crew-station badge token whose `amr` carries no `pin`:
+>   the whole response snapshot is omitted — `response_text`, `response_by_name`, `response_on` and
+>   `responded_at` are all `null` — and `response_text_withheld` is `true`. Only `has_response` and
+>   `has_new_response` (and `new_response_count`) carry the "Engineering responded" signal, so who
+>   answered and when stay off the shared tablet too. A `/kiosk` session (badge-only included) and
+>   an office session get all of it. The kiosk shows it in a modal, never on the strip;
+>   see `docs/KIOSK.md`.
+> - **Not changed.** No notification is added (mark-implemented still notifies nobody; its
+>   **Implemented** chip on the kiosk is the floor's signal), no operational event is read or written,
+>   and no environment variable or migration is added (the 30-day, 72-hour and row limits are code
+>   constants in `part_change_my_suggestions.py`).
 
 <a id="part-change-log-notifications"></a>
 > **Notifications, Action Inbox and comments (Unit Change Log PR 5c; no migration; owner decisions
@@ -8971,6 +9030,7 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 | POST | `/shop-floor/operations/{id}/complete` | **Close** an operation at the good count the floor already recorded — there is no partial branch, so a **200** always means COMPLETE. Viewer / Shipping get **403** `Insufficient permissions` before the operation is read or the body validated (owner decision P0.4, 2026-11-13). Refused **409**, writing nothing, while recorded good + scrap leave any received unit unaccounted (declare the lost pieces with `quantity_scrapped` + a reason, or leave it open), **403** for an API token declaring scrap (owner decision 2026-11-07: only a person declares scrap) or closing short, **409** for a READY operation on a draft or on-hold work order (completing it would start it); an IN_PROGRESS one stays completable under the same rules. See "Floor completion contract" below | Admin / Manager / Supervisor / Operator / Quality |
 | PUT | `/shop-floor/operations/{id}/hold` | Put an operation on hold and close open time entries. For a live laser nest, optional category/severity/note are saved on the hold event and **do not create a blocker**; Resume/Clear Hold is sufficient. Non-nest categorized holds retain their structured blocker behavior. Cancelled nests return **409** and must be restored first | Yes |
 | POST | `/shop-floor/operations/{operation_id}/change-suggestions` | Suggest a change to the part this operation's job builds, from the kiosk (Unit Change Log PR 5a, no migration). Body `{description, title?, request_key?}` only; the part, work order, unit, component, BOM line and laser nest are derived from the operation. Records a `floor_suggestion` (`source: kiosk`, status `open`) on the part change log with a required audit row; the operation, its work order and every labor record are untouched. **201**; **200** on a `request_key` replay; **409** for a job with no part to suggest against; **404** for another company's operation. Any API token **403**; not an MCP tool. See [Suggesting from the kiosk](#part-change-log-kiosk) | Any person: a `/kiosk` session (badge-only included) or a crew-station badge token |
+| GET | `/shop-floor/my-change-suggestions` | The caller's **own** floor suggestions and the office's answers, for the kiosk (Unit Change Log PR 8, no migration). Pure read; never the description or the photo; the response text is withheld from a crew-station badge token minted without a PIN. Any API token **403**; not an MCP tool. See [My suggestions on the kiosk](#part-change-log-my-suggestions) | Any person: a session (badge-only included) or a crew-station badge token |
 | PUT | `/shop-floor/operations/{id}/resume` | Take an operation **off** hold. **Restores, never promotes**: `IN_PROGRESS` if it ever started, else `PENDING` — lifted to `READY` only where the shared promotion rule would grant it (parent WO released and non-terminal, no incomplete predecessor — which predecessors count is the work order's `sequential_operations` setting: none on a parallel work order, any unfinished earlier-sequence operation on a routing), so `pending` is a normal success status. **409** if the operation backs a **cancelled (soft-deleted) laser nest** — that is a tombstone, not a hold; **400** if it is not `ON_HOLD`; cross-tenant id → **404**. Deliberately does **not** resolve the blocker that caused the hold (that stays with the blocker resolve/dismiss flow); the response carries `open_blockers` so the caller can warn (BLK-4) — each `{ id, category, severity, status, has_note, free_text_withheld }`, plus the caller-supplied `title` **only** for a non-station caller (withheld from a badge-minted crew-station token, same rule as `held`). Each `PENDING → READY` flip it does cause emits `operation_ready` (`user_id: null`). Audited **`STATUS_CHANGE`** (old→new status; `extra_data.transition = "resume_operation"`). Reachable by a badge-minted kiosk token — see "Held work" below | Yes |
 | POST | `/shop-floor/operations/{id}/inspection` | Sign off an operation's in-process inspection — the **only** writer of `inspection_complete`. A person only: any standing API token is **403** before anything is read, and a crew-station badge token is **403** by the kiosk path fence. **404** for a missing or other-company operation, or one whose work order is soft-deleted. **409** (`MSG_OPERATION_SKIPPED`) for a skipped step — it never ran, so there is nothing to sign; restoring it reopens sign-off. The `MARK_OPERATION_INSPECTED` audit row is required evidence (**503**, nothing signed, when it cannot be written). Not an MCP tool. See "Inspection Schema" below | Admin / Manager / Supervisor / Quality |
 | GET | `/shop-floor/time-entries` | Labor Review list: time entries by production day with review flags and Labor AI's read of each unapproved entry (`view` / `ai_verdict` / `labor_ai` filters, `ai_counts`), server-paged (see "Labor Review" below). Pure read. A kiosk badge is **403** | Admin / Manager / Supervisor / Quality |

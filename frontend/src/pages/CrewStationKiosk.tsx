@@ -2797,7 +2797,7 @@ export default function CrewStationKiosk() {
               )}
             </div>
 
-            {view.suggestions && (
+            {view.suggestions && view.suggestions.length > 0 && (
               <div className="mt-6" data-testid="crew-my-suggestions">
                 <p className="mb-2 font-mono text-xs font-bold uppercase tracking-[0.25em] text-fd-mute">
                   Your suggestions · {view.suggestions.length}
