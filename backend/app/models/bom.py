@@ -66,6 +66,14 @@ ACTIVE_BOM_PREDICATE = "is_active"
 UNIQUE_BOM_REVISION = "uq_boms_company_part_revision"
 UNIQUE_ACTIVE_BOM = "uq_boms_company_part_active"
 
+# The normalized BOM label key (migration 147 carries a frozen copy; the migration test pins them
+# equal). ``trim``, never ``btrim``: SQLite has no ``btrim`` and PostgreSQL stores either as
+# ``btrim``. Both dialects' ``trim()`` strip SPACES only (Python ``.strip()`` strips all
+# whitespace); every new write is fully stripped and upper-cased, so only a legacy ``"B\t"`` could
+# slip past the index. The ``_bom_at_label`` probe compares the same expression.
+BOM_LABEL_KEY_SQL = "upper(trim(revision))"
+UNIQUE_BOM_REVISION_NORMALIZED = "uq_boms_company_part_revision_norm"
+
 
 class BOM(Base, SoftDeleteMixin, TenantMixin):
     """Bill of Materials - Top level BOM for a part/assembly.
@@ -93,6 +101,18 @@ class BOM(Base, SoftDeleteMixin, TenantMixin):
             unique=True,
             postgresql_where=text(ACTIVE_BOM_PREDICATE),
             sqlite_where=text(ACTIVE_BOM_PREDICATE),
+        ),
+        # Lock-step with migration 147: one label per part up to case and surrounding spaces. FULL
+        # (tombstones count, as the raw key above), NULL labels distinct. Expression index, the
+        # ``uq_oee_company_wc_date_shift`` shape, so create_all builds the same stored DDL on
+        # both dialects. A SQLite ``batch_alter_table`` rebuild of ``boms`` would silently drop it
+        # (reflection skips expression indexes): a revision that rebuilds ``boms`` must re-create it.
+        Index(
+            UNIQUE_BOM_REVISION_NORMALIZED,
+            "company_id",
+            "part_id",
+            text(BOM_LABEL_KEY_SQL),
+            unique=True,
         ),
     )
 

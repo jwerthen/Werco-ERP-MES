@@ -652,7 +652,8 @@ _LEGACY_EXPECTED = {
         ("ZZ-LEG-3", "A", "Weldment assy", "assembly", "each", None),
         ("ZZ-LEG-ASSY", "c", "Legacy Assy", "assembly", "each", "ZZ-LEG-D"),
     ],
-    "bom": ("c", "draft"),
+    # PR 12a: the BOM label is stored normalized (upper-cased); the assembly PART keeps "c" as before.
+    "bom": ("C", "draft"),
     "lines": [
         (10, 2.0, "buy", "component", "each", None, "in_house", None),
         (20, 4.0, "buy", "hardware", "each", None, "in_house", None),
@@ -668,7 +669,7 @@ _LEGACY_EXPECTED = {
         (
             "CREATE",
             "bom",
-            "ZZ-LEG-ASSY BOM rev c",
+            "ZZ-LEG-ASSY BOM rev C",
             {
                 "source": "bom_import",
                 "item_count": 4,

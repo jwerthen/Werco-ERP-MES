@@ -576,6 +576,21 @@ class TestRaces:
         assert "changed by another request at the same time" in response.json()["detail"]
         assert _snapshot(db_session) == before
 
+    @pytest.mark.parametrize("spelling", [" 1", "1 "])
+    def test_the_normalized_index_refuses_a_twin_the_raw_key_allows(
+        self, client, db_session, people, tree, monkeypatch, spelling
+    ):
+        """PR 12a / migration 147: a legacy spaced label is not a RAW-key twin of ``"1"``; the index still refuses."""
+        _bump(client, people, tree["sub"])
+        monkeypatch.setattr(bom_revision_service, "_bom_at_label", lambda *args, **kwargs: None)
+        db_session.add(BOM(part_id=tree["sub"].id, revision=spelling, status="draft", is_active=False, company_id=1))
+        db_session.commit()
+        before = _snapshot(db_session)
+        response = _copy(client, _h(people, "admin"), tree["sub"].id)
+        assert response.status_code == 409, response.text
+        assert "changed by another request at the same time" in response.json()["detail"]
+        assert _snapshot(db_session) == before
+
     def test_an_integrity_error_at_the_flush_is_409(self, client, db_session, people, tree, monkeypatch):
         _bump(client, people, tree["sub"])
         before = _snapshot(db_session)
@@ -702,6 +717,10 @@ class TestRenameProbe:
         db_session.commit()
         response = client.put(f"{API}/bom/{draft.id}", headers=_h(people, "admin"), json={"revision": spelling})
         assert response.status_code == 409, response.text
+        # PR 12a: the rename answers with the copy verbs' own text (one probe, one 409).
+        assert response.json()["detail"] == (
+            "Part ZZ-200-TEST-B already has a BOM at revision B (a deleted one counts: restore it)."
+        )
         db_session.expire_all()
         assert db_session.get(BOM, draft.id).revision == "9"
 
