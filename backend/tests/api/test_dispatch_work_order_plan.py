@@ -659,5 +659,6 @@ class TestLanesRead:
         db_session.expire_all()
         six = count_statements(db_session, lambda: dispatch_plan_service.build_work_order_board(db_session, COMPANY_A))
         assert six == one
-        # live WOs, ops, plan positions, queue tuples, roster, blockers, ties (3), work centers.
-        assert one == 10
+        # live WOs, ops, plan positions, queue tuples, roster, clocked-in (move rule),
+        # blockers, ties (3), work centers.
+        assert one == 11

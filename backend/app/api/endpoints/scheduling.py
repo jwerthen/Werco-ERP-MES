@@ -16,7 +16,6 @@ from app.core.websocket import (
     broadcast_work_order_update,
 )
 from app.db.database import get_db
-from app.models.time_entry import TimeEntry
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
@@ -32,7 +31,7 @@ from app.schemas.scheduling import (
     SchedulingRunRequest,
     WorkingCalendarUpdate,
 )
-from app.services import dispatch_service
+from app.services import dispatch_service, operation_work_center_move
 from app.services.audit_service import AuditService
 from app.services.material_readiness_service import (
     load_locked_material_readiness,
@@ -1030,8 +1029,9 @@ def update_operation_work_center(
 
     Same physical action as the ``work_center_id`` branch of the work-orders
     ``update_operation`` endpoint, so it enforces the SAME contract (they must
-    not drift): tenant-scoped lookups, refusal while the op is running or has
-    an open time session, refusal on completed ops, ``operation_group`` kept in
+    not drift): tenant-scoped lookups, refusal while anyone holds an open time
+    session (a partly run, idle IN_PROGRESS op may move), refusal on completed
+    or skipped ops (``operation_work_center_move.operation_move_blocker``), ``operation_group`` kept in
     step with the new work center, and an audited old->new diff (invariant 2).
     """
     operation = (
@@ -1055,25 +1055,11 @@ def update_operation_work_center(
     if not work_center:
         raise HTTPException(status_code=404, detail="Work center not found or inactive")
 
-    open_session = (
-        db.query(TimeEntry.id)
-        .filter(
-            TimeEntry.operation_id == operation.id,
-            TimeEntry.company_id == company_id,
-            TimeEntry.clock_out.is_(None),
-        )
-        .first()
-    )
-    if operation.status == OperationStatus.IN_PROGRESS or open_session is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Clock out before moving the operation to another work center",
-        )
-    if operation.status == OperationStatus.COMPLETE:
-        raise HTTPException(
-            status_code=409,
-            detail="Completed operations cannot be moved to another work center",
-        )
+    # The ONE move rule (operation_work_center_move): refused while anyone is clocked in,
+    # on a completed or skipped step -- NOT merely because the step is IN_PROGRESS.
+    move_blocker = operation_work_center_move.operation_move_blocker(db, operation, company_id)
+    if move_blocker:
+        raise HTTPException(status_code=409, detail=move_blocker)
 
     audit = AuditService(db, current_user, request)
     old_values = {

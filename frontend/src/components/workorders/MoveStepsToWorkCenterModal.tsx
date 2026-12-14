@@ -62,11 +62,16 @@ export default function MoveStepsToWorkCenterModal({
   }, [refreshSettled]);
 
   // Fresh state each time the dialog opens: every movable step ticked, versions as seen now.
+  // A partly run (in_progress) step is movable but starts UNticked: the move is all-or-nothing
+  // and only the server knows whether someone is clocked in to it, so pre-ticking it could sink
+  // the whole batch. A person ticks it deliberately.
   useEffect(() => {
     if (!open) return;
     const current = latestOperations.current;
     setVersions(versionsOf(current));
-    setSelected(new Set(current.filter(op => operationMoveBlocker(op) === null).map(op => op.id)));
+    setSelected(
+      new Set(current.filter(op => operationMoveBlocker(op) === null && op.status !== 'in_progress').map(op => op.id))
+    );
     setTargetId(null);
     setNote('');
   }, [open]);

@@ -324,14 +324,16 @@ class TestMachineViewFields:
         db_session.expire_all()
         six = count_statements(db_session, lambda: dispatch_service.build_dispatch_board(db_session, COMPANY_A))
         assert six == one
-        # The pre-114 untied board cost (4) plus exactly ONE plan-position read.
-        assert one == 5
+        # The untied board cost (4, + 1 board-wide clocked-in read) plus exactly ONE
+        # plan-position read.
+        assert one == 6
 
     def test_an_unplanned_board_pays_nothing_for_plan_positions(self, db_session: Session):
         wc = make_work_center(db_session)
         make_plan_wo(db_session, [ready(wc)])
         db_session.expire_all()
-        assert count_statements(db_session, lambda: dispatch_service.build_dispatch_board(db_session, COMPANY_A)) == 4
+        # 4 base reads + the board-wide clocked-in read; no plan-position read.
+        assert count_statements(db_session, lambda: dispatch_service.build_dispatch_board(db_session, COMPANY_A)) == 5
 
 
 # --------------------------------------------------------------------------

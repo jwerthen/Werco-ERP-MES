@@ -21,7 +21,6 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from app.models.time_entry import TimeEntry
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrderOperation
 from app.services import dispatch_service
@@ -37,27 +36,24 @@ def operation_move_blocker(db: Session, operation: WorkOrderOperation, company_i
     """Why ``operation`` may not change work center right now, or ``None`` when it may.
 
     * SKIPPED -- off the route; nothing edits it until it is restored (``/unskip``).
-    * IN_PROGRESS, or ANY open time entry -- active sessions are bound to the old machine's queue,
-      so the step must be idle first (belt and braces: an open entry can outlive an IN_PROGRESS
-      status through manual status edits).
+    * ANY open time entry -- someone is clocked in, and their session is bound to the old
+      machine; they clock out first.
     * COMPLETE -- a finished run's labor history belongs to the machine it actually ran on;
       rewriting it would falsify utilization and traceability records.
+
+    The operation's IN_PROGRESS status is deliberately NOT a reason (owner decision
+    2026-12-14): a partly run nest that everyone clocked out of must be movable to another
+    machine. Nothing historical is rewritten -- each time entry keeps the ``work_center_id``
+    it was clocked in at, so the runs already made stay attributed to the machine that made
+    them; only the remaining work moves. The rule is the one the dispatch board renders
+    (``dispatch_service.operation_ids_with_open_time_entries``), so the two cannot disagree.
     """
     if operation.status == OperationStatus.SKIPPED:
         return MSG_OPERATION_SKIPPED
-    open_session = (
-        db.query(TimeEntry.id)
-        .filter(
-            TimeEntry.operation_id == operation.id,
-            TimeEntry.company_id == company_id,
-            TimeEntry.clock_out.is_(None),
-        )
-        .first()
-    )
-    if operation.status == OperationStatus.IN_PROGRESS or open_session is not None:
-        return MSG_CLOCK_OUT_BEFORE_MOVE
     if operation.status == OperationStatus.COMPLETE:
         return MSG_COMPLETED_CANNOT_MOVE
+    if dispatch_service.operation_ids_with_open_time_entries(db, company_id, [operation.id]):
+        return MSG_CLOCK_OUT_BEFORE_MOVE
     return None
 
 
