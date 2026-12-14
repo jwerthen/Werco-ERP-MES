@@ -463,6 +463,20 @@ export function userCanChangeWorkOrderPart(
 }
 
 /**
+ * Correct the part number on a work order that already has recorded work — the
+ * `correct_recorded_work` record-correction override on both change-part routes.
+ * The server refuses it 403 for anyone but an Admin (superuser / platform admin pass
+ * as `require_role` does), so a Manager never sees the checkbox and never sends it.
+ */
+export function userCanCorrectRecordedWork(
+  user: { role?: UserRole; is_superuser?: boolean } | null | undefined
+): boolean {
+  if (!user) return false;
+  if (user.is_superuser === true) return true;
+  return user.role === 'admin' || user.role === 'platform_admin';
+}
+
+/**
  * Get all permissions for a role
  */
 export function getPermissionsForRole(role: UserRole): Permission[] {

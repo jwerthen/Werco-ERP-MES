@@ -13,6 +13,11 @@
  * never recorded; the real reason is required before Confirm enables and is
  * what the commit sends.
  *
+ * Record correction (Admin only, `canCorrectRecordedWork`): a checkbox that
+ * sends `correct_recorded_work: true` on BOTH the dry run and the commit and
+ * re-runs the dry run when it flips. An IN_PROGRESS job can only be corrected,
+ * so for one the checkbox starts checked and is locked on.
+ *
  * Server-GATED, so NON-optimistic: nothing on the page changes until the server
  * answers, `pending` holds the dialog open, and a refusal stays on screen with
  * the server's own words (an ineligible work order's `{message, blockers}`
@@ -25,6 +30,7 @@ import { Button, LoadingButton, Modal, useToast } from '../ui';
 import {
   ChangePartError,
   ChangePartFields,
+  correctionFlag,
   PartChangeErrorPanel,
   PartChangeWarningList,
   parseChangePartError,
@@ -42,6 +48,8 @@ export interface ChangeWorkOrderPartSource {
   version: number;
   work_order_number: string;
   part_id: number | null;
+  /** The job's status; an `in_progress` one can only take a record correction. */
+  status?: string;
 }
 
 export interface ChangeWorkOrderPartModalProps {
@@ -50,6 +58,8 @@ export interface ChangeWorkOrderPartModalProps {
   onClose: () => void;
   /** Fired after the server committed the change; the caller re-reads the work order. */
   onChanged: (result: WorkOrderChangePartResponse) => void;
+  /** Admin only: offer the record-correction checkbox. Never true for a Manager. */
+  canCorrectRecordedWork?: boolean;
 }
 
 type PreviewState =
@@ -63,6 +73,7 @@ export default function ChangeWorkOrderPartModal({
   workOrder,
   onClose,
   onChanged,
+  canCorrectRecordedWork = false,
 }: ChangeWorkOrderPartModalProps) {
   const { showToast } = useToast();
   const titleId = useId();
@@ -70,6 +81,7 @@ export default function ChangeWorkOrderPartModal({
   const [partId, setPartId] = useState('');
   const [reason, setReason] = useState('');
   const [rebuild, setRebuild] = useState(false);
+  const [correct, setCorrect] = useState(false);
   const [preview, setPreview] = useState<PreviewState>({ status: 'idle' });
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -77,6 +89,10 @@ export default function ChangeWorkOrderPartModal({
   const previewSeq = useRef(0);
 
   const workOrderId = workOrder?.id ?? null;
+  // An in-progress job can only be corrected: the checkbox is pre-checked and locked.
+  const correctionLocked = canCorrectRecordedWork && workOrder?.status === 'in_progress';
+  const correcting = canCorrectRecordedWork && (correct || correctionLocked);
+  const sendRebuild = rebuild && !correcting;
 
   // Reset on every open.
   useEffect(() => {
@@ -84,11 +100,12 @@ export default function ChangeWorkOrderPartModal({
     setPartId('');
     setReason('');
     setRebuild(false);
+    setCorrect(correctionLocked);
     setPreview({ status: 'idle' });
     setError(null);
-  }, [open, workOrderId]);
+  }, [open, workOrderId, correctionLocked]);
 
-  // Dry run whenever the part or the rebuild choice changes. Reason is
+  // Dry run whenever the part, the rebuild choice or the correction flag changes. Reason is
   // deliberately NOT a dependency: it does not affect eligibility.
   useEffect(() => {
     if (!open || workOrderId == null || !partId) {
@@ -106,8 +123,9 @@ export default function ChangeWorkOrderPartModal({
         work_order_ids: [workOrderId],
         new_part_id: Number(partId),
         reason: PREVIEW_REASON,
-        rebuild_operations: rebuild,
+        rebuild_operations: sendRebuild,
         dry_run: true,
+        ...correctionFlag(correcting),
       })
       .then(response => {
         if (seq === previewSeq.current) setPreview({ status: 'ready', response });
@@ -117,7 +135,7 @@ export default function ChangeWorkOrderPartModal({
           setPreview({ status: 'error', error: parseChangePartError(err, 'Could not check this change') });
         }
       });
-  }, [open, workOrderId, partId, rebuild, previewAttempt]);
+  }, [open, workOrderId, partId, sendRebuild, correcting, previewAttempt]);
 
   const row = preview.status === 'ready' ? preview.response.results[0] : undefined;
   const blockers = row?.blockers ?? [];
@@ -140,7 +158,8 @@ export default function ChangeWorkOrderPartModal({
         version: workOrder.version,
         new_part_id: Number(partId),
         reason: reason.trim(),
-        rebuild_operations: rebuild,
+        rebuild_operations: sendRebuild,
+        ...correctionFlag(correcting),
       });
       const base =
         `${result.work_order.work_order_number ?? workOrder.work_order_number} now builds ${result.new_part_number}` +
@@ -204,6 +223,11 @@ export default function ChangeWorkOrderPartModal({
               rebuild={rebuild}
               onRebuildChange={setRebuild}
               disabled={submitting}
+              correction={
+                canCorrectRecordedWork
+                  ? { checked: correcting, onChange: setCorrect, locked: correctionLocked }
+                  : undefined
+              }
             />
 
             <div aria-live="polite" className="space-y-3">
@@ -235,7 +259,9 @@ export default function ChangeWorkOrderPartModal({
               )}
               {preview.status === 'ready' && !blocked && (
                 <p className="text-sm text-emerald-300" data-testid="change-part-eligible">
-                  Eligible — no recorded work, material ties or stock movements block this change.
+                  {correcting
+                    ? 'Eligible as a record correction — recorded work stays as it is.'
+                    : 'Eligible — no recorded work, material ties or stock movements block this change.'}
                 </p>
               )}
               <PartChangeWarningList warnings={warnings} testId="change-part-warnings" />

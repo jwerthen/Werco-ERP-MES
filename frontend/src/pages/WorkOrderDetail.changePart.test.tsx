@@ -10,7 +10,10 @@
  *     reason is blank;
  *   - Confirm sends the work order's current version through the single route,
  *     toasts (warning when the answer carried warnings) and re-reads the job;
- *   - a refusal's structured `{message, blockers}` detail renders as text + list.
+ *   - a refusal's structured `{message, blockers}` detail renders as text + list;
+ *   - the record-correction checkbox is Admin-only, sends `correct_recorded_work`
+ *     on the dry run and the commit, disables rebuild, and is locked on for an
+ *     in-progress job (the only way an Admin is offered Change part there).
  *
  * Part numbers and names are fictional (public repo).
  */
@@ -225,11 +228,30 @@ describe('Change part — who and where', () => {
     expect(screen.queryByRole('button', { name: 'Change part' })).not.toBeInTheDocument();
   });
 
-  it.each(['in_progress', 'on_hold', 'complete'] as const)('is hidden on a %s work order', async status => {
+  it.each(['in_progress', 'on_hold', 'complete'] as const)(
+    'is hidden from a manager on a %s work order',
+    async status => {
+      mockedApi.getWorkOrder.mockResolvedValue(makeWorkOrder({ status }));
+      renderDetail();
+      await loaded();
+      expect(screen.queryByRole('button', { name: 'Change part' })).not.toBeInTheDocument();
+    }
+  );
+
+  it.each(['on_hold', 'complete'] as const)('is hidden from an admin on a %s work order', async status => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
     mockedApi.getWorkOrder.mockResolvedValue(makeWorkOrder({ status }));
     renderDetail();
     await loaded();
     expect(screen.queryByRole('button', { name: 'Change part' })).not.toBeInTheDocument();
+  });
+
+  it('is offered to an admin on an in-progress work order', async () => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
+    mockedApi.getWorkOrder.mockResolvedValue(makeWorkOrder({ status: 'in_progress' }));
+    renderDetail();
+    await loaded();
+    expect(screen.getByRole('button', { name: 'Change part' })).toBeInTheDocument();
   });
 
   it('is hidden on a laser nest work order', async () => {
@@ -406,6 +428,114 @@ describe('Change part — the dialog', () => {
     await user.click(confirmButton(dialog));
     expect(await within(dialog).findByTestId('change-part-error')).toHaveTextContent(
       'This work order was changed by someone else. Reload and try again.'
+    );
+  });
+});
+
+describe('Change part — record correction', () => {
+  const correctionBox = (dialog: HTMLElement) =>
+    within(dialog).getByRole('checkbox', { name: /correct the part number only/ });
+  const rebuildBox = (dialog: HTMLElement) =>
+    within(dialog).getByRole('checkbox', { name: /Rebuild operations from new part routing/ });
+
+  it('is never shown to a manager, who never sends the flag', async () => {
+    mockedApi.changeWorkOrderPart.mockResolvedValue(changed());
+    const user = userEvent.setup();
+    renderDetail();
+    const dialog = await openDialog(user);
+    expect(within(dialog).queryByRole('checkbox', { name: /correct the part number only/ })).not.toBeInTheDocument();
+    await pickPart(user, dialog, 'BRK-2000');
+    await user.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'Engineering change');
+    await waitFor(() => expect(confirmButton(dialog)).toBeEnabled());
+    await user.click(confirmButton(dialog));
+    await waitFor(() => expect(mockedApi.changeWorkOrderPart).toHaveBeenCalledTimes(1));
+    mockedApi.bulkChangeWorkOrderPart.mock.calls.forEach(([body]) =>
+      expect(body).not.toHaveProperty('correct_recorded_work')
+    );
+    expect(mockedApi.changeWorkOrderPart.mock.calls[0][1]).not.toHaveProperty('correct_recorded_work');
+  });
+
+  it('lets an admin correct: re-checks with the flag, disables rebuild, commits with the flag', async () => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
+    mockedApi.bulkChangeWorkOrderPart.mockResolvedValue(
+      preview({
+        warnings: [
+          {
+            code: 'recorded_work_kept',
+            message: 'Recorded work stays as it is: 1 step(s) with work. It was recorded under the old part number.',
+          },
+        ],
+      })
+    );
+    mockedApi.changeWorkOrderPart.mockResolvedValue(changed());
+    const user = userEvent.setup();
+    renderDetail();
+    const dialog = await openDialog(user);
+    expect(correctionBox(dialog)).not.toBeChecked();
+    expect(correctionBox(dialog)).toBeEnabled();
+    await pickPart(user, dialog, 'BRK-2000');
+    await user.click(rebuildBox(dialog));
+    await waitFor(() => expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledTimes(2));
+    expect(mockedApi.bulkChangeWorkOrderPart.mock.calls[1][0]).not.toHaveProperty('correct_recorded_work');
+
+    // Ticking it clears + disables rebuild and re-runs the dry run with the flag.
+    await user.click(correctionBox(dialog));
+    expect(rebuildBox(dialog)).not.toBeChecked();
+    expect(rebuildBox(dialog)).toBeDisabled();
+    await waitFor(() => expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledTimes(3));
+    expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dry_run: true, rebuild_operations: false, correct_recorded_work: true })
+    );
+    expect(await within(dialog).findByTestId('change-part-warnings')).toHaveTextContent('Recorded work stays as it is');
+
+    await user.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'Floor built BRK-2000');
+    await waitFor(() => expect(confirmButton(dialog)).toBeEnabled());
+    await user.click(confirmButton(dialog));
+    await waitFor(() => expect(mockedApi.changeWorkOrderPart).toHaveBeenCalledTimes(1));
+    expect(mockedApi.changeWorkOrderPart).toHaveBeenCalledWith(42, {
+      version: 7,
+      new_part_id: 200,
+      reason: 'Floor built BRK-2000',
+      rebuild_operations: false,
+      correct_recorded_work: true,
+    });
+  });
+
+  it('unticking the correction re-checks without the flag', async () => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
+    const user = userEvent.setup();
+    renderDetail();
+    const dialog = await openDialog(user);
+    await pickPart(user, dialog, 'BRK-2000');
+    await user.click(correctionBox(dialog));
+    await waitFor(() => expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledTimes(2));
+    await user.click(correctionBox(dialog));
+    await waitFor(() => expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledTimes(3));
+    expect(mockedApi.bulkChangeWorkOrderPart.mock.calls[2][0]).not.toHaveProperty('correct_recorded_work');
+    expect(rebuildBox(dialog)).toBeEnabled();
+  });
+
+  it('pre-checks and locks the correction on an in-progress job for an admin', async () => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
+    mockedApi.getWorkOrder.mockResolvedValue(makeWorkOrder({ status: 'in_progress' }));
+    mockedApi.changeWorkOrderPart.mockResolvedValue(changed());
+    const user = userEvent.setup();
+    renderDetail();
+    const dialog = await openDialog(user);
+    expect(correctionBox(dialog)).toBeChecked();
+    expect(correctionBox(dialog)).toBeDisabled();
+    expect(rebuildBox(dialog)).toBeDisabled();
+    await pickPart(user, dialog, 'BRK-2000');
+    await waitFor(() => expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledTimes(1));
+    expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenLastCalledWith(
+      expect.objectContaining({ work_order_ids: [42], dry_run: true, correct_recorded_work: true })
+    );
+    await user.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'Floor built BRK-2000');
+    await waitFor(() => expect(confirmButton(dialog)).toBeEnabled());
+    await user.click(confirmButton(dialog));
+    await waitFor(() => expect(mockedApi.changeWorkOrderPart).toHaveBeenCalledTimes(1));
+    expect(mockedApi.changeWorkOrderPart.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ correct_recorded_work: true, rebuild_operations: false })
     );
   });
 });

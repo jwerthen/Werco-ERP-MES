@@ -22,7 +22,12 @@ import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
 import { WorkOrderChangeFlags } from '../components/workorders/WorkOrderChangeFlags';
 import { canAttachDocumentsToWorkOrder, canPublishDocuments } from '../utils/recordWriteAccess';
-import { hasPermission, userCanChangeWorkOrderPart, userCanReleaseWorkOrders } from '../utils/permissions';
+import {
+  hasPermission,
+  userCanChangeWorkOrderPart,
+  userCanCorrectRecordedWork,
+  userCanReleaseWorkOrders,
+} from '../utils/permissions';
 import { customerPoDashboardUrl } from '../utils/customerPurchaseOrders';
 import CustomerPOAutocomplete from '../components/workorders/CustomerPOAutocomplete';
 import LaserNestManualModal from '../components/laser/LaserNestManualModal';
@@ -717,6 +722,9 @@ export default function WorkOrderDetail() {
   // Change part (`POST /work-orders/{id}/change-part`) is require_role([ADMIN,
   // MANAGER]) — narrower than work_orders:edit, so a supervisor is not offered it.
   const canChangePart = userCanChangeWorkOrderPart(user);
+  // The record-correction override (`correct_recorded_work`) is Admin-only on the
+  // server; it is also what lets an Admin change the part on an IN_PROGRESS job.
+  const canCorrectRecordedWork = userCanCorrectRecordedWork(user);
   // Material-tie PATCH/untie is require_role([ADMIN, MANAGER, SUPERVISOR]) on
   // the backend — the same tier work_orders:edit maps to. Reads are open to any
   // authenticated tenant user, so the panel itself is not gated.
@@ -2977,10 +2985,14 @@ export default function WorkOrderDetail() {
             </Button>
           )}
           {/* Offered only where the server could accept it: a draft or released job
-              that builds a part (not a laser nest pool). Every other eligibility rule
-              (recorded work, material ties, stock movements) is the dialog's dry run. */}
+              that builds a part (not a laser nest pool) — plus, for an Admin, an
+              in-progress one, which can only take a record correction. Every other
+              eligibility rule (recorded work, material ties, stock movements) is the
+              dialog's dry run. */}
           {canChangePart &&
-            (workOrder.status === 'draft' || workOrder.status === 'released') &&
+            (workOrder.status === 'draft' ||
+              workOrder.status === 'released' ||
+              (canCorrectRecordedWork && workOrder.status === 'in_progress')) &&
             workOrder.part_id != null &&
             workOrder.work_order_type !== 'laser_cutting' && (
               <Button variant="secondary" onClick={() => setChangePartOpen(true)} className="flex items-center">
@@ -4474,6 +4486,7 @@ export default function WorkOrderDetail() {
           workOrder={workOrder}
           onClose={() => setChangePartOpen(false)}
           onChanged={() => void loadWorkOrder()}
+          canCorrectRecordedWork={canCorrectRecordedWork}
         />
       )}
 

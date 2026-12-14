@@ -12,6 +12,11 @@
  * refuse API tokens, and refuse any work order with recorded work, a material
  * tie, an inventory movement, a laser nest, or a status past RELEASED. The
  * client never decides eligibility; it only renders what the dry run says.
+ *
+ * Record correction: an Admin may send `correct_recorded_work: true` (the
+ * checkbox below, never shown to a Manager), which turns recorded work, ties,
+ * stock movements and IN_PROGRESS from blockers into a `recorded_work_kept`
+ * warning. It never rebuilds steps, so checking it clears and disables rebuild.
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
@@ -24,6 +29,14 @@ import type { Part, WorkOrderBulkChangePartResult, WorkOrderChangePartWarning } 
 export const CHANGE_PART_REASON_MAX = 500;
 /** `work_order_ids` is 1-500 on the bulk route. */
 export const BULK_CHANGE_PART_MAX = 500;
+
+/**
+ * The record-correction flag as it goes on the wire: present (and `true`) only
+ * when the Admin ticked it, so a Manager's request never carries the key at all.
+ */
+export function correctionFlag(correct: boolean): { correct_recorded_work?: true } {
+  return correct ? { correct_recorded_work: true } : {};
+}
 
 /** The part types a work order may build — the server's `ENGINEERING_PART_TYPES`. */
 const BUILDABLE_PART_TYPES: ReadonlySet<Part['part_type']> = new Set<Part['part_type']>(['manufactured', 'assembly']);
@@ -189,6 +202,16 @@ export interface ChangePartFieldsProps {
   disabled?: boolean;
   /** Shown in the rebuild note: "this work order" vs "each work order". */
   plural?: boolean;
+  /**
+   * The record-correction checkbox. Omit it (Manager, or any non-Admin) and the
+   * checkbox is not rendered at all.
+   */
+  correction?: {
+    checked: boolean;
+    onChange: (value: boolean) => void;
+    /** Pre-checked and not uncheckable (an in-progress job can only be corrected). */
+    locked?: boolean;
+  };
 }
 
 /** Part picker + required reason + rebuild checkbox. */
@@ -203,7 +226,9 @@ export function ChangePartFields({
   onRebuildChange,
   disabled = false,
   plural = false,
+  correction,
 }: ChangePartFieldsProps) {
+  const correcting = correction?.checked === true;
   const options = useMemo<ComboBoxOption[]>(
     () =>
       candidates.parts
@@ -274,21 +299,48 @@ export function ChangePartFields({
         )}
       </FormField>
 
+      {correction && (
+        <div className="rounded-sm border border-fd-line px-3 py-2">
+          <label className="flex items-start gap-2 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={correcting}
+              disabled={disabled || correction.locked === true}
+              onChange={e => {
+                const next = e.target.checked;
+                // A record correction keeps the steps; the server refuses rebuild with it.
+                if (next) onRebuildChange(false);
+                correction.onChange(next);
+              }}
+            />
+            <span>This job has already started — correct the part number only (Admin)</span>
+          </label>
+          <p className="mt-1 pl-6 text-xs text-slate-400">
+            Use when the floor built the new part and only the part number on the record was wrong. Every step, count
+            and time entry stays as it is. Cannot rebuild steps.
+            {correction.locked === true && ' This job is in progress, so it can only be corrected.'}
+          </p>
+        </div>
+      )}
+
       <div>
         <label className="flex items-start gap-2 text-sm text-slate-200">
           <input
             type="checkbox"
             className="mt-0.5"
-            checked={rebuild}
-            disabled={disabled}
+            checked={rebuild && !correcting}
+            disabled={disabled || correcting}
             onChange={e => onRebuildChange(e.target.checked)}
           />
           <span>Rebuild operations from new part routing</span>
         </label>
         <p className="mt-1 pl-6 text-xs text-slate-400">
-          {rebuild
-            ? `The operations on ${target} are replaced with the new part's released routing.`
-            : `Otherwise the existing operations on ${target} are kept as they are.`}
+          {correcting
+            ? `A record correction keeps the operations on ${target} as they are.`
+            : rebuild
+              ? `The operations on ${target} are replaced with the new part's released routing.`
+              : `Otherwise the existing operations on ${target} are kept as they are.`}
         </p>
       </div>
     </div>

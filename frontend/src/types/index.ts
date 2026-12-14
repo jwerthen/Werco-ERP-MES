@@ -1154,7 +1154,9 @@ export type WorkOrderChangePartWarningCode =
   | 'uom_differs'
   | 'customer_differs'
   | 'no_active_bom'
-  | 'operations_from_previous_part';
+  | 'operations_from_previous_part'
+  /** A record correction kept recorded work under the old part number (never blocks). */
+  | 'recorded_work_kept';
 
 export interface WorkOrderChangePartWarning {
   code: WorkOrderChangePartWarningCode;
@@ -1169,6 +1171,12 @@ export interface WorkOrderChangePartRequest {
   reason: string;
   /** Replace the operations with the new part's released routing. Default false: operations are kept. */
   rebuild_operations: boolean;
+  /**
+   * Record correction (Admin only): the job already has recorded work and the floor
+   * built the NEW part; only the part number was wrong. Keeps every step, count, time
+   * entry and ledger row; cannot be combined with `rebuild_operations`. Omitted = false.
+   */
+  correct_recorded_work?: boolean;
 }
 
 /** `POST /work-orders/{id}/change-part` 200 response. */
@@ -1200,6 +1208,12 @@ export interface WorkOrderBulkChangePartRequest {
   new_part_id: number;
   reason: string;
   rebuild_operations: boolean;
+  /**
+   * Record correction (Admin only): the job already has recorded work and the floor
+   * built the NEW part; only the part number was wrong. Keeps every step, count, time
+   * entry and ledger row; cannot be combined with `rebuild_operations`. Omitted = false.
+   */
+  correct_recorded_work?: boolean;
   /** `true` writes nothing and always answers 200 with per-work-order eligibility. */
   dry_run: boolean;
 }

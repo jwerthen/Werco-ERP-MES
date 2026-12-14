@@ -231,6 +231,7 @@ from app.services.operation_action_gates import (
     operation_blocked_by_predecessors,
     operation_has_labor_evidence,
     operation_has_recorded_work,
+    operation_ids_with_recorded_work,
     others_clocked_in_message,
     override_reason_required_message,
     quantity_ordered_floor_message,
@@ -972,7 +973,20 @@ def _bom_required_quantities_by_component(
 ) -> tuple[dict[int, float], dict[str, int], dict[int, Part]]:
     # The BOM the job was BUILT from (migration 144) -- this is the GET reconcile's input, so an
     # activated newer revision must never re-derive an in-flight job's component quantities.
-    bom = bom_for_work_order(db, work_order, company_id)
+    return _bom_required_quantities_for_bom(db, bom_for_work_order(db, work_order, company_id), work_order, company_id)
+
+
+def _bom_required_quantities_for_bom(
+    db: Session,
+    bom: Optional[BOM],
+    work_order: WorkOrder,
+    company_id: int,
+) -> tuple[dict[int, float], dict[str, int], dict[int, Part]]:
+    """What ``bom`` derives for ``work_order``: required quantity, number -> id and part, per component.
+
+    The reconcile's input for the pinned BOM; the change-part record correction also asks it about
+    the BOM a job WOULD be pinned to, before anything changes.
+    """
     if not bom:
         return {}, {}, {}
 
@@ -996,6 +1010,27 @@ def _reconcile_operation_component_quantities(
     work_order: WorkOrder,
     company_id: int,
 ) -> bool:
+    """Re-link each step to its BOM component and re-derive its stored component quantity.
+
+    Runs on create, on every reconciling ``GET /work-orders/{id}``, in the part renumber's drain and
+    in the change-part verb. Per step that is not SKIPPED: a missing ``component_part_id`` is linked
+    from the ``"<component number> - ..."`` name prefix, ``component_part_number`` / ``_name`` are
+    refreshed from the component, and ``component_quantity`` is re-derived from the pinned BOM.
+
+    A SKIPPED step is left whole: it produced nothing and states no demand
+    (completion_inventory_service, material_tie_demand); its figures record what it was planned
+    for. Unskipping it puts it back under this pass on the next reconciling read.
+
+    ``component_quantity`` -- and ONLY that -- is never rewritten on a COMPLETE step or a step with
+    recorded work (``operation_ids_with_recorded_work``: good, scrap, a start or any labor). It can be
+    the step's target, so re-deriving it after the fact (a re-pinned BOM after a part-change record
+    correction, a changed BOM line) could turn a closed operation short or move the target under
+    counts already booked against it. The link and the display fields still follow, so the renumber
+    drain still links such a step while its old number matches (the part id never changes there).
+
+    The protected set is computed here, once per call: the in-memory checks plus ONE tenant-scoped
+    labor query for the route's open steps (no N+1).
+    """
     quantity_by_part_id, part_id_by_number, part_by_id = _bom_required_quantities_by_component(
         db,
         work_order,
@@ -1004,14 +1039,14 @@ def _reconcile_operation_component_quantities(
     if not quantity_by_part_id:
         return False
 
+    operations = [op for op in work_order.operations if op.status != OperationStatus.SKIPPED]
+    open_operations = [op for op in operations if op.status != OperationStatus.COMPLETE]
+    quantity_kept = operation_ids_with_recorded_work(db, open_operations, company_id) | {
+        op.id for op in operations if op.status == OperationStatus.COMPLETE and op.id is not None
+    }
+
     changed = False
-    for op in work_order.operations:
-        if op.status == OperationStatus.SKIPPED:
-            # A SKIPPED step produced nothing and states no demand (completion_inventory_service,
-            # material_tie_demand); its stored component part / quantity are the record of what it
-            # was planned for, so no later BOM (a part change, a re-pin) rewrites or re-infers them.
-            # Unskipping it puts it back under this pass on the next reconciling read.
-            continue
+    for op in operations:
         component_part_id = op.component_part_id
         if not component_part_id and op.name and " - " in op.name:
             part_number_prefix = op.name.split(" - ", 1)[0].strip().upper()
@@ -1024,7 +1059,8 @@ def _reconcile_operation_component_quantities(
             continue
 
         required_qty = quantity_by_part_id[component_part_id]
-        if float(op.component_quantity or 0) != required_qty:
+        # A finished or worked step's quantity is record (see the docstring); everything else follows.
+        if op.id not in quantity_kept and float(op.component_quantity or 0) != required_qty:
             op.component_quantity = required_qty
             changed = True
 
@@ -5974,9 +6010,21 @@ def bulk_change_work_order_part(
     operation on a released routing of the part or a BOM component -- a rebuild never leaves a draft or
     a released job with zero steps), or ``rebuild_operations`` when a step would use a process sheet
     with no released revision; **403** any API token. Eligibility rules: see ``POST /work-orders/{id}/change-part``.
+
+    ``correct_recorded_work: true`` (Admin only) is the record correction for jobs that already
+    started: see ``POST /work-orders/{id}/change-part``. It is judged per row in both modes, each
+    row's ``warnings`` carrying ``recorded_work_kept`` where work is kept; the batch stays
+    all-or-nothing. Refused at request level in both modes: **403** for a Manager ("Only an Admin can
+    correct the part number on a work order that already has recorded work."), then **409** with
+    ``rebuild_operations``.
     """
     service = work_order_part_change_service
     service.refuse_api_token(current_user)
+    service.refuse_record_correction(
+        current_user,
+        correct_recorded_work=payload.correct_recorded_work,
+        rebuild_operations=payload.rebuild_operations,
+    )
     new_part = service.resolve_target_part(db, company_id, payload.new_part_id)
     if payload.rebuild_operations:
         service.assert_rebuild_possible(db, company_id, new_part)
@@ -5993,6 +6041,7 @@ def bulk_change_work_order_part(
             new_part=new_part,
             rebuild_operations=payload.rebuild_operations,
             lock=not payload.dry_run,
+            record_correction=payload.correct_recorded_work,
         )
         for work_order_id in sorted(ids)
     }
@@ -6052,6 +6101,7 @@ def bulk_change_work_order_part(
                         rebuild_operations=payload.rebuild_operations,
                         reason=payload.reason,
                         user=current_user,
+                        record_correction=payload.correct_recorded_work,
                     )
                 )
             # Every audit row after every mutation: the audit chain lock is global.
@@ -6127,9 +6177,29 @@ def change_work_order_part(
     judged before anything changes), or an ineligible work order with
     ``detail = {"message": "This work order's part cannot be changed", "blockers": [...]}``; **403**
     any API token.
+
+    **Record correction** (``correct_recorded_work: true``, Admin only): for a job that has already
+    started where the floor built the NEW part and only the part number on the record was wrong. A
+    draft, released or in-progress job (never on hold or finished) may then change part even with
+    recorded work on its steps, labor, completed or scrapped quantity, ledger movement or live
+    material ties -- all of it stays exactly as it is, listed in a ``recorded_work_kept`` warning and
+    on the audit row (``record_correction: true`` and ``recorded_work``). Component quantities are
+    never re-derived on a step with recorded work or a COMPLETE / SKIPPED status. Still refused: no
+    part, laser jobs, the same part, a part change log reference, the quality and shipping records
+    above, a finished-goods receipt of the current part, any SPC measurement on the job or a step, and
+    a step with recorded work that is not finished whose component figures the new part's BOM would
+    give differently (the blocker names the steps). Production replay receipts do not block.
+    Request-level refusals, before anything else (after the API-token one): **403** for anyone
+    but an Admin ("Only an Admin can correct the part number on a work order that already has
+    recorded work."), and **409** with ``rebuild_operations`` (a correction never rebuilds steps).
     """
     service = work_order_part_change_service
     service.refuse_api_token(current_user)
+    service.refuse_record_correction(
+        current_user,
+        correct_recorded_work=payload.correct_recorded_work,
+        rebuild_operations=payload.rebuild_operations,
+    )
     new_part = service.resolve_target_part(db, company_id, payload.new_part_id)
     if payload.rebuild_operations:
         service.assert_rebuild_possible(db, company_id, new_part)
@@ -6148,6 +6218,7 @@ def change_work_order_part(
         new_part_id=new_part.id,
         rebuild_operations=payload.rebuild_operations,
         check_same_part=False,
+        record_correction=payload.correct_recorded_work,
     )
     if blockers:
         db.rollback()
@@ -6161,6 +6232,8 @@ def change_work_order_part(
         ),
         *service.target_warnings(db, company_id, new_part),
     ]
+    if payload.correct_recorded_work:
+        warnings.extend(service.recorded_work_warnings(service.recorded_work_summary(db, company_id, work_order)))
     try:
         with required_audit(db, service.PART_CHANGE_AUDIT_UNAVAILABLE):
             outcome = service.apply_part_change(
@@ -6171,6 +6244,7 @@ def change_work_order_part(
                 rebuild_operations=payload.rebuild_operations,
                 reason=payload.reason,
                 user=current_user,
+                record_correction=payload.correct_recorded_work,
             )
             service.audit_part_change(audit, outcome, new_part, reason=payload.reason, warnings=warnings)
     except HTTPException:
