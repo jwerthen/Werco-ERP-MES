@@ -302,6 +302,24 @@ def _identifier(work_order: WorkOrder, operation: WorkOrderOperation) -> str:
 # --------------------------------------------------------------------------- skip
 
 
+def mark_operation_skipped(operation: WorkOrderOperation, *, reason: str, user_id: Optional[int]) -> str:
+    """Stamp ``operation`` SKIPPED with who / when / why and free its capacity; return the old status.
+
+    The one writer of a skip's stamp, shared by :func:`skip_operation` and the work-order part change
+    (``work_order_part_change_service``, which skips a released job's old steps instead of deleting
+    them). It judges nothing: each caller has already refused what it must (a started step, recorded
+    work, a skip that strands accounting) and writes its own audit evidence. No flush.
+    """
+    old_status = _status_value(operation.status)
+    operation.status = OperationStatus.SKIPPED
+    operation.skipped_at = datetime.utcnow()
+    operation.skipped_by = user_id
+    operation.skip_reason = reason
+    # A skipped step reserves no capacity: freed by data, the way a completion frees it.
+    release_operation_schedule_reservation(operation)
+    return old_status
+
+
 def skip_operation(
     db: Session,
     operation: WorkOrderOperation,
@@ -347,13 +365,7 @@ def skip_operation(
     after = [operation_what_if(op, status=OperationStatus.SKIPPED) if op.id == operation.id else op for op in route]
     _refuse_strand(work_order, route, after)
 
-    old_status = _status_value(operation.status)
-    operation.status = OperationStatus.SKIPPED
-    operation.skipped_at = datetime.utcnow()
-    operation.skipped_by = user.id
-    operation.skip_reason = reason
-    # A skipped step reserves no capacity: freed by data, the way a completion frees it.
-    release_operation_schedule_reservation(operation)
+    old_status = mark_operation_skipped(operation, reason=reason, user_id=user.id)
     db.flush()
     audit.log_required(
         action=audit.ACTIONS["STATUS_CHANGE"],

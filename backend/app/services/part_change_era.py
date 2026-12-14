@@ -18,6 +18,11 @@ and only that:
   old-revision -- it has not been authorized and will be released onto the new drawing (and release
   re-stamps ``released_at``, so a job sent back to draft and re-released after the bump is new work).
   Time stands in for the revision the job was built from, which no work-order column records.
+  A RELEASED job whose part was changed (``work_order_part_change_service``, which moves
+  ``part_id`` and never ``released_at``) is judged against its NEW part's changes by its ORIGINAL
+  release instant: a change carried on the new part after that release still flags it. That is the
+  conservative reading (the floor is asked to look), and a draft -- the change verb's main case --
+  is never old-revision either way.
 * **One old-job verification clears it everywhere** (owner Q4): a ``verified`` event with
   ``from_status = needs_reconfirmation`` -- a shape only ``part_change_service.verify`` writes, and
   only for this case -- takes the change off every old-revision job. No clock comparison is needed.

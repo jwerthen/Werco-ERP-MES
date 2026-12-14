@@ -50,6 +50,46 @@ def _operation_id(model, row):
     return getattr(row, column) if column else None
 
 
+PART_CHANGE_AUDIT_PREFIX = "Changed the part of "
+
+
+def _deleted_operation_ids(db, company_id, wo):
+    """Ids of this job's steps a DRAFT part-change rebuild deleted, read from its own audit rows.
+
+    The audit rows written against those steps (created, edited, ...) are the job's history, but
+    the steps are gone, so the live-operation subquery no longer reaches them. Every part change
+    records ``operations_before`` on its REQUIRED audit row (``work_order_part_change_service``);
+    that list is the authority. An id now owned by another work order's step (an engine that reuses
+    freed ids) is dropped rather than shown on the wrong job.
+    """
+    rows = (
+        db.query(AuditLog.extra_data)
+        .filter(
+            AuditLog.resource_type == "work_order",
+            AuditLog.resource_id == wo.id,
+            AuditLog.success == "true",
+            AuditLog.description.like(PART_CHANGE_AUDIT_PREFIX + "%"),
+        )
+        .all()
+    )
+    ids = set()
+    for (extra,) in rows:
+        if not isinstance(extra, dict) or extra.get("transition") != "part_changed":
+            continue
+        for summary in extra.get("operations_before") or []:
+            if isinstance(summary, dict) and isinstance(summary.get("id"), int):
+                ids.add(summary["id"])
+    if not ids:
+        return []
+    reused = {
+        row[0]
+        for row in db.query(WorkOrderOperation.id)
+        .filter(WorkOrderOperation.id.in_(ids), WorkOrderOperation.work_order_id != wo.id)
+        .all()
+    }
+    return sorted(ids - reused)
+
+
 def list_work_order_timeline(
     db, company_id, work_order_id, *, category=None, actor_id=None, start_at=None, end_at=None, cursor=None, limit=30
 ):
@@ -82,6 +122,7 @@ def list_work_order_timeline(
     blocker_ids = select(WorkOrderBlocker.id).where(
         WorkOrderBlocker.company_id == company_id, WorkOrderBlocker.work_order_id == wo.id
     )
+    deleted_op_ids = _deleted_operation_ids(db, company_id, wo)
     url = f"/work-orders/{wo.id}"
     sources = []
 
@@ -293,6 +334,7 @@ def list_work_order_timeline(
         # Free-form descriptions/JSON may contain customer prices, payroll, IPs,
         # or private notes. Expose only the action and reviewed public field names.
         allowed = {
+            "part_id",
             "status",
             "scheduled_start",
             "scheduled_end",
@@ -327,6 +369,7 @@ def list_work_order_timeline(
             or_(
                 and_(AuditLog.resource_type == "work_order", AuditLog.resource_id == wo.id),
                 and_(AuditLog.resource_type == "work_order_operation", AuditLog.resource_id.in_(op_ids)),
+                and_(AuditLog.resource_type == "work_order_operation", AuditLog.resource_id.in_(deleted_op_ids)),
                 and_(AuditLog.resource_type == "time_entry", AuditLog.resource_id.in_(time_ids)),
                 and_(AuditLog.resource_type == "ncr", AuditLog.resource_id.in_(audit_ncr_ids)),
                 and_(AuditLog.resource_type == "fai", AuditLog.resource_id.in_(fai_ids)),

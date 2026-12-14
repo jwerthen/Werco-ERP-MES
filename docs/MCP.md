@@ -476,6 +476,15 @@ preview routes; the first paragraph, which is the tool description, is unchanged
 catalog is 8 convenience + **334** generated. See
 [API.md → Parts → Old-revision jobs](API.md#part-change-floor-badge-old-revision).
 
+**Re-checked on 2026-12-14 after the work-order change-part verbs** (**no migration**): two writes
+were added and neither is a tool. `POST /work-orders/{work_order_id}/change-part` and
+`POST /work-orders/bulk-change-part` move work orders onto another part with a person's typed reason
+and refuse every API token, so they are in `EXCLUDED_OPERATIONS` (`catalog.PART_CHANGE_OPERATIONS`,
+§6.1). Sixty-eight excluded routes; counts unchanged and no existing name shifted (`--print-catalog`
+and `--print-catalog --read-only`): 16 convenience + **810** generated, 17 shadowed; the read-only
+catalog is 8 convenience + **334** generated. See
+[API.md → Work Orders → Changing a work order's part](API.md#changing-a-work-orders-part).
+
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
 `backend/tests/test_mcp_docs_names.py` checks every tool name this file, `CLAUDE.md` and `API.md`
@@ -1357,6 +1366,16 @@ minus two further, named sets:
     (a work-center move, a DRAFT edit), but does not take `change_reason`
     (`catalog.WITHHELD_BODY_FIELDS`), so the route refuses a content edit on a released job **422**.
     See [API.md → Work Orders](API.md#work-orders).
+  - The two **work-order part changes** (`catalog.PART_CHANGE_OPERATIONS`):
+    `POST /work-orders/{work_order_id}/change-part` and `POST /work-orders/bulk-change-part`.
+    Moving a job (or up to 500 of them) onto another part re-pins its BOM, can replace its steps,
+    and stores the person's typed reason as required audit evidence: a person's judgment, like a
+    routing change. The routes refuse every API token **403**
+    (`app.core.credentials.API_TOKEN_WORK_ORDER_PART_CHANGE`), the bulk route's `dry_run` preview included, and
+    the exclusion closes the door a person's own JWT would leave open: an agent re-pointing jobs with
+    a "reason" it wrote itself. `update_work_order` cannot do it either (`part_id` is not in the
+    generic `PUT` body's update schema). See
+    [API.md → Work Orders → Changing a work order's part](API.md#changing-a-work-orders-part).
   - The two **laser nest replacements** (`catalog.LASER_NEST_REPLACE_OPERATIONS`, migration 138):
     `POST /laser-nests/{laser_nest_id}/replace` and
     `POST /work-order-templates/{template_id}/nests/{nest_key}/replace`. Replacing a nest publishes
