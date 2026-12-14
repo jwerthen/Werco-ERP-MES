@@ -215,6 +215,10 @@ class DispatchQueueRow(UTCModel):
     sequence: Optional[int] = None
     # The parent work order's status ("released", "on_hold", ...).
     work_order_status: Optional[str] = None
+    # Someone holds an open time entry on this operation right now. The ONE machine-move
+    # rule: a move is refused while this is true and allowed otherwise -- an IN_PROGRESS
+    # (partly run) operation nobody is clocked into may move to another machine.
+    clocked_in: bool = False
 
 
 class DispatchBoardColumn(UTCModel):
@@ -325,6 +329,9 @@ class DispatchLaneOperation(UTCModel):
     blocked_by_predecessor: bool = False
     on_hold: bool = False
     crew: List[DispatchCrewMember] = []
+    # Anyone holds an open time entry (ANY type, unlike ``crew``'s labor-only roster):
+    # the machine-move rule. True = the move is refused until they clock out.
+    clocked_in: bool = False
     quantity_complete: float = 0.0
     quantity_target: float = 0.0
     setup_time_hours: float = 0.0

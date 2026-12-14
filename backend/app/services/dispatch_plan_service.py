@@ -632,6 +632,8 @@ def _build_lanes(
     queue_index = {row.operation_id: position for position, row in enumerate(queue_rows)}
 
     crew = _crew_by_operation(db, company_id)
+    # The machine-move rule (any open entry, not just labor crew): ONE company-wide query.
+    clocked_in_operation_ids = dispatch_service.operation_ids_with_open_time_entries(db, company_id)
     blockers = _open_blockers_by_work_order(db, company_id, work_order_ids)
 
     tie_operation_ids = [
@@ -685,6 +687,7 @@ def _build_lanes(
                     blocked_by_predecessor=blocked,
                     on_hold=op.status == OperationStatus.ON_HOLD,
                     crew=crew.get(op.id, []),
+                    clocked_in=op.id in clocked_in_operation_ids,
                     quantity_complete=float(op.quantity_complete or 0.0),
                     quantity_target=operation_target_quantity(op, work_order),
                     setup_time_hours=float(op.setup_time_hours or 0.0),

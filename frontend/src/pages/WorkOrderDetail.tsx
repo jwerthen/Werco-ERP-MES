@@ -4070,20 +4070,13 @@ export default function WorkOrderDetail() {
                                 value={String(operation.work_center_id)}
                                 onChange={e => handleReassignNestWorkCenter(operation, Number(e.target.value))}
                                 // A finished run's labor history belongs to the machine it
-                                // ran on — the server 409s completed/in-progress moves, so
-                                // don't offer them.
-                                disabled={
-                                  reassigningOpId === operation.id ||
-                                  operation.status === 'complete' ||
-                                  operation.status === 'in_progress'
-                                }
+                                // ran on — the server 409s completed moves, so don't offer
+                                // them. A partly run (in_progress) nest may move; the server
+                                // refuses only while someone is clocked in, with its own text.
+                                disabled={reassigningOpId === operation.id || operation.status === 'complete'}
                                 aria-label={`Work center for ${nest.cnc_number || nest.nest_name}`}
                                 title={
-                                  operation.status === 'complete'
-                                    ? 'Completed operations cannot be moved'
-                                    : operation.status === 'in_progress'
-                                      ? 'Clock out before moving the operation'
-                                      : undefined
+                                  operation.status === 'complete' ? 'Completed operations cannot be moved' : undefined
                                 }
                                 className="input !h-8 !py-0 !px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
                               >

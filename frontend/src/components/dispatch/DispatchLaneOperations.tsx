@@ -10,7 +10,8 @@
  *   (drag, or Move up / Move down) — only ever WITHIN one machine, because only
  *   that relative order means anything to the server. Each operation can be
  *   sent to another machine ("Move to machine…", non-optimistic: the server
- *   refuses running / completed work), and several at once ("Move selected to…").
+ *   refuses completed work and any step someone is clocked in to — a partly run
+ *   step nobody is on may move), and several at once ("Move selected to…").
  *
  * Everything here is presentational plus local drag/selection state; the view
  * (`DispatchWorkOrderView`) owns the writes, the in-flight gate and the
@@ -207,7 +208,7 @@ export function DispatchPoolOperations({
   const workCenterName = (id: number | null) => workCenters.find(center => center.id === id)?.name ?? null;
   const activeTargets = workCenters.filter(center => center.is_active !== false);
   const selectable = (op: DispatchLaneOp) =>
-    canEdit && !opIsRunning(op) && opStatus(op) !== 'complete' && opStatus(op) !== 'skipped';
+    canEdit && op.clocked_in !== true && opStatus(op) !== 'complete' && opStatus(op) !== 'skipped';
   // A selection only ever names operations that are still movable (a poll can
   // start one under the planner), so the batch never carries a pinned job.
   const selectedOps = lane.operations.filter(op => selected.includes(op.operation_id) && selectable(op));
@@ -449,9 +450,12 @@ function PoolOperationRow({
   // Structural reasons really are `disabled`; the in-flight gate is
   // `aria-disabled` + a no-op so a keyboard user is never blurred to <body>.
   const reorderStructural = !canEdit || !!blockedReason || running;
+  // The machine move follows the server's rule (refused only while someone is
+  // clocked in), NOT the in_progress status: a partly run step nobody is on moves.
+  const clockedIn = op.clocked_in === true;
   const moveReason = !canEdit
     ? ROLE_PIN_REASON
-    : running
+    : clockedIn
       ? RUNNING_MOVE_REASON
       : complete
         ? 'Completed operations cannot be moved to another work center.'
@@ -580,7 +584,7 @@ function PoolOperationRow({
               <select
                 aria-label={`Move ${label} to another machine`}
                 title={moveReason || 'Move this operation to another machine'}
-                disabled={running || complete || skipped || targets.length === 0}
+                disabled={clockedIn || complete || skipped || targets.length === 0}
                 aria-disabled={busy || undefined}
                 value=""
                 onChange={event => {

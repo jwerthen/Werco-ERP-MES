@@ -442,12 +442,13 @@ class TestNoNPlusOne:
     # operations SELECT + 1 material-allocation SELECT that comes back empty and
     # short-circuits ``tie_views_for_operations`` before it reads parts or stock.
     # That fourth query is the documented "cost of an untied work order: exactly
-    # one tenant-scoped SELECT".
-    UNTIED_BOARD_QUERIES = 4
-    # Tied board: the same 4 plus the tie view's other two legs -- one part-label
+    # one tenant-scoped SELECT". The fifth is the board-wide open-time-entry read
+    # behind each row's ``clocked_in`` (the machine-move rule), one for all cards.
+    UNTIED_BOARD_QUERIES = 5
+    # Tied board: the same 5 plus the tie view's other two legs -- one part-label
     # SELECT and one UNION-ALL inventory aggregate. Both are batched for the whole
     # board, which is why this number does not move with the card count.
-    TIED_BOARD_QUERIES = 6
+    TIED_BOARD_QUERIES = 7
 
     def test_board_query_count_does_not_grow_with_the_number_of_nest_cards(self, db_session: Session):
         """Without ``joinedload(WorkOrderOperation.laser_nest)`` this costs one

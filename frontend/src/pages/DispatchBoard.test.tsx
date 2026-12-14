@@ -151,6 +151,8 @@ const MILL_ROWS: DispatchBoardRow[] = [
     operation_id: 21,
     run_order: 1,
     status: 'in_progress',
+    // Someone is clocked in right now: the one case the server refuses a machine move.
+    clocked_in: true,
     work_order_id: 4,
     work_order_number: 'WO-20260718-002',
     operation_number: '30',
@@ -637,7 +639,7 @@ describe('DispatchBoard', () => {
     expect(mockApi.getDispatchBoard).toHaveBeenCalledTimes(1);
   });
 
-  it('holds an in-progress card in place, and its tooltips claim only what is enforced', async () => {
+  it('holds a clocked-in card in place, and its tooltips claim only what is enforced', async () => {
     renderBoard();
     await findColumn('Haas VF-2');
 
@@ -662,9 +664,32 @@ describe('DispatchBoard', () => {
     // the one thing the server actually enforces (409 "Clock out before moving").
     expect(machineSelect).toHaveAttribute(
       'title',
-      'This job is running. The server refuses to move an in-progress operation — clock out first.'
+      'Someone is clocked in to this job. It can move to another machine once everyone clocks out.'
     );
+    expect(within(runningCard).getByText('Clocked in — held on this machine')).toBeInTheDocument();
+  });
+
+  it('lets a partly run card nobody is clocked into move to another machine', async () => {
+    const idle = board();
+    idle.work_centers[1].queue = idle.work_centers[1].queue.map(row => ({ ...row, clocked_in: false }));
+    mockApi.getDispatchBoard.mockResolvedValue(idle);
+    mockApi.updateOperation.mockResolvedValue({} as never);
+    renderBoard();
+    await findColumn('Haas VF-2');
+
+    const runningCard = screen.getByTestId('dispatch-card-21');
+    // Still a running card for REORDERING (the board won't pick it up)...
+    expect(within(runningCard).getByText('Running')).toBeInTheDocument();
+    expect(runningCard).toHaveAttribute('draggable', 'false');
+    expect(screen.getByLabelText('Move WO-20260718-002 Mill Face up')).toBeDisabled();
     expect(within(runningCard).getByText('Held in place while running')).toBeInTheDocument();
+    // ...but nobody is on it, so the machine move is live -- the server's rule.
+    const machineSelect = screen.getByLabelText('Move WO-20260718-002 Mill Face to another machine');
+    expect(machineSelect).toBeEnabled();
+    fireEvent.change(machineSelect, { target: { value: '7' } });
+    await waitFor(() =>
+      expect(mockApi.updateOperation).toHaveBeenCalledWith(21, expect.objectContaining({ work_center_id: 7 }))
+    );
   });
 
   it('drag within a column reorders and PUTs the new order (drop lands BEFORE the target card)', async () => {

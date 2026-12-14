@@ -69,13 +69,13 @@ export function operationHasRecordedWork(
 
 /**
  * Why a step cannot change work center, or `null` when it can. Mirrors the server's
- * `operation_move_blocker` as far as the page can see: an open time entry is only known to the
- * server, which refuses it with its own text.
+ * `operation_move_blocker` as far as the page can see. An in_progress step is NOT blocked:
+ * the server refuses a move only while someone is clocked in (an open time entry, which only
+ * the server knows), and answers that with its own text.
  */
 export function operationMoveBlocker(op: Pick<WorkOrderOperation, 'status'>): string | null {
   if (op.status === 'complete') return 'Finished: its labor history stays with the machine it ran on';
   if (op.status === 'skipped') return 'Skipped: restore it first';
-  if (op.status === 'in_progress') return 'Running: clock out first';
   return null;
 }
 
