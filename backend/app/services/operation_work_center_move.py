@@ -17,11 +17,10 @@ Pure with respect to the session: nothing here flushes or commits.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Iterable, Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session
 
-from app.models.time_entry import TimeEntry
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrderOperation
 from app.services import dispatch_service
@@ -33,31 +32,62 @@ MSG_COMPLETED_CANNOT_MOVE = "Completed operations cannot be moved to another wor
 MSG_WORK_CENTER_NOT_FOUND = "Work center not found"
 
 
+def lock_operations_for_move(db: Session, operation_ids: Iterable[int], company_id: int) -> None:
+    """Row-lock the operations a move is about to judge, ascending id, BEFORE :func:`operation_move_blocker`.
+
+    The move rule reads "is anyone clocked in?" and then re-points the operation. Clock-in
+    row-locks the same operation (``operation_action_gates.lock_operation_for_start``) before it
+    writes its time entry, and clocking into an already-running operation changes neither its
+    status nor its ``version`` -- so without this lock both could pass and someone would be
+    clocked in on the old machine while the operation sat on the new one. With it the two
+    serialize on the row: a clock-in that committed first is seen by the open-entry read (a new
+    statement under READ COMMITTED), and one that waited reads the moved operation.
+
+    Lock order: callers that move take ``dispatch_service.acquire_dispatch_order_lock`` first,
+    then this. Neither clock-in nor a routing change (operation rows ascending, then the work
+    order) takes the dispatch lock, and this takes operation rows ascending and no work order,
+    so no cycle forms. An id-only select; a no-op on SQLite (the tests), a real lock on Postgres.
+    """
+    ids = sorted({int(op_id) for op_id in operation_ids})
+    if not ids:
+        return
+    operations_move_lock_query(db, ids, company_id).all()
+
+
+def operations_move_lock_query(db: Session, operation_ids: Iterable[int], company_id: int) -> Query:
+    """``SELECT id ... ORDER BY id FOR UPDATE`` over tenant-scoped operation rows (:func:`lock_operations_for_move`)."""
+    return (
+        db.query(WorkOrderOperation.id)
+        .filter(WorkOrderOperation.id.in_(list(operation_ids)), WorkOrderOperation.company_id == company_id)
+        .order_by(WorkOrderOperation.id)
+        .with_for_update()
+    )
+
+
 def operation_move_blocker(db: Session, operation: WorkOrderOperation, company_id: int) -> Optional[str]:
     """Why ``operation`` may not change work center right now, or ``None`` when it may.
 
     * SKIPPED -- off the route; nothing edits it until it is restored (``/unskip``).
-    * IN_PROGRESS, or ANY open time entry -- active sessions are bound to the old machine's queue,
-      so the step must be idle first (belt and braces: an open entry can outlive an IN_PROGRESS
-      status through manual status edits).
+    * ANY open time entry -- someone is clocked in, and their session is bound to the old
+      machine; they clock out first.
     * COMPLETE -- a finished run's labor history belongs to the machine it actually ran on;
       rewriting it would falsify utilization and traceability records.
+
+    The operation's IN_PROGRESS status is deliberately NOT a reason (owner decision
+    2026-12-14): a partly run nest that everyone clocked out of must be movable to another
+    machine. Call it under :func:`lock_operations_for_move` when the result decides a real move,
+    so a concurrent clock-in cannot slip between this read and the move. Nothing historical is
+    rewritten -- each time entry keeps the ``work_center_id``
+    it was clocked in at, so the runs already made stay attributed to the machine that made
+    them; only the remaining work moves. The rule is the one the dispatch board renders
+    (``dispatch_service.operation_ids_with_open_time_entries``), so the two cannot disagree.
     """
     if operation.status == OperationStatus.SKIPPED:
         return MSG_OPERATION_SKIPPED
-    open_session = (
-        db.query(TimeEntry.id)
-        .filter(
-            TimeEntry.operation_id == operation.id,
-            TimeEntry.company_id == company_id,
-            TimeEntry.clock_out.is_(None),
-        )
-        .first()
-    )
-    if operation.status == OperationStatus.IN_PROGRESS or open_session is not None:
-        return MSG_CLOCK_OUT_BEFORE_MOVE
     if operation.status == OperationStatus.COMPLETE:
         return MSG_COMPLETED_CANNOT_MOVE
+    if dispatch_service.operation_ids_with_open_time_entries(db, company_id, [operation.id]):
+        return MSG_CLOCK_OUT_BEFORE_MOVE
     return None
 
 

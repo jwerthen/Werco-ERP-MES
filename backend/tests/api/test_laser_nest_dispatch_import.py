@@ -452,12 +452,62 @@ class TestOperationWorkCenterReassignment:
         assert row.new_values["operation_group"] == "BEND"
         assert row.company_id == admin.company_id
 
-    def test_refused_while_in_progress(self, client, db_session):
+    def test_partly_run_nest_nobody_clocked_in_moves(self, client, db_session):
+        """Owner decision 2026-12-14: an IN_PROGRESS (partly run) nest everyone has clocked
+        out of moves to another machine. The runs already made stay attributed to the machine
+        that made them -- the closed time entry keeps its own work_center_id."""
         admin = make_user(db_session)
+        operator = make_user(db_session, role=UserRole.OPERATOR)
         laser = make_work_center(db_session, name="Ermaksan Fiber Laser")
         other = make_work_center(db_session, name="Trumpf Laser")
         op = self._one_nest_wo(client, db_session, admin, laser)
         op.status = OperationStatus.IN_PROGRESS
+        op.quantity_complete = 1
+        entry = TimeEntry(
+            user_id=operator.id,
+            work_order_id=op.work_order_id,
+            operation_id=op.id,
+            work_center_id=laser.id,
+            entry_type=TimeEntryType.RUN,
+            clock_in=datetime.utcnow() - timedelta(hours=2),
+            clock_out=datetime.utcnow() - timedelta(hours=1),
+            company_id=COMPANY_A,
+        )
+        db_session.add(entry)
+        db_session.commit()
+        db_session.refresh(op)
+        op_id, entry_id = op.id, entry.id
+
+        resp = self._reassign(client, admin, op, other.id)
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+
+        db_session.expire_all()
+        moved = db_session.get(WorkOrderOperation, op_id)
+        assert moved.work_center_id == other.id
+        assert moved.status == OperationStatus.IN_PROGRESS
+        assert float(moved.quantity_complete) == 1
+        # History is not rewritten: the run already made stays on the laser it ran on.
+        assert db_session.get(TimeEntry, entry_id).work_center_id == laser.id
+
+    def test_refused_while_someone_is_clocked_in_to_a_running_op(self, client, db_session):
+        admin = make_user(db_session)
+        operator = make_user(db_session, role=UserRole.OPERATOR)
+        laser = make_work_center(db_session, name="Ermaksan Fiber Laser")
+        other = make_work_center(db_session, name="Trumpf Laser")
+        op = self._one_nest_wo(client, db_session, admin, laser)
+        op.status = OperationStatus.IN_PROGRESS
+        db_session.add(
+            TimeEntry(
+                user_id=operator.id,
+                work_order_id=op.work_order_id,
+                operation_id=op.id,
+                work_center_id=laser.id,
+                entry_type=TimeEntryType.RUN,
+                clock_in=datetime.utcnow() - timedelta(minutes=30),
+                clock_out=None,
+                company_id=COMPANY_A,
+            )
+        )
         db_session.commit()
         db_session.refresh(op)
         op_id = op.id
@@ -762,17 +812,37 @@ class TestSchedulingReassignParity:
         db_session.expire_all()
         assert db_session.get(WorkOrderOperation, op.id).work_center_id == laser.id
 
-    def test_in_progress_and_complete_are_409(self, client, db_session):
+    def test_clocked_in_and_complete_are_409_idle_in_progress_moves(self, client, db_session):
         admin = make_user(db_session)
         laser = make_work_center(db_session, name="Ermaksan Fiber Laser")
         brake = make_work_center(db_session, name="Press Brake 2", wc_type="press_brake")
+        other_laser = make_work_center(db_session, name="Trumpf Laser")
         op = self._make_op(client, db_session, admin, laser)
 
         op.status = OperationStatus.IN_PROGRESS
+        entry = TimeEntry(
+            user_id=admin.id,
+            work_order_id=op.work_order_id,
+            operation_id=op.id,
+            work_center_id=laser.id,
+            entry_type=TimeEntryType.RUN,
+            clock_in=datetime.utcnow() - timedelta(minutes=30),
+            clock_out=None,
+            company_id=COMPANY_A,
+        )
+        db_session.add(entry)
         db_session.commit()
         resp = self._move(client, admin, op.id, brake.id)
         assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
         assert "Clock out" in resp.json()["detail"]
+
+        # Same IN_PROGRESS step, everyone clocked out: the same rule as the PUT door lets it move.
+        entry.clock_out = datetime.utcnow()
+        db_session.commit()
+        resp = self._move(client, admin, op.id, other_laser.id)
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        db_session.refresh(op)
+        assert op.work_center_id == other_laser.id
 
         op.status = OperationStatus.COMPLETE
         db_session.commit()

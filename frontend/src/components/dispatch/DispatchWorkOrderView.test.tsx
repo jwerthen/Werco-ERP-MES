@@ -198,6 +198,7 @@ const LANE_A = (): DispatchLane =>
         work_center_code: 'WELD-2',
         run_position: 1,
         crew: [{ user_id: 61, display_name: 'Jon W.' }],
+        clocked_in: true,
       }),
       op({
         operation_id: 3103,
@@ -1068,7 +1069,7 @@ describe('DispatchWorkOrderView — operations inside a lane', () => {
     expect(toast).toHaveClass('bg-green-600');
     expect(toast).toHaveAttribute('role', 'status');
 
-    // Running work is pinned to its machine.
+    // Work someone is clocked in to is pinned to its machine (the server's rule).
     expect(screen.getByLabelText('Move Op 25 Tack weld to another machine')).toBeDisabled();
   });
 

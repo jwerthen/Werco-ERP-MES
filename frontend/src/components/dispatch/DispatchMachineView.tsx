@@ -196,8 +196,10 @@ export function jobLabel(row: DispatchBoardRow): string {
 /**
  * What is actually true of a running job (a tooltip must not claim more than is
  * enforced):
- *  - the SERVER refuses to move an in-progress operation to another work center
- *    (409 "Clock out before moving the operation to another work center");
+ *  - the SERVER refuses to move an operation to another work center only while
+ *    someone is CLOCKED IN to it (`row.clocked_in`; 409 "Clock out before moving
+ *    the operation to another work center") — a partly run in_progress job nobody
+ *    is clocked into moves freely;
  *  - the server does NOT refuse to re-rank it — the run-order rewrite accepts a
  *    running operation, and a neighbour's Move up/down really does change a
  *    running job's displayed position;
@@ -208,7 +210,7 @@ export const RUNNING_PIN_REASON =
   "This job is running, so the board won't pick it up. Its position still shifts as the jobs around it are reordered.";
 
 export const RUNNING_MOVE_REASON =
-  'This job is running. The server refuses to move an in-progress operation — clock out first.';
+  'Someone is clocked in to this job. It can move to another machine once everyone clocks out.';
 
 /**
  * Why a card on a deactivated machine can't be re-ranked. Ordering work on a
@@ -1574,7 +1576,10 @@ function DispatchCard({
           : undefined;
   // The select's own gate: a deactivated COLUMN does not block it (that select
   // is the one live control on such a column), so it must not inherit `pinned`.
-  const moveReason = running ? RUNNING_MOVE_REASON : !canEdit ? ROLE_PIN_REASON : busy ? SAVING_REASON : undefined;
+  // The machine move follows the server's rule — refused only while someone is clocked
+  // in — NOT the card's in_progress status: a partly run job nobody is on can move.
+  const clockedIn = row.clocked_in === true;
+  const moveReason = clockedIn ? RUNNING_MOVE_REASON : !canEdit ? ROLE_PIN_REASON : busy ? SAVING_REASON : undefined;
   const pastDue = row.due_date ? isDateBeforeTodayInCentral(row.due_date) : false;
   const dueToday = row.due_date ? isDateTodayInCentral(row.due_date) : false;
   // Move targets are ACTIVE machines only — the server 404s a move to a
@@ -1817,13 +1822,13 @@ function DispatchCard({
             moveReason ||
             (columnDeactivated ? 'Move this job to an active machine' : 'Move this job to another machine')
           }
-          // Structural reasons (running job, no permission, nowhere to move it)
+          // Structural reasons (someone clocked in, no permission, nowhere to move it)
           // really are `disabled`; the in-flight gate is `aria-disabled` + a
           // no-op, so a keyboard user holding this control isn't blurred to
           // <body> the instant their own move starts -- same rule as the Move
           // buttons. Deliberately NOT `pinned`: a deactivated column pins the
           // card but this select is the way OUT, so it stays live there.
-          disabled={running || !canEdit || otherMachines.length === 0}
+          disabled={clockedIn || !canEdit || otherMachines.length === 0}
           aria-disabled={busy || undefined}
           value=""
           onChange={e => {
@@ -1845,7 +1850,7 @@ function DispatchCard({
 
       {(running || moving) && (
         <p className="mt-1 text-[10px] uppercase tracking-wider text-slate-500">
-          {moving ? 'Moving…' : 'Held in place while running'}
+          {moving ? 'Moving…' : clockedIn ? 'Clocked in — held on this machine' : 'Held in place while running'}
         </p>
       )}
     </div>

@@ -115,7 +115,7 @@ class TestAllOrNothing:
         "status, open_entry, expected",
         [
             (COMPLETE, False, MSG_COMPLETED_CANNOT_MOVE),
-            (IN_PROGRESS, False, MSG_CLOCK_OUT_BEFORE_MOVE),
+            (IN_PROGRESS, True, MSG_CLOCK_OUT_BEFORE_MOVE),
             (READY, True, MSG_CLOCK_OUT_BEFORE_MOVE),
             (SKIPPED, False, MSG_OPERATION_SKIPPED),
         ],
@@ -136,6 +136,17 @@ class TestAllOrNothing:
         assert _placement(db_session, ops) == before
         assert all(wc == fit_up_1.id for wc, _ in before)
         assert all(op_audit_rows(db_session, op.id) == [] for op in ops)
+
+    def test_partly_run_step_nobody_clocked_in_moves(self, client, db_session, supervisor, weld_unit):
+        """Owner decision 2026-12-14: IN_PROGRESS alone is not a refusal -- only an open entry."""
+        wo, ops, fit_up_1, fit_up_2 = weld_unit
+        set_op(db_session, ops[0], status=IN_PROGRESS)
+        entry = add_entry(db_session, supervisor, ops[0], produced=1, open_entry=False)
+        resp = client.post(move_url(wo), headers=user_headers(supervisor), json=_body(db_session, ops, fit_up_2))
+        assert resp.status_code == 200, resp.text
+        assert fresh(db_session, WorkOrderOperation, ops[0].id).work_center_id == fit_up_2.id
+        # The run already made stays on the machine it ran on.
+        assert fresh(db_session, type(entry), entry.id).work_center_id == fit_up_1.id
 
     def test_stale_version_moves_nothing(self, client, db_session, supervisor, weld_unit):
         wo, ops, _, fit_up_2 = weld_unit

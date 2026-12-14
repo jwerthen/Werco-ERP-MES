@@ -67,7 +67,7 @@ completion path's work-order writes).
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import AbstractSet, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -79,6 +79,7 @@ from app.db.locks import acquire_generator_lock
 from app.models.laser_nest import LaserNest
 from app.models.operational_event import OperationalEvent
 from app.models.part import Part
+from app.models.time_entry import TimeEntry
 from app.models.user import User
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
@@ -790,6 +791,7 @@ def dispatch_queue_row(
     *,
     ties: Optional[Sequence[MaterialTieView]] = None,
     plan_position_by_work_order: Optional[Mapping[int, int]] = None,
+    clocked_in: bool = False,
 ) -> DispatchQueueRow:
     """Project one queued operation onto the board/kiosk row shape.
 
@@ -807,6 +809,9 @@ def dispatch_queue_row(
     same reason. The row's ``dispatch_position`` is the work order's plan position
     only when this row's EFFECTIVE rank is set -- a held work order's row sorts in
     the unplanned tail and must not carry a plan number it is not sorted by.
+
+    ``clocked_in`` is whether anyone holds an open time entry on the operation
+    (:func:`operation_ids_with_open_time_entries`), passed IN for the same reason.
 
     THIS FUNCTION MUST STAY DB-FREE. It runs once per card across the whole
     shop's queue and is asserted to issue ZERO SELECTs
@@ -848,7 +853,34 @@ def dispatch_queue_row(
         dispatch_position=dispatch_position,
         sequence=operation.sequence,
         work_order_status=(work_order_status.value if hasattr(work_order_status, "value") else work_order_status),
+        clocked_in=clocked_in,
     )
+
+
+def operation_ids_with_open_time_entries(
+    db: Session, company_id: int, operation_ids: Optional[Iterable[int]] = None
+) -> Set[int]:
+    """The operations someone is clocked into right now (ANY open time entry) -- ONE query.
+
+    This is the machine-move rule (:mod:`app.services.operation_work_center_move`): an
+    operation may change work center only while this set does not contain it. Its status
+    plays no part -- a partly run nest that everyone clocked out of stays IN_PROGRESS and
+    must still be movable. Every entry type counts (not just labor), exactly as the move
+    refusal does, so the board never offers a move the server would refuse.
+
+    ``operation_ids=None`` reads company-wide (bounded by headcount, not plan size).
+    """
+    query = db.query(TimeEntry.operation_id).filter(
+        TimeEntry.company_id == company_id,
+        TimeEntry.clock_out.is_(None),
+        TimeEntry.operation_id.is_not(None),
+    )
+    if operation_ids is not None:
+        ids = list({int(i) for i in operation_ids})
+        if not ids:
+            return set()
+        query = query.filter(TimeEntry.operation_id.in_(ids))
+    return {row[0] for row in query.distinct().all()}
 
 
 def board_column(
@@ -857,6 +889,7 @@ def board_column(
     *,
     tie_info: Optional[Dict[int, List[MaterialTieView]]] = None,
     plan_position_by_work_order: Optional[Mapping[int, int]] = None,
+    clocked_in_operation_ids: Optional[AbstractSet[int]] = None,
 ) -> DispatchBoardColumn:
     """One board column: a work center plus its (already-ordered) queue rows.
 
@@ -874,8 +907,14 @@ def board_column(
     ``plan_position_by_work_order`` (:func:`plan_positions_for`) feeds each row's
     ``dispatch_position`` -- the work-order bands the board draws. The same rule
     applies: every caller whose column a client renders passes it.
+
+    ``clocked_in_operation_ids`` (:func:`operation_ids_with_open_time_entries`) feeds
+    each row's ``clocked_in`` -- whether the card may be moved to another machine.
+    Same rule again: omitting it reads as "nobody is clocked in", and the server's
+    409 is then the only thing stopping a move.
     """
     ordered = list(operations)
+    clocked = clocked_in_operation_ids or set()
     positions = display_positions(ordered)
     ties = tie_info or {}
     queue = [
@@ -884,6 +923,7 @@ def board_column(
             positions.get(op.id),
             ties=ties.get(op.id),
             plan_position_by_work_order=plan_position_by_work_order,
+            clocked_in=op.id in clocked,
         )
         for op in ordered
     ]
@@ -1001,6 +1041,7 @@ def build_dispatch_board(db: Session, company_id: int) -> Tuple[List[DispatchBoa
     )
     by_work_center: Dict[int, List[WorkOrderOperation]] = {wc.id: [] for wc in work_centers}
     tie_info: Dict[int, List[MaterialTieView]] = {}
+    clocked_in_operation_ids: Set[int] = set()
     if work_centers:
         operations = queued_operations(
             db,
@@ -1021,6 +1062,8 @@ def build_dispatch_board(db: Session, company_id: int) -> Tuple[List[DispatchBoa
         # Plan positions for the work-order bands: ONE query for the whole board,
         # and none at all when nothing on it is planned.
         plan_position_by_work_order = plan_positions_for(db, company_id, operations)
+        # Who is clocked in where: ONE query for the whole board (the move rule).
+        clocked_in_operation_ids = operation_ids_with_open_time_entries(db, company_id, [op.id for op in operations])
     else:
         plan_position_by_work_order = {}
     columns = [
@@ -1029,6 +1072,7 @@ def build_dispatch_board(db: Session, company_id: int) -> Tuple[List[DispatchBoa
             by_work_center[wc.id],
             tie_info=tie_info,
             plan_position_by_work_order=plan_position_by_work_order,
+            clocked_in_operation_ids=clocked_in_operation_ids,
         )
         for wc in work_centers
     ]

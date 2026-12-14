@@ -2528,6 +2528,13 @@ export interface DispatchBoardRow {
   sequence?: number | null;
   /** Dispatch v2: the parent work order's status (`released`, `on_hold`, ...). */
   work_order_status?: WorkOrderStatus | null;
+  /**
+   * Someone holds an open time entry on this operation right now — the ONE machine-move
+   * rule: the server refuses a move while this is true and allows it otherwise, so a
+   * partly run (in_progress) operation nobody is clocked into can move. Optional for old
+   * payloads/fixtures; absent reads as `false` (the server's 409 still backs it).
+   */
+  clocked_in?: boolean;
 }
 
 /** One work center column on the Dispatch Board. */
@@ -2645,6 +2652,11 @@ export interface DispatchLaneOp {
   on_hold: boolean;
   /** Who is clocked in right now (open setup/run/rework/inspection entries). `[]` when nobody. */
   crew: DispatchCrewMember[];
+  /**
+   * Anyone holds an open time entry (ANY type, unlike `crew`): the machine-move rule. True =
+   * the server refuses a move until they clock out. Optional for old payloads/fixtures.
+   */
+  clocked_in?: boolean;
   quantity_complete: number;
   /** The operation's piece target (component quantity for a BOM item, else the WO quantity). */
   quantity_target: number;

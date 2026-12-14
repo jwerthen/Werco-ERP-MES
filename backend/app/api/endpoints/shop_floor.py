@@ -3692,11 +3692,15 @@ def set_work_center_run_order(
         # positions are required for the same reason (the work-order bands).
         tie_info = dispatch_service.material_tie_info(db, company_id, refreshed)
         plan_position_by_work_order = dispatch_service.plan_positions_for(db, company_id, refreshed)
+        clocked_in_operation_ids = dispatch_service.operation_ids_with_open_time_entries(
+            db, company_id, [op.id for op in refreshed]
+        )
         column = dispatch_service.board_column(
             work_center,
             refreshed,
             tie_info=tie_info,
             plan_position_by_work_order=plan_position_by_work_order,
+            clocked_in_operation_ids=clocked_in_operation_ids,
         )
         db.commit()
     except StaleDataError:

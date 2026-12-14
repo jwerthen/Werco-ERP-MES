@@ -128,13 +128,15 @@ beforeEach(() => {
 });
 
 describe('Move steps to work center', () => {
-  it('ticks every movable step and leaves finished and running steps unticked and locked', async () => {
+  it('ticks every not-started step, offers a running step unticked, and locks finished ones', async () => {
     renderEditor();
     const dialog = await openDialog();
     const box = (name: RegExp) => within(dialog).getByRole('checkbox', { name });
     expect(box(/Skid Fit/)).not.toBeChecked();
     expect(box(/Skid Fit/)).toBeDisabled();
-    expect(box(/Grind/)).toBeDisabled();
+    // Partly run: movable (the server refuses only while someone is clocked in) but not pre-ticked.
+    expect(box(/Grind/)).not.toBeChecked();
+    expect(box(/Grind/)).toBeEnabled();
     expect(box(/Fit Up/)).toBeChecked();
     expect(box(/Weld Out/)).toBeChecked();
     expect(within(dialog).getByRole('button', { name: 'Move 2 steps' })).toBeDisabled();
