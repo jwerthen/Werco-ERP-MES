@@ -12,7 +12,7 @@ import { WorkOrderSummary, WorkOrderStatus, WorkOrderBulkReleaseResponse } from 
 import { useWebSocket } from '../hooks/useWebSocket';
 import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
-import { hasPermission, userCanReleaseWorkOrders } from '../utils/permissions';
+import { hasPermission, userCanChangeWorkOrderPart, userCanReleaseWorkOrders } from '../utils/permissions';
 import {
   formatCentralDate,
   formatCentralDateTime,
@@ -29,6 +29,7 @@ import {
   ExclamationTriangleIcon,
   TrashIcon,
   CheckCircleIcon,
+  ArrowsRightLeftIcon,
   ArrowUpTrayIcon,
   DocumentDuplicateIcon,
   PencilSquareIcon,
@@ -59,6 +60,8 @@ import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import LaserNestImportWizard from '../components/laser/LazyLaserNestImportWizard';
 import { ResponsiveViews } from '../components/ui/ResponsiveViews';
 import DuplicateWorkOrderModal from '../components/workorders/DuplicateWorkOrderModal';
+import BulkChangePartModal from '../components/workorders/BulkChangePartModal';
+import { BULK_CHANGE_PART_MAX } from '../components/workorders/changePart';
 import SaveAsTemplateModal from '../components/workorders/SaveAsTemplateModal';
 import { createdWorkOrders } from '../components/workorders/UseTemplateModal';
 import WorkOrderTemplatesPanel from '../components/workorders/WorkOrderTemplatesPanel';
@@ -80,6 +83,10 @@ const CURRENT_WORK_ORDER_STATUSES = ['released', 'in_progress', 'on_hold'];
 // Bulk release: only a DRAFT can be released (the server refuses anything else), so
 // only a draft row gets a checkbox, joins a select-all, or is sent.
 const isDraftWorkOrder = (wo: WorkOrderSummary) => wo.status === 'draft';
+// Bulk change part: the server accepts DRAFT and RELEASED only (every other rule —
+// recorded work, ties, stock movements — is the dialog's dry run), so for a role
+// that may change parts those rows are selectable too.
+const isChangePartCandidate = (wo: WorkOrderSummary) => wo.status === 'draft' || wo.status === 'released';
 // `POST /work-orders/bulk-release` takes 1-50 ids — one desktop page of this list.
 const BULK_RELEASE_MAX = 50;
 // How many work order numbers the confirm dialog names before summarizing the rest.
@@ -674,6 +681,9 @@ export default function WorkOrders() {
   // Release button reads it too), so the row Release button, the bulk selection and
   // a refused call all agree.
   const canReleaseWorkOrders = userCanReleaseWorkOrders(user);
+  // Change part — single and bulk — is require_role([ADMIN, MANAGER]) on the backend:
+  // narrower than release, so a supervisor keeps the drafts-only release selection.
+  const canChangePart = userCanChangeWorkOrderPart(user);
   const [nestWizardOpen, setNestWizardOpen] = useState(false);
   const [operationsTarget, setOperationsTarget] = useState<WorkOrderSummary | null>(null);
   const [browseSort, setBrowseSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>({ key: 'priority', dir: 'asc' });
@@ -1030,29 +1040,49 @@ export default function WorkOrders() {
   }));
   const selectedIds = bulkSelection.scope === selectionScope ? bulkSelection.ids : EMPTY_ID_SET;
 
-  // Drop keys that are no longer a loaded DRAFT after every reload (released by
-  // someone else, deleted, filtered out), so a later return to draft cannot bring a
-  // stale tick back.
+  // Which rows can be ticked: a draft for a releasing role, and a draft or released
+  // job for a role that may change parts.
+  const isSelectableRow = useCallback(
+    (wo: WorkOrderSummary) =>
+      (canReleaseWorkOrders && isDraftWorkOrder(wo)) || (canChangePart && isChangePartCandidate(wo)),
+    [canReleaseWorkOrders, canChangePart]
+  );
+
+  // Drop keys that are no longer a loaded, selectable row after every reload (a draft
+  // for a releasing role, a draft or released job for a change-part role; one that
+  // moved on, was deleted or filtered out drops), so a later return to a selectable
+  // status cannot bring a stale tick back.
   useEffect(() => {
     setBulkSelection((prev) => {
       if (prev.ids.size === 0) return prev;
-      const drafts = new Set(workOrders.filter(isDraftWorkOrder).map((wo) => wo.id));
-      const kept = new Set(Array.from(prev.ids).filter((id) => drafts.has(id)));
+      const selectable = new Set(workOrders.filter(isSelectableRow).map((wo) => wo.id));
+      const kept = new Set(Array.from(prev.ids).filter((id) => selectable.has(id)));
       return kept.size === prev.ids.size ? prev : { ...prev, ids: kept };
     });
-  }, [workOrders]);
+  }, [workOrders, isSelectableRow]);
 
   // Only DRAFT rows ever count, are shown as ticked, or are sent — whatever the
   // stored set holds between a reload and the prune above.
+  const selectedWorkOrders = useMemo(
+    () => workOrders.filter((wo) => isSelectableRow(wo) && selectedIds.has(wo.id)),
+    [workOrders, selectedIds, isSelectableRow]
+  );
+  // Release sends only the DRAFTS among the selection.
   const selectedDraftWorkOrders = useMemo(
-    () => workOrders.filter((wo) => isDraftWorkOrder(wo) && selectedIds.has(wo.id)),
-    [workOrders, selectedIds]
+    () => (canReleaseWorkOrders ? selectedWorkOrders.filter(isDraftWorkOrder) : []),
+    [selectedWorkOrders, canReleaseWorkOrders]
   );
-  const selectedDraftIdSet = useMemo(
-    () => new Set<string | number>(selectedDraftWorkOrders.map((wo) => wo.id)),
-    [selectedDraftWorkOrders]
+  const selectedChangePartWorkOrders = useMemo(
+    () => (canChangePart ? selectedWorkOrders.filter(isChangePartCandidate) : []),
+    [selectedWorkOrders, canChangePart]
   );
-  const bulkSelectionEnabled = canReleaseWorkOrders && activeTab === 'orders';
+  const selectedIdSet = useMemo(
+    () => new Set<string | number>(selectedWorkOrders.map((wo) => wo.id)),
+    [selectedWorkOrders]
+  );
+  const bulkSelectionEnabled = (canReleaseWorkOrders || canChangePart) && activeTab === 'orders';
+  // What select-all covers, named in its label.
+  const selectAllNoun = canChangePart ? 'draft and released work orders' : 'draft work orders';
 
   // DataTable copies the set it was handed and adds/removes only its OWN rows, so
   // every group table can share this one selection.
@@ -1069,6 +1099,29 @@ export default function WorkOrders() {
   const clearBulkSelection = useCallback(() => {
     setBulkSelection({ scope: selectionScope, ids: new Set() });
   }, [selectionScope]);
+  const deselectWorkOrders = useCallback(
+    (ids: number[]) => {
+      const drop = new Set(ids);
+      setBulkSelection((prev) => {
+        const base = prev.scope === selectionScope ? prev.ids : EMPTY_ID_SET;
+        return { scope: selectionScope, ids: new Set(Array.from(base).filter((id) => !drop.has(id))) };
+      });
+    },
+    [selectionScope]
+  );
+
+  // --- Bulk change part -------------------------------------------------------
+  // The dialog owns the dry run / commit; the page owns the selection. A selection
+  // drained while the dialog is open (deselect blocked, a reload pruning jobs that
+  // moved on) closes it rather than offering "Change 0".
+  const [bulkChangePartOpen, setBulkChangePartOpen] = useState(false);
+  useEffect(() => {
+    if (bulkChangePartOpen && selectedChangePartWorkOrders.length === 0) setBulkChangePartOpen(false);
+  }, [bulkChangePartOpen, selectedChangePartWorkOrders.length]);
+  const handleBulkChangePartDone = useCallback(() => {
+    clearBulkSelection();
+    void loadWorkOrders();
+  }, [clearBulkSelection, loadWorkOrders]);
 
   const [bulkReleaseOpen, setBulkReleaseOpen] = useState(false);
   const [bulkReleasePending, setBulkReleasePending] = useState(false);
@@ -1174,10 +1227,10 @@ export default function WorkOrders() {
 
   /** Selection props for one desktop DataTable, or none when bulk release is off for it. */
   const bulkSelectionPropsFor = (rows: WorkOrderSummary[], selectAllLabel: string) =>
-    bulkSelectionEnabled && rows.some(isDraftWorkOrder)
+    bulkSelectionEnabled && rows.some(isSelectableRow)
       ? {
-          selection: { selectedKeys: selectedDraftIdSet, onChange: handleBulkSelectionChange },
-          isRowSelectable: isDraftWorkOrder,
+          selection: { selectedKeys: selectedIdSet, onChange: handleBulkSelectionChange },
+          isRowSelectable: isSelectableRow,
           rowSelectionLabel: (wo: WorkOrderSummary) => `Select ${wo.work_order_number}`,
           selectAllLabel,
         }
@@ -2141,42 +2194,61 @@ export default function WorkOrders() {
           success toast was shown". */}
       {bulkSelectionEnabled && (
         <p className="sr-only" aria-live="polite" aria-atomic="true">
-          {selectedDraftWorkOrders.length > 0
-            ? `${selectedDraftWorkOrders.length} draft work order${selectedDraftWorkOrders.length === 1 ? '' : 's'} selected for release`
-            : ''}
+          {selectedWorkOrders.length === 0
+            ? ''
+            : canChangePart
+              ? `${selectedWorkOrders.length} work order${selectedWorkOrders.length === 1 ? '' : 's'} selected`
+              : `${selectedDraftWorkOrders.length} draft work order${selectedDraftWorkOrders.length === 1 ? '' : 's'} selected for release`}
         </p>
       )}
-      {bulkSelectionEnabled && selectedDraftWorkOrders.length > 0 && (
+      {bulkSelectionEnabled && selectedWorkOrders.length > 0 && (
         <div
           className="hidden lg:flex flex-wrap items-center gap-x-3 gap-y-2 rounded-sm border border-fd-line bg-fd-panel px-3 py-2"
           role="group"
-          aria-label="Bulk release"
+          aria-label={canChangePart ? 'Bulk actions' : 'Bulk release'}
           data-testid="bulk-release-bar"
         >
           <span className="text-xs font-mono uppercase tracking-wider text-slate-200 tabular-nums whitespace-nowrap">
-            {selectedDraftWorkOrders.length} selected
+            {selectedWorkOrders.length} selected
           </span>
           <span className="text-xs text-fd-mute">
-            Drafts only · select all covers the work orders loaded on this page
+            {canChangePart ? 'Release sends drafts only' : 'Drafts only'} · select all covers the work orders loaded
+            on this page
           </span>
           <div className="ml-auto flex items-center gap-2">
             {selectedDraftWorkOrders.length > BULK_RELEASE_MAX && (
               <span className="text-xs text-fd-amber">Release at most {BULK_RELEASE_MAX} at a time</span>
             )}
+            {canChangePart && selectedChangePartWorkOrders.length > BULK_CHANGE_PART_MAX && (
+              <span className="text-xs text-fd-amber">Change at most {BULK_CHANGE_PART_MAX} at a time</span>
+            )}
             <Button size="sm" variant="ghost" onClick={clearBulkSelection} disabled={bulkReleasePending}>
               Clear selection
             </Button>
-            <LoadingButton
-              size="sm"
-              variant="primary"
-              loading={bulkReleasePending}
-              loadingText="Releasing…"
-              disabled={selectedDraftWorkOrders.length > BULK_RELEASE_MAX}
-              onClick={() => setBulkReleaseOpen(true)}
-            >
-              <CheckCircleIcon className="h-4 w-4 mr-1.5" aria-hidden="true" />
-              Release {selectedDraftWorkOrders.length}
-            </LoadingButton>
+            {canChangePart && selectedChangePartWorkOrders.length > 0 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={bulkReleasePending || selectedChangePartWorkOrders.length > BULK_CHANGE_PART_MAX}
+                onClick={() => setBulkChangePartOpen(true)}
+              >
+                <ArrowsRightLeftIcon className="h-4 w-4 mr-1.5" aria-hidden="true" />
+                Change part
+              </Button>
+            )}
+            {selectedDraftWorkOrders.length > 0 && (
+              <LoadingButton
+                size="sm"
+                variant="primary"
+                loading={bulkReleasePending}
+                loadingText="Releasing…"
+                disabled={selectedDraftWorkOrders.length > BULK_RELEASE_MAX}
+                onClick={() => setBulkReleaseOpen(true)}
+              >
+                <CheckCircleIcon className="h-4 w-4 mr-1.5" aria-hidden="true" />
+                Release {selectedDraftWorkOrders.length}
+              </LoadingButton>
+            )}
           </div>
         </div>
       )}
@@ -2229,7 +2301,7 @@ export default function WorkOrders() {
                   // select-all in another.
                   {...bulkSelectionPropsFor(
                     orders,
-                    `Select all draft work orders in ${groupBy === 'status' ? formatStatusLabel(groupName) : groupName}`
+                    `Select all ${selectAllNoun} in ${groupBy === 'status' ? formatStatusLabel(groupName) : groupName}`
                   )}
                   className="border-0"
                   csvExport={{ filename: `work-orders-${groupCsvSlug(groupName)}`, label: 'Export loaded rows' }}
@@ -2276,7 +2348,7 @@ export default function WorkOrders() {
                   onRowClick={setOperationsTarget}
                   // Select-all covers the drafts on THIS loaded page only (the list
                   // is server-paginated) — the label and the bulk bar both say so.
-                  {...bulkSelectionPropsFor(filteredWorkOrders, 'Select all draft work orders on this page')}
+                  {...bulkSelectionPropsFor(filteredWorkOrders, `Select all ${selectAllNoun} on this page`)}
                   defaultSort={{ key: 'priority', dir: 'asc' }}
                   serverPagination={{ page: browse.page, pageSize: 50, hasNext: browse.has_next, onPageChange: browse.setPage, loading: browse.refreshing }}
                   csvExport={{ filename: 'work-orders' }}
@@ -2408,6 +2480,16 @@ export default function WorkOrders() {
           if (!bulkReleasePending) setBulkReleaseOpen(false);
         }}
       />
+
+      {canChangePart && (
+        <BulkChangePartModal
+          open={bulkChangePartOpen}
+          workOrders={selectedChangePartWorkOrders}
+          onClose={() => setBulkChangePartOpen(false)}
+          onDeselect={deselectWorkOrders}
+          onChanged={handleBulkChangePartDone}
+        />
+      )}
 
       {/* Delete work order confirm (soft delete; optimistic removal fires on confirm) */}
       <ConfirmDialog

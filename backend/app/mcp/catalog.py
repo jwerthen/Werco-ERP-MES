@@ -220,6 +220,20 @@ ROUTING_CHANGE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# And changing the part a work order builds (one job, or up to 500 in one all-or-nothing batch with
+# a dry-run preview): it re-points the job at another part and BOM, optionally replaces its steps
+# with the new part's routing, and stores the person's typed reason as REQUIRED audit evidence. Like
+# a routing change it is a person's judgment: the routes refuse every API token
+# (``app.core.credentials.API_TOKEN_WORK_ORDER_PART_CHANGE``, the dry run included), and a person's own JWT
+# would still reach them through a tool call with a reason the agent wrote itself, so neither is a
+# tool. Named on their own so the credential tests walk exactly these routes.
+PART_CHANGE_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/work-orders/{work_order_id}/change-part"),
+        ("POST", "/api/v1/work-orders/bulk-change-part"),
+    }
+)
+
 # And replacing a laser nest (migration 138), on a work order or inside a template: a new nest
 # PDF published as the next revision of a shared drawing, a program change for the runs still to
 # cut, and a typed reason that is REQUIRED audit evidence -- a person's judgment. The routes refuse
@@ -404,6 +418,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | LABOR_AI_OPERATIONS
     | CLOCK_PROMPT_OPERATIONS
     | ROUTING_CHANGE_OPERATIONS
+    | PART_CHANGE_OPERATIONS
     | LASER_NEST_REPLACE_OPERATIONS
     | PART_CHANGE_JUDGMENT_OPERATIONS
     | PART_CHANGE_IMPORT_OPERATIONS

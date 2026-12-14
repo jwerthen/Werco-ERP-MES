@@ -1139,6 +1139,109 @@ export interface WorkOrderBulkReleaseResponse {
   error_count: number;
 }
 
+// ----------------------------------------------------------------------------
+// Changing a work order's part (`POST /work-orders/{id}/change-part` and
+// `POST /work-orders/bulk-change-part`, Admin/Manager only, every API token 403).
+// ----------------------------------------------------------------------------
+
+/**
+ * A warning the change does NOT block on. `customer_differs` is listed because
+ * the contract names it, but the server may never send it (it is emitted only
+ * if a part carries a customer association) — render `message`, never branch on
+ * an exhaustive set of codes.
+ */
+export type WorkOrderChangePartWarningCode =
+  | 'uom_differs'
+  | 'customer_differs'
+  | 'no_active_bom'
+  | 'operations_from_previous_part';
+
+export interface WorkOrderChangePartWarning {
+  code: WorkOrderChangePartWarningCode;
+  message: string;
+}
+
+/** `POST /work-orders/{id}/change-part` request. `reason` is required (1–500 chars after trim). */
+export interface WorkOrderChangePartRequest {
+  /** The work order's optimistic-lock version; a stale one is a 409. */
+  version: number;
+  new_part_id: number;
+  reason: string;
+  /** Replace the operations with the new part's released routing. Default false: operations are kept. */
+  rebuild_operations: boolean;
+}
+
+/** `POST /work-orders/{id}/change-part` 200 response. */
+export interface WorkOrderChangePartResponse {
+  work_order: WorkOrder;
+  old_part_id: number;
+  old_part_number: string;
+  new_part_id: number;
+  new_part_number: string;
+  old_bom_id: number | null;
+  new_bom_id: number | null;
+  operations_rebuilt: boolean;
+  warnings: WorkOrderChangePartWarning[];
+}
+
+/**
+ * 409 `detail` when the work order itself is ineligible (single route). Every
+ * other refusal (stale version, target part refused, no released routing to
+ * rebuild from) is a plain string `detail`.
+ */
+export interface WorkOrderChangePartBlockedDetail {
+  message: string;
+  blockers: string[];
+}
+
+/** `POST /work-orders/bulk-change-part` request: 1–500 ids, deduped server-side in request order. */
+export interface WorkOrderBulkChangePartRequest {
+  work_order_ids: number[];
+  new_part_id: number;
+  reason: string;
+  rebuild_operations: boolean;
+  /** `true` writes nothing and always answers 200 with per-work-order eligibility. */
+  dry_run: boolean;
+}
+
+/** One work order's eligibility (and, on a committed run, outcome) inside a bulk part change. */
+export interface WorkOrderBulkChangePartResult {
+  work_order_id: number;
+  /** Null when the id resolved to nothing in the active company. */
+  work_order_number: string | null;
+  old_part_id: number | null;
+  old_part_number: string | null;
+  eligible: boolean;
+  /** Empty when eligible; plain-English reasons otherwise ("Work order not found" for a foreign/deleted id). */
+  blockers: string[];
+  warnings: WorkOrderChangePartWarning[];
+  /** True only on a committed (non-dry) run. */
+  changed: boolean;
+}
+
+/**
+ * `POST /work-orders/bulk-change-part` 200 response. A non-dry run is
+ * ALL-OR-NOTHING: when any work order is blocked the server answers 409 with a
+ * {@link WorkOrderBulkChangePartBlockedDetail} and changes nothing.
+ */
+export interface WorkOrderBulkChangePartResponse {
+  dry_run: boolean;
+  new_part_id: number;
+  new_part_number: string;
+  /** Target-part-only warnings (e.g. `no_active_bom`); per-old-part warnings are on each row. */
+  warnings: WorkOrderChangePartWarning[];
+  results: WorkOrderBulkChangePartResult[];
+  eligible_count: number;
+  blocked_count: number;
+  changed_count: number;
+}
+
+/** 409 `detail` of a non-dry bulk run that found blocked work orders; nothing was written. */
+export interface WorkOrderBulkChangePartBlockedDetail {
+  message: string;
+  results: WorkOrderBulkChangePartResult[];
+}
+
 /**
  * What USING a work order template would produce, computed from the plan the
  * template STORES.
