@@ -6,9 +6,12 @@ const workspaceButton = 'btn-secondary btn-sm enabled:border-slate-500 enabled:b
 export function TableWorkspaceControls<T>({
   workspace: w,
   tableOptions = true,
+  className = 'mb-3 border border-fd-line bg-surface-50 p-3',
 }: {
   workspace: TableWorkspace<T>;
   tableOptions?: boolean;
+  /** Outer chrome (margin, border, surface, padding). Defaults to the standalone panel. */
+  className?: string;
 }) {
   const [selected, setSelected] = useState('');
   const [name, setName] = useState('');
@@ -29,7 +32,7 @@ export function TableWorkspaceControls<T>({
       : key.replace(/_/g, ' ').replace(/^./, letter => letter.toUpperCase());
   };
   return (
-    <div className="mb-3 min-w-0 border border-fd-line bg-surface-50 p-3 text-sm" aria-label="Saved workspace">
+    <div className={`min-w-0 text-sm ${className}`} aria-label="Saved workspace">
       <div className="flex flex-wrap items-center gap-2">
         <select
           aria-label="Saved views"

@@ -50,14 +50,14 @@ test.describe('Parts List', () => {
   });
 
   test('displays parts in table with columns', async ({ page }) => {
-    // The parts list defaults to the table view. Assert the page heading and the
-    // actual column headers the app renders ("Part #" and "Name"), not assumed labels.
-    await expect(page.locator('h1').filter({ hasText: /^parts$/i })).toBeVisible();
+    // Assert the page heading and the actual column headers the app renders
+    // ("Part" carries number, revision and name; "Customer"), not assumed labels.
+    await expect(page.locator('h1').filter({ hasText: /^parts & assemblies$/i })).toBeVisible();
     await page.waitForSelector('table thead', { timeout: 10000 });
 
     const headers = page.locator('table thead th');
-    await expect(headers.filter({ hasText: /part\s*#/i }).first()).toBeVisible();
-    await expect(headers.filter({ hasText: /^name$/i }).first()).toBeVisible();
+    await expect(headers.filter({ hasText: /^part$/i }).first()).toBeVisible();
+    await expect(headers.filter({ hasText: /^customer$/i }).first()).toBeVisible();
 
     // A known seeded part should appear in the table body. The WERCO-002 family
     // is always present (assemblies are never collapsed under another row).
@@ -81,12 +81,15 @@ test.describe('Parts List', () => {
   });
 
   test('can filter by part type', async ({ page }) => {
-    const typeFilter = page.locator('select').filter({ hasText: /type|all/i }).first();
-    
-    if (await typeFilter.isVisible()) {
-      await typeFilter.selectOption({ index: 1 });
-      await page.waitForTimeout(500);
-    }
+    // Type is a checkbox group in the left filter rail (collapsed behind
+    // "Filters" below the lg breakpoint).
+    const rail = page.getByRole('complementary', { name: 'Part filters' });
+    const filtersToggle = page.getByRole('button', { name: /^filters$/i });
+    if (await filtersToggle.isVisible()) await filtersToggle.click();
+    const assembly = rail.getByRole('checkbox', { name: /^assembly/i });
+    await assembly.check();
+    await expect(assembly).toBeChecked();
+    await expect(page.getByRole('button', { name: 'Remove filter Type: Assembly' })).toBeVisible();
   });
 
   test('shows new part button for authorized users', async ({ page }) => {
