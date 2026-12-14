@@ -22,7 +22,7 @@ import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
 import { WorkOrderChangeFlags } from '../components/workorders/WorkOrderChangeFlags';
 import { canAttachDocumentsToWorkOrder, canPublishDocuments } from '../utils/recordWriteAccess';
-import { hasPermission, userCanReleaseWorkOrders } from '../utils/permissions';
+import { hasPermission, userCanChangeWorkOrderPart, userCanReleaseWorkOrders } from '../utils/permissions';
 import { customerPoDashboardUrl } from '../utils/customerPurchaseOrders';
 import CustomerPOAutocomplete from '../components/workorders/CustomerPOAutocomplete';
 import LaserNestManualModal from '../components/laser/LaserNestManualModal';
@@ -45,6 +45,7 @@ import {
 } from '../components/laser/NestTieSummaryNotice';
 import OperationMaterialTieModal from '../components/workorders/OperationMaterialTieModal';
 import DuplicateWorkOrderModal from '../components/workorders/DuplicateWorkOrderModal';
+import ChangeWorkOrderPartModal from '../components/workorders/ChangeWorkOrderPartModal';
 import SaveAsTemplateModal from '../components/workorders/SaveAsTemplateModal';
 import BackflushPreviewPanel from '../components/workorders/BackflushPreviewPanel';
 import OperationHoursSource from '../components/workorders/OperationHoursSource';
@@ -149,6 +150,7 @@ import {
   DocumentDuplicateIcon,
   BookmarkSquareIcon,
   InformationCircleIcon,
+  ArrowsRightLeftIcon,
 } from '@heroicons/react/24/outline';
 
 const CURRENT_WORK_ORDER_STATUSES = ['released', 'in_progress', 'on_hold'];
@@ -712,6 +714,9 @@ export default function WorkOrderDetail() {
   // about who releases; until this gate existed every role saw Release on a draft
   // and anyone below supervisor clicked straight into a 403.
   const canReleaseWorkOrder = userCanReleaseWorkOrders(user);
+  // Change part (`POST /work-orders/{id}/change-part`) is require_role([ADMIN,
+  // MANAGER]) — narrower than work_orders:edit, so a supervisor is not offered it.
+  const canChangePart = userCanChangeWorkOrderPart(user);
   // Material-tie PATCH/untie is require_role([ADMIN, MANAGER, SUPERVISOR]) on
   // the backend — the same tier work_orders:edit maps to. Reads are open to any
   // authenticated tenant user, so the panel itself is not gated.
@@ -824,6 +829,7 @@ export default function WorkOrderDetail() {
   const [holding, setHolding] = useState(false);
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [changePartOpen, setChangePartOpen] = useState(false);
   // In-flight flag for the "Sequential operations" switch. It ONLY drives the
   // pending chrome — the switch's checked state is read from the server value,
   // never from a local draft (see handleSequencingToggle).
@@ -2970,6 +2976,18 @@ export default function WorkOrderDetail() {
               Duplicate
             </Button>
           )}
+          {/* Offered only where the server could accept it: a draft or released job
+              that builds a part (not a laser nest pool). Every other eligibility rule
+              (recorded work, material ties, stock movements) is the dialog's dry run. */}
+          {canChangePart &&
+            (workOrder.status === 'draft' || workOrder.status === 'released') &&
+            workOrder.part_id != null &&
+            workOrder.work_order_type !== 'laser_cutting' && (
+              <Button variant="secondary" onClick={() => setChangePartOpen(true)} className="flex items-center">
+                <ArrowsRightLeftIcon className="h-5 w-5 mr-2" aria-hidden="true" />
+                Change part
+              </Button>
+            )}
           {canSaveAsTemplate && (
             <Button variant="secondary" onClick={() => setSaveTemplateOpen(true)} className="flex items-center">
               <BookmarkSquareIcon className="h-5 w-5 mr-2" aria-hidden="true" />
@@ -4445,6 +4463,17 @@ export default function WorkOrderDetail() {
           hasLaserNests={laserNests.length > 0}
           onClose={() => setDuplicateOpen(false)}
           onDuplicated={result => navigate(`/work-orders/${result.work_order.id}`)}
+        />
+      )}
+
+      {/* Change the part this job builds. Non-optimistic: the page re-reads the
+          work order only after the server committed the change. */}
+      {canChangePart && (
+        <ChangeWorkOrderPartModal
+          open={changePartOpen}
+          workOrder={workOrder}
+          onClose={() => setChangePartOpen(false)}
+          onChanged={() => void loadWorkOrder()}
         />
       )}
 

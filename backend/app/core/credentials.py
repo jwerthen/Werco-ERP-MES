@@ -189,6 +189,17 @@ API_TOKEN_ROUTING_CHANGE = (
     "person's judgment and needs their reason: do it signed in to the app, not with an API token."
 )
 
+# Changing the part a work order builds (``POST /work-orders/{id}/change-part`` and
+# ``POST /work-orders/bulk-change-part``) re-points the job at another part, its BOM and optionally
+# its routing, with the person's typed reason as REQUIRED audit evidence -- a person's judgment,
+# like a routing change. Every standing API token is refused, the dry-run preview included, and
+# neither route is an MCP tool (``app.mcp.catalog.PART_CHANGE_OPERATIONS``). Its own name: the part
+# change log's ``API_TOKEN_PART_CHANGE`` (below) is a different refusal with a different text.
+API_TOKEN_WORK_ORDER_PART_CHANGE = (
+    "Moving a work order onto another part is a person's judgment and needs their reason: do it signed in to "
+    "the app, not with an API token."
+)
+
 # Replacing a laser nest (on a work order or in a template's stored plan) publishes a new nest PDF
 # and a change record whose reason is a person's judgment.
 API_TOKEN_NEST_REPLACE = (

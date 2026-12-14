@@ -18,6 +18,10 @@
  *   - The grouped view shares ONE selection across its per-group tables.
  *   - No selection UI (and no row Release) for a role the endpoint would refuse.
  *
+ * The default user is a SUPERVISOR: the role that may release but not change parts, so
+ * its selection is drafts-only. Admin / manager selections also cover released rows for
+ * bulk Change part — that widening is pinned in WorkOrders.bulkChangePart.test.tsx.
+ *
  * Fixture names are fictional (public repo).
  */
 
@@ -129,7 +133,7 @@ async function openBulkDialog(count: number) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  mockUser = { id: 1, role: 'manager', is_superuser: false };
+  mockUser = { id: 1, role: 'supervisor', is_superuser: false };
   window.innerWidth = 1440;
   resetRows();
   mockedApi.browseWorkOrders.mockImplementation(async (params) => workOrderBrowseFixture(rows, params));
@@ -520,7 +524,10 @@ describe('WorkOrders bulk release — QA gaps', () => {
     renderAt();
     await waitForTable();
     expect(screen.getByRole('button', { name: 'Release WO-2001' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all draft work orders on this page' }));
+    // Both may also change parts, so select-all covers released rows too; Release
+    // still sends the drafts only.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all draft and released work orders on this page' }));
+    expect(within(bulkBar()).getByText('4 selected')).toBeInTheDocument();
     const dialog = await openBulkDialog(3);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release 3' }));
     await screen.findByText('Released 3 work orders');

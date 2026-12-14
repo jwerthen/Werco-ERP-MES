@@ -169,7 +169,8 @@ class TestMembership:
         # a time entry, set another person's clock-out, bulk approve), Labor AI's two controls
         # (its settings write and Run now: an Admin's judgment), issuing a Certificate of Conformance
         # (a person's conformance judgment) and the three routing changes on a released work order
-        # (skip, restore, resequence: a person's judgment, with their reason) and the two laser nest
+        # (skip, restore, resequence: a person's judgment, with their reason) and the two part changes
+        # (one work order or a batch: a person's judgment, with their reason) and the two laser nest
         # replacements (a new nest PDF with a person's reason) and the ten part change-log writes
         # (migration 142: a recorded change, a decision, a verification, a re-confirmation, a carry to
         # the same-as parts -- PR 10b) and the kiosk floor-suggestion
@@ -229,6 +230,9 @@ class TestMembership:
             ("POST", "/api/v1/work-orders/operations/{operation_id}/skip"),
             ("POST", "/api/v1/work-orders/operations/{operation_id}/unskip"),
             ("POST", "/api/v1/work-orders/{work_order_id}/operations/resequence"),
+            # Changing the part a work order builds (one job or a batch): a person's judgment.
+            ("POST", "/api/v1/work-orders/{work_order_id}/change-part"),
+            ("POST", "/api/v1/work-orders/bulk-change-part"),
             # Laser nest replacement (migration 138), on a work order and inside a template.
             ("POST", "/api/v1/laser-nests/{laser_nest_id}/replace"),
             ("POST", "/api/v1/work-order-templates/{template_id}/nests/{nest_key}/replace"),

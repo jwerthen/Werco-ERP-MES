@@ -449,6 +449,20 @@ export function userCanReleaseWorkOrders(
 }
 
 /**
+ * Change the part a work order builds — `POST /work-orders/{id}/change-part` and
+ * `POST /work-orders/bulk-change-part` are `require_role([ADMIN, MANAGER])`, which also
+ * waves platform admins and superusers through. Deliberately narrower than
+ * `work_orders:edit` (Supervisor is not included).
+ */
+export function userCanChangeWorkOrderPart(
+  user: { role?: UserRole; is_superuser?: boolean } | null | undefined
+): boolean {
+  if (!user) return false;
+  if (user.is_superuser === true) return true;
+  return user.role === 'admin' || user.role === 'manager' || user.role === 'platform_admin';
+}
+
+/**
  * Get all permissions for a role
  */
 export function getPermissionsForRole(role: UserRole): Permission[] {

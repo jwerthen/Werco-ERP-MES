@@ -147,6 +147,10 @@ import {
   WorkOrderResumeResponse,
   WorkOrderBulkReleaseRequest,
   WorkOrderBulkReleaseResponse,
+  WorkOrderChangePartRequest,
+  WorkOrderChangePartResponse,
+  WorkOrderBulkChangePartRequest,
+  WorkOrderBulkChangePartResponse,
   WorkOrderTemplate,
   WorkOrderTemplateCreatePayload,
   WorkOrderTemplateListResult,
@@ -2062,6 +2066,26 @@ class ApiService {
     const body: WorkOrderBulkReleaseRequest = { work_order_ids: ids };
     const response = await this.api.post<WorkOrderBulkReleaseResponse>('/work-orders/bulk-release', body);
     this.invalidateDashboardCache();
+    return response.data;
+  }
+
+  // Change the part a work order builds (Admin/Manager; every API token 403). Server-GATED
+  // — eligibility is re-checked under row locks — so callers stay NON-optimistic. A 409 for
+  // an ineligible work order carries `detail = { message, blockers }`
+  // (WorkOrderChangePartBlockedDetail); every other refusal is a plain string.
+  async changeWorkOrderPart(id: number, body: WorkOrderChangePartRequest): Promise<WorkOrderChangePartResponse> {
+    const response = await this.api.post<WorkOrderChangePartResponse>(`/work-orders/${id}/change-part`, body);
+    this.invalidateDashboardCache();
+    return response.data;
+  }
+
+  // Bulk part change. `dry_run: true` writes nothing and always answers 200 with
+  // per-work-order eligibility (the single-WO dialog previews through it too). A real
+  // run is ALL-OR-NOTHING: any blocked work order is a 409 whose
+  // `detail = { message, results }` (WorkOrderBulkChangePartBlockedDetail).
+  async bulkChangeWorkOrderPart(body: WorkOrderBulkChangePartRequest): Promise<WorkOrderBulkChangePartResponse> {
+    const response = await this.api.post<WorkOrderBulkChangePartResponse>('/work-orders/bulk-change-part', body);
+    if (!body.dry_run) this.invalidateDashboardCache();
     return response.data;
   }
 

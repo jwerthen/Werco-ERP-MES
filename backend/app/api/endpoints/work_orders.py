@@ -97,12 +97,21 @@ from app.schemas.work_order import (
     WorkOrderUpdate,
 )
 from app.schemas.work_order_due_date import WorkOrderDueDatesResponse
+from app.schemas.work_order_part_change import (
+    PartChangeWarning,
+    WorkOrderBulkChangePartRequest,
+    WorkOrderBulkChangePartResponse,
+    WorkOrderBulkChangePartResult,
+    WorkOrderChangePartRequest,
+    WorkOrderChangePartResponse,
+)
 from app.schemas.work_order_timeline import TimelineCategory, WorkOrderTimelineResponse
 from app.services import (
     dispatch_service,
     operation_work_center_move,
     process_sheet_service,
     routing_change_service,
+    work_order_part_change_service,
     work_order_process_sheet_service,
     work_order_release_service,
 )
@@ -838,9 +847,11 @@ def bom_for_work_order(
     * ``bom_id`` NULL (every pre-144 row, a job whose part had no active BOM at creation, a
       part-less laser job) -> ``_get_active_bom`` with the same arguments: the pre-144
       behavior byte-for-byte.
-    * A pin that does not resolve to a BOM of THIS company and THIS work order's part (it
-      cannot happen through any verb; ``part_id`` is never rewritten) -> fail toward the
-      pre-144 behavior, the active BOM, rather than trust it.
+    * A pin that does not resolve to a BOM of THIS company and THIS work order's part -> fail
+      toward the pre-144 behavior, the active BOM, rather than trust it. No verb leaves one:
+      the only writer of an existing work order's ``part_id`` is the change-part verb
+      (``work_order_part_change_service``), which re-pins ``bom_id`` through
+      ``pin_work_order_bom`` in the same flush.
     * The pinned BOM is returned whether or not it is still the ACTIVE one -- that is the
       point. ``include_deleted`` keeps ``_get_active_bom``'s exact semantics for a tombstoned
       pin: a soft-deleted pinned BOM resolves only for an ``include_deleted`` caller and only
@@ -873,7 +884,9 @@ def pin_work_order_bom(db: Session, work_order: WorkOrder, company_id: int) -> O
 
     Called by every door that creates a work order for a part, before its first flush so the
     INSERT carries the pin (no extra UPDATE, no ``version`` bump). Duplicates and template uses
-    carry their source's pin instead (``work_order_duplicate_service``). Returns the pin.
+    carry their source's pin instead (``work_order_duplicate_service``). The change-part verb
+    (``work_order_part_change_service.apply_part_change``) calls it again after rewriting
+    ``part_id``, so the pin always names a BOM of the part the job now builds. Returns the pin.
     """
     if work_order.part_id is None:
         work_order.bom_id = None
@@ -993,6 +1006,12 @@ def _reconcile_operation_component_quantities(
 
     changed = False
     for op in work_order.operations:
+        if op.status == OperationStatus.SKIPPED:
+            # A SKIPPED step produced nothing and states no demand (completion_inventory_service,
+            # material_tie_demand); its stored component part / quantity are the record of what it
+            # was planned for, so no later BOM (a part change, a re-pin) rewrites or re-infers them.
+            # Unskipping it puts it back under this pass on the next reconciling read.
+            continue
         component_part_id = op.component_part_id
         if not component_part_id and op.name and " - " in op.name:
             part_number_prefix = op.name.split(" - ", 1)[0].strip().upper()
@@ -5852,6 +5871,327 @@ def release_work_order(
         )
     _scope_operation_nests(work_order.operations, current_user)
     return work_order
+
+
+def _work_order_detail(db: Session, work_order_id: int, company_id: int, viewer: User) -> WorkOrder:
+    """The ``GET /work-orders/{id}`` body for a work order this request just wrote (no reconcile-on-read)."""
+    work_order = (
+        _work_order_read_query(db)
+        .filter(
+            WorkOrder.id == work_order_id,
+            WorkOrder.company_id == company_id,
+            WorkOrder.is_deleted == False,  # noqa: E712
+        )
+        .one()
+    )
+    _normalize_work_order_header(work_order)
+    _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=viewer)
+    inject_cost_figures(db, company_id=company_id, work_order=work_order)
+    work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, viewer)
+    return work_order
+
+
+def _after_part_change(
+    db: Session,
+    company_id: int,
+    outcomes: List["work_order_part_change_service.PartChangeOutcome"],
+    work_center_ids: Set[int],
+) -> None:
+    """Post-commit side effects: scheduling availability for rebuilt steps, then the broadcasts."""
+    if work_center_ids:
+        try:
+            SchedulingService(db, company_id).update_availability_rates(
+                work_center_ids=sorted(work_center_ids), horizon_days=90
+            )
+        except Exception as exc:  # the change is committed; a scheduling refresh failure is reported, not raised
+            db.rollback()
+            report_absorbed_exception(
+                logger,
+                "Part change: post-commit availability refresh failed; the change is committed",
+                exc,
+                context={"company_id": company_id},
+            )
+    for outcome in outcomes:
+        work_order_id = outcome.work_order.id
+        safe_broadcast(
+            broadcast_work_order_update,
+            work_order_id,
+            {"event": "work_order_part_changed"},
+            company_id=company_id,
+        )
+        safe_broadcast(
+            broadcast_dashboard_update,
+            {"event": "work_order_part_changed", "work_order_id": work_order_id},
+            company_id=company_id,
+        )
+
+
+def _rebuilt_work_center_ids(outcomes: Iterable["work_order_part_change_service.PartChangeOutcome"]) -> Set[int]:
+    ids: Set[int] = set()
+    for outcome in outcomes:
+        if outcome.operations_rebuilt:
+            for row in (*outcome.operations_before, *outcome.operations_after):
+                if row.get("work_center_id"):
+                    ids.add(int(row["work_center_id"]))
+    return ids
+
+
+@router.post(
+    "/bulk-change-part",
+    response_model=WorkOrderBulkChangePartResponse,
+    summary="Change the part of several work orders (all-or-nothing, with a dry run)",
+)
+def bulk_change_work_order_part(
+    payload: WorkOrderBulkChangePartRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+) -> Any:
+    """Move up to 500 work orders onto another part in one all-or-nothing transaction (Admin/Manager).
+
+    ``work_order_ids`` (1-500; duplicates ignored after the first, request order kept), ``new_part_id``,
+    ``reason`` (required, 1-500 characters after trimming), ``rebuild_operations`` (give each job the
+    new part's released routing: a draft's old steps are deleted, a released job's are skipped with
+    the reason and the new steps appended after them; default false) and ``dry_run``.
+
+    ``dry_run: true`` writes nothing and answers **200** with every work order's eligibility: its
+    ``blockers`` (empty when eligible; "Work order not found" for another company's, a deleted or an
+    absent id), ``old_part_id`` / ``old_part_number`` (the part it builds before the change, also on a
+    committed run) and ``warnings`` (``uom_differs`` / ``customer_differs`` against that job's current
+    part, ``operations_from_previous_part`` when its kept steps were planned for the old part). The
+    top-level ``warnings`` describe the new part alone (``no_active_bom``).
+
+    ``dry_run: false`` re-judges every work order under row locks and, if ANY is blocked, answers
+    **409** with ``detail = {"message": "No work orders were changed: N of M are not eligible",
+    "results": [...]}`` and changes nothing. Otherwise every work order changes and commits together
+    (one REQUIRED audit row each, carrying the batch id; **503** and nothing saved when one cannot be
+    written) and the answer is **200** with ``changed`` true on every row.
+
+    Request-level refusals, in both modes (the dry run included), before anything is changed: **404**
+    "Part not found" (another company's, deleted or absent); **409** an inactive part, a part that is
+    not manufactured or assembly, ``rebuild_operations`` with nothing to rebuild from (no ACTIVE
+    operation on a released routing of the part or a BOM component -- a rebuild never leaves a draft or
+    a released job with zero steps), or ``rebuild_operations`` when a step would use a process sheet
+    with no released revision; **403** any API token. Eligibility rules: see ``POST /work-orders/{id}/change-part``.
+    """
+    service = work_order_part_change_service
+    service.refuse_api_token(current_user)
+    new_part = service.resolve_target_part(db, company_id, payload.new_part_id)
+    if payload.rebuild_operations:
+        service.assert_rebuild_possible(db, company_id, new_part)
+    top_warnings = service.target_warnings(db, company_id, new_part)
+    ids = service.dedupe_ids(payload.work_order_ids)
+
+    # A real run locks in ascending work-order id (each: its steps, then the work order); the dry run
+    # reads without locking. Rows are reported in request order either way.
+    judged = {
+        work_order_id: service.judge_work_order(
+            db,
+            work_order_id,
+            company_id=company_id,
+            new_part=new_part,
+            rebuild_operations=payload.rebuild_operations,
+            lock=not payload.dry_run,
+        )
+        for work_order_id in sorted(ids)
+    }
+    rows = [judged[work_order_id] for work_order_id in ids]
+
+    def result_row(row: "work_order_part_change_service.EligibilityRow", *, changed: bool) -> dict:
+        work_order = row.work_order
+        return {
+            "work_order_id": row.work_order_id,
+            "work_order_number": work_order.work_order_number if work_order is not None else None,
+            # From the pre-change snapshot: after a committed run work_order.part_id is the NEW part.
+            "old_part_id": row.old_part_id,
+            "old_part_number": row.old_part.part_number if row.old_part is not None else None,
+            "eligible": row.eligible,
+            "blockers": list(row.blockers),
+            "warnings": list(row.warnings),
+            "changed": changed,
+        }
+
+    blocked = [row for row in rows if not row.eligible]
+    if payload.dry_run:
+        results = [result_row(row, changed=False) for row in rows]
+        db.rollback()
+        return WorkOrderBulkChangePartResponse(
+            dry_run=True,
+            new_part_id=new_part.id,
+            new_part_number=new_part.part_number,
+            warnings=[PartChangeWarning(**w) for w in top_warnings],
+            results=[WorkOrderBulkChangePartResult(**r) for r in results],
+            eligible_count=len(rows) - len(blocked),
+            blocked_count=len(blocked),
+            changed_count=0,
+        )
+    if blocked:
+        results = [result_row(row, changed=False) for row in rows]
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": f"No work orders were changed: {len(blocked)} of {len(rows)} are not eligible",
+                "results": results,
+            },
+        )
+
+    batch_id = str(uuid.uuid4())
+    outcomes = []
+    try:
+        with required_audit(db, service.PART_CHANGE_AUDIT_UNAVAILABLE):
+            for row in rows:
+                assert row.work_order is not None
+                outcomes.append(
+                    service.apply_part_change(
+                        db,
+                        row.work_order,
+                        new_part,
+                        company_id=company_id,
+                        rebuild_operations=payload.rebuild_operations,
+                        reason=payload.reason,
+                        user=current_user,
+                    )
+                )
+            # Every audit row after every mutation: the audit chain lock is global.
+            for index, (row, outcome) in enumerate(zip(rows, outcomes)):
+                service.audit_part_change(
+                    audit,
+                    outcome,
+                    new_part,
+                    reason=payload.reason,
+                    warnings=[*top_warnings, *row.warnings],
+                    batch={"batch_id": batch_id, "batch_size": len(rows), "batch_index": index},
+                )
+    except HTTPException:
+        # apply_part_change flushes but never rolls back: one refused job undoes the whole batch.
+        db.rollback()
+        raise
+    db.commit()
+    results = [result_row(row, changed=True) for row in rows]
+    _after_part_change(db, company_id, outcomes, _rebuilt_work_center_ids(outcomes))
+    return WorkOrderBulkChangePartResponse(
+        dry_run=False,
+        new_part_id=new_part.id,
+        new_part_number=new_part.part_number,
+        warnings=[PartChangeWarning(**w) for w in top_warnings],
+        results=[WorkOrderBulkChangePartResult(**r) for r in results],
+        eligible_count=len(rows),
+        blocked_count=0,
+        changed_count=len(rows),
+    )
+
+
+@router.post(
+    "/{work_order_id}/change-part",
+    response_model=WorkOrderChangePartResponse,
+    summary="Change the part a work order builds",
+)
+def change_work_order_part(
+    work_order_id: int,
+    payload: WorkOrderChangePartRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+) -> Any:
+    """Move one work order onto another part, keeping everything that makes it this job (Admin/Manager).
+
+    For a job built on the wrong part number: the customer, PO, unit number, notes, special
+    instructions, due date, priority and serials stay exactly as they are. ``part_id`` changes,
+    ``bom_id`` is re-pinned to the new part's active BOM (NULL when it has none) and the steps' stored
+    component quantities are re-derived from it. Steps are untouched unless ``rebuild_operations`` is
+    true, which copies the new part's released routing (process-sheet snapshots included): on a
+    draft the old steps are deleted and replaced; on a released job they are never deleted -- each is
+    SKIPPED with the ``reason`` as its skip reason, the new steps are appended after them (sequences
+    above the highest old one) and the first become READY through the normal rule. The work order's
+    ``version`` moves. One REQUIRED audit row records the old and new part and BOM, the ``reason``,
+    the steps before and after, and the counts of other records still linked to the job (**503**,
+    nothing saved, when it cannot be written). The stored cost estimate is not re-derived.
+
+    Eligible: draft or released; not a laser nest job and no laser nest child; no recorded work on any
+    step (a start, pieces or labor) and none on the job; zero completed / scrapped quantity; nothing on
+    the inventory ledger; no live material tie; not named by the part change log; no first article
+    inspection, live NCR, live shipment, certificate of conformance, customer complaint or RMA
+    replacement naming it; and, when rebuilding a draft, nothing (labor, captured step values,
+    receipts, SPC, cost entries, blockers, nests, ties or recorded shop-floor events) referring to the
+    steps being deleted, or, when rebuilding a released job, every old step not started (or already
+    skipped).
+
+    Refused: **404** "Work order not found" / "Part not found" (another company's, deleted or absent);
+    **409** stale ``version`` (the ``PUT /work-orders/{id}`` text), an inactive target part, one that is
+    not manufactured or assembly, the part the job already builds, ``rebuild_operations`` with nothing
+    to rebuild from (no ACTIVE operation on a released routing of the part or a BOM component, for a
+    draft and a released job alike) or with a step whose process sheet has no released revision (both
+    judged before anything changes), or an ineligible work order with
+    ``detail = {"message": "This work order's part cannot be changed", "blockers": [...]}``; **403**
+    any API token.
+    """
+    service = work_order_part_change_service
+    service.refuse_api_token(current_user)
+    new_part = service.resolve_target_part(db, company_id, payload.new_part_id)
+    if payload.rebuild_operations:
+        service.assert_rebuild_possible(db, company_id, new_part)
+
+    work_order = service.lock_live_work_order(db, work_order_id, company_id)
+    if work_order is None:
+        raise HTTPException(status_code=404, detail=service.WORK_ORDER_NOT_FOUND)
+    if work_order.part_id is not None and work_order.part_id == new_part.id:
+        raise HTTPException(status_code=409, detail=service.SAME_PART)
+    if payload.version != work_order.version:
+        raise HTTPException(status_code=409, detail=service.WORK_ORDER_VERSION_CONFLICT)
+    blockers = service.work_order_blockers(
+        db,
+        work_order,
+        company_id=company_id,
+        new_part_id=new_part.id,
+        rebuild_operations=payload.rebuild_operations,
+        check_same_part=False,
+    )
+    if blockers:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={"message": service.INELIGIBLE_MESSAGE, "blockers": blockers})
+
+    old_part = service.current_part(db, work_order)
+    warnings = [
+        *service.pair_warnings(old_part, new_part),
+        *service.operation_warnings(
+            db, company_id, work_order, new_part, rebuild_operations=payload.rebuild_operations
+        ),
+        *service.target_warnings(db, company_id, new_part),
+    ]
+    try:
+        with required_audit(db, service.PART_CHANGE_AUDIT_UNAVAILABLE):
+            outcome = service.apply_part_change(
+                db,
+                work_order,
+                new_part,
+                company_id=company_id,
+                rebuild_operations=payload.rebuild_operations,
+                reason=payload.reason,
+                user=current_user,
+            )
+            service.audit_part_change(audit, outcome, new_part, reason=payload.reason, warnings=warnings)
+    except HTTPException:
+        # apply_part_change flushes but never rolls back: nothing it flushed may survive a refusal.
+        db.rollback()
+        raise
+    db.commit()
+    _after_part_change(db, company_id, [outcome], _rebuilt_work_center_ids([outcome]))
+
+    detail = _work_order_detail(db, work_order_id, company_id, current_user)
+    return WorkOrderChangePartResponse(
+        work_order=WorkOrderResponse.model_validate(detail),
+        old_part_id=outcome.old_part_id,
+        old_part_number=outcome.old_part_number or str(outcome.old_part_id),
+        new_part_id=new_part.id,
+        new_part_number=new_part.part_number,
+        old_bom_id=outcome.old_bom_id,
+        new_bom_id=outcome.new_bom_id,
+        operations_rebuilt=outcome.operations_rebuilt,
+        warnings=[PartChangeWarning(**w) for w in warnings],
+    )
 
 
 @router.post("/bulk-release", response_model=WorkOrderBulkReleaseResponse)
