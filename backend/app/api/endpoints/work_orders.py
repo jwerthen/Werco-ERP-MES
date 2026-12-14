@@ -966,14 +966,34 @@ def _collect_bom_components(
     return components
 
 
+# A BOM already walked by ``_collect_bom_components`` in this request: ``(bom_id, components)``.
+# Only the bulk change-part verb passes one (``work_order_part_change_service.TargetBom``) -- it
+# moves up to 500 jobs onto the SAME part, and walking a large multi-level BOM once per job took
+# minutes. It is used only when the BOM the callee resolves for itself has that id, so which BOM
+# a job builds from is still decided by the callee's own lookup, never by the caller.
+PrecomputedBomComponents = tuple[int, List[tuple[BOMItem, Part, float]]]
+
+
+def _bom_components_for(
+    db: Session, bom: BOM, company_id: int, precomputed: Optional[PrecomputedBomComponents] = None
+) -> List[tuple[BOMItem, Part, float]]:
+    if precomputed is not None and precomputed[0] == bom.id:
+        return precomputed[1]
+    return _collect_bom_components(db, bom, company_id)
+
+
 def _bom_required_quantities_by_component(
     db: Session,
     work_order: WorkOrder,
     company_id: int,
+    *,
+    bom_components: Optional[PrecomputedBomComponents] = None,
 ) -> tuple[dict[int, float], dict[str, int], dict[int, Part]]:
     # The BOM the job was BUILT from (migration 144) -- this is the GET reconcile's input, so an
     # activated newer revision must never re-derive an in-flight job's component quantities.
-    return _bom_required_quantities_for_bom(db, bom_for_work_order(db, work_order, company_id), work_order, company_id)
+    return _bom_required_quantities_for_bom(
+        db, bom_for_work_order(db, work_order, company_id), work_order, company_id, bom_components=bom_components
+    )
 
 
 def _bom_required_quantities_for_bom(
@@ -981,16 +1001,19 @@ def _bom_required_quantities_for_bom(
     bom: Optional[BOM],
     work_order: WorkOrder,
     company_id: int,
+    *,
+    bom_components: Optional[PrecomputedBomComponents] = None,
 ) -> tuple[dict[int, float], dict[str, int], dict[int, Part]]:
     """What ``bom`` derives for ``work_order``: required quantity, number -> id and part, per component.
 
     The reconcile's input for the pinned BOM; the change-part record correction also asks it about
-    the BOM a job WOULD be pinned to, before anything changes.
+    the BOM a job WOULD be pinned to, before anything changes. ``bom_components``: a walk the caller
+    already holds, used only when it is of ``bom`` (:func:`_bom_components_for`).
     """
     if not bom:
         return {}, {}, {}
 
-    component_items = _collect_bom_components(db, bom, company_id)
+    component_items = _bom_components_for(db, bom, company_id, bom_components)
     quantity_by_part_id: dict[int, float] = {}
     part_by_id: dict[int, Part] = {}
     part_id_by_number: dict[str, int] = {}
@@ -1009,6 +1032,8 @@ def _reconcile_operation_component_quantities(
     db: Session,
     work_order: WorkOrder,
     company_id: int,
+    *,
+    bom_components: Optional[PrecomputedBomComponents] = None,
 ) -> bool:
     """Re-link each step to its BOM component and re-derive its stored component quantity.
 
@@ -1035,6 +1060,7 @@ def _reconcile_operation_component_quantities(
         db,
         work_order,
         company_id,
+        bom_components=bom_components,
     )
     if not quantity_by_part_id:
         return False
@@ -3315,6 +3341,8 @@ def _create_assembly_routing_operations(
     work_order: WorkOrder,
     wo_quantity: float,
     company_id: int = None,
+    *,
+    bom_components: Optional[PrecomputedBomComponents] = None,
 ) -> list[tuple[WorkOrderOperation, Optional[int]]]:
     """Create assembly operations from BOM component routings, then assembly routing.
 
@@ -3330,7 +3358,7 @@ def _create_assembly_routing_operations(
     bom = bom_for_work_order(db, work_order, company_id)
 
     if bom:
-        component_items = _collect_bom_components(db, bom, company_id)
+        component_items = _bom_components_for(db, bom, company_id, bom_components)
         component_ids = [component.id for _, component, _ in component_items]
 
         routings_by_part_id = {}
@@ -3441,6 +3469,8 @@ def create_routing_operations_for_work_order(
     part: Part,
     quantity: float,
     company_id: int,
+    *,
+    bom_components: Optional[PrecomputedBomComponents] = None,
 ) -> list[dict]:
     """Generate this work order's operations from the part's released routing.
 
@@ -3461,7 +3491,7 @@ def create_routing_operations_for_work_order(
     has_bom = bom_for_work_order(db, work_order, company_id) is not None
     if part.part_type == PartType.ASSEMBLY or has_bom:
         operation_sheet_pairs = _create_assembly_routing_operations(
-            db, work_order, float(quantity), company_id=company_id
+            db, work_order, float(quantity), company_id=company_id, bom_components=bom_components
         )
         return process_sheet_service.snapshot_steps_for_work_order(db, company_id, operation_sheet_pairs)
 
@@ -6028,23 +6058,24 @@ def bulk_change_work_order_part(
     new_part = service.resolve_target_part(db, company_id, payload.new_part_id)
     if payload.rebuild_operations:
         service.assert_rebuild_possible(db, company_id, new_part)
-    top_warnings = service.target_warnings(db, company_id, new_part)
     ids = service.dedupe_ids(payload.work_order_ids)
 
-    # A real run locks in ascending work-order id (each: its steps, then the work order); the dry run
-    # reads without locking. Rows are reported in request order either way.
-    judged = {
-        work_order_id: service.judge_work_order(
-            db,
-            work_order_id,
-            company_id=company_id,
-            new_part=new_part,
-            rebuild_operations=payload.rebuild_operations,
-            lock=not payload.dry_run,
-            record_correction=payload.correct_recorded_work,
-        )
-        for work_order_id in sorted(ids)
-    }
+    # A real run locks in ascending work-order id (each: its steps, then the work order), every lock
+    # before any judging; the dry run reads without locking. Rows are reported in request order either way.
+    loaded = service.load_work_orders_for_judging(db, ids, company_id=company_id, lock=not payload.dry_run)
+    # The new part's BOM is the same for every row: walk it ONCE, not once per work order -- and only
+    # after every lock is held, so it is no older than what one-at-a-time judging would have read.
+    target = service.load_target_bom(db, company_id, new_part)
+    top_warnings = service.target_warnings(db, company_id, new_part, target=target)
+    judged = service.judge_work_orders(
+        db,
+        loaded,
+        company_id=company_id,
+        new_part=new_part,
+        rebuild_operations=payload.rebuild_operations,
+        target=target,
+        record_correction=payload.correct_recorded_work,
+    )
     rows = [judged[work_order_id] for work_order_id in ids]
 
     def result_row(row: "work_order_part_change_service.EligibilityRow", *, changed: bool) -> dict:
@@ -6088,6 +6119,8 @@ def bulk_change_work_order_part(
 
     batch_id = str(uuid.uuid4())
     outcomes = []
+    # Read for the whole batch at once, every row already locked (the audit rows' unchanged-link counts).
+    linked = service.linked_record_counts_by_work_order(db, company_id, [row.work_order_id for row in rows])
     try:
         with required_audit(db, service.PART_CHANGE_AUDIT_UNAVAILABLE):
             for row in rows:
@@ -6102,6 +6135,8 @@ def bulk_change_work_order_part(
                         reason=payload.reason,
                         user=current_user,
                         record_correction=payload.correct_recorded_work,
+                        target=target,
+                        linked_records=linked.get(row.work_order_id),
                     )
                 )
             # Every audit row after every mutation: the audit chain lock is global.
@@ -6225,12 +6260,13 @@ def change_work_order_part(
         raise HTTPException(status_code=409, detail={"message": service.INELIGIBLE_MESSAGE, "blockers": blockers})
 
     old_part = service.current_part(db, work_order)
+    target = service.load_target_bom(db, company_id, new_part)
     warnings = [
         *service.pair_warnings(old_part, new_part),
         *service.operation_warnings(
-            db, company_id, work_order, new_part, rebuild_operations=payload.rebuild_operations
+            db, company_id, work_order, new_part, rebuild_operations=payload.rebuild_operations, target=target
         ),
-        *service.target_warnings(db, company_id, new_part),
+        *service.target_warnings(db, company_id, new_part, target=target),
     ]
     if payload.correct_recorded_work:
         warnings.extend(service.recorded_work_warnings(service.recorded_work_summary(db, company_id, work_order)))
@@ -6245,6 +6281,7 @@ def change_work_order_part(
                 reason=payload.reason,
                 user=current_user,
                 record_correction=payload.correct_recorded_work,
+                target=target,
             )
             service.audit_part_change(audit, outcome, new_part, reason=payload.reason, warnings=warnings)
     except HTTPException:
