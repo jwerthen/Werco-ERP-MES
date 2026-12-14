@@ -7091,8 +7091,9 @@ def move_operations_to_work_center(
     the same eligibility rule and the same move (``operation_work_center_move``), applied to every
     listed step at once, **all or nothing**. ``operations`` lists ``{id, version}`` for each step;
     every one must be on this work order (**404**) and at its current version (**409**). A listed
-    step that is COMPLETE, SKIPPED, IN_PROGRESS or has an open time entry refuses the whole move
-    **409**, naming the steps, before anything is written. ``work_center_id`` must be an active
+    step that is COMPLETE, SKIPPED or has an open time entry (someone clocked in) refuses the whole
+    move **409**, naming the steps, before anything is written; a partly run IN_PROGRESS step
+    nobody is clocked into moves. ``work_center_id`` must be an active
     work center of this company (**404**). A listed step already at that work center is left as it
     is and reported in ``unchanged_operation_ids``.
 
@@ -7139,7 +7140,10 @@ def move_operations_to_work_center(
     to_move = [op for op in ordered if op.work_center_id != new_work_center.id]
     unchanged = [op for op in ordered if op.work_center_id == new_work_center.id]
 
-    # Every refusal is decided before the first write, so a refused request changes nothing.
+    # Every refusal is decided before the first write, so a refused request changes nothing. The
+    # steps are row-locked first (ascending id, after the dispatch lock) so a concurrent clock-in
+    # cannot land between the "anyone clocked in?" read and the move.
+    operation_work_center_move.lock_operations_for_move(db, [op.id for op in to_move], company_id)
     blocked = []
     for op in to_move:
         blocker = operation_work_center_move.operation_move_blocker(db, op, company_id)
@@ -7582,8 +7586,10 @@ def update_operation(
         # other dispatch-order writer (the plan verbs, the column rewrite) BEFORE
         # any read the notice snapshot compares against.
         dispatch_service.acquire_dispatch_order_lock(db, company_id)
-        # The eligibility rule (idle, not complete) and the move itself are shared with the
-        # bulk move-work-center verb: operation_work_center_move is the one implementation.
+        # The eligibility rule (nobody clocked in, not complete / skipped) and the move itself are
+        # shared with the bulk move-work-center verb: operation_work_center_move is the one
+        # implementation. Row-locked first, so a concurrent clock-in serializes with the check.
+        operation_work_center_move.lock_operations_for_move(db, [operation.id], company_id)
         move_blocker = operation_work_center_move.operation_move_blocker(db, operation, company_id)
         if move_blocker:
             raise HTTPException(status_code=409, detail=move_blocker)

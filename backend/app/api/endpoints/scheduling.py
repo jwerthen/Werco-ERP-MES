@@ -1055,6 +1055,14 @@ def update_operation_work_center(
     if not work_center:
         raise HTTPException(status_code=404, detail="Work center not found or inactive")
 
+    is_move = update.work_center_id != operation.work_center_id
+    if is_move:
+        # A real move: the dispatch-order lock FIRST (before any read the notice snapshot
+        # compares against), then the operation row, so a concurrent clock-in serializes with
+        # the eligibility check below (operation_work_center_move.lock_operations_for_move).
+        dispatch_service.acquire_dispatch_order_lock(db, company_id)
+        operation_work_center_move.lock_operations_for_move(db, [operation.id], company_id)
+
     # The ONE move rule (operation_work_center_move): refused while anyone is clocked in,
     # on a completed or skipped step -- NOT merely because the step is IN_PROGRESS.
     move_blocker = operation_work_center_move.operation_move_blocker(db, operation, company_id)
@@ -1070,11 +1078,9 @@ def update_operation_work_center(
 
     dispatch_before: Optional[dispatch_service.QueueSnapshot] = None
     dispatch_change_kind: Dict[int, DispatchChangeKind] = {}
-    if update.work_center_id != operation.work_center_id:
-        # A real move: lock, then snapshot both machines BEFORE anything mutates. Nothing
-        # above row-locked anything (plain reads only), so the lock still precedes every
-        # row lock this path takes.
-        dispatch_service.acquire_dispatch_order_lock(db, company_id)
+    if is_move:
+        # Locks taken above (dispatch order, then the operation row); snapshot both machines
+        # BEFORE anything mutates.
         dispatch_before, dispatch_change_kind = _snapshot_move(
             db, company_id, operation.work_center_id, update.work_center_id
         )
