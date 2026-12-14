@@ -524,10 +524,13 @@ describe('WorkOrders bulk release — QA gaps', () => {
     renderAt();
     await waitForTable();
     expect(screen.getByRole('button', { name: 'Release WO-2001' })).toBeInTheDocument();
-    // Both may also change parts, so select-all covers released rows too; Release
-    // still sends the drafts only.
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all draft and released work orders on this page' }));
-    expect(within(bulkBar()).getByText('4 selected')).toBeInTheDocument();
+    // Both may also change parts — including the Admin-only record correction of
+    // an in-progress job — so select-all covers released and in-progress rows too;
+    // Release still sends the drafts only.
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select all draft, released and in-progress work orders on this page' })
+    );
+    expect(within(bulkBar()).getByText('5 selected')).toBeInTheDocument();
     const dialog = await openBulkDialog(3);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release 3' }));
     await screen.findByText('Released 3 work orders');

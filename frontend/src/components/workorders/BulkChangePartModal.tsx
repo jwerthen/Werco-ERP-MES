@@ -14,8 +14,13 @@
  *      the check stays valid for them (the server re-checks under its locks
  *      anyway — the dry run is a preview, never authorization).
  *
- * Changing the part or the rebuild choice, or adding a work order to the
- * selection, invalidates the check. A 409 on the real run whose detail carries
+ * Record correction (Admin only, `canCorrectRecordedWork`): a checkbox that
+ * sends `correct_recorded_work: true` on the check and the commit. An Admin may
+ * select IN_PROGRESS jobs, and those can only be corrected, so Check stays
+ * disabled until the checkbox is ticked whenever one is selected.
+ *
+ * Changing the part, the rebuild choice or the correction flag, or adding a
+ * work order to the selection, invalidates the check. A 409 on the real run whose detail carries
  * `results` (something changed between check and commit) is shown as the new
  * check.
  *
@@ -30,6 +35,7 @@ import {
   BULK_CHANGE_PART_MAX,
   ChangePartError,
   ChangePartFields,
+  correctionFlag,
   PartChangeErrorPanel,
   PartChangeWarningList,
   parseChangePartError,
@@ -42,6 +48,8 @@ export interface BulkChangePartTarget {
   id: number;
   work_order_number: string;
   part_number?: string | null;
+  /** The job's status; any `in_progress` one requires a record correction. */
+  status?: string;
 }
 
 export interface BulkChangePartModalProps {
@@ -53,11 +61,14 @@ export interface BulkChangePartModalProps {
   onDeselect: (ids: number[]) => void;
   /** Fired after a committed run; the caller clears the selection and re-reads the list. */
   onChanged: () => void;
+  /** Admin only: offer the record-correction checkbox. Never true for a Manager. */
+  canCorrectRecordedWork?: boolean;
 }
 
 interface CheckState {
   partId: string;
   rebuild: boolean;
+  correct: boolean;
   /** Target-part warnings. */
   warnings: WorkOrderChangePartWarning[];
   results: WorkOrderBulkChangePartResult[];
@@ -71,6 +82,7 @@ export default function BulkChangePartModal({
   onClose,
   onDeselect,
   onChanged,
+  canCorrectRecordedWork = false,
 }: BulkChangePartModalProps) {
   const { showToast } = useToast();
   const titleId = useId();
@@ -78,6 +90,7 @@ export default function BulkChangePartModal({
   const [partId, setPartId] = useState('');
   const [reason, setReason] = useState('');
   const [rebuild, setRebuild] = useState(false);
+  const [correct, setCorrect] = useState(false);
   const [check, setCheck] = useState<CheckState | null>(null);
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -88,6 +101,7 @@ export default function BulkChangePartModal({
     setPartId('');
     setReason('');
     setRebuild(false);
+    setCorrect(false);
     setCheck(null);
     setError(null);
   }, [open]);
@@ -96,21 +110,32 @@ export default function BulkChangePartModal({
   const tooMany = targetIds.length > BULK_CHANGE_PART_MAX;
   const reasonBlank = reason.trim() === '';
   const busy = checking || submitting;
+  const correcting = canCorrectRecordedWork && correct;
+  const sendRebuild = rebuild && !correcting;
+  const inProgressCount = useMemo(() => workOrders.filter(wo => wo.status === 'in_progress').length, [workOrders]);
+  // An in-progress job can only be corrected; Check waits for the checkbox.
+  const needsCorrection = inProgressCount > 0 && !correcting;
 
   // The check, narrowed to the CURRENT selection. Valid only while it was made
-  // for this part + rebuild choice and covers every selected id.
+  // for this part + rebuild choice + correction flag and covers every selected id.
   const view = useMemo(() => {
-    if (!check || check.partId !== partId || check.rebuild !== rebuild) return null;
+    if (!check || check.partId !== partId || check.rebuild !== sendRebuild || check.correct !== correcting) return null;
     const byId = new Map(check.results.map(result => [result.work_order_id, result]));
     if (!targetIds.every(id => byId.has(id))) return null;
     const rows = targetIds.map(id => byId.get(id) as WorkOrderBulkChangePartResult);
     const blockedRows = rows.filter(row => !row.eligible || row.blockers.length > 0);
     return { rows, blockedRows, warnings: check.warnings };
-  }, [check, partId, rebuild, targetIds]);
+  }, [check, partId, sendRebuild, correcting, targetIds]);
 
-  const canCheck = !busy && !tooMany && targetIds.length > 0 && partId !== '' && !reasonBlank;
+  const canCheck = !busy && !tooMany && !needsCorrection && targetIds.length > 0 && partId !== '' && !reasonBlank;
   const canCommit =
-    !busy && !tooMany && targetIds.length > 0 && view !== null && view.blockedRows.length === 0 && !reasonBlank;
+    !busy &&
+    !tooMany &&
+    !needsCorrection &&
+    targetIds.length > 0 &&
+    view !== null &&
+    view.blockedRows.length === 0 &&
+    !reasonBlank;
 
   const close = useCallback(() => {
     if (submitting) return;
@@ -122,7 +147,8 @@ export default function BulkChangePartModal({
     setChecking(true);
     setError(null);
     const checkedPart = partId;
-    const checkedRebuild = rebuild;
+    const checkedRebuild = sendRebuild;
+    const checkedCorrect = correcting;
     try {
       const response = await api.bulkChangeWorkOrderPart({
         work_order_ids: targetIds,
@@ -130,10 +156,12 @@ export default function BulkChangePartModal({
         reason: reason.trim(),
         rebuild_operations: checkedRebuild,
         dry_run: true,
+        ...correctionFlag(checkedCorrect),
       });
       setCheck({
         partId: checkedPart,
         rebuild: checkedRebuild,
+        correct: checkedCorrect,
         warnings: response.warnings,
         results: response.results,
       });
@@ -150,7 +178,8 @@ export default function BulkChangePartModal({
     setSubmitting(true);
     setError(null);
     const committedPart = partId;
-    const committedRebuild = rebuild;
+    const committedRebuild = sendRebuild;
+    const committedCorrect = correcting;
     try {
       const response = await api.bulkChangeWorkOrderPart({
         work_order_ids: targetIds,
@@ -158,6 +187,7 @@ export default function BulkChangePartModal({
         reason: reason.trim(),
         rebuild_operations: committedRebuild,
         dry_run: false,
+        ...correctionFlag(committedCorrect),
       });
       const warnings = uniqueWarnings(response.warnings, ...response.results.map(row => row.warnings));
       const message =
@@ -178,6 +208,7 @@ export default function BulkChangePartModal({
         setCheck({
           partId: committedPart,
           rebuild: committedRebuild,
+          correct: committedCorrect,
           warnings: view.warnings,
           results: parsed.results,
         });
@@ -227,7 +258,18 @@ export default function BulkChangePartModal({
           onRebuildChange={setRebuild}
           disabled={busy}
           plural
+          correction={canCorrectRecordedWork ? { checked: correcting, onChange: setCorrect } : undefined}
         />
+
+        {canCorrectRecordedWork && inProgressCount > 0 && (
+          <p
+            className={`text-sm ${needsCorrection ? 'text-fd-amber' : 'text-slate-400'}`}
+            data-testid="bulk-change-part-in-progress-note"
+          >
+            {plural(inProgressCount)} in progress — an in-progress job can only be corrected. Tick the correction box
+            above to check.
+          </p>
+        )}
 
         <div>
           <LoadingButton
@@ -241,7 +283,11 @@ export default function BulkChangePartModal({
             Check
           </LoadingButton>
           {!view && !checking && (
-            <span className="ml-3 text-xs text-slate-400">Pick a part and give a reason, then check.</span>
+            <span className="ml-3 text-xs text-slate-400">
+              {needsCorrection
+                ? 'Tick the correction box, pick a part and give a reason, then check.'
+                : 'Pick a part and give a reason, then check.'}
+            </span>
           )}
         </div>
 

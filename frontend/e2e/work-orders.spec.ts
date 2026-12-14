@@ -89,8 +89,12 @@ test.describe('Work Orders', () => {
     const row = await firstDataRow(page);
     test.skip(row === null, 'no seeded work orders');
 
-    // Row padding exercises onRowClick without hitting an independent row action.
-    await row!.click({ position: { x: 6, y: 6 } });
+    // Cell padding exercises onRowClick without hitting an independent row action. Skip the
+    // selection cell: it stops propagation, and an Admin can select in-progress rows too.
+    await row!
+      .locator('td:not(:has(input[type="checkbox"]))')
+      .first()
+      .click({ position: { x: 4, y: 4 } });
     const popup = page.getByRole('dialog', { name: /^Operations for / });
     await expect(popup).toBeVisible();
     await expect(page).toHaveURL(/\/work-orders$/);

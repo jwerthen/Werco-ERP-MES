@@ -9,7 +9,10 @@
  *   - "Change N work orders" is enabled only when nothing is blocked; otherwise
  *     "Deselect blocked" drops the blocked ids from the selection;
  *   - the commit toasts changed_count, clears the selection and re-reads the list;
- *   - a 409 whose detail carries `results` redisplays them.
+ *   - a 409 whose detail carries `results` redisplays them;
+ *   - record correction is Admin-only: an Admin may also select IN_PROGRESS rows,
+ *     and Check then waits for the correction checkbox, which sends
+ *     `correct_recorded_work: true` and disables rebuild. A Manager never sees it.
  *
  * Fixture names are fictional (public repo).
  */
@@ -162,7 +165,9 @@ describe('bulk change part — who', () => {
     await screen.findByRole('checkbox', { name: `Select ${numberOf(1)}` });
     expect(rowCheckbox(2)).toBeInTheDocument();
     expect(rowCheckbox(4)).toBeInTheDocument();
-    expect(rowCheckbox(3)).not.toBeInTheDocument(); // in progress
+    // In progress: only an Admin (record correction) may select it.
+    if (role === 'admin') expect(rowCheckbox(3)).toBeInTheDocument();
+    else expect(rowCheckbox(3)).not.toBeInTheDocument();
     fireEvent.click(rowCheckbox(2)!);
     expect(within(bulkBar()).getByRole('button', { name: 'Change part' })).toBeInTheDocument();
     // Only drafts are released: no Release button for a released-only selection.
@@ -312,5 +317,105 @@ describe('bulk change part — check then commit', () => {
     expect(commitButton(dialog)).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Deselect blocked' })).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+describe('bulk change part — record correction', () => {
+  const correctionBox = (dialog: HTMLElement) =>
+    within(dialog).getByRole('checkbox', { name: /correct the part number only/ });
+
+  it('is never shown to a manager, who never sends the flag', async () => {
+    mockedApi.bulkChangeWorkOrderPart.mockResolvedValue(response([result(1)]));
+    const user = userEvent.setup();
+    renderAt();
+    const dialog = await openDialog(user, [1]);
+    expect(within(dialog).queryByRole('checkbox', { name: /correct the part number only/ })).not.toBeInTheDocument();
+    await fillForm(user, dialog);
+    await user.click(checkButton(dialog));
+    await waitFor(() => expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledTimes(1));
+    expect(mockedApi.bulkChangeWorkOrderPart.mock.calls[0][0]).not.toHaveProperty('correct_recorded_work');
+  });
+
+  it('lets an admin select an in-progress job, requires the correction, and sends the flag', async () => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
+    mockedApi.bulkChangeWorkOrderPart
+      .mockResolvedValueOnce(
+        response([
+          result(2),
+          {
+            ...result(3),
+            warnings: [
+              {
+                code: 'recorded_work_kept',
+                message: 'Recorded work stays as it is: 2 time entries. It was recorded under the old part number.',
+              },
+            ],
+          },
+        ])
+      )
+      .mockResolvedValueOnce(response([result(2, [], true), result(3, [], true)], false));
+    const user = userEvent.setup();
+    renderAt();
+    const dialog = await openDialog(user, [2, 3]);
+    await fillForm(user, dialog);
+    expect(within(dialog).getByTestId('bulk-change-part-in-progress-note')).toHaveTextContent(
+      '1 work order in progress'
+    );
+    // An in-progress job can only be corrected: Check waits for the box.
+    expect(checkButton(dialog)).toBeDisabled();
+
+    const rebuild = within(dialog).getByRole('checkbox', { name: /Rebuild operations/ });
+    await user.click(rebuild);
+    expect(rebuild).toBeChecked();
+    await user.click(correctionBox(dialog));
+    expect(rebuild).not.toBeChecked();
+    expect(rebuild).toBeDisabled();
+    expect(checkButton(dialog)).toBeEnabled();
+
+    await user.click(checkButton(dialog));
+    await waitFor(() => expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledTimes(1));
+    expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenCalledWith({
+      work_order_ids: [2, 3],
+      new_part_id: 200,
+      reason: 'Drawing revised',
+      rebuild_operations: false,
+      dry_run: true,
+      correct_recorded_work: true,
+    });
+    expect(within(dialog).getByTestId('bulk-change-part-row-3')).toHaveTextContent('Recorded work stays as it is');
+    await waitFor(() => expect(commitButton(dialog)).toBeEnabled());
+    await user.click(commitButton(dialog));
+    expect(mockedApi.bulkChangeWorkOrderPart).toHaveBeenLastCalledWith({
+      work_order_ids: [2, 3],
+      new_part_id: 200,
+      reason: 'Drawing revised',
+      rebuild_operations: false,
+      dry_run: false,
+      correct_recorded_work: true,
+    });
+  });
+
+  it('flipping the correction invalidates the check', async () => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
+    mockedApi.bulkChangeWorkOrderPart.mockResolvedValue(response([result(1)]));
+    const user = userEvent.setup();
+    renderAt();
+    const dialog = await openDialog(user, [1]);
+    expect(within(dialog).queryByTestId('bulk-change-part-in-progress-note')).not.toBeInTheDocument();
+    await fillForm(user, dialog);
+    await user.click(checkButton(dialog));
+    await waitFor(() => expect(commitButton(dialog)).toBeEnabled());
+    await user.click(correctionBox(dialog));
+    expect(commitButton(dialog)).toBeDisabled();
+    expect(within(dialog).queryByTestId('bulk-change-part-summary')).not.toBeInTheDocument();
+  });
+
+  it('never sends an in-progress row to bulk release', async () => {
+    mockUser = { id: 1, role: 'admin', is_superuser: false };
+    renderAt();
+    await screen.findByRole('checkbox', { name: `Select ${numberOf(3)}` });
+    fireEvent.click(rowCheckbox(3)!);
+    expect(within(bulkBar()).getByRole('button', { name: 'Change part' })).toBeInTheDocument();
+    expect(within(bulkBar()).queryByRole('button', { name: /^Release/ })).not.toBeInTheDocument();
   });
 });

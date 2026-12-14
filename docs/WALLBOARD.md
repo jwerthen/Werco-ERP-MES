@@ -487,7 +487,9 @@ crowd actionable work off the top of the board.
     Summing those would render a 10-piece job as `0/50` then `50/50`. Four guards, in order:
     For these anonymous line items, **(1)** the WO's part has an active **BOM** → never sum (that impostor
     is emitted mostly for BOM'd parts, and conversely a pool WO's hand-set targets only survive on a part
-    with no BOM, since `_reconcile_operation_component_quantities` overwrites them on every WO GET; since
+    with no BOM, since `_reconcile_operation_component_quantities` overwrites them on every WO GET while the
+    operation is un-worked (it never rewrites the quantity of a COMPLETE operation or one with recorded
+    work); since
     wo_change/2 the preview also emits it for a part with no BOM, and the wizard posts it for an
     **assembly-type part with no BOM** when the planner edits a routed row — that case has no BOM, so
     guard 4 is what catches it);
