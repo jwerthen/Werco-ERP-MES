@@ -44,9 +44,10 @@ interface PartsTreeTableProps {
   collapsedGroups: ReadonlySet<string>;
   onToggleGroup: (key: string) => void;
   onOpenPart: (partId: number) => void;
+  /** Off on the one-customer screen, where every row would repeat the heading. */
+  showCustomerColumn?: boolean;
 }
 
-const COLUMN_COUNT = 6;
 const th = 'px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-fd-mute whitespace-nowrap';
 
 function TypeTag({ type }: { type: PartType }) {
@@ -81,7 +82,9 @@ export function PartsTreeTable({
   collapsedGroups,
   onToggleGroup,
   onOpenPart,
+  showCustomerColumn = true,
 }: PartsTreeTableProps) {
+  const columnCount = showCustomerColumn ? 6 : 5;
   const groups: PartGroup[] = useMemo(
     () => (groupBy === 'customer' ? groupPartsByCustomer(rows) : [{ key: 'all', label: '', parts: rows }]),
     [groupBy, rows]
@@ -117,9 +120,11 @@ export function PartsTreeTable({
               <span className="truncate text-sm text-fd-body">{component?.name || '-'}</span>
             </div>
           </td>
-          <td className="truncate px-3 py-1.5 text-sm text-fd-mute" title={full?.customer_name || undefined}>
-            {full?.customer_name || '-'}
-          </td>
+          {showCustomerColumn && (
+            <td className="truncate px-3 py-1.5 text-sm text-fd-mute" title={full?.customer_name || undefined}>
+              {full?.customer_name || '-'}
+            </td>
+          )}
           <td className="whitespace-nowrap px-3 py-1.5 text-right text-sm tabular-nums text-fd-body-2">
             × {item.quantity}
           </td>
@@ -195,9 +200,11 @@ export function PartsTreeTable({
               <div className="pl-7 text-xs text-fd-mute">Cust P/N: {part.customer_part_number}</div>
             )}
           </td>
-          <td className="truncate px-3 py-2 text-sm text-fd-body" title={part.customer_name || undefined}>
-            {part.customer_name || '-'}
-          </td>
+          {showCustomerColumn && (
+            <td className="truncate px-3 py-2 text-sm text-fd-body" title={part.customer_name || undefined}>
+              {part.customer_name || '-'}
+            </td>
+          )}
           <td className="whitespace-nowrap px-3 py-2 text-right text-sm tabular-nums">{formatCost(part)}</td>
           <td className="px-3 py-2">
             <TypeTag type={part.part_type} />
@@ -226,7 +233,7 @@ export function PartsTreeTable({
               />
             </th>
             <th className={th}>Part</th>
-            <th className={`${th} w-[14%]`}>Customer</th>
+            {showCustomerColumn && <th className={`${th} w-[14%]`}>Customer</th>}
             <th className={`${th} w-24 text-right`}>Qty / cost</th>
             <th className={`${th} w-28`}>Type</th>
             <th className={`${th} w-24`}>Status</th>
@@ -240,7 +247,7 @@ export function PartsTreeTable({
             <tbody key={group.key} className="divide-y divide-fd-line">
               {groupBy === 'customer' && (
                 <tr className="bg-fd-raised">
-                  <th scope="colgroup" colSpan={COLUMN_COUNT} className="px-3 py-1.5 text-left">
+                  <th scope="colgroup" colSpan={columnCount} className="px-3 py-1.5 text-left">
                     <button
                       type="button"
                       onClick={() => onToggleGroup(group.key)}

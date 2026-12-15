@@ -35,10 +35,11 @@ async function openCreatePartForm(page: Page) {
   await expect(page.locator('form')).toBeVisible();
 }
 
+// `/parts` opens on the customer cards; the table-based checks below use the All parts list.
 test.describe('Parts List', () => {
   test.beforeEach(async ({ page }) => {
     await loginAs(page, TEST_USERS.admin);
-    await page.goto('/parts');
+    await page.goto('/parts?view=all');
   });
 
   test('displays parts list page', async ({ page }) => {
@@ -90,6 +91,15 @@ test.describe('Parts List', () => {
     await assembly.check();
     await expect(assembly).toBeChecked();
     await expect(page.getByRole('button', { name: 'Remove filter Type: Assembly' })).toBeVisible();
+  });
+
+  test('opens on the customer view by default', async ({ page }) => {
+    await page.goto('/parts');
+    const views = page.getByRole('group', { name: 'Parts view' });
+    await expect(views.getByRole('button', { name: 'By customer' })).toHaveAttribute('aria-pressed', 'true');
+    await views.getByRole('button', { name: 'All parts' }).click();
+    await expect(page).toHaveURL(/\/parts\?view=all$/);
+    await expect(page.locator('table')).toBeVisible({ timeout: 10000 });
   });
 
   test('shows new part button for authorized users', async ({ page }) => {
@@ -176,7 +186,7 @@ test.describe('Part Creation', () => {
 test.describe('Part Details', () => {
   test.beforeEach(async ({ page }) => {
     await loginAs(page, TEST_USERS.admin);
-    await page.goto('/parts');
+    await page.goto('/parts?view=all');
   });
 
   test('can click part row to view details', async ({ page }) => {
@@ -221,7 +231,7 @@ test.describe('Part Editing', () => {
   });
 
   test('can access edit mode', async ({ page }) => {
-    await page.goto('/parts');
+    await page.goto('/parts?view=all');
     await page.waitForSelector('table tbody tr', { timeout: 10000 });
     
     const firstRow = page.locator('table tbody tr').first();
@@ -241,7 +251,7 @@ test.describe('Part Editing', () => {
   });
 
   test('changes are saved on submit', async ({ page }) => {
-    await page.goto('/parts');
+    await page.goto('/parts?view=all');
     await page.waitForSelector('table tbody tr', { timeout: 10000 });
     
     const firstRow = page.locator('table tbody tr').first();
@@ -274,7 +284,7 @@ test.describe('Part Editing', () => {
 test.describe('Parts Access Control', () => {
   test('operator can view parts but not create', async ({ page }) => {
     await loginAs(page, TEST_USERS.operator);
-    await page.goto('/parts');
+    await page.goto('/parts?view=all');
     
     // Should see parts list
     await expect(page.locator('table')).toBeVisible({ timeout: 10000 });

@@ -68,7 +68,7 @@ const PARTS: Part[] = [
 const renderParts = () =>
   render(
     <ToastProvider>
-      <MemoryRouter initialEntries={['/parts']}>
+      <MemoryRouter initialEntries={['/parts?view=all']}>
         <Routes>
           <Route path="/parts" element={<PartsNew />} />
           <Route path="/parts/:id" element={<div>part detail page</div>} />
@@ -109,7 +109,7 @@ describe('facet filters', () => {
     expect(r.getByRole('checkbox', { name: 'Manufactured 3' })).not.toBeChecked();
     expect(r.getByRole('checkbox', { name: 'Assembly 1' })).toBeInTheDocument();
     expect(r.getByRole('checkbox', { name: 'Active 2' })).toBeInTheDocument();
-    expect(r.getByRole('checkbox', { name: 'Not costed 1' })).toBeInTheDocument();
+    expect(r.queryByRole('checkbox', { name: /^Not costed/ })).not.toBeInTheDocument();
 
     fireEvent.click(r.getByRole('checkbox', { name: /^Manufactured/ }));
     expect(resultCount()).toHaveTextContent('3 parts');
@@ -133,16 +133,14 @@ describe('facet filters', () => {
     expect(mockedApi.getParts).toHaveBeenCalledTimes(1);
   });
 
-  it('filters by the Critical and Not costed flags', async () => {
+  it('filters by the Critical flag', async () => {
     renderParts();
     await screen.findByText('ASM-100');
     fireEvent.click(within(rail()).getByRole('checkbox', { name: /^Critical/ }));
     expect(tableRows().some(text => text.startsWith('ASM-100'))).toBe(true);
     expect(resultCount()).toHaveTextContent('1 part');
     fireEvent.click(within(rail()).getByRole('checkbox', { name: /^Critical/ }));
-    fireEvent.click(within(rail()).getByRole('checkbox', { name: /^Not costed/ }));
-    expect(resultCount()).toHaveTextContent('1 part');
-    expect(screen.getByText('MFG-200')).toBeInTheDocument();
+    expect(resultCount()).toHaveTextContent('4 parts');
   });
 
   it('searches client-side across part number, name and customer', async () => {
@@ -216,7 +214,7 @@ describe('group by customer', () => {
     renderParts();
     await screen.findByText('MFG-700');
     fireEvent.click(within(rail()).getByRole('radio', { name: 'Customer' }));
-    fireEvent.click(screen.getByRole('button', { name: /^All/ }));
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: /^All/ }));
     expect(screen.queryByText('MFG-700')).not.toBeInTheDocument();
     fireEvent.click(within(rail()).getByRole('radio', { name: 'None' }));
     expect(screen.getByText('MFG-700')).toBeInTheDocument();

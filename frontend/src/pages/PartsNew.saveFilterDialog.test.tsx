@@ -48,7 +48,7 @@ const SAVED_FILTERS_KEY = 'werco.parts.savedFilters.v1';
 function renderParts() {
   return render(
     <ToastProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/parts?view=all']}>
         <PartsNew />
       </MemoryRouter>
     </ToastProvider>

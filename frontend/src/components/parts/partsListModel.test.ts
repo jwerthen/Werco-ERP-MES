@@ -4,14 +4,21 @@ import {
   clearPartsFilters,
   computeFacetCounts,
   countComponentParts,
+  customerKeyOf,
+  customerParamOf,
   DEFAULT_PARTS_FILTERS,
+  describeCustomerAttention,
+  filterCustomerSummaries,
   filterParts,
   groupPartsByCustomer,
   hasActivePartsFilters,
   matchesSearch,
   parsePartsFilters,
   PartsListFilters,
+  partsForCustomer,
   serializePartsFilters,
+  sortCustomerSummaries,
+  summarizeCustomers,
 } from './partsListModel';
 
 const part = (overrides: Partial<Part> & Pick<Part, 'id' | 'part_number'>): Part => ({
@@ -54,10 +61,8 @@ describe('filterParts', () => {
     expect(ids(filterParts(PARTS, f({ types: ['assembly', 'manufactured'] }), COMPONENTS))).toEqual([1, 2, 3, 4]);
   });
 
-  it('ANDs the flags', () => {
+  it('filters by the Critical flag', () => {
     expect(ids(filterParts(PARTS, f({ flags: ['critical'] }), COMPONENTS))).toEqual([1, 4]);
-    expect(ids(filterParts(PARTS, f({ flags: ['uncosted'] }), COMPONENTS))).toEqual([2, 4]);
-    expect(ids(filterParts(PARTS, f({ flags: ['critical', 'uncosted'] }), COMPONENTS))).toEqual([4]);
   });
 
   it('searches part number, name and customer, case-insensitively', () => {
@@ -74,15 +79,12 @@ describe('computeFacetCounts', () => {
     // Status counts ignore the Status selection but honor Type = manufactured.
     expect(counts.statuses).toEqual({ active: 1, pending_approval: 1, obsolete: 1 });
     // Flags honor both groups.
-    expect(counts.flags).toEqual({ critical: 0, uncosted: 1 });
+    expect(counts.flags).toEqual({ critical: 0 });
   });
 
   it('a flag count is the result size with that flag added to the ticked flags', () => {
-    expect(computeFacetCounts(PARTS, f(), COMPONENTS).flags).toEqual({ critical: 2, uncosted: 2 });
-    expect(computeFacetCounts(PARTS, f({ flags: ['critical'] }), COMPONENTS).flags).toEqual({
-      critical: 2,
-      uncosted: 1,
-    });
+    expect(computeFacetCounts(PARTS, f(), COMPONENTS).flags).toEqual({ critical: 2 });
+    expect(computeFacetCounts(PARTS, f({ flags: ['critical'] }), COMPONENTS).flags).toEqual({ critical: 2 });
   });
 
   it('excludes hidden components in top level and includes them for every part', () => {
@@ -106,12 +108,17 @@ describe('groupPartsByCustomer', () => {
 });
 
 describe('saved-view (de)serialization', () => {
+  it('drops the retired Not costed flag from an older saved view', () => {
+    expect(parsePartsFilters({ flags: 'uncosted,critical' }).flags).toEqual(['critical']);
+    expect(parsePartsFilters({ flags: 'uncosted' }).flags).toEqual([]);
+  });
+
   it('round-trips the current shape', () => {
     const filters = f({
       search: 'bracket',
       types: ['assembly'],
       statuses: ['active', 'obsolete'],
-      flags: ['uncosted'],
+      flags: ['critical'],
       show: 'all',
       groupBy: 'customer',
     });
@@ -119,7 +126,7 @@ describe('saved-view (de)serialization', () => {
       search: 'bracket',
       types: 'assembly',
       statuses: 'active,obsolete',
-      flags: 'uncosted',
+      flags: 'critical',
       show: 'all',
       groupBy: 'customer',
     });
@@ -178,5 +185,92 @@ describe('filter helpers', () => {
     const [header, row] = csv.split('\n');
     expect(header.startsWith('part_number,name,revision')).toBe(true);
     expect(row).toContain(`"'=HYPERLINK(""x"")"`);
+  });
+});
+
+describe('customer summaries', () => {
+  it('customerKeyOf trims, lower-cases and maps blank to the No customer key', () => {
+    expect(customerKeyOf('  Customer A ')).toBe('customer a');
+    expect(customerKeyOf('   ')).toBe(customerKeyOf(null));
+    expect(customerKeyOf(undefined)).toBe(customerKeyOf(''));
+  });
+
+  it('summarizeCustomers counts every part per customer with the grouping normalization', () => {
+    const summaries = summarizeCustomers(PARTS);
+    expect(summaries.map(s => [s.label, s.total, s.isNone])).toEqual([
+      ['customer a', 2, false],
+      ['Customer B', 1, false],
+      ['No customer', 2, true],
+    ]);
+    const [a, b, none] = summaries;
+    expect(a.types).toEqual({ manufactured: 2 });
+    expect(a.obsolete).toBe(1);
+    expect(a.pending).toBe(0);
+    expect(b.types).toEqual({ assembly: 1 });
+    expect(none.pending).toBe(1);
+  });
+
+  it('summarizeCustomers counts top-level parts only, keeping a components-only customer at 0', () => {
+    const summaries = summarizeCustomers(PARTS, new Set([2, 3]));
+    const byLabel = Object.fromEntries(summaries.map(s => [s.label, s]));
+    const all = summarizeCustomers(PARTS);
+    const removed = PARTS.filter(p => p.id === 2 || p.id === 3);
+    for (const summary of all) {
+      const gone = removed.filter(p => customerKeyOf(p.customer_name) === summary.key).length;
+      expect(byLabel[summary.label].total).toBe(summary.total - gone);
+    }
+    expect(summaries.map(s => s.label)).toEqual(all.map(s => s.label));
+  });
+
+  it('sortCustomerSummaries: most parts first (ties A-Z) or A-Z, No customer always last', () => {
+    const extra = [
+      ...PARTS,
+      part({ id: 6, part_number: 'X-6', customer_name: 'Customer C' }),
+      part({ id: 7, part_number: 'X-7', customer_name: 'Customer C' }),
+      part({ id: 8, part_number: 'X-8', customer_name: 'Customer C' }),
+      part({ id: 9, part_number: 'X-9' }),
+    ];
+    const summaries = summarizeCustomers(extra);
+    expect(sortCustomerSummaries(summaries, 'parts').map(s => s.label)).toEqual([
+      'Customer C',
+      'customer a',
+      'Customer B',
+      'No customer',
+    ]);
+    expect(sortCustomerSummaries(summaries, 'name').map(s => s.label)).toEqual([
+      'customer a',
+      'Customer B',
+      'Customer C',
+      'No customer',
+    ]);
+    // Pure: the input order is untouched.
+    expect(summaries.map(s => s.label)).toEqual(['customer a', 'Customer B', 'Customer C', 'No customer']);
+  });
+
+  it('filterCustomerSummaries matches the display name case-insensitively', () => {
+    const summaries = summarizeCustomers(PARTS);
+    expect(filterCustomerSummaries(summaries, ' CUSTOMER ').map(s => s.label)).toEqual(['customer a', 'Customer B']);
+    expect(filterCustomerSummaries(summaries, 'b').map(s => s.label)).toEqual(['Customer B']);
+    expect(filterCustomerSummaries(summaries, '')).toBe(summaries);
+    expect(filterCustomerSummaries(summaries, 'zzz')).toEqual([]);
+  });
+
+  it('describeCustomerAttention names what needs attention, or says all is well', () => {
+    const [a, b, none] = summarizeCustomers(PARTS);
+    expect(describeCustomerAttention(a)).toEqual({ text: '1 obsolete', needsAttention: true });
+    expect(describeCustomerAttention(b)).toEqual({ text: 'All active', needsAttention: false });
+    expect(describeCustomerAttention(none)).toEqual({ text: '1 pending', needsAttention: true });
+  });
+
+  it('customerParamOf / partsForCustomer round-trip, with the empty value reserved for No customer', () => {
+    const summaries = summarizeCustomers(PARTS);
+    for (const summary of summaries) {
+      const matched = partsForCustomer(PARTS, customerParamOf(summary));
+      expect(matched).toHaveLength(summary.total);
+    }
+    expect(customerParamOf(summaries[2])).toBe('');
+    expect(ids(partsForCustomer(PARTS, ''))).toEqual([4, 5]);
+    expect(ids(partsForCustomer(PARTS, ' CUSTOMER A '))).toEqual([2, 3]);
+    expect(partsForCustomer(PARTS, 'Customer Z')).toEqual([]);
   });
 });

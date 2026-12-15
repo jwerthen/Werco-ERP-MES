@@ -34,6 +34,8 @@ interface PartsFilterRailProps {
   onApplyDeviceFilter: (filter: DevicePartFilter) => void;
   onImportDeviceFilter: (filter: DevicePartFilter) => void;
   onDeleteDeviceFilter: (filterId: string) => void;
+  /** Off on the one-customer screen, where grouping by customer has nothing to group. */
+  showGroupBy?: boolean;
 }
 
 const legendClass = 'mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-fd-mute';
@@ -57,6 +59,7 @@ export function PartsFilterRail({
   onApplyDeviceFilter,
   onImportDeviceFilter,
   onDeleteDeviceFilter,
+  showGroupBy = true,
 }: PartsFilterRailProps) {
   const name = useId();
   const set = (patch: Partial<PartsListFilters>) => onChange({ ...filters, ...patch });
@@ -140,26 +143,28 @@ export function PartsFilterRail({
         ))}
       </fieldset>
 
-      <fieldset>
-        <legend className={legendClass}>Group by</legend>
-        {(
-          [
-            { value: 'none', label: 'None' },
-            { value: 'customer', label: 'Customer' },
-          ] as { value: PartsGroupBy; label: string }[]
-        ).map(option => (
-          <label key={option.value} className={optionClass}>
-            <input
-              type="radio"
-              name={`${name}-group`}
-              value={option.value}
-              checked={filters.groupBy === option.value}
-              onChange={() => set({ groupBy: option.value })}
-            />
-            {option.label}
-          </label>
-        ))}
-      </fieldset>
+      {showGroupBy && (
+        <fieldset>
+          <legend className={legendClass}>Group by</legend>
+          {(
+            [
+              { value: 'none', label: 'None' },
+              { value: 'customer', label: 'Customer' },
+            ] as { value: PartsGroupBy; label: string }[]
+          ).map(option => (
+            <label key={option.value} className={optionClass}>
+              <input
+                type="radio"
+                name={`${name}-group`}
+                value={option.value}
+                checked={filters.groupBy === option.value}
+                onChange={() => set({ groupBy: option.value })}
+              />
+              {option.label}
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       <fieldset className="border-t border-fd-line pt-3">
         <legend className={`${legendClass} float-left w-full`}>Saved views</legend>
