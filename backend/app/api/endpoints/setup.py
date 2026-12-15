@@ -252,7 +252,12 @@ def get_setup_health(
                 Routing.company_id == company_id, Routing.is_active == True, Routing.status == "released"
             ),
         ),
-        "work_orders": _count(db, db.query(func.count(WorkOrder.id)).filter(WorkOrder.company_id == company_id)),
+        "work_orders": _count(
+            db,
+            db.query(func.count(WorkOrder.id)).filter(
+                WorkOrder.company_id == company_id, WorkOrder.is_deleted == False
+            ),
+        ),
         "customers": _count(
             db,
             db.query(func.count(Customer.id)).filter(
@@ -509,6 +514,9 @@ def get_part_readiness(
         .filter(
             WorkOrder.part_id == part_id,
             WorkOrder.company_id == company_id,
+            # A deleted work order is a tombstone, not open work: counting it told the part
+            # page "1 open work order" for a job the Work Orders list does not show.
+            WorkOrder.is_deleted == False,
             WorkOrder.status.in_(
                 [WorkOrderStatus.DRAFT, WorkOrderStatus.RELEASED, WorkOrderStatus.IN_PROGRESS, WorkOrderStatus.ON_HOLD]
             ),
