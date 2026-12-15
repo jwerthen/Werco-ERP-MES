@@ -35,6 +35,7 @@ import {
   DEFAULT_PARTS_FILTERS,
   DevicePartFilter,
   filterParts,
+  groupPartsByCustomer,
   hasActivePartsFilters,
   parsePartsFilters,
   PART_FLAG_OPTIONS,
@@ -196,11 +197,30 @@ export default function PartsPage() {
   const getPartById = useCallback((partId: number) => partsById.get(partId), [partsById]);
 
   const selectedParts = useMemo(() => parts.filter(part => selectedPartIds.has(part.id)), [parts, selectedPartIds]);
-  const visibleSelectedCount = useMemo(
-    () => visibleParts.filter(part => selectedPartIds.has(part.id)).length,
-    [visibleParts, selectedPartIds]
+  // Rows actually on screen: a collapsed customer section's parts match the filters but are
+  // hidden, so select-all (and with it bulk delete) must not reach them.
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const displayedParts = useMemo(
+    () =>
+      filters.groupBy !== 'customer' || collapsedGroups.size === 0
+        ? visibleParts
+        : groupPartsByCustomer(visibleParts)
+            .filter(group => !collapsedGroups.has(group.key))
+            .flatMap(group => group.parts),
+    [filters.groupBy, collapsedGroups, visibleParts]
   );
-  const allVisibleSelected = visibleParts.length > 0 && visibleSelectedCount === visibleParts.length;
+  const toggleGroup = (key: string) =>
+    setCollapsedGroups(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const visibleSelectedCount = useMemo(
+    () => displayedParts.filter(part => selectedPartIds.has(part.id)).length,
+    [displayedParts, selectedPartIds]
+  );
+  const allVisibleSelected = displayedParts.length > 0 && visibleSelectedCount === displayedParts.length;
 
   useEffect(() => {
     setSelectedPartIds(prev => {
@@ -220,7 +240,7 @@ export default function PartsPage() {
   const toggleAllVisible = () =>
     setSelectedPartIds(prev => {
       const next = new Set(prev);
-      visibleParts.forEach(part => (allVisibleSelected ? next.delete(part.id) : next.add(part.id)));
+      displayedParts.forEach(part => (allVisibleSelected ? next.delete(part.id) : next.add(part.id)));
       return next;
     });
 
@@ -533,6 +553,8 @@ export default function PartsPage() {
             onToggleSelected={toggleInSet(setSelectedPartIds)}
             allVisibleSelected={allVisibleSelected}
             onToggleAllVisible={toggleAllVisible}
+            collapsedGroups={collapsedGroups}
+            onToggleGroup={toggleGroup}
             onOpenPart={partId => navigate(`/parts/${partId}`)}
           />
         </div>

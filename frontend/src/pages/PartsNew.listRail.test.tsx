@@ -193,6 +193,35 @@ describe('group by customer', () => {
     expect(groupA).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('MFG-200')).not.toBeInTheDocument();
   });
+
+  it('select-all skips the parts in a collapsed customer section', async () => {
+    renderParts();
+    await screen.findByText('ASM-100');
+    fireEvent.click(within(rail()).getByRole('radio', { name: 'Customer' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Customer A/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all visible parts' }));
+    // Customer A's two parts are hidden; only ASM-100 (Customer B) and MFG-400 are selected.
+    expect(screen.getByText(/parts? selected$/).parentElement).toHaveTextContent('2 parts selected');
+    expect(screen.getByRole('checkbox', { name: 'Select all visible parts' })).toBeChecked();
+    // Re-expanding shows Customer A's unselected rows, so select-all is no longer complete.
+    fireEvent.click(screen.getByRole('button', { name: /^Customer A/ }));
+    expect(screen.getByRole('checkbox', { name: 'Select all visible parts' })).not.toBeChecked();
+  });
+
+  it('ignores a collapsed customer named "All" once grouping is turned off', async () => {
+    mockedApi.getParts.mockResolvedValue([
+      part({ id: 7, part_number: 'MFG-700', customer_name: 'All' }),
+      part({ id: 8, part_number: 'MFG-800' }),
+    ]);
+    renderParts();
+    await screen.findByText('MFG-700');
+    fireEvent.click(within(rail()).getByRole('radio', { name: 'Customer' }));
+    fireEvent.click(screen.getByRole('button', { name: /^All/ }));
+    expect(screen.queryByText('MFG-700')).not.toBeInTheDocument();
+    fireEvent.click(within(rail()).getByRole('radio', { name: 'None' }));
+    expect(screen.getByText('MFG-700')).toBeInTheDocument();
+    expect(screen.getByText('MFG-800')).toBeInTheDocument();
+  });
 });
 
 describe('assembly expansion', () => {

@@ -295,7 +295,8 @@ test.describe('Parts Access Control', () => {
     // Waiting for a header control that is ALWAYS rendered pins the check to a header
     // that has actually painted. Only then does "New Part is not here" mean the gate,
     // rather than "the header has not arrived yet".
-    await expect(page.getByRole('button', { name: /^import$/i })).toBeVisible();
+    // The ⋯ actions menu is always rendered (Export CSV needs no permission), so it is the anchor.
+    await expect(page.getByRole('button', { name: /more parts actions/i })).toBeVisible();
     await expect(createPartButton(page)).toHaveCount(0);
   });
 

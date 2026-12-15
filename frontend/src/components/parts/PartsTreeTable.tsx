@@ -4,7 +4,7 @@
  * tree guide line, with the BOM quantity). Row click opens the part; the part
  * number is also a real link, so the row is reachable by keyboard.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline';
 import { Part, PartType } from '../../types';
@@ -40,6 +40,9 @@ interface PartsTreeTableProps {
   onToggleSelected: (partId: number) => void;
   allVisibleSelected: boolean;
   onToggleAllVisible: () => void;
+  /** Customer-group keys the user has collapsed. Owned by the page so select-all can skip them. */
+  collapsedGroups: ReadonlySet<string>;
+  onToggleGroup: (key: string) => void;
   onOpenPart: (partId: number) => void;
 }
 
@@ -75,21 +78,14 @@ export function PartsTreeTable({
   onToggleSelected,
   allVisibleSelected,
   onToggleAllVisible,
+  collapsedGroups,
+  onToggleGroup,
   onOpenPart,
 }: PartsTreeTableProps) {
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const groups: PartGroup[] = useMemo(
     () => (groupBy === 'customer' ? groupPartsByCustomer(rows) : [{ key: 'all', label: '', parts: rows }]),
     [groupBy, rows]
   );
-
-  const toggleGroup = (key: string) =>
-    setCollapsedGroups(prev => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
 
   const renderComponentRows = (part: Part, items: BOMItemSummary[]) =>
     items.map(item => {
@@ -237,7 +233,9 @@ export function PartsTreeTable({
           </tr>
         </thead>
         {groups.map(group => {
-          const collapsed = collapsedGroups.has(group.key);
+          // Collapse applies only to customer sections: the ungrouped view's synthetic group has no
+          // header to re-expand it, and its key could clash with a customer's.
+          const collapsed = groupBy === 'customer' && collapsedGroups.has(group.key);
           return (
             <tbody key={group.key} className="divide-y divide-fd-line">
               {groupBy === 'customer' && (
@@ -245,7 +243,7 @@ export function PartsTreeTable({
                   <th scope="colgroup" colSpan={COLUMN_COUNT} className="px-3 py-1.5 text-left">
                     <button
                       type="button"
-                      onClick={() => toggleGroup(group.key)}
+                      onClick={() => onToggleGroup(group.key)}
                       aria-expanded={!collapsed}
                       className="inline-flex items-center gap-2 text-sm font-semibold text-fd-ink"
                     >
