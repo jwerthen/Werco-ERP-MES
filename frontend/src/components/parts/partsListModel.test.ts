@@ -204,12 +204,10 @@ describe('customer summaries', () => {
     ]);
     const [a, b, none] = summaries;
     expect(a.types).toEqual({ manufactured: 2 });
-    expect(a.uncosted).toBe(1);
     expect(a.obsolete).toBe(1);
     expect(a.pending).toBe(0);
     expect(b.types).toEqual({ assembly: 1 });
     expect(none.pending).toBe(1);
-    expect(none.uncosted).toBe(1);
   });
 
   it('summarizeCustomers counts top-level parts only, keeping a components-only customer at 0', () => {
@@ -259,9 +257,9 @@ describe('customer summaries', () => {
 
   it('describeCustomerAttention names what needs attention, or says all is well', () => {
     const [a, b, none] = summarizeCustomers(PARTS);
-    expect(describeCustomerAttention(a)).toEqual({ text: '1 not costed · 1 obsolete', needsAttention: true });
-    expect(describeCustomerAttention(b)).toEqual({ text: 'All costed · all active', needsAttention: false });
-    expect(describeCustomerAttention(none)).toEqual({ text: '1 not costed · 1 pending', needsAttention: true });
+    expect(describeCustomerAttention(a)).toEqual({ text: '1 obsolete', needsAttention: true });
+    expect(describeCustomerAttention(b)).toEqual({ text: 'All active', needsAttention: false });
+    expect(describeCustomerAttention(none)).toEqual({ text: '1 pending', needsAttention: true });
   });
 
   it('customerParamOf / partsForCustomer round-trip, with the empty value reserved for No customer', () => {

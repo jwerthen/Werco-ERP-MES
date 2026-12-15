@@ -192,7 +192,6 @@ export interface CustomerSummary {
   /** Top-level parts carrying this customer: a part that sits under an assembly is not counted. */
   total: number;
   types: Partial<Record<PartType, number>>;
-  uncosted: number;
   pending: number;
   obsolete: number;
 }
@@ -220,13 +219,11 @@ export function summarizeCustomers(
       isNone: group.key === NO_CUSTOMER_GROUP_KEY,
       total: topLevel.length,
       types: {},
-      uncosted: 0,
       pending: 0,
       obsolete: 0,
     };
     for (const part of topLevel) {
       summary.types[part.part_type] = (summary.types[part.part_type] || 0) + 1;
-      if (isUncosted(part)) summary.uncosted += 1;
       if (part.status === 'pending_approval') summary.pending += 1;
       if (part.status === 'obsolete') summary.obsolete += 1;
     }
@@ -262,16 +259,17 @@ export function filterCustomerSummaries(summaries: CustomerSummary[], search: st
   return summaries.filter(summary => !summary.isNone && summary.label.toLowerCase().includes(s));
 }
 
-/** The card footer: what needs attention, e.g. "3 not costed · 1 pending" or "All costed · all active". */
+/**
+ * The card footer: part status that needs attention, e.g. "1 pending · 2 obsolete", or "All active".
+ * Costing is deliberately not shown on the customer screens (owner decision 2026-12-15).
+ */
 export function describeCustomerAttention(summary: CustomerSummary): { text: string; needsAttention: boolean } {
   const status: string[] = [];
   if (summary.pending) status.push(`${summary.pending} pending`);
   if (summary.obsolete) status.push(`${summary.obsolete} obsolete`);
-  const segments = [
-    summary.uncosted ? `${summary.uncosted} not costed` : 'All costed',
-    ...(status.length ? status : ['all active']),
-  ];
-  return { text: segments.join(' · '), needsAttention: summary.uncosted > 0 || status.length > 0 };
+  return status.length
+    ? { text: status.join(' · '), needsAttention: true }
+    : { text: 'All active', needsAttention: false };
 }
 
 /**

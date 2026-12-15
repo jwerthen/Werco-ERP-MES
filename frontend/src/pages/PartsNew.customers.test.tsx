@@ -123,10 +123,10 @@ describe('customers landing', () => {
     expect(screen.queryByRole('complementary', { name: 'Part filters' })).not.toBeInTheDocument();
     // Most parts first (ties A-Z), No customer last.
     expect(cards()).toEqual([
-      'Customer A2parts2 Manufactured1 not costed · 1 obsolete',
-      'Customer B1part1 AssemblyAll costed · all active',
-      'Customer C1part1 ManufacturedAll costed · all active',
-      'No customer1part1 ManufacturedAll costed · 1 pending',
+      'Customer A2parts2 Manufactured1 obsolete',
+      'Customer B1part1 AssemblyAll active',
+      'Customer C1part1 ManufacturedAll active',
+      'No customer1part1 Manufactured1 pending',
     ]);
     expect(mockedApi.getParts).toHaveBeenCalledTimes(1);
     expect(mockedApi.getParts).toHaveBeenCalledWith({ include_bom_components: true });
@@ -150,9 +150,9 @@ describe('customers landing', () => {
       within(table)
         .getAllByRole('columnheader')
         .map(cell => cell.textContent)
-    ).toEqual(['Customer', 'Parts', 'Assemblies', 'Not costed', 'Pending / obsolete', 'Open']);
+    ).toEqual(['Customer', 'Parts', 'Assemblies', 'Pending / obsolete', 'Open']);
     expect(within(table).getByRole('link', { name: 'Customer B' }).closest('tr')).toHaveTextContent(
-      'Customer B1100 / 0'
+      'Customer B110 / 0'
     );
     expect(window.localStorage.getItem('werco.parts.customerLayout.v1')).toBe('list');
 
@@ -201,7 +201,7 @@ describe('one customer', () => {
     fireEvent.click(await screen.findByRole('link', { name: /^Customer A/ }));
     expect(location()).toBe('/parts?customer=Customer+A');
     expect(screen.getByRole('heading', { level: 1, name: 'Customer A' })).toBeInTheDocument();
-    expect(screen.getByText('2 parts · 0 assemblies · 1 not costed')).toBeInTheDocument();
+    expect(screen.getByText('2 parts · 0 assemblies')).toBeInTheDocument();
     expect(screen.getByRole('searchbox', { name: 'Search Customer A parts' })).toHaveAttribute(
       'placeholder',
       'Search Customer A parts'

@@ -62,7 +62,6 @@ export function PartsCustomersView({ summaries, layout, search }: PartsCustomers
               <th className={th}>Customer</th>
               <th className={`${th} text-right`}>Parts</th>
               <th className={`${th} text-right`}>Assemblies</th>
-              <th className={`${th} text-right`}>Not costed</th>
               <th className={`${th} text-right`}>Pending / obsolete</th>
               <th className="w-8 px-3 py-2">
                 <span className="sr-only">Open</span>
@@ -85,11 +84,6 @@ export function PartsCustomersView({ summaries, layout, search }: PartsCustomers
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 text-right text-sm tabular-nums text-fd-body-2">
                   {summary.types.assembly || 0}
-                </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2 text-right text-sm tabular-nums ${summary.uncosted ? 'text-amber-300' : 'text-fd-mute'}`}
-                >
-                  {summary.uncosted}
                 </td>
                 <td
                   className={`whitespace-nowrap px-3 py-2 text-right text-sm tabular-nums ${summary.pending + summary.obsolete ? 'text-amber-300' : 'text-fd-mute'}`}

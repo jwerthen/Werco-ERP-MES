@@ -302,11 +302,9 @@ export default function PartsPage() {
   const customerStats = (() => {
     const summary = currentCustomer?.summary;
     const assemblies = summary?.types.assembly ?? 0;
-    return [
-      plural(summary?.total ?? 0, 'part'),
-      `${assemblies} ${assemblies === 1 ? 'assembly' : 'assemblies'}`,
-      `${summary?.uncosted ?? 0} not costed`,
-    ].join(' · ');
+    return [plural(summary?.total ?? 0, 'part'), `${assemblies} ${assemblies === 1 ? 'assembly' : 'assemblies'}`].join(
+      ' · '
+    );
   })();
 
   // A new screen or customer starts with nothing selected or expanded and an empty scoped search.
