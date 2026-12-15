@@ -27,6 +27,38 @@ belongs to the old part.
     (:func:`rebuild_blockers`); on a RELEASED job, every old step can be skipped
     (:func:`released_rebuild_blockers`).
 
+**Record correction** (``correct_recorded_work``, owner decision 2026-12-14). A job that has
+already STARTED may have its part number corrected when the floor physically built the right part
+and only the ERP record named the wrong one -- a traceable record correction (AS9100D 7.5.3), not a
+product change. Request level, before anything else (after the API-token refusal): **403**
+:data:`RECORD_CORRECTION_ADMIN_ONLY` unless the caller is an Admin (a superuser / Platform Admin
+passes, as ``require_role`` lets them), and **409** :data:`RECORD_CORRECTION_NO_REBUILD` with
+``rebuild_operations`` -- a correction never rebuilds the steps. With the flag:
+
+* WAIVED (reported in the ``recorded_work_kept`` warning instead, never a blocker): an IN_PROGRESS
+  status (DRAFT / RELEASED stay allowed); rule 4 (recorded work on the steps, labor on the job);
+  rule 5 (header quantities); rule 6, except the finished-goods receipt of the work order's CURRENT
+  part (``reference_type='work_order'`` on its ``part_id`` -- :data:`FG_OF_CURRENT_PART`, still a
+  blocker); rule 7 (ties name material for the job, not the part).
+* STILL BLOCKED, unchanged text: rules 1, 3, 8, 9 and 10. ON_HOLD and every terminal status are
+  refused (:data:`CORRECTABLE_STATUSES`). Also blocked: any SPC measurement naming the job or a
+  step (:data:`SPC_MEASUREMENTS_RECORDED` -- it sits on the old part's characteristic and control
+  chart), and any step with recorded work that is NOT finished whose component figures the new
+  part's BOM would give differently (:func:`kept_step_figure_conflicts`, naming the steps).
+  ``/production`` replay receipts do not block: they name an operation, not a part.
+
+The change itself is the no-rebuild change. The component re-derivation never rewrites the
+``component_quantity`` of a step with recorded work or a finished status (COMPLETE / SKIPPED) -- for
+every caller, the reconciling GET included, so the kept figures survive the next read. Only the
+QUANTITY is kept: linking a NULL ``component_part_id`` from the step's name, and refreshing the
+component number / name, still apply to every step that is not SKIPPED. The required audit row
+additionally carries ``record_correction: true`` and ``recorded_work``
+(:func:`recorded_work_summary`: each worked step's id, number, status, counts and component part /
+quantity; the labor, ledger, tie, captured-value, inspection sign-off and production-receipt counts;
+the distinct parts the ledger rows moved; and the header quantities). Nothing recorded moves: no
+step status, count, time entry, ledger row or tie is touched, no step is promoted.
+Without the flag every rule above applies exactly as written.
+
 **Target part** (request level): same company, not deleted, active, manufactured or assembly. With
 ``rebuild_operations`` the new part must give the rebuild something to copy -- at least one ACTIVE
 operation on its own released routing, or (an assembly or a part with an active BOM) on a BOM
@@ -74,6 +106,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Sequence
 
 from fastapi import HTTPException
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.credentials import API_TOKEN_WORK_ORDER_PART_CHANGE, is_api_token_credential
@@ -95,7 +128,7 @@ from app.models.quote import Quote, QuoteLine
 from app.models.shipping import CertificateOfConformance, Shipment
 from app.models.spc import SPCMeasurement
 from app.models.time_entry import TimeEntry
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
 from app.models.work_order_blocker import WorkOrderBlocker
 from app.models.work_order_material import AllocationStatus, WorkOrderMaterialAllocation
@@ -133,6 +166,28 @@ REBUILD_NO_STEPS = (
     "Nothing was changed. Change the part without rebuilding the steps."
 )
 CHANGEABLE_STATUSES = (WorkOrderStatus.DRAFT, WorkOrderStatus.RELEASED)
+# A record correction may also correct a job that is running (owner decision 2026-12-14).
+CORRECTABLE_STATUSES = (WorkOrderStatus.DRAFT, WorkOrderStatus.RELEASED, WorkOrderStatus.IN_PROGRESS)
+RECORD_CORRECTION_ADMIN_ONLY = (
+    "Only an Admin can correct the part number on a work order that already has recorded work."
+)
+RECORD_CORRECTION_NO_REBUILD = (
+    "A record correction keeps the work order's steps as they are; it cannot rebuild them. Turn off rebuilding the "
+    "steps."
+)
+FG_OF_CURRENT_PART = "Finished goods of the current part have been received for this work order."
+SPC_MEASUREMENTS_RECORDED = (
+    "{n} SPC measurement(s) were recorded on this work order under its current part's characteristics; correcting "
+    "the part would leave them on the wrong part's control chart."
+)
+KEPT_STEP_FIGURES_DIFFER = (
+    "{steps} {verb} recorded work and {verb_not} finished, and the component figures {pronoun} carry differ from "
+    "what {part_number}'s BOM gives ({details}). A record correction keeps a worked step's component quantity, so "
+    "the step would keep counting against the old part's figure: finish or correct {object} first."
+)
+CORRECTION_STATUS_BLOCKER = (
+    "Only a draft, released or in-progress work order can have its part number corrected; this one is {status}."
+)
 
 
 @dataclass
@@ -155,6 +210,9 @@ class PartChangeOutcome:
     linked_records: dict[str, int] = field(default_factory=dict)
     estimates_not_rederived: Optional[dict] = None
     old_version: Optional[int] = None
+    # Record correction only (``correct_recorded_work``): the recorded work kept as it is.
+    record_correction: bool = False
+    recorded_work: Optional[dict] = None
 
 
 @dataclass
@@ -184,6 +242,25 @@ def refuse_api_token(user: User) -> None:
         raise HTTPException(status_code=403, detail=API_TOKEN_WORK_ORDER_PART_CHANGE)
 
 
+def _is_admin(user: User) -> bool:
+    """Admin, or a superuser / Platform Admin -- the principals ``require_role`` always waves through."""
+    return bool(user.is_superuser) or user.role in (UserRole.ADMIN, UserRole.PLATFORM_ADMIN)
+
+
+def refuse_record_correction(user: User, *, correct_recorded_work: bool, rebuild_operations: bool) -> None:
+    """The record correction's request-level refusals (the dry run included); a no-op without the flag.
+
+    403 :data:`RECORD_CORRECTION_ADMIN_ONLY` for anyone but an Admin (the routes admit Managers), then
+    409 :data:`RECORD_CORRECTION_NO_REBUILD` with ``rebuild_operations``.
+    """
+    if not correct_recorded_work:
+        return
+    if not _is_admin(user):
+        raise HTTPException(status_code=403, detail=RECORD_CORRECTION_ADMIN_ONLY)
+    if rebuild_operations:
+        raise HTTPException(status_code=409, detail=RECORD_CORRECTION_NO_REBUILD)
+
+
 # --------------------------------------------------------------------------- target part
 
 
@@ -208,6 +285,39 @@ def _active_bom(db: Session, part_id: int, company_id: int) -> Optional[BOM]:
     from app.api.endpoints.work_orders import _get_active_bom  # deferred: router <-> service cycle
 
     return _get_active_bom(db, part_id, company_id)
+
+
+@dataclass
+class TargetBom:
+    """The target part's active BOM and its multi-level walk, read ONCE per request.
+
+    Request-invariant: every work order in a request moves onto the same part. Walking a large
+    multi-level BOM costs several queries per node, so doing it per work order made a 50-job
+    batch take minutes. Judging reads ``bom`` / ``component_ids``; the change hands
+    ``precomputed`` to the router helpers, which use it only when the BOM they resolve for the
+    job (its new pin) has the same id -- otherwise they walk the BOM themselves, as before.
+    """
+
+    bom: Optional[BOM]
+    components: list = field(default_factory=list)
+
+    @property
+    def component_ids(self) -> set[int]:
+        return {int(component.id) for _, component, _ in self.components}
+
+    @property
+    def precomputed(self) -> Optional[tuple[int, list]]:
+        return (int(self.bom.id), self.components) if self.bom is not None else None
+
+
+def load_target_bom(db: Session, company_id: int, part: Part) -> TargetBom:
+    """The target part's active BOM, walked once (see :class:`TargetBom`)."""
+    bom = _active_bom(db, part.id, company_id)
+    if bom is None:
+        return TargetBom(bom=None)
+    from app.api.endpoints.work_orders import _collect_bom_components  # deferred: router <-> service cycle
+
+    return TargetBom(bom=bom, components=list(_collect_bom_components(db, bom, company_id)))
 
 
 def assert_rebuild_possible(db: Session, company_id: int, part: Part) -> None:
@@ -238,9 +348,10 @@ def assert_rebuild_possible(db: Session, company_id: int, part: Part) -> None:
             )
 
 
-def target_warnings(db: Session, company_id: int, part: Part) -> list[dict]:
+def target_warnings(db: Session, company_id: int, part: Part, *, target: Optional[TargetBom] = None) -> list[dict]:
     """Warnings about the target part alone (the bulk response's top-level list)."""
-    if _active_bom(db, part.id, company_id) is None:
+    bom = target.bom if target is not None else _active_bom(db, part.id, company_id)
+    if bom is None:
         return [
             {
                 "code": "no_active_bom",
@@ -292,16 +403,15 @@ def pair_warnings(old_part: Optional[Part], new_part: Part) -> list[dict]:
     return warnings
 
 
-def _bom_component_ids(db: Session, company_id: int, bom: Optional[BOM]) -> set[int]:
-    if bom is None:
-        return set()
-    from app.api.endpoints.work_orders import _collect_bom_components  # deferred: router <-> service cycle
-
-    return {int(component.id) for _, component, _ in _collect_bom_components(db, bom, company_id)}
-
-
 def operation_warnings(
-    db: Session, company_id: int, work_order: WorkOrder, new_part: Part, *, rebuild_operations: bool
+    db: Session,
+    company_id: int,
+    work_order: WorkOrder,
+    new_part: Part,
+    *,
+    rebuild_operations: bool,
+    target: Optional[TargetBom] = None,
+    operations: Optional[Sequence[WorkOrderOperation]] = None,
 ) -> list[dict]:
     """``operations_from_previous_part`` when the steps are KEPT and some were planned for the old part.
 
@@ -312,7 +422,8 @@ def operation_warnings(
     """
     if rebuild_operations:
         return []
-    operations = _operations(db, work_order)
+    if operations is None:
+        operations = _operations(db, work_order)
     if not operations:
         return []
     op_ids = [op.id for op in operations]
@@ -324,8 +435,10 @@ def operation_warnings(
         .distinct()
         .all()
     }
-    bom = _active_bom(db, new_part.id, company_id)
-    bom_components = _bom_component_ids(db, company_id, bom)
+    if target is None:
+        target = load_target_bom(db, company_id, new_part)
+    bom = target.bom
+    bom_components = target.component_ids
     sheet_steps = sum(1 for op in operations if op.id in with_sheet)
     inspection_steps = sum(1 for op in operations if op.requires_inspection)
     foreign_components = sum(
@@ -432,15 +545,9 @@ def rebuild_blockers(db: Session, company_id: int, operation_ids: Sequence[int])
     return blockers
 
 
-def record_blockers(db: Session, company_id: int, work_order_id: int) -> list[str]:
-    """Quality and shipping records that name the job -- one blocker per kind, with its count.
-
-    Each records the part the job builds NOW (an inspection of it, a nonconformance on it, a shipment
-    and certificate of it, a complaint or RMA about it); moving the job onto another part would leave
-    the record describing a job that no longer builds what it says. Tenant-scoped; a soft-deleted
-    NCR or shipment is not a live record and does not block (invariant 3).
-    """
-    probes: tuple[tuple[Any, Any, tuple, str], ...] = (
+def _record_probes() -> tuple[tuple[Any, Any, tuple, str], ...]:
+    """``(model, work-order column, extra predicates, label)`` for :func:`record_blockers`, in blocker order."""
+    return (
         (FirstArticleInspection, FirstArticleInspection.work_order_id, (), "first article inspection(s)"),
         (
             NonConformanceReport,
@@ -458,9 +565,53 @@ def record_blockers(db: Session, company_id: int, work_order_id: int) -> list[st
             "RMA(s) naming it as the replacement job",
         ),
     )
+
+
+def record_counts_by_work_order(
+    db: Session, company_id: int, work_order_ids: Sequence[int]
+) -> dict[int, dict[str, int]]:
+    """:func:`record_blockers`' counts for many work orders at once: one grouped query per kind of record.
+
+    ``{work_order_id: {label: count}}``; a work order with no records of a kind has no entry for it.
+    The same tenant scope and predicates as the per-row probe.
+    """
+    ids = [int(i) for i in work_order_ids if i is not None]
+    counts: dict[int, dict[str, int]] = {i: {} for i in ids}
+    if not ids:
+        return counts
+    for model, column, extra, label in _record_probes():
+        rows = (
+            tenant_query(db, model, company_id)
+            .filter(column.in_(ids), *extra)
+            .with_entities(column, func.count())
+            .group_by(column)
+            .all()
+        )
+        for work_order_id, n in rows:
+            if work_order_id is not None and int(work_order_id) in counts:
+                counts[int(work_order_id)][label] = int(n)
+    return counts
+
+
+def record_blockers(
+    db: Session, company_id: int, work_order_id: int, *, counts: Optional[dict[str, int]] = None
+) -> list[str]:
+    """Quality and shipping records that name the job -- one blocker per kind, with its count.
+
+    Each records the part the job builds NOW (an inspection of it, a nonconformance on it, a shipment
+    and certificate of it, a complaint or RMA about it); moving the job onto another part would leave
+    the record describing a job that no longer builds what it says. Tenant-scoped; a soft-deleted
+    NCR or shipment is not a live record and does not block (invariant 3).
+
+    ``counts``: this job's entry from :func:`record_counts_by_work_order`, read for the whole batch
+    at once; without it each kind is counted here.
+    """
     blockers: list[str] = []
-    for model, column, extra, label in probes:
-        n = int(tenant_query(db, model, company_id).filter(column == work_order_id, *extra).count())
+    for model, column, extra, label in _record_probes():
+        if counts is not None:
+            n = int(counts.get(label, 0))
+        else:
+            n = int(tenant_query(db, model, company_id).filter(column == work_order_id, *extra).count())
         if n:
             blockers.append(
                 f"{n} {label} refer to this work order and record the part it builds now; a job with quality or "
@@ -488,6 +639,188 @@ def released_rebuild_blockers(operations: Sequence[WorkOrderOperation], recorded
     return blockers
 
 
+def _labor_counts(db: Session, company_id: int, work_order_id: int, operation_ids: Sequence[int]) -> tuple[int, int]:
+    """(entries booked on the work order itself, entries booked on its steps) -- tenant-scoped."""
+    on_job = int(
+        tenant_query(db, TimeEntry, company_id)
+        .filter(TimeEntry.work_order_id == work_order_id, TimeEntry.operation_id.is_(None))
+        .count()
+    )
+    ids = [op_id for op_id in operation_ids if op_id is not None]
+    on_steps = (
+        int(tenant_query(db, TimeEntry, company_id).filter(TimeEntry.operation_id.in_(ids)).count()) if ids else 0
+    )
+    return on_job, on_steps
+
+
+def recorded_work_summary(db: Session, company_id: int, work_order: WorkOrder) -> dict:
+    """What a record correction keeps as it is -- the ``recorded_work`` audit block and warning input.
+
+    Reads only. ``operations`` lists each step with recorded work
+    (``operation_ids_with_recorded_work``) with the component figures it keeps; the counts are every
+    labor entry, every work-order ledger row (``work_order_ledger_filter``, with the distinct parts
+    they moved), every live (not CANCELLED) material tie, every captured process-sheet value, every
+    in-process inspection sign-off and every ``/production`` replay receipt on the job's steps.
+    """
+    operations = _operations(db, work_order)
+    op_ids = [op.id for op in operations if op.id is not None]
+    recorded = operation_ids_with_recorded_work(db, operations, company_id)
+    on_job, on_steps = _labor_counts(db, company_id, work_order.id, op_ids)
+    ledger_part_ids = sorted(
+        {
+            int(row[0])
+            for row in tenant_query(db, InventoryTransaction, company_id)
+            .filter(work_order_ledger_filter(work_order.id, company_id))
+            .with_entities(InventoryTransaction.part_id)
+            .all()
+            if row[0] is not None
+        }
+    )
+    ledger_rows = int(
+        tenant_query(db, InventoryTransaction, company_id)
+        .filter(work_order_ledger_filter(work_order.id, company_id))
+        .count()
+    )
+
+    def per_step(model: Any, column: Any) -> int:
+        if not op_ids:
+            return 0
+        return int(tenant_query(db, model, company_id).filter(column.in_(op_ids)).count())
+
+    ties = int(
+        tenant_query(db, WorkOrderMaterialAllocation, company_id)
+        .filter(
+            WorkOrderMaterialAllocation.work_order_id == work_order.id,
+            WorkOrderMaterialAllocation.status != AllocationStatus.CANCELLED,
+        )
+        .count()
+    )
+    return {
+        "operations": [
+            {
+                "id": op.id,
+                "operation_number": op.operation_number,
+                "status": _status_value(op.status),
+                "quantity_complete": float(op.quantity_complete or 0),
+                "quantity_scrapped": float(op.quantity_scrapped or 0),
+                "component_part_id": op.component_part_id,
+                "component_quantity": op.component_quantity,
+            }
+            for op in operations
+            if op.id in recorded
+        ],
+        "work_order_time_entries": on_job,
+        "operation_time_entries": on_steps,
+        "ledger_rows": ledger_rows,
+        "ledger_part_ids": ledger_part_ids,
+        "material_ties": ties,
+        "step_values_captured": per_step(OperationStepRecord, OperationStepRecord.work_order_operation_id),
+        "inspection_sign_offs": sum(1 for op in operations if op.inspection_complete),
+        "production_receipts": per_step(ProductionReceipt, ProductionReceipt.operation_id),
+        "header_quantity_complete": float(work_order.quantity_complete or 0),
+        "header_quantity_scrapped": float(work_order.quantity_scrapped or 0),
+    }
+
+
+def recorded_work_warnings(summary: dict) -> list[dict]:
+    """``recorded_work_kept`` when a record correction keeps any recorded work (never a blocker)."""
+    parts: list[str] = []
+    if summary["operations"]:
+        parts.append(f"{len(summary['operations'])} step(s) with work")
+    entries = summary["work_order_time_entries"] + summary["operation_time_entries"]
+    if entries:
+        parts.append(f"{entries} time entr{'y' if entries == 1 else 'ies'}")
+    if summary["ledger_rows"]:
+        parts.append(f"{summary['ledger_rows']} ledger row(s)")
+    if summary["material_ties"]:
+        parts.append(f"{summary['material_ties']} material tie(s)")
+    if summary["step_values_captured"]:
+        parts.append(f"{summary['step_values_captured']} captured process-sheet value(s)")
+    if summary["inspection_sign_offs"]:
+        parts.append(f"{summary['inspection_sign_offs']} inspection sign-off(s)")
+    complete, scrapped = summary["header_quantity_complete"], summary["header_quantity_scrapped"]
+    if complete > QTY_EPSILON or scrapped > QTY_EPSILON:
+        parts.append(f"{complete:g} complete and {scrapped:g} scrapped on the work order")
+    if not parts:
+        return []
+    return [
+        {
+            "code": "recorded_work_kept",
+            "message": f"Recorded work stays as it is: {', '.join(parts)}. It was recorded under the old part number.",
+        }
+    ]
+
+
+def _spc_measurement_count(db: Session, company_id: int, work_order_id: int, operation_ids: Sequence[int]) -> int:
+    """SPC measurements naming the job or one of its steps (tenant-scoped)."""
+    ids = [op_id for op_id in operation_ids if op_id is not None]
+    clause = SPCMeasurement.work_order_id == work_order_id
+    if ids:
+        clause = or_(clause, SPCMeasurement.operation_id.in_(ids))
+    return int(tenant_query(db, SPCMeasurement, company_id).filter(clause).count())
+
+
+def kept_step_figure_conflicts(
+    db: Session,
+    company_id: int,
+    work_order: WorkOrder,
+    operations: Sequence[WorkOrderOperation],
+    new_part_id: int,
+    *,
+    target: Optional[TargetBom] = None,
+) -> Optional[str]:
+    """The record correction's blocker for UNFINISHED worked steps whose component figures would change.
+
+    The reconcile keeps a worked step's ``component_quantity`` (it is the figure the counts were booked
+    against). On a finished step that is the record; on a step still running it would keep counting
+    against the old part's figure. So: for each step with recorded work that is not COMPLETE /
+    SKIPPED and carries a component (stored, or linkable from its name the way the reconcile links),
+    refuse when the new part's active BOM -- the BOM the change pins -- gives a different quantity or
+    does not contain that component. ``None`` when nothing differs. Reads only. ``target``: the new
+    part's BOM walk the bulk verb already holds, reused only when it is of that same BOM.
+    """
+    from app.api.endpoints.work_orders import _bom_required_quantities_for_bom  # deferred: router <-> service
+
+    running = [op for op in operations if op.status not in (OperationStatus.COMPLETE, OperationStatus.SKIPPED)]
+    worked = operation_ids_with_recorded_work(db, running, company_id)
+    candidates = [op for op in running if op.id in worked]
+    if not candidates:
+        return None
+    new_part = tenant_query(db, Part, company_id).filter(Part.id == new_part_id).first()
+    if new_part is None:
+        return None
+    bom = _active_bom(db, new_part.id, company_id)
+    quantity_by_part_id, part_id_by_number, _ = _bom_required_quantities_for_bom(
+        db, bom, work_order, company_id, bom_components=target.precomputed if target is not None else None
+    )
+    differing: list[str] = []
+    for op in candidates:
+        component_id = op.component_part_id
+        if component_id is None and op.name and " - " in op.name:
+            component_id = part_id_by_number.get(op.name.split(" - ", 1)[0].strip().upper())
+        if component_id is None:
+            continue
+        stored = op.component_quantity
+        label = routing_change_service.operation_label(op)
+        if component_id not in quantity_by_part_id:
+            differing.append(f"{label}: its component is not on the BOM")
+        elif stored is None or abs(float(stored) - quantity_by_part_id[component_id]) > QTY_EPSILON:
+            stored_text = "none" if stored is None else f"{float(stored):g}"
+            differing.append(f"{label}: {stored_text} now, {quantity_by_part_id[component_id]:g} from the BOM")
+    if not differing:
+        return None
+    many = len(differing) > 1
+    return KEPT_STEP_FIGURES_DIFFER.format(
+        steps=", ".join(d.split(":", 1)[0] for d in differing),
+        verb="have" if many else "has",
+        verb_not="are not" if many else "is not",
+        pronoun="they" if many else "it",
+        part_number=new_part.part_number,
+        details="; ".join(differing),
+        object="them" if many else "it",
+    )
+
+
 def work_order_blockers(
     db: Session,
     work_order: WorkOrder,
@@ -496,10 +829,26 @@ def work_order_blockers(
     new_part_id: int,
     rebuild_operations: bool,
     check_same_part: bool = True,
+    record_correction: bool = False,
+    operations: Optional[Sequence[WorkOrderOperation]] = None,
+    record_counts: Optional[dict[str, int]] = None,
+    target: Optional[TargetBom] = None,
 ) -> list[str]:
-    """Every rule ``work_order`` fails (empty = eligible). Reads only; judged again under the locks."""
+    """Every rule ``work_order`` fails (empty = eligible). Reads only; judged again under the locks.
+
+    ``record_correction`` waives the recorded-work rules (see the module docstring); without it the
+    rules and their texts are exactly the plain change's.
+
+    ``operations``: the job's steps as :func:`_operations` reads them, when the caller already has
+    them (``judge_work_order`` shares one read with :func:`operation_warnings`). ``record_counts``:
+    this job's entry from :func:`record_counts_by_work_order` (the bulk verb reads them in one pass).
+    ``target``: the new part's BOM walked once for the request (the record correction's figure check).
+    """
     blockers: list[str] = []
-    if work_order.status not in CHANGEABLE_STATUSES:
+    if record_correction:
+        if work_order.status not in CORRECTABLE_STATUSES:
+            blockers.append(CORRECTION_STATUS_BLOCKER.format(status=_status_value(work_order.status)))
+    elif work_order.status not in CHANGEABLE_STATUSES:
         blockers.append(
             f"Only a draft or released work order can change part; this one is {_status_value(work_order.status)}."
         )
@@ -510,32 +859,63 @@ def work_order_blockers(
     elif _live_laser_child(db, work_order):
         blockers.append("A laser nest work order is attached to this job; its nests were cut for the current part.")
 
-    operations = _operations(db, work_order)
-    recorded = operation_ids_with_recorded_work(db, operations, company_id)
-    if recorded:
-        blockers.append(
-            f"Work has been recorded on {len(recorded)} of its steps (a start, pieces or labor); a job that has "
-            "started building its part cannot switch to another."
+    if operations is None:
+        operations = _operations(db, work_order)
+    if record_correction:
+        # Waived: recorded work, labor, header quantities, the ledger and ties stay as they are. Still
+        # blocked: finished goods of the CURRENT part (the FG receipt shape), SPC measurements, and an
+        # unfinished worked step whose component figures the new BOM would give differently.
+        recorded: set[int] = set()
+        if (
+            work_order.part_id is not None
+            and tenant_query(db, InventoryTransaction, company_id)
+            .filter(
+                InventoryTransaction.reference_type == "work_order",
+                InventoryTransaction.reference_id == work_order.id,
+                InventoryTransaction.part_id == work_order.part_id,
+            )
+            .first()
+            is not None
+        ):
+            blockers.append(FG_OF_CURRENT_PART)
+        spc = _spc_measurement_count(db, company_id, work_order.id, [op.id for op in operations])
+        if spc:
+            blockers.append(SPC_MEASUREMENTS_RECORDED.format(n=spc))
+        figures = kept_step_figure_conflicts(db, company_id, work_order, operations, new_part_id, target=target)
+        if figures:
+            blockers.append(figures)
+        live_ties = 0
+    else:
+        recorded = operation_ids_with_recorded_work(db, operations, company_id)
+        if recorded:
+            blockers.append(
+                f"Work has been recorded on {len(recorded)} of its steps (a start, pieces or labor); a job that has "
+                "started building its part cannot switch to another."
+            )
+        elif (
+            tenant_query(db, TimeEntry, company_id).filter(TimeEntry.work_order_id == work_order.id).first() is not None
+        ):
+            blockers.append("Labor has been recorded on this work order.")
+        if (
+            float(work_order.quantity_complete or 0) > QTY_EPSILON
+            or float(work_order.quantity_scrapped or 0) > QTY_EPSILON
+        ):
+            blockers.append("The work order already reports completed or scrapped quantity.")
+        if (
+            tenant_query(db, InventoryTransaction, company_id)
+            .filter(work_order_ledger_filter(work_order.id, company_id))
+            .first()
+            is not None
+        ):
+            blockers.append("Material has moved on the inventory ledger for this work order.")
+        live_ties = (
+            tenant_query(db, WorkOrderMaterialAllocation, company_id)
+            .filter(
+                WorkOrderMaterialAllocation.work_order_id == work_order.id,
+                WorkOrderMaterialAllocation.status != AllocationStatus.CANCELLED,
+            )
+            .count()
         )
-    elif tenant_query(db, TimeEntry, company_id).filter(TimeEntry.work_order_id == work_order.id).first() is not None:
-        blockers.append("Labor has been recorded on this work order.")
-    if float(work_order.quantity_complete or 0) > QTY_EPSILON or float(work_order.quantity_scrapped or 0) > QTY_EPSILON:
-        blockers.append("The work order already reports completed or scrapped quantity.")
-    if (
-        tenant_query(db, InventoryTransaction, company_id)
-        .filter(work_order_ledger_filter(work_order.id, company_id))
-        .first()
-        is not None
-    ):
-        blockers.append("Material has moved on the inventory ledger for this work order.")
-    live_ties = (
-        tenant_query(db, WorkOrderMaterialAllocation, company_id)
-        .filter(
-            WorkOrderMaterialAllocation.work_order_id == work_order.id,
-            WorkOrderMaterialAllocation.status != AllocationStatus.CANCELLED,
-        )
-        .count()
-    )
     if live_ties:
         blockers.append(
             f"Material is tied to this work order ({live_ties} tie(s), with any lot pins and reservations): cancel the "
@@ -547,7 +927,7 @@ def work_order_blockers(
         blockers.append(
             "The part change log records a change made or verified on this work order for its current part."
         )
-    blockers.extend(record_blockers(db, company_id, work_order.id))
+    blockers.extend(record_blockers(db, company_id, work_order.id, counts=record_counts))
     if rebuild_operations:
         if work_order.status == WorkOrderStatus.DRAFT:
             blockers.extend(rebuild_blockers(db, company_id, [op.id for op in operations]))
@@ -575,6 +955,58 @@ def lock_live_work_order(db: Session, work_order_id: int, company_id: int) -> Op
     return work_order
 
 
+def _load_for_judging(db: Session, work_order_id: int, company_id: int, *, lock: bool) -> Optional[WorkOrder]:
+    return (
+        lock_live_work_order(db, work_order_id, company_id)
+        if lock
+        else _load_live_work_order(db, work_order_id, company_id)
+    )
+
+
+def _judge_loaded(
+    db: Session,
+    work_order_id: int,
+    work_order: Optional[WorkOrder],
+    *,
+    company_id: int,
+    new_part: Part,
+    rebuild_operations: bool,
+    target: Optional[TargetBom],
+    record_counts: Optional[dict[str, int]],
+    record_correction: bool = False,
+) -> EligibilityRow:
+    if work_order is None:
+        return EligibilityRow(work_order_id, None, None, [WORK_ORDER_NOT_FOUND], [])
+    old_part = current_part(db, work_order)
+    operations = _operations(db, work_order)
+    blockers = work_order_blockers(
+        db,
+        work_order,
+        company_id=company_id,
+        new_part_id=new_part.id,
+        rebuild_operations=rebuild_operations,
+        record_correction=record_correction,
+        operations=operations,
+        record_counts=record_counts,
+        target=target,
+    )
+    warnings = [
+        *pair_warnings(old_part, new_part),
+        *operation_warnings(
+            db,
+            company_id,
+            work_order,
+            new_part,
+            rebuild_operations=rebuild_operations,
+            target=target,
+            operations=operations,
+        ),
+    ]
+    if record_correction:
+        warnings.extend(recorded_work_warnings(recorded_work_summary(db, company_id, work_order)))
+    return EligibilityRow(work_order_id, work_order, old_part, blockers, warnings, old_part_id=work_order.part_id)
+
+
 def judge_work_order(
     db: Session,
     work_order_id: int,
@@ -583,24 +1015,76 @@ def judge_work_order(
     new_part: Part,
     rebuild_operations: bool,
     lock: bool,
+    record_correction: bool = False,
+    target: Optional[TargetBom] = None,
 ) -> EligibilityRow:
-    """One id's eligibility row. ``lock`` takes the routing-change row locks first (a real run)."""
-    work_order = (
-        lock_live_work_order(db, work_order_id, company_id)
-        if lock
-        else _load_live_work_order(db, work_order_id, company_id)
+    """One id's eligibility row. ``lock`` takes the routing-change row locks first (a real run).
+
+    ``target``: the new part's BOM walked once for the whole request (:func:`load_target_bom`).
+    """
+    work_order = _load_for_judging(db, work_order_id, company_id, lock=lock)
+    return _judge_loaded(
+        db,
+        work_order_id,
+        work_order,
+        company_id=company_id,
+        new_part=new_part,
+        rebuild_operations=rebuild_operations,
+        target=target,
+        record_counts=None,
+        record_correction=record_correction,
     )
-    if work_order is None:
-        return EligibilityRow(work_order_id, None, None, [WORK_ORDER_NOT_FOUND], [])
-    old_part = current_part(db, work_order)
-    blockers = work_order_blockers(
-        db, work_order, company_id=company_id, new_part_id=new_part.id, rebuild_operations=rebuild_operations
-    )
-    warnings = [
-        *pair_warnings(old_part, new_part),
-        *operation_warnings(db, company_id, work_order, new_part, rebuild_operations=rebuild_operations),
-    ]
-    return EligibilityRow(work_order_id, work_order, old_part, blockers, warnings, old_part_id=work_order.part_id)
+
+
+def load_work_orders_for_judging(
+    db: Session, work_order_ids: Sequence[int], *, company_id: int, lock: bool
+) -> dict[int, Optional[WorkOrder]]:
+    """The bulk verb's first pass: every id, ascending, locked (a real run) or read (the dry run).
+
+    A real run takes every row lock here -- in ascending work-order id, each: its steps, then the
+    work order (the routing-change order, as one-at-a-time judging took them) -- BEFORE anything is
+    judged or the new part's BOM is walked, so both read a state the whole batch holds locked.
+    ``None`` for another company's, a deleted or an absent id.
+    """
+    return {
+        work_order_id: _load_for_judging(db, work_order_id, company_id, lock=lock)
+        for work_order_id in sorted(dedupe_ids(work_order_ids))
+    }
+
+
+def judge_work_orders(
+    db: Session,
+    loaded: dict[int, Optional[WorkOrder]],
+    *,
+    company_id: int,
+    new_part: Part,
+    rebuild_operations: bool,
+    target: Optional[TargetBom] = None,
+    record_correction: bool = False,
+) -> dict[int, EligibilityRow]:
+    """Every id's eligibility row, keyed by id -- the bulk verb's judging pass.
+
+    ``loaded`` comes from :func:`load_work_orders_for_judging` (every lock already held on a real
+    run). The quality and shipping record counts are read for the whole batch in one grouped query
+    per kind (:func:`record_counts_by_work_order`) and the new part's BOM is walked once
+    (``target``, loaded after the locks); every rule, blocker text and warning is the one
+    :func:`judge_work_order` gives.
+    """
+    counts = record_counts_by_work_order(db, company_id, [wo.id for wo in loaded.values() if wo is not None])
+    return {
+        work_order_id: _judge_loaded(
+            db,
+            work_order_id,
+            work_order,
+            company_id=company_id,
+            new_part=new_part,
+            rebuild_operations=rebuild_operations,
+            target=target,
+            record_counts=counts.get(work_order.id) if work_order is not None else None,
+            record_correction=record_correction,
+        )
+        for work_order_id, work_order in loaded.items()
+    }
 
 
 def dedupe_ids(ids: Iterable[int]) -> list[int]:
@@ -666,19 +1150,44 @@ def _summaries(db: Session, company_id: int, operations: Sequence[WorkOrderOpera
     return [_operation_summary(op, sources) for op in operations]
 
 
-def linked_record_counts(db: Session, company_id: int, work_order_id: int) -> dict[str, int]:
-    """Rows that still point at the job and are deliberately left alone -- counted for the audit row."""
-    probes = (
+def _linked_probes() -> tuple[tuple[str, Any, Any], ...]:
+    return (
         ("mrp_supply_links", MRPSupplyLink, MRPSupplyLink.work_order_id),
         ("mrp_actions", MRPAction, MRPAction.result_wo_id),
         ("quotes", Quote, Quote.work_order_id),
         ("quote_lines", QuoteLine, QuoteLine.work_order_id),
         ("documents", Document, Document.work_order_id),
     )
+
+
+def linked_record_counts(db: Session, company_id: int, work_order_id: int) -> dict[str, int]:
+    """Rows that still point at the job and are deliberately left alone -- counted for the audit row."""
     return {
         key: int(tenant_query(db, model, company_id).filter(column == work_order_id).count())
-        for key, model, column in probes
+        for key, model, column in _linked_probes()
     }
+
+
+def linked_record_counts_by_work_order(
+    db: Session, company_id: int, work_order_ids: Sequence[int]
+) -> dict[int, dict[str, int]]:
+    """:func:`linked_record_counts` for many work orders: one grouped query per kind (zeros included)."""
+    ids = [int(i) for i in work_order_ids if i is not None]
+    counts: dict[int, dict[str, int]] = {i: {key: 0 for key, _, _ in _linked_probes()} for i in ids}
+    if not ids:
+        return counts
+    for key, model, column in _linked_probes():
+        rows = (
+            tenant_query(db, model, company_id)
+            .filter(column.in_(ids))
+            .with_entities(column, func.count())
+            .group_by(column)
+            .all()
+        )
+        for work_order_id, n in rows:
+            if work_order_id is not None and int(work_order_id) in counts:
+                counts[int(work_order_id)][key] = int(n)
+    return counts
 
 
 def _delete_draft_operations(db: Session, work_order: WorkOrder, company_id: int, old_operations: list) -> None:
@@ -709,8 +1218,22 @@ def apply_part_change(
     rebuild_operations: bool,
     reason: str,
     user: User,
+    record_correction: bool = False,
+    target: Optional[TargetBom] = None,
+    linked_records: Optional[dict[str, int]] = None,
 ) -> PartChangeOutcome:
     """Re-point ``work_order`` at ``new_part``. The caller holds the locks and has judged eligibility.
+
+    ``record_correction`` (never with ``rebuild_operations``; the routes refuse the pair) records
+    the recorded work on the outcome. The component re-derivation never rewrites the
+    ``component_quantity`` of a step with recorded work or a finished status (COMPLETE / SKIPPED), for
+    every caller -- only the quantity: linking a NULL component from the step name, and refreshing
+    the component number / name, still apply.
+
+    ``target``: the new part's BOM walked once for the whole request (:func:`load_target_bom`); the
+    rebuild and the component-quantity pass reuse that walk only when the job's new pin is the
+    same BOM, so a bulk run does not re-walk it per work order. ``linked_records``: this job's entry
+    from :func:`linked_record_counts_by_work_order`, read for the whole (locked) batch at once.
 
     Flushes, writes no audit row (see :func:`audit_part_change`), and never commits or rolls back. A
     rebuild that would create no step raises 409 (:data:`REBUILD_NO_STEPS`) with the session dirty;
@@ -734,8 +1257,16 @@ def apply_part_change(
         operations_rebuilt=bool(rebuild_operations),
         old_version=work_order.version,
     )
-    outcome.linked_records = linked_record_counts(db, company_id, work_order.id)
-    if released:
+    outcome.linked_records = (
+        dict(linked_records) if linked_records is not None else linked_record_counts(db, company_id, work_order.id)
+    )
+    if record_correction:
+        if rebuild_operations:  # backstop: refused at request level, before any mutation
+            raise HTTPException(status_code=409, detail=RECORD_CORRECTION_NO_REBUILD)
+        outcome.record_correction = True
+        outcome.recorded_work = recorded_work_summary(db, company_id, work_order)
+    # Every non-draft job (released, or in progress under a record correction) states its estimates.
+    if work_order.status != WorkOrderStatus.DRAFT:
         outcome.estimates_not_rederived = {
             "work_order_estimated_cost": work_order.estimated_cost,
             "job_cost_records": int(
@@ -746,6 +1277,7 @@ def apply_part_change(
     work_order.part_id = new_part.id
     work_order.part = new_part
     outcome.new_bom_id = pin_work_order_bom(db, work_order, company_id)
+    precomputed = target.precomputed if target is not None else None
 
     if rebuild_operations:
         old_operations = _operations(db, work_order)
@@ -766,7 +1298,12 @@ def apply_part_change(
             _delete_draft_operations(db, work_order, company_id, old_operations)
         db.expire(work_order, ["operations"])
         outcome.process_sheet_snapshot = create_routing_operations_for_work_order(
-            db, work_order, new_part, float(work_order.quantity_ordered or 0), company_id
+            db,
+            work_order,
+            new_part,
+            float(work_order.quantity_ordered or 0),
+            company_id,
+            bom_components=precomputed,
         )
         db.flush()
         # A draft's old steps are deleted (and a deleted id may be reused), so every step now is new;
@@ -790,7 +1327,9 @@ def apply_part_change(
 
     # The stored component requirements (component part / quantity on each step) -- the create door's
     # own post-create pass. Material requirements and MRP demand read bom_for_work_order at read time.
-    _reconcile_operation_component_quantities(db, work_order, company_id)
+    # It never rewrites component_quantity on a COMPLETE / SKIPPED step or one with recorded work
+    # (their figures are record), which is what a record correction relies on to keep them.
+    _reconcile_operation_component_quantities(db, work_order, company_id, bom_components=precomputed)
     db.flush()
 
     if rebuild_operations:
@@ -839,6 +1378,9 @@ def audit_part_change(
         extra["promoted_operation_ids"] = outcome.promoted_operation_ids
         extra["skipped_operation_ids"] = outcome.skipped_operation_ids
         extra["old_operations"] = outcome.old_operations_disposition
+    if outcome.record_correction:
+        extra["record_correction"] = True
+        extra["recorded_work"] = outcome.recorded_work
     if batch:
         extra.update(batch)
     audit.log_required(

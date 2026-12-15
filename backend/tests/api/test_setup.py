@@ -308,3 +308,80 @@ class TestSetupHealth:
         assert data["checks"]["routing"] == "component_routings_ready"
         assert data["checks"]["bom"] == "ready"
         assert data["blockers"] == []
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+class TestSetupIgnoresDeletedWorkOrders:
+    """A deleted work order is a tombstone: neither setup count may report it as work."""
+
+    def _part_with_work_orders(self, db_session: Session) -> Part:
+        from app.models.work_order import WorkOrder, WorkOrderStatus
+
+        part = Part(
+            part_number="ASM-DELETED-WO-001",
+            name="Part With Deleted Work Order",
+            part_type="assembly",
+            unit_of_measure="each",
+            is_active=True,
+            company_id=1,
+        )
+        db_session.add(part)
+        db_session.flush()
+        deleted = WorkOrder(
+            work_order_number="WO-SETUP-DELETED-1",
+            part_id=part.id,
+            quantity_ordered=1,
+            status=WorkOrderStatus.DRAFT,
+            company_id=1,
+        )
+        db_session.add(deleted)
+        db_session.flush()
+        deleted.soft_delete(1)
+        db_session.commit()
+        return part
+
+    def test_part_readiness_does_not_count_a_deleted_draft_as_open(
+        self, client: TestClient, auth_headers: dict, db_session: Session
+    ):
+        part = self._part_with_work_orders(db_session)
+
+        response = client.get(f"/api/v1/setup/readiness/part/{part.id}", headers=auth_headers)
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data["checks"]["open_work_orders"] == "none"
+        assert not any("open work order" in warning for warning in data["warnings"])
+
+    def test_part_readiness_still_counts_a_live_open_work_order(
+        self, client: TestClient, auth_headers: dict, db_session: Session
+    ):
+        from app.models.work_order import WorkOrder, WorkOrderStatus
+
+        part = self._part_with_work_orders(db_session)
+        db_session.add(
+            WorkOrder(
+                work_order_number="WO-SETUP-LIVE-1",
+                part_id=part.id,
+                quantity_ordered=1,
+                status=WorkOrderStatus.RELEASED,
+                company_id=1,
+            )
+        )
+        db_session.commit()
+
+        response = client.get(f"/api/v1/setup/readiness/part/{part.id}", headers=auth_headers)
+
+        data = response.json()
+        assert data["checks"]["open_work_orders"] == "present"
+        assert "1 open work order(s) already exist for this part." in data["warnings"]
+
+    def test_setup_health_work_order_count_skips_deleted(
+        self, client: TestClient, auth_headers: dict, db_session: Session
+    ):
+        self._part_with_work_orders(db_session)
+
+        response = client.get("/api/v1/setup/health", headers=auth_headers)
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["counts"]["work_orders"] == 0

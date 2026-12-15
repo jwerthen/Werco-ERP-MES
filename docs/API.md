@@ -1361,8 +1361,8 @@ company-scoped.
 | POST | `/work-orders/{id}/restore` | Restore a soft-deleted work order (**400** if it is not deleted). Re-opens the ties the delete cancelled — **except** any whose part has since been reclassified into one the shop produces. Returns an **envelope** (`message` + `skipped_material_allocations`), not a bare message; see "Restoring a work order" below. Reached from Work Orders → **Deleted** (`deleted_only=true` above) | Admin / Manager |
 | POST | `/work-orders/{id}/release` | Release to production. **400** `Only draft work orders can be released` when not DRAFT, **400** `Work order must have at least one operation` when it has none — the only two checks; there is no material, blocker or readiness gate (see "Releasing work orders" below). **404** when missing or soft-deleted | Admin / Manager / Supervisor |
 | POST | `/work-orders/bulk-release` | **Release several DRAFT work orders in one call.** Body `{"work_order_ids": [...]}`: 1–50 positive ids (repeats count toward the 50 and are de-duplicated, first occurrence kept); any other key → **422**. Each id is judged and released exactly as `POST /work-orders/{id}/release` would, all in **one** commit. **200** once the body validates — even when every item was refused — with `{results, released_count, error_count}`, one result per distinct id in request order, unless the whole request fails after the per-item phase (the audit rows or the commit: **409** on a lost lock race, otherwise 5xx, nothing saved). Not an MCP tool. See "Releasing several work orders at once" below | Admin / Manager / Supervisor |
-| POST | `/work-orders/{id}/change-part` | **Change the part a work order builds** — for a job created on the wrong part number. Body `{version, new_part_id, reason, rebuild_operations?}`; re-points `part_id`, re-pins `bom_id` to the new part's active BOM and keeps the customer, PO, unit number, notes, due date and serials; `rebuild_operations` deletes a draft's old steps but skips a released job's (never deleted) and appends the new routing after them. Returns `WorkOrderChangePartResponse`. **409** on a stale `version` or an ineligible job (`detail = {message, blockers}`); never an API token (**403**). See "Changing a work order's part" below | Admin / Manager |
-| POST | `/work-orders/bulk-change-part` | **Change the part of up to 500 work orders at once**, all or nothing, with `dry_run` (a preview that writes nothing). Body `{work_order_ids, new_part_id, reason, rebuild_operations?, dry_run?}`. Returns `WorkOrderBulkChangePartResponse`; a real run with any ineligible job is **409** and changes nothing. Never an API token (**403**). See "Changing a work order's part" below | Admin / Manager |
+| POST | `/work-orders/{id}/change-part` | **Change the part a work order builds** — for a job created on the wrong part number. Body `{version, new_part_id, reason, rebuild_operations?, correct_recorded_work?}`; re-points `part_id`, re-pins `bom_id` to the new part's active BOM and keeps the customer, PO, unit number, notes, due date and serials; `rebuild_operations` deletes a draft's old steps but skips a released job's (never deleted) and appends the new routing after them; `correct_recorded_work` (Admin only) corrects the part number of a job that already has recorded work. Returns `WorkOrderChangePartResponse`. **409** on a stale `version` or an ineligible job (`detail = {message, blockers}`); never an API token (**403**). See "Changing a work order's part" below | Admin / Manager |
+| POST | `/work-orders/bulk-change-part` | **Change the part of up to 500 work orders at once**, all or nothing, with `dry_run` (a preview that writes nothing). Body `{work_order_ids, new_part_id, reason, rebuild_operations?, correct_recorded_work?, dry_run?}`. Returns `WorkOrderBulkChangePartResponse`; a real run with any ineligible job is **409** and changes nothing. `correct_recorded_work` (record correction of a started job) is Admin only. Never an API token (**403**). See "Changing a work order's part" below | Admin / Manager |
 | POST | `/work-orders/{id}/start` | Start production: a **RELEASED** work order → IN_PROGRESS. **409** on a DRAFT (release first) or ON_HOLD (resume it — this verb no longer lifts a hold) work order, **400** on any other non-released status, **404** when missing or soft-deleted, **409** on a concurrent write | Admin / Manager / Supervisor |
 | POST | `/work-orders/{id}/resume` | **Resume Work Order** — lift a *work-order* hold. Never releases: the target comes from the release record (`released_at` / `released_by`) — IN_PROGRESS when released and worked, RELEASED when released and unworked, **DRAFT** when no release is on record (un-worked READY operations, laser nests included, return to PENDING). **400** when not on hold, **404** when missing or soft-deleted, **503** (nothing changed) when the required audit rows cannot be written. Operation-level holds are untouched. See "Draft and on-hold work orders refuse every start" below | Admin / Manager / Supervisor |
 | POST | `/work-orders/{id}/complete` | Force-complete a work order (privileged override), booking `quantity_complete` as its finished count — the header is **set** to it. **409** if the WO is CANCELLED or an open operation is on hold. **403** for an API token sending a `quantity_scrapped` above the header's recorded scrap (owner decision 2026-11-07: only a person declares scrap), and first among the quantity refusals for an API token completing short or above what the floor recorded. **409** when `quantity_complete` exceeds what the floor recorded (naming the binding operation) unless `quantity_override_reason` is sent, and **400** above what can still exist once declared shorts and covered scrap are out, even with a reason; **409** when the shortfall below the order is not covered by floor-reported scrap or `quantity_scrapped` (with a reason); **503** (nothing saved) when the required audit row cannot be written. See "Short count at completion" below | Admin / Manager / Supervisor / Quality |
@@ -1520,7 +1520,8 @@ company-scoped.
 > **403**); both refuse every API token **403** `API_TOKEN_WORK_ORDER_PART_CHANGE` (`Moving a work
 > order onto another part is a person's judgment and needs their reason: …` — its own constant, not
 > the part change log's `API_TOKEN_PART_CHANGE`), the dry run included, and neither is an MCP tool (`catalog.PART_CHANGE_OPERATIONS` in `EXCLUDED_OPERATIONS`, docs/MCP.md
-> §6.1). The role gate answers first, then the token check, then everything below.
+> §6.1). The role gate answers first, then the token check, then the record-correction refusals
+> (below), then everything else.
 >
 > - **`reason`** is required on both: 1–500 characters after trimming (blank, or longer, **422**). It
 >   is written to the audit row of every changed work order. Both bodies reject unknown fields
@@ -1573,11 +1574,47 @@ company-scoped.
 >         is already rule 4.
 >
 >   The preview is never the authorization: a real run re-judges every rule under row locks.
+> - **Record correction (`correct_recorded_work: true`, Admin only; owner decision 2026-12-14).** For
+>   a job that has already started where the floor built the **new** part and only the part number on
+>   the record was wrong — a traceable record correction (AS9100D 7.5.3), not a product change. On
+>   both routes, the dry run included, right after the token check: **403** `Only an Admin can correct
+>   the part number on a work order that already has recorded work.` for anyone but an Admin (a
+>   Manager is refused; a superuser / Platform Admin passes, as `require_role` lets them), then
+>   **409** `A record correction keeps the work order's steps as they are; it cannot rebuild them.
+>   Turn off rebuilding the steps.` with `rebuild_operations: true`. With the flag:
+>   - **waived** — reported in the `recorded_work_kept` warning instead of blocking: status
+>     `in_progress` (draft and released stay allowed), rule 4 (recorded work, job-level labor), rule 5
+>     (header quantities), rule 6 except below, and rule 7 (ties name material for the job, not the
+>     part);
+>   - **still blocked** — rules 1, 3, 8, 9 and 10 with their usual text; any other status (`on_hold`
+>     and every terminal one: `Only a draft, released or in-progress work order can have its part
+>     number corrected; this one is <status>.`); a finished-goods receipt of the job's **current**
+>     part (a ledger row with `reference_type = 'work_order'` on the job and the current `part_id`:
+>     `Finished goods of the current part have been received for this work order.`); any SPC
+>     measurement naming the job or one of its steps (`<n> SPC measurement(s) were recorded on this
+>     work order under its current part's characteristics; correcting the part would leave them on
+>     the wrong part's control chart.`); and any step with recorded work that is **not finished**
+>     (not `complete` / `skipped`) whose component — stored, or linkable from its name — the new
+>     part's active BOM would give a different quantity for, or does not contain. That blocker names
+>     each step (`Op 20 has recorded work and is not finished, and the component figures it carries
+>     differ from what <part>'s BOM gives (Op 20: 9 now, 4 from the BOM). …`), because the correction
+>     keeps a worked step's component quantity and the step would go on counting against the old
+>     part's figure. A finished step keeps its figures and does not block. `/production` replay
+>     receipts do **not** block: they name an operation, not a part; they are counted on the audit row.
+>
+>   Nothing recorded moves: no step status, count, time entry, ledger row or tie is touched, no step
+>   is promoted, and a worked or finished step's `component_quantity` is never re-derived (the
+>   reconcile below). Without the flag every rule above applies exactly as written.
 > - **What changes.** `part_id`; `bom_id`, re-pinned through the create doors' `pin_work_order_bom`
 >   to the new part's **active** BOM, or NULL when it has none; and the steps' stored component
 >   references, through the create door's `_reconcile_operation_component_quantities` (a step naming
 >   a component that is on the new BOM takes that line's quantity; a step whose component is not on
->   it, or a `skipped` step, is left as it was). The work order's `version` moves. Material requirements, MRP demand and the
+>   it is left as it was). That reconcile leaves a `skipped` step whole, and never rewrites the
+>   `component_quantity` of a `complete` step or an open step with recorded work
+>   (`operation_ids_with_recorded_work`) — that figure is record, not plan — here or on any other
+>   reconciling read (create, `GET /work-orders/{id}`, the part renumber's drain). Only the quantity
+>   is kept: a NULL `component_part_id` is still linked from the step's name, and the component number
+>   and name are still refreshed, on every step that is not skipped. The work order's `version` moves. Material requirements, MRP demand and the
 >   backflush demand are read-time derivations from the pinned BOM, so they follow the new part with
 >   nothing stored to recompute. **Steps are untouched by default** — names, work centers, times,
 >   statuses and schedule dates included. The stored cost estimate does **not** follow: `WorkOrder.estimated_cost` and any job-cost
@@ -1598,9 +1635,9 @@ company-scoped.
 >     (`promote_ready_operations`) and `current_operation_id` is re-pointed.
 >
 >   A step that is `skipped` — one this rebuild skipped, or one skipped earlier — keeps its stored
->   component part and quantity: the component reconcile passes skipped steps by, on every change
->   (rebuild or not) and on every reconciling read, so no later BOM rewrites what a skipped step was
->   planned for. Should the copy still create no step (the request-level check above makes that
+>   component part and quantity: the component reconcile passes skipped (and complete and worked)
+>   steps by, on every change (rebuild or not) and on every reconciling read, so no later BOM rewrites
+>   what a skipped step was planned for. Should the copy still create no step (the request-level check above makes that
 >   unreachable), the request is refused **409** `<WO number>: the new part's routing produced no
 >   steps, and a work order may not be left with no step. Nothing was changed. …` and rolled back
 >   (in a batch, nothing in the batch is saved).
@@ -1612,8 +1649,14 @@ company-scoped.
 >   `bom_id`; `extra_data` carries `transition: part_changed`, `reason`, `rebuild_operations`,
 >   `work_order_status`, the warnings, `previous_version`, `linked_records_unchanged` (counts of
 >   `mrp_supply_links`, `mrp_actions`, `quotes`, `quote_lines` and `documents` still pointing at the
->   job), on a released job `estimates_not_rederived` (`work_order_estimated_cost` and the number of
->   `job_cost_records`), and — when rebuilt — `old_operations` (`deleted` or `skipped`),
+>   job), on any non-draft job `estimates_not_rederived` (`work_order_estimated_cost` and the number of
+>   `job_cost_records`), on a record correction `record_correction: true` and `recorded_work` (each
+>   worked step's `id`, `operation_number`, `status`, `quantity_complete`, `quantity_scrapped`,
+>   `component_part_id` and `component_quantity`; the `work_order_time_entries`,
+>   `operation_time_entries`, `ledger_rows`, `material_ties`, `step_values_captured` (captured
+>   process-sheet values), `inspection_sign_offs` and `production_receipts` counts; `ledger_part_ids`,
+>   the distinct parts the job's ledger rows moved; `header_quantity_complete` /
+>   `header_quantity_scrapped`), and — when rebuilt — `old_operations` (`deleted` or `skipped`),
 >   `operations_before`, `operations_after` (each step's id, sequence, number, name, work center,
 >   status, component part and quantity, setup / run hours, setup / run instructions,
 >   `requires_inspection`, `inspection_type` and the `process_sheet_sources` — sheet id and revision —
@@ -1633,23 +1676,29 @@ company-scoped.
 >   the steps are **kept** (`rebuild_operations` false) and some still describe the old part: a step
 >   carries a process-sheet snapshot or `requires_inspection`, or names a component part that is not on
 >   the new part's active BOM (when the new part has no active BOM, every component step's stored
->   quantity is left as it was — stale). Review the steps, or rebuild them.
+>   quantity is left as it was — stale). Review the steps, or rebuild them. And, on a record
+>   correction only, `recorded_work_kept` — per job, when it has any recorded work to keep: `Recorded
+>   work stays as it is: <n> step(s) with work, <n> time entries, <n> ledger row(s), <n> material
+>   tie(s), <n> captured process-sheet value(s), <n> inspection sign-off(s), <q> complete and <q>
+>   scrapped on the work order. It was recorded under the old part number.` (only the nonzero parts
+>   are listed).
 > - **Locks.** Each work order's step rows (ascending id), then the work order row — the
 >   routing-change order (`routing_change_service.lock_work_order`); a batch takes them in ascending
 >   work-order id.
 >
 > **`POST /work-orders/{id}/change-part`** — body `{"version": int ≥ 0, "new_part_id": int > 0,
-> "reason": str, "rebuild_operations": false}`. After the target-part checks: **404** `Work order not
+> "reason": str, "rebuild_operations": false, "correct_recorded_work": false}`. After the target-part checks: **404** `Work order not
 > found`; **409** `This work order already builds that part.`; **409** `Work order was modified by
 > someone else. Refresh and try again.` on a stale `version`; **409** `detail = {"message": "This
 > work order's part cannot be changed", "blockers": [...]}` for every other rule. **200**
 > `WorkOrderChangePartResponse`: `work_order` (the same body `GET /work-orders/{id}` returns, read
 > after the commit), `old_part_id`, `old_part_number`, `new_part_id`, `new_part_number`,
 > `old_bom_id`, `new_bom_id`, `operations_rebuilt`, and `warnings` (`[{code, message}]` — the
-> comparison with the job's current part plus the target part's own).
+> comparison with the job's current part plus the target part's own, and `recorded_work_kept` on a
+> record correction).
 >
 > **`POST /work-orders/bulk-change-part`** — body `{"work_order_ids": [int > 0, …], "new_part_id":
-> int > 0, "reason": str, "rebuild_operations": false, "dry_run": false}`. `work_order_ids` holds
+> int > 0, "reason": str, "rebuild_operations": false, "correct_recorded_work": false, "dry_run": false}`. `work_order_ids` holds
 > 1–500 ids (**422** outside); a repeat is ignored after its first occurrence and rows come back in
 > request order. There is no `version`: a real run takes the row locks instead. **200**
 > `WorkOrderBulkChangePartResponse`: `dry_run`, `new_part_id`, `new_part_number`, `warnings` (the
@@ -1657,7 +1706,8 @@ company-scoped.
 > `work_order_number` (null when not found), `old_part_id` / `old_part_number` (the part the job built
 > when it was judged — before the change, on a committed run too), `eligible`,
 > `blockers` (empty when eligible), `warnings` (`uom_differs` / `customer_differs` against that job's
-> current part, `operations_from_previous_part`) and `changed` — and `eligible_count`, `blocked_count`, `changed_count`.
+> current part, `operations_from_previous_part`, and `recorded_work_kept` on a record correction, in
+> both modes) and `changed` — and `eligible_count`, `blocked_count`, `changed_count`.
 >
 > - `dry_run: true` reads without locking, writes **nothing** (no row, no audit, no event) and always
 >   answers **200** with every row's eligibility (`changed_count: 0`). With one id it is the preview
@@ -7248,7 +7298,10 @@ environment variable or deployment configuration change is needed.
 > `_reconcile_operation_component_quantities`. That string is not just a label — the reconcile splits
 > it and uses the prefix as a LOOKUP KEY to repair a NULL `component_part_id` and reconcile
 > `component_quantity`, the operator's quantity target. **Reversing the drain and the swap silently
-> breaks that with no error anywhere**, which is why the ordering is pinned by a test. The response
+> breaks that with no error anywhere**, which is why the ordering is pinned by a test. Every open
+> operation is re-linked, worked ones included; but on a COMPLETE operation or one with recorded work
+> (a start, good, scrap or any labor) the reconcile never rewrites `component_quantity`, for any
+> caller — that figure is the record the counts were booked against. The response
 > reports `work_orders_repaired` and `operations_with_stale_prefix` (what still reads the old number
 > as text).
 >

@@ -425,6 +425,56 @@ class TestRenumberDrainOrdering:
         db_session.refresh(op)
         assert float(op.component_quantity or 0) == 20.0, f"expected 2/assembly x 10 = 20, got {op.component_quantity}"
 
+    def test_the_drain_links_a_completed_step_but_keeps_its_quantity(
+        self, client: TestClient, auth_headers: dict, db_session: Session
+    ):
+        """A COMPLETE (or worked) step's ``component_quantity`` is record and is never re-derived.
+
+        Its LINK is still repaired before the swap -- the renumber keeps the part id, and after the
+        swap the name prefix could never link it again. The un-worked step links and re-targets.
+        """
+        component = _part(db_session, number="OLD-123", part_type="purchased")
+        op = self._assembly_job(db_session, component)
+        done = WorkOrderOperation(
+            work_order_id=op.work_order_id,
+            work_center_id=op.work_center_id,
+            sequence=5,
+            operation_number="5",
+            name=f"{component.part_number} - Cut",
+            component_part_id=None,
+            component_quantity=7.0,
+            status="complete",
+            quantity_complete=10.0,
+            company_id=COMPANY_A,
+        )
+        running = WorkOrderOperation(
+            work_order_id=op.work_order_id,
+            work_center_id=op.work_center_id,
+            sequence=7,
+            operation_number="7",
+            name=f"{component.part_number} - Form",
+            component_part_id=None,
+            component_quantity=8.0,
+            status="in_progress",
+            quantity_complete=3.0,
+            company_id=COMPANY_A,
+        )
+        db_session.add_all([done, running])
+        db_session.commit()
+
+        assert _renumber(client, auth_headers, component, "NEW-456").status_code == 200
+
+        db_session.refresh(op)
+        db_session.refresh(done)
+        assert op.component_part_id == component.id
+        assert float(op.component_quantity or 0) == 20.0
+        assert done.component_part_id == component.id
+        assert done.component_part_number == "OLD-123"  # refreshed before the swap, like every step
+        assert float(done.component_quantity or 0) == 7.0
+        db_session.refresh(running)
+        assert running.component_part_id == component.id
+        assert float(running.component_quantity or 0) == 8.0
+
     def test_operation_names_are_never_rewritten(self, client: TestClient, auth_headers: dict, db_session: Session):
         """An operation name on a released work order is part of the released quality plan.
 

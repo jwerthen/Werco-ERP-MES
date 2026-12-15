@@ -14,12 +14,20 @@ from app.schemas.work_order import WorkOrderResponse, _clean_reason
 
 MAX_BULK_PART_CHANGE = 500
 
-PartChangeWarningCode = Literal["uom_differs", "customer_differs", "no_active_bom", "operations_from_previous_part"]
+PartChangeWarningCode = Literal[
+    "uom_differs", "customer_differs", "no_active_bom", "operations_from_previous_part", "recorded_work_kept"
+]
 
 REBUILD_DESCRIPTION = (
     "Give the work order the new part's released routing. On a DRAFT the old steps are deleted and replaced; on a "
     "RELEASED job they are never deleted: each is skipped with the reason, and the new steps are appended after "
     "them. Default false: steps untouched."
+)
+
+RECORD_CORRECTION_DESCRIPTION = (
+    "Record correction: the job already has recorded work (starts, pieces, labor, material) and the floor built "
+    "the NEW part; only the part number on the record was wrong. Admin only. Keeps every step, count, time entry "
+    "and ledger row as they are; cannot be combined with rebuild_operations."
 )
 
 
@@ -47,6 +55,7 @@ class WorkOrderChangePartRequest(_PartChangeReasonBody):
     version: int = Field(..., ge=0, description="The work order's current version (optimistic locking)")
     new_part_id: int = Field(..., gt=0, description="The part the work order should build instead")
     rebuild_operations: bool = Field(False, description=REBUILD_DESCRIPTION)
+    correct_recorded_work: bool = Field(False, description=RECORD_CORRECTION_DESCRIPTION)
 
 
 class WorkOrderBulkChangePartRequest(_PartChangeReasonBody):
@@ -62,6 +71,7 @@ class WorkOrderBulkChangePartRequest(_PartChangeReasonBody):
     )
     new_part_id: int = Field(..., gt=0, description="The part every listed work order should build instead")
     rebuild_operations: bool = Field(False, description=REBUILD_DESCRIPTION)
+    correct_recorded_work: bool = Field(False, description=RECORD_CORRECTION_DESCRIPTION)
     dry_run: bool = Field(False, description="Report eligibility and warnings only; write nothing")
 
 

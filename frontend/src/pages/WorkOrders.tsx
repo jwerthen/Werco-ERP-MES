@@ -12,7 +12,12 @@ import { WorkOrderSummary, WorkOrderStatus, WorkOrderBulkReleaseResponse } from 
 import { useWebSocket } from '../hooks/useWebSocket';
 import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
-import { hasPermission, userCanChangeWorkOrderPart, userCanReleaseWorkOrders } from '../utils/permissions';
+import {
+  hasPermission,
+  userCanChangeWorkOrderPart,
+  userCanCorrectRecordedWork,
+  userCanReleaseWorkOrders,
+} from '../utils/permissions';
 import {
   formatCentralDate,
   formatCentralDateTime,
@@ -87,6 +92,9 @@ const isDraftWorkOrder = (wo: WorkOrderSummary) => wo.status === 'draft';
 // recorded work, ties, stock movements — is the dialog's dry run), so for a role
 // that may change parts those rows are selectable too.
 const isChangePartCandidate = (wo: WorkOrderSummary) => wo.status === 'draft' || wo.status === 'released';
+// An Admin may also select IN_PROGRESS jobs for Change part — the record-correction
+// override (`correct_recorded_work`), which the dialog then requires. Never for release.
+const isCorrectionCandidate = (wo: WorkOrderSummary) => isChangePartCandidate(wo) || wo.status === 'in_progress';
 // `POST /work-orders/bulk-release` takes 1-50 ids — one desktop page of this list.
 const BULK_RELEASE_MAX = 50;
 // How many work order numbers the confirm dialog names before summarizing the rest.
@@ -684,6 +692,13 @@ export default function WorkOrders() {
   // Change part — single and bulk — is require_role([ADMIN, MANAGER]) on the backend:
   // narrower than release, so a supervisor keeps the drafts-only release selection.
   const canChangePart = userCanChangeWorkOrderPart(user);
+  // Admin only: the record-correction override, which also opens IN_PROGRESS rows
+  // to the Change part selection.
+  const canCorrectRecordedWork = canChangePart && userCanCorrectRecordedWork(user);
+  const isPartChangeable = useCallback(
+    (wo: WorkOrderSummary) => (canCorrectRecordedWork ? isCorrectionCandidate(wo) : isChangePartCandidate(wo)),
+    [canCorrectRecordedWork]
+  );
   const [nestWizardOpen, setNestWizardOpen] = useState(false);
   const [operationsTarget, setOperationsTarget] = useState<WorkOrderSummary | null>(null);
   const [browseSort, setBrowseSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>({ key: 'priority', dir: 'asc' });
@@ -1044,8 +1059,8 @@ export default function WorkOrders() {
   // job for a role that may change parts.
   const isSelectableRow = useCallback(
     (wo: WorkOrderSummary) =>
-      (canReleaseWorkOrders && isDraftWorkOrder(wo)) || (canChangePart && isChangePartCandidate(wo)),
-    [canReleaseWorkOrders, canChangePart]
+      (canReleaseWorkOrders && isDraftWorkOrder(wo)) || (canChangePart && isPartChangeable(wo)),
+    [canReleaseWorkOrders, canChangePart, isPartChangeable]
   );
 
   // Drop keys that are no longer a loaded, selectable row after every reload (a draft
@@ -1073,8 +1088,8 @@ export default function WorkOrders() {
     [selectedWorkOrders, canReleaseWorkOrders]
   );
   const selectedChangePartWorkOrders = useMemo(
-    () => (canChangePart ? selectedWorkOrders.filter(isChangePartCandidate) : []),
-    [selectedWorkOrders, canChangePart]
+    () => (canChangePart ? selectedWorkOrders.filter(isPartChangeable) : []),
+    [selectedWorkOrders, canChangePart, isPartChangeable]
   );
   const selectedIdSet = useMemo(
     () => new Set<string | number>(selectedWorkOrders.map((wo) => wo.id)),
@@ -1082,7 +1097,11 @@ export default function WorkOrders() {
   );
   const bulkSelectionEnabled = (canReleaseWorkOrders || canChangePart) && activeTab === 'orders';
   // What select-all covers, named in its label.
-  const selectAllNoun = canChangePart ? 'draft and released work orders' : 'draft work orders';
+  const selectAllNoun = canCorrectRecordedWork
+    ? 'draft, released and in-progress work orders'
+    : canChangePart
+      ? 'draft and released work orders'
+      : 'draft work orders';
 
   // DataTable copies the set it was handed and adds/removes only its OWN rows, so
   // every group table can share this one selection.
@@ -2488,6 +2507,7 @@ export default function WorkOrders() {
           onClose={() => setBulkChangePartOpen(false)}
           onDeselect={deselectWorkOrders}
           onChanged={handleBulkChangePartDone}
+          canCorrectRecordedWork={canCorrectRecordedWork}
         />
       )}
 
