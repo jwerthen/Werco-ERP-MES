@@ -746,3 +746,38 @@ def test_open_pos_expected_date_none_when_unset(client: TestClient, db_session: 
     open_po = next(p for p in resp.json() if p["po_id"] == line.purchase_order_id)
     assert "expected_date" in open_po
     assert open_po["expected_date"] is None
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15: the PO detail read serializes whatever is stored. POResponse used to
+# inherit POBase's create-time rules, so a PO whose stored expected_date was on or
+# before its required_date (MRP auto-draft, the open-PO loader, PO upload and a
+# one-date-at-a-time PUT all write that) 500'd on GET /purchase-orders/{id} -- the
+# receiving notification's ``/purchasing?po=`` deep link opened onto that 500.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("expected", [date(2026, 8, 1), date(2026, 8, 2)])
+def test_po_detail_serves_stored_dates_that_break_the_create_rule(
+    client: TestClient, db_session: Session, expected: date
+):
+    admin = make_user(db_session, role=UserRole.ADMIN, company_id=1)
+    line = make_po_line(db_session, company_id=1)
+    po = line.purchase_order
+    po.required_date = date(2026, 8, 2)
+    po.expected_date = expected  # before, then equal to, the required date
+    po.notes = "x" * 2500  # Text column; longer than the create schema's 2000 cap
+    db_session.commit()
+
+    resp = client.get(f"/api/v1/purchasing/purchase-orders/{po.id}", headers=headers_for(admin))
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    body = resp.json()
+    assert body["required_date"] == "2026-08-02"
+    assert body["expected_date"] == expected.isoformat()
+    assert len(body["notes"]) == 2500
+
+
+def test_po_create_rule_is_not_relaxed_by_the_response_fix():
+    """The read fix must not loosen the write: POCreate still refuses the same dates."""
+    with pytest.raises(ValidationError, match="Expected date must be after required date"):
+        POCreate(vendor_id=1, required_date="2026-08-02", expected_date="2026-08-02")

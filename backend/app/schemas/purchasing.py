@@ -489,7 +489,20 @@ class SupplierConfirmationUpdate(BaseModel):
         return self
 
 
-class POResponse(POBase):
+class POResponse(UTCModel):
+    # Deliberately NOT a ``POBase`` subclass: ``POBase`` carries the CREATE rules (expected after
+    # required, ``notes`` <= 2000 chars, ...), and a response must serialize whatever is stored.
+    # Several writers set these columns without those rules (MRP auto-draft sets expected =
+    # required, the open-PO loader and PO upload set expected from supplier dates, ``PUT`` edits
+    # one date at a time), so inheriting them turned a stored row into a 500 on every read --
+    # the receiving notification's ``?po=`` deep link was how it surfaced. Validate on the way
+    # in, never on the way out.
+    vendor_id: int
+    required_date: Optional[date] = None
+    expected_date: Optional[date] = None
+    ship_to: Optional[str] = None
+    shipping_method: Optional[str] = None
+    notes: Optional[str] = None
     supplier_confirmed_date: Optional[date] = None
     supplier_acknowledged_at: Optional[datetime] = None
     supplier_acknowledged_by: Optional[int] = None
