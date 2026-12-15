@@ -61,10 +61,8 @@ describe('filterParts', () => {
     expect(ids(filterParts(PARTS, f({ types: ['assembly', 'manufactured'] }), COMPONENTS))).toEqual([1, 2, 3, 4]);
   });
 
-  it('ANDs the flags', () => {
+  it('filters by the Critical flag', () => {
     expect(ids(filterParts(PARTS, f({ flags: ['critical'] }), COMPONENTS))).toEqual([1, 4]);
-    expect(ids(filterParts(PARTS, f({ flags: ['uncosted'] }), COMPONENTS))).toEqual([2, 4]);
-    expect(ids(filterParts(PARTS, f({ flags: ['critical', 'uncosted'] }), COMPONENTS))).toEqual([4]);
   });
 
   it('searches part number, name and customer, case-insensitively', () => {
@@ -81,15 +79,12 @@ describe('computeFacetCounts', () => {
     // Status counts ignore the Status selection but honor Type = manufactured.
     expect(counts.statuses).toEqual({ active: 1, pending_approval: 1, obsolete: 1 });
     // Flags honor both groups.
-    expect(counts.flags).toEqual({ critical: 0, uncosted: 1 });
+    expect(counts.flags).toEqual({ critical: 0 });
   });
 
   it('a flag count is the result size with that flag added to the ticked flags', () => {
-    expect(computeFacetCounts(PARTS, f(), COMPONENTS).flags).toEqual({ critical: 2, uncosted: 2 });
-    expect(computeFacetCounts(PARTS, f({ flags: ['critical'] }), COMPONENTS).flags).toEqual({
-      critical: 2,
-      uncosted: 1,
-    });
+    expect(computeFacetCounts(PARTS, f(), COMPONENTS).flags).toEqual({ critical: 2 });
+    expect(computeFacetCounts(PARTS, f({ flags: ['critical'] }), COMPONENTS).flags).toEqual({ critical: 2 });
   });
 
   it('excludes hidden components in top level and includes them for every part', () => {
@@ -113,12 +108,17 @@ describe('groupPartsByCustomer', () => {
 });
 
 describe('saved-view (de)serialization', () => {
+  it('drops the retired Not costed flag from an older saved view', () => {
+    expect(parsePartsFilters({ flags: 'uncosted,critical' }).flags).toEqual(['critical']);
+    expect(parsePartsFilters({ flags: 'uncosted' }).flags).toEqual([]);
+  });
+
   it('round-trips the current shape', () => {
     const filters = f({
       search: 'bracket',
       types: ['assembly'],
       statuses: ['active', 'obsolete'],
-      flags: ['uncosted'],
+      flags: ['critical'],
       show: 'all',
       groupBy: 'customer',
     });
@@ -126,7 +126,7 @@ describe('saved-view (de)serialization', () => {
       search: 'bracket',
       types: 'assembly',
       statuses: 'active,obsolete',
-      flags: 'uncosted',
+      flags: 'critical',
       show: 'all',
       groupBy: 'customer',
     });

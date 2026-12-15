@@ -216,7 +216,6 @@ describe('one customer', () => {
     expect(r.getByRole('checkbox', { name: 'Manufactured 2' })).toBeInTheDocument();
     expect(r.getByRole('checkbox', { name: 'Assembly 0' })).toBeInTheDocument();
     expect(r.getByRole('checkbox', { name: 'Obsolete 1' })).toBeInTheDocument();
-    expect(r.getByRole('checkbox', { name: 'Not costed 1' })).toBeInTheDocument();
 
     // Filters still work, and select-all reaches only the rows on screen.
     fireEvent.click(r.getByRole('checkbox', { name: /^Obsolete/ }));

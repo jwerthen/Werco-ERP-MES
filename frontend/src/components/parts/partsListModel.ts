@@ -14,7 +14,12 @@ import { escapeCsvField } from '../../utils/csv';
 /** `top` hides parts that sit on an active BOM (they show under their assembly). */
 export type PartsShow = 'top' | 'all';
 export type PartsGroupBy = 'none' | 'customer';
-export type PartFlag = 'critical' | 'uncosted';
+/**
+ * Flag filters. The former 'uncosted' (Not costed) flag was removed (owner decision
+ * 2026-12-15); a saved view still carrying it parses without it, because
+ * `parsePartsFilters` keeps only values listed in PART_FLAG_OPTIONS.
+ */
+export type PartFlag = 'critical';
 
 export interface PartsListFilters {
   search: string;
@@ -42,14 +47,11 @@ export const PART_STATUS_OPTIONS: { value: string; label: string }[] = [
   { value: 'obsolete', label: 'Obsolete' },
 ];
 
-export const PART_FLAG_OPTIONS: { value: PartFlag; label: string }[] = [
-  { value: 'critical', label: 'Critical' },
-  { value: 'uncosted', label: 'Not costed' },
-];
+export const PART_FLAG_OPTIONS: { value: PartFlag; label: string }[] = [{ value: 'critical', label: 'Critical' }];
 
 export const isUncosted = (part: Pick<Part, 'standard_cost'>) => !Number(part.standard_cost || 0);
 
-const flagMatches = (part: Part, flag: PartFlag) => (flag === 'critical' ? !!part.is_critical : isUncosted(part));
+const flagMatches = (part: Part, flag: PartFlag) => flag === 'critical' && !!part.is_critical;
 
 export function matchesSearch(part: Part, search: string): boolean {
   const s = search.trim().toLowerCase();
@@ -110,7 +112,7 @@ export function computeFacetCounts(
   const counts: PartFacetCounts = {
     types: Object.fromEntries(PART_TYPE_FACET_OPTIONS.map(option => [option.value, 0])),
     statuses: Object.fromEntries(PART_STATUS_OPTIONS.map(option => [option.value, 0])),
-    flags: { critical: 0, uncosted: 0 },
+    flags: { critical: 0 },
   };
   for (const part of parts) {
     if (!baseMatches(part, filters, componentPartIds)) continue;
