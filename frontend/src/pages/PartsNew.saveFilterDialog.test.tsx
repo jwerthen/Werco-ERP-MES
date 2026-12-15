@@ -8,7 +8,7 @@
  */
 
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import { Part } from '../types';
@@ -74,14 +74,22 @@ beforeEach(() => {
   mockedApi.getCustomerNames.mockResolvedValue([]);
 });
 
-it('shows the hidden nested-component count beside the catalog count in the header', async () => {
-  mockedApi.getParts.mockResolvedValue([{ id: 1, part_number: 'ASM-1', name: 'Assembly', part_type: 'assembly', status: 'active' }] as Part[]);
+it('states the hidden component count quietly in the Show group, not in a banner', async () => {
+  mockedApi.getParts.mockResolvedValue([
+    { id: 1, part_number: 'ASM-1', name: 'Assembly', part_type: 'assembly', status: 'active' },
+    { id: 2, part_number: 'CMP-2', name: 'Component', part_type: 'manufactured', status: 'active' },
+    { id: 3, part_number: 'CMP-3', name: 'Component', part_type: 'manufactured', status: 'active' },
+  ] as Part[]);
   mockedApi.getBOMs.mockResolvedValue([{ part_id: 1, items: [{ component_part_id: 2 }, { component_part_id: 3 }] }] as any);
   renderParts();
-  const heading = await screen.findByRole('heading', { name: 'Parts', level: 1 });
-  expect(heading.parentElement).toHaveTextContent('1 listed part · 2 nested components hidden');
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Show BOM components as top-level parts' }));
-  await waitFor(() => expect(heading.parentElement).not.toHaveTextContent('nested components hidden'));
+  expect(await screen.findByRole('heading', { name: 'Parts & Assemblies', level: 1 })).toBeInTheDocument();
+  expect(await screen.findByText('2 components shown under their assemblies')).toBeInTheDocument();
+  expect(screen.queryByText(/are hidden under assembly rows/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('radio', { name: 'Every part' }));
+  expect(screen.getByText('2 components also listed on their own')).toBeInTheDocument();
+  // One load for the whole catalog: Show is a client-side filter, not a refetch.
+  expect(mockedApi.getParts).toHaveBeenCalledTimes(1);
+  expect(mockedApi.getParts).toHaveBeenCalledWith({ include_bom_components: true });
 });
 
 describe('PartsNew save-filter InputDialog', () => {
@@ -105,8 +113,8 @@ describe('PartsNew save-filter InputDialog', () => {
     expect(stored).toHaveLength(1);
     expect(stored[0].name).toBe('Critical turned parts');
 
-    // The Saved chip row renders the new filter (exact name — the chip's
-    // delete button is named "Delete Critical turned parts").
+    // The rail's device list renders the new filter (exact name — its delete
+    // button is named "Delete Critical turned parts").
     expect(await screen.findByRole('button', { name: 'Critical turned parts' })).toBeInTheDocument();
   });
 
@@ -121,7 +129,7 @@ describe('PartsNew save-filter InputDialog', () => {
 });
 
 
-test('legacy device filter imports privately with its own values and remains on the device', async () => {
+test('legacy device filter imports privately, migrated to the current shape, and remains on the device', async () => {
   sessionStorage.setItem('user', JSON.stringify({ id: 1, company_id: 1 }));
   const legacy = { id: 'old', name: 'Device fixture', search: 'legacy search', typeFilter: 'manufactured', statusFilter: 'active', showBOMComponents: true, viewMode: 'grid', createdAt: '2026-01-01' };
   localStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify([legacy]));
@@ -130,38 +138,37 @@ test('legacy device filter imports privately with its own values and remains on 
   const button = await screen.findByRole('button', { name: 'Import Device fixture into my private views' });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
-  await waitFor(() => expect(mockedApi.saveWorkspaceRecord).toHaveBeenCalledWith('parts', expect.any(String), expect.objectContaining({ kind: 'view', data: expect.objectContaining({ filters: { search: 'legacy search', typeFilter: 'manufactured', statusFilter: 'active', showBOMComponents: '1', viewMode: 'grid' } }) })));
+  await waitFor(() => expect(mockedApi.saveWorkspaceRecord).toHaveBeenCalledWith('parts', expect.any(String), expect.objectContaining({ kind: 'view', data: expect.objectContaining({ filters: { search: 'legacy search', types: 'manufactured', statuses: 'active', flags: '', show: 'all', groupBy: 'none' } }) })));
   expect(JSON.parse(localStorage.getItem(SAVED_FILTERS_KEY)!)).toEqual([legacy]);
   sessionStorage.clear();
 });
 
 
-test('applying a different saved Parts view keeps the selector and discards a late old filter response', async () => {
+test('applying saved Parts views filters client-side, keeps the selector, and never refetches', async () => {
   sessionStorage.setItem('user', JSON.stringify({ id: 1, company_id: 1 }));
-  const saved = (key: string, type: string) => ({ namespace: 'parts', key, kind: 'view' as const, name: key, version: 1, updated_at: '2026-09-07', data: { table: 'catalog', layout: {}, filters: { typeFilter: type, search: '', statusFilter: '', showBOMComponents: '1', viewMode: 'table' } } });
-  mockedApi.listWorkspaceRecords.mockResolvedValue([saved('Purchased view', 'purchased'), saved('Made view', 'manufactured')]);
-  let finishOld!: (rows: any[]) => void;
-  const made = { id: 90, part_number: 'MADE-LATEST', name: 'Latest manufactured fixture', part_type: 'manufactured', status: 'active', revision: 'A', standard_cost: 0 } as Part;
-  mockedApi.getParts.mockImplementation(async params => {
-    if (params?.part_type === 'purchased') return new Promise(resolve => { finishOld = resolve; });
-    if (params?.part_type === 'manufactured') return [made];
-    return [];
-  });
+  // Both views use the legacy single-select shape and must still apply.
+  const saved = (key: string, type: string) => ({ namespace: 'parts', key, kind: 'view' as const, name: key, version: 1, updated_at: '2026-09-07', data: { table: 'catalog', layout: {}, filters: { typeFilter: type, search: '', statusFilter: '', showBOMComponents: '1', viewMode: 'grid' } } });
+  mockedApi.listWorkspaceRecords.mockResolvedValue([saved('Assembly view', 'assembly'), saved('Made view', 'manufactured')]);
+  mockedApi.getParts.mockResolvedValue([
+    { id: 90, part_number: 'MADE-LATEST', name: 'Manufactured fixture', part_type: 'manufactured', status: 'active', revision: 'A', standard_cost: 0 },
+    { id: 91, part_number: 'ASM-FIXTURE', name: 'Assembly fixture', part_type: 'assembly', status: 'active', revision: 'A', standard_cost: 0 },
+  ] as Part[]);
   renderParts();
   const selector = await screen.findByRole('combobox', { name: 'Saved views' });
   await waitFor(() => expect(selector).toBeEnabled());
-  fireEvent.change(selector, { target: { value: 'Purchased view' } });
+  fireEvent.change(selector, { target: { value: 'Assembly view' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply view' }));
-  await waitFor(() => expect(mockedApi.getParts).toHaveBeenCalledWith(expect.objectContaining({ part_type: 'purchased' })));
-  expect(selector).toBeInTheDocument();
-  expect(selector).toHaveValue('Purchased view');
+  await waitFor(() => expect(screen.queryByText('MADE-LATEST')).not.toBeInTheDocument());
+  expect(screen.getByText('ASM-FIXTURE')).toBeInTheDocument();
+  expect(screen.getByRole('checkbox', { name: /^Assembly/ })).toBeChecked();
+  expect(screen.getByRole('radio', { name: 'Every part' })).toBeChecked();
+  expect(selector).toHaveValue('Assembly view');
   fireEvent.change(selector, { target: { value: 'Made view' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply view' }));
   await screen.findByText('MADE-LATEST');
-  await act(async () => finishOld([{ ...made, id: 91, part_number: 'PURCHASED-STALE', part_type: 'purchased' }]));
-  expect(screen.getByText('MADE-LATEST')).toBeInTheDocument();
-  expect(screen.queryByText('PURCHASED-STALE')).not.toBeInTheDocument();
+  expect(screen.queryByText('ASM-FIXTURE')).not.toBeInTheDocument();
   expect(selector).toHaveValue('Made view');
+  expect(mockedApi.getParts).toHaveBeenCalledTimes(1);
   sessionStorage.clear();
 });
 
