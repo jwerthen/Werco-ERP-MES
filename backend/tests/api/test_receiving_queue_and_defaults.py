@@ -15,8 +15,9 @@
   while /inspect/{id} refuses an orphan with a clear 400, never a 500.
 - TASK C: empty-string dates from HTML forms coerce to None on the PO schemas
   (blank required/expected date no longer 422s) — on create AND update
-  (POUpdate parity) — while the expected_date > required_date rule still
-  enforces on real create values.
+  (POUpdate parity). There is no ordering rule between the two dates: the old
+  "expected after required" rule was removed 2026-12-15 (it refused the normal
+  case, material arriving before it is needed).
 
 Plus the 2026-07-17 receiving follow-ups (sections at the bottom): Lot # is
 optional on /receive — blank/whitespace auto-assigns the receipt number as the
@@ -577,15 +578,17 @@ def test_po_create_accepts_blank_date_strings():
 
 
 def test_po_create_blank_required_with_real_expected_ok():
-    """The expected>required model_validator still tolerates a None side."""
     po = POCreate(vendor_id=1, required_date="", expected_date="2026-08-01")
     assert po.required_date is None
     assert str(po.expected_date) == "2026-08-01"
 
 
-def test_po_create_date_order_rule_still_enforced():
-    with pytest.raises(ValidationError, match="Expected date must be after required date"):
-        POCreate(vendor_id=1, required_date="2026-08-02", expected_date="2026-08-01")
+@pytest.mark.parametrize("expected", ["2026-08-01", "2026-08-02", "2026-08-03"])
+def test_po_create_accepts_expected_before_on_or_after_required(expected: str):
+    """No ordering rule: early, on-time and late supplier dates are all recordable."""
+    po = POCreate(vendor_id=1, required_date="2026-08-02", expected_date=expected)
+    assert str(po.required_date) == "2026-08-02"
+    assert str(po.expected_date) == expected
 
 
 def test_po_line_create_accepts_blank_required_date():
@@ -746,3 +749,52 @@ def test_open_pos_expected_date_none_when_unset(client: TestClient, db_session: 
     open_po = next(p for p in resp.json() if p["po_id"] == line.purchase_order_id)
     assert "expected_date" in open_po
     assert open_po["expected_date"] is None
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15: the PO detail read serializes whatever is stored. POResponse used to
+# inherit POBase's create-time rules, so a PO whose stored expected_date was on or
+# before its required_date (MRP auto-draft, the open-PO loader, PO upload and a
+# one-date-at-a-time PUT all write that) 500'd on GET /purchase-orders/{id} -- the
+# receiving notification's ``/purchasing?po=`` deep link opened onto that 500.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("expected", [date(2026, 8, 1), date(2026, 8, 2)])
+def test_po_detail_serves_stored_values_the_create_schema_would_refuse(
+    client: TestClient, db_session: Session, expected: date
+):
+    admin = make_user(db_session, role=UserRole.ADMIN, company_id=1)
+    line = make_po_line(db_session, company_id=1)
+    po = line.purchase_order
+    po.required_date = date(2026, 8, 2)
+    po.expected_date = expected  # before, then equal to, the required date (refused before 2026-12-15)
+    po.notes = "x" * 2500  # Text column; longer than the create schema's 2000 cap
+    db_session.commit()
+
+    resp = client.get(f"/api/v1/purchasing/purchase-orders/{po.id}", headers=headers_for(admin))
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    body = resp.json()
+    assert body["required_date"] == "2026-08-02"
+    assert body["expected_date"] == expected.isoformat()
+    assert len(body["notes"]) == 2500
+
+
+def test_po_create_endpoint_accepts_expected_before_required(client: TestClient, db_session: Session):
+    """End to end: a PO whose supplier delivers before the material is needed is creatable, and
+    reads back with both dates as entered."""
+    admin = make_user(db_session, role=UserRole.ADMIN, company_id=1)
+    vendor_id = make_po_line(db_session, company_id=1).purchase_order.vendor_id
+
+    resp = client.post(
+        "/api/v1/purchasing/purchase-orders",
+        json={"vendor_id": vendor_id, "required_date": "2026-08-10", "expected_date": "2026-08-05"},
+        headers=headers_for(admin),
+    )
+    assert resp.status_code in (status.HTTP_200_OK, status.HTTP_201_CREATED), resp.text
+    po_id = resp.json()["id"]
+
+    resp = client.get(f"/api/v1/purchasing/purchase-orders/{po_id}", headers=headers_for(admin))
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    assert resp.json()["required_date"] == "2026-08-10"
+    assert resp.json()["expected_date"] == "2026-08-05"

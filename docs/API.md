@@ -14054,8 +14054,10 @@ when an estimate is approved and handed off in Fabrication Quoting (`/fabricatio
 > `POST /purchasing/purchase-orders` (and its line payloads / `POST .../lines`), an empty or
 > whitespace-only string in the PO's `required_date` / `expected_date` or a line's
 > `required_date` is coerced to `null` before validation instead of failing with **422** —
-> HTML date inputs submit `""` when left blank. Explicit dates are validated as before
-> (`expected_date` must be after `required_date` when both are set).
+> HTML date inputs submit `""` when left blank. There is no ordering rule between the two:
+> `required_date` is when the material is needed and `expected_date` when the supplier says it
+> will arrive, and either may come first. (Until 2026-12-15 `expected_date` had to be after
+> `required_date`, which refused the on-time case.)
 > `PUT /purchasing/purchase-orders/{po_id}` (`POUpdate`) applies the same coercion to its
 > `required_date` / `expected_date`.
 >
