@@ -386,14 +386,11 @@ class POBase(UTCModel):
         """HTML forms submit '' for a blank date input — treat it as omitted."""
         return blank_str_to_none(v)
 
-    @model_validator(mode='after')
-    def validate_dates(self) -> 'POBase':
-        """Validate date relationships"""
-        if self.expected_date and self.required_date:
-            if self.expected_date <= self.required_date:
-                raise ValueError('Expected date must be after required date')
-
-        return self
+    # No ordering rule between the two dates. ``required_date`` is when the shop needs the
+    # material and ``expected_date`` is when the supplier says it will arrive; either can come
+    # first. A rule "expected must be after required" (removed 2026-12-15) refused the normal
+    # case -- material arriving before it is needed -- and let only a late PO through. Lateness
+    # is something to see, not to refuse: a supplier's late promise is a fact the PO must record.
 
 
 # Supplier quality flow-down clause selection (AS9100D 8.4.3). Omitted / null = the catalog's
@@ -490,13 +487,12 @@ class SupplierConfirmationUpdate(BaseModel):
 
 
 class POResponse(UTCModel):
-    # Deliberately NOT a ``POBase`` subclass: ``POBase`` carries the CREATE rules (expected after
-    # required, ``notes`` <= 2000 chars, ...), and a response must serialize whatever is stored.
-    # Several writers set these columns without those rules (MRP auto-draft sets expected =
-    # required, the open-PO loader and PO upload set expected from supplier dates, ``PUT`` edits
-    # one date at a time), so inheriting them turned a stored row into a 500 on every read --
-    # the receiving notification's ``?po=`` deep link was how it surfaced. Validate on the way
-    # in, never on the way out.
+    # Deliberately NOT a ``POBase`` subclass: ``POBase`` carries the CREATE rules (``notes`` <=
+    # 2000 chars, ``vendor_id`` > 0, ...), and a response must serialize whatever is stored.
+    # Inheriting them once turned a stored row into a 500 on every read: a since-removed
+    # "expected after required" date rule refused PO 86's stored dates, and the receiving
+    # notification's ``?po=`` deep link was how it surfaced. Validate on the way in, never on
+    # the way out.
     vendor_id: int
     required_date: Optional[date] = None
     expected_date: Optional[date] = None
