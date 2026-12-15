@@ -68,7 +68,7 @@ const PARTS: Part[] = [
 const renderParts = () =>
   render(
     <ToastProvider>
-      <MemoryRouter initialEntries={['/parts']}>
+      <MemoryRouter initialEntries={['/parts?view=all']}>
         <Routes>
           <Route path="/parts" element={<PartsNew />} />
           <Route path="/parts/:id" element={<div>part detail page</div>} />
@@ -216,7 +216,7 @@ describe('group by customer', () => {
     renderParts();
     await screen.findByText('MFG-700');
     fireEvent.click(within(rail()).getByRole('radio', { name: 'Customer' }));
-    fireEvent.click(screen.getByRole('button', { name: /^All/ }));
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: /^All/ }));
     expect(screen.queryByText('MFG-700')).not.toBeInTheDocument();
     fireEvent.click(within(rail()).getByRole('radio', { name: 'None' }));
     expect(screen.getByText('MFG-700')).toBeInTheDocument();

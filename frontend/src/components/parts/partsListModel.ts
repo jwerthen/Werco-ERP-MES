@@ -153,7 +153,7 @@ export function groupPartsByCustomer(parts: Part[]): PartGroup[] {
   const groups = new Map<string, PartGroup>();
   for (const part of parts) {
     const name = (part.customer_name || '').trim();
-    const key = name ? name.toLowerCase() : NO_CUSTOMER_GROUP_KEY;
+    const key = customerKeyOf(name);
     let group = groups.get(key);
     if (!group) {
       group = { key, label: name || 'No customer', parts: [] };
@@ -166,6 +166,127 @@ export function groupPartsByCustomer(parts: Part[]): PartGroup[] {
     if (b.key === NO_CUSTOMER_GROUP_KEY) return -1;
     return a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true });
   });
+}
+
+// ---------------------------------------------------------------------------
+// Customers view (the page's default landing): one summary per customer
+// ---------------------------------------------------------------------------
+
+/**
+ * The one customer-name normalization the list uses: trimmed, case-insensitive,
+ * blank = "No customer". Shared by `groupPartsByCustomer`, the customer summaries
+ * and the one-customer screen, so a card, a group header and a filtered list can
+ * never disagree about which parts belong to whom.
+ */
+export const customerKeyOf = (name: string | null | undefined): string => {
+  const trimmed = (name || '').trim();
+  return trimmed ? trimmed.toLowerCase() : NO_CUSTOMER_GROUP_KEY;
+};
+
+export interface CustomerSummary {
+  /** `customerKeyOf` of the customer; `NO_CUSTOMER_GROUP_KEY` for the "No customer" bucket. */
+  key: string;
+  /** Display name (the first spelling met in load order); "No customer" for the blank bucket. */
+  label: string;
+  isNone: boolean;
+  /** Top-level parts carrying this customer: a part that sits under an assembly is not counted. */
+  total: number;
+  types: Partial<Record<PartType, number>>;
+  uncosted: number;
+  pending: number;
+  obsolete: number;
+}
+
+/**
+ * One summary per customer over the WHOLE loaded catalog (filters do not apply —
+ * a card describes the customer, not the current filter). Same buckets and the
+ * same A–Z / "No customer" last order as `groupPartsByCustomer`.
+ *
+ * Counts cover TOP-LEVEL parts only (owner decision 2026-12-15): a part listed in
+ * `componentPartIds` sits under an assembly, so it is counted with that assembly,
+ * not on its own. That makes a card's number match the rows its customer page
+ * shows with "Top level only". A customer whose every part is a component keeps
+ * its bucket (at 0) so its page still resolves.
+ */
+export function summarizeCustomers(
+  parts: Part[],
+  componentPartIds: ReadonlySet<number> = new Set()
+): CustomerSummary[] {
+  return groupPartsByCustomer(parts).map(group => {
+    const topLevel = group.parts.filter(part => !componentPartIds.has(part.id));
+    const summary: CustomerSummary = {
+      key: group.key,
+      label: group.label,
+      isNone: group.key === NO_CUSTOMER_GROUP_KEY,
+      total: topLevel.length,
+      types: {},
+      uncosted: 0,
+      pending: 0,
+      obsolete: 0,
+    };
+    for (const part of topLevel) {
+      summary.types[part.part_type] = (summary.types[part.part_type] || 0) + 1;
+      if (isUncosted(part)) summary.uncosted += 1;
+      if (part.status === 'pending_approval') summary.pending += 1;
+      if (part.status === 'obsolete') summary.obsolete += 1;
+    }
+    return summary;
+  });
+}
+
+export type CustomerSort = 'parts' | 'name';
+
+export const CUSTOMER_SORT_OPTIONS: { value: CustomerSort; label: string }[] = [
+  { value: 'parts', label: 'Most parts' },
+  { value: 'name', label: 'Name A–Z' },
+];
+
+/** `parts`: most parts first, ties A–Z. `name`: A–Z. "No customer" stays last either way. */
+export function sortCustomerSummaries(summaries: CustomerSummary[], sort: CustomerSort): CustomerSummary[] {
+  const byName = (a: CustomerSummary, b: CustomerSummary) =>
+    a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true });
+  return [...summaries].sort((a, b) => {
+    if (a.isNone !== b.isNone) return a.isNone ? 1 : -1;
+    if (sort === 'parts' && a.total !== b.total) return b.total - a.total;
+    return byName(a, b);
+  });
+}
+
+/**
+ * Case-insensitive substring match on the customer's name. The "No customer" bucket has no
+ * name, so any search hides it (otherwise every search for "customer" would match it).
+ */
+export function filterCustomerSummaries(summaries: CustomerSummary[], search: string): CustomerSummary[] {
+  const s = search.trim().toLowerCase();
+  if (!s) return summaries;
+  return summaries.filter(summary => !summary.isNone && summary.label.toLowerCase().includes(s));
+}
+
+/** The card footer: what needs attention, e.g. "3 not costed · 1 pending" or "All costed · all active". */
+export function describeCustomerAttention(summary: CustomerSummary): { text: string; needsAttention: boolean } {
+  const status: string[] = [];
+  if (summary.pending) status.push(`${summary.pending} pending`);
+  if (summary.obsolete) status.push(`${summary.obsolete} obsolete`);
+  const segments = [
+    summary.uncosted ? `${summary.uncosted} not costed` : 'All costed',
+    ...(status.length ? status : ['all active']),
+  ];
+  return { text: segments.join(' · '), needsAttention: summary.uncosted > 0 || status.length > 0 };
+}
+
+/**
+ * URL value of the `customer` param. A real customer is addressed by its display
+ * name; "No customer" by the EMPTY value (`?customer=`). The empty value can never
+ * collide with a real customer, because a blank name IS "No customer" under
+ * `customerKeyOf` — so the reserved value and the normalization are the same rule.
+ */
+export const customerParamOf = (summary: Pick<CustomerSummary, 'isNone' | 'label'>): string =>
+  summary.isNone ? '' : summary.label;
+
+/** The parts of the customer a `customer` URL value names (same normalization as the cards). */
+export function partsForCustomer(parts: Part[], customerParam: string): Part[] {
+  const key = customerKeyOf(customerParam);
+  return parts.filter(part => customerKeyOf(part.customer_name) === key);
 }
 
 // ---------------------------------------------------------------------------

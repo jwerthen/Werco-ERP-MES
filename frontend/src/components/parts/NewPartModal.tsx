@@ -4,7 +4,7 @@
  * free text clears the link), optional drawing PDF upload behind
  * `canUploadDocuments`, unsaved-changes protection, and navigation to the new part.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { PartType } from '../../types';
@@ -39,9 +39,15 @@ interface NewPartModalProps {
   onClose: () => void;
   /** The drawing PDF goes through POST /documents/upload; offer it only when that is allowed. */
   canPublish: boolean;
+  /**
+   * Prefills the Customer field (the one-customer screen's "New <customer> part"). When a
+   * customer record has that name (trimmed, case-insensitive) it is linked by `customer_id`
+   * exactly as picking it from the list would; otherwise the name is prefilled as free text.
+   */
+  initialCustomerName?: string;
 }
 
-export function NewPartModal({ open, onClose, canPublish }: NewPartModalProps) {
+export function NewPartModal({ open, onClose, canPublish, initialCustomerName }: NewPartModalProps) {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const showCreateModal = open;
@@ -51,14 +57,27 @@ export function NewPartModal({ open, onClose, canPublish }: NewPartModalProps) {
   const [createDrawingPdf, setCreateDrawingPdf] = useState<File | null>(null);
   const [createDrawingInputKey, setCreateDrawingInputKey] = useState(0);
   const [creatingPart, setCreatingPart] = useState(false);
+  // The form a fresh opening starts from: blank, or seeded with the initial customer.
+  const baselineForm = useMemo(() => {
+    const name = (initialCustomerName || '').trim();
+    if (!name) return INITIAL_CREATE_FORM;
+    const match = customerOptions.find(customer => customer.name.trim().toLowerCase() === name.toLowerCase());
+    return { ...INITIAL_CREATE_FORM, customer_name: match ? match.name : name, customer_id: match ? match.id : null };
+  }, [initialCustomerName, customerOptions]);
   // Create form
-  const [createForm, setCreateForm] = useState(INITIAL_CREATE_FORM);
+  const [createForm, setCreateForm] = useState(baselineForm);
+  // Re-seed while the form still holds the previous seed (nothing typed yet), so a customer
+  // list that arrives after the prefill still links it, and a new initial customer applies.
+  const appliedBaseline = useRef(baselineForm);
+  useEffect(() => {
+    const previous = JSON.stringify(appliedBaseline.current);
+    appliedBaseline.current = baselineForm;
+    setCreateForm(prev => (JSON.stringify(prev) === previous ? baselineForm : prev));
+  }, [baselineForm]);
 
   const isCreateFormDirty = useMemo(
-    () =>
-      showCreateModal &&
-      (JSON.stringify(createForm) !== JSON.stringify(INITIAL_CREATE_FORM) || createDrawingPdf !== null),
-    [showCreateModal, createForm, createDrawingPdf]
+    () => showCreateModal && (JSON.stringify(createForm) !== JSON.stringify(baselineForm) || createDrawingPdf !== null),
+    [showCreateModal, createForm, baselineForm, createDrawingPdf]
   );
   const { confirmDiscard, markSaved } = useUnsavedChanges(isCreateFormDirty);
   useEffect(() => {
@@ -154,7 +173,7 @@ export function NewPartModal({ open, onClose, canPublish }: NewPartModalProps) {
     if (!confirmDiscard()) return;
     onClose();
     // The next opening starts from a blank form.
-    setCreateForm(INITIAL_CREATE_FORM);
+    setCreateForm(baselineForm);
     setCreateDrawingPdf(null);
     setCreateDrawingInputKey(key => key + 1);
   };
@@ -195,7 +214,7 @@ export function NewPartModal({ open, onClose, canPublish }: NewPartModalProps) {
       }
 
       onClose();
-      setCreateForm(INITIAL_CREATE_FORM);
+      setCreateForm(baselineForm);
       setCreateDrawingPdf(null);
       setCreateDrawingInputKey(key => key + 1);
       markSaved();

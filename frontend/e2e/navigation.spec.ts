@@ -162,7 +162,8 @@ test.describe('Breadcrumb Navigation', () => {
   });
 
   test('can navigate back via breadcrumb', async ({ page }) => {
-    await page.goto('/parts');
+    // The All parts list, so there is a part row to open (`/parts` lands on customer cards).
+    await page.goto('/parts?view=all');
     await page.waitForSelector('table tbody tr', { timeout: 10000 }).catch(() => null);
     
     const firstRow = page.locator('table tbody tr').first();
