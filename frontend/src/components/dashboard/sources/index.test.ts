@@ -5,25 +5,17 @@
  * spec must wrap its call, so the options never reach the request.
  */
 import api from '../../../services/api';
-import { resetNotificationListCache } from '../widgets/extra/notificationListCache';
-import { SOURCE_SPECS, getSourceSpec } from './index';
+import { SOURCE_SPECS, dashboardWindow, getSourceSpec } from './index';
 
 jest.mock('../../../services/api', () => {
   const methods = [
     'getQualitySummary',
-    'getEquipmentDueSoon',
-    'getLowStockAlerts',
     'getCapacityHeatmap',
     'getWallboard',
     'browseWorkOrders',
-    'getOperationalInbox',
     'getActiveDowntime',
-    'getMaintenanceDashboard',
-    'getReceivingStats',
-    'getInspectionQueue',
     'getKPIDashboard',
-    'getVisitorLogs',
-    'getNotifications',
+    'getWorkOrderDueDates',
   ];
   return {
     __esModule: true,
@@ -35,7 +27,6 @@ const apiMocks = api as unknown as Record<string, jest.Mock>;
 
 beforeEach(() => {
   jest.clearAllMocks();
-  resetNotificationListCache();
 });
 
 describe('SOURCE_SPECS', () => {
@@ -53,6 +44,29 @@ describe('SOURCE_SPECS', () => {
     mock.mock.calls
       .flat()
       .forEach(arg => expect(arg).not.toEqual(expect.objectContaining({ forced: expect.anything() })));
+  });
+
+  it('asks the due-dates read for the Due Dates page shape over the 7-day window', async () => {
+    await SOURCE_SPECS.dueDates.fetch();
+    const { start, end } = dashboardWindow();
+    expect(apiMocks.getWorkOrderDueDates).toHaveBeenCalledWith({
+      start,
+      end,
+      basis: 'promise',
+      include_overdue: true,
+      include_complete: false,
+    });
+  });
+
+  it('asks for only the oldest overdue work order, COTS included like the tile count', async () => {
+    await SOURCE_SPECS.workOrdersOverdue.fetch();
+    expect(apiMocks.browseWorkOrders).toHaveBeenCalledWith({
+      scope: 'overdue',
+      sort: 'due_date',
+      direction: 'asc',
+      limit: 1,
+      hide_cots: false,
+    });
   });
 
   it('cannot be looked up through Object.prototype names', () => {

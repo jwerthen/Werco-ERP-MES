@@ -1,0 +1,348 @@
+/**
+ * Dashboard sections on their own: the machine-state precedence, the late-jobs filter /
+ * order / cap and its "waiting on" join, and each section's loading / empty / forbidden /
+ * failed states rendering inside the section.
+ */
+import React from 'react';
+import { fireEvent, screen, within } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
+import { readySource, renderWithDashboardContext } from '../../../test-utils/dashboardWidgets';
+import type { DashboardData } from '../../../types';
+import type { ActiveDowntimeEvent, CapacityHeatmapResponse } from '../../../types/dashboardWidgetData';
+import type { WallboardResponse } from '../../../types/wallboard';
+import type { WorkOrderDueDateRow, WorkOrderDueDatesResponse } from '../../../types/workOrderDueDates';
+import { EMPTY_SOURCE_STATE } from '../widgetTypes';
+import { LATE_JOBS_ROW_LIMIT, LateJobsPanel } from './LateJobsPanel';
+import { MachineLoadPanel } from './MachineLoadPanel';
+import { MachineStatusPanel } from './MachineStatusPanel';
+import { TodaysOutputPanel } from './TodaysOutputPanel';
+
+const center = (id: number, name: string, overrides: Partial<DashboardData['work_centers'][number]> = {}) => ({
+  id,
+  code: `WC-${id}`,
+  name,
+  type: 'machining',
+  status: 'available',
+  active_operations: 0,
+  queued_operations: 2,
+  active_people_count: 0,
+  active_people: [],
+  ...overrides,
+});
+
+const heartbeat = (overrides: Partial<DashboardData> = {}): DashboardData => ({
+  summary: {
+    active_work_orders: 0,
+    due_today: 0,
+    overdue: 0,
+    signed_in_users: 0,
+    checked_in_users: 0,
+    idle_signed_in_users: 0,
+    completed_today: 0,
+  },
+  work_centers: [center(1, 'Mill 1'), center(2, 'Lathe 1'), center(3, 'Saw 1'), center(4, 'Weld 1')],
+  signed_in_users: [],
+  active_assignments: [
+    {
+      time_entry_id: 1,
+      clock_in: '2026-11-11T14:00:00Z',
+      entry_type: 'run',
+      user: { id: 5, employee_id: 'E5', name: 'Sam Ortiz Vega', role: 'operator', department: 'Production' },
+      work_order: {
+        id: 77,
+        work_order_number: 'WO-77',
+        status: 'in_progress',
+        part_number: 'P-77',
+        part_name: undefined,
+        priority: 3,
+        due_date: undefined,
+        quantity_ordered: 10,
+        quantity_complete: 0,
+      },
+      operation: {
+        id: 9,
+        operation_number: '10',
+        name: 'Turn',
+        status: 'in_progress',
+        sequence: 1,
+        quantity_complete: 4,
+      },
+      work_center: { id: 2, code: 'WC-2', name: 'Lathe 1', status: 'in_use', type: 'lathe' },
+    },
+  ],
+  recent_completions: [],
+  ...overrides,
+});
+
+const downtimeEvent = (workCenterId: number): ActiveDowntimeEvent => ({
+  id: 1,
+  work_center_id: workCenterId,
+  work_order_id: null,
+  start_time: '2026-11-11T14:15:00Z',
+  end_time: null,
+  duration_minutes: null,
+  category: 'breakdown',
+  planned_type: 'unplanned',
+  reason_code: null,
+  description: null,
+  resolution: null,
+  reported_by: 1,
+  resolved_by: null,
+  created_at: null,
+  updated_at: null,
+  work_center: { id: workCenterId, code: `WC-${workCenterId}`, name: 'Mill 1' },
+  reporter: null,
+  resolver: null,
+  work_order: null,
+});
+
+const wallboard = (overrides: Partial<WallboardResponse> = {}): WallboardResponse => ({
+  work_centers: [
+    {
+      id: 3,
+      code: 'WC-3',
+      name: 'Saw 1',
+      status: null,
+      active_jobs: [],
+      queued_count: 1,
+      blocked_count: 2,
+      down: null,
+    },
+  ],
+  late_wos: [],
+  blocked_wos: [],
+  generated_at: '2026-11-11T15:00:00Z',
+  ...overrides,
+});
+
+describe('MachineStatusPanel', () => {
+  it('classifies down before running before blocked before idle', () => {
+    renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />, {
+      sources: { downtime: readySource([downtimeEvent(1)]), wallboard: readySource(wallboard()) },
+    });
+    const machines = screen.getByRole('list', { name: 'Machines' });
+    const tileFor = (name: string) => within(machines).getByRole('link', { name }).closest('li') as HTMLElement;
+    expect(tileFor('Mill 1')).toHaveTextContent('Down');
+    expect(tileFor('Mill 1')).toHaveTextContent('Breakdown · 45m · 2 queued');
+    expect(tileFor('Lathe 1')).toHaveTextContent('Running');
+    expect(tileFor('Lathe 1')).toHaveTextContent('WO-77 · Sam V.');
+    expect(tileFor('Lathe 1')).toHaveTextContent('4/10');
+    expect(tileFor('Saw 1')).toHaveTextContent('Blocked');
+    expect(tileFor('Saw 1')).toHaveTextContent('2 open blockers · 2 queued');
+    expect(tileFor('Weld 1')).toHaveTextContent('Idle');
+    const legend = screen.getByRole('list', { name: 'Machine status legend' });
+    expect(legend).toHaveTextContent('Running 1');
+    expect(legend).toHaveTextContent('Down 1');
+    expect(legend).toHaveTextContent('Blocked 1');
+    expect(legend).toHaveTextContent('Idle 1');
+  });
+
+  it('renders machine names as plain text when neither Dispatch nor Scheduling can be opened', () => {
+    renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />, {
+      env: { canOpen: href => href.startsWith('/work-orders') },
+    });
+    expect(screen.queryByRole('link', { name: 'Mill 1' })).not.toBeInTheDocument();
+    expect(screen.getByText('Mill 1')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'WO-77' })).toHaveAttribute('href', '/work-orders/77');
+  });
+
+  it('shows the empty state when no machines are set up', () => {
+    renderWithDashboardContext(<MachineStatusPanel data={heartbeat({ work_centers: [], active_assignments: [] })} />);
+    expect(screen.getByText('No machines set up')).toBeInTheDocument();
+  });
+});
+
+const row = (overrides: Partial<WorkOrderDueDateRow>): WorkOrderDueDateRow => ({
+  id: 1,
+  work_order_number: 'WO-1',
+  unit_number: null,
+  customer_name: 'Acme',
+  customer_po: null,
+  part_number: 'P-1',
+  part_name: null,
+  status: 'in_progress',
+  priority: 3,
+  quantity_ordered: 1,
+  quantity_complete: 0,
+  due_date: '2026-11-11',
+  must_ship_by: null,
+  promise_date: '2026-11-11',
+  basis_date: '2026-11-11',
+  planned_start: null,
+  planned_end: null,
+  actual_start: null,
+  actual_end: null,
+  planned_start_date: null,
+  planned_end_date: null,
+  actual_start_date: null,
+  actual_end_date: null,
+  progress_percent: 10,
+  current_operation: { operation_number: '30', name: 'Weld', work_center_name: 'Weld 1' },
+  risk: 'at_risk',
+  days_late: 0,
+  is_overdue_carryover: false,
+  ...overrides,
+});
+
+const dueDates = (rows: WorkOrderDueDateRow[]): WorkOrderDueDatesResponse => ({
+  today: '2026-11-11',
+  start: '2026-11-11',
+  end: '2026-11-17',
+  basis: 'promise',
+  truncated: false,
+  counts: { late: 0, at_risk: 0, on_track: 0, not_released: 0, complete: 0 },
+  rows,
+});
+
+describe('LateJobsPanel', () => {
+  it('lists late and at-risk jobs by promise date with what each one is waiting on', () => {
+    renderWithDashboardContext(<LateJobsPanel />, {
+      sources: {
+        dueDates: readySource(
+          dueDates([
+            row({ id: 3, work_order_number: 'WO-3', promise_date: '2026-11-12', basis_date: '2026-11-12' }),
+            row({
+              id: 1,
+              work_order_number: 'WO-1',
+              status: 'on_hold',
+              risk: 'late',
+              days_late: 4,
+              promise_date: '2026-11-07',
+              basis_date: '2026-11-07',
+            }),
+            row({ id: 2, work_order_number: 'WO-2', risk: 'on_track' }),
+            row({
+              id: 4,
+              work_order_number: 'WO-4',
+              risk: 'late',
+              days_late: 1,
+              promise_date: '2026-11-10',
+              basis_date: '2026-11-10',
+            }),
+          ])
+        ),
+        wallboard: readySource(wallboard({ jobs: [{ wo_number: 'WO-4', down: true }] })),
+      },
+    });
+    const links = screen.getAllByRole('link', { name: /^WO-\d$/ }).map(link => link.textContent);
+    expect(links).toEqual(['WO-1', 'WO-4', 'WO-3']);
+    expect(screen.getByText('On hold', { selector: 'span[title]' })).toBeInTheDocument();
+    expect(screen.getByText('Machine down')).toBeInTheDocument();
+    expect(screen.getByText('Queued: Op 30 Weld')).toBeInTheDocument();
+    expect(screen.getByText(/4d late/)).toBeInTheDocument();
+    expect(screen.getByText('Tomorrow')).toBeInTheDocument();
+    expect(screen.getByText('2 late · 1 at risk · by promise date')).toBeInTheDocument();
+  });
+
+  it(`caps the table at ${LATE_JOBS_ROW_LIMIT} rows and says how many there are`, () => {
+    const rows = Array.from({ length: LATE_JOBS_ROW_LIMIT + 3 }, (_, index) =>
+      row({ id: index + 1, work_order_number: `WO-${100 + index}` })
+    );
+    renderWithDashboardContext(<LateJobsPanel />, { sources: { dueDates: readySource(dueDates(rows)) } });
+    expect(screen.getAllByRole('link', { name: /^WO-1\d\d$/ })).toHaveLength(LATE_JOBS_ROW_LIMIT);
+    expect(screen.getByText(`${LATE_JOBS_ROW_LIMIT} shown of ${LATE_JOBS_ROW_LIMIT + 3} total`)).toBeInTheDocument();
+  });
+
+  it('opens the work order from a row click, the same place its number links to', () => {
+    renderWithDashboardContext(
+      <Routes>
+        <Route path="/" element={<LateJobsPanel />} />
+        <Route path="/work-orders/:id" element={<p>Work order page</p>} />
+      </Routes>,
+      { sources: { dueDates: readySource(dueDates([row({ id: 9, work_order_number: 'WO-9' })])) } }
+    );
+    expect(screen.getByRole('link', { name: 'WO-9' })).toHaveAttribute('href', '/work-orders/9');
+    fireEvent.click(screen.getByText('Acme'));
+    expect(screen.getByText('Work order page')).toBeInTheDocument();
+  });
+
+  it('renders the empty, loading, forbidden and failed states inside the panel', () => {
+    const empty = renderWithDashboardContext(<LateJobsPanel />, {
+      sources: { dueDates: readySource(dueDates([row({ risk: 'on_track' })])) },
+    });
+    expect(screen.getByText('Nothing late or at risk')).toBeInTheDocument();
+    empty.unmount();
+
+    const loading = renderWithDashboardContext(<LateJobsPanel />, { sources: { dueDates: EMPTY_SOURCE_STATE } });
+    expect(within(loading.container).getByRole('status')).toHaveTextContent('Loading late and at-risk jobs');
+    loading.unmount();
+
+    const forbidden = renderWithDashboardContext(<LateJobsPanel />, { env: { isEligible: () => false } });
+    expect(screen.getByText('Not available for your role')).toBeInTheDocument();
+    forbidden.unmount();
+
+    const failed = renderWithDashboardContext(<LateJobsPanel />, {
+      sources: { dueDates: { ...EMPTY_SOURCE_STATE, loading: false, error: 'Could not refresh' } },
+    });
+    fireEvent.click(within(failed.container).getByRole('button', { name: 'Retry' }));
+    expect(failed.refresh).toHaveBeenCalledWith(true);
+  });
+});
+
+describe('TodaysOutputPanel', () => {
+  it('lists the latest completions with their machine, linking the work order by number', () => {
+    renderWithDashboardContext(
+      <TodaysOutputPanel
+        data={heartbeat({
+          recent_completions: [
+            {
+              work_order_number: 'WO-55',
+              operation_name: 'Deburr',
+              work_center_name: 'Mill 1',
+              quantity_complete: 12,
+              completed_at: '2026-11-11T14:30:00Z',
+            },
+          ],
+        })}
+      />,
+      { sources: { wallboard: readySource(wallboard({ today: null })) } }
+    );
+    expect(screen.getByText("Today's totals are unavailable")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'WO-55' })).toHaveAttribute('href', '/work-orders?search=WO-55&cots=1');
+    expect(screen.getByText('Deburr · Mill 1')).toBeInTheDocument();
+    expect(screen.getByText('12 pcs')).toBeInTheDocument();
+  });
+});
+
+describe('MachineLoadPanel', () => {
+  const capacity: CapacityHeatmapResponse = {
+    start_date: '2026-11-11',
+    end_date: '2026-11-17',
+    overload_cells: 0,
+    overloaded_work_centers: [],
+    work_centers: [
+      {
+        work_center_id: 4,
+        work_center_code: 'WC-4',
+        work_center_name: 'Weld 1',
+        capacity_hours_per_day: 8,
+        days: [
+          {
+            date: '2026-11-11',
+            scheduled_hours: 7.4,
+            capacity_hours: 8,
+            utilization_pct: 92.5,
+            job_count: 2,
+            overloaded: false,
+          },
+        ],
+      },
+    ],
+  };
+
+  it('colors 90% and up amber and links each machine to its schedule', () => {
+    renderWithDashboardContext(<MachineLoadPanel />, { sources: { capacity: readySource(capacity) } });
+    const cell = screen.getByRole('link', { name: /WC-4 .*Near full/ });
+    expect(cell).toHaveAttribute('href', '/scheduling?work_center=4');
+    expect(cell.className).toMatch(/bg-amber-500/);
+  });
+
+  it('renders plain cells when Scheduling cannot be opened', () => {
+    renderWithDashboardContext(<MachineLoadPanel />, {
+      sources: { capacity: readySource(capacity) },
+      env: { canOpen: () => false },
+    });
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText(/WC-4 .*Near full/)).toBeInTheDocument();
+  });
+});

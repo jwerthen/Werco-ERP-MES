@@ -3,7 +3,6 @@
  * changes, per-key sequences, terminal 403s and the module cache.
  */
 import { act, renderHook } from '@testing-library/react';
-import api from '../../services/api';
 import { SOURCE_SPECS } from './sources';
 import {
   ERROR_RETRY_CAP_MS,
@@ -13,7 +12,6 @@ import {
   useDashboardSources,
   type UseDashboardSourcesOptions,
 } from './useDashboardSources';
-import { resetNotificationListCache } from './widgets/extra/notificationListCache';
 import type { DashboardSourceKey, SourceSpec } from './widgetTypes';
 
 jest.mock('../../services/api', () => ({ __esModule: true, default: {} }));
@@ -74,20 +72,12 @@ describe('SOURCE_SPECS', () => {
     // removed from DashboardSourceKey without updating the list.
     const ALL_KEYS: Record<DashboardSourceKey, true> = {
       quality: true,
-      equipment: true,
-      stock: true,
       capacity: true,
       wallboard: true,
       workOrdersOverdue: true,
-      workOrdersDueToday: true,
-      actionInbox: true,
       downtime: true,
-      maintenance: true,
-      inspectionStats: true,
-      inspectionQueue: true,
       deliveryKpis: true,
-      visitors: true,
-      notifications: true,
+      dueDates: true,
     };
     for (const key of Object.keys(ALL_KEYS) as DashboardSourceKey[]) {
       const sourceSpec = SOURCE_SPECS[key];
@@ -96,12 +86,13 @@ describe('SOURCE_SPECS', () => {
       expect(sourceSpec.label.length).toBeGreaterThan(0);
       expect(sourceSpec.minIntervalMs).toBeGreaterThanOrEqual(0);
     }
+    expect(Object.keys(SOURCE_SPECS).sort()).toEqual(Object.keys(ALL_KEYS).sort());
   });
 });
 
 describe('toNeededKey', () => {
   it('sorts and de-duplicates so the same widgets always produce the same key', () => {
-    expect(toNeededKey(['stock', 'quality', 'stock'])).toBe('quality,stock');
+    expect(toNeededKey(['downtime', 'quality', 'downtime'])).toBe('downtime,quality');
     expect(toNeededKey([])).toBe('');
   });
 });
@@ -110,16 +101,16 @@ describe('useDashboardSources', () => {
   it('fetches needed keys immediately and reports a never-fetched key as loading', async () => {
     const pending = deferred<number>();
     const fetch = jest.fn(() => pending.promise);
-    const { result } = setup('stock', { stock: spec(fetch) });
+    const { result } = setup('downtime', { downtime: spec(fetch) });
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(result.current.sources.stock?.loading).toBe(true);
+    expect(result.current.sources.downtime?.loading).toBe(true);
     await act(async () => pending.resolve(7));
-    expect(result.current.sources.stock).toMatchObject({ data: 7, loading: false, error: null, forbidden: false });
+    expect(result.current.sources.downtime).toMatchObject({ data: 7, loading: false, error: null, forbidden: false });
   });
 
   it('honors the refresh floor for non-forced ticks; a forced refresh bypasses it', async () => {
     const fetch = jest.fn(() => Promise.resolve(1));
-    const { result } = setup('stock', { stock: spec(fetch, { minIntervalMs: 60_000 }) });
+    const { result } = setup('downtime', { downtime: spec(fetch, { minIntervalMs: 60_000 }) });
     await flush();
     expect(fetch).toHaveBeenCalledTimes(1);
 
@@ -151,7 +142,7 @@ describe('useDashboardSources', () => {
 
   it('skips every non-forced tick while the tab is hidden', async () => {
     const fetch = jest.fn(() => Promise.resolve(1));
-    const { result } = setup('stock', { stock: spec(fetch, { minIntervalMs: 0 }) });
+    const { result } = setup('downtime', { downtime: spec(fetch, { minIntervalMs: 0 }) });
     await flush();
     visibility = 'hidden';
     now += 120_000;
@@ -162,43 +153,43 @@ describe('useDashboardSources', () => {
   });
 
   it('fetches an added key at once and drops a removed key (and its late result)', async () => {
-    const stock = jest.fn(() => Promise.resolve('a'));
+    const downtime = jest.fn(() => Promise.resolve('a'));
     const equipmentPending = deferred<string>();
-    const equipment = jest.fn(() => equipmentPending.promise);
-    const { result, rerender } = setup('stock', { stock: spec(stock), equipment: spec(equipment) });
+    const capacity = jest.fn(() => equipmentPending.promise);
+    const { result, rerender } = setup('downtime', { downtime: spec(downtime), capacity: spec(capacity) });
     await flush();
 
-    rerender({ neededKey: 'equipment,stock', scope: 'scope-a' });
-    expect(equipment).toHaveBeenCalledTimes(1);
-    expect(stock).toHaveBeenCalledTimes(1);
-    expect(result.current.sources.equipment?.loading).toBe(true);
+    rerender({ neededKey: 'capacity,downtime', scope: 'scope-a' });
+    expect(capacity).toHaveBeenCalledTimes(1);
+    expect(downtime).toHaveBeenCalledTimes(1);
+    expect(result.current.sources.capacity?.loading).toBe(true);
 
-    rerender({ neededKey: 'stock', scope: 'scope-a' });
-    expect(result.current.sources.equipment).toBeUndefined();
+    rerender({ neededKey: 'downtime', scope: 'scope-a' });
+    expect(result.current.sources.capacity).toBeUndefined();
     await act(async () => equipmentPending.resolve('late'));
-    expect(result.current.sources.equipment).toBeUndefined();
-    expect(Object.keys(result.current.sources)).toEqual(['stock']);
+    expect(result.current.sources.capacity).toBeUndefined();
+    expect(Object.keys(result.current.sources)).toEqual(['downtime']);
 
     // Re-added: asked again, and the late answer for the removed key was never applied.
-    equipment.mockImplementation(() => new Promise<string>(() => undefined));
-    rerender({ neededKey: 'equipment,stock', scope: 'scope-a' });
-    expect(equipment).toHaveBeenCalledTimes(2);
-    expect(result.current.sources.equipment).toMatchObject({ data: null, loading: true });
+    capacity.mockImplementation(() => new Promise<string>(() => undefined));
+    rerender({ neededKey: 'capacity,downtime', scope: 'scope-a' });
+    expect(capacity).toHaveBeenCalledTimes(2);
+    expect(result.current.sources.capacity).toMatchObject({ data: null, loading: true });
   });
 
   it('a widget removed after a 403 and re-added starts clean while it is asked again', async () => {
-    const equipment = jest
+    const capacity = jest
       .fn<Promise<unknown>, []>()
       .mockRejectedValueOnce(forbidden())
       .mockImplementation(() => new Promise(() => undefined));
-    const { result, rerender } = setup('equipment', { equipment: spec(equipment) });
+    const { result, rerender } = setup('capacity', { capacity: spec(capacity) });
     await flush();
-    expect(result.current.sources.equipment).toMatchObject({ forbidden: true, loading: false });
+    expect(result.current.sources.capacity).toMatchObject({ forbidden: true, loading: false });
 
     rerender({ neededKey: '', scope: 'scope-a' });
-    rerender({ neededKey: 'equipment', scope: 'scope-a' });
-    expect(equipment).toHaveBeenCalledTimes(2);
-    expect(result.current.sources.equipment).toMatchObject({ forbidden: false, loading: true, data: null });
+    rerender({ neededKey: 'capacity', scope: 'scope-a' });
+    expect(capacity).toHaveBeenCalledTimes(2);
+    expect(result.current.sources.capacity).toMatchObject({ forbidden: false, loading: true, data: null });
   });
 
   it('a success after failures puts the source back on its normal floor', async () => {
@@ -234,7 +225,7 @@ describe('useDashboardSources', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockReturnValueOnce(hung.promise)
       .mockResolvedValue('replacement');
-    const { result } = setup('maintenance', { maintenance: spec(fetch, { minIntervalMs: 120_000 }) });
+    const { result } = setup('workOrdersOverdue', { workOrdersOverdue: spec(fetch, { minIntervalMs: 120_000 }) });
     await flush();
     now += ERROR_RETRY_CAP_MS;
     act(() => {
@@ -281,11 +272,15 @@ describe('useDashboardSources', () => {
       .mockResolvedValueOnce('first')
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValue('again');
-    const { result } = setup('stock', { stock: spec(fetch, { minIntervalMs: 300_000 }) });
+    const { result } = setup('downtime', { downtime: spec(fetch, { minIntervalMs: 300_000 }) });
     await flush();
     now += 300_000;
     await act(() => result.current.refresh(false));
-    expect(result.current.sources.stock).toMatchObject({ data: 'first', error: 'Could not refresh', loading: false });
+    expect(result.current.sources.downtime).toMatchObject({
+      data: 'first',
+      error: 'Could not refresh',
+      loading: false,
+    });
 
     now += ERROR_RETRY_CAP_MS - 1;
     await act(() => result.current.refresh(false));
@@ -293,24 +288,24 @@ describe('useDashboardSources', () => {
     now += 1;
     await act(() => result.current.refresh(false));
     expect(fetch).toHaveBeenCalledTimes(3);
-    expect(result.current.sources.stock).toMatchObject({ data: 'again', error: null });
+    expect(result.current.sources.downtime).toMatchObject({ data: 'again', error: null });
   });
 
   it('treats a 403 as terminal for the mount (no poll or manual refresh re-asks) until the session scope changes', async () => {
     const fetch = jest.fn<Promise<string>, []>().mockRejectedValueOnce(forbidden()).mockResolvedValue('allowed');
-    const { result, rerender } = setup('stock', { stock: spec(fetch, { minIntervalMs: 0 }) });
+    const { result, rerender } = setup('downtime', { downtime: spec(fetch, { minIntervalMs: 0 }) });
     await flush();
-    expect(result.current.sources.stock).toMatchObject({ forbidden: true, error: null, data: null, loading: false });
+    expect(result.current.sources.downtime).toMatchObject({ forbidden: true, error: null, data: null, loading: false });
 
     now += 600_000;
     await act(() => result.current.refresh(false));
     await act(() => result.current.refresh(true));
     expect(fetch).toHaveBeenCalledTimes(1);
 
-    rerender({ neededKey: 'stock', scope: 'scope-b' });
+    rerender({ neededKey: 'downtime', scope: 'scope-b' });
     await flush();
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(result.current.sources.stock).toMatchObject({ forbidden: false, data: 'allowed' });
+    expect(result.current.sources.downtime).toMatchObject({ forbidden: false, data: 'allowed' });
   });
 
   it('serves a cacheTtlMs source from the module cache across remounts', async () => {
@@ -345,7 +340,7 @@ describe('useDashboardSources', () => {
 
   it('passes `forced` to the spec: true for a user refresh, false for first loads and background ticks', async () => {
     const fetch = jest.fn((_options?: { forced?: boolean }) => Promise.resolve(1));
-    const { result } = setup('stock', { stock: spec(fetch, { minIntervalMs: 0 }) });
+    const { result } = setup('downtime', { downtime: spec(fetch, { minIntervalMs: 0 }) });
     await flush();
     expect(fetch).toHaveBeenLastCalledWith({ forced: false });
     await act(() => result.current.refresh(true));
@@ -356,30 +351,6 @@ describe('useDashboardSources', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it('lets a user refresh reach the network for the notifications list, past its replayed failure', async () => {
-    // The page's "Retry unavailable sections" and header Refresh are forced refreshes. The
-    // list cache replays a failure for 60 s to anything not forced, so unless the loader
-    // passes `forced` through, those buttons re-serve the same error without a request.
-    const getNotifications = jest.fn().mockRejectedValueOnce(new Error('502')).mockResolvedValue({ items: [] });
-    const mockedApi = api as unknown as Record<string, unknown>;
-    mockedApi.getNotifications = getNotifications;
-    resetNotificationListCache();
-    try {
-      const { result } = setup('notifications', { notifications: SOURCE_SPECS.notifications });
-      await flush();
-      expect(getNotifications).toHaveBeenCalledTimes(1);
-      expect(result.current.sources.notifications).toMatchObject({ error: 'Could not refresh', data: null });
-
-      now += 5_000; // past the loader's own floor, well inside the list cache's error replay
-      await act(() => result.current.refresh(true));
-      expect(getNotifications).toHaveBeenCalledTimes(2);
-      expect(result.current.sources.notifications).toMatchObject({ error: null, data: { items: [] } });
-    } finally {
-      delete mockedApi.getNotifications;
-      resetNotificationListCache();
-    }
-  });
-
   it('a forced refresh supersedes a fetch in flight, and the superseded answer is never adopted', async () => {
     const first = deferred<string>();
     const second = deferred<string>();
@@ -387,15 +358,15 @@ describe('useDashboardSources', () => {
       .fn<Promise<string>, []>()
       .mockImplementationOnce(() => first.promise)
       .mockImplementationOnce(() => second.promise);
-    const { result } = setup('stock', { stock: spec(fetch) });
+    const { result } = setup('downtime', { downtime: spec(fetch) });
     act(() => {
       void result.current.refresh(true);
     });
     expect(fetch).toHaveBeenCalledTimes(2);
     await act(async () => second.resolve('fresh'));
-    expect(result.current.sources.stock).toMatchObject({ data: 'fresh', loading: false });
+    expect(result.current.sources.downtime).toMatchObject({ data: 'fresh', loading: false });
     await act(async () => first.resolve('superseded'));
-    expect(result.current.sources.stock).toMatchObject({ data: 'fresh' });
+    expect(result.current.sources.downtime).toMatchObject({ data: 'fresh' });
   });
 
   it('replaces a hung request on a background tick only once the in-flight grace has passed', async () => {
@@ -403,14 +374,14 @@ describe('useDashboardSources', () => {
       .fn<Promise<string>, []>()
       .mockImplementationOnce(() => new Promise<string>(() => undefined))
       .mockResolvedValue('recovered');
-    const { result } = setup('stock', { stock: spec(fetch, { minIntervalMs: 0 }) });
+    const { result } = setup('downtime', { downtime: spec(fetch, { minIntervalMs: 0 }) });
     now += IN_FLIGHT_GRACE_MS - 1;
     await act(() => result.current.refresh(false));
     expect(fetch).toHaveBeenCalledTimes(1);
     now += 1;
     await act(() => result.current.refresh(false));
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(result.current.sources.stock).toMatchObject({ data: 'recovered', loading: false, error: null });
+    expect(result.current.sources.downtime).toMatchObject({ data: 'recovered', loading: false, error: null });
   });
 
   it('on a session change, never shows the previous session’s data, its late answer or its cache', async () => {
@@ -422,57 +393,61 @@ describe('useDashboardSources', () => {
       .mockImplementationOnce(() => lateFromA.promise)
       .mockImplementationOnce(() => firstForB.promise)
       .mockResolvedValue('company-a-again');
-    const specs = { maintenance: spec(fetch, { minIntervalMs: 300_000, cacheTtlMs: 600_000 }) };
-    const { result, rerender, unmount } = setup('maintenance', specs, 'scope-a');
+    const specs = { workOrdersOverdue: spec(fetch, { minIntervalMs: 300_000, cacheTtlMs: 600_000 }) };
+    const { result, rerender, unmount } = setup('workOrdersOverdue', specs, 'scope-a');
     await flush();
-    expect(result.current.sources.maintenance).toMatchObject({ data: 'company-a' });
+    expect(result.current.sources.workOrdersOverdue).toMatchObject({ data: 'company-a' });
 
     // A refresh for company A is still in flight when the session switches to company B.
     now += 1_000;
     act(() => {
       void result.current.refresh(true);
     });
-    rerender({ neededKey: 'maintenance', scope: 'scope-b' });
+    rerender({ neededKey: 'workOrdersOverdue', scope: 'scope-b' });
     expect(fetch).toHaveBeenCalledTimes(3);
-    expect(result.current.sources.maintenance).toMatchObject({ data: null, loading: true, error: null });
+    expect(result.current.sources.workOrdersOverdue).toMatchObject({ data: null, loading: true, error: null });
 
     await act(async () => lateFromA.resolve('company-a-late'));
-    expect(result.current.sources.maintenance).toMatchObject({ data: null, loading: true });
+    expect(result.current.sources.workOrdersOverdue).toMatchObject({ data: null, loading: true });
 
     await act(async () => firstForB.resolve('company-b'));
-    expect(result.current.sources.maintenance).toMatchObject({ data: 'company-b', loading: false });
+    expect(result.current.sources.workOrdersOverdue).toMatchObject({ data: 'company-b', loading: false });
     unmount();
 
     // Back in company A inside the TTL: the switch dropped A's cache, so it is fetched again.
     now += 1_000;
-    const back = setup('maintenance', specs, 'scope-a');
+    const back = setup('workOrdersOverdue', specs, 'scope-a');
     expect(fetch).toHaveBeenCalledTimes(4);
-    expect(back.result.current.sources.maintenance).toMatchObject({ data: null, loading: true });
+    expect(back.result.current.sources.workOrdersOverdue).toMatchObject({ data: null, loading: true });
     await flush();
-    expect(back.result.current.sources.maintenance).toMatchObject({ data: 'company-a-again' });
+    expect(back.result.current.sources.workOrdersOverdue).toMatchObject({ data: 'company-a-again' });
     back.unmount();
   });
 
   it('never re-serves a cached result the server has since refused (403) after a remount', async () => {
     const fetch = jest.fn<Promise<unknown>, []>().mockResolvedValueOnce({ value: 42 }).mockRejectedValue(forbidden());
-    const specs = { maintenance: spec(fetch, { minIntervalMs: 300_000, cacheTtlMs: 600_000 }) };
-    const first = setup('maintenance', specs);
+    const specs = { workOrdersOverdue: spec(fetch, { minIntervalMs: 300_000, cacheTtlMs: 600_000 }) };
+    const first = setup('workOrdersOverdue', specs);
     await flush();
-    expect(first.result.current.sources.maintenance).toMatchObject({ data: { value: 42 }, forbidden: false });
+    expect(first.result.current.sources.workOrdersOverdue).toMatchObject({ data: { value: 42 }, forbidden: false });
 
     // Mid-session the role loses access (the session scope does not change).
     now += 10_000;
     await act(() => first.result.current.refresh(true));
-    expect(first.result.current.sources.maintenance).toMatchObject({ data: null, forbidden: true });
+    expect(first.result.current.sources.workOrdersOverdue).toMatchObject({ data: null, forbidden: true });
     first.unmount();
 
     // Back on `/` well inside the TTL: the refused payload is never hydrated as verified data.
     now += 10_000;
-    const second = setup('maintenance', specs);
-    expect(second.result.current.sources.maintenance?.data).toBeNull();
+    const second = setup('workOrdersOverdue', specs);
+    expect(second.result.current.sources.workOrdersOverdue?.data).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(3);
     await flush();
-    expect(second.result.current.sources.maintenance).toMatchObject({ data: null, forbidden: true, loading: false });
+    expect(second.result.current.sources.workOrdersOverdue).toMatchObject({
+      data: null,
+      forbidden: true,
+      loading: false,
+    });
     second.unmount();
   });
 
@@ -519,7 +494,7 @@ describe('useDashboardSources', () => {
 
   describe('a cached source whose refresh settles after its result stopped being current', () => {
     const inboxSpecs = (fetch: jest.Mock) => ({
-      actionInbox: spec(fetch, { minIntervalMs: 120_000, cacheTtlMs: 120_000 }),
+      dueDates: spec(fetch, { minIntervalMs: 120_000, cacheTtlMs: 120_000 }),
     });
 
     it('records a refresh that fails after the page was left, so coming back still shows it failed', async () => {
@@ -530,7 +505,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(refresh.promise)
         .mockResolvedValue('again');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       // A manual refresh at t=30 s, then the user navigates away before it answers.
@@ -545,9 +520,9 @@ describe('useDashboardSources', () => {
 
       // Back on `/` inside the TTL: the newest attempt failed, so the cache is not passed off as fresh.
       now += 30_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(second.result.current.sources.actionInbox).toMatchObject({
+      expect(second.result.current.sources.dueDates).toMatchObject({
         data: 'first',
         error: 'Could not refresh',
         loading: false,
@@ -559,14 +534,14 @@ describe('useDashboardSources', () => {
       now += 1;
       await act(() => second.result.current.refresh(false));
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'again', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'again', error: null });
       second.unmount();
     });
 
     it('records a refresh that fails after its widget was removed, so re-adding it shows the failure', async () => {
       const refresh = deferred<unknown>();
       const fetch = jest.fn<Promise<unknown>, []>().mockResolvedValueOnce('first').mockReturnValueOnce(refresh.promise);
-      const hook = setup('actionInbox', inboxSpecs(fetch));
+      const hook = setup('dueDates', inboxSpecs(fetch));
       await flush();
 
       now += 30_000;
@@ -578,9 +553,9 @@ describe('useDashboardSources', () => {
       await flush();
 
       now += 10_000;
-      hook.rerender({ neededKey: 'actionInbox', scope: 'scope-a' });
+      hook.rerender({ neededKey: 'dueDates', scope: 'scope-a' });
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(hook.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: 'Could not refresh' });
+      expect(hook.result.current.sources.dueDates).toMatchObject({ data: 'first', error: 'Could not refresh' });
       hook.unmount();
     });
 
@@ -588,7 +563,7 @@ describe('useDashboardSources', () => {
       const refresh = deferred<unknown>();
       const fetch = jest.fn<Promise<unknown>, []>().mockResolvedValueOnce('first').mockReturnValueOnce(refresh.promise);
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now += 30_000;
@@ -599,13 +574,13 @@ describe('useDashboardSources', () => {
 
       // A quick Back: the new mount hydrates the (still clean) entry before the refresh answers.
       now += 1_000;
-      const second = setup('actionInbox', specs);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: null });
+      const second = setup('dueDates', specs);
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: null });
 
       refresh.reject(new Error('offline'));
       await flush();
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: 'Could not refresh' });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: 'Could not refresh' });
       second.unmount();
     });
 
@@ -613,7 +588,7 @@ describe('useDashboardSources', () => {
       const refresh = deferred<unknown>();
       const fetch = jest.fn<Promise<unknown>, []>().mockResolvedValueOnce('first').mockReturnValueOnce(refresh.promise);
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now += 30_000;
@@ -622,15 +597,15 @@ describe('useDashboardSources', () => {
       });
       first.unmount();
       now += 1_000;
-      const second = setup('actionInbox', specs);
-      expect(second.result.current.sources.actionInbox?.data).toBe('first');
+      const second = setup('dueDates', specs);
+      expect(second.result.current.sources.dueDates?.data).toBe('first');
 
       refresh.reject(forbidden());
       await flush();
       // Refused for this session: the payload is dropped and the key is terminal, with no
       // second request whose wait (or whose own failure) would keep refused data on screen.
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: null, forbidden: true });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: null, forbidden: true });
       now += 600_000;
       await act(() => second.result.current.refresh(true));
       expect(fetch).toHaveBeenCalledTimes(2);
@@ -645,7 +620,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(refresh.promise)
         .mockResolvedValue('again');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now += 100_000;
@@ -654,15 +629,15 @@ describe('useDashboardSources', () => {
       });
       first.unmount();
       now += 10_000;
-      const second = setup('actionInbox', specs);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: null });
+      const second = setup('dueDates', specs);
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: null });
 
       // t=121 s: past the 120 s TTL when the t=100 s refresh fails.
       now += 11_000;
       refresh.reject(new Error('offline'));
       await flush();
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: 'Could not refresh' });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: 'Could not refresh' });
       // Retried on the error cadence from the failed attempt (t=100 s + 60 s), not at once.
       now += 160_000 - 121_000 - 1;
       await act(() => second.result.current.refresh(false));
@@ -670,7 +645,7 @@ describe('useDashboardSources', () => {
       now += 1;
       await act(() => second.result.current.refresh(false));
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'again', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'again', error: null });
       second.unmount();
     });
 
@@ -683,7 +658,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(older.promise)
         .mockReturnValueOnce(newer.promise);
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       // Two refreshes in flight; the second supersedes the first. Then the user leaves.
@@ -703,9 +678,9 @@ describe('useDashboardSources', () => {
       await flush();
 
       now += 5_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'fresh', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'fresh', error: null });
       second.unmount();
     });
 
@@ -719,7 +694,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(newer.promise)
         .mockRejectedValue(forbidden());
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now += 30_000;
@@ -732,18 +707,18 @@ describe('useDashboardSources', () => {
       });
       newer.reject(forbidden());
       await flush();
-      expect(first.result.current.sources.actionInbox).toMatchObject({ data: null, forbidden: true });
+      expect(first.result.current.sources.dueDates).toMatchObject({ data: null, forbidden: true });
       first.unmount();
 
       older.resolve('refused payload');
       await flush();
 
       now += 5_000;
-      const second = setup('actionInbox', specs);
-      expect(second.result.current.sources.actionInbox?.data).not.toBe('refused payload');
+      const second = setup('dueDates', specs);
+      expect(second.result.current.sources.dueDates?.data).not.toBe('refused payload');
       await flush();
       expect(fetch).toHaveBeenCalledTimes(4);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: null, forbidden: true });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: null, forbidden: true });
       second.unmount();
     });
 
@@ -753,16 +728,16 @@ describe('useDashboardSources', () => {
         .mockResolvedValueOnce('first')
         .mockRejectedValueOnce(new Error('offline'));
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now -= 10_000; // the wall clock steps backwards
       await act(() => first.result.current.refresh(true));
       first.unmount();
 
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: 'Could not refresh' });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: 'Could not refresh' });
       second.unmount();
     });
 
@@ -774,7 +749,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(refresh.promise)
         .mockResolvedValueOnce('own');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now += 30_000;
@@ -783,20 +758,20 @@ describe('useDashboardSources', () => {
       });
       first.unmount();
       now += 1_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       now += 1_000;
       await act(() => second.result.current.refresh(true));
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'own', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'own', error: null });
 
       refresh.reject(forbidden());
       await flush();
       // The older attempt's refusal is stale against this mount's own newer answer, which stands
       // on screen and in the cache.
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'own', error: null, forbidden: false });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'own', error: null, forbidden: false });
       second.unmount();
-      const third = setup('actionInbox', specs);
+      const third = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(third.result.current.sources.actionInbox).toMatchObject({ data: 'own', error: null });
+      expect(third.result.current.sources.dueDates).toMatchObject({ data: 'own', error: null });
       third.unmount();
     });
 
@@ -804,14 +779,14 @@ describe('useDashboardSources', () => {
       const firstLoad = deferred<unknown>();
       const fetch = jest.fn<Promise<unknown>, []>().mockReturnValueOnce(firstLoad.promise);
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(1);
       first.unmount();
 
       now += 2_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ loading: true, data: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ loading: true, data: null });
       // A background tick inside the in-flight grace does not supersede the adopted request either.
       now += 10_000;
       await act(() => second.result.current.refresh(false));
@@ -819,7 +794,7 @@ describe('useDashboardSources', () => {
 
       firstLoad.resolve('loaded');
       await flush();
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'loaded', error: null, loading: false });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'loaded', error: null, loading: false });
       second.unmount();
     });
 
@@ -861,7 +836,7 @@ describe('useDashboardSources', () => {
     it('re-adding a widget while its refresh is in flight adopts that refresh rather than sending another', async () => {
       const refresh = deferred<unknown>();
       const fetch = jest.fn<Promise<unknown>, []>().mockResolvedValueOnce('first').mockReturnValueOnce(refresh.promise);
-      const hook = setup('actionInbox', inboxSpecs(fetch));
+      const hook = setup('dueDates', inboxSpecs(fetch));
       await flush();
       now += 30_000;
       act(() => {
@@ -869,14 +844,14 @@ describe('useDashboardSources', () => {
       });
       hook.rerender({ neededKey: '', scope: 'scope-a' });
       now += 1_000;
-      hook.rerender({ neededKey: 'actionInbox', scope: 'scope-a' });
+      hook.rerender({ neededKey: 'dueDates', scope: 'scope-a' });
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(hook.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: null });
+      expect(hook.result.current.sources.dueDates).toMatchObject({ data: 'first', error: null });
 
       refresh.resolve('refreshed');
       await flush();
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(hook.result.current.sources.actionInbox).toMatchObject({ data: 'refreshed', error: null });
+      expect(hook.result.current.sources.dueDates).toMatchObject({ data: 'refreshed', error: null });
       hook.unmount();
     });
 
@@ -888,21 +863,21 @@ describe('useDashboardSources', () => {
         .mockRejectedValueOnce(new Error('offline'))
         .mockResolvedValue('again');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
 
       // The first load is slow; a manual refresh supersedes it and fails at once.
       now += 5_000;
       await act(() => first.result.current.refresh(true));
-      expect(first.result.current.sources.actionInbox).toMatchObject({ data: null, error: 'Could not refresh' });
+      expect(first.result.current.sources.dueDates).toMatchObject({ data: null, error: 'Could not refresh' });
       // The first load then answers. It is older than the failure.
       firstLoad.resolve('older');
       await flush();
       first.unmount();
 
       now += 10_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'older', error: 'Could not refresh' });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'older', error: 'Could not refresh' });
       // Retried on the error cadence from the failed attempt (t=5 s + 60 s).
       now += ERROR_RETRY_CAP_MS - 10_000 - 1;
       await act(() => second.result.current.refresh(false));
@@ -910,7 +885,7 @@ describe('useDashboardSources', () => {
       now += 1;
       await act(() => second.result.current.refresh(false));
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'again', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'again', error: null });
       second.unmount();
     });
 
@@ -922,7 +897,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(older.promise)
         .mockResolvedValueOnce('newer');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now += 30_000;
@@ -931,16 +906,16 @@ describe('useDashboardSources', () => {
       });
       now += 1_000;
       await act(() => first.result.current.refresh(true));
-      expect(first.result.current.sources.actionInbox).toMatchObject({ data: 'newer', error: null });
+      expect(first.result.current.sources.dueDates).toMatchObject({ data: 'newer', error: null });
       older.reject(forbidden());
       await flush();
-      expect(first.result.current.sources.actionInbox).toMatchObject({ data: 'newer', forbidden: false });
+      expect(first.result.current.sources.dueDates).toMatchObject({ data: 'newer', forbidden: false });
       first.unmount();
 
       now += 5_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'newer', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'newer', error: null });
       second.unmount();
     });
 
@@ -952,7 +927,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(stale.promise)
         .mockResolvedValueOnce('fresh');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
 
       now += 30_000;
@@ -964,9 +939,9 @@ describe('useDashboardSources', () => {
       // Back after the TTL, with the t=30 s refresh past the in-flight grace (hung): a new fetch
       // (t=160 s) succeeds and is cached.
       now += 130_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       await flush();
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'fresh', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'fresh', error: null });
       second.unmount();
 
       // The t=30 s refresh only now fails: older evidence than the cached success.
@@ -974,9 +949,9 @@ describe('useDashboardSources', () => {
       await flush();
 
       now += 1_000;
-      const third = setup('actionInbox', specs);
+      const third = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(third.result.current.sources.actionInbox).toMatchObject({ data: 'fresh', error: null });
+      expect(third.result.current.sources.dueDates).toMatchObject({ data: 'fresh', error: null });
       third.unmount();
     });
 
@@ -994,7 +969,7 @@ describe('useDashboardSources', () => {
           .mockReturnValueOnce(refresh.promise)
           .mockResolvedValue('later');
         const specs = inboxSpecs(fetch);
-        const first = setup('actionInbox', specs);
+        const first = setup('dueDates', specs);
         now += 5_000;
         act(() => {
           void first.result.current.refresh(true);
@@ -1005,9 +980,9 @@ describe('useDashboardSources', () => {
         now += 40_000;
         first.unmount();
         now += 75_000;
-        const second = setup('actionInbox', specs);
+        const second = setup('dueDates', specs);
         expect(fetch).toHaveBeenCalledTimes(2);
-        expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: null });
+        expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: null });
         return { refresh, second };
       }
 
@@ -1015,7 +990,7 @@ describe('useDashboardSources', () => {
         const { refresh, second } = await returnWhileOldRefreshHangs();
         refresh.reject(forbidden());
         await flush();
-        expect(second.result.current.sources.actionInbox).toMatchObject({ data: null, forbidden: true });
+        expect(second.result.current.sources.dueDates).toMatchObject({ data: null, forbidden: true });
         second.unmount();
       });
 
@@ -1023,7 +998,7 @@ describe('useDashboardSources', () => {
         const { refresh, second } = await returnWhileOldRefreshHangs();
         refresh.reject(new Error('gateway timeout'));
         await flush();
-        expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: 'Could not refresh' });
+        expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: 'Could not refresh' });
         second.unmount();
       });
     });
@@ -1037,7 +1012,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(older.promise)
         .mockReturnValueOnce(newer.promise);
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
       now += 30_000;
       act(() => {
@@ -1055,9 +1030,9 @@ describe('useDashboardSources', () => {
       await flush();
 
       now += 5_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       expect(fetch).toHaveBeenCalledTimes(3);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'newer', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'newer', error: null });
       second.unmount();
     });
 
@@ -1073,7 +1048,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(a4.promise)
         .mockRejectedValue(forbidden());
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
       for (let i = 0; i < 3; i += 1) {
         now += 1_000;
@@ -1092,11 +1067,11 @@ describe('useDashboardSources', () => {
       await flush();
 
       now += 5_000;
-      const second = setup('actionInbox', specs);
-      expect(second.result.current.sources.actionInbox?.data).toBeNull();
+      const second = setup('dueDates', specs);
+      expect(second.result.current.sources.dueDates?.data).toBeNull();
       expect(fetch).toHaveBeenCalledTimes(5);
       await flush();
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: null, forbidden: true });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: null, forbidden: true });
       second.unmount();
     });
 
@@ -1110,7 +1085,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(f3.promise)
         .mockResolvedValue('again');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
       now += 10_000;
       act(() => {
@@ -1129,8 +1104,8 @@ describe('useDashboardSources', () => {
       await flush();
 
       now += 9_000; // t=60 s
-      const second = setup('actionInbox', specs);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: 'Could not refresh' });
+      const second = setup('dueDates', specs);
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: 'Could not refresh' });
       // Retry is due 60 s after the NEWEST failed attempt (t=110 s), not after the older one (t=70 s).
       now += 10_000;
       await act(() => second.result.current.refresh(false));
@@ -1176,7 +1151,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(retry.promise)
         .mockResolvedValue('later');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
       now += 10_000;
       await act(() => first.result.current.refresh(true));
@@ -1189,8 +1164,8 @@ describe('useDashboardSources', () => {
 
       // Back at t=25 s: the data carries the t=10 s failure, and the t=20 s retry is adopted.
       now += 4_000;
-      const second = setup('actionInbox', specs);
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'first', error: 'Could not refresh' });
+      const second = setup('dueDates', specs);
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'first', error: 'Could not refresh' });
       // A poll 60 s into the adopted retry (the error cadence) must not send a duplicate.
       now += 55_000;
       await act(() => second.result.current.refresh(false));
@@ -1206,7 +1181,7 @@ describe('useDashboardSources', () => {
         .mockReturnValueOnce(refresh.promise)
         .mockResolvedValueOnce('own');
       const specs = inboxSpecs(fetch);
-      const first = setup('actionInbox', specs);
+      const first = setup('dueDates', specs);
       await flush();
       now += 30_000;
       act(() => {
@@ -1215,17 +1190,17 @@ describe('useDashboardSources', () => {
       first.unmount();
 
       now += 1_000;
-      const second = setup('actionInbox', specs);
+      const second = setup('dueDates', specs);
       // Remove and re-add (the re-add follows the same request again), then fetch its own.
       second.rerender({ neededKey: '', scope: 'scope-a' });
-      second.rerender({ neededKey: 'actionInbox', scope: 'scope-a' });
+      second.rerender({ neededKey: 'dueDates', scope: 'scope-a' });
       now += 1_000;
       await act(() => second.result.current.refresh(true));
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'own', error: null });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'own', error: null });
 
       refresh.reject(forbidden());
       await flush();
-      expect(second.result.current.sources.actionInbox).toMatchObject({ data: 'own', forbidden: false });
+      expect(second.result.current.sources.dueDates).toMatchObject({ data: 'own', forbidden: false });
       second.unmount();
     });
   });

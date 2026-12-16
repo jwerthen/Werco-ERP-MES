@@ -285,7 +285,6 @@ import type {
 import type { HankCapabilities, HankTask, HankTaskCreate, HankTaskCommand, HankTaskList } from '../types/hankTasks';
 import type { HankWatchCreate } from '../types/hankWatches';
 import type { HankPreferencesCommand, HankPreferencesResponse, HankPreferencesUpdate } from '../types/hankPreferences';
-import type { DashboardLayoutCommand, DashboardLayoutResponse, DashboardLayoutSave } from '../types/dashboardLayout';
 import type { ChangeOwnPasswordRequest, ChangeOwnPasswordResponse } from '../types/password';
 import type {
   HankEvidence,
@@ -3527,21 +3526,6 @@ class ApiService {
 
   async resetHankPreferences(body: HankPreferencesCommand, signal?: AbortSignal): Promise<HankPreferencesResponse> {
     return (await this.api.post<HankPreferencesResponse>('/hank/preferences/reset', body, { signal })).data;
-  }
-
-  /** The caller's saved dashboard layout in the active company (`layout: null` = the stock default). */
-  async getDashboardLayout(signal?: AbortSignal): Promise<DashboardLayoutResponse> {
-    return (await this.api.get<DashboardLayoutResponse>('/dashboard/layout', { signal })).data;
-  }
-
-  /** Save a customized layout. CAS fields come from the last server response; 409 on a stale version. */
-  async saveDashboardLayout(body: DashboardLayoutSave, signal?: AbortSignal): Promise<DashboardLayoutResponse> {
-    return (await this.api.put<DashboardLayoutResponse>('/dashboard/layout', body, { signal })).data;
-  }
-
-  /** Return to the stock default — the only way back to it (an empty `widgets` list is an empty dashboard). */
-  async resetDashboardLayout(body: DashboardLayoutCommand, signal?: AbortSignal): Promise<DashboardLayoutResponse> {
-    return (await this.api.post<DashboardLayoutResponse>('/dashboard/layout/reset', body, { signal })).data;
   }
 
   async getHankReadiness(id: number, signal?: AbortSignal): Promise<HankEvidence> {
