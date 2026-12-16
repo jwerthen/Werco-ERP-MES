@@ -39,11 +39,14 @@ export function nestIsCancelled(entry: LaserNestEntry): boolean {
   return entry.operation.cancelled_nest_id != null;
 }
 
-/** Finished: the operation is complete or skipped, nothing is left to cut, or it was cancelled. */
+/**
+ * Finished: the operation is complete or skipped, or the nest was cancelled. Run
+ * counts never decide this: a nest whose runs all read as cut but whose operation
+ * is still in progress or on hold is still open (it can still be held, resumed or
+ * closed), it just has 0 runs left.
+ */
 export function nestIsFinished(entry: LaserNestEntry): boolean {
-  return (
-    nestIsCancelled(entry) || FINISHED_OPERATION_STATUSES.has(entry.operation.status) || nestRunsLeft(entry.nest) === 0
-  );
+  return nestIsCancelled(entry) || FINISHED_OPERATION_STATUSES.has(entry.operation.status);
 }
 
 /** Open (still to cut) and held. */

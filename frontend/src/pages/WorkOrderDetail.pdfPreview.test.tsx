@@ -211,11 +211,13 @@ it('reports download failures in the popup and lets the user retry', async () =>
   expect(mockedApi.downloadDocument).toHaveBeenCalledTimes(2);
 });
 
-it('opens View PDF in the same popup and dismisses it through the backdrop', async () => {
+it("opens the nest row's PDF button in the same popup and dismisses it through the backdrop", async () => {
   renderDetail();
-  // The full action set sits behind the nest row's "More".
-  fireEvent.click(await screen.findByRole('button', { name: 'More for CNC# 06606' }));
-  fireEvent.click(screen.getByRole('button', { name: 'View PDF' }));
+  const list = await screen.findByTestId('laser-nest-cut-list');
+  // Viewing lives on the row only; More holds no second View PDF.
+  fireEvent.click(within(list).getByRole('button', { name: 'More for CNC# 06606' }));
+  expect(within(list).queryByRole('button', { name: 'View PDF' })).not.toBeInTheDocument();
+  fireEvent.click(within(list).getByRole('button', { name: 'View PDF for CNC# 06606' }));
   const dialog = await screen.findByRole('dialog', { name: 'Preview Nest 06606' });
   expect(await within(dialog).findByRole('link', { name: 'Download PDF' })).toHaveAttribute(
     'download',

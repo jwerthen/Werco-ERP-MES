@@ -2562,6 +2562,19 @@ export default function WorkOrderDetail() {
     }
   };
 
+  // Laser nests surface per-operation on the WorkOrderResponse; collect them
+  // (with their operation context) for the left-to-cut strip and the nest list.
+  // Memoized on the operations array so a re-render that did not reload the work
+  // order (the poll, a focus refresh) hands both the same entries.
+  const workOrderOperations = workOrder?.operations;
+  const laserNests = useMemo(
+    () =>
+      (workOrderOperations || [])
+        .filter((op): op is WorkOrderOperation & { laser_nest: LaserNestInfo } => Boolean(op.laser_nest))
+        .map(op => ({ operation: op, nest: op.laser_nest })),
+    [workOrderOperations]
+  );
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -2585,11 +2598,6 @@ export default function WorkOrderDetail() {
 
   const operationProgress = getDetailWorkOrderProgress(workOrder);
   const selectedDocument = workOrderDocuments.find(document => document.id === selectedDocumentId) || null;
-  // Laser nests surface per-operation on the WorkOrderResponse; collect them
-  // (with their operation context) for the Laser Nest card's nest list.
-  const laserNests = (workOrder.operations || [])
-    .filter((op): op is WorkOrderOperation & { laser_nest: LaserNestInfo } => Boolean(op.laser_nest))
-    .map(op => ({ operation: op, nest: op.laser_nest }));
   const previewNest = laserNests.find(({ nest }) => nest.id === previewNestId && nest.has_document)?.nest;
   const historyNest = laserNests.find(({ nest }) => nest.id === historyNestId)?.nest;
   // A nest on a finished job, or whose operation is complete, is the record of what
@@ -2943,27 +2951,17 @@ export default function WorkOrderDetail() {
                   </option>
                 ))}
               </select>
+              {/* Viewing the PDF is the row's own PDF button; only attach / detach live here. */}
               {nest.has_document ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewNestId(nest.id)}
-                    aria-haspopup="dialog"
-                    className="btn-secondary btn-sm flex items-center gap-1"
-                  >
-                    <EyeIcon className="h-4 w-4" />
-                    View PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDetachNestPdf(nest)}
-                    disabled={acting}
-                    className="btn-secondary btn-sm"
-                    title="Detach PDF"
-                  >
-                    Detach
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => handleDetachNestPdf(nest)}
+                  disabled={acting}
+                  className="btn-secondary btn-sm"
+                  title="Detach PDF"
+                >
+                  Detach PDF
+                </button>
               ) : (
                 canPublish && (
                   <button

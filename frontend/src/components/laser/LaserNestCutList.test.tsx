@@ -7,19 +7,25 @@ import type { LaserNestEntry } from './laserNestRemaining';
 
 function SearchProbe() {
   const location = useLocation();
-  return <div data-testid="search">{location.search}</div>;
+  return (
+    <>
+      <div data-testid="search">{location.search}</div>
+      <div data-testid="hash">{location.hash}</div>
+    </>
+  );
 }
 
 function renderList(entries: LaserNestEntry[], initialEntry = '/work-orders/42') {
   const onViewPdf = jest.fn();
   const renderActions = jest.fn((entry: LaserNestEntry) => <button type="button">Edit {entry.nest.cnc_number}</button>);
-  render(
+  const tree = (list: LaserNestEntry[]) => (
     <MemoryRouter initialEntries={[initialEntry]}>
-      <LaserNestCutList entries={entries} onViewPdf={onViewPdf} renderActions={renderActions} />
+      <LaserNestCutList entries={list} onViewPdf={onViewPdf} renderActions={renderActions} />
       <SearchProbe />
     </MemoryRouter>
   );
-  return { onViewPdf, renderActions };
+  const view = render(tree(entries));
+  return { onViewPdf, renderActions, rerenderWith: (list: LaserNestEntry[]) => view.rerender(tree(list)) };
 }
 
 const rowIds = () =>
@@ -42,8 +48,15 @@ function fixture() {
   return { held, ready, pending, cutting, done, done2, all: [held, ready, done, pending, cutting, done2] };
 }
 
+let scrollIntoView: jest.Mock;
 beforeEach(() => {
-  window.location.hash = '';
+  scrollIntoView = jest.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+});
+
+afterEach(() => {
+  // jsdom has no scrollIntoView of its own.
+  delete (Element.prototype as Partial<Element>).scrollIntoView;
 });
 
 describe('LaserNestCutList', () => {
@@ -126,17 +139,78 @@ describe('LaserNestCutList', () => {
     expect(screen.queryByRole('button', { name: 'Edit R1' })).not.toBeInTheDocument();
   });
 
-  it('un-hides a #nest-{id} target in the finished fold', () => {
+  it('un-hides a #nest-{id} target in the finished fold and scrolls to it once', () => {
     const f = fixture();
-    renderList(f.all, `/work-orders/42#nest-${f.done.nest.id}`);
-    expect(screen.getByRole('button', { name: /2 finished nests/ })).toHaveAttribute('aria-expanded', 'true');
-    expect(document.getElementById(`nest-${f.done.nest.id}`)).toBeInTheDocument();
+    const { rerenderWith } = renderList(f.all, `/work-orders/42#nest-${f.done.nest.id}`);
+    const fold = screen.getByRole('button', { name: /2 finished nests/ });
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    const row = document.getElementById(`nest-${f.done.nest.id}`);
+    expect(row).toBeInTheDocument();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView.mock.contexts[0]).toBe(row);
+
+    // The user closes the fold; the page's poll then re-renders with a NEW array
+    // carrying the same nests. The handled hash must not re-open or re-scroll.
+    fireEvent.click(fold);
+    rerenderWith(f.all.map(e => ({ operation: { ...e.operation }, nest: { ...e.nest } })));
+    rerenderWith([...f.all]);
+    expect(screen.getByRole('button', { name: /2 finished nests/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
-  it('switches to All when the targeted nest is not on hold under the On hold filter', () => {
+  it('waits for the targeted nest to arrive before handling the hash', () => {
+    const f = fixture();
+    const { rerenderWith } = renderList([f.ready], `/work-orders/42#nest-${f.done.nest.id}`);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    rerenderWith(f.all);
+    expect(screen.getByRole('button', { name: /2 finished nests/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches On hold to All for a non-held target, keeping the hash, and scrolls to it', () => {
     const f = fixture();
     renderList(f.all, `/work-orders/42?nests=held#nest-${f.ready.nest.id}`);
     expect(screen.getByRole('button', { name: 'All (6)' })).toHaveAttribute('aria-pressed', 'true');
-    expect(document.getElementById(`nest-${f.ready.nest.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId('search')).toHaveTextContent('?nests=all');
+    expect(screen.getByTestId('hash')).toHaveTextContent(`#nest-${f.ready.nest.id}`);
+    const row = document.getElementById(`nest-${f.ready.nest.id}`);
+    expect(row).toBeInTheDocument();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView.mock.contexts[0]).toBe(row);
+  });
+
+  it('keeps the hash when a filter chip is clicked', () => {
+    const f = fixture();
+    renderList(f.all, `/work-orders/42#nest-${f.ready.nest.id}`);
+    fireEvent.click(screen.getByRole('button', { name: 'By sheet' }));
+    expect(screen.getByTestId('search')).toHaveTextContent('?nestGroup=sheet');
+    expect(screen.getByTestId('hash')).toHaveTextContent(`#nest-${f.ready.nest.id}`);
+  });
+
+  it('keeps an in-progress nest with 0 runs left open (its actions stay reachable)', () => {
+    const cut = nestEntry('in_progress', { cnc_number: 'Z0', planned_runs: 3, completed_runs: 3 });
+    const done = nestEntry('complete', { cnc_number: 'Z1', planned_runs: 1, completed_runs: 1 });
+    renderList([cut, done]);
+    expect(rowIds()).toEqual([cut.nest.id]);
+    expect(screen.getByRole('button', { name: 'Left to cut (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1 finished nest · 1 run cut' })).toBeInTheDocument();
+  });
+
+  it('truncates a long name with the full text in a title', () => {
+    const long = nestEntry('ready', {
+      cnc_number: null,
+      nest_name: 'A-VERY-LONG-NEST-NAME-WITHOUT-ANY-CNC-NUMBER-1234567890',
+    });
+    renderList([long]);
+    const name = screen.getByTitle('A-VERY-LONG-NEST-NAME-WITHOUT-ANY-CNC-NUMBER-1234567890');
+    expect(name.className).toContain('truncate');
+    expect(name.className).toContain('min-w-0');
+  });
+
+  it('renders no progressbar for a nest with no planned runs', () => {
+    const zero = nestEntry('ready', { cnc_number: 'P0', planned_runs: 0, completed_runs: 0 });
+    renderList([zero]);
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByText('0 of 0 runs')).toBeInTheDocument();
   });
 });

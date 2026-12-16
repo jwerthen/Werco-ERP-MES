@@ -10,33 +10,53 @@ export interface LaserNestRemainingStripProps {
   className?: string;
 }
 
+/** Hysteresis: once pinned, stay pinned until the strip's spot is this far below the top bar. */
+const UNPIN_SLACK_PX = 24;
+
 /**
- * "What's left to cut" for a laser work order, pinned under the app's top bar.
+ * "What's left to cut" for a laser work order.
  *
- * The page's sticky top bar is `h-14` (Layout.tsx), so the strip sticks at
- * `top-14`. On a phone, once it is stuck it collapses to a single line (runs
- * left, nests open, cutting, held) with a tap-to-expand for the per-sheet
- * rollup, so it does not eat the screen; from `lg` up the full strip stays.
+ * Two pieces, siblings on the page so only the small one pins:
+ * - the TILE ROW (runs left, nests open, cutting now, on hold) is sticky under the
+ *   app's `h-14` top bar. On a phone, once pinned it collapses to one line, with a
+ *   tap-to-expand for the per-sheet rollup; from `lg` up the tile row stays.
+ * - the per-sheet rollup ("Left by sheet") sits below it and scrolls away.
+ * Nothing pins when nothing is left to cut.
+ *
+ * Pinned state is read from a zero-height sentinel just above the tiles, with
+ * hysteresis, so the collapse near the bottom of a short page cannot flicker.
+ * Nest rows use `scroll-mt-32` to land below whatever stays pinned.
  *
  * Pure display: every figure comes from `summarizeLaserNests`, the one helper the
  * nest list uses too.
  */
 export function LaserNestRemainingStrip({ entries, className = '' }: LaserNestRemainingStripProps) {
   const summary = useMemo(() => summarizeLaserNests(entries), [entries]);
-  const stripRef = useRef<HTMLElement>(null);
+  const pinnable = summary.runsLeft > 0;
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const stuckRef = useRef(false);
   const [stuck, setStuck] = useState(false);
   const [sheetsOpen, setSheetsOpen] = useState(false);
   const sheetsId = useId();
+  const headingId = useId();
 
   useEffect(() => {
-    // A sticky element is pinned when it sits at its sticky offset (the 56px top
-    // bar) after the page has scrolled. Measured on scroll, one frame at a time.
+    if (!pinnable) {
+      stuckRef.current = false;
+      setStuck(false);
+      return undefined;
+    }
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const el = stripRef.current;
-      if (!el) return;
-      setStuck(window.scrollY > 0 && el.getBoundingClientRect().top <= PINNED_TOP_PX + 0.5);
+      const sentinel = sentinelRef.current;
+      if (!sentinel) return;
+      const top = sentinel.getBoundingClientRect().top;
+      const next = stuckRef.current ? top <= PINNED_TOP_PX + UNPIN_SLACK_PX : top <= PINNED_TOP_PX;
+      if (next !== stuckRef.current) {
+        stuckRef.current = next;
+        setStuck(next);
+      }
     };
     const schedule = () => {
       if (frame === 0) frame = window.requestAnimationFrame(measure);
@@ -49,48 +69,56 @@ export function LaserNestRemainingStrip({ entries, className = '' }: LaserNestRe
       window.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', schedule);
     };
-  }, []);
+  }, [pinnable]);
 
   useEffect(() => {
     if (!stuck) setSheetsOpen(false);
   }, [stuck]);
 
   return (
-    <section
-      ref={stripRef}
-      aria-label="Laser nests left to cut"
-      data-testid="laser-nest-remaining-strip"
-      data-stuck={stuck ? 'true' : 'false'}
-      className={`sticky top-14 z-20 rounded-sm border border-fd-line bg-fd-panel ${stuck ? 'shadow-md' : ''} ${className}`}
-    >
-      {/* Phone, pinned: one slim line. */}
-      <div className={stuck ? 'lg:hidden' : 'hidden'}>
-        <button
-          type="button"
-          onClick={() => setSheetsOpen(open => !open)}
-          aria-expanded={sheetsOpen}
-          aria-controls={sheetsId}
-          className="flex min-h-11 w-full items-center gap-2 px-3 text-left text-xs text-fd-body"
-        >
-          <span className="min-w-0 flex-1 truncate" data-testid="laser-nest-strip-line">
-            {compactLine(summary)}
-          </span>
-          <span className="sr-only">{sheetsOpen ? 'Hide runs left by sheet' : 'Show runs left by sheet'}</span>
-          <ChevronDownIcon
-            aria-hidden="true"
-            className={`h-4 w-4 flex-shrink-0 text-fd-mute transition-transform ${sheetsOpen ? 'rotate-180' : ''}`}
-          />
-        </button>
-        {sheetsOpen && (
-          <div id={sheetsId} className="max-h-[40vh] overflow-y-auto border-t border-fd-line px-3 py-2">
-            <SheetList summary={summary} />
-          </div>
-        )}
-      </div>
+    <>
+      <div ref={sentinelRef} aria-hidden="true" data-testid="laser-nest-strip-sentinel" className="!mb-0 h-0" />
+      <section
+        aria-labelledby={headingId}
+        data-testid="laser-nest-remaining-strip"
+        data-stuck={stuck ? 'true' : 'false'}
+        className={`!mb-0 rounded-t-sm border border-fd-line bg-fd-panel ${
+          pinnable ? 'sticky top-14 z-20' : ''
+        } ${stuck ? 'shadow-md' : ''} ${className}`}
+      >
+        <h2 id={headingId} className="sr-only">
+          Laser nests left to cut
+        </h2>
+        {/* Phone, pinned: one slim line. */}
+        <div className={stuck ? 'lg:hidden' : 'hidden'}>
+          <button
+            type="button"
+            onClick={() => setSheetsOpen(open => !open)}
+            aria-expanded={sheetsOpen}
+            aria-controls={sheetsId}
+            className="flex min-h-11 w-full items-center gap-2 px-3 text-left text-xs text-fd-body"
+          >
+            <span className="min-w-0 flex-1 truncate" data-testid="laser-nest-strip-line">
+              {compactLine(summary)}
+            </span>
+            <span className="sr-only">{sheetsOpen ? 'Hide runs left by sheet' : 'Show runs left by sheet'}</span>
+            <ChevronDownIcon
+              aria-hidden="true"
+              className={`h-4 w-4 flex-shrink-0 text-fd-mute transition-transform ${sheetsOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {sheetsOpen && (
+            <div id={sheetsId} className="max-h-[40vh] overflow-y-auto border-t border-fd-line px-3 py-2">
+              <SheetList summary={summary} />
+            </div>
+          )}
+        </div>
 
-      {/* Full strip: always from lg up, and on a phone until it pins. */}
-      <div className={stuck ? 'hidden lg:block' : ''} data-testid="laser-nest-strip-full">
-        <div className="grid grid-cols-4 divide-x divide-fd-line border-b border-fd-line">
+        {/* Tile row: always from lg up, and on a phone until it pins. */}
+        <div
+          className={`grid grid-cols-4 divide-x divide-fd-line ${stuck ? 'hidden lg:grid' : ''}`}
+          data-testid="laser-nest-strip-tiles"
+        >
           <StatTile
             label="Runs left"
             value={summary.runsLeft}
@@ -109,14 +137,16 @@ export function LaserNestRemainingStrip({ entries, className = '' }: LaserNestRe
             accent={summary.held > 0 ? 'text-amber-400' : 'text-fd-mute'}
           />
         </div>
-        <div className="px-3 py-2">
-          <h3 className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-fd-mute">
-            Left by sheet
-          </h3>
-          <SheetList summary={summary} />
-        </div>
+      </section>
+
+      {/* Per-sheet rollup: not pinned, scrolls away with the page. */}
+      <div className="!mt-0 rounded-b-sm border border-t-0 border-fd-line bg-fd-panel px-3 py-2">
+        <h3 className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-fd-mute">
+          Left by sheet
+        </h3>
+        <SheetList summary={summary} />
       </div>
-    </section>
+    </>
   );
 }
 

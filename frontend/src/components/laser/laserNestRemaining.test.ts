@@ -22,6 +22,19 @@ describe('summarizeLaserNests', () => {
     expect(s.finishedRunsCut).toBe(10);
   });
 
+  it('keeps a nest open while its operation is open, even with 0 runs left', () => {
+    const cutButOpen = nestEntry('in_progress', { planned_runs: 4, completed_runs: 4 });
+    const heldAtZero = nestEntry('on_hold', { planned_runs: 2, completed_runs: 2 });
+    expect(nestIsFinished(cutButOpen)).toBe(false);
+    expect(nestIsFinished(heldAtZero)).toBe(false);
+    const s = summarizeLaserNests([cutButOpen, heldAtZero]);
+    expect(s.nestsOpen).toBe(2);
+    expect(s.runsLeft).toBe(0);
+    expect(s.cutting).toBe(1);
+    expect(s.held).toBe(1);
+    expect(s.finishedCount).toBe(0);
+  });
+
   it('excludes a cancelled nest from planned, held and open counts', () => {
     const cancelled = nestEntry('on_hold', { planned_runs: 7 }, { cancelled_nest_id: 99 });
     const s = summarizeLaserNests([cancelled, nestEntry('ready', { planned_runs: 2 })]);

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ChevronDownIcon, ChevronRightIcon, DocumentTextIcon } from '@heroicons/react/24/outline';
 import { statusColor } from '../../utils/statusColors';
 import NestRevisionChip from './NestRevisionChip';
@@ -48,8 +48,9 @@ export interface LaserNestCutListProps {
  * hash is targeted the list un-hides the row first.
  */
 export function LaserNestCutList({ entries, onViewPdf, onViewHistory, renderActions }: LaserNestCutListProps) {
-  const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
+  const navigate = useNavigate();
+  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const filter = readFilter(searchParams.get(NEST_FILTER_PARAM));
   const bySheet = searchParams.get(NEST_GROUP_PARAM) === 'sheet';
   const [finishedOpen, setFinishedOpen] = useState(false);
@@ -60,61 +61,62 @@ export function LaserNestCutList({ entries, onViewPdf, onViewHistory, renderActi
   const finishedEntries = useMemo(() => sortNestEntries(entries.filter(nestIsFinished)), [entries]);
   const heldEntries = useMemo(() => openEntries.filter(nestIsHeld), [openEntries]);
 
+  // Filter / grouping live in the URL. The hash is carried across (a `#nest-{id}`
+  // target must survive a chip click or the On hold -> All fallback below), and
+  // the page never jumps to the top.
   const updateParams = useCallback(
     (next: { filter?: NestListFilter; bySheet?: boolean }) => {
-      setSearchParams(
-        prev => {
-          const params = new URLSearchParams(prev);
-          if (next.filter !== undefined) {
-            if (next.filter === 'open') params.delete(NEST_FILTER_PARAM);
-            else params.set(NEST_FILTER_PARAM, next.filter);
-          }
-          if (next.bySheet !== undefined) {
-            if (next.bySheet) params.set(NEST_GROUP_PARAM, 'sheet');
-            else params.delete(NEST_GROUP_PARAM);
-          }
-          return params;
-        },
+      const params = new URLSearchParams(location.search);
+      if (next.filter !== undefined) {
+        if (next.filter === 'open') params.delete(NEST_FILTER_PARAM);
+        else params.set(NEST_FILTER_PARAM, next.filter);
+      }
+      if (next.bySheet !== undefined) {
+        if (next.bySheet) params.set(NEST_GROUP_PARAM, 'sheet');
+        else params.delete(NEST_GROUP_PARAM);
+      }
+      const search = params.toString();
+      navigate(
+        { pathname: location.pathname, search: search ? `?${search}` : '', hash: location.hash },
         { replace: true, preventScrollReset: true }
       );
     },
-    [setSearchParams]
+    [location.hash, location.pathname, location.search, navigate]
   );
 
   // A `#nest-{id}` target (the Operations table's cross-link) must never land on a
-  // hidden row: unfold the finished group, or fall back to "All".
-  const [hash, setHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash : ''));
-  useEffect(() => {
-    setHash(location.hash || window.location.hash);
-  }, [location.hash]);
-  useEffect(() => {
-    const onHashChange = () => setHash(window.location.hash);
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
-
+  // hidden row: unfold the finished group, or fall back to "All", then scroll to it.
+  // Each hash is handled ONCE: a re-render (the page's poll, a focus refresh) must
+  // not scroll the page back or re-open a fold the user closed. Until the row is
+  // actually rendered the effect keeps trying on the next render.
+  const hash = location.hash;
+  const handledHashRef = useRef<string | null>(null);
   const targetId = useMemo(() => {
     const match = /^#nest-(\d+)$/.exec(hash);
     return match ? Number(match[1]) : null;
   }, [hash]);
 
   useEffect(() => {
-    if (targetId === null) return;
+    if (targetId === null) {
+      handledHashRef.current = null;
+      return;
+    }
+    if (handledHashRef.current === hash) return;
     const target = entries.find(e => e.nest.id === targetId);
     if (!target) return;
-    const finished = nestIsFinished(target);
-    if (filter === 'open' && finished) {
+    if (filter === 'open' && nestIsFinished(target) && !finishedOpen) {
       setFinishedOpen(true);
-    } else if (filter === 'held' && !nestIsHeld(target)) {
-      updateParams({ filter: 'all' });
+      return;
     }
-    // Scroll once the row is rendered (the browser's own jump missed a hidden row).
-    const frame = window.requestAnimationFrame(() => {
-      const el = document.getElementById(`nest-${targetId}`);
-      if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [targetId, entries, filter, updateParams]);
+    if (filter === 'held' && !nestIsHeld(target)) {
+      updateParams({ filter: 'all' });
+      return;
+    }
+    const el = document.getElementById(`nest-${targetId}`);
+    if (!el) return;
+    handledHashRef.current = hash;
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
+  }, [entries, filter, finishedOpen, hash, targetId, updateParams]);
 
   const toggleExpanded = (nestId: number) =>
     setExpandedIds(prev => {
@@ -270,26 +272,83 @@ function NestRow({ entry, expanded, onToggle, onViewPdf, onViewHistory, renderAc
   const panelId = `nest-${nest.id}-actions`;
 
   return (
-    <li id={`nest-${nest.id}`} className="scroll-mt-20" data-testid={`nest-row-${nest.id}`}>
-      <div className={`flex items-center gap-2 px-3 py-2 lg:py-1 ${finished ? 'opacity-70' : ''}`}>
-        <div className="min-w-0 flex-1 lg:flex lg:items-center lg:gap-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 lg:w-56 lg:flex-shrink-0">
-            <span className="flex-shrink-0 font-mono text-sm font-bold text-fd-ink">{label}</span>
-            <span
-              className={`flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium capitalize ${statusColor(operation.status)}`}
+    <li id={`nest-${nest.id}`} className="scroll-mt-32" data-testid={`nest-row-${nest.id}`}>
+      {/* Phone: name + (left / PDF / More) on line 1, status / revision chips and the
+          sheet spec on line 2, progress on line 3. lg: one dense line. */}
+      <div
+        className={`grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2 lg:grid-cols-[8rem_9rem_16rem_minmax(0,1fr)_auto] lg:gap-x-4 lg:py-1 ${
+          finished ? 'opacity-70' : ''
+        }`}
+      >
+        <span
+          className="col-span-2 min-w-0 truncate font-mono text-sm font-bold text-fd-ink lg:col-span-1 lg:col-start-1 lg:row-start-1"
+          title={label}
+        >
+          {label}
+        </span>
+
+        <div className="col-start-3 row-start-1 flex items-center gap-2 lg:col-start-5">
+          <div
+            className="w-12 flex-shrink-0 text-right leading-none lg:flex lg:w-20 lg:items-baseline lg:justify-end lg:gap-1"
+            data-testid={`nest-left-${nest.id}`}
+          >
+            <div className={`text-xl font-bold tabular-nums ${left > 0 ? 'text-fd-ink' : 'text-fd-mute'}`}>{left}</div>
+            <div className="text-[10px] uppercase tracking-wide text-fd-mute">left</div>
+          </div>
+
+          {nest.has_document ? (
+            <button
+              type="button"
+              onClick={() => onViewPdf(nest.id)}
+              aria-haspopup="dialog"
+              aria-label={`View PDF for CNC# ${label}`}
+              className="inline-flex min-h-11 flex-shrink-0 items-center gap-1 rounded-sm border border-fd-line bg-fd-panel px-2 text-xs font-semibold text-fd-blue hover:border-fd-blue focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue [@media(pointer:fine)]:min-h-8"
             >
-              {operation.status.replace('_', ' ')}
-            </span>
-            <NestRevisionChip
-              revision={nest.revision}
-              nestLabel={label}
-              onClick={onViewHistory ? () => onViewHistory(nest.id) : undefined}
+              <DocumentTextIcon aria-hidden="true" className="h-4 w-4" />
+              PDF
+            </button>
+          ) : (
+            <span className="inline-flex w-[52px] flex-shrink-0 justify-center text-[10px] text-fd-faint">No PDF</span>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            aria-label={`More for CNC# ${label}`}
+            className="inline-flex h-11 w-9 flex-shrink-0 items-center justify-center rounded-sm text-fd-mute hover:bg-white/5 hover:text-fd-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue [@media(pointer:fine)]:h-8"
+          >
+            <ChevronDownIcon
+              aria-hidden="true"
+              className={`h-5 w-5 transition-transform ${expanded ? 'rotate-180' : ''}`}
             />
-          </div>
-          <div className="mt-0.5 truncate text-[11px] text-fd-mute lg:mt-0 lg:w-64 lg:flex-shrink-0" title={spec}>
-            {spec}
-          </div>
-          <div className="mt-1 flex items-center gap-2 lg:mt-0 lg:min-w-0 lg:flex-1">
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 lg:col-start-2 lg:row-start-1">
+          <span
+            className={`flex-shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium capitalize ${statusColor(operation.status)}`}
+          >
+            {operation.status.replace('_', ' ')}
+          </span>
+          <NestRevisionChip
+            revision={nest.revision}
+            nestLabel={label}
+            className="flex-shrink-0"
+            onClick={onViewHistory ? () => onViewHistory(nest.id) : undefined}
+          />
+        </div>
+
+        <div
+          className="col-span-2 min-w-0 truncate text-[11px] text-fd-mute lg:col-span-1 lg:col-start-3 lg:row-start-1"
+          title={spec}
+        >
+          {spec}
+        </div>
+
+        <div className="col-span-3 flex items-center gap-2 lg:col-span-1 lg:col-start-4 lg:row-start-1">
+          {planned > 0 ? (
             <div
               className="h-1 min-w-0 flex-1 overflow-hidden rounded-sm bg-fd-line"
               role="progressbar"
@@ -300,48 +359,14 @@ function NestRow({ entry, expanded, onToggle, onViewPdf, onViewHistory, renderAc
             >
               <div className={`h-full ${finished ? 'bg-emerald-500' : 'bg-fd-blue'}`} style={{ width: `${pct}%` }} />
             </div>
-            <span className="flex-shrink-0 text-[11px] tabular-nums text-fd-mute">
-              {done} of {planned} runs
-            </span>
-          </div>
+          ) : (
+            // No planned runs: nothing to measure, so no progressbar (the text says it).
+            <div aria-hidden="true" className="h-1 min-w-0 flex-1 rounded-sm bg-fd-line" />
+          )}
+          <span className="flex-shrink-0 text-[11px] tabular-nums text-fd-mute">
+            {done} of {planned} runs
+          </span>
         </div>
-
-        <div
-          className="w-12 flex-shrink-0 text-right leading-none lg:flex lg:w-20 lg:items-baseline lg:justify-end lg:gap-1"
-          data-testid={`nest-left-${nest.id}`}
-        >
-          <div className={`text-xl font-bold tabular-nums ${left > 0 ? 'text-fd-ink' : 'text-fd-mute'}`}>{left}</div>
-          <div className="text-[10px] uppercase tracking-wide text-fd-mute">left</div>
-        </div>
-
-        {nest.has_document ? (
-          <button
-            type="button"
-            onClick={() => onViewPdf(nest.id)}
-            aria-haspopup="dialog"
-            aria-label={`View PDF for CNC# ${label}`}
-            className="inline-flex min-h-11 flex-shrink-0 items-center gap-1 rounded-sm border border-fd-line bg-fd-panel px-2 text-xs font-semibold text-fd-blue hover:border-fd-blue focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue [@media(pointer:fine)]:min-h-8"
-          >
-            <DocumentTextIcon aria-hidden="true" className="h-4 w-4" />
-            PDF
-          </button>
-        ) : (
-          <span className="inline-flex w-[52px] flex-shrink-0 justify-center text-[10px] text-fd-faint">No PDF</span>
-        )}
-
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={expanded}
-          aria-controls={panelId}
-          aria-label={`More for CNC# ${label}`}
-          className="inline-flex h-11 w-9 flex-shrink-0 items-center justify-center rounded-sm text-fd-mute hover:bg-white/5 hover:text-fd-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue [@media(pointer:fine)]:h-8"
-        >
-          <ChevronDownIcon
-            aria-hidden="true"
-            className={`h-5 w-5 transition-transform ${expanded ? 'rotate-180' : ''}`}
-          />
-        </button>
       </div>
       {expanded && (
         <div id={panelId} className="border-t border-fd-line bg-fd-sunken px-3 py-2">
