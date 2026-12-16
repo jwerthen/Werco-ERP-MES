@@ -4853,7 +4853,8 @@ and **Restore nest** instead of offering Clear hold or Complete. The marker cost
 tenant-scoped read per work order with held operations; deleted nest details remain hidden.
 
 **Temporary holds and cancellation have separate controls.** On an active work order, the
-Operations / Routing row and the Laser Nest Package card offer **Hold nest**, using
+Operations / Routing row and the Laser Nest Package card (behind the nest row's **More** button
+in its nest list) offer **Hold nest**, using
 `PUT /shop-floor/operations/{id}/hold` with `source=desktop`. This pauses the operation and
 closes active time entries while keeping the nest, drawing and ordered runs. Both locations
 offer **Clear hold** for a live held nest through the existing resume endpoint; clearing it
@@ -5134,8 +5135,8 @@ environment variable or deployment configuration change is needed.
 > column. **The dispatch strip renders only in standalone mode** — an import launched from a work
 > order's Laser Nest Package card sends no package-level `work_center_id`, which is exactly the case
 > step (3) resolves. Each nest row on that card shows its machine (`WC:`) and carries a reassign
-> select, so a nest can be moved after the fact; the server refuses a move on a completed or
-> in-progress operation.
+> select behind the row's **More** button, so a nest can be moved after the fact; the server
+> refuses a move on a completed or in-progress operation.
 >
 > **PDF auto-extraction (CNC #, material, material size).** Nest-report PDFs (SigmaNEST / Ermaksan
 > style) are read automatically; the planner verifies before saving. Extraction is **layout-aware
