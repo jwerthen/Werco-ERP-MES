@@ -12,8 +12,10 @@ scripts under [`scripts/cloud-agent/`](../scripts/cloud-agent/) implement `baseI
 ## Hard rules
 
 1. **Local database only.** Use the throwaway Postgres 15 that the start script runs inside the
-   VM. **Never** point `DATABASE_URL` (or any Supabase alias) at production. Do not put a
-   Supabase URL or credential anywhere in the VM, PR, or chat.
+   VM. `start.sh` / `bootstrap-db.sh` **force**
+   `postgresql://werco_user:werco_local_dev@127.0.0.1:5432/werco_erp` and refuse anything else —
+   an inherited remote `DATABASE_URL` is ignored. Do not put a Supabase URL or credential
+   anywhere in the VM, PR, or chat.
 2. **Stub outside services.** Leave `ANTHROPIC_API_KEY` and `SENTRY_DSN` empty. SMTP points at
    `127.0.0.1:1025` (nothing listens; nothing sends). Secrets
    (`SECRET_KEY`, `REFRESH_TOKEN_SECRET_KEY`, `WEBHOOK_ENCRYPTION_KEY`, `REDIS_PASSWORD`) are

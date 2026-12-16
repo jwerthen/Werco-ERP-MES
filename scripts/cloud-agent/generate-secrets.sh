@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Generate throwaway local secrets once; never overwrite existing values.
+# Generate throwaway local secrets once; never overwrite existing values
+# except to repair an invalid WEBHOOK_ENCRYPTION_KEY (must be a Fernet key).
 # Writes /opt/werco-cloud-agent/local.env (gitignored runtime file, not in the repo).
 
 set -euo pipefail
@@ -10,14 +11,95 @@ source "$SCRIPT_DIR/common.sh"
 
 werco_ensure_runtime_dir
 
+repair_fernet_key_if_needed() {
+  local py="python3.11"
+  if [[ -x "${WERCO_VENV}/bin/python" ]]; then
+    py="${WERCO_VENV}/bin/python"
+  fi
+  # shellcheck disable=SC1090
+  set -a
+  # shellcheck source=/dev/null
+  source "$WERCO_ENV_FILE"
+  set +a
+  if "$py" - <<'PY'
+import os, sys
+try:
+    from cryptography.fernet import Fernet
+except ImportError:
+    import base64
+    key = (os.environ.get("WEBHOOK_ENCRYPTION_KEY") or "").strip()
+    try:
+        raw = base64.urlsafe_b64decode(key.encode())
+    except Exception:
+        sys.exit(1)
+    sys.exit(0 if len(raw) == 32 else 1)
+key = (os.environ.get("WEBHOOK_ENCRYPTION_KEY") or "").strip()
+try:
+    Fernet(key.encode())
+except Exception:
+    sys.exit(1)
+sys.exit(0)
+PY
+  then
+    return 0
+  fi
+  werco_log "Repairing invalid WEBHOOK_ENCRYPTION_KEY in $WERCO_ENV_FILE"
+  local new_key
+  new_key="$("$py" -c '
+try:
+    from cryptography.fernet import Fernet
+    print(Fernet.generate_key().decode())
+except ImportError:
+    import base64, secrets
+    print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+')"
+  # Rewrite only that line; keep everything else.
+  "$py" - "$WERCO_ENV_FILE" "$new_key" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+new_key = sys.argv[2]
+lines = path.read_text().splitlines()
+out = []
+replaced = False
+for line in lines:
+    if line.startswith("WEBHOOK_ENCRYPTION_KEY="):
+        out.append(f"WEBHOOK_ENCRYPTION_KEY={new_key}")
+        replaced = True
+    else:
+        out.append(line)
+if not replaced:
+    out.append(f"WEBHOOK_ENCRYPTION_KEY={new_key}")
+path.write_text("\n".join(out) + "\n")
+PY
+}
+
 if [[ -f "$WERCO_ENV_FILE" ]]; then
-  werco_log "Secrets file already exists at $WERCO_ENV_FILE (leaving unchanged)"
+  werco_log "Secrets file already exists at $WERCO_ENV_FILE"
+  repair_fernet_key_if_needed
   exit 0
 fi
 
 werco_log "Generating throwaway local secrets into $WERCO_ENV_FILE"
-python3.11 - <<'PY' >"$WERCO_ENV_FILE"
+# Prefer the cloud-agent venv's cryptography if present; fall back to system python3.11.
+PYTHON_BIN="python3.11"
+if [[ -x "${WERCO_VENV}/bin/python" ]]; then
+  PYTHON_BIN="${WERCO_VENV}/bin/python"
+fi
+
+"$PYTHON_BIN" - <<'PY' >"$WERCO_ENV_FILE"
 import secrets
+
+try:
+    from cryptography.fernet import Fernet
+except ImportError:
+    # cryptography lands with the backend lock; until then encode 32 raw bytes
+    # the same way Fernet.generate_key does (url-safe b64 + padding).
+    import base64
+    def fernet_key() -> str:
+        return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+else:
+    def fernet_key() -> str:
+        return Fernet.generate_key().decode()
 
 def tok(n=64):
     return secrets.token_urlsafe(n)
@@ -31,7 +113,7 @@ print("ALLOW_NON_SUPABASE_DATABASE=true")
 print("DATABASE_PROVIDER=postgres")
 print(f"SECRET_KEY={tok(64)}")
 print(f"REFRESH_TOKEN_SECRET_KEY={tok(64)}")
-print(f"WEBHOOK_ENCRYPTION_KEY={tok(32)}")
+print(f"WEBHOOK_ENCRYPTION_KEY={fernet_key()}")
 print(f"REDIS_PASSWORD={redis_password}")
 print(f"REDIS_URL=redis://:{redis_password}@127.0.0.1:6379/0")
 print("REDIS_HOST=127.0.0.1")

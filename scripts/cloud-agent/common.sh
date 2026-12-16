@@ -63,3 +63,28 @@ werco_log() {
 werco_have_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
+
+# Canonical throwaway local Postgres URL. Never inherit DATABASE_URL from the
+# ambient environment — a Cloud Agent VM must not touch Supabase / production.
+werco_local_database_url() {
+  printf 'postgresql://%s:%s@127.0.0.1:5432/%s\n' \
+    "$WERCO_DB_USER" "$WERCO_DB_PASSWORD" "$WERCO_DB_NAME"
+}
+
+# Refuse unless the URL is explicitly the local throwaway Postgres.
+werco_assert_local_database_url() {
+  local url="${1:-}"
+  local expected
+  expected="$(werco_local_database_url)"
+  if [[ "$url" != "$expected" ]]; then
+    echo "ERROR: refusing non-local DATABASE_URL (got '${url%%@*}@…')." >&2
+    echo "Cloud Agent scripts only use ${expected}." >&2
+    return 1
+  fi
+  case "$url" in
+    *supabase*|*wercomfg*|*railway*|*amazonaws.com*|*pooler.*)
+      echo "ERROR: DATABASE_URL looks remote/hosted; refusing." >&2
+      return 1
+      ;;
+  esac
+}
