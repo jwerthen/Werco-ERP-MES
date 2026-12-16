@@ -1707,6 +1707,9 @@ class WorkOrderBrowseStats(BaseModel):
     overdue: int
     in_progress: int
     due_today: int
+    # How many rows under the same filters are ON_HOLD -- with ``scope=held_or_blocked``, the
+    # held share of ``total`` (the rest are blocked but not held).
+    on_hold: int = 0
 
 
 class WorkOrderBrowseResponse(BaseModel):

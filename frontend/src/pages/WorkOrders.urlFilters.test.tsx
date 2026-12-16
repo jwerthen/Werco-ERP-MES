@@ -425,4 +425,15 @@ describe('Dashboard work-order drill-down scope', () => {
     expect(mockedApi.browseWorkOrders).toHaveBeenCalledWith(expect.objectContaining({ scope: 'late', hide_cots: false }));
     expect(screen.getByText(/Late work orders \(past ship-by date, else due date\)/)).toBeInTheDocument();
   });
+  it('passes the dashboard held-or-blocked scope to the server, labels it and clears it', async () => {
+    mockRows.mockResolvedValue([workOrders[0]]);
+    renderAt('/work-orders?scope=held_or_blocked&cots=1');
+    await waitForLoadedList();
+    expect(mockedApi.browseWorkOrders).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'held_or_blocked', hide_cots: false })
+    );
+    expect(screen.getByText('Dashboard: Held or blocked work orders')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear dashboard filter' }));
+    await waitFor(() => expect(locationSearch()).toBe('?cots=1'));
+  });
 });

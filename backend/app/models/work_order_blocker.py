@@ -33,6 +33,11 @@ class WorkOrderBlockerStatus(str, enum.Enum):
     DISMISSED = "dismissed"
 
 
+# THE blocker states that still block (RESOLVED / DISMISSED do not). Shared by the wallboard's
+# blocked rail and the Work Orders list's ``scope=held_or_blocked`` so the two read one set.
+UNRESOLVED_BLOCKER_STATUSES = (WorkOrderBlockerStatus.OPEN.value, WorkOrderBlockerStatus.ACKNOWLEDGED.value)
+
+
 class BlockerResumeWithheldReason(str, enum.Enum):
     """Why closing a blocker did NOT take its operation off hold. CLOSED VOCABULARY.
 

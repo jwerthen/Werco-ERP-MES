@@ -1,6 +1,6 @@
 /**
- * Test helper for dashboard widgets: render inside a router and a DashboardWidgetProvider
- * whose sources you control. Widgets read all data from context, so no api mocks needed.
+ * Test helper for dashboard sections: render inside a router and a DashboardWidgetProvider
+ * whose sources you control. Sections read all data from context, so no api mocks needed.
  */
 import React from 'react';
 import { render, type RenderResult } from '@testing-library/react';
@@ -10,7 +10,14 @@ import type { DashboardSourceKey, SourceState } from '../components/dashboard/wi
 
 /** A settled source with `data`. */
 export function readySource<T>(data: T, overrides: Partial<SourceState<T>> = {}): SourceState<T> {
-  return { data, error: null, loading: false, forbidden: false, updatedAt: new Date('2026-11-11T15:00:00Z'), ...overrides };
+  return {
+    data,
+    error: null,
+    loading: false,
+    forbidden: false,
+    updatedAt: new Date('2026-11-11T15:00:00Z'),
+    ...overrides,
+  };
 }
 
 export function renderWithDashboardContext(
@@ -27,7 +34,7 @@ export function renderWithDashboardContext(
   const value: DashboardWidgetEnv = {
     sources,
     canOpen: () => true,
-    isVisible: () => true,
+    isEligible: () => true,
     nowMs: new Date('2026-11-11T15:00:00Z').getTime(),
     refresh,
     ...env,

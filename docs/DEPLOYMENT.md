@@ -1084,6 +1084,14 @@ false`). An offline `--sql` downgrade cannot check: run that query by hand. A co
 
 ### Saved dashboard layouts
 
+> **No longer used by the SPA (2026-12-16).** The dashboard at `/` is now one fixed page with no
+> customization ([DASHBOARD.md](DASHBOARD.md)), so the current frontend never calls
+> `/dashboard/layout` and has no **Customize** button. The routes, service and table stay
+> **unchanged**; their removal is a later, separate PR because the SPA and the API deploy
+> separately. That frontend change needs no migration, no environment variable and no deploy
+> ordering. The verify steps below apply only to an older frontend. Don't downgrade 118 as part of
+> shipping the fixed dashboard.
+
 Apply additive **118_dashboard_layouts** after **117_operation_short_declared** through
 the normal API boot migration path. It creates an empty tenant/user `dashboard_layouts`
 table with a unique company/user key, a `version >= 1` check and indexes on `company_id`
@@ -1107,8 +1115,7 @@ Customize re-reads the layout on entry); **Reset to default**. The Audit Log sho
 Keep the table on ordinary application rollback: older code ignores it and renders
 the fixed dashboard. A deliberate 118 downgrade drops every saved layout, returning
 everyone to the default; the audit rows recording each change remain. See
-[API.md → Personal dashboard layout](API.md#personal-dashboard-layout) and
-[DASHBOARD.md → Customizing the dashboard](DASHBOARD.md#customizing-the-dashboard).
+[API.md → Personal dashboard layout](API.md#personal-dashboard-layout).
 
 ### Existing ERP frontend: Fabrication Quoting
 

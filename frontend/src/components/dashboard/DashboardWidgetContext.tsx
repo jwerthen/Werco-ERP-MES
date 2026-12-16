@@ -1,6 +1,6 @@
 /**
- * What every dashboard widget reads. The page provides it; widgets never call the api
- * module directly for their data, so each widget is testable with a provider and no api
+ * What every dashboard section reads. The page provides it; sections never call the api
+ * module directly for their data, so each one is testable with a provider and no api
  * mocks (see `renderWithDashboardContext` in `src/test-utils/dashboardWidgets.tsx`).
  */
 import React, { createContext, useContext } from 'react';
@@ -11,8 +11,8 @@ export interface DashboardWidgetEnv {
   sources: Partial<Record<DashboardSourceKey, SourceState>>;
   /** True when the viewer may open `href` — the exact predicate PrivateRoute enforces. */
   canOpen: (href: string) => boolean;
-  /** Whether another widget is on the dashboard (cross-links degrade when their target is hidden). */
-  isVisible: (widgetId: string) => boolean;
+  /** Whether the viewer is offered `key` at all (`sourceEligibility.ts`); an ineligible source is never fetched. */
+  isEligible: (key: DashboardSourceKey) => boolean;
   /** Ticks every 30 s; use for elapsed-time displays. */
   nowMs: number;
   /** Ask the page to refresh. `forced` = a user action (bypasses refresh floors, not hard minimums). */
@@ -22,7 +22,7 @@ export interface DashboardWidgetEnv {
 const defaultEnv: DashboardWidgetEnv = {
   sources: {},
   canOpen: () => false,
-  isVisible: () => false,
+  isEligible: () => true,
   nowMs: 0,
   refresh: () => undefined,
 };
@@ -41,4 +41,17 @@ export function useDashboardWidgetEnv(): DashboardWidgetEnv {
 export function useDashboardSource<T>(key: DashboardSourceKey): SourceState<T> {
   const { sources } = useContext(DashboardWidgetContext);
   return (sources[key] as SourceState<T> | undefined) ?? (EMPTY_SOURCE_STATE as SourceState<T>);
+}
+
+/** A source plus whether the viewer is offered it (an ineligible source reads like a 403). */
+export function useSectionSource<T>(key: DashboardSourceKey): { state: SourceState<T>; notAvailable: boolean } {
+  const { isEligible } = useContext(DashboardWidgetContext);
+  const state = useDashboardSource<T>(key);
+  const notAvailable = !isEligible(key);
+  return { state, notAvailable };
+}
+
+/** The data of a source the viewer is offered and was not refused; null otherwise. */
+export function sourceData<T>(source: { state: SourceState<T>; notAvailable: boolean }): T | null {
+  return source.notAvailable || source.state.forbidden ? null : source.state.data;
 }

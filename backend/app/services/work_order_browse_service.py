@@ -3,15 +3,22 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, case, exists, func, or_
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.models.part import Part, PartType
-from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
+from app.models.work_order import (
+    TERMINAL_WORK_ORDER_STATUSES,
+    WorkOrder,
+    WorkOrderOperation,
+    WorkOrderStatus,
+    WorkOrderType,
+)
+from app.models.work_order_blocker import UNRESOLVED_BLOCKER_STATUSES, WorkOrderBlocker
 from app.schemas.work_order import WorkOrderSummary
 from app.services.work_order_state_service import work_order_operation_progress
 
-TERMINAL = (WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED, WorkOrderStatus.CANCELLED)
+TERMINAL = TERMINAL_WORK_ORDER_STATUSES
 EXCLUDED_TYPES = (PartType.PURCHASED, PartType.HARDWARE, PartType.RAW_MATERIAL)
 # Work on the floor or held there: what the daily late-jobs summary (``wo.late``) counts. A DRAFT
 # is not yet promised to the floor, so it is never late in that sense.
@@ -29,6 +36,24 @@ def late_work_order_clause(today):
     list it opens are the same set. Callers add the tenant and ``is_deleted`` predicates."""
     promise = late_promise_date()
     return and_(WorkOrder.status.in_(LATE_STATUSES), promise.isnot(None), promise < today)
+
+
+def held_or_blocked_clause(company_id):
+    """THE one definition of a held-or-blocked work order: not terminal, and ON_HOLD or carrying at
+    least one unresolved blocker (the wallboard's blocked set). An ``EXISTS`` -- never a join -- so a
+    work order with several blockers is still one row, and the blocker read is scoped to the same
+    company as the work order, so another company's blocker can never pull a row in. The dashboard's
+    "Blocked / on hold" tile counts this set and links to the list filtered by it. Callers add the
+    tenant and ``is_deleted`` predicates for the work order itself."""
+    has_unresolved_blocker = exists().where(
+        WorkOrderBlocker.work_order_id == WorkOrder.id,
+        WorkOrderBlocker.company_id == company_id,
+        WorkOrderBlocker.status.in_(UNRESOLVED_BLOCKER_STATUSES),
+    )
+    return and_(
+        WorkOrder.status.not_in(TERMINAL),
+        or_(WorkOrder.status == WorkOrderStatus.ON_HOLD, has_unresolved_blocker),
+    )
 
 
 def summary(wo):
@@ -111,6 +136,8 @@ def browse_work_orders(
         query = query.filter(due_today)
     elif scope == 'late':
         query = query.filter(late_work_order_clause(today))
+    elif scope == 'held_or_blocked':
+        query = query.filter(held_or_blocked_clause(company_id))
     # The type filter (production vs. laser-cutting nest package) is a FACET: the
     # customer list below honors it, and `type_counts` deliberately ignores it so the
     # quick-filter chips can say how many of each type the OTHER filters leave --
@@ -136,11 +163,12 @@ def browse_work_orders(
     )
     if type_predicate is not None:
         query = query.filter(type_predicate)
-    total, overdue_count, in_progress_count, today_count = query.with_entities(
+    total, overdue_count, in_progress_count, today_count, on_hold_count = query.with_entities(
         func.count(WorkOrder.id),
         func.sum(case((overdue, 1), else_=0)),
         func.sum(case((WorkOrder.status == WorkOrderStatus.IN_PROGRESS, 1), else_=0)),
         func.sum(case((due_today, 1), else_=0)),
+        func.sum(case((WorkOrder.status == WorkOrderStatus.ON_HOLD, 1), else_=0)),
     ).one()
     # Clamp an obsolete page after deletion/filter changes, so the UI can recover.
     skip = min(skip, max(0, ((total - 1) // limit) * limit))
@@ -193,7 +221,12 @@ def browse_work_orders(
         'skip': skip,
         'limit': limit,
         'has_next': skip + len(rows) < total,
-        'stats': {'overdue': overdue_count or 0, 'in_progress': in_progress_count or 0, 'due_today': today_count or 0},
+        'stats': {
+            'overdue': overdue_count or 0,
+            'in_progress': in_progress_count or 0,
+            'due_today': today_count or 0,
+            'on_hold': on_hold_count or 0,
+        },
         'customers': [row[0] for row in customer_rows[:1000]],
         'customers_truncated': len(customer_rows) > 1000,
         'group_totals': groups,
