@@ -20,6 +20,9 @@ scripts under [`scripts/cloud-agent/`](../scripts/cloud-agent/) implement `baseI
    `127.0.0.1:1025` (nothing listens; nothing sends). Secrets
    (`SECRET_KEY`, `REFRESH_TOKEN_SECRET_KEY`, `WEBHOOK_ENCRYPTION_KEY`, `REDIS_PASSWORD`) are
    generated once into `/opt/werco-cloud-agent/local.env` at install time.
+   `WEBHOOK_ENCRYPTION_KEY` is a Fernet key (url-safe base64 of 32 random bytes) made with the
+   Python stdlib only. `generate-secrets.sh` runs `python3.11 -I -S` and never imports
+   `cryptography`, so Ubuntu's system `cryptography` / `cffi` are not loaded before the venv exists.
 3. **Never deploy.** Do not touch Railway, Vercel production, or wercomfg.app from a Cloud Agent
    unless the human explicitly asks for a production change outside this environment setup.
 
