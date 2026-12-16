@@ -1055,21 +1055,14 @@ periods, `/reports/ship-otd`) select company-local days instead of UTC dates, an
 instant). Tell anyone with a script or spreadsheet that parses an export — see `docs/API.md` →
 Spreadsheet Exports → Date filters and datetime cells.
 
-**Saved dashboard layouts.** Apply additive **118_dashboard_layouts** after
-**117_operation_short_declared** through the normal API boot migration path. It creates the empty
-per-company, per-user `dashboard_layouts` table and seeds no rows, so every role keeps the default
-dashboard until someone saves a layout. PostgreSQL RLS and table/sequence revokes from `PUBLIC`,
-`anon` and `authenticated` match model bootstrap. No environment variable, secret, cron or worker
-job is added. Deploy order is free: the frontend treats a 404 (or 405) from `GET /dashboard/layout`
-as "not deployed yet", renders the default dashboard and hides **Customize**. Verify a save, a
-reload in another browser, a stale-tab 409 (edit mode open in two tabs, **Done** with a change in
-each — Customize re-reads the layout on entry, so a tab merely left open does not conflict), a
-reset, and `dashboard_layout` rows in the Audit Log.
-Keep the table on ordinary application rollback; a deliberate 118 downgrade drops every saved
-layout (users fall back to the default; the audit rows remain). **Since 2026-12-16 the SPA no
-longer uses these routes** (the dashboard is one fixed page with no Customize); the backend is
-unchanged until a later removal PR, and the verify steps above apply only to an older frontend. See
-[Saved dashboard layouts](DEPLOYMENT.md#saved-dashboard-layouts).
+**Saved dashboard layouts (retired).** Migration **118_dashboard_layouts** still runs in the normal
+chain and creates the per-company, per-user `dashboard_layouts` table (RLS and table/sequence revokes
+from `PUBLIC`, `anon` and `authenticated` match model bootstrap). Nothing uses it any more: the
+dashboard became one fixed page in PR #447 (2026-12-16) and the follow-up removed the
+`/dashboard/layout` routes, their service and their MCP tools. That removal needs no migration,
+variable or deploy order — an older frontend treats the resulting 404 as "not deployed" and shows the
+default dashboard. Keep the table and its rows (per-user data with audit history); never downgrade
+118 to drop them. See [Saved dashboard layouts](DEPLOYMENT.md#saved-dashboard-layouts).
 
 ## Table of Contents
 

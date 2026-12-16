@@ -415,11 +415,10 @@ reconciled when opened in its detail / operations-list views; nothing is permane
 > cost; the **durable fix is the deferred ARQ reconcile job** (move reconcile off the read path
 > entirely), not an ever-higher cap. See `docs/WORK_ORDER_COMPLETION_REMEDIATION.md` → Rank 12.
 
-> **Saved dashboard layouts — no new variables.** Per-user dashboard layouts (migration 118) added
-> **no environment variable, secret or cron**; layouts are saved per employee and company in the
-> database. Since 2026-12-16 the SPA no longer reads or writes them: the dashboard
-> ([docs/DASHBOARD.md](DASHBOARD.md)) is one fixed page, and its section refresh floors are constants
-> in the frontend source, not settings.
+> **Saved dashboard layouts — retired, no variables.** Per-user dashboard layouts (migration 118)
+> never added an environment variable, secret or cron, and their routes are now removed: the
+> dashboard ([docs/DASHBOARD.md](DASHBOARD.md)) is one fixed page, and its section refresh floors are
+> constants in the frontend source, not settings. The `dashboard_layouts` table is kept, unused.
 
 ### Realtime WebSocket pushes
 
