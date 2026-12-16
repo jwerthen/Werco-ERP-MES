@@ -9218,9 +9218,8 @@ first. No import ever clears or sets the flag on an existing part.
 >   with **no** `schedule_id` (a corrective job) is still on no tile — find it on the Work Orders
 >   tab's On Hold filter. `completed_this_month` and `total_cost_month` count completions since the
 >   company-local first of the month (its local midnight, compared with the UTC `completed_at`). The
->   Maintenance page's Overdue / Due This Week tiles and the dashboard's **Maintenance Due** widget
->   show the sum, the page with a *"N work orders · M PMs not started or on hold"* split. A schedule
->   on a retired asset still counts until the schedule itself is deactivated. The four due / overdue
+>   Maintenance page's Overdue / Due This Week tiles show the sum, with a *"N work orders · M PMs
+>   not started or on hold"* split. A schedule on a retired asset still counts until the schedule itself is deactivated. The four due / overdue
 >   counts are computed by `app/services/maintenance_due_service.py` (since 2026-11-20, unchanged in
 >   meaning), the one rule for these tiles and the due / overdue alerts below, so a tile and an alert
 >   cannot disagree. `GET /maintenance/work-orders/overdue` and the QMS evidence card
@@ -11455,8 +11454,9 @@ about the write. The verb is the **one clock-out writer** Labor AI shares
 Correcting an entry **Labor AI approved** is refused **409** `Labor AI approved this entry at {h:mm AM}.
 Clear the approval to correct it.`
 
-`GET /shop-floor/dashboard`'s `active_assignments[]` carry `time_entry_version`, which the dashboard's
-Live Shop Activity **Close clock** link sends as `version`.
+`GET /shop-floor/dashboard`'s `active_assignments[]` carry `time_entry_version`, sent as `version` by
+any client that closes a clock from that read. (The dashboard's Live Shop Activity **Close clock** link
+was its one SPA caller; it went with the fixed dashboard on 2026-12-16 — close a clock from Labor Review.)
 
 #### Clock Out Schema
 
@@ -17875,11 +17875,18 @@ roles). See [docs/NOTIFICATIONS.md](NOTIFICATIONS.md#sms-channel-twilio).
 
 ### Personal dashboard layout
 
+> **No longer used by the SPA (2026-12-16).** The dashboard at `/` is now one fixed page, the same
+> for every user, with no customization ([docs/DASHBOARD.md](DASHBOARD.md)); the SPA no longer calls
+> any of these routes. The endpoints, service and `dashboard_layouts` table are deliberately
+> **unchanged** and still answer as documented below, including through the MCP door. Removing them
+> is a later, separate PR, because the SPA (Vercel) and the API (Railway) deploy separately. Rows
+> already saved are kept and read by nothing in the app.
+
 Which widgets the signed-in user's dashboard (`/`) shows, in what order and, for panels, at what
 width — saved **per user, per active company**. Presentation only: a layout grants nothing, and
 every endpoint a widget reads enforces its own authorization. **No role gate**: like
 `/users/me/*`, the routes read and write only the caller's own row and never accept a user id.
-Backing UI: Dashboard → **Customize** ([docs/DASHBOARD.md → Customizing the dashboard](DASHBOARD.md#customizing-the-dashboard)).
+Backing UI: none since 2026-12-16 (it was Dashboard → **Customize**, now removed).
 Source: `app/api/endpoints/dashboard_layouts.py`, `app/services/dashboard_layout_service.py`,
 `app/schemas/dashboard_layout.py`; table `dashboard_layouts` (migration 118).
 
@@ -17982,10 +17989,10 @@ but not change it.
 | **422** | Invalid body (rules above) |
 | **503** | `Your dashboard layout could not be saved because its audit record failed; nothing was changed. Retry.` |
 
-**Deploy skew.** The SPA (Vercel) and the API (Railway) deploy independently. An SPA that reaches an
-API without these routes gets **404** (or 405), renders the default dashboard and hides Customize; an
-older SPA never calls them. Adding a widget to the SPA needs no API change. Migration 118 adds the
-table and no environment variable.
+**Deploy skew.** The SPA (Vercel) and the API (Railway) deploy independently. The current SPA never
+calls these routes, so removing them later needs no SPA change; until the fixed-dashboard SPA is live
+everywhere, an older SPA still reads and writes them as before. Migration 118 adds the table and no
+environment variable.
 
 ### Admin Settings (Admin)
 

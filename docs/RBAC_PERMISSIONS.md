@@ -390,7 +390,7 @@ predicate.
 Personal presentation writes are not judgment writes and are deliberately absent from the tables
 above: saving or resetting your own Hank preferences (`PUT /hank/preferences`,
 `POST /hank/preferences/reset`) or dashboard layout (`PUT /dashboard/layout`,
-`POST /dashboard/layout/reset`) requires an interactive person — `is_interactive_person` for the
+`POST /dashboard/layout/reset`, no longer called by the SPA) requires an interactive person — `is_interactive_person` for the
 dashboard layout, the equivalent clauses inline in `HankPreferenceService.can_edit` — plus the
 read-only company fence, while any credential that reaches the route may read them (see
 [Dashboard](#dashboard) and [Hank](#hank-ai-chat-and-pdf-filing)).
@@ -566,8 +566,8 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > to job-cost writes otherwise being Admin / Manager only. The SPA gates the `/labor-review` route and
 > its nav entry (Production → Shop Floor → Labor Review) on `quality:inspect`, which the default role
 > map grants to exactly that set; the Close clock / Correct actions appear only where the server's
-> `can_set_clock_out` says so, and the dashboard's Live Shop Activity **Close clock** link is shown to
-> Admin / Manager / Supervisor (a client-side copy of the server's role set) on someone else's entry.
+> `can_set_clock_out` says so. (The dashboard's Live Shop Activity **Close clock** link went with the
+> fixed dashboard on 2026-12-16.)
 
 > **Start operation — both start verbs are role-gated** (the office verb since `feat/work-center-op-pool`,
 > the shop-floor verb since owner decision P0.4, 2026-11-13).
@@ -2861,8 +2861,7 @@ contract; they do not bypass tenant scoping or the read-only context fence.
 > are reachable; the server's shipping reads were already open to any authenticated tenant user.
 > The backend default (`role_permission.DEFAULT_ROLE_PERMISSIONS`) gains it too, so Quality also
 > gets what reads `shipping:view` there: the Shipping section of Hank's shift briefing and Hank's
-> shipping packet, plus, in the SPA, the Shipping Outlook dashboard widget, the Warehouse and
-> Shipping navigation and the packing-slip / shipping-label print pages. A company whose Quality role
+> shipping packet, plus, in the SPA, the Warehouse and Shipping navigation and the packing-slip / shipping-label print pages. A company whose Quality role
 > carries a **stored** permission override keeps that override unchanged; add `shipping:view` to it
 > in role administration for Quality to reach the Shipping list.
 > Both writes refuse a standing API token (see
@@ -3019,8 +3018,8 @@ contract; they do not bypass tenant scoping or the read-only context fence.
 > permission change:** until now the row described the UI only. Every calibration write was a bare
 > `get_current_user`, so any authenticated user in the tenant — a Viewer included — could set a gauge
 > `active` and put it past the process-sheet gauge check. Reads (`GET /calibration/equipment`,
-> `/due-soon`, `/{id}`, `/{id}/history`) stay open to every role in the tenant, tenant-scoped; the
-> dashboard's calibration-due alert reads `/due-soon`. Superuser / Platform Admin bypass, as
+> `/due-soon`, `/{id}`, `/{id}/history`) stay open to every role in the tenant, tenant-scoped.
+> Superuser / Platform Admin bypass, as
 > elsewhere. The role is necessary, not sufficient: `PUT` may only take a gauge **out** of service
 > (**409** otherwise), and only a passing calibration record puts one back — see `docs/API.md` →
 > Calibration.
@@ -3587,45 +3586,45 @@ Admin grants it again, with a reason. See [API: Users](API.md#users-admin).
 
 ### Dashboard
 
+The landing page `/` is one fixed dashboard, the same for every role, with no customization
+([`docs/DASHBOARD.md`](DASHBOARD.md)). It grants nothing: every endpoint it reads enforces its own
+authorization. Operators never see it; `/` redirects them to the kiosk.
+
 | Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
 |------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
-| Own dashboard layout — read / save / reset (`GET`/`PUT /dashboard/layout`, `POST /dashboard/layout/reset`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Own dashboard layout — read / save / reset (`GET`/`PUT /dashboard/layout`, `POST /dashboard/layout/reset`) — **no longer used by the SPA** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-> **Self-scoped by construction, like `/users/me/*`.** The three routes
-> (`app/api/endpoints/dashboard_layouts.py`) carry **no `require_role`**: they read and write only the
+> **The saved-layout routes are unchanged but unused.** Since 2026-12-16 the SPA never calls them;
+> removing them is a later, separate PR because the SPA and the API deploy separately. Until then they
+> behave as before: **self-scoped by construction, like `/users/me/*`** — the three routes
+> (`app/api/endpoints/dashboard_layouts.py`) carry **no `require_role`**, read and write only the
 > caller's own row for the active company (`get_current_user` + `get_current_company_id`) and never
-> accept a user id. A layout is presentation only and grants nothing — every endpoint a widget reads
-> enforces its own authorization. **Reads** are open to any credential that reaches the route, an API
-> token included (it gets `can_edit: false`); a kiosk badge token is refused **403** by its path fence,
-> as everywhere outside `/api/v1/shop-floor`. **Saves and resets** additionally need an interactive
-> person (`is_interactive_person`) in an active company they belong to (or a platform principal in a
-> switched context), outside a read-only company view — otherwise **403** — and write a required
-> audit row (resource type `dashboard_layout`; **503** and nothing saved when it cannot be written).
-> Operators hold the row too, but `/` redirects them to the kiosk, so they never see the page.
+> accept a user id. **Reads** are open to any credential that reaches the route, an API token included
+> (it gets `can_edit: false`); a kiosk badge token is refused **403** by its path fence, as everywhere
+> outside `/api/v1/shop-floor`. **Saves and resets** additionally need an interactive person
+> (`is_interactive_person`) in an active company they belong to (or a platform principal in a switched
+> context), outside a read-only company view — otherwise **403** — and write a required audit row
+> (resource type `dashboard_layout`; **503** and nothing saved when it cannot be written).
 
-**Which widgets a viewer is offered.** The dashboard's widget catalog (see
-[`docs/DASHBOARD.md` → Widget catalog](DASHBOARD.md#widget-catalog)) shows each widget only to
-viewers whose effective permissions (role defaults plus company overrides, evaluated by the SPA's
-`usePermissions().can`) satisfy its eligibility rule. Eligibility is a UX proxy: a widget whose
-endpoint refuses the viewer still renders "Not available for your role" in place. With the default
-role permissions:
+**What each role sees on the dashboard.** Two client-side gates, both UX proxies
+([`docs/DASHBOARD.md` → Role gating](DASHBOARD.md#role-gating)): a section whose data source the viewer
+is not offered (`components/dashboard/sourceEligibility.ts`, which mirrors each endpoint's gate) is not
+fetched and says "Not available for your role", as does one whose endpoint answers 403; and a link
+whose route the viewer cannot open (`canAccessPath`, the `PrivateRoute` predicate) renders as plain
+text. With the default role permissions:
 
-| Widgets | Rule | Default roles offered them |
+| Section or link | Rule | Default roles |
 |---|---|---|
-| Every default-layout widget except Setup progress, plus the Action Inbox and Notifications panels | none | All (Operators are redirected away from `/`) |
-| Setup progress banner | Admin (`isAdmin`: the `admin` role or a superuser) | Admin |
-| Open CARs and Pending FAIs tiles, Quality Pulse panel | `quality:view` | Admin, Manager, Supervisor, Quality, Viewer |
-| Overdue / Due Today work-order lists, Late Jobs, Blocked Jobs, Today's Output, Active Downtime, Maintenance Due | `work_orders:view` | All |
-| Inspection Queue | `receiving:view` | Admin, Manager, Supervisor, Quality, Viewer |
-| Shipping Outlook | `shipping:view` | Admin, Manager, Supervisor, Quality, Shipping, Viewer |
-| Delivery & Yield KPIs, Visitors On Site | Admin, Manager or Supervisor **role** (mirrors the endpoints' `require_role`, so a permission override cannot widen it) | Admin, Manager, Supervisor |
+| Overdue, Blocked / on hold, Machines down, Due next 7 days, Late and at-risk jobs, Machine status, Today's output data | `work_orders:view` | All |
+| Open NCRs, Machine load, Active work orders, Operations done today | none beyond opening `/` | All |
+| On-time delivery tile | Admin, Manager or Supervisor **role** (mirrors `GET /analytics/kpis`'s `require_role`, so a permission override cannot widen it) | Admin, Manager, Supervisor |
+| Open NCRs link and its CAR detail | `/quality` needs `quality:view` | All but Shipping |
+| Machine tiles and the Machine status header → Dispatch | `/dispatch` needs `work_orders:edit`; otherwise they go to Scheduling (`work_orders:view`) | Admin, Manager, Supervisor (others: Scheduling) |
+| Today's output → Hours logged | `/labor-review` needs `quality:inspect` | Admin, Manager, Supervisor, Quality |
+| Today's output → Receipts | `/receiving` needs `receiving:view` | All but Shipping |
 
-Superusers pass every rule; Platform Admins pass every rule except Setup progress, which checks for
-the `admin` role itself. **Links inside a visible widget are gated separately**, by the same route
-check `PrivateRoute` enforces (`canAccessPath`): a link the viewer cannot open renders as plain text. With the default permissions that removes, for example, the
-Calibration Due links for Supervisor, Shipping and Viewer (`/calibration` needs `quality:calibration`)
-and Work Center Status **View All** for everyone but Admin (`/work-centers` needs `admin:settings`).
-See [API → Personal dashboard layout](API.md#personal-dashboard-layout).
+Superusers and platform admins pass every rule. See
+[API → Personal dashboard layout](API.md#personal-dashboard-layout).
 
 ### Customers
 

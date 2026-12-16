@@ -346,3 +346,248 @@ describe('MachineLoadPanel', () => {
     expect(screen.getByText(/WC-4 .*Near full/)).toBeInTheDocument();
   });
 });
+
+describe('LateJobsPanel ordering and links', () => {
+  it('sorts by promise date, falling back to the basis date, then by work-order number', () => {
+    renderWithDashboardContext(<LateJobsPanel />, {
+      sources: {
+        dueDates: readySource(
+          dueDates([
+            // must_ship_by earlier than due_date: the server's promise date is the must-ship-by.
+            row({
+              id: 5,
+              work_order_number: 'WO-5',
+              due_date: '2026-11-15',
+              must_ship_by: '2026-11-12',
+              promise_date: '2026-11-12',
+              basis_date: '2026-11-12',
+            }),
+            row({
+              id: 6,
+              work_order_number: 'WO-6',
+              due_date: '2026-11-13',
+              promise_date: '2026-11-13',
+              basis_date: '2026-11-13',
+            }),
+            // No promise date on the row: placed by its basis date.
+            row({ id: 7, work_order_number: 'WO-7', promise_date: null, basis_date: '2026-11-11' }),
+            row({ id: 8, work_order_number: 'WO-8', promise_date: '2026-11-12', basis_date: '2026-11-12' }),
+            row({ id: 9, work_order_number: 'WO-9', risk: 'not_released' }),
+            row({ id: 10, work_order_number: 'WO-10', risk: 'complete' }),
+          ])
+        ),
+      },
+    });
+    const links = screen.getAllByRole('link', { name: /^WO-\d+$/ }).map(link => link.textContent);
+    expect(links).toEqual(['WO-7', 'WO-5', 'WO-8', 'WO-6']);
+    expect(screen.getByText('Today')).toBeInTheDocument();
+  });
+
+  it('keeps the oldest promises when it caps the table', () => {
+    const rows = Array.from({ length: LATE_JOBS_ROW_LIMIT + 2 }, (_, index) => {
+      // Listed newest first so the cap cannot pass by keeping input order.
+      const day = String(28 - index).padStart(2, '0');
+      return row({
+        id: index + 1,
+        work_order_number: `WO-${200 + index}`,
+        promise_date: `2026-10-${day}`,
+        basis_date: `2026-10-${day}`,
+        risk: 'late',
+        days_late: index + 1,
+      });
+    });
+    renderWithDashboardContext(<LateJobsPanel />, { sources: { dueDates: readySource(dueDates(rows)) } });
+    const shown = screen.getAllByRole('link', { name: /^WO-2\d\d$/ }).map(link => link.textContent);
+    expect(shown).toHaveLength(LATE_JOBS_ROW_LIMIT);
+    expect(shown[0]).toBe(`WO-${200 + LATE_JOBS_ROW_LIMIT + 1}`);
+    // The two newest promises are the ones left off.
+    expect(shown).not.toContain('WO-200');
+    expect(shown).not.toContain('WO-201');
+    expect(screen.getByText(`${LATE_JOBS_ROW_LIMIT + 2} late · 0 at risk · by promise date`)).toBeInTheDocument();
+  });
+
+  it('renders numbers as text, omits the header link and ignores row clicks when nothing can be opened', () => {
+    renderWithDashboardContext(
+      <Routes>
+        <Route path="/" element={<LateJobsPanel />} />
+        <Route path="/work-orders/:id" element={<p>Work order page</p>} />
+      </Routes>,
+      {
+        sources: { dueDates: readySource(dueDates([row({ id: 9, work_order_number: 'WO-9' })])) },
+        env: { canOpen: () => false },
+      }
+    );
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('WO-9')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Acme'));
+    expect(screen.queryByText('Work order page')).not.toBeInTheDocument();
+  });
+
+  it('links the header to the due dates board filtered to at-risk work', () => {
+    renderWithDashboardContext(<LateJobsPanel />, { sources: { dueDates: readySource(dueDates([])) } });
+    expect(screen.getByRole('link', { name: 'Open the due dates board' })).toHaveAttribute(
+      'href',
+      '/due-dates?view=board&only=risk'
+    );
+  });
+
+  it('says "Not available for your role" when the server refuses due dates', () => {
+    renderWithDashboardContext(<LateJobsPanel />, {
+      sources: { dueDates: { ...EMPTY_SOURCE_STATE, loading: false, forbidden: true } },
+    });
+    expect(screen.getByText('Not available for your role')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+});
+
+describe('MachineStatusPanel links', () => {
+  it('falls back from Dispatch to Scheduling for each machine and the header', () => {
+    renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />, {
+      env: { canOpen: href => !href.startsWith('/dispatch') },
+    });
+    expect(screen.getByRole('link', { name: 'Mill 1' })).toHaveAttribute('href', '/scheduling?work_center=1');
+    expect(screen.queryByRole('link', { name: 'Open the dispatch board' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open machine queues in scheduling' })).toHaveAttribute(
+      'href',
+      '/scheduling'
+    );
+  });
+
+  it('prefers the Dispatch machine view when the viewer may dispatch', () => {
+    renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />);
+    expect(screen.getByRole('link', { name: 'Mill 1' })).toHaveAttribute('href', '/dispatch?view=machines&machine=1');
+    expect(screen.getByRole('link', { name: 'Open the dispatch board' })).toHaveAttribute(
+      'href',
+      '/dispatch?view=machines'
+    );
+  });
+
+  it('drops the header link when neither Dispatch nor Scheduling can be opened', () => {
+    renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />, { env: { canOpen: () => false } });
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('WO-77')).toBeInTheDocument();
+  });
+
+  it("reads the wallboard's per-machine down flag when the downtime source is not offered", () => {
+    renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />, {
+      sources: {
+        wallboard: readySource(
+          wallboard({
+            work_centers: [
+              {
+                id: 4,
+                code: 'WC-4',
+                name: 'Weld 1',
+                status: null,
+                active_jobs: [],
+                queued_count: 3,
+                blocked_count: 0,
+                down: { category: 'no_operator', since: null, minutes: 90 },
+              },
+            ],
+          })
+        ),
+      },
+      env: { isEligible: key => key !== 'downtime' },
+    });
+    const weld = screen.getByRole('link', { name: 'Weld 1' }).closest('li') as HTMLElement;
+    expect(weld).toHaveTextContent('Down');
+    expect(weld).toHaveTextContent('No operator · 1h 30m · 2 queued');
+  });
+});
+
+describe('TodaysOutputPanel states and links', () => {
+  const today = {
+    ops_completed: 7,
+    pieces_completed: 12.5,
+    wos_completed: 2,
+    operators_on_clock: 3,
+    hours_logged: 14.25,
+    receipts: 1,
+    scrap_events: 2,
+  };
+
+  it('links every stat and the header, and renders them as text when refused', () => {
+    const allowed = renderWithDashboardContext(<TodaysOutputPanel data={heartbeat()} />, {
+      sources: { wallboard: readySource(wallboard({ today })) },
+    });
+    expect(screen.getByText('Pieces done').closest('a')).toHaveAttribute('href', '/analytics/production');
+    expect(screen.getByText('12.5')).toBeInTheDocument();
+    expect(screen.getByText('14.3h')).toBeInTheDocument();
+    expect(screen.getByText('Scrap events').closest('a')).toHaveAttribute('href', '/analytics/quality');
+    expect(screen.getByRole('link', { name: 'Open production analytics' })).toBeInTheDocument();
+    allowed.unmount();
+
+    renderWithDashboardContext(<TodaysOutputPanel data={heartbeat()} />, {
+      sources: { wallboard: readySource(wallboard({ today })) },
+      env: { canOpen: () => false },
+    });
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('Operations done')).toBeInTheDocument();
+  });
+
+  it('shows Retry when the wallboard failed and the role notice when it is refused', () => {
+    const failed = renderWithDashboardContext(<TodaysOutputPanel data={heartbeat()} />, {
+      sources: { wallboard: { ...EMPTY_SOURCE_STATE, loading: false, error: 'Could not refresh' } },
+    });
+    expect(within(failed.container).getByText("Today's output is unavailable")).toBeInTheDocument();
+    fireEvent.click(within(failed.container).getByRole('button', { name: 'Retry' }));
+    expect(failed.refresh).toHaveBeenCalledWith(true);
+    failed.unmount();
+
+    renderWithDashboardContext(<TodaysOutputPanel data={heartbeat()} />, { env: { isEligible: () => false } });
+    expect(screen.getByText('Not available for your role')).toBeInTheDocument();
+  });
+});
+
+describe('MachineLoadPanel states', () => {
+  const overloaded: CapacityHeatmapResponse = {
+    start_date: '2026-11-11',
+    end_date: '2026-11-17',
+    overload_cells: 1,
+    overloaded_work_centers: [1],
+    work_centers: [
+      {
+        work_center_id: 1,
+        work_center_code: 'WC-1',
+        work_center_name: 'Mill 1',
+        capacity_hours_per_day: 8,
+        days: [
+          {
+            date: '2026-11-11',
+            scheduled_hours: 10,
+            capacity_hours: 8,
+            utilization_pct: 125,
+            job_count: 3,
+            overloaded: true,
+          },
+        ],
+      },
+    ],
+  };
+
+  it('colors over 100% red and links the header to Scheduling', () => {
+    renderWithDashboardContext(<MachineLoadPanel />, { sources: { capacity: readySource(overloaded) } });
+    expect(screen.getByRole('link', { name: /WC-1 .*Over capacity/ }).className).toMatch(/bg-red-500/);
+    expect(screen.getByRole('link', { name: /WC-1 Mill 1: 125% loaded/ })).toHaveAttribute(
+      'href',
+      '/scheduling?work_center=1'
+    );
+    expect(screen.getByRole('link', { name: 'Open scheduling' })).toHaveAttribute('href', '/scheduling');
+  });
+
+  it('shows Retry when the heatmap failed and the role notice when it is refused', () => {
+    const failed = renderWithDashboardContext(<MachineLoadPanel />, {
+      sources: { capacity: { ...EMPTY_SOURCE_STATE, loading: false, error: 'Could not refresh' } },
+    });
+    expect(within(failed.container).getByText('Machine load is unavailable')).toBeInTheDocument();
+    fireEvent.click(within(failed.container).getByRole('button', { name: 'Retry' }));
+    expect(failed.refresh).toHaveBeenCalledWith(true);
+    failed.unmount();
+
+    renderWithDashboardContext(<MachineLoadPanel />, {
+      sources: { capacity: { ...EMPTY_SOURCE_STATE, loading: false, forbidden: true } },
+    });
+    expect(screen.getByText('Not available for your role')).toBeInTheDocument();
+  });
+});

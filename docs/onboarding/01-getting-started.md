@@ -56,19 +56,18 @@ For security, the system locks an account after **5 wrong password tries** on th
 
 After you sign in, most people land on the **Dashboard** — your live picture of the shop. (Operators are taken straight to their shop-floor station instead.) The Dashboard refreshes itself automatically, so what you see is current.
 
-![Dashboard showing alerts, KPI cards, and the capacity overview](images/dashboard.png)
+<!-- TODO(screenshot): images/dashboard.png shows the old customizable dashboard; recapture it from the fixed dashboard (2026-12-16). -->
+![Dashboard showing exception tiles, health tiles, late jobs, machine status and machine load](images/dashboard.png)
 *The Dashboard is the first thing most people see after signing in.*
 
-Here's what's on it, top to bottom:
+It is the same for everyone. Here's what's on it, top to bottom:
 
-- **Alerts** — colored bars at the top that flag things needing attention: overdue work orders, open NCRs (quality issues), equipment due or overdue for calibration, and low or critical stock. Click any alert to jump straight to it.
-- **KPI cards** — quick numbers at a glance. The top row shows **Active Work Orders**, **Signed In Now**, **Checked In Now**, **Due Today**, **Overdue**, and **Signed In, Idle** (people signed in but not clocked into a job). The next row shows **Calibration Due**, **Low Stock Items**, **Completed Today**, and **Open NCRs**. Click a card to see the details behind it.
-- **Capacity Overview** — a colored grid showing how busy each work center is over the next 7 days. Green means open or scheduled, amber means busy (70%+), and red means over capacity. Click any day to open the schedule.
-- **Live Shop Activity** — who's clocked into a job right now, grouped by work center, with live progress on each job.
-- **Signed In Right Now** — who is currently signed in across the system, and whether they're on a job ("Checked In") or just signed in ("Signed In").
-- **Recent Completions** — the latest operations that were finished, who finished them, and how many units.
+- **Exceptions** — four tiles for what needs action: **Overdue work orders**, **Blocked / on hold**, **Machines down**, and **Open NCRs** (quality issues). Each turns red or amber when its count is above zero and green when it's clear.
+- **Shop health** — **On-time delivery** over the last 30 days, work **Due in the next 7 days**, **Active work orders**, and **Operations done today**.
+- **Late and at-risk jobs** — the work orders past or close to missing their promise date, oldest first, with what each one is waiting on. Beside it, **Machine status** shows every machine as running, down, blocked, or idle, and what a running machine is working on.
+- **Today's output** — operations, pieces and work orders finished today, who's on the clock, hours logged, receipts and scrap. Beside it, **Machine load** is a colored grid of how full each machine is over the next 7 days (amber is 90% or more, red is over 100%).
 
-> Tip: "Signed in" and "Checked in" mean different things. **Signed in** means someone has the system open. **Checked in** means they're actually clocked into a job on the time clock.
+Click any tile, row, or panel heading to jump to the screen where you deal with it. If your role can't open that screen, it shows as plain text instead of a link, and a section you can't see says "Not available for your role."
 
 ---
 

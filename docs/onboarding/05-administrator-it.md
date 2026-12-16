@@ -111,7 +111,7 @@ Each row has a status dropdown. Pick one:
 - **Maintenance** — down for planned service.
 - **Offline** — out of service.
 
-Status updates immediately and shows as a colored dot on the row and on the Dashboard capacity view.
+Status updates immediately and shows as a colored dot on the row.
 
 > Tip: The list of work center **Types** (and which types appear in the dropdown) is managed on the **Work Center Types** tab in Admin Settings.
 

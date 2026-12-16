@@ -4,7 +4,7 @@
  * viewer cannot open it), and a failed source contained to the section that reads it.
  */
 import React from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import type { DashboardData } from '../types';
@@ -290,7 +290,12 @@ const overdue: WorkOrderBrowseResponse = {
 };
 
 function mockAllSources() {
-  mockedApi.getDashboardWithCache.mockResolvedValue({ data: dashboardData, fromCache: false, changed: true, stale: false });
+  mockedApi.getDashboardWithCache.mockResolvedValue({
+    data: dashboardData,
+    fromCache: false,
+    changed: true,
+    stale: false,
+  });
   mockedApi.getQualitySummary.mockResolvedValue(quality);
   mockedApi.getCapacityHeatmap.mockResolvedValue(capacity);
   mockedApi.getWallboard.mockResolvedValue(wallboard);
@@ -504,11 +509,65 @@ describe('Dashboard (fixed layout)', () => {
     expect(screen.getByRole('link', { name: /LASER-1 Laser cell 1/ })).toBeInTheDocument();
   });
 
+  it('contains a failed wallboard to the sections that read it, and Retry refetches it', async () => {
+    mockedApi.getWallboard.mockRejectedValueOnce(new Error('boom'));
+    renderDashboard();
+    await screen.findByText('Laser cell 1', { selector: 'a' });
+    await waitFor(() => expect(screen.getAllByTestId('error-state')).toHaveLength(2));
+    expect(within(tile('Blocked / on hold')).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    const output = screen.getByText("Today's output").closest('.card') as HTMLElement;
+    expect(within(output).getByTestId('error-state')).toBeInTheDocument();
+    // Sections that do not read the wallboard are untouched.
+    expect(tile('Open NCRs')).toHaveTextContent('4');
+    expect(tile('Machines down')).toHaveTextContent('All machines up');
+    expect(screen.getByRole('link', { name: 'WO-3050' })).toBeInTheDocument();
+
+    fireEvent.click(within(output).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryAllByTestId('error-state')).toHaveLength(0));
+    expect(mockedApi.getWallboard).toHaveBeenCalledTimes(2);
+    expect(tile('Blocked / on hold')).toHaveTextContent('2 on hold · 1 open blocker');
+    expect(within(output).getByText('Receipts')).toBeInTheDocument();
+  });
+
+  it('renders a server 403 as the role notice inside its own tile only', async () => {
+    mockedApi.getQualitySummary.mockRejectedValue({ response: { status: 403, data: { detail: 'Forbidden' } } });
+    await renderLoaded();
+    await waitFor(() => expect(tile('Open NCRs')).toHaveTextContent('Not available for your role'));
+    expect(within(tile('Open NCRs')).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId('error-state')).toHaveLength(0);
+    expect(tile('Overdue work orders')).toHaveTextContent('3');
+    expect(screen.getAllByText('Not available for your role')).toHaveLength(1);
+  });
+
   it('says "Not available for your role" where the viewer is not offered a source', async () => {
     mockUser = { id: 1, role: 'viewer', is_superuser: false };
     await renderLoaded();
     expect(mockedApi.getKPIDashboard).not.toHaveBeenCalled();
     expect(tile('On-time delivery · 30 days')).toHaveTextContent('Not available for your role');
+    // Only the KPI source is withheld from a viewer; every other section still loads.
+    expect(screen.getAllByText('Not available for your role')).toHaveLength(1);
+    expect(mockedApi.getWorkOrderDueDates).toHaveBeenCalled();
+  });
+
+  it('withholds every work-order source from a viewer without work_orders:view', async () => {
+    mockUser = { id: 1, role: 'viewer', is_superuser: false };
+    setCustomPermissions({ viewer: ['quality:view'] });
+    renderDashboard();
+    await screen.findByText('Late and at-risk jobs');
+    await waitFor(() => expect(tile('Open NCRs')).toHaveTextContent('4'));
+    [
+      mockedApi.getWallboard,
+      mockedApi.browseWorkOrders,
+      mockedApi.getActiveDowntime,
+      mockedApi.getWorkOrderDueDates,
+      mockedApi.getKPIDashboard,
+    ].forEach(fn => expect(fn).not.toHaveBeenCalled());
+    ['Blocked / on hold', 'Machines down', 'Due next 7 days', 'On-time delivery · 30 days'].forEach(label =>
+      expect(tile(label)).toHaveTextContent('Not available for your role')
+    );
+    const late = screen.getByText('Late and at-risk jobs').closest('.card') as HTMLElement;
+    expect(within(late).getByText('Not available for your role')).toBeInTheDocument();
+    expect(within(late).queryByRole('link', { name: 'Open the due dates board' })).not.toBeInTheDocument();
   });
 
   it('shows the page error with Retry when the shop heartbeat fails', async () => {
@@ -516,6 +575,15 @@ describe('Dashboard (fixed layout)', () => {
     renderDashboard();
     expect(await screen.findByText('Error loading dashboard')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+});
+
+describe('the api client', () => {
+  it('no longer carries a dashboard-layout method', () => {
+    const actual = jest.requireActual<{ default: Record<string, unknown> }>('../services/api').default;
+    const methods = Object.keys(actual).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(actual) ?? {}));
+    expect(methods).toEqual(expect.arrayContaining(['getDashboardWithCache']));
+    expect(methods.filter(name => /dashboardlayout|layout/i.test(name))).toEqual([]);
   });
 });
 

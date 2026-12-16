@@ -1066,7 +1066,9 @@ reload in another browser, a stale-tab 409 (edit mode open in two tabs, **Done**
 each — Customize re-reads the layout on entry, so a tab merely left open does not conflict), a
 reset, and `dashboard_layout` rows in the Audit Log.
 Keep the table on ordinary application rollback; a deliberate 118 downgrade drops every saved
-layout (users fall back to the default; the audit rows remain). See
+layout (users fall back to the default; the audit rows remain). **Since 2026-12-16 the SPA no
+longer uses these routes** (the dashboard is one fixed page with no Customize); the backend is
+unchanged until a later removal PR, and the verify steps above apply only to an older frontend. See
 [Saved dashboard layouts](DEPLOYMENT.md#saved-dashboard-layouts).
 
 ## Table of Contents

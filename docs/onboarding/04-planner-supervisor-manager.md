@@ -24,17 +24,18 @@ Planners, buyers, supervisors, shop managers, and quality leads — anyone who s
 Start your shift with a five-minute sweep. It tells you what's late, what's blocked, and where the pinch points are before the floor gets busy.
 
 1. Open the **Dashboard** (the home `/` screen).
-   - **What you'll see:** alert banners for overdue work orders, open NCRs, calibration due, and low stock; KPI cards including **Overdue**, **Due Today**, and **Active Work Orders**; and a capacity heatmap per work center (green is healthy, amber is busy, red is over capacity).
-   - Note anything red or overdue — that's your first work of the day.
+   - **What you'll see:** exception tiles for **Overdue work orders**, **Blocked / on hold**, **Machines down**, and **Open NCRs** (red or amber when there's something to act on, green when clear); health tiles for on-time delivery, work due in the next 7 days, active work orders and operations done today; the **Late and at-risk jobs** table beside **Machine status**; and **Today's output** beside a 7-day **Machine load** grid (amber is 90%+, red is over capacity).
+   - Note anything red or amber — that's your first work of the day. Click a tile or row to go straight to it.
 
-   ![Dashboard with KPI cards, alerts, and a per-work-center capacity heatmap](images/dashboard.png)
+   <!-- TODO(screenshot): images/dashboard.png shows the old customizable dashboard; recapture it from the fixed dashboard (2026-12-16). -->
+   ![Dashboard with exception tiles, late jobs, machine status and machine load](images/dashboard.png)
    *The Dashboard gives you the shop at a glance the moment you sign in.*
 
 2. Open **Scheduling** (in the side menu).
    - **What you'll see:** a stats strip across the top — **Unscheduled**, **Scheduled**, **Overdue**, **Overloaded WCs**, and **Hours Remaining**.
    - Check the **Unscheduled** count (jobs waiting for a slot) and **Overloaded WCs** (work centers booked past capacity). The **Dispatch Queue** lower down shows the most urgent jobs at the top.
 
-3. Open **Shop Floor** (under the Shop Floor menu) or watch the Dashboard's live activity.
+3. Open **Shop Floor** (under the Shop Floor menu) or check the Dashboard's **Machine status** panel.
    - Confirm what's running and look for anything on hold or blocked.
 
 4. Clear your inbound and quality queues.
