@@ -75,6 +75,7 @@ describe('SOURCE_SPECS', () => {
       capacity: true,
       wallboard: true,
       workOrdersOverdue: true,
+      workOrdersHeldOrBlocked: true,
       downtime: true,
       deliveryKpis: true,
       dueDates: true,

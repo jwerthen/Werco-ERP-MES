@@ -29,7 +29,7 @@ Top to bottom:
    | Tile | Value | Detail line | Alarm |
    |---|---|---|---|
    | Overdue work orders | Heartbeat `summary.overdue` | The oldest one and how many days past due | red |
-   | Blocked / on hold | Wallboard open blockers (`blocked_total`, per blocker) + work orders on hold (`quality.wos_on_hold`) | "N on hold · N open blockers · most: <category>" | amber |
+   | Blocked / on hold | Work orders that are on hold **or** carry an open / acknowledged blocker, each counted **once** (`GET /work-orders/browse?scope=held_or_blocked` `total`, COTS included) — a held job with a blocker, or a job with two blockers, is one | "N on hold · M blocked" from the same response (`stats.on_hold`, and `total` − that), so the split always adds up to the headline; "Nothing on hold or blocked" at 0 | amber |
    | Machines down | Distinct machines with an open downtime event | The machine down longest, its category and duration, "+N more" | red |
    | Open NCRs | `GET /quality/summary` `open_ncrs` | Open CARs (only for a viewer who may open `/quality`), newest NCR's age | amber |
 
@@ -76,7 +76,7 @@ does.
 | Element | Target |
 |---|---|
 | Overdue work orders | `/work-orders?scope=overdue&cots=1` |
-| Blocked / on hold | `/work-orders?status=on_hold&cots=1` |
+| Blocked / on hold | `/work-orders?scope=held_or_blocked&cots=1` (the exact set the tile counts; banner "Dashboard: Held or blocked work orders") |
 | Machines down | `/downtime` |
 | Open NCRs | `/quality?tab=ncr&filter=open` |
 | On-time delivery | `/analytics` |
@@ -107,8 +107,9 @@ response, so two sections reading one source never disagree. All are existing re
 
 | Source key | Endpoint | Used by | Refresh floor |
 |---|---|---|---|
-| `wallboard` | `GET /shop-floor/wallboard` | Blocked / on hold, Open NCRs detail, Operations done today detail, Late jobs "Waiting on", Machine status, Today's output | 1 min |
+| `wallboard` | `GET /shop-floor/wallboard` | Open NCRs detail, Operations done today detail, Late jobs "Waiting on", Machine status, Today's output | 1 min |
 | `workOrdersOverdue` | `GET /work-orders/browse?scope=overdue` (oldest first, one row, COTS included) | Overdue tile detail (the count is the heartbeat's) | 1 min |
+| `workOrdersHeldOrBlocked` | `GET /work-orders/browse?scope=held_or_blocked` (one row, COTS included; reads `total` and `stats.on_hold`) | Blocked / on hold | 1 min |
 | `downtime` | `GET /downtime/active` | Machines down, Machine status | none |
 | `quality` | `GET /quality/summary` | Open NCRs | none |
 | `deliveryKpis` | `GET /analytics/kpis?period=30d` | On-time delivery | 10 min; 1 min hard minimum on manual refresh; session cache |

@@ -46,8 +46,14 @@ from app.models.purchasing import POReceipt
 from app.models.quality import NCRStatus, NonConformanceReport
 from app.models.time_entry import BASELINE_EXCLUDED_SOURCES, TimeEntry, TimeEntryType
 from app.models.work_center import WorkCenter
-from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
-from app.models.work_order_blocker import WorkOrderBlocker, WorkOrderBlockerStatus
+from app.models.work_order import (
+    TERMINAL_WORK_ORDER_STATUSES,
+    OperationStatus,
+    WorkOrder,
+    WorkOrderOperation,
+    WorkOrderStatus,
+)
+from app.models.work_order_blocker import UNRESOLVED_BLOCKER_STATUSES, WorkOrderBlocker
 from app.schemas.wallboard import (
     WallboardActiveJob,
     WallboardBlockedWorkOrder,
@@ -74,10 +80,10 @@ from app.services.work_order_state_service import (
 logger = logging.getLogger(__name__)
 
 # Blocker states that still block (RESOLVED / DISMISSED do not).
-_UNRESOLVED_BLOCKER_STATUSES = [WorkOrderBlockerStatus.OPEN.value, WorkOrderBlockerStatus.ACKNOWLEDGED.value]
+_UNRESOLVED_BLOCKER_STATUSES = list(UNRESOLVED_BLOCKER_STATUSES)
 
 # Work orders in these states are off the board everywhere (counts, blockers, tickers).
-_TERMINAL_WO_STATUSES = [WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED, WorkOrderStatus.CANCELLED]
+_TERMINAL_WO_STATUSES = list(TERMINAL_WORK_ORDER_STATUSES)
 
 # Entry types that represent labor on an operation. Open BREAK/DOWNTIME entries
 # are clocked time but not jobs — they must not render as ghost rows on the TV.

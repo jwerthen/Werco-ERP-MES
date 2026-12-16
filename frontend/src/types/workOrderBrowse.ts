@@ -9,7 +9,8 @@ export interface WorkOrderBrowseParams {
   customer?: string;
   hide_cots?: boolean;
   /** `late` = the daily late-jobs summary's rule: released, in progress or held, past `must_ship_by`, else `due_date`. */
-  scope?: 'overdue' | 'due_today' | 'late';
+  /** `held_or_blocked` = not finished, and on hold or carrying an unresolved blocker; each work order once. */
+  scope?: 'overdue' | 'due_today' | 'late' | 'held_or_blocked';
   /** `laser_cutting` = nest packages; `production` = every other work order. */
   work_order_type?: WorkOrderTypeFilter;
   sort?: 'work_order_number' | 'part' | 'customer' | 'due_date' | 'priority' | 'status';
@@ -22,7 +23,8 @@ export interface WorkOrderBrowseResponse {
   skip: number;
   limit: number;
   has_next: boolean;
-  stats: { overdue: number; in_progress: number; due_today: number };
+  /** `on_hold`: rows under the same filters that are ON_HOLD (absent from an API older than the field). */
+  stats: { overdue: number; in_progress: number; due_today: number; on_hold?: number };
   customers: string[];
   customers_truncated: boolean;
   group_totals: Record<string, number>;

@@ -13,7 +13,7 @@ jest.mock('../../context/AuthContext', () => ({
 }));
 jest.mock('../../services/api', () => ({ __esModule: true, default: {} }));
 
-const WORK_ORDER_SOURCES = ['wallboard', 'workOrdersOverdue', 'downtime', 'dueDates'];
+const WORK_ORDER_SOURCES = ['wallboard', 'workOrdersOverdue', 'workOrdersHeldOrBlocked', 'downtime', 'dueDates'];
 
 function accessFor(role: string, isSuperuser = false) {
   mockUser = { id: 1, role, is_superuser: isSuperuser };

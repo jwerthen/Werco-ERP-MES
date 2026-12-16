@@ -289,6 +289,18 @@ const overdue: WorkOrderBrowseResponse = {
   type_counts: {},
 };
 
+/** `scope=held_or_blocked`: three work orders, two of them held (the wallboard says 1 blocker + 2 held). */
+const heldOrBlocked: WorkOrderBrowseResponse = {
+  ...overdue,
+  items: [],
+  total: 3,
+  stats: { overdue: 0, in_progress: 0, due_today: 0, on_hold: 2 },
+};
+
+/** The two browse reads the page makes, answered by scope. */
+const browseByScope = (params?: { scope?: string }) =>
+  Promise.resolve(params?.scope === 'held_or_blocked' ? heldOrBlocked : overdue);
+
 function mockAllSources() {
   mockedApi.getDashboardWithCache.mockResolvedValue({
     data: dashboardData,
@@ -299,7 +311,7 @@ function mockAllSources() {
   mockedApi.getQualitySummary.mockResolvedValue(quality);
   mockedApi.getCapacityHeatmap.mockResolvedValue(capacity);
   mockedApi.getWallboard.mockResolvedValue(wallboard);
-  mockedApi.browseWorkOrders.mockResolvedValue(overdue);
+  mockedApi.browseWorkOrders.mockImplementation(browseByScope);
   mockedApi.getActiveDowntime.mockResolvedValue(downtime);
   mockedApi.getKPIDashboard.mockResolvedValue(kpis);
   mockedApi.getWorkOrderDueDates.mockResolvedValue(dueDates);
@@ -383,7 +395,8 @@ describe('Dashboard (fixed layout)', () => {
     expect(tile('Overdue work orders')).toHaveTextContent(`Oldest WO-3041 · ${daysPast} days past due`);
     expect(tile('Overdue work orders').className).toMatch(/border-fd-red/);
     expect(tile('Blocked / on hold')).toHaveTextContent('3');
-    expect(tile('Blocked / on hold')).toHaveTextContent('2 on hold · 1 open blocker · most: material');
+    expect(tile('Blocked / on hold')).toHaveTextContent('2 on hold · 1 blocked');
+    expect(mockedApi.browseWorkOrders).toHaveBeenCalledWith({ scope: 'held_or_blocked', limit: 1, hide_cots: false });
     expect(tile('Machines down')).toHaveTextContent('All machines up');
     expect(tile('Machines down').className).toMatch(/border-fd-green/);
     expect(tile('Open NCRs')).toHaveTextContent('2 CARs open · newest 2 days old');
@@ -401,7 +414,7 @@ describe('Dashboard (fixed layout)', () => {
     await renderLoaded();
     const tileHrefs: Record<string, string> = {
       'Overdue work orders': '/work-orders?scope=overdue&cots=1',
-      'Blocked / on hold': '/work-orders?status=on_hold&cots=1',
+      'Blocked / on hold': '/work-orders?scope=held_or_blocked&cots=1',
       'Machines down': '/downtime',
       'Open NCRs': '/quality?tab=ncr&filter=open',
       'On-time delivery · 30 days': '/analytics',
@@ -513,11 +526,12 @@ describe('Dashboard (fixed layout)', () => {
     mockedApi.getWallboard.mockRejectedValueOnce(new Error('boom'));
     renderDashboard();
     await screen.findByText('Laser cell 1', { selector: 'a' });
-    await waitFor(() => expect(screen.getAllByTestId('error-state')).toHaveLength(2));
-    expect(within(tile('Blocked / on hold')).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     const output = screen.getByText("Today's output").closest('.card') as HTMLElement;
-    expect(within(output).getByTestId('error-state')).toBeInTheDocument();
-    // Sections that do not read the wallboard are untouched.
+    await waitFor(() => expect(within(output).getByTestId('error-state')).toBeInTheDocument());
+    // Sections that do not read the wallboard are untouched -- the Blocked / on hold tile
+    // included: it counts work orders from the list, not the wallboard's blockers.
+    expect(within(tile('Blocked / on hold')).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(tile('Blocked / on hold')).toHaveTextContent('2 on hold · 1 blocked');
     expect(tile('Open NCRs')).toHaveTextContent('4');
     expect(tile('Machines down')).toHaveTextContent('All machines up');
     expect(screen.getByRole('link', { name: 'WO-3050' })).toBeInTheDocument();
@@ -525,8 +539,19 @@ describe('Dashboard (fixed layout)', () => {
     fireEvent.click(within(output).getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(screen.queryAllByTestId('error-state')).toHaveLength(0));
     expect(mockedApi.getWallboard).toHaveBeenCalledTimes(2);
-    expect(tile('Blocked / on hold')).toHaveTextContent('2 on hold · 1 open blocker');
     expect(within(output).getByText('Receipts')).toBeInTheDocument();
+  });
+
+  it('contains a failed held-or-blocked read to its own tile', async () => {
+    mockedApi.browseWorkOrders.mockImplementation((params?: { scope?: string }) =>
+      params?.scope === 'held_or_blocked' ? Promise.reject(new Error('boom')) : Promise.resolve(overdue)
+    );
+    await renderLoaded();
+    await waitFor(() =>
+      expect(within(tile('Blocked / on hold')).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    );
+    expect(tile('Overdue work orders')).toHaveTextContent('Oldest WO-3041');
+    expect(screen.getAllByTestId('error-state')).toHaveLength(1);
   });
 
   it('renders a server 403 as the role notice inside its own tile only', async () => {

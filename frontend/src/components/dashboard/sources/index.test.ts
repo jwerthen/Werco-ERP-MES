@@ -69,6 +69,12 @@ describe('SOURCE_SPECS', () => {
     });
   });
 
+  it("counts held-or-blocked work orders with the list link's filters, one row fetched", async () => {
+    await SOURCE_SPECS.workOrdersHeldOrBlocked.fetch();
+    expect(apiMocks.browseWorkOrders).toHaveBeenCalledWith({ scope: 'held_or_blocked', limit: 1, hide_cots: false });
+    expect(SOURCE_SPECS.workOrdersHeldOrBlocked.minIntervalMs).toBe(SOURCE_SPECS.workOrdersOverdue.minIntervalMs);
+  });
+
   it('cannot be looked up through Object.prototype names', () => {
     expect(getSourceSpec('constructor')).toBeUndefined();
     expect(getSourceSpec('toString')).toBeUndefined();

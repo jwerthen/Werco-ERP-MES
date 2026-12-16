@@ -47,6 +47,7 @@ export interface DashboardSourceDataMap {
   capacity: CapacityHeatmapResponse;
   wallboard: WallboardResponse;
   workOrdersOverdue: WorkOrderBrowseResponse;
+  workOrdersHeldOrBlocked: WorkOrderBrowseResponse;
   downtime: ActiveDowntimeEvent[];
   deliveryKpis: KpiDashboardResponse;
   dueDates: WorkOrderDueDatesResponse;
@@ -80,6 +81,14 @@ const SPECS: SourceSpecs = {
     label: 'Overdue work orders',
     fetch: () =>
       api.browseWorkOrders({ scope: 'overdue', sort: 'due_date', direction: 'asc', limit: 1, hide_cots: false }),
+    minIntervalMs: MINUTE,
+  },
+  workOrdersHeldOrBlocked: {
+    // The Blocked / on hold tile reads `total` (each work order once) and `stats.on_hold` from
+    // this one response, so its headline and its split cannot disagree. Same filters as the
+    // tile's `/work-orders?scope=held_or_blocked&cots=1` link, so the count is the list's.
+    label: 'Held or blocked work orders',
+    fetch: () => api.browseWorkOrders({ scope: 'held_or_blocked', limit: 1, hide_cots: false }),
     minIntervalMs: MINUTE,
   },
   downtime: {

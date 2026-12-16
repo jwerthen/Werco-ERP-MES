@@ -15,6 +15,7 @@ import type {
   QualitySummaryData,
 } from '../../types/dashboardWidgetData';
 import type { WallboardResponse } from '../../types/wallboard';
+import type { WorkOrderBrowseResponse } from '../../types/workOrderBrowse';
 import type { WorkOrderDueDatesResponse } from '../../types/workOrderDueDates';
 import { ExceptionTiles, HealthTiles, TILE_HREFS } from './DashboardTiles';
 import { exceptionTone } from './DashboardTile';
@@ -47,6 +48,20 @@ const wallboard = (blockers: number, held: number): WallboardResponse => ({
   blocked_total: blockers,
   quality: { open_ncr_count: 0, newest_ncr_age_days: 1, wos_on_hold: held },
   generated_at: '2026-11-11T15:00:00Z',
+});
+
+/** The `scope=held_or_blocked` browse response: `total` work orders, `onHold` of them held. */
+const heldOrBlocked = (total: number, onHold: number | undefined): WorkOrderBrowseResponse => ({
+  items: [],
+  total,
+  skip: 0,
+  limit: 1,
+  has_next: total > 1,
+  stats: { overdue: 0, in_progress: 0, due_today: 0, ...(onHold === undefined ? {} : { on_hold: onHold }) },
+  customers: [],
+  customers_truncated: false,
+  group_totals: {},
+  type_counts: {},
 });
 
 const downtimeEvent = (id: number, workCenterId: number, start: string, name: string): ActiveDowntimeEvent => ({
@@ -116,11 +131,21 @@ type Sources = Partial<Record<DashboardSourceKey, SourceState>>;
 function sourcesFor({
   blockers = 0,
   held = 0,
+  heldOrBlockedTotal = 0,
+  heldOrBlockedOnHold = 0,
   downtime = [] as ActiveDowntimeEvent[],
   openNcrs = 0,
-}: { blockers?: number; held?: number; downtime?: ActiveDowntimeEvent[]; openNcrs?: number } = {}): Sources {
+}: {
+  blockers?: number;
+  held?: number;
+  heldOrBlockedTotal?: number;
+  heldOrBlockedOnHold?: number;
+  downtime?: ActiveDowntimeEvent[];
+  openNcrs?: number;
+} = {}): Sources {
   return {
     wallboard: readySource(wallboard(blockers, held)),
+    workOrdersHeldOrBlocked: readySource(heldOrBlocked(heldOrBlockedTotal, heldOrBlockedOnHold)),
     downtime: readySource(downtime),
     quality: readySource(quality(openNcrs)),
     deliveryKpis: readySource(kpis),
@@ -168,8 +193,12 @@ describe('exception tiles', () => {
     renderRows(
       heartbeat(2),
       sourcesFor({
+        // The wallboard's per-blocker numbers no longer feed the tile: 3 blockers + 1 held
+        // would have read 4; the work-order count is 3 (one held job also has a blocker).
         blockers: 3,
         held: 1,
+        heldOrBlockedTotal: 3,
+        heldOrBlockedOnHold: 1,
         openNcrs: 5,
         downtime: [
           downtimeEvent(1, 7, '2026-11-11T14:30:00Z', 'Mill 7'),
@@ -181,8 +210,9 @@ describe('exception tiles', () => {
     expect(tile('Overdue work orders')).toHaveTextContent('2');
     expect(tile('Overdue work orders').className).toMatch(/border-fd-red/);
 
-    expect(tile('Blocked / on hold')).toHaveTextContent('4');
-    expect(tile('Blocked / on hold')).toHaveTextContent('1 on hold · 3 open blockers · most: material missing');
+    expect(within(tile('Blocked / on hold')).getByText('3')).toBeInTheDocument();
+    expect(tile('Blocked / on hold')).toHaveTextContent('1 on hold · 2 blocked');
+    expect(tile('Blocked / on hold')).not.toHaveTextContent('most:');
     expect(tile('Blocked / on hold').className).toMatch(/border-fd-amber/);
 
     // Two machines (three events): the one down longest leads, the rest are counted.
@@ -195,15 +225,38 @@ describe('exception tiles', () => {
     expect(tile('Open NCRs').className).toMatch(/border-fd-amber/);
   });
 
-  it('counts work orders on hold as blocked even with no open blocker', () => {
-    renderRows(heartbeat(0), sourcesFor({ held: 2 }));
+  it('counts held work orders with no open blocker', () => {
+    renderRows(heartbeat(0), sourcesFor({ heldOrBlockedTotal: 2, heldOrBlockedOnHold: 2 }));
     expect(tile('Blocked / on hold')).toHaveTextContent('2');
+    expect(tile('Blocked / on hold')).toHaveTextContent('2 on hold · 0 blocked');
     expect(tile('Blocked / on hold').className).toMatch(/border-fd-amber/);
+  });
+
+  it('counts each work order once, whatever the wallboard says about blockers', () => {
+    // Five blockers and two held on the wallboard, but only two work orders held or blocked.
+    renderRows(heartbeat(0), sourcesFor({ blockers: 5, held: 2, heldOrBlockedTotal: 2, heldOrBlockedOnHold: 1 }));
+    expect(tile('Blocked / on hold')).toHaveTextContent('1 on hold · 1 blocked');
+    expect(within(tile('Blocked / on hold')).getByText('2')).toBeInTheDocument();
+  });
+
+  it('says nothing is held or blocked at zero', () => {
+    renderRows(heartbeat(0), sourcesFor());
+    expect(tile('Blocked / on hold')).toHaveTextContent('Nothing on hold or blocked');
+  });
+
+  it('keeps the headline but drops the split when the API predates stats.on_hold', () => {
+    renderRows(heartbeat(0), {
+      ...sourcesFor(),
+      workOrdersHeldOrBlocked: readySource(heldOrBlocked(4, undefined)),
+    });
+    expect(tile('Blocked / on hold')).toHaveTextContent('4');
+    expect(tile('Blocked / on hold')).not.toHaveTextContent('on hold ·');
   });
 
   it('stay neutral while their source is loading, failed or refused', () => {
     renderRows(heartbeat(0), {
       wallboard: EMPTY_SOURCE_STATE,
+      workOrdersHeldOrBlocked: EMPTY_SOURCE_STATE,
       downtime: { ...EMPTY_SOURCE_STATE, loading: false, error: 'Could not refresh' },
       quality: { ...EMPTY_SOURCE_STATE, loading: false, forbidden: true },
     });
@@ -241,7 +294,7 @@ describe('tile links', () => {
     renderRows(heartbeat(1), sourcesFor());
     expect(TILE_HREFS).toEqual({
       overdue: '/work-orders?scope=overdue&cots=1',
-      blocked: '/work-orders?status=on_hold&cots=1',
+      blocked: '/work-orders?scope=held_or_blocked&cots=1',
       machinesDown: '/downtime',
       openNcrs: '/quality?tab=ncr&filter=open',
       onTime: '/analytics',

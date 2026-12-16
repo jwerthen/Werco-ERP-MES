@@ -4,8 +4,9 @@
  * EXCEPTIONS (the only colored tiles — red/amber when above zero, green when clear):
  *  - Overdue work orders: the heartbeat's `summary.overdue` (DUE date before Central today,
  *    COTS included), with the oldest one from the `workOrdersOverdue` source;
- *  - Blocked / on hold: the wallboard's open blockers (`blocked_total`, counted per BLOCKER)
- *    plus its work orders on hold (`quality.wos_on_hold`). The detail line splits the two;
+ *  - Blocked / on hold: work orders on hold or carrying an unresolved blocker, each work order
+ *    counted ONCE (`workOrdersHeldOrBlocked` source: the list's `scope=held_or_blocked`, COTS
+ *    included). Its detail line splits that same response into on hold and blocked-only;
  *  - Machines down: machines with an open downtime event (`downtime` source);
  *  - Open NCRs: `GET /quality/summary`, with open CARs for viewers who may open Quality.
  *
@@ -29,7 +30,7 @@ import { formatDuration, humanize } from './shared';
 
 export const TILE_HREFS = {
   overdue: '/work-orders?scope=overdue&cots=1',
-  blocked: '/work-orders?status=on_hold&cots=1',
+  blocked: '/work-orders?scope=held_or_blocked&cots=1',
   machinesDown: '/downtime',
   openNcrs: '/quality?tab=ncr&filter=open',
   onTime: '/analytics',
@@ -102,21 +103,17 @@ function OverdueTile({ overdue }: { overdue: number }) {
 }
 
 function BlockedTile() {
-  const source = useSectionSource<WallboardResponse>('wallboard');
-  const wallboard = sourceData(source);
-  const blockers = wallboard ? (wallboard.blocked_total ?? wallboard.blocked_wos.length) : null;
-  const held = wallboard?.quality?.wos_on_hold ?? null;
-  const total = blockers == null ? null : blockers + (held ?? 0);
+  const source = useSectionSource<WorkOrderBrowseResponse>('workOrdersHeldOrBlocked');
+  const browse = sourceData(source);
+  const total = browse ? browse.total : null;
   let detail = '';
-  if (wallboard) {
-    const parts: string[] = [];
-    if (held != null) parts.push(`${held} on hold`);
-    parts.push(plural(blockers ?? 0, 'open blocker'));
-    const categories = new Map<string, number>();
-    wallboard.blocked_wos.forEach(row => categories.set(row.category, (categories.get(row.category) ?? 0) + 1));
-    const top = Array.from(categories.entries()).sort((a, b) => b[1] - a[1])[0];
-    if (top) parts.push(`most: ${humanize(top[0]).toLowerCase()}`);
-    detail = parts.join(' · ');
+  if (browse) {
+    if (total === 0) detail = 'Nothing on hold or blocked';
+    else if (browse.stats.on_hold != null) {
+      // Both numbers come from the one response behind the headline: held + blocked-only = total.
+      const held = browse.stats.on_hold;
+      detail = `${held} on hold · ${(total ?? 0) - held} blocked`;
+    }
   }
   return (
     <DashboardTile
@@ -127,7 +124,7 @@ function BlockedTile() {
       href={TILE_HREFS.blocked}
       state={source.state}
       notAvailable={source.notAvailable}
-      errorTitle="shop status"
+      errorTitle="held and blocked work orders"
     />
   );
 }

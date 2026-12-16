@@ -14,6 +14,7 @@ export type DashboardSourceKey =
   | 'capacity'
   | 'wallboard'
   | 'workOrdersOverdue'
+  | 'workOrdersHeldOrBlocked'
   | 'downtime'
   | 'deliveryKpis'
   | 'dueDates';

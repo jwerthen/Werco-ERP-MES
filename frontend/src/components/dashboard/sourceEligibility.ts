@@ -17,6 +17,7 @@ const canViewWorkOrders = ({ can }: WidgetEligibilityContext) => can('work_order
 export const SOURCE_ELIGIBILITY: Partial<Record<DashboardSourceKey, (ctx: WidgetEligibilityContext) => boolean>> = {
   wallboard: canViewWorkOrders,
   workOrdersOverdue: canViewWorkOrders,
+  workOrdersHeldOrBlocked: canViewWorkOrders,
   downtime: canViewWorkOrders,
   dueDates: canViewWorkOrders,
   // GET /analytics/kpis is require_role ADMIN / MANAGER / SUPERVISOR.
@@ -34,6 +35,7 @@ export const DASHBOARD_SOURCE_KEYS: readonly DashboardSourceKey[] = [
   'capacity',
   'wallboard',
   'workOrdersOverdue',
+  'workOrdersHeldOrBlocked',
   'downtime',
   'deliveryKpis',
   'dueDates',

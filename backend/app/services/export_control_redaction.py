@@ -419,6 +419,8 @@ NUMERIC_KEEP_KEYS = frozenset(
         "in_progress",
         "overdue",
         "due_today",
+        # The Work Orders browse stat beside the three above: how many listed rows are ON_HOLD.
+        "on_hold",
         # The production calendar (P1.2): a wall time as minutes after local midnight -- a
         # time-of-day position, not a dimension ("minutes" is a fragment, "minute" is not).
         "start_minute",
