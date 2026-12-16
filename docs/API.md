@@ -1348,7 +1348,7 @@ company-scoped.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/work-orders/` | List all work orders (`skip` ≥ 0, `limit` 1–5000 default 100 — the standard list tier, see [Pagination](#pagination)). `deleted_only=true` returns **only** this company's soft-deleted work orders — the restore view, **Admin / Manager**, and the only read in the API that can see one; see "Seeing a deleted work order" below. `part_id` narrows to one part's work orders (**404** when the part is not in the active company; a soft-deleted part is accepted so its job history stays readable), and `all_statuses=true` keeps complete / closed / cancelled work orders in the default no-`status` view (an explicit `status` still wins). Both are refused **403** to an AI-external token. See "Work orders for one part" below | Yes (`deleted_only=true`: Admin / Manager) |
-| GET | `/work-orders/browse` | **The bounded, server-filtered page behind the Work Orders list screen.** Returns an **envelope**, not a bare array. Query: `skip` ≥ 0 (default 0; a `skip` past the last page is clamped to that page's start, and the response's `skip` reports the clamped value), `limit` **1–100** (default 50); `status` (one `WorkOrderStatus`; omitted = every status except complete / closed / cancelled); `search` (≤ 200 chars, a **literal** case-insensitive substring — `%` / `_` are not wildcards — over WO number, customer name, customer PO, lot, unit #, part number and part name); `customer` (≤ 255, exact customer name); `hide_cots` (default `true`: hides work orders whose part is purchased / hardware / raw material; part-less ones stay); `scope` (`overdue` \| `due_today`, open work orders by `due_date` against the **Central** date; or `late`, the daily `wo.late` summary's own rule: a released / in-progress / on-hold work order past its promise date — `must_ship_by`, else `due_date` — drafts never late); `work_order_type` (`production` \| `laser_cutting`, unknown → **422**; `laser_cutting` = nest packages — standalone laser work orders and the laser children a nest import hangs off a production job); `sort` (`work_order_number` \| `part` \| `customer` \| `due_date` \| `priority` (default) \| `status`, nulls last, ID tiebreaker) with `direction` (`asc` default \| `desc`); `group` (`none` default \| `customer` \| `part` \| `status`, rows ordered by group first). Response: `items` (`WorkOrderSummary` rows with operation progress), `total` (the full filtered count), `skip`, `limit`, `has_next`, `stats` (`overdue` / `in_progress` / `due_today` over the filtered set), `customers` (distinct customer names under every filter **except** `customer` — it honors `work_order_type` — capped at 1000, with `customers_truncated`), `group_totals` (full counts for only the groups on this page; `{}` when `group=none`), and `type_counts` (`{production, laser_cutting}`, both always present, zero-filled: rows per type under every **other** filter, `customer` included, deliberately **ignoring** `work_order_type` so each type chip shows its own count). A pure read sent `Cache-Control: no-store`: it **never reconciles on read** — no completion evidence, READY promotion or inventory effect — so loading the list does not heal a stranded work order the way `GET /work-orders/{id}` does (see "A read heals a stranded work order" below) | Effective `work_orders:view` in the active company (every role by default; **403** when a company role override removes it) |
+| GET | `/work-orders/browse` | **The bounded, server-filtered page behind the Work Orders list screen.** Returns an **envelope**, not a bare array. Query: `skip` ≥ 0 (default 0; a `skip` past the last page is clamped to that page's start, and the response's `skip` reports the clamped value), `limit` **1–100** (default 50); `status` (one `WorkOrderStatus`; omitted = every status except complete / closed / cancelled); `search` (≤ 200 chars, a **literal** case-insensitive substring — `%` / `_` are not wildcards — over WO number, customer name, customer PO, lot, unit #, part number and part name); `customer` (≤ 255, exact customer name); `hide_cots` (default `true`: hides work orders whose part is purchased / hardware / raw material; part-less ones stay); `scope` (`overdue` \| `due_today`, open work orders by `due_date` against the **Central** date; or `late`, the daily `wo.late` summary's own rule: a released / in-progress / on-hold work order past its promise date — `must_ship_by`, else `due_date` — drafts never late; or `held_or_blocked`, the dashboard's Blocked / on hold tile: a not-finished work order that is `on_hold` **or** has at least one `open` / `acknowledged` blocker (the wallboard's unresolved set), tested with a company-scoped `EXISTS` so each work order appears **once** however many blockers it has; an explicit terminal `status` with it returns nothing); `work_order_type` (`production` \| `laser_cutting`, unknown → **422**; `laser_cutting` = nest packages — standalone laser work orders and the laser children a nest import hangs off a production job); `sort` (`work_order_number` \| `part` \| `customer` \| `due_date` \| `priority` (default) \| `status`, nulls last, ID tiebreaker) with `direction` (`asc` default \| `desc`); `group` (`none` default \| `customer` \| `part` \| `status`, rows ordered by group first). Response: `items` (`WorkOrderSummary` rows with operation progress), `total` (the full filtered count), `skip`, `limit`, `has_next`, `stats` (`overdue` / `in_progress` / `due_today` / `on_hold` over the filtered set — with `scope=held_or_blocked`, `on_hold` is the held share of `total` and the rest are blocked but not held), `customers` (distinct customer names under every filter **except** `customer` — it honors `work_order_type` — capped at 1000, with `customers_truncated`), `group_totals` (full counts for only the groups on this page; `{}` when `group=none`), and `type_counts` (`{production, laser_cutting}`, both always present, zero-filled: rows per type under every **other** filter, `customer` included, deliberately **ignoring** `work_order_type` so each type chip shows its own count). A pure read sent `Cache-Control: no-store`: it **never reconciles on read** — no completion evidence, READY promotion or inventory effect — so loading the list does not heal a stranded work order the way `GET /work-orders/{id}` does (see "A read heals a stranded work order" below) | Effective `work_orders:view` in the active company (every role by default; **403** when a company role override removes it) |
 | GET | `/work-orders/due-dates` | **The read-only Due Dates views** (Calendar, Timeline, Due board on the `/due-dates` page). Every non-cancelled, non-deleted work order whose chosen date (`basis`: `promise` default \| `due` \| `ship`) falls in an inclusive company-local `start`–`end` window (both required, at most 120 days apart), plus, by default, the carryover rows dated outside it (every **late** work order on either side of the window, and every open, not-complete one dated before it); each row carries a server-computed `risk` (`late` / `at_risk` / `on_track` / `not_released` / `complete`) judged on the promise date. At most 2000 rows (`truncated`). A pure read sent `Cache-Control: no-store` that **never reconciles on read**. See "Due dates (`GET /work-orders/due-dates`)" below | Effective `work_orders:view` in the active company (every role by default; **403** when a company role override removes it). Not on the AI-external allowlist |
 | POST | `/work-orders/` | Create work order. `work_order_type` is validated against the `WorkOrderType` vocabulary (**422** on an unknown value), and `'laser_cutting'` is **refused on create** (422) — nest-dispatch WOs are minted only by the laser nest import paths (see note below). Body accepts `sequential_operations` (**default `true`** — a sequenced routing; see "READY promotion" below) and the optional `unit_number` (≤ 50 chars — see "Unit #" below). Each supplied `operations[]` row accepts an optional `routing_operation_id` that keeps that routing step's process sheet; a link that is not on the part's released routing is **409** `ROUTING_OPERATION_UNMATCHED`, and a create that leaves a sheet-bearing step off the job is **503** (nothing saved) when its required audit row cannot be written — see "Process sheets on supplied operations" below | Admin / Manager / Supervisor |
 | GET | `/work-orders/preview-operations/{part_id}` | The operations `POST /work-orders/` would copy from the part's released routing (query `quantity`, default 1). `operations_preview` rows carry `routing_operation_id`, the `sequence` / `operation_number` the routed create would assign, and `process_sheet_id` / `process_sheet_number` / `process_sheet_released` (`false` = creating from this routing would be **409** `PROCESS_SHEET_UNAVAILABLE`; `null` = no sheet). Rows are returned for every part type, not only parts with a BOM. **404** for a part outside the active company. Pure read. See "Process sheets on supplied operations" below | Yes |
@@ -9218,9 +9218,8 @@ first. No import ever clears or sets the flag on an existing part.
 >   with **no** `schedule_id` (a corrective job) is still on no tile — find it on the Work Orders
 >   tab's On Hold filter. `completed_this_month` and `total_cost_month` count completions since the
 >   company-local first of the month (its local midnight, compared with the UTC `completed_at`). The
->   Maintenance page's Overdue / Due This Week tiles and the dashboard's **Maintenance Due** widget
->   show the sum, the page with a *"N work orders · M PMs not started or on hold"* split. A schedule
->   on a retired asset still counts until the schedule itself is deactivated. The four due / overdue
+>   Maintenance page's Overdue / Due This Week tiles show the sum, with a *"N work orders · M PMs
+>   not started or on hold"* split. A schedule on a retired asset still counts until the schedule itself is deactivated. The four due / overdue
 >   counts are computed by `app/services/maintenance_due_service.py` (since 2026-11-20, unchanged in
 >   meaning), the one rule for these tiles and the due / overdue alerts below, so a tile and an alert
 >   cannot disagree. `GET /maintenance/work-orders/overdue` and the QMS evidence card
@@ -11455,8 +11454,9 @@ about the write. The verb is the **one clock-out writer** Labor AI shares
 Correcting an entry **Labor AI approved** is refused **409** `Labor AI approved this entry at {h:mm AM}.
 Clear the approval to correct it.`
 
-`GET /shop-floor/dashboard`'s `active_assignments[]` carry `time_entry_version`, which the dashboard's
-Live Shop Activity **Close clock** link sends as `version`.
+`GET /shop-floor/dashboard`'s `active_assignments[]` carry `time_entry_version`, sent as `version` by
+any client that closes a clock from that read. (The dashboard's Live Shop Activity **Close clock** link
+was its one SPA caller; it went with the fixed dashboard on 2026-12-16 — close a clock from Labor Review.)
 
 #### Clock Out Schema
 
@@ -17875,11 +17875,18 @@ roles). See [docs/NOTIFICATIONS.md](NOTIFICATIONS.md#sms-channel-twilio).
 
 ### Personal dashboard layout
 
+> **No longer used by the SPA (2026-12-16).** The dashboard at `/` is now one fixed page, the same
+> for every user, with no customization ([docs/DASHBOARD.md](DASHBOARD.md)); the SPA no longer calls
+> any of these routes. The endpoints, service and `dashboard_layouts` table are deliberately
+> **unchanged** and still answer as documented below, including through the MCP door. Removing them
+> is a later, separate PR, because the SPA (Vercel) and the API (Railway) deploy separately. Rows
+> already saved are kept and read by nothing in the app.
+
 Which widgets the signed-in user's dashboard (`/`) shows, in what order and, for panels, at what
 width — saved **per user, per active company**. Presentation only: a layout grants nothing, and
 every endpoint a widget reads enforces its own authorization. **No role gate**: like
 `/users/me/*`, the routes read and write only the caller's own row and never accept a user id.
-Backing UI: Dashboard → **Customize** ([docs/DASHBOARD.md → Customizing the dashboard](DASHBOARD.md#customizing-the-dashboard)).
+Backing UI: none since 2026-12-16 (it was Dashboard → **Customize**, now removed).
 Source: `app/api/endpoints/dashboard_layouts.py`, `app/services/dashboard_layout_service.py`,
 `app/schemas/dashboard_layout.py`; table `dashboard_layouts` (migration 118).
 
@@ -17982,10 +17989,10 @@ but not change it.
 | **422** | Invalid body (rules above) |
 | **503** | `Your dashboard layout could not be saved because its audit record failed; nothing was changed. Retry.` |
 
-**Deploy skew.** The SPA (Vercel) and the API (Railway) deploy independently. An SPA that reaches an
-API without these routes gets **404** (or 405), renders the default dashboard and hides Customize; an
-older SPA never calls them. Adding a widget to the SPA needs no API change. Migration 118 adds the
-table and no environment variable.
+**Deploy skew.** The SPA (Vercel) and the API (Railway) deploy independently. The current SPA never
+calls these routes, so removing them later needs no SPA change; until the fixed-dashboard SPA is live
+everywhere, an older SPA still reads and writes them as before. Migration 118 adds the table and no
+environment variable.
 
 ### Admin Settings (Admin)
 

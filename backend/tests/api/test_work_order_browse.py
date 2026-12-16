@@ -7,6 +7,7 @@ from app.models.company import Company
 from app.models.part import Part
 from app.models.role_permission import RolePermission
 from app.models.work_order import WorkOrder, WorkOrderStatus, WorkOrderType
+from app.models.work_order_blocker import WorkOrderBlocker, WorkOrderBlockerStatus
 from app.services.work_order_browse_service import browse_work_orders
 
 URL = '/api/v1/work-orders/browse'
@@ -99,7 +100,7 @@ def test_filters_terminal_deleted_cots_scope_and_tenant(db_session, test_part):
     db_session.commit()
     result = browse_work_orders(db_session, test_part.company_id, today=today)
     assert {r.id for r in result['items']} == {late.id, due.id}
-    assert result['stats'] == {'overdue': 1, 'in_progress': 0, 'due_today': 1}
+    assert result['stats'] == {'overdue': 1, 'in_progress': 0, 'due_today': 1, 'on_hold': 0}
     assert browse_work_orders(db_session, test_part.company_id, today=today, scope='overdue')['total'] == 1
     assert browse_work_orders(db_session, test_part.company_id, today=today, hide_cots=False)['total'] == 3
     assert (
@@ -251,3 +252,134 @@ def test_type_counts_honor_every_other_filter_and_zero_fill(db_session, test_par
     assert counts(search='typecount') == {'production': 0, 'laser_cutting': 1}
     assert counts(scope='overdue') == {'production': 0, 'laser_cutting': 1}
     assert counts(search='no-such-row') == {'production': 0, 'laser_cutting': 0}
+
+
+def block(db, wo, status=WorkOrderBlockerStatus.OPEN, company_id=None):
+    row = WorkOrderBlocker(
+        company_id=company_id if company_id is not None else wo.company_id,
+        work_order_id=wo.id,
+        status=status.value,
+        title='Blocked',
+    )
+    db.add(row)
+    return row
+
+
+def held_or_blocked(client, headers, **params):
+    body = client.get(
+        URL, headers=headers, params={'scope': 'held_or_blocked', 'hide_cots': False, 'limit': 100, **params}
+    )
+    assert body.status_code == 200, body.text
+    return body.json()
+
+
+def test_held_or_blocked_counts_each_work_order_once(client, db_session, admin_headers, test_part):
+    held = add(db_session, test_part, 'HELD-ONLY')
+    held.status = WorkOrderStatus.ON_HOLD
+    blocked = add(db_session, test_part, 'BLOCKED-ONLY')
+    both = add(db_session, test_part, 'HELD-AND-BLOCKED')
+    both.status = WorkOrderStatus.ON_HOLD
+    two = add(db_session, test_part, 'TWO-BLOCKERS')
+    acknowledged = add(db_session, test_part, 'ACKNOWLEDGED')
+    add(db_session, test_part, 'CLEAR')
+    db_session.flush()
+    block(db_session, blocked)
+    block(db_session, both)
+    block(db_session, two)
+    block(db_session, two, status=WorkOrderBlockerStatus.ACKNOWLEDGED)
+    block(db_session, acknowledged, status=WorkOrderBlockerStatus.ACKNOWLEDGED)
+    db_session.commit()
+
+    body = held_or_blocked(client, admin_headers)
+    numbers = [row['work_order_number'] for row in body['items']]
+    assert sorted(numbers) == sorted(['HELD-ONLY', 'BLOCKED-ONLY', 'HELD-AND-BLOCKED', 'TWO-BLOCKERS', 'ACKNOWLEDGED'])
+    assert len(numbers) == len(set(numbers))
+    # The total the dashboard tile shows is the row count, and the split adds back up to it.
+    assert body['total'] == len(body['items']) == 5
+    assert body['stats']['on_hold'] == 2
+    # One row is fetched by the tile; the total still counts every work order once.
+    assert held_or_blocked(client, admin_headers, limit=1)['total'] == 5
+
+
+def test_held_or_blocked_excludes_resolved_terminal_and_deleted(client, db_session, admin_headers, test_part):
+    resolved = add(db_session, test_part, 'RESOLVED')
+    dismissed = add(db_session, test_part, 'DISMISSED')
+    complete = add(db_session, test_part, 'COMPLETE-BLOCKED')
+    complete.status = WorkOrderStatus.COMPLETE
+    cancelled_held = add(db_session, test_part, 'CANCELLED')
+    cancelled_held.status = WorkOrderStatus.CANCELLED
+    deleted_held = add(db_session, test_part, 'DELETED-HELD')
+    deleted_held.status = WorkOrderStatus.ON_HOLD
+    deleted_held.is_deleted = True
+    deleted_blocked = add(db_session, test_part, 'DELETED-BLOCKED')
+    deleted_blocked.is_deleted = True
+    live = add(db_session, test_part, 'LIVE-BLOCKED')
+    db_session.flush()
+    block(db_session, resolved, status=WorkOrderBlockerStatus.RESOLVED)
+    block(db_session, dismissed, status=WorkOrderBlockerStatus.DISMISSED)
+    block(db_session, complete)
+    block(db_session, cancelled_held)
+    block(db_session, deleted_blocked)
+    block(db_session, live)
+    db_session.commit()
+
+    body = held_or_blocked(client, admin_headers)
+    assert [row['work_order_number'] for row in body['items']] == ['LIVE-BLOCKED']
+    assert body['total'] == 1
+    assert body['stats']['on_hold'] == 0
+    # An explicit terminal status cannot widen the scope back to finished work.
+    assert held_or_blocked(client, admin_headers, status='complete')['total'] == 0
+
+
+def test_held_or_blocked_composes_with_other_filters(client, db_session, admin_headers, test_part):
+    acme = add(db_session, test_part, 'ACME-HELD', customer_name='Acme')
+    acme.status = WorkOrderStatus.ON_HOLD
+    beta = add(db_session, test_part, 'BETA-BLOCKED', customer_name='Beta')
+    add(db_session, test_part, 'ACME-CLEAR', customer_name='Acme')
+    bought = Part(
+        company_id=test_part.company_id,
+        part_number='COTS-HB',
+        name='Bought part',
+        part_type='purchased',
+        unit_of_measure='each',
+    )
+    db_session.add(bought)
+    db_session.flush()
+    cots = add(db_session, bought, 'COTS-HELD')
+    cots.status = WorkOrderStatus.ON_HOLD
+    block(db_session, beta)
+    db_session.commit()
+
+    assert held_or_blocked(client, admin_headers)['total'] == 3
+    # The list's default hides COTS; the dashboard link passes cots=1 (hide_cots=false).
+    assert held_or_blocked(client, admin_headers, hide_cots=True)['total'] == 2
+    assert [r['work_order_number'] for r in held_or_blocked(client, admin_headers, customer='Acme')['items']] == [
+        'ACME-HELD'
+    ]
+    assert held_or_blocked(client, admin_headers, status='on_hold')['total'] == 2
+    assert held_or_blocked(client, admin_headers, status='released')['total'] == 1
+
+
+def test_held_or_blocked_is_tenant_scoped_both_ways(client, db_session, admin_headers, test_part):
+    db_session.add(Company(id=2, name='Other', slug='held-blocked-other', is_active=True))
+    db_session.flush()
+    other_part = Part(
+        company_id=2, part_number='OTHER-HB', name='Other part', part_type='manufactured', unit_of_measure='each'
+    )
+    db_session.add(other_part)
+    db_session.flush()
+    other_held = add(db_session, other_part, 'OTHER-HELD')
+    other_held.status = WorkOrderStatus.ON_HOLD
+    other_blocked = add(db_session, other_part, 'OTHER-BLOCKED')
+    mine = add(db_session, test_part, 'MINE-CLEAR')
+    db_session.flush()
+    block(db_session, other_blocked)
+    # A blocker carrying ANOTHER company's id that points at this company's work order: the
+    # blocker read is scoped to the active company, so it must not pull MINE-CLEAR in.
+    block(db_session, mine, company_id=2)
+    db_session.commit()
+
+    body = held_or_blocked(client, admin_headers)
+    assert body['items'] == []
+    assert body['total'] == 0
+    assert body['stats']['on_hold'] == 0

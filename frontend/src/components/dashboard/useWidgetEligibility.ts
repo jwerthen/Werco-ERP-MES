@@ -1,5 +1,5 @@
 /**
- * What a widget's eligibility predicate may consult, and the dashboard's link gate.
+ * What a dashboard source's eligibility check may consult, and the dashboard's link gate.
  *
  * Both come from the ONE `usePermissions().can` that PrivateRoute and the sidebar use
  * (platform_admin passes every permission — utils/permissions.ts — and a superuser

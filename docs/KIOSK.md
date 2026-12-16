@@ -1167,7 +1167,8 @@ twice, plus one line saying a written reason exists.
 > the better outcome is resolving the blocker: that closes the record **and** resumes the operation
 > as a side effect (`_resume_operation_if_no_open_blockers`) — which is how the owner actually
 > recovered from the incident that motivated this feature. Resuming alone leaves a phantom blocker
-> on the dashboard and the WO Blockers panel for someone to chase.
+> in the WO Blockers panel for someone to chase, and keeps the job counted under the dashboard's
+> Blocked / on hold tile.
 > The kiosk ships resume-only because `POST /work-order-blockers/{id}/resolve` is unreachable from
 > **both** surfaces behind two independent gates: it requires **ADMIN/MANAGER/SUPERVISOR** (an
 > OPERATOR on the single-operator kiosk, which runs on their own session, gets 403), and

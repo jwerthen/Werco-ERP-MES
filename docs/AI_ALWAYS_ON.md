@@ -320,7 +320,9 @@ Code: `backend/app/services/ai_action_applier.py`, `backend/app/api/endpoints/ai
 - **Contextual strip** on Work Order Detail and Part Detail (`ContextualAIStrip`) loads
   `GET /ai/recommendations?target_entity_type=…&target_entity_id=…`.
 - **Morning brief** sensor mints one `morning_brief` recommendation per company per day +
-  in-app notifications for Admin/Manager/Supervisor. Dashboard shows `MorningBriefBanner`.
+  in-app notifications for Admin/Manager/Supervisor. The dashboard no longer shows it (the fixed
+  dashboard of 2026-12-16 dropped `MorningBriefBanner`, which nothing mounts now); the brief is a
+  pending recommendation in the Action Inbox queue.
 - Action Inbox still the full queue.
 
 ## Phase 4 — Continuous learners

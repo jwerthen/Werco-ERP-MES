@@ -20,6 +20,11 @@ class WorkOrderStatus(str, enum.Enum):
     CANCELLED = "cancelled"
 
 
+# Work orders in these states are finished: off the wallboard and out of the Work Orders list's
+# default view. Shared so the wallboard and ``scope=held_or_blocked`` read one set.
+TERMINAL_WORK_ORDER_STATUSES = (WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED, WorkOrderStatus.CANCELLED)
+
+
 class WorkOrderType(str, enum.Enum):
     PRODUCTION = "production"
     LASER_CUTTING = "laser_cutting"

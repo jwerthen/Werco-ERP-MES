@@ -2447,7 +2447,7 @@ def browse_orders(
     search: Optional[str] = Query(None, max_length=200),
     customer: Optional[str] = Query(None, max_length=255),
     hide_cots: bool = True,
-    scope: Optional[Literal["overdue", "due_today", "late"]] = None,
+    scope: Optional[Literal["overdue", "due_today", "late", "held_or_blocked"]] = None,
     work_order_type: Optional[WorkOrderType] = Query(
         None,
         description="Only this work-order type: 'laser_cutting' = nest packages, 'production' = everything else.",
@@ -2465,6 +2465,10 @@ def browse_orders(
     work orders and the laser children of production jobs). ``type_counts`` reports how
     many rows each type would show under the other filters, so a client can label the
     choice without a second request.
+
+    ``scope=held_or_blocked`` narrows to unfinished work orders that are on hold or carry at
+    least one open or acknowledged blocker, each work order listed once however many blockers
+    it has; ``stats.on_hold`` then says how many of ``total`` are on hold.
     """
     require_workspace_access(db, current_user, company_id, "work-orders")
     response.headers["Cache-Control"] = "no-store"
