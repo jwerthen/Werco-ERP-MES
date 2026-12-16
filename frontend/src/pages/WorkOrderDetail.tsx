@@ -40,7 +40,6 @@ import ReplaceNestDialog, {
 } from '../components/laser/ReplaceNestDialog';
 import ApplyNestToTemplatesDialog from '../components/laser/ApplyNestToTemplatesDialog';
 import NestRevisionHistory from '../components/laser/NestRevisionHistory';
-import NestRevisionChip from '../components/laser/NestRevisionChip';
 import { CompleteWorkModal, CompleteWorkSubmit } from '../components/workorders/CompleteWorkModal';
 import MaterialTiesPanel from '../components/workorders/MaterialTiesPanel';
 import {
@@ -57,6 +56,8 @@ import OperationHoursSource from '../components/workorders/OperationHoursSource'
 import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
 import LaserNestSummary, { laserNestSpecLine } from '../components/workorders/LaserNestSummary';
+import LaserNestCutList from '../components/laser/LaserNestCutList';
+import LaserNestRemainingStrip from '../components/laser/LaserNestRemainingStrip';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
 import OperationStepsPanel from '../components/processSheets/OperationStepsPanel';
@@ -2561,6 +2562,19 @@ export default function WorkOrderDetail() {
     }
   };
 
+  // Laser nests surface per-operation on the WorkOrderResponse; collect them
+  // (with their operation context) for the left-to-cut strip and the nest list.
+  // Memoized on the operations array so a re-render that did not reload the work
+  // order (the poll, a focus refresh) hands both the same entries.
+  const workOrderOperations = workOrder?.operations;
+  const laserNests = useMemo(
+    () =>
+      (workOrderOperations || [])
+        .filter((op): op is WorkOrderOperation & { laser_nest: LaserNestInfo } => Boolean(op.laser_nest))
+        .map(op => ({ operation: op, nest: op.laser_nest })),
+    [workOrderOperations]
+  );
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -2584,11 +2598,6 @@ export default function WorkOrderDetail() {
 
   const operationProgress = getDetailWorkOrderProgress(workOrder);
   const selectedDocument = workOrderDocuments.find(document => document.id === selectedDocumentId) || null;
-  // Laser nests surface per-operation on the WorkOrderResponse; collect them
-  // (with their operation context) for the Laser Nest card's nest list.
-  const laserNests = (workOrder.operations || [])
-    .filter((op): op is WorkOrderOperation & { laser_nest: LaserNestInfo } => Boolean(op.laser_nest))
-    .map(op => ({ operation: op, nest: op.laser_nest }));
   const previewNest = laserNests.find(({ nest }) => nest.id === previewNestId && nest.has_document)?.nest;
   const historyNest = laserNests.find(({ nest }) => nest.id === historyNestId)?.nest;
   // A nest on a finished job, or whose operation is complete, is the record of what
@@ -2874,6 +2883,217 @@ export default function WorkOrderDetail() {
     );
   };
 
+  // The per-nest details and actions shown under a nest row's "More" in the Laser
+  // Nest Package list. Every gate and handler is the page's own; the list only
+  // decides where they render.
+  const renderNestActions = ({ operation, nest }: { operation: WorkOrderOperation; nest: LaserNestInfo }) => {
+    const acting = nestActionId === nest.id;
+    return (
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-fd-mute">
+          {nest.cnc_number && nest.nest_name !== nest.cnc_number && <span>{nest.nest_name}</span>}
+          <span>{operationLabel(operation)}</span>
+          <span>
+            WC:{' '}
+            <span className="font-semibold text-fd-body">
+              {operation.work_center_name || `#${operation.work_center_id}`}
+            </span>
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) && operation.status === 'on_hold' && (
+            <button
+              type="button"
+              onClick={() => setClearHoldTarget(operation)}
+              disabled={clearingHoldOpId !== null || holdingNestOpId !== null}
+              className="btn-secondary btn-sm flex items-center gap-1 text-amber-400"
+              aria-label={`Clear hold on nest ${nest.cnc_number || nest.nest_name}`}
+            >
+              <PlayIcon className="h-4 w-4" /> Clear hold
+            </button>
+          )}
+          {CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) &&
+            ['pending', 'ready', 'in_progress'].includes(operation.status) && (
+              <button
+                type="button"
+                onClick={() => setHoldNestTarget(operation)}
+                disabled={holdingNestOpId !== null || clearingHoldOpId !== null}
+                className="btn-secondary btn-sm flex items-center gap-1 text-amber-400"
+                aria-label={`Hold nest ${nest.cnc_number || nest.nest_name}`}
+              >
+                <PauseIcon className="h-4 w-4" /> Hold nest
+              </button>
+            )}
+          {canManageNests && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                value={String(operation.work_center_id)}
+                onChange={e => handleReassignNestWorkCenter(operation, Number(e.target.value))}
+                // A finished run's labor history belongs to the machine it
+                // ran on — the server 409s completed moves, so don't offer
+                // them. A partly run (in_progress) nest may move; the server
+                // refuses only while someone is clocked in, with its own text.
+                disabled={reassigningOpId === operation.id || operation.status === 'complete'}
+                aria-label={`Work center for ${nest.cnc_number || nest.nest_name}`}
+                title={operation.status === 'complete' ? 'Completed operations cannot be moved' : undefined}
+                className="input !h-8 !py-0 !px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {/* Keep the current WC selectable even if it fell off the
+                  active list, so the select never renders blank. */}
+                {!workCenters.some(wc => wc.id === operation.work_center_id) && (
+                  <option value={String(operation.work_center_id)}>
+                    {operation.work_center_name || `WC #${operation.work_center_id}`}
+                  </option>
+                )}
+                {workCenters.map(wc => (
+                  <option key={wc.id} value={String(wc.id)}>
+                    {wc.name || wc.code}
+                  </option>
+                ))}
+              </select>
+              {/* Viewing the PDF is the row's own PDF button; only attach / detach live here. */}
+              {nest.has_document ? (
+                <button
+                  type="button"
+                  onClick={() => handleDetachNestPdf(nest)}
+                  disabled={acting}
+                  className="btn-secondary btn-sm"
+                  title="Detach PDF"
+                >
+                  Detach PDF
+                </button>
+              ) : (
+                canPublish && (
+                  <button
+                    type="button"
+                    onClick={() => promptAttachNestPdf(nest.id)}
+                    disabled={acting}
+                    className="btn-secondary btn-sm flex items-center gap-1"
+                  >
+                    <PaperClipIcon className="h-4 w-4" />
+                    Attach PDF
+                  </button>
+                )
+              )}
+              {nestReplaceableWorkOrder && operation.status !== 'complete' && (
+                <button
+                  type="button"
+                  onClick={() => openReplaceNest(nest, operation)}
+                  disabled={acting}
+                  aria-haspopup="dialog"
+                  aria-label={`Replace nest ${nest.cnc_number || nest.nest_name}`}
+                  className="btn-secondary btn-sm flex items-center gap-1"
+                  title="Replace this nest with a new nest PDF, recording what changed"
+                >
+                  <ArrowPathIcon className="h-4 w-4" />
+                  Replace nest
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openEditNestModal(nest, operation.id)}
+                className="btn-secondary btn-sm flex items-center gap-1"
+                title="Edit nest"
+              >
+                <PencilSquareIcon className="h-4 w-4" />
+                Edit
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteNest(nest)}
+                disabled={acting}
+                className="btn-secondary btn-sm flex items-center gap-1 text-fd-red hover:text-fd-red/80"
+                title="Cancel nest"
+              >
+                <TrashIcon className="h-4 w-4" />
+                Cancel nest
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Rendered for every WO type: on laser_cutting WOs (child or standalone) the backend
+  // operates on the WO directly, so this card doubles as the re-import / manual-add
+  // surface. Hidden only when there is nothing to show (no nests) AND nothing the
+  // viewer could do (no manage rights). With nests it leads the page (above
+  // Operations); without, it keeps its old place lower down.
+  const laserNestPackageCard =
+    canManageNests || laserNests.length > 0 ? (
+      <div className="card card-compact">
+        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3 mb-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <ArrowUpTrayIcon className="h-5 w-5 text-fd-red mt-0.5 flex-shrink-0" />
+            <div className="min-w-0">
+              <h2 className="card-title">Laser Nest Package</h2>
+              <p className="card-subtitle truncate">
+                {workOrder.work_order_type === 'laser_cutting'
+                  ? 'Import a zipped Ermaksan folder, a nest-report PDF, or a server folder path to add nests to this laser work order.'
+                  : 'Import a zipped Ermaksan folder, a nest-report PDF, or a server folder path to create the linked laser cutting work order.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageNests && (
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => setNestImportWizardOpen(true)}
+                  className="flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <ArrowUpTrayIcon className="h-4 w-4" />
+                  Import nest package
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={openAddNestModal}
+                  className="flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <PlusIcon className="h-4 w-4" />
+                  Add nest manually
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Hidden file input shared by all per-nest "Attach PDF" actions. */}
+        {canPublish && (
+          <input
+            ref={nestAttachInputRef}
+            type="file"
+            aria-label="Attach nest PDF"
+            accept="application/pdf"
+            onChange={handleNestAttachFileChange}
+            className="hidden"
+          />
+        )}
+
+        {nestActionError && (
+          <div className="mt-3 rounded border border-fd-red/40 bg-fd-red/10 px-3 py-2 text-sm text-fd-red">
+            {nestActionError}
+          </div>
+        )}
+
+        {laserNests.length > 0 && (
+          <div className="mt-4">
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fd-mute">
+              Nests on this work order
+            </h3>
+            <LaserNestCutList
+              entries={laserNests}
+              onViewPdf={setPreviewNestId}
+              onViewHistory={setHistoryNestId}
+              renderActions={renderNestActions}
+            />
+          </div>
+        )}
+      </div>
+    ) : null;
+
   return (
     <div className="space-y-6">
       {/* Breadcrumbs — Work Orders › {WO number} */}
@@ -3027,6 +3247,9 @@ export default function WorkOrderDetail() {
           )}
         </div>
       </div>
+
+      {/* Pinned "what's left to cut" summary for a laser nest work order. */}
+      {nestPanelShown && <LaserNestRemainingStrip entries={laserNests} />}
 
       {/* Unverified engineering changes on this unit (Unit Change Log PR 5b). */}
       <WorkOrderChangeFlags workOrder={workOrder} user={user} onChanged={() => void loadWorkOrder()} />
@@ -3351,6 +3574,9 @@ export default function WorkOrderDetail() {
           value={Number(workOrder.actual_hours || 0).toFixed(2)}
         />
       </MiniStatStrip>
+
+      {/* With nests, the Laser Nest Package (what is left to cut) leads the page. */}
+      {nestPanelShown && laserNestPackageCard}
 
       {/* Operations */}
       <div className="card card-compact">
@@ -3906,272 +4132,7 @@ export default function WorkOrderDetail() {
         />
       )}
 
-      {/* Rendered for every WO type: on laser_cutting WOs (child or standalone)
-          the backend operates on the WO directly, so this card doubles as the
-          re-import / manual-add surface. Hidden only when there is nothing to
-          show (no nests) AND nothing the viewer could do (no manage rights). */}
-      {(canManageNests || laserNests.length > 0) && (
-        <div className="card card-compact">
-          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3 mb-3">
-            <div className="flex items-start gap-3 min-w-0">
-              <ArrowUpTrayIcon className="h-5 w-5 text-fd-red mt-0.5 flex-shrink-0" />
-              <div className="min-w-0">
-                <h2 className="card-title">Laser Nest Package</h2>
-                <p className="card-subtitle truncate">
-                  {workOrder.work_order_type === 'laser_cutting'
-                    ? 'Import a zipped Ermaksan folder, a nest-report PDF, or a server folder path to add nests to this laser work order.'
-                    : 'Import a zipped Ermaksan folder, a nest-report PDF, or a server folder path to create the linked laser cutting work order.'}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {canManageNests && (
-                <>
-                  <Button
-                    size="sm"
-                    onClick={() => setNestImportWizardOpen(true)}
-                    className="flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <ArrowUpTrayIcon className="h-4 w-4" />
-                    Import nest package
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={openAddNestModal}
-                    className="flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <PlusIcon className="h-4 w-4" />
-                    Add nest manually
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Hidden file input shared by all per-nest "Attach PDF" actions. */}
-          {canPublish && (
-            <input
-              ref={nestAttachInputRef}
-              type="file"
-              aria-label="Attach nest PDF"
-              accept="application/pdf"
-              onChange={handleNestAttachFileChange}
-              className="hidden"
-            />
-          )}
-
-          {nestActionError && (
-            <div className="mt-3 rounded border border-fd-red/40 bg-fd-red/10 px-3 py-2 text-sm text-fd-red">
-              {nestActionError}
-            </div>
-          )}
-
-          {laserNests.length > 0 && (
-            <div className="mt-5">
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fd-mute">
-                Nests on this work order
-              </h3>
-              <div className="space-y-2">
-                {laserNests.map(({ operation, nest }) => {
-                  const acting = nestActionId === nest.id;
-                  return (
-                    <div
-                      key={nest.id}
-                      id={`nest-${nest.id}`}
-                      className="scroll-mt-20 rounded-sm border border-fd-line bg-fd-sunken p-3"
-                    >
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            {nest.has_document ? (
-                              <button
-                                type="button"
-                                aria-label={`Preview nest ${nest.cnc_number || nest.nest_name}`}
-                                aria-haspopup="dialog"
-                                onClick={() => setPreviewNestId(nest.id)}
-                                className="rounded font-mono text-lg font-bold text-fd-blue hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue"
-                              >
-                                {nest.cnc_number || nest.nest_name}
-                              </button>
-                            ) : (
-                              <span className="font-mono text-lg font-bold text-fd-ink">
-                                {nest.cnc_number || nest.nest_name}
-                              </span>
-                            )}
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${statusColor(operation.status)}`}
-                            >
-                              {operation.status.replace('_', ' ')}
-                            </span>
-                            <NestRevisionChip
-                              revision={nest.revision}
-                              nestLabel={nest.cnc_number || nest.nest_name}
-                              onClick={() => setHistoryNestId(nest.id)}
-                            />
-                            {nest.cnc_number && nest.nest_name !== nest.cnc_number && (
-                              <span className="text-sm text-fd-mute">{nest.nest_name}</span>
-                            )}
-                            {nest.has_document && (
-                              <span className="inline-flex items-center gap-1 rounded bg-fd-blue/15 px-2 py-0.5 text-xs font-semibold text-fd-blue">
-                                <PaperClipIcon className="h-3.5 w-3.5" />
-                                PDF
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-fd-mute">
-                            <span>
-                              Runs:{' '}
-                              <span className="font-semibold tabular-nums text-fd-body">
-                                {nest.completed_runs}/{nest.planned_runs}
-                              </span>
-                            </span>
-                            {(nest.material || nest.thickness) && (
-                              <span>{[nest.material, nest.thickness].filter(Boolean).join(' • ')}</span>
-                            )}
-                            {nest.sheet_size && <span>Sheet: {nest.sheet_size}</span>}
-                            <span>{operationLabel(operation)}</span>
-                            <span>
-                              WC:{' '}
-                              <span className="font-semibold text-fd-body">
-                                {operation.work_center_name || `#${operation.work_center_id}`}
-                              </span>
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) && operation.status === 'on_hold' && (
-                            <button
-                              type="button"
-                              onClick={() => setClearHoldTarget(operation)}
-                              disabled={clearingHoldOpId !== null || holdingNestOpId !== null}
-                              className="btn-secondary btn-sm flex items-center gap-1 text-amber-400"
-                              aria-label={`Clear hold on nest ${nest.cnc_number || nest.nest_name}`}
-                            >
-                              <PlayIcon className="h-4 w-4" /> Clear hold
-                            </button>
-                          )}
-                          {CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) &&
-                            ['pending', 'ready', 'in_progress'].includes(operation.status) && (
-                              <button
-                                type="button"
-                                onClick={() => setHoldNestTarget(operation)}
-                                disabled={holdingNestOpId !== null || clearingHoldOpId !== null}
-                                className="btn-secondary btn-sm flex items-center gap-1 text-amber-400"
-                                aria-label={`Hold nest ${nest.cnc_number || nest.nest_name}`}
-                              >
-                                <PauseIcon className="h-4 w-4" /> Hold nest
-                              </button>
-                            )}
-                          {canManageNests && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <select
-                                value={String(operation.work_center_id)}
-                                onChange={e => handleReassignNestWorkCenter(operation, Number(e.target.value))}
-                                // A finished run's labor history belongs to the machine it
-                                // ran on — the server 409s completed moves, so don't offer
-                                // them. A partly run (in_progress) nest may move; the server
-                                // refuses only while someone is clocked in, with its own text.
-                                disabled={reassigningOpId === operation.id || operation.status === 'complete'}
-                                aria-label={`Work center for ${nest.cnc_number || nest.nest_name}`}
-                                title={
-                                  operation.status === 'complete' ? 'Completed operations cannot be moved' : undefined
-                                }
-                                className="input !h-8 !py-0 !px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-                              >
-                                {/* Keep the current WC selectable even if it fell off the
-                                  active list, so the select never renders blank. */}
-                                {!workCenters.some(wc => wc.id === operation.work_center_id) && (
-                                  <option value={String(operation.work_center_id)}>
-                                    {operation.work_center_name || `WC #${operation.work_center_id}`}
-                                  </option>
-                                )}
-                                {workCenters.map(wc => (
-                                  <option key={wc.id} value={String(wc.id)}>
-                                    {wc.name || wc.code}
-                                  </option>
-                                ))}
-                              </select>
-                              {nest.has_document ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewNestId(nest.id)}
-                                    aria-haspopup="dialog"
-                                    className="btn-secondary btn-sm flex items-center gap-1"
-                                  >
-                                    <EyeIcon className="h-4 w-4" />
-                                    View PDF
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDetachNestPdf(nest)}
-                                    disabled={acting}
-                                    className="btn-secondary btn-sm"
-                                    title="Detach PDF"
-                                  >
-                                    Detach
-                                  </button>
-                                </>
-                              ) : (
-                                canPublish && (
-                                  <button
-                                    type="button"
-                                    onClick={() => promptAttachNestPdf(nest.id)}
-                                    disabled={acting}
-                                    className="btn-secondary btn-sm flex items-center gap-1"
-                                  >
-                                    <PaperClipIcon className="h-4 w-4" />
-                                    Attach PDF
-                                  </button>
-                                )
-                              )}
-                              {nestReplaceableWorkOrder && operation.status !== 'complete' && (
-                                <button
-                                  type="button"
-                                  onClick={() => openReplaceNest(nest, operation)}
-                                  disabled={acting}
-                                  aria-haspopup="dialog"
-                                  aria-label={`Replace nest ${nest.cnc_number || nest.nest_name}`}
-                                  className="btn-secondary btn-sm flex items-center gap-1"
-                                  title="Replace this nest with a new nest PDF, recording what changed"
-                                >
-                                  <ArrowPathIcon className="h-4 w-4" />
-                                  Replace nest
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openEditNestModal(nest, operation.id)}
-                                className="btn-secondary btn-sm flex items-center gap-1"
-                                title="Edit nest"
-                              >
-                                <PencilSquareIcon className="h-4 w-4" />
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteNest(nest)}
-                                disabled={acting}
-                                className="btn-secondary btn-sm flex items-center gap-1 text-fd-red hover:text-fd-red/80"
-                                title="Cancel nest"
-                              >
-                                <TrashIcon className="h-4 w-4" />
-                                Cancel nest
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {!nestPanelShown && laserNestPackageCard}
 
       <JobTimelinePanel key={`timeline-${workOrder.id}`} workOrderId={workOrder.id} />
       {user && ['admin', 'manager', 'supervisor'].includes(user.role) && (
@@ -4215,7 +4176,9 @@ export default function WorkOrderDetail() {
                         <td className="px-3 py-2 text-sm text-slate-300">
                           {entry.entry_type ? entry.entry_type.toString().replace('_', ' ') : '-'}
                         </td>
-                        <td className="px-3 py-2 text-sm text-slate-300 whitespace-nowrap">{formatDateTimeCT(entry.clock_in)}</td>
+                        <td className="px-3 py-2 text-sm text-slate-300 whitespace-nowrap">
+                          {formatDateTimeCT(entry.clock_in)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

@@ -796,8 +796,9 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > other write on that page. Narrowing it is an **endpoint** change, not a UI one; do it there or not
 > at all, so the hidden control and the refused call keep agreeing.
 >
-> Live nest rows and their Laser Nest Package cards also expose **Hold nest**, through the
-> existing authenticated `PUT /api/v1/shop-floor/operations/{id}/hold`. The card exposes
+> Live nest rows also expose **Hold nest**, both in Operations / Routing and behind each row's
+> **More** button in the Laser Nest Package card's nest list, through the existing authenticated
+> `PUT /api/v1/shop-floor/operations/{id}/hold`. The nest list's **More** panel exposes
 > **Clear hold** while held, using the same role-open resume verb as the operation row.
 > **Cancel nest / Restore nest** remain restricted to Admin / Manager / Supervisor; temporary
 > hold never deletes a nest or removes its planned quantity. Hold now rejects a cancelled

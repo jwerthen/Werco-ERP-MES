@@ -221,9 +221,15 @@ beforeEach(() => {
 
 describe('WorkOrderDetail — why an operation is held (fix D)', () => {
   it('shows an ordinary hold reason and says clearing it is sufficient', async () => {
-    setOperations([heldOperation({
-      ...FULL_HOLD, blocker: null, category: 'material_shortage', severity: 'medium', note: 'Waiting for next sheet',
-    })]);
+    setOperations([
+      heldOperation({
+        ...FULL_HOLD,
+        blocker: null,
+        category: 'material_shortage',
+        severity: 'medium',
+        note: 'Waiting for next sheet',
+      }),
+    ]);
     renderDetail();
 
     await screen.findByText('Deburr');
@@ -395,7 +401,7 @@ describe('WorkOrderDetail — Clear Hold (fix A)', () => {
     expect(toast.textContent).toContain('did NOT go back on the board');
     expect(toast.textContent).toContain('Machine Down: OP20 Deburr');
     // Exactly one — two stacked toasts about one click read as two failures.
-    const all = screen.getAllByRole('alert').filter((el) => el.textContent?.includes('hold cleared'));
+    const all = screen.getAllByRole('alert').filter(el => el.textContent?.includes('hold cleared'));
     expect(all).toHaveLength(1);
   });
 
@@ -413,9 +419,7 @@ describe('WorkOrderDetail — Clear Hold (fix A)', () => {
     expect(screen.queryByText('WO-0042 · Op 20: hold cleared.')).not.toBeInTheDocument();
     // No refetch on a refusal, and the confirm stays up to be read against the row.
     expect(mockedApi.getWorkOrder).toHaveBeenCalledTimes(1);
-    await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: /^clear hold$/i })).toBeEnabled()
-    );
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /^clear hold$/i })).toBeEnabled());
   });
 });
 
@@ -439,7 +443,7 @@ describe('WorkOrderDetail — Resolve blocker role gate (fix F)', () => {
 
   it.each(['operator', 'quality', 'shipping', 'viewer'])(
     'hides Resolve from %s and says who closes a blocker instead',
-    async (role) => {
+    async role => {
       mockUser = { id: 3, role, is_superuser: false };
       renderDetail();
 
@@ -459,9 +463,7 @@ describe('WorkOrderDetail — Resolve blocker role gate (fix F)', () => {
  */
 async function findClearHoldToast(): Promise<HTMLElement> {
   return waitFor(() => {
-    const match = screen
-      .getAllByRole('alert')
-      .find((el) => el.textContent?.includes('hold cleared'));
+    const match = screen.getAllByRole('alert').find(el => el.textContent?.includes('hold cleared'));
     if (!match) throw new Error('no clear-hold toast yet');
     return match;
   });
@@ -506,15 +508,36 @@ describe('cancelled laser nest recovery', () => {
   });
 });
 
+// The nest list keeps each nest's actions behind its row's "More"; open it (once).
+async function expandNestRow(cnc: string) {
+  const more = await screen.findByRole('button', { name: `More for CNC# ${cnc}` });
+  if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more);
+}
+
 describe('temporary nest holds', () => {
-  const nest = { id: 206, nest_name: '06203', cnc_number: '06203', planned_runs: 1, completed_runs: 0, remaining_runs: 1, has_document: false };
-  const ready = { ...heldOperation(null), name: 'Laser Cut - 06203', status: 'ready', laser_nest: nest, cancelled_nest_id: null };
+  const nest = {
+    id: 206,
+    nest_name: '06203',
+    cnc_number: '06203',
+    planned_runs: 1,
+    completed_runs: 0,
+    remaining_runs: 1,
+    has_document: false,
+  };
+  const ready = {
+    ...heldOperation(null),
+    name: 'Laser Cut - 06203',
+    status: 'ready',
+    laser_nest: nest,
+    cancelled_nest_id: null,
+  };
 
   it('can hold and clear the same nest repeatedly without cancelling it', async () => {
     setOperations([ready]);
     mockedApi.holdOperation.mockResolvedValue({ status: 'on_hold' });
     renderDetail();
     for (let i = 0; i < 2; i += 1) {
+      await expandNestRow('06203');
       fireEvent.click(await screen.findByRole('button', { name: 'Hold nest 06203' }));
       let dialog = screen.getByRole('dialog');
       expect(within(dialog).getByText(/planned runs stay on this work order/i)).toBeInTheDocument();
@@ -523,6 +546,7 @@ describe('temporary nest holds', () => {
       await waitFor(() => expect(mockedApi.holdOperation).toHaveBeenCalledTimes(i + 1));
       expect(mockedApi.holdOperation).toHaveBeenLastCalledWith(71, { source: 'desktop' });
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await expandNestRow('06203');
       fireEvent.click(await screen.findByRole('button', { name: 'Clear hold on nest 06203' }));
       dialog = screen.getByRole('dialog');
       setOperations([ready]);
@@ -532,12 +556,15 @@ describe('temporary nest holds', () => {
     }
     expect(mockedApi.deleteLaserNest).not.toHaveBeenCalled();
     expect(mockedApi.restoreLaserNest).not.toHaveBeenCalled();
+    await expandNestRow('06203');
     expect(await screen.findByRole('button', { name: 'Hold nest 06203' })).toBeInTheDocument();
   });
 
   it('leaves the hold dialog open with the server error when a stale nest was cancelled', async () => {
     setOperations([ready]);
-    mockedApi.holdOperation.mockRejectedValue({ response: { data: { detail: 'This nest was cancelled. Restore it first.' } } });
+    mockedApi.holdOperation.mockRejectedValue({
+      response: { data: { detail: 'This nest was cancelled. Restore it first.' } },
+    });
     renderDetail();
     fireEvent.click(await screen.findByTitle('Temporarily hold this nest'));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^hold nest$/i }));
