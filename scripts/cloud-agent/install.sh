@@ -28,9 +28,7 @@ python -m pip install --upgrade pip wheel setuptools
 werco_log "Installing backend requirements-dev.lock (hashed)"
 python -m pip install --require-hashes -r "$WERCO_REPO_ROOT/backend/requirements-dev.lock"
 
-# Convenience symlink so agents can find the venv quickly
-ln -sfn "$WERCO_VENV" "$WERCO_REPO_ROOT/.venv" 2>/dev/null || true
-ln -sfn "$WERCO_VENV" "$WERCO_REPO_ROOT/backend/.venv" 2>/dev/null || true
+# Agents activate with: source /opt/werco-cloud-agent/venv/bin/activate
 
 # --- Frontend ------------------------------------------------------------------
 werco_log "Installing frontend deps (npm ci)"
