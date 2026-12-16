@@ -185,7 +185,10 @@ it('discards a late download after closing without replacing the next nest previ
   fireEvent.click(await screen.findByRole('button', { name: 'Preview 06605' }));
   expect(await screen.findByText('Loading PDF preview…')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Preview nest 06606' }));
+  // The nest list's one-tap PDF button on the nest's row.
+  fireEvent.click(
+    within(screen.getByTestId('laser-nest-cut-list')).getByRole('button', { name: 'View PDF for CNC# 06606' })
+  );
   const dialog = await screen.findByRole('dialog', { name: 'Preview Nest 06606' });
   expect(await within(dialog).findByRole('link', { name: 'Download PDF' })).toHaveAttribute('href', 'blob:nest');
 
@@ -210,7 +213,9 @@ it('reports download failures in the popup and lets the user retry', async () =>
 
 it('opens View PDF in the same popup and dismisses it through the backdrop', async () => {
   renderDetail();
-  fireEvent.click(await screen.findByRole('button', { name: 'View PDF' }));
+  // The full action set sits behind the nest row's "More".
+  fireEvent.click(await screen.findByRole('button', { name: 'More for CNC# 06606' }));
+  fireEvent.click(screen.getByRole('button', { name: 'View PDF' }));
   const dialog = await screen.findByRole('dialog', { name: 'Preview Nest 06606' });
   expect(await within(dialog).findByRole('link', { name: 'Download PDF' })).toHaveAttribute(
     'download',
@@ -220,6 +225,15 @@ it('opens View PDF in the same popup and dismisses it through the backdrop', asy
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 });
 
+// The nest list's row button carries the same accessible name; the chip under test
+// is the one inside the operation row.
+async function findOperationChip(): Promise<HTMLElement> {
+  const buttons = await screen.findAllByRole('button', { name: 'View PDF for CNC# 06606' });
+  const chip = buttons.find(button => button.closest('#operation-71'));
+  if (!chip) throw new Error('operation CNC# chip not found');
+  return chip;
+}
+
 describe("the operation's CNC# chip opens the same nest PDF viewer", () => {
   it.each([
     ['the desktop table row', 'TR', false],
@@ -227,7 +241,7 @@ describe("the operation's CNC# chip opens the same nest PDF viewer", () => {
   ])('from %s', async (_where, tagName, compact) => {
     if (compact) emulateCompactViewport();
     renderDetail();
-    const chip = await screen.findByRole('button', { name: 'View PDF for CNC# 06606' });
+    const chip = await findOperationChip();
     expect(chip.closest('#operation-71')?.tagName).toBe(tagName);
     expect(chip).toHaveAttribute('aria-haspopup', 'dialog');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -270,7 +284,7 @@ describe("the operation's CNC# chip opens the same nest PDF viewer", () => {
       operations: [{ ...operation, laser_nest: { ...operation.laser_nest, cnc_file_name: '06606-cnc.pdf' } }],
     });
     renderDetail();
-    const chip = await screen.findByRole('button', { name: 'View PDF for CNC# 06606' });
+    const chip = await findOperationChip();
     expect(document.body.innerHTML).not.toContain('06606-cnc.pdf');
     expect(document.body.innerHTML).not.toContain('06606-nest.pdf');
 

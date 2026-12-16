@@ -192,9 +192,7 @@ describe('inline due-date edit', () => {
     fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2026-08-01' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save due date' }));
 
-    expect(
-      await screen.findByText('Work order was modified by another user — reload and retry.')
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Work order was modified by another user — reload and retry.')).toBeInTheDocument();
     // Still editing — the tile reflects only what the server confirmed.
     expect(screen.getByLabelText('Due date')).toBeInTheDocument();
   });
@@ -238,18 +236,23 @@ describe('inline due-date edit', () => {
   });
 });
 
+// The nest list keeps each nest's actions behind its row's "More"; open it (once).
+async function expandNestRow(cnc: string) {
+  const more = await screen.findByRole('button', { name: `More for CNC# ${cnc}` });
+  if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more);
+}
+
 describe('per-nest work-center reassign', () => {
   it('shows the nest op work center and reassigns via updateOperation with the op version', async () => {
     renderDetail();
+    await expandNestRow('8001');
     const select = (await screen.findByLabelText('Work center for 8001')) as HTMLSelectElement;
     expect(select).toHaveValue('6'); // current: HSG Tube Laser
     const loadsBefore = mockedApi.getWorkOrder.mock.calls.length;
 
     fireEvent.change(select, { target: { value: '5' } });
 
-    await waitFor(() =>
-      expect(mockedApi.updateOperation).toHaveBeenCalledWith(71, { work_center_id: 5, version: 4 })
-    );
+    await waitFor(() => expect(mockedApi.updateOperation).toHaveBeenCalledWith(71, { work_center_id: 5, version: 4 }));
     expect(await screen.findByText('Op 10 moved to Ermaksan Fiber Laser')).toBeInTheDocument();
     await waitFor(() => expect(mockedApi.getWorkOrder.mock.calls.length).toBeGreaterThan(loadsBefore));
   });
@@ -258,6 +261,7 @@ describe('per-nest work-center reassign', () => {
     const refusal = 'Operation 10 is in progress — finish or hold it before moving work centers.';
     mockedApi.updateOperation.mockRejectedValue({ response: { data: { detail: refusal } } });
     renderDetail();
+    await expandNestRow('8001');
     const select = (await screen.findByLabelText('Work center for 8001')) as HTMLSelectElement;
 
     fireEvent.change(select, { target: { value: '5' } });
@@ -271,6 +275,7 @@ describe('per-nest work-center reassign', () => {
     mockUser = { id: 2, role: 'operator', is_superuser: false };
     renderDetail();
     await screen.findByRole('heading', { name: 'WO-0042' });
+    await expandNestRow('8001');
 
     expect(screen.queryByLabelText('Work center for 8001')).not.toBeInTheDocument();
     // The name still renders in the nest meta line.

@@ -149,6 +149,12 @@ function renderDetail() {
 
 const nestCard = (nestId: number) => document.getElementById(`nest-${nestId}`) as HTMLElement;
 
+// The nest list keeps each nest's actions behind its row's "More"; open it (once).
+async function expandNestRow(cnc: string) {
+  const more = await screen.findByRole('button', { name: `More for CNC# ${cnc}` });
+  if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more);
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockUser = { id: 1, role: 'manager', is_superuser: false };
@@ -170,9 +176,25 @@ beforeEach(() => {
 });
 
 describe('WorkOrderDetail — nest replacement', () => {
+  it('with nests, pins the left-to-cut strip and moves the Laser Nest Package above Operations', async () => {
+    renderDetail();
+    await screen.findByRole('heading', { name: 'WO-0042' });
+    expect(screen.getByRole('region', { name: 'Laser nests left to cut' })).toBeInTheDocument();
+    const pkg = screen.getByRole('heading', { name: 'Laser Nest Package' });
+    const ops = screen.getByRole('heading', { name: /^Operations/ });
+    expect(pkg.compareDocumentPosition(ops) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The old per-nest card list is gone: one compact row per nest.
+    expect(screen.getByTestId('laser-nest-cut-list')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^preview nest/i })).not.toBeInTheDocument();
+  });
+
   it('offers Replace nest on open nests only, and a revision chip only on the replaced nest', async () => {
     renderDetail();
     await screen.findByRole('heading', { name: 'WO-0042' });
+    await expandNestRow('4471');
+    // The completed nest is folded under "1 finished nest"; unfold it first.
+    fireEvent.click(screen.getByRole('button', { name: /1 finished nest/i }));
+    await expandNestRow('4473');
 
     expect(within(nestCard(501)).getByRole('button', { name: 'Replace nest 4471' })).toBeInTheDocument();
     expect(within(nestCard(503)).queryByRole('button', { name: /replace nest/i })).not.toBeInTheDocument();
@@ -241,6 +263,7 @@ describe('WorkOrderDetail — nest replacement', () => {
 
     renderDetail();
     await screen.findByRole('heading', { name: 'WO-0042' });
+    await expandNestRow('4471');
     await user.click(within(nestCard(501)).getByRole('button', { name: 'Replace nest 4471' }));
 
     const dialog = await screen.findByRole('dialog', { name: /replace nest cnc# 4471/i });
