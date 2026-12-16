@@ -87,3 +87,7 @@ NEXT_SESSION_TASKS.md
 
 # Generated from the shared browser geometry source during worker image build.
 /backend/nesting-runtime/
+
+# Cloud Agent local runtime (secrets/logs live under /opt; never commit copies)
+.cursor/local.env
+appendonlydir/

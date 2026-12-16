@@ -1,0 +1,10 @@
+{
+  "platform": "ubuntu",
+  "baseInstall": "[ ! -d '/agent/repos/Werco-ERP-MES' ] || cd '/agent/repos/Werco-ERP-MES' || exit $?\nbash scripts/cloud-agent/base-install.sh",
+  "install": "[ ! -d '/agent/repos/Werco-ERP-MES' ] || cd '/agent/repos/Werco-ERP-MES' || exit $?\nbash scripts/cloud-agent/install.sh",
+  "start": "[ ! -d '/agent/repos/Werco-ERP-MES' ] || cd '/agent/repos/Werco-ERP-MES' || exit $?\nbash scripts/cloud-agent/start.sh",
+  "ports": [
+    { "name": "frontend", "port": 3000 },
+    { "name": "api", "port": 8000 }
+  ]
+}
