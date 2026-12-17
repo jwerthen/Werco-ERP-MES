@@ -125,42 +125,62 @@ export const SkeletonTable: React.FC<{
   </div>
 );
 
-// Stats card skeleton (for dashboard)
+// Compact tile matching a dashboard MiniStat: label bar, value bar, no chart chrome.
 export const SkeletonStatCard: React.FC = () => (
-  <div className="bg-fd-panel rounded-lg shadow p-6 animate-pulse" data-testid="skeleton-stat-card">
-    <div className="flex items-center justify-between">
-      <div className="space-y-2">
-        <Skeleton className="h-4 w-24" />
-        <Skeleton className="h-8 w-16" />
-      </div>
-      <Skeleton className="h-12 w-12 rounded-lg" />
-    </div>
+  <div
+    className="animate-pulse rounded-sm border border-fd-line bg-fd-panel p-3"
+    data-testid="skeleton-stat-card"
+  >
+    <div className="h-3 w-24 rounded-sm bg-fd-sunken" />
+    <div className="mt-2 h-6 w-16 rounded-sm bg-fd-raised" />
   </div>
 );
 
-// Dashboard skeleton
+function SkeletonPanel({ className = '' }: { className?: string }) {
+  return (
+    <div
+      className={`animate-pulse min-h-40 rounded-sm border border-fd-line bg-fd-panel p-3 ${className}`}
+      data-testid="skeleton-panel"
+    >
+      <div className="h-4 w-40 rounded-sm bg-fd-sunken" />
+      <div className="mt-3 space-y-2">
+        <div className="h-8 rounded-sm bg-fd-sunken" />
+        <div className="h-8 rounded-sm bg-fd-sunken" />
+        <div className="h-8 w-2/3 rounded-sm bg-fd-sunken" />
+      </div>
+    </div>
+  );
+}
+
+// Dashboard body skeleton. The page header is rendered outside this component.
 export const SkeletonDashboard: React.FC = () => (
-  <div className="space-y-6" data-testid="skeleton-dashboard">
-    {/* Stats row */}
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+  <div className="space-y-4" data-testid="skeleton-dashboard">
+    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
       {Array.from({ length: 4 }).map((_, i) => (
         <SkeletonStatCard key={i} />
       ))}
     </div>
-    
-    {/* Charts row */}
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <SkeletonCard className="h-80" />
-      <SkeletonCard className="h-80" />
+    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <SkeletonStatCard key={`health-${i}`} />
+      ))}
     </div>
-    
-    {/* Table */}
-    <div className="bg-fd-panel rounded-lg shadow">
-      <div className="p-4 border-b">
-        <Skeleton className="h-6 w-48" />
-      </div>
-      <SkeletonTable rows={5} columns={6} />
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <SkeletonPanel className="lg:col-span-2" />
+      <SkeletonPanel />
     </div>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <SkeletonPanel />
+      <SkeletonPanel />
+    </div>
+  </div>
+);
+
+// Neutral fallback for a lazy route: a title bar and a table, not a fake dashboard.
+export const SkeletonPage: React.FC = () => (
+  <div className="space-y-4" data-testid="skeleton-page">
+    <Skeleton className="h-8 w-56" />
+    <SkeletonTable />
   </div>
 );
 

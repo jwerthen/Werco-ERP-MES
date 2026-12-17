@@ -11,7 +11,7 @@ import { ToastProvider } from './components/ui/Toast';
 import { TourHighlight } from './components/Tour';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import Layout from './components/Layout';
-import { SkeletonDashboard, LoadingOverlay } from './components/ui/Skeleton';
+import { SkeletonPage, LoadingOverlay } from './components/ui/Skeleton';
 import { getKioskStationId, isKioskMode, syncKioskMode } from './utils/kiosk';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
@@ -98,12 +98,22 @@ const PlatformOverview = lazyWithRetry(() => import('./pages/PlatformOverview'))
 const VisitorSignIn = lazyWithRetry(() => import('./pages/VisitorSignIn'));
 const VisitorLog = lazyWithRetry(() => import('./pages/VisitorLog'));
 
-// Loading fallback for lazy-loaded pages
-const PageLoader = () => (
-  <div className="p-6">
-    <SkeletonDashboard />
-  </div>
-);
+// Routes that render outside Layout, so this fallback has no page padding of its own.
+const FULLSCREEN_LOADER_PATHS = ['/wallboard', '/tv', '/visitor-signin', '/kiosk'];
+
+// Loading fallback for lazy-loaded pages. Layout already insets office pages.
+const PageLoader = () => {
+  const { pathname } = useLocation();
+  const inset = FULLSCREEN_LOADER_PATHS.some(
+    (path) => pathname === path || pathname.startsWith(`${path}/`)
+  );
+  if (!inset) return <SkeletonPage />;
+  return (
+    <div className="p-6">
+      <SkeletonPage />
+    </div>
+  );
+};
 
 /**
  * Legacy notification / QMS-evidence deep links.

@@ -149,9 +149,9 @@
     overflow-x: hidden;
   }
 
-  /* Better focus states for accessibility */
+  /* Ring color for controls that draw their own ring. The keyboard indicator
+     itself is the single fd-blue outline in styles/accessibility.css. */
   *:focus-visible {
-    @apply outline-none ring-2 ring-offset-2;
     --tw-ring-color: var(--fd-blue);
     --tw-ring-offset-color: var(--fd-canvas);
   }
@@ -330,7 +330,7 @@
   }
 
   /* ------------------------------------
-     CARDS - Glassmorphism Style
+     CARDS - Foundry panel
      ------------------------------------ */
 
   .card,
@@ -721,13 +721,9 @@
   .stat-card {
     @apply flex items-center gap-4;
   }
-  
-  .stat-card:hover {
-    transform: translateY(-2px);
-  }
 
   .stat-icon {
-    @apply flex items-center justify-center w-14 h-14 rounded-2xl transition-transform duration-300;
+    @apply flex items-center justify-center w-14 h-14 rounded-sm transition-transform duration-300;
   }
 
   .stat-value {
@@ -746,11 +742,11 @@
   }
 
   .stat-trend-up {
-    @apply text-emerald-600;
+    @apply text-fd-green;
   }
 
   .stat-trend-down {
-    @apply text-red-600;
+    @apply text-fd-red;
   }
 
   /* ------------------------------------
@@ -758,15 +754,15 @@
      ------------------------------------ */
 
   .page-header {
-    @apply flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6;
+    @apply flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4;
   }
 
   .page-title {
-    @apply text-2xl font-bold text-slate-100 tracking-tight;
+    @apply text-2xl font-bold text-fd-ink tracking-tight;
   }
 
   .page-subtitle {
-    @apply text-slate-400 mt-1;
+    @apply text-fd-mute mt-1;
   }
 
   .page-actions {
@@ -782,7 +778,7 @@
   .skeleton-title,
   .skeleton-avatar {
     @apply animate-pulse;
-    background: linear-gradient(90deg, #10151e 0%, #1a212c 50%, #10151e 100%);
+    background: linear-gradient(90deg, var(--fd-sunken) 0%, var(--fd-raised) 50%, var(--fd-sunken) 100%);
     border-radius: var(--fd-radius);
     background-size: 200% 100%;
     animation: shimmer 1.5s ease-in-out infinite;
@@ -812,7 +808,7 @@
 
   .tooltip {
     @apply absolute z-50 px-3 py-2 text-xs font-medium 
-           bg-slate-900 text-white rounded-xl shadow-lg
+           bg-slate-900 text-white rounded-sm shadow
            pointer-events-none opacity-0 transition-opacity
            group-hover:opacity-100;
   }

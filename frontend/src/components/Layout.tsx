@@ -859,6 +859,7 @@ export default function Layout({ children }: LayoutProps) {
               }}
               className="p-1.5 rounded-[3px] text-fd-mute hover:text-fd-ink hover:bg-white/5 transition-all duration-150"
               title="Sign out"
+              aria-label="Sign out"
             >
               <ArrowRightOnRectangleIcon className="h-[18px] w-[18px]" />
             </button>
@@ -892,7 +893,10 @@ export default function Layout({ children }: LayoutProps) {
             <div className="lg:hidden flex-1 min-w-0 px-3">
               {isShopFloorKiosk ? (
                 <div className="flex items-center justify-center gap-2 min-w-0">
-                  <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-werco-navy-600 to-blue-700 flex items-center justify-center text-white font-semibold text-sm shadow-md flex-shrink-0">
+                  <div
+                    className="h-[30px] w-[30px] rounded-[3px] flex items-center justify-center text-fd-blue font-mono text-xs font-bold flex-shrink-0"
+                    style={{ background: 'var(--fd-sunken)', border: '1px solid var(--fd-line-bright)' }}
+                  >
                     {operatorInitials}
                   </div>
                   <div className="min-w-0">
@@ -915,7 +919,9 @@ export default function Layout({ children }: LayoutProps) {
               {isShopFloorKiosk && (
                 <button
                   onClick={() => setLogoutModalOpen(true)}
-                  className="lg:hidden inline-flex items-center gap-1.5 min-h-11 px-3 rounded-xl text-sm font-semibold text-white bg-red-600 hover:bg-red-500 active:bg-red-700 transition-colors shadow-sm"
+                  className="lg:hidden inline-flex items-center gap-1.5 min-h-11 px-3 rounded-[3px] text-sm font-semibold text-white transition-colors"
+                  // #ce3a30 is --fd-red (#f04438) at 86% over black. White on the token is 3.8:1; this pair is 4.9:1.
+                  style={{ backgroundColor: '#ce3a30' }}
                   aria-label="Sign out"
                 >
                   <ArrowRightOnRectangleIcon className="h-5 w-5" />
@@ -986,7 +992,8 @@ export default function Layout({ children }: LayoutProps) {
                 {/* Keyboard shortcuts help */}
                 <button
                   onClick={keyboardShortcuts.showHelp}
-                  className="hidden md:flex items-center justify-center p-2 rounded-xl text-slate-400 hover:text-slate-200 hover:bg-slate-700 transition-all duration-200"
+                  className="hidden md:flex items-center justify-center h-[34px] px-2 rounded-[3px] text-fd-mute hover:text-fd-body transition-all duration-150"
+                  style={{ background: 'var(--fd-sunken)', border: '1px solid var(--fd-line)' }}
                   title="Keyboard shortcuts (Ctrl+/)"
                   aria-label="Show keyboard shortcuts"
                 >
@@ -1006,7 +1013,10 @@ export default function Layout({ children }: LayoutProps) {
 
                 {/* User avatar (mobile) */}
                 <div className="lg:hidden flex items-center">
-                  <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-werco-navy-600 to-blue-700 flex items-center justify-center text-white font-medium text-sm shadow-md">
+                  <div
+                    className="h-[30px] w-[30px] rounded-[3px] flex items-center justify-center text-fd-blue font-mono text-xs font-bold"
+                    style={{ background: 'var(--fd-sunken)', border: '1px solid var(--fd-line-bright)' }}
+                  >
                     {user?.first_name?.[0]}
                     {user?.last_name?.[0]}
                   </div>
@@ -1021,16 +1031,7 @@ export default function Layout({ children }: LayoutProps) {
 
         {/* Main content - extra bottom padding for mobile nav */}
         <main id="main-content" className="relative flex-1 p-4 sm:p-6 lg:p-8 pb-20 lg:pb-8" role="main" tabIndex={-1}>
-          <div
-            className="pointer-events-none absolute inset-0 opacity-40"
-            aria-hidden="true"
-            style={{
-              backgroundImage:
-                'linear-gradient(rgba(36,48,68,.25) 1px,transparent 1px),linear-gradient(90deg,rgba(36,48,68,.25) 1px,transparent 1px)',
-              backgroundSize: '28px 28px',
-            }}
-          />
-          <div className="relative max-w-7xl mx-auto animate-fade-in">{children}</div>
+          <div className="relative max-w-[90rem] mx-auto">{children}</div>
         </main>
 
         {/* Footer - Hidden on mobile, visible on desktop */}

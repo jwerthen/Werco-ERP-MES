@@ -23,14 +23,14 @@ export function PageHeader({ title, description, actions, metadata, icon, level 
             </span>
           )}
           <Heading
-            className={`${level === 1 ? 'text-2xl' : 'text-xl'} font-bold tracking-tight text-white [overflow-wrap:anywhere]`}
+            className={`${level === 1 ? 'text-2xl' : 'text-xl'} font-bold tracking-tight text-fd-ink [overflow-wrap:anywhere]`}
           >
             {title}
           </Heading>
         </div>
-        {description && <p className="mt-1 text-sm text-slate-400 [overflow-wrap:anywhere]">{description}</p>}
+        {description && <p className="mt-1 text-sm text-fd-mute [overflow-wrap:anywhere]">{description}</p>}
         {metadata && (
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">{metadata}</div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fd-mute">{metadata}</div>
         )}
       </div>
       {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:justify-end">{actions}</div>}

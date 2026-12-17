@@ -15,6 +15,7 @@ import {
   SkeletonTable,
   SkeletonStatCard,
   SkeletonDashboard,
+  SkeletonPage,
   SkeletonForm,
   SkeletonDetail,
   SkeletonListItem,
@@ -155,9 +156,23 @@ describe('Skeleton Components', () => {
   });
 
   describe('SkeletonDashboard', () => {
-    it('renders dashboard skeleton with stats and cards', () => {
+    it('renders eight dashboard tiles and no chart row', () => {
       render(<SkeletonDashboard />);
-      expect(screen.getAllByTestId('skeleton-stat-card')).toHaveLength(4);
+      const dashboard = screen.getByTestId('skeleton-dashboard');
+      expect(dashboard).toHaveClass('space-y-4');
+      expect(screen.getAllByTestId('skeleton-stat-card')).toHaveLength(8);
+      const panels = screen.getAllByTestId('skeleton-panel');
+      expect(panels).toHaveLength(4);
+      panels.forEach((panel) => expect(panel).toHaveClass('animate-pulse'));
+      expect(screen.queryByTestId('skeleton-card')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('SkeletonPage', () => {
+    it('renders a title bar and a table', () => {
+      render(<SkeletonPage />);
+      const page = screen.getByTestId('skeleton-page');
+      expect(within(page).getByRole('table')).toBeInTheDocument();
     });
   });
 

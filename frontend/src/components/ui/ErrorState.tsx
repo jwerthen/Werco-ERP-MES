@@ -37,12 +37,12 @@ export const ErrorState: React.FC<ErrorStateProps> = ({
 }) => {
   return (
     <div
-      className={`flex items-start gap-3 px-4 py-3 border border-[#f04438]/40 bg-[#f04438]/5 rounded-sm ${className}`}
+      className={`flex items-start gap-3 px-4 py-3 border border-fd-red/40 bg-fd-red/5 rounded-sm ${className}`}
       role="alert"
       data-testid="error-state"
     >
       <ExclamationTriangleIcon
-        className="h-5 w-5 text-[#f04438] shrink-0 mt-0.5"
+        className="h-5 w-5 text-fd-red shrink-0 mt-0.5"
         aria-hidden="true"
       />
       <div className="flex-1 min-w-0">
@@ -52,7 +52,7 @@ export const ErrorState: React.FC<ErrorStateProps> = ({
           <button
             type="button"
             onClick={onRetry}
-            className="mt-2 inline-flex items-center px-3 py-1.5 text-xs font-mono font-semibold uppercase tracking-wider text-[#f04438] border border-[#f04438]/50 rounded-sm hover:bg-[#f04438]/10 transition-colors duration-150"
+            className="mt-2 inline-flex items-center px-3 py-1.5 text-xs font-mono font-semibold uppercase tracking-wider text-fd-red border border-fd-red/50 rounded-sm hover:bg-fd-red/10 transition-colors duration-150"
           >
             {retryLabel}
           </button>
