@@ -2268,15 +2268,20 @@ export default function CrewStationKiosk() {
               </div>
 
               {viewItem.laser_nest && (
-                <div className="mt-2 flex min-h-12 items-center gap-2 rounded border border-fd-red bg-fd-sunken px-3">
+                <div className="mt-2 flex min-h-12 min-w-0 items-center gap-2 overflow-hidden rounded border border-fd-red bg-fd-sunken px-3">
                   {/* One strip. The operation line already names the step, so a
                       second CNC card would push the verbs below the fold. The
                       view control stays on this row and still badge-gates the
                       PDF — a preview here would fetch with no operator token.
-                      Sheet size stays shrink-0 so a long name truncates first.
-                      A replaced nest keeps its revision chip on this row. */}
+                      The title and sheet size can ellipsize. View nest cannot
+                      shrink, so a long CNC number or sheet size cannot push it
+                      off the row. A replaced nest keeps its revision chip here. */}
                   <FireIcon className="h-5 w-5 shrink-0 text-fd-red" aria-hidden="true" />
-                  <span className="shrink-0 font-mono text-lg font-bold text-fd-ink">
+                  <span
+                    data-testid="crew-nest-title"
+                    title={viewItem.laser_nest.cnc_number ? `CNC# ${viewItem.laser_nest.cnc_number}` : viewItem.laser_nest.nest_name}
+                    className="min-w-0 truncate font-mono text-lg font-bold text-fd-ink"
+                  >
                     {viewItem.laser_nest.cnc_number ? `CNC# ${viewItem.laser_nest.cnc_number}` : viewItem.laser_nest.nest_name}
                   </span>
                   <NestRevisionChip
@@ -2297,7 +2302,11 @@ export default function CrewStationKiosk() {
                       .join(' · ')}
                   </span>
                   {viewItem.laser_nest.sheet_size ? (
-                    <span data-testid="crew-nest-sheet" className="shrink-0 text-base text-fd-body">
+                    <span
+                      data-testid="crew-nest-sheet"
+                      title={`Sheet ${viewItem.laser_nest.sheet_size}`}
+                      className="min-w-0 max-w-[40%] truncate text-base text-fd-body"
+                    >
                       Sheet {viewItem.laser_nest.sheet_size}
                     </span>
                   ) : null}
