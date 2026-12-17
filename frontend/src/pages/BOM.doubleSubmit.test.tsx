@@ -118,7 +118,7 @@ it('finds an add-item component by description', async () => {
     id: 8,
     part_number: 'PN-DESC-1',
     name: 'Plain washer',
-    description: 'zinc-plated fender',
+    description: 'zinc-plated fender washer, left-hand door assembly, bag of 100',
     part_type: 'purchased',
   };
   const bom = {
@@ -140,7 +140,12 @@ it('finds an add-item component by description', async () => {
   fireEvent.click(addItem);
   const picker = await screen.findByRole('combobox', { name: /component/i });
   const list = typeInComboBox(picker, 'zinc-plated');
-  expect(within(list).getByRole('option', { name: /PN-DESC-1/ })).toBeInTheDocument();
+  const option = within(list).getByRole('option', { name: /PN-DESC-1/ });
+  expect(option.querySelector('.truncate')?.textContent).toMatch(/^PN-DESC-1 — Plain washer/);
+  expect(option.querySelector('.truncate')?.textContent).toContain('bag of 100');
+  // The type stays in the non-shrinking hint. A description there would
+  // truncate the part number instead of the extra text.
+  expect(option.querySelector('.ml-auto')?.textContent).toBe('Purchased COTS');
 });
 
 it('opens the first BOM on a fresh visit without a selection click', async () => {

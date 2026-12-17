@@ -1464,8 +1464,13 @@ export default function BOMPage() {
                           ariaDescribedBy={field['aria-describedby']}
                           options={pickerParts.map(part => ({
                             value: String(part.id),
-                            label: `${part.part_number} — ${part.name}`,
-                            hint: [partTypeLabel(part.part_type), part.description].filter(Boolean).join(' · '),
+                            // Description belongs on the truncating label. ComboBox
+                            // paints `hint` with shrink-0, so a long description
+                            // there crowds out the part number and name.
+                            label: part.description
+                              ? `${part.part_number} — ${part.name} · ${part.description}`
+                              : `${part.part_number} — ${part.name}`,
+                            hint: partTypeLabel(part.part_type),
                           }))}
                           value={newItem.component_part_id ? String(newItem.component_part_id) : ''}
                           onChange={value => handleSelectPart(value ? parseInt(value, 10) : 0)}
