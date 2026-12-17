@@ -5,11 +5,10 @@ import { XMarkIcon } from '@heroicons/react/24/outline';
 /**
  * Kiosk overlay primitive (Foundry chrome — 1c/1d/1f/1g).
  *
- * Deliberately LOCAL rather than the shared `components/ui/Modal`: the shared
- * primitive hard-codes `rounded-xl` panels, a `bg-black/50` scrim and generic
- * padding — the kiosk overlays need the exact handoff chrome (4px radius,
- * emphasis border, `rgba(4,6,10,.72)` scrim, `0 24px 80px` shadow, optional
- * 2px accent top edge) with fixed pixel widths. The a11y behaviors mirror the
+ * Deliberately LOCAL rather than the shared `components/ui/Modal`. The overlay
+ * draws the kiosk scrim (`rgba(4,6,10,.72)`) and an optional 2px accent top
+ * edge, on a 4px panel with an emphasis border, a `0 24px 80px` shadow, and
+ * fixed pixel widths. The a11y behaviors mirror the
  * shared Modal: focus moves into the panel on open, Tab/Shift+Tab wrap inside
  * it, Escape closes, a tap on the scrim closes (cancel semantics), and focus
  * restores to the trigger on close. Kiosk overlays never nest, so no stack

@@ -323,7 +323,7 @@ export default function VisitorSignIn() {
             type="button"
             onClick={() => void submitPin()}
             disabled={pinSubmitting || pin.length < PIN_MIN}
-            className="mt-4 flex min-h-20 w-full items-center justify-center gap-3 rounded border border-werco-navy-600 bg-werco-navy-600 text-2xl font-bold uppercase tracking-wider text-white transition-colors hover:bg-werco-navy-700 disabled:cursor-not-allowed disabled:opacity-40"
+            className="mt-4 flex min-h-20 w-full items-center justify-center gap-3 rounded border border-fd-blue bg-fd-blue text-2xl font-bold uppercase tracking-wider text-[var(--color-primary-content)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {pinSubmitting ? 'Unlocking…' : 'Unlock'}
           </button>
@@ -530,7 +530,7 @@ export default function VisitorSignIn() {
             <button
               type="button"
               onClick={resetToWelcome}
-              className="mt-8 min-h-20 w-full rounded border border-werco-navy-600 bg-werco-navy-600 text-2xl font-bold uppercase tracking-wide text-white transition-colors hover:bg-werco-navy-700"
+              className="mt-8 min-h-20 w-full rounded border border-fd-blue bg-fd-blue text-2xl font-bold uppercase tracking-wide text-[var(--color-primary-content)] transition-colors hover:brightness-110"
             >
               Done
             </button>
