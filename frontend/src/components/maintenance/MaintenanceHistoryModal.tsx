@@ -45,12 +45,12 @@ export function MaintenanceHistoryModal({ target, onClose }: Props) {
     <Modal open={!!target} onClose={onClose} size="2xl" ariaLabelledBy={titleId}>
       {target && (
         <div className="space-y-3">
-          <div className="flex items-start justify-between gap-3 border-b border-slate-700 pb-3">
+          <div className="flex items-start justify-between gap-3 border-b border-fd-line pb-3">
             <div className="min-w-0">
-              <h2 id={titleId} className="text-lg font-semibold text-white">
+              <h2 id={titleId} className="text-lg font-semibold text-fd-ink">
                 Maintenance history: {target.label}
               </h2>
-              <p className="text-xs uppercase tracking-wide text-slate-400">
+              <p className="text-xs uppercase tracking-wide text-fd-mute">
                 {target.kind === 'asset' ? 'Equipment asset' : 'Work center'}
               </p>
             </div>
@@ -58,7 +58,7 @@ export function MaintenanceHistoryModal({ target, onClose }: Props) {
               type="button"
               onClick={onClose}
               aria-label="Close dialog"
-              className="text-slate-400 hover:text-white"
+              className="text-fd-mute hover:text-fd-ink"
             >
               <XMarkIcon className="h-5 w-5" aria-hidden="true" />
             </button>

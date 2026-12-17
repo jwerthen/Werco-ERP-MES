@@ -12,6 +12,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { Modal } from '../components/ui/Modal';
 import { FormField } from '../components/ui/FormField';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   EmptyState,
   ErrorState,
@@ -20,6 +21,8 @@ import {
   DataTableColumn,
   StatusBadge,
   MobileDataCard,
+  Button,
+  Tabs,
 } from '../components/ui';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { formatCentralDate, getCentralTodayISODate } from '../utils/centralTime';
@@ -602,91 +605,75 @@ export default function OperatorCertifications() {
     { key: 'skill_matrix', label: 'Skill Matrix' },
   ];
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Operator Certifications & Training</h1>
-          <p className="text-sm text-slate-400 mt-1">Manage certifications, training records, and skill assessments</p>
-        </div>
-        <div className="flex gap-2">
-          {activeTab === 'certifications' && (
-            <button
-              onClick={openCertModal}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-            >
-              <PlusIcon className="h-4 w-4" /> New Certification
-            </button>
-          )}
-          {activeTab === 'training' && (
-            <button
-              onClick={openTrainingModal}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-            >
-              <PlusIcon className="h-4 w-4" /> New Training Record
-            </button>
-          )}
-        </div>
-      </div>
+  const expiringAlarm = (dashboard?.expiring_soon ?? 0) > 0;
+  const expiredAlarm = (dashboard?.expired ?? 0) > 0;
 
-      {/* Dashboard Cards */}
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Operator Certifications & Training"
+        description="Manage certifications, training records, and skill assessments"
+        actions={
+          activeTab === 'certifications' ? (
+            <Button onClick={openCertModal} className="inline-flex items-center">
+              <PlusIcon className="h-4 w-4 mr-1" /> New Certification
+            </Button>
+          ) : activeTab === 'training' ? (
+            <Button onClick={openTrainingModal} className="inline-flex items-center">
+              <PlusIcon className="h-4 w-4 mr-1" /> New Training Record
+            </Button>
+          ) : undefined
+        }
+      />
+
+      {/* Expiring and expired are exceptions. Certified operators and scheduled training are totals. */}
       {dashboard && (
         <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <MiniStat
             icon={CheckCircleIcon}
-            iconBg="bg-fd-green/15"
-            iconColor="text-fd-green"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Certified Operators"
             value={dashboard.total_certified}
           />
           <MiniStat
             icon={ClockIcon}
-            iconBg={dashboard.expiring_soon > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
-            iconColor={dashboard.expiring_soon > 0 ? 'text-fd-amber' : 'text-fd-green'}
+            iconBg={expiringAlarm ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+            iconColor={expiringAlarm ? 'text-fd-amber' : 'text-fd-green'}
             label="Expiring Soon"
             value={dashboard.expiring_soon}
-            valueColor={dashboard.expiring_soon > 0 ? 'text-fd-amber' : undefined}
+            valueColor={expiringAlarm ? 'text-fd-amber' : 'text-fd-green'}
           />
           <MiniStat
             icon={ExclamationTriangleIcon}
-            iconBg={dashboard.expired > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
-            iconColor={dashboard.expired > 0 ? 'text-fd-red' : 'text-fd-green'}
+            iconBg={expiredAlarm ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+            iconColor={expiredAlarm ? 'text-fd-red' : 'text-fd-green'}
             label="Expired"
             value={dashboard.expired}
-            valueColor={dashboard.expired > 0 ? 'text-fd-red' : undefined}
+            valueColor={expiredAlarm ? 'text-fd-red' : 'text-fd-green'}
           />
           <MiniStat
             icon={CalendarDaysIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Training Scheduled"
             value={dashboard.training_scheduled}
           />
         </MiniStatStrip>
       )}
 
-      {/* Tabs */}
-      <div className="border-b border-slate-700">
-        <nav className="-mb-px flex gap-6">
-          {tabs.map(tab => (
-            <button
-              key={tab.key}
-              onClick={() => {
-                setActiveTab(tab.key);
-                setSearchTerm('');
-              }}
-              className={`whitespace-nowrap border-b-2 pb-3 text-sm font-medium transition-colors ${
-                activeTab === tab.key
-                  ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-slate-400 hover:border-slate-600 hover:text-slate-300'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </nav>
-      </div>
+      <Tabs
+        tabs={tabs.map(tab => ({
+          id: tab.key,
+          label: tab.label,
+          panelId: `cert-panel-${tab.key}`,
+        }))}
+        activeTab={activeTab}
+        onChange={tabId => {
+          setActiveTab(tabId as TabKey);
+          setSearchTerm('');
+        }}
+      />
 
       {/* Search & Filters */}
       {activeTab !== 'skill_matrix' && (
@@ -729,6 +716,7 @@ export default function OperatorCertifications() {
 
       {/* Certifications Tab */}
       {activeTab === 'certifications' && (
+        <div role="tabpanel" id="cert-panel-certifications" aria-labelledby="cert-panel-certifications-tab">
         <DataTable
           columns={certColumns}
           data={filteredCerts}
@@ -755,10 +743,12 @@ export default function OperatorCertifications() {
                 }
           }
         />
+        </div>
       )}
 
       {/* Training Records Tab */}
       {activeTab === 'training' && (
+        <div role="tabpanel" id="cert-panel-training" aria-labelledby="cert-panel-training-tab">
         <DataTable
           columns={trainingColumns}
           data={filteredTraining}
@@ -784,11 +774,17 @@ export default function OperatorCertifications() {
                 }
           }
         />
+        </div>
       )}
 
       {/* Skill Matrix Tab */}
       {activeTab === 'skill_matrix' && (
-        <div className="space-y-4">
+        <div
+          className="space-y-4"
+          role="tabpanel"
+          id="cert-panel-skill_matrix"
+          aria-labelledby="cert-panel-skill_matrix-tab"
+        >
           {/* Legend */}
           <div className="flex items-center gap-4 text-xs text-slate-400">
             <span className="flex items-center gap-1">
@@ -811,7 +807,7 @@ export default function OperatorCertifications() {
               description="Skill assessments by operator and work center will appear here."
             />
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-700 bg-fd-panel shadow-sm">
+            <div className="overflow-x-auto rounded-lg border border-fd-line bg-fd-panel">
               <table className="min-w-full divide-y divide-slate-700 text-sm">
                 <thead className="bg-slate-800">
                   <tr>
@@ -862,7 +858,7 @@ export default function OperatorCertifications() {
       {/* ── Create Certification Modal ────────────────────────────── */}
       <Modal open={showCertModal} onClose={() => setShowCertModal(false)} size="lg" closeOnBackdrop={false}>
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold text-white">New Certification</h2>
+          <h2 className="text-lg font-semibold text-fd-ink">New Certification</h2>
           <button onClick={() => setShowCertModal(false)} className="text-slate-400 hover:text-slate-400">
             <XMarkIcon className="h-5 w-5" />
           </button>
@@ -1018,7 +1014,7 @@ export default function OperatorCertifications() {
       {/* ── Create Training Record Modal ──────────────────────────── */}
       <Modal open={showTrainingModal} onClose={() => setShowTrainingModal(false)} size="lg" closeOnBackdrop={false}>
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold text-white">New Training Record</h2>
+          <h2 className="text-lg font-semibold text-fd-ink">New Training Record</h2>
           <button onClick={() => setShowTrainingModal(false)} className="text-slate-400 hover:text-slate-400">
             <XMarkIcon className="h-5 w-5" />
           </button>

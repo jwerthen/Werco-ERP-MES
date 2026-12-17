@@ -108,10 +108,10 @@ export function MaintenanceWorkOrderDetailModal({
     >
       {workOrder && (
         <div className="space-y-4">
-          <div className="flex items-start justify-between gap-3 border-b border-slate-700 pb-3">
+          <div className="flex items-start justify-between gap-3 border-b border-fd-line pb-3">
             <div className="min-w-0">
-              <h2 id={titleId} className="text-lg font-semibold text-white">
-                <span className="font-mono text-werco-navy-300">{workOrder.wo_number}</span> · {workOrder.title}
+              <h2 id={titleId} className="text-lg font-semibold text-fd-ink">
+                <span className="font-mono tabular-nums">{workOrder.wo_number}</span> · {workOrder.title}
               </h2>
               <div className="mt-1">
                 <StatusBadge status={workOrder.status} />
@@ -122,7 +122,7 @@ export function MaintenanceWorkOrderDetailModal({
               onClick={close}
               disabled={formSaving}
               aria-label="Close dialog"
-              className="text-slate-400 hover:text-white disabled:opacity-50"
+              className="text-fd-mute hover:text-fd-ink disabled:opacity-50"
             >
               <XMarkIcon className="h-5 w-5" aria-hidden="true" />
             </button>
@@ -179,7 +179,7 @@ export function MaintenanceWorkOrderDetailModal({
             ))}
           </dl>
 
-          <section aria-labelledby={`${titleId}-log`} className="space-y-3 border-t border-slate-700 pt-3">
+          <section aria-labelledby={`${titleId}-log`} className="space-y-3 border-t border-fd-line pt-3">
             <h3 id={`${titleId}-log`} className="text-sm font-semibold text-slate-200">
               Log
             </h3>

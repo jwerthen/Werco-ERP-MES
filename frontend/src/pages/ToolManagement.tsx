@@ -11,6 +11,7 @@ import {
   WrenchScrewdriverIcon,
 } from '@heroicons/react/24/outline';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { formatCentralDate, formatCentralDateTime } from '../utils/centralTime';
 import {
@@ -22,6 +23,7 @@ import {
   MobileDataCard,
   Button,
   FormField,
+  Tabs,
 } from '../components/ui';
 import OwnershipFields from '../components/ownership/OwnershipFields';
 import OwnershipChip from '../components/ownership/OwnershipChip';
@@ -406,23 +408,20 @@ export default function ToolManagement() {
 
   if (loading) {
     return (
-      <div className="p-6">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 bg-gray-200 rounded w-1/4" />
-          <div className="grid grid-cols-4 gap-4">
-            {[...Array(4)].map((_, i) => (
-              <div key={i} className="h-24 bg-gray-200 rounded" />
-            ))}
-          </div>
-          <div className="h-64 bg-gray-200 rounded" />
-        </div>
+      <div className="space-y-4">
+        <PageHeader title="Tool & Fixture Management" />
+        <p className="sr-only" role="status">
+          Loading tools
+        </p>
+        <div className="h-64 animate-pulse rounded-sm border border-fd-line bg-fd-panel" />
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="p-6">
+      <div className="space-y-4">
+        <PageHeader title="Tool & Fixture Management" />
         <ErrorState message={error} onRetry={loadData} />
       </div>
     );
@@ -435,37 +434,37 @@ export default function ToolManagement() {
     { key: 'inspection', label: 'Inspection Due', count: dashboard?.inspection_due },
   ];
 
+  const toolsPanelId = `tools-panel-${activeTab}`;
+
   return (
-    <div className="p-6 space-y-6">
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Tool & Fixture Management</h1>
-        <Button variant={!loading && !tabError && filteredTools.length === 0 ? 'secondary' : 'primary'} onClick={() => setShowCreateModal(true)} className="inline-flex items-center">
-          <PlusIcon className="w-5 h-5 mr-2" />
-          New Tool
-        </Button>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Tool & Fixture Management"
+        actions={
+          <Button
+            variant={!loading && !tabError && filteredTools.length === 0 ? 'secondary' : 'primary'}
+            onClick={() => setShowCreateModal(true)}
+            className="inline-flex items-center"
+          >
+            <PlusIcon className="w-5 h-5 mr-2" />
+            New Tool
+          </Button>
+        }
+      />
 
-      {/* Tabs (counts carry the KPI summary — see badges) */}
-      <div className="border-b border-fd-line">
-        <nav className="flex -mb-px space-x-6">
-          {tabs.map(tab => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              className={`py-3 px-1 border-b-2 text-sm font-medium ${activeTab === tab.key ? 'border-fd-blue text-fd-blue' : 'border-transparent text-slate-400 hover:text-slate-300'}`}
-            >
-              {tab.label}
-              {tab.count !== undefined && (
-                <span className="ml-1.5 text-xs tabular-nums bg-fd-panel border border-fd-line text-slate-300 rounded-sm px-1.5 py-0.5">
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
-      </div>
+      {/* Counts stay on the tab badges. The shared badge skin stays neutral. */}
+      <Tabs
+        tabs={tabs.map(tab => ({
+          id: tab.key,
+          label: tab.label,
+          badge: tab.count,
+          panelId: `tools-panel-${tab.key}`,
+        }))}
+        activeTab={activeTab}
+        onChange={tabId => setActiveTab(tabId as Tab)}
+      />
 
+      <div role="tabpanel" id={toolsPanelId} aria-labelledby={`${toolsPanelId}-tab`} className="space-y-4">
       {/* Filters */}
       <div className="flex gap-3 flex-wrap">
         <div className="relative flex-1 min-w-[200px]">
@@ -552,6 +551,7 @@ export default function ToolManagement() {
         }}
         mobileCards={renderToolCard}
       />
+      </div>
 
       {/* Tool Detail Modal */}
       <Modal open={showDetailModal && !!detailTool} onClose={() => setShowDetailModal(false)} size="lg" padded={false}>
@@ -567,15 +567,19 @@ export default function ToolManagement() {
         )}
         {detailTool && (
           <>
-            <div className="flex justify-between items-center p-4 border-b">
+            <div className="flex justify-between items-center border-b border-fd-line p-4">
               <div className="flex items-center gap-3">
-                <h3 className="text-lg font-semibold">
+                <h3 className="text-lg font-semibold text-fd-ink">
                   {detailTool.tool_number} — {detailTool.name}
                 </h3>
                 <StatusBadge status={detailTool.status} />
                 <OwnershipChip record={detailTool} />
               </div>
-              <button onClick={() => setShowDetailModal(false)} aria-label="Close">
+              <button
+                onClick={() => setShowDetailModal(false)}
+                aria-label="Close"
+                className="text-fd-mute hover:text-fd-ink"
+              >
                 <XMarkIcon className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
@@ -704,9 +708,9 @@ export default function ToolManagement() {
             Saving…
           </p>
         )}
-        <div className="flex justify-between items-center p-4 border-b">
-          <h3 className="text-lg font-semibold">New Tool</h3>
-          <button onClick={() => setShowCreateModal(false)} aria-label="Close">
+        <div className="flex justify-between items-center border-b border-fd-line p-4">
+          <h3 className="text-lg font-semibold text-fd-ink">New Tool</h3>
+          <button onClick={() => setShowCreateModal(false)} aria-label="Close" className="text-fd-mute hover:text-fd-ink">
             <XMarkIcon className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
@@ -864,9 +868,13 @@ export default function ToolManagement() {
         )}
         {selectedTool && (
           <>
-            <div className="flex justify-between items-center p-4 border-b">
-              <h3 className="text-lg font-semibold">Checkout: {selectedTool.tool_number}</h3>
-              <button onClick={() => setShowCheckoutModal(false)} aria-label="Close">
+            <div className="flex justify-between items-center border-b border-fd-line p-4">
+              <h3 className="text-lg font-semibold text-fd-ink">Checkout: {selectedTool.tool_number}</h3>
+              <button
+                onClick={() => setShowCheckoutModal(false)}
+                aria-label="Close"
+                className="text-fd-mute hover:text-fd-ink"
+              >
                 <XMarkIcon className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
@@ -936,9 +944,13 @@ export default function ToolManagement() {
         )}
         {selectedTool && (
           <>
-            <div className="flex justify-between items-center p-4 border-b">
-              <h3 className="text-lg font-semibold">Check In: {selectedTool.tool_number}</h3>
-              <button onClick={() => setShowCheckinModal(false)} aria-label="Close">
+            <div className="flex justify-between items-center border-b border-fd-line p-4">
+              <h3 className="text-lg font-semibold text-fd-ink">Check In: {selectedTool.tool_number}</h3>
+              <button
+                onClick={() => setShowCheckinModal(false)}
+                aria-label="Close"
+                className="text-fd-mute hover:text-fd-ink"
+              >
                 <XMarkIcon className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>

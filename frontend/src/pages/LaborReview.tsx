@@ -37,6 +37,7 @@ import {
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import api from '../services/api';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   Button,
   ConfirmDialog,
@@ -1055,15 +1056,15 @@ export default function LaborReview() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Labor Review</h1>
-          <p className="text-sm text-slate-400">
+      <PageHeader
+        title="Labor Review"
+        description={
+          <>
             Time entries by production day. Approve closed entries, and close a clock someone forgot.
-            {activeTab === 'review' && rangeText && <span className="ml-1 text-slate-300">Showing {rangeText}.</span>}
-          </p>
-        </div>
-      </div>
+            {activeTab === 'review' && rangeText && <span className="ml-1 text-fd-body">Showing {rangeText}.</span>}
+          </>
+        }
+      />
 
       <Tabs
         tabs={reviewTabs}

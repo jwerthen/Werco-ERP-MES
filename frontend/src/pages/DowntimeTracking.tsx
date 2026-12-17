@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import { formatCentralDate } from '../utils/centralTime';
 import {
   PlusIcon,
@@ -424,9 +425,9 @@ export default function DowntimeTracking() {
   };
 
   const wcStatusColor = (st: string) => {
-    if (st === 'down') return 'bg-red-500/100';
-    if (st === 'idle') return 'bg-slate-500';
-    return 'bg-green-500/100';
+    if (st === 'down') return 'bg-fd-red';
+    if (st === 'idle') return 'bg-fd-mute';
+    return 'bg-fd-green';
   };
 
   const wcStatusLabel = (st: string) => {
@@ -437,19 +438,24 @@ export default function DowntimeTracking() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="loading loading-spinner loading-lg text-primary"></div>
+      <div className="space-y-4">
+        <PageHeader title="Downtime Tracking" description="Monitor and manage machine downtime events" />
+        <p className="sr-only" role="status">
+          Loading downtime
+        </p>
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="h-16 animate-pulse rounded-sm border border-fd-line bg-fd-panel" />
+          ))}
+        </div>
       </div>
     );
   }
 
   if (loadError) {
     return (
-      <div className="p-4 space-y-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Downtime Tracking</h1>
-          <p className="text-sm text-slate-400 mt-1">Monitor and manage machine downtime events</p>
-        </div>
+      <div className="space-y-4">
+        <PageHeader title="Downtime Tracking" description="Monitor and manage machine downtime events" />
         <ErrorState message="Could not load downtime data." onRetry={loadData} />
       </div>
     );
@@ -461,70 +467,72 @@ export default function DowntimeTracking() {
 
   const paretoData = summary?.top_reasons?.slice(0, 10) || [];
 
-  return (
-    <div className="p-4 space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Downtime Tracking</h1>
-          <p className="text-sm text-slate-400 mt-1">Monitor and manage machine downtime events</p>
-        </div>
-        <div className="flex gap-2">
-          <button onClick={() => loadData()} className="btn btn-ghost btn-sm" title="Refresh">
-            <ArrowPathIcon className="h-5 w-5" />
-          </button>
-          <button
-            onClick={() => {
-              setNewForm({
-                work_center_id: 0,
-                category: 'other',
-                planned_type: 'unplanned',
-                reason_code: '',
-                description: '',
-              });
-              setShowNewModal(true);
-            }}
-            className="btn btn-primary btn-sm"
-          >
-            <PlusIcon className="h-5 w-5 mr-1" />
-            Log Downtime
-          </button>
-        </div>
-      </div>
+  const downtimeAlarm = (summary?.total_downtime_hours ?? 0) > 0;
+  const unplannedAlarm = (summary?.unplanned_hours ?? 0) > 0;
 
-      {/* Summary Stats — compact KPI strip */}
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Downtime Tracking"
+        description="Monitor and manage machine downtime events"
+        actions={
+          <>
+            <button onClick={() => loadData()} className="btn btn-ghost btn-sm" title="Refresh" aria-label="Refresh">
+              <ArrowPathIcon className="h-5 w-5" />
+            </button>
+            <button
+              onClick={() => {
+                setNewForm({
+                  work_center_id: 0,
+                  category: 'other',
+                  planned_type: 'unplanned',
+                  reason_code: '',
+                  description: '',
+                });
+                setShowNewModal(true);
+              }}
+              className="btn btn-primary btn-sm"
+            >
+              <PlusIcon className="h-5 w-5 mr-1" />
+              Log Downtime
+            </button>
+          </>
+        }
+      />
+
+      {/* Total and unplanned hours are exceptions. Planned and the top reason are totals. */}
       {summary && (
         <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <MiniStat
             icon={ClockIcon}
-            iconBg="bg-red-500/20"
-            iconColor="text-red-600"
+            iconBg={downtimeAlarm ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+            iconColor={downtimeAlarm ? 'text-fd-red' : 'text-fd-green'}
             label="Total Downtime"
             value={`${summary.total_downtime_hours}h`}
+            valueColor={downtimeAlarm ? 'text-fd-red' : 'text-fd-green'}
             subtitle={`${summary.event_count} events`}
           />
           <MiniStat
             icon={CalendarDaysIcon}
-            iconBg="bg-blue-500/20"
-            iconColor="text-blue-600"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Planned"
             value={`${summary.planned_hours}h`}
-            valueColor="text-blue-400"
             subtitle={`${summary.planned_percentage}%`}
           />
           <MiniStat
             icon={WrenchIcon}
-            iconBg="bg-amber-500/20"
-            iconColor="text-amber-600"
+            iconBg={unplannedAlarm ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+            iconColor={unplannedAlarm ? 'text-fd-amber' : 'text-fd-green'}
             label="Unplanned"
             value={`${summary.unplanned_hours}h`}
-            valueColor="text-orange-400"
+            valueColor={unplannedAlarm ? 'text-fd-amber' : 'text-fd-green'}
             subtitle={`${summary.unplanned_percentage}%`}
           />
           <MiniStat
             icon={ChartBarIcon}
-            iconBg="bg-purple-500/20"
-            iconColor="text-purple-400"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Top Reason"
             value={summary.top_reasons?.[0]?.reason || 'None yet'}
             subtitle={summary.top_reasons?.[0]?.hours ? `${summary.top_reasons[0].hours}h` : undefined}
@@ -540,7 +548,13 @@ export default function DowntimeTracking() {
           title="Work Center Status"
           subtitle="Live machine state"
           footer={`${workCenters.length} work center${workCenters.length === 1 ? '' : 's'}`}
-          headerExtra={<span className="text-xs tabular-nums text-fd-red font-bold">{activeWcIds.size} down</span>}
+          headerExtra={
+            <span
+              className={`text-xs font-bold tabular-nums ${activeWcIds.size > 0 ? 'text-fd-red' : 'text-fd-green'}`}
+            >
+              {activeWcIds.size} down
+            </span>
+          }
         >
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {workCenters.map(wc => {
@@ -550,10 +564,10 @@ export default function DowntimeTracking() {
                   key={wc.id}
                   className={`rounded-sm p-2 text-center border min-w-0 ${
                     st === 'down'
-                      ? 'border-fd-red/40 bg-red-500/10'
+                      ? 'border-fd-red/40 bg-fd-red/10'
                       : st === 'idle'
-                        ? 'border-fd-line bg-slate-800/40'
-                        : 'border-fd-green/40 bg-green-500/10'
+                        ? 'border-fd-line bg-fd-panel'
+                        : 'border-fd-green/40 bg-fd-green/10'
                   }`}
                 >
                   <div className="flex items-center justify-center gap-1 mb-0.5">
@@ -562,7 +576,7 @@ export default function DowntimeTracking() {
                       {wcStatusLabel(st)}
                     </span>
                   </div>
-                  <div className="critical-text font-bold text-sm text-white tabular-nums">{wc.code}</div>
+                  <div className="critical-text font-bold text-sm tabular-nums text-fd-ink">{wc.code}</div>
                   <div className="text-[10px] text-slate-400 truncate">{wc.name}</div>
                 </div>
               );
@@ -577,7 +591,7 @@ export default function DowntimeTracking() {
           subtitle="Open events, live elapsed"
           footer={`${activeEvents.length} active`}
           headerExtra={
-            activeEvents.length > 0 ? <ExclamationTriangleIcon className="h-4 w-4 text-red-500" /> : undefined
+            activeEvents.length > 0 ? <ExclamationTriangleIcon className="h-4 w-4 text-fd-red" /> : undefined
           }
         >
           {activeEvents.length === 0 ? (
@@ -600,7 +614,7 @@ export default function DowntimeTracking() {
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="critical-text font-bold text-sm text-white tabular-nums">
+                        <span className="critical-text font-bold text-sm tabular-nums text-fd-ink">
                           {evt.work_center?.code || `WC-${evt.work_center_id}`}
                         </span>
                         <span
@@ -621,7 +635,7 @@ export default function DowntimeTracking() {
                     </div>
                     <span className="flex items-center gap-1 flex-shrink-0 tabular-nums">
                       <ClockIcon className="h-3.5 w-3.5 text-slate-500" />
-                      <span className="text-sm font-mono font-bold text-white">{formatDuration(elapsed)}</span>
+                      <span className="font-mono text-sm font-bold tabular-nums text-fd-ink">{formatDuration(elapsed)}</span>
                     </span>
                     <button
                       onClick={() => openResolveModal(evt)}

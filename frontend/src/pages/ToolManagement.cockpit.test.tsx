@@ -62,7 +62,7 @@ describe('ToolManagement cockpit: KPI counts live in tab badges', () => {
     renderPage();
 
     // Wait for the initial data load to resolve (dashboard drives the badges).
-    const allToolsTab = await screen.findByRole('button', { name: /All Tools/ });
+    const allToolsTab = await screen.findByRole('tab', { name: /All Tools/ });
 
     const cases: { name: RegExp; count: string }[] = [
       { name: /All Tools/, count: String(dashboard.total_tools) },
@@ -72,7 +72,7 @@ describe('ToolManagement cockpit: KPI counts live in tab badges', () => {
     ];
 
     for (const c of cases) {
-      const tab = screen.getByRole('button', { name: c.name });
+      const tab = screen.getByRole('tab', { name: c.name });
       expect(tab).toBeInTheDocument();
       // The count badge is rendered inside the tab button.
       expect(within(tab).getByText(c.count)).toBeInTheDocument();
@@ -96,6 +96,6 @@ test('distinguishes a first tool from a search miss and an empty attention tab',
   expect(screen.getAllByText('No tools found')[0]).toBeInTheDocument();
   expect(screen.getAllByText('No tools match the current filters.')[0]).toBeInTheDocument();
   fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: '' } });
-  fireEvent.click(screen.getByRole('button', { name: /Checked Out/ }));
+  fireEvent.click(screen.getByRole('tab', { name: /Checked Out/ }));
   expect((await screen.findAllByText('No tools in this view'))[0]).toBeInTheDocument();
 });
