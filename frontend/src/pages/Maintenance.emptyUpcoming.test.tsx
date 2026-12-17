@@ -50,7 +50,7 @@ it.each([
     </MemoryRouter>
   );
   await screen.findAllByText('No schedules configured');
-  fireEvent.click(screen.getByRole('button', { name: /^dashboard$/i }));
+  fireEvent.click(screen.getByRole('tab', { name: /^dashboard$/i }));
   const empty = (await screen.findByText('No upcoming maintenance')).closest(
     '[data-testid="empty-state"]'
   ) as HTMLElement;
@@ -65,7 +65,7 @@ it('defaults to Schedules once and preserves a later Dashboard choice after savi
     </MemoryRouter>
   );
   await screen.findAllByText('No schedules configured');
-  fireEvent.click(screen.getByRole('button', { name: /^dashboard$/i }));
+  fireEvent.click(screen.getByRole('tab', { name: /^dashboard$/i }));
   const empty = screen.getByText('No upcoming maintenance').closest('[data-testid="empty-state"]') as HTMLElement;
   fireEvent.click(within(empty).getByRole('button', { name: 'New Schedule' }));
   const dialog = await screen.findByRole('dialog');
@@ -111,12 +111,12 @@ describe('Maintenance — the tab follows the URL', () => {
         <Maintenance />
       </MemoryRouter>
     );
-  const sections = () => within(screen.getByRole('navigation', { name: 'Maintenance sections' }));
+  const sections = () => within(screen.getByRole('tablist', { name: 'Tabs' }));
   const currentTab = () =>
     sections()
-      .getAllByRole('button')
-      .filter(button => button.getAttribute('aria-current') === 'page')
-      .map(button => button.textContent);
+      .getAllByRole('tab')
+      .filter(tab => tab.getAttribute('aria-selected') === 'true')
+      .map(tab => tab.textContent);
 
   it('switches tab when a link changes only ?tab= on the open page', async () => {
     renderAt('/maintenance?tab=dashboard');
@@ -138,19 +138,19 @@ describe('Maintenance — the tab follows the URL', () => {
   it('keeps a clicked tab, never flicking back to the one the URL held before', async () => {
     renderAt('/maintenance?tab=dashboard');
     expect(await screen.findByText('No upcoming maintenance')).toBeInTheDocument();
-    const dashboardTab = sections().getByRole('button', { name: 'Dashboard' });
+    const dashboardTab = sections().getByRole('tab', { name: 'Dashboard' });
 
-    // Every value the Dashboard tab's aria-current takes from the click on.
+    // Every value the Dashboard tab's aria-selected takes from the click on.
     const seen: Array<string | null> = [];
-    const observer = new MutationObserver(() => seen.push(dashboardTab.getAttribute('aria-current')));
-    observer.observe(dashboardTab, { attributes: true, attributeFilter: ['aria-current'] });
+    const observer = new MutationObserver(() => seen.push(dashboardTab.getAttribute('aria-selected')));
+    observer.observe(dashboardTab, { attributes: true, attributeFilter: ['aria-selected'] });
     try {
-      fireEvent.click(sections().getByRole('button', { name: 'Work Orders' }));
+      fireEvent.click(sections().getByRole('tab', { name: 'Work Orders' }));
       await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/maintenance?tab=work_orders'));
       expect((await screen.findAllByText('No work orders found')).length).toBeGreaterThan(0);
       // Let any pending effect run, then check nothing pulled the page back.
       await waitFor(() => expect(currentTab()).toEqual(['Work Orders']));
-      expect(seen).not.toContain('page');
+      expect(seen).not.toContain('true');
       expect(screen.queryByText('No upcoming maintenance')).not.toBeInTheDocument();
     } finally {
       observer.disconnect();

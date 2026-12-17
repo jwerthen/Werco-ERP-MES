@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   EmptyState,
   ErrorState,
@@ -15,6 +16,7 @@ import {
   FormField,
   LoadingButton,
   ConfirmDialog,
+  Tabs,
 } from '../components/ui';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -1101,15 +1103,15 @@ export default function Maintenance() {
 
   if (loading && !dashboard) {
     return (
-      <div className="p-6">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 bg-gray-200 rounded w-1/4" />
-          <div className="grid grid-cols-4 gap-4">
-            {[...Array(4)].map((_, i) => (
-              <div key={i} className="h-24 bg-gray-200 rounded" />
-            ))}
-          </div>
-          <div className="h-64 bg-gray-200 rounded" />
+      <div className="space-y-4">
+        <PageHeader title="Preventive Maintenance" />
+        <p className="sr-only" role="status">
+          Loading maintenance
+        </p>
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="h-16 animate-pulse rounded-sm border border-fd-line bg-fd-panel" />
+          ))}
         </div>
       </div>
     );
@@ -1117,7 +1119,8 @@ export default function Maintenance() {
 
   if (error) {
     return (
-      <div className="p-6">
+      <div className="space-y-4">
+        <PageHeader title="Preventive Maintenance" />
         <ErrorState message={error} onRetry={loadData} />
       </div>
     );
@@ -1154,87 +1157,88 @@ export default function Maintenance() {
     </p>
   ) : null;
 
-  return (
-    <div className="p-6 space-y-6">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Preventive Maintenance</h1>
-        {canPlan && (
-          <div className="flex gap-2">
-            <Button variant="secondary" onClick={openScheduleModal} className="inline-flex items-center">
-              <CalendarDaysIcon className="w-4 h-4 mr-1" />
-              New Schedule
-            </Button>
-            <Button onClick={openWOModal} className="inline-flex items-center">
-              <PlusIcon className="w-5 h-5 mr-2" />
-              New Work Order
-            </Button>
-          </div>
-        )}
-      </div>
+  const dueWeekAlarm = dueWeekTotal > 0;
+  const overdueAlarm = overdueTotal > 0;
 
-      {/* KPI strip — compact instrument-panel tiles (keys of GET /maintenance/dashboard) */}
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Preventive Maintenance"
+        actions={
+          canPlan ? (
+            <>
+              <Button variant="secondary" onClick={openScheduleModal} className="inline-flex items-center">
+                <CalendarDaysIcon className="w-4 h-4 mr-1" />
+                New Schedule
+              </Button>
+              <Button onClick={openWOModal} className="inline-flex items-center">
+                <PlusIcon className="w-5 h-5 mr-2" />
+                New Work Order
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
+
+      {/* Due this week and overdue are exceptions. In progress and completed are totals. */}
       <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <MiniStat
           icon={CalendarDaysIcon}
-          iconBg="bg-blue-500/20"
-          iconColor="text-blue-400"
+          iconBg={dueWeekAlarm ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={dueWeekAlarm ? 'text-fd-amber' : 'text-fd-green'}
           label="Due This Week"
           value={dueWeekTotal}
+          valueColor={dueWeekAlarm ? 'text-fd-amber' : 'text-fd-green'}
           subtitle={pmSplit(dueWeekWOs, dashboard?.schedules_due_this_week)}
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg={overdueTotal ? 'bg-red-500/20' : 'bg-fd-green/15'}
-          iconColor={overdueTotal ? 'text-red-400' : 'text-fd-green'}
+          iconBg={overdueAlarm ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={overdueAlarm ? 'text-fd-red' : 'text-fd-green'}
           label="Overdue"
           value={overdueTotal}
-          valueColor={overdueTotal ? 'text-red-400' : undefined}
+          valueColor={overdueAlarm ? 'text-fd-red' : 'text-fd-green'}
           subtitle={pmSplit(overdueWOs, dashboard?.schedules_overdue)}
         />
         <MiniStat
           icon={PlayIcon}
-          iconBg="bg-orange-500/20"
-          iconColor="text-orange-400"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="In Progress"
           value={dashboard?.in_progress ?? 0}
         />
         <MiniStat
           icon={CheckCircleIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Completed This Month"
           value={dashboard?.completed_this_month ?? 0}
-          valueColor="text-green-400"
         />
       </MiniStatStrip>
 
-      {/* Tabs */}
-      <div className="border-b border-slate-700">
-        <nav className="flex -mb-px space-x-6" aria-label="Maintenance sections">
-          {TABS.map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              aria-current={activeTab === tab.id ? 'page' : undefined}
-              onClick={() => setActiveTab(tab.id)}
-              className={`py-3 px-1 border-b-2 text-sm font-medium ${activeTab === tab.id ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-slate-300'}`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </nav>
-      </div>
+      <Tabs
+        tabs={TABS.map(tab => ({ ...tab, panelId: `maintenance-panel-${tab.id}` }))}
+        activeTab={activeTab}
+        onChange={tabId => {
+          if (isTab(tabId)) setActiveTab(tabId);
+        }}
+      />
 
       {/* Dashboard Tab */}
       {activeTab === 'dashboard' && (
-        <div className="space-y-4">
+        <div
+          className="space-y-4"
+          role="tabpanel"
+          id="maintenance-panel-dashboard"
+          aria-labelledby="maintenance-panel-dashboard-tab"
+        >
           <h3 className="text-lg font-semibold">Upcoming Maintenance</h3>
           {upcoming.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {upcoming.map(schedule => (
                 <div
                   key={schedule.id}
-                  className="bg-fd-panel rounded-sm border border-slate-700 border-l-4 border-l-blue-400 p-3"
+                  className="bg-fd-panel rounded-sm border border-fd-line p-3"
                 >
                   <div className="font-medium">{schedule.name}</div>
                   <div className="text-sm text-slate-400 mt-1">{targetText(schedule)}</div>
@@ -1266,9 +1270,9 @@ export default function Maintenance() {
           )}
 
           <h3 className="text-lg font-semibold mt-6">Recent Work Orders</h3>
-          <div className="bg-fd-panel rounded-sm border border-slate-700 overflow-x-auto">
+          <div className="bg-fd-panel rounded-sm border border-fd-line overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="bg-slate-800 text-left text-xs font-medium text-slate-400 uppercase">
+              <thead className="bg-fd-sunken text-left text-xs font-medium uppercase tracking-wide text-fd-mute">
                 <tr>
                   <th className="px-3 py-2">WO #</th>
                   <th className="px-3 py-2">Title</th>
@@ -1312,9 +1316,9 @@ export default function Maintenance() {
             <>
               <h3 className="text-lg font-semibold mt-6">Work-Center Reliability (last 90 days)</h3>
               <p className="text-xs text-slate-500">Production work centers only; equipment assets are not counted.</p>
-              <div className="bg-fd-panel rounded-sm border border-slate-700 overflow-x-auto">
+              <div className="bg-fd-panel rounded-sm border border-fd-line overflow-x-auto">
                 <table className="w-full text-sm">
-                  <thead className="bg-slate-800 text-left text-xs font-medium text-slate-400 uppercase">
+                  <thead className="bg-fd-sunken text-left text-xs font-medium uppercase tracking-wide text-fd-mute">
                     <tr>
                       <th className="px-3 py-2">Work Center</th>
                       <th className="px-3 py-2 text-right">Completed WOs</th>
@@ -1328,7 +1332,7 @@ export default function Maintenance() {
                     {dashboard?.work_center_metrics.map(metric => (
                       <tr key={metric.work_center_id}>
                         <td className="px-3 py-2">
-                          <span className="font-mono text-xs text-werco-navy-300">{metric.work_center_code}</span>{' '}
+                          <span className="font-mono text-xs text-fd-ink">{metric.work_center_code}</span>{' '}
                           {metric.work_center_name}
                         </td>
                         <td className="px-3 py-2 text-right">{metric.wo_count}</td>
@@ -1348,6 +1352,7 @@ export default function Maintenance() {
 
       {/* Schedules Tab */}
       {activeTab === 'schedules' && (
+        <div role="tabpanel" id="maintenance-panel-schedules" aria-labelledby="maintenance-panel-schedules-tab">
         <DataTable
           columns={scheduleColumns}
           data={schedules}
@@ -1378,11 +1383,17 @@ export default function Maintenance() {
             action: canPlan ? { label: 'New Schedule', onClick: openScheduleModal } : undefined,
           }}
         />
+        </div>
       )}
 
       {/* Work Orders Tab */}
       {activeTab === 'work_orders' && (
-        <div className="space-y-4">
+        <div
+          className="space-y-4"
+          role="tabpanel"
+          id="maintenance-panel-work_orders"
+          aria-labelledby="maintenance-panel-work_orders-tab"
+        >
           <div className="flex gap-3 flex-wrap">
             <div className="relative flex-1 min-w-[200px]">
               <MagnifyingGlassIcon className="absolute left-3 top-2.5 w-5 h-5 text-slate-400" />
@@ -1434,7 +1445,11 @@ export default function Maintenance() {
       )}
 
       {/* Equipment assets Tab */}
-      {activeTab === 'assets' && <MaintenanceAssetsPanel canEdit={canPlan} onChanged={loadAssets} />}
+      {activeTab === 'assets' && (
+        <div role="tabpanel" id="maintenance-panel-assets" aria-labelledby="maintenance-panel-assets-tab">
+          <MaintenanceAssetsPanel canEdit={canPlan} onChanged={loadAssets} />
+        </div>
+      )}
 
       <MaintenanceWorkOrderDetailModal
         workOrder={detailWO}
@@ -1467,9 +1482,14 @@ export default function Maintenance() {
         closeOnBackdrop={false}
       >
         {actionErrorBanner}
-        <div className="flex justify-between items-center p-4 border-b border-slate-700">
-          <h3 className="text-lg font-semibold">New Maintenance Schedule</h3>
-          <button type="button" onClick={closeScheduleModal} aria-label="Close dialog">
+        <div className="flex justify-between items-center p-4 border-b border-fd-line">
+          <h3 className="text-lg font-semibold text-fd-ink">New Maintenance Schedule</h3>
+          <button
+            type="button"
+            onClick={closeScheduleModal}
+            aria-label="Close dialog"
+            className="text-fd-mute hover:text-fd-ink"
+          >
             <XMarkIcon className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
@@ -1635,7 +1655,7 @@ export default function Maintenance() {
             )}
           </FormField>
         </div>
-        <div className="flex justify-end gap-2 p-4 border-t border-slate-700">
+        <div className="flex justify-end gap-2 p-4 border-t border-fd-line">
           <Button variant="secondary" onClick={closeScheduleModal} disabled={actionBusy}>
             Cancel
           </Button>
@@ -1660,11 +1680,16 @@ export default function Maintenance() {
         closeOnBackdrop={false}
       >
         {actionErrorBanner}
-        <div className="flex justify-between items-center p-4 border-b border-slate-700">
-          <h3 className="text-lg font-semibold">
+        <div className="flex justify-between items-center p-4 border-b border-fd-line">
+          <h3 className="text-lg font-semibold text-fd-ink">
             {woSchedule ? `Start PM: ${woSchedule.name}` : 'New Maintenance Work Order'}
           </h3>
-          <button type="button" onClick={closeWOModal} aria-label="Close dialog">
+          <button
+            type="button"
+            onClick={closeWOModal}
+            aria-label="Close dialog"
+            className="text-fd-mute hover:text-fd-ink"
+          >
             <XMarkIcon className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
@@ -1685,7 +1710,7 @@ export default function Maintenance() {
           {woSchedule ? (
             <section
               aria-label="PM schedule"
-              className="rounded-sm border border-slate-700 bg-slate-800/40 p-3 text-sm space-y-1"
+              className="rounded-sm border border-fd-line bg-fd-sunken p-3 text-sm space-y-1"
             >
               <div className="text-xs uppercase tracking-wide text-slate-400">From PM schedule</div>
               <div className="font-medium">{woSchedule.name}</div>
@@ -1809,7 +1834,7 @@ export default function Maintenance() {
             )}
           </FormField>
         </div>
-        <div className="flex justify-end gap-2 p-4 border-t border-slate-700">
+        <div className="flex justify-end gap-2 p-4 border-t border-fd-line">
           <Button variant="secondary" onClick={closeWOModal} disabled={actionBusy}>
             Cancel
           </Button>
@@ -1872,9 +1897,14 @@ export default function Maintenance() {
         closeOnBackdrop={false}
       >
         {actionErrorBanner}
-        <div className="flex justify-between items-center p-4 border-b border-slate-700">
-          <h3 className="text-lg font-semibold">Complete: {selectedWO?.title}</h3>
-          <button type="button" onClick={closeCompleteModal} aria-label="Close dialog">
+        <div className="flex justify-between items-center p-4 border-b border-fd-line">
+          <h3 className="text-lg font-semibold text-fd-ink">Complete: {selectedWO?.title}</h3>
+          <button
+            type="button"
+            onClick={closeCompleteModal}
+            aria-label="Close dialog"
+            className="text-fd-mute hover:text-fd-ink"
+          >
             <XMarkIcon className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
@@ -2069,7 +2099,7 @@ export default function Maintenance() {
             </>
           )}
         </div>
-        <div className="flex justify-end gap-2 p-4 border-t border-slate-700">
+        <div className="flex justify-end gap-2 p-4 border-t border-fd-line">
           <Button variant="secondary" onClick={closeCompleteModal} disabled={actionBusy}>
             Cancel
           </Button>

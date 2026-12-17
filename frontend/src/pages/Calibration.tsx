@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import { FormField } from '../components/ui/FormField';
 import { useToast, Button, DataTable, DataTableColumn, StatusBadge, MobileDataCard } from '../components/ui';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
@@ -458,51 +459,54 @@ export default function Calibration() {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Calibration Tracking</h1>
-        <Button
-          variant={!loading && !loadError && equipment.length === 0 ? 'secondary' : 'primary'}
-          onClick={() => {
-            resetForm();
-            setShowModal(true);
-          }}
-          className={!loading && !loadError && equipment.length === 0 ? 'btn-outline flex items-center' : 'flex items-center'}
-        >
-          <PlusIcon className="h-5 w-5 mr-2" />
-          Add Equipment
-        </Button>
-      </div>
+      <PageHeader
+        title="Calibration Tracking"
+        actions={
+          <Button
+            variant={!loading && !loadError && equipment.length === 0 ? 'secondary' : 'primary'}
+            onClick={() => {
+              resetForm();
+              setShowModal(true);
+            }}
+            className={
+              !loading && !loadError && equipment.length === 0 ? 'btn-outline flex items-center' : 'flex items-center'
+            }
+          >
+            <PlusIcon className="h-5 w-5 mr-2" />
+            Add Equipment
+          </Button>
+        }
+      />
 
-      {/* Summary tiles — click to filter by status */}
+      {/* Overdue and due soon are exceptions. Current is the equipment total. */}
       <div data-tour="qa-calibration">
         <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           <MiniStat
             icon={ExclamationTriangleIcon}
-            iconBg="bg-fd-red/15"
-            iconColor="text-fd-red"
+            iconBg={overdueCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+            iconColor={overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
             label="Overdue"
             value={overdueCount}
-            valueColor="text-fd-red"
+            valueColor={overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
             onClick={() => applyFilter('overdue')}
             active={statusFilter === 'overdue'}
           />
           <MiniStat
             icon={ClockIcon}
-            iconBg="bg-fd-amber/15"
-            iconColor="text-fd-amber"
+            iconBg={dueCount > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+            iconColor={dueCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
             label="Due Soon (30 days)"
             value={dueCount}
-            valueColor="text-fd-amber"
+            valueColor={dueCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
             onClick={() => applyFilter('due')}
             active={statusFilter === 'due'}
           />
           <MiniStat
             icon={CheckCircleIcon}
-            iconBg="bg-fd-green/15"
-            iconColor="text-fd-green"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Current"
             value={activeCount}
-            valueColor="text-fd-green"
             onClick={() => applyFilter('active')}
             active={statusFilter === 'active'}
           />
@@ -574,7 +578,9 @@ export default function Calibration() {
 
       {/* Add/Edit Equipment Modal */}
       <Modal open={showModal} onClose={requestCloseEquipmentModal} size="2xl" closeOnBackdrop={false}>
-        <h3 className="text-lg font-semibold mb-4">{editingEquipment ? 'Edit Equipment' : 'Add Equipment'}</h3>
+        <h3 className="mb-4 text-lg font-semibold text-fd-ink">
+          {editingEquipment ? 'Edit Equipment' : 'Add Equipment'}
+        </h3>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <FormField label="Equipment ID" required>
@@ -724,7 +730,7 @@ export default function Calibration() {
 
       {/* Record Calibration Modal */}
       <Modal open={showCalibrationModal} onClose={requestCloseCalibrationModal} size="lg" closeOnBackdrop={false}>
-        <h3 className="text-lg font-semibold mb-4">Record Calibration</h3>
+        <h3 className="mb-4 text-lg font-semibold text-fd-ink">Record Calibration</h3>
         <form onSubmit={handleCalibration} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <FormField label="Calibration Date" required>
