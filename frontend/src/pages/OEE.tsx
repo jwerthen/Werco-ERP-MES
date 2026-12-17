@@ -26,6 +26,8 @@ import {
 } from 'recharts';
 import { MiniStat, MiniStatStrip, CockpitPanel } from '../components/cockpit';
 import { EmptyState, ErrorState, FormField, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { formatCentralDate, getCentralDateStamp, getCentralTodayISODate } from '../utils/centralTime';
 import type { ProductionCalendar } from '../types/productionCalendar';
 import { patternForWorkCenter } from '../utils/productionCalendar';
@@ -122,16 +124,23 @@ function meanOrNull(values: Array<number | null | undefined>): number | null {
 
 function oeeColor(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return 'text-fd-mute';
-  if (value >= 85) return 'text-green-600';
-  if (value >= 65) return 'text-yellow-600';
-  return 'text-red-600';
+  if (value >= 85) return 'text-fd-green';
+  if (value >= 65) return 'text-fd-amber';
+  return 'text-fd-red';
+}
+
+function oeeIconTone(value: number | null | undefined): { iconBg: string; iconColor: string } {
+  if (value == null || !Number.isFinite(value)) return { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute' };
+  if (value >= 85) return { iconBg: 'bg-fd-green/15', iconColor: 'text-fd-green' };
+  if (value >= 65) return { iconBg: 'bg-fd-amber/15', iconColor: 'text-fd-amber' };
+  return { iconBg: 'bg-fd-red/15', iconColor: 'text-fd-red' };
 }
 
 function oeeBgColor(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return 'bg-fd-raised border-fd-line';
-  if (value >= 85) return 'bg-green-500/20 border-green-500/40';
-  if (value >= 65) return 'bg-yellow-500/20 border-yellow-500/40';
-  return 'bg-red-500/20 border-red-500/40';
+  if (value >= 85) return 'bg-fd-green/15 border-fd-green/40';
+  if (value >= 65) return 'bg-fd-amber/15 border-fd-amber/40';
+  return 'bg-fd-red/15 border-fd-red/40';
 }
 
 function gaugeArc(pct: number): string {
@@ -148,10 +157,10 @@ function gaugeArc(pct: number): string {
 }
 
 function gaugeColor(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return '#64748b'; // slate-500 — no data
-  if (value >= 85) return '#22c55e';
-  if (value >= 65) return '#eab308';
-  return '#ef4444';
+  if (value == null || !Number.isFinite(value)) return 'var(--fd-mute)';
+  if (value >= 85) return 'var(--fd-green)';
+  if (value >= 65) return 'var(--fd-amber)';
+  return 'var(--fd-red)';
 }
 
 function defaultDateRange(): { from: string; to: string } {
@@ -357,21 +366,21 @@ export default function OEE() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="loading loading-spinner loading-lg text-primary"></div>
+      <div className="space-y-4">
+        <PageHeader title="OEE Dashboard" description="Overall Equipment Effectiveness monitoring" />
+        <SkeletonTable />
+        <span className="sr-only">Loading OEE</span>
       </div>
     );
   }
 
   if (loadError && !dashboard) {
     return (
-      <div className="p-3">
+      <div className="space-y-4">
+        <PageHeader title="OEE Dashboard" description="Overall Equipment Effectiveness monitoring" />
         {sectionErrors.length > 0 && (
-          <div role="alert" className="text-red-300">
-            Unable to load {sectionErrors.join(', ')} for the selected dates and work center.{' '}
-            <button className="underline" onClick={loadData}>
-              Retry
-            </button>
+          <div role="alert" className="text-fd-red">
+            Unable to load {sectionErrors.join(', ')} for the selected dates and work center.
           </div>
         )}
         <ErrorState
@@ -400,33 +409,32 @@ export default function OEE() {
   const trendTitle = trendDays ? `OEE Trends (${trendDays} Days)` : 'OEE Trends';
 
   return (
-    <div className="p-3 space-y-3">
+    <div className="space-y-4">
       {sectionErrors.length > 0 && (
-        <div role="alert" className="text-red-300">
+        <div role="alert" className="text-fd-red">
           Unable to load {sectionErrors.join(', ')} for the selected dates and work center.{' '}
-          <button className="underline" onClick={loadData}>
+          <button className="btn-ghost btn-sm" onClick={loadData}>
             Retry
           </button>
         </div>
       )}
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-bold text-fd-ink">OEE Dashboard</h1>
-          <p className="text-xs text-fd-mute mt-0.5">Overall Equipment Effectiveness monitoring</p>
-        </div>
-        <div className="flex gap-2 flex-shrink-0">
-          <button onClick={() => loadData()} className="btn btn-ghost btn-sm" title="Refresh">
-            <ArrowPathIcon className="h-5 w-5" />
-          </button>
-          {!noSamples && (
-            <button onClick={openAddRecord} className="btn btn-primary btn-sm">
-              <PlusIcon className="h-5 w-5 mr-1" />
-              Add Record
+      <PageHeader
+        title="OEE Dashboard"
+        description="Overall Equipment Effectiveness monitoring"
+        actions={
+          <>
+            <button onClick={() => loadData()} className="btn btn-ghost btn-sm" title="Refresh" aria-label="Refresh">
+              <ArrowPathIcon className="h-5 w-5" />
             </button>
-          )}
-        </div>
-      </div>
+            {!noSamples && (
+              <button onClick={openAddRecord} className="btn btn-primary btn-sm">
+                <PlusIcon className="h-5 w-5 mr-1" />
+                Add Record
+              </button>
+            )}
+          </>
+        }
+      />
 
       {/* Filters */}
       <div className="card card-compact !p-2.5">
@@ -520,8 +528,7 @@ export default function OEE() {
       <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <MiniStat
           icon={ChartBarIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          {...oeeIconTone(plantOEE)}
           label="Plant-wide OEE"
           value={fmtPct(plantOEE)}
           valueColor={oeeColor(plantOEE)}
@@ -529,24 +536,21 @@ export default function OEE() {
         />
         <MiniStat
           icon={ClockIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          {...oeeIconTone(plantA)}
           label="Availability"
           value={fmtPct(plantA)}
           valueColor={oeeColor(plantA)}
         />
         <MiniStat
           icon={BoltIcon}
-          iconBg="bg-fd-amber/15"
-          iconColor="text-fd-amber"
+          {...oeeIconTone(plantP)}
           label="Performance"
           value={fmtPct(plantP)}
           valueColor={oeeColor(plantP)}
         />
         <MiniStat
           icon={CheckBadgeIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          {...oeeIconTone(plantQ)}
           label="Quality"
           value={fmtPct(plantQ)}
           valueColor={oeeColor(plantQ)}
@@ -650,8 +654,8 @@ export default function OEE() {
                       metric.value == null
                         ? 'text-fd-mute'
                         : metric.value >= metric.target
-                          ? 'text-green-600'
-                          : 'text-red-600'
+                        ? 'text-fd-green'
+                        : 'text-fd-red'
                     }`}
                   >
                     {metric.value == null
@@ -1064,7 +1068,7 @@ export default function OEE() {
             </div>
           </form>
           {actionError && (
-            <p role="alert" className="text-red-300 mt-3">
+            <p role="alert" className="text-fd-red mt-3">
               {actionError}
             </p>
           )}

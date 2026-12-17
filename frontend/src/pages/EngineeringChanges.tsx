@@ -14,6 +14,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { Modal } from '../components/ui/Modal';
 import { useToast, DataTable, DataTableColumn, MobileDataCard, StatusBadge, Button, FormField } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { formatCentralDate } from '../utils/centralTime';
@@ -277,7 +278,7 @@ function buildEcoColumns(h: RowActionHandlers): Array<DataTableColumn<ECO>> {
       header: 'ECO Number',
       sortable: true,
       accessor: e => e.eco_number,
-      render: e => <span className="font-mono font-medium text-werco-navy-400">{e.eco_number}</span>,
+      render: e => <span className="font-mono font-medium text-fd-ink">{e.eco_number}</span>,
     },
     {
       key: 'title',
@@ -647,49 +648,49 @@ export default function EngineeringChanges() {
   // ── Render ─────────────────────────────────────────────────────
 
   return (
-    <div className="p-6 space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Engineering Changes</h1>
-          <p className="text-sm text-slate-400 mt-1">Manage Engineering Change Orders (ECO/ECN)</p>
-        </div>
-        {canWrite && (
-          <Button onClick={openCreateModal} className="inline-flex items-center gap-2">
-            <PlusIcon className="h-5 w-5" />
-            New ECO
-          </Button>
-        )}
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Engineering Changes"
+        description="Manage Engineering Change Orders (ECO/ECN)"
+        actions={
+          canWrite ? (
+            <Button onClick={openCreateModal} className="inline-flex items-center gap-2">
+              <PlusIcon className="h-5 w-5" />
+              New ECO
+            </Button>
+          ) : undefined
+        }
+      />
 
       {/* Dashboard Cards */}
       {dashboard && (
         <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <MiniStat
             icon={DocumentTextIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Total Active"
             value={dashboard.total_active}
           />
           <MiniStat
             icon={ClockIcon}
-            iconBg="bg-fd-amber/15"
-            iconColor="text-fd-amber"
+            iconBg={dashboard.pending_review > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+            iconColor={dashboard.pending_review > 0 ? 'text-fd-amber' : 'text-fd-green'}
             label="Pending Review"
             value={dashboard.pending_review}
+            valueColor={dashboard.pending_review > 0 ? 'text-fd-amber' : 'text-fd-green'}
           />
           <MiniStat
             icon={WrenchScrewdriverIcon}
-            iconBg="bg-werco-navy-600/15"
-            iconColor="text-werco-navy-600"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="In Implementation"
             value={dashboard.in_implementation}
           />
           <MiniStat
             icon={CheckCircleIcon}
-            iconBg="bg-fd-green/15"
-            iconColor="text-fd-green"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Completed This Month"
             value={dashboard.completed_this_month}
             subtitle={
@@ -709,7 +710,7 @@ export default function EngineeringChanges() {
             aria-label="Search ECO number, title, requestor"
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
-            className="w-full rounded-sm border border-fd-line bg-fd-panel py-2 pl-10 pr-3 text-sm focus:border-werco-navy-600 focus:ring-werco-navy-600"
+            className="w-full rounded-sm border border-fd-line bg-fd-panel py-2 pl-10 pr-3 text-sm focus:border-fd-blue focus:outline-none"
           />
         </div>
         <div className="flex items-center gap-2">
@@ -717,7 +718,7 @@ export default function EngineeringChanges() {
           <select
             value={statusFilter}
             onChange={e => setStatusFilter(e.target.value)}
-            className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-werco-navy-600 focus:ring-werco-navy-600"
+            className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-fd-blue focus:outline-none"
           >
             <option value="">All Statuses</option>
             {Object.entries(statusLabel).map(([k, v]) => (
@@ -729,7 +730,7 @@ export default function EngineeringChanges() {
           <select
             value={typeFilter}
             onChange={e => setTypeFilter(e.target.value)}
-            className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-werco-navy-600 focus:ring-werco-navy-600"
+            className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-fd-blue focus:outline-none"
           >
             <option value="">All Types</option>
             {Object.entries(ECO_TYPE_LABELS).map(([k, v]) => (
@@ -741,7 +742,7 @@ export default function EngineeringChanges() {
           <select
             value={priorityFilter}
             onChange={e => setPriorityFilter(e.target.value)}
-            className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-werco-navy-600 focus:ring-werco-navy-600"
+            className="rounded-sm border border-fd-line bg-fd-panel py-2 pl-3 pr-8 text-sm focus:border-fd-blue focus:outline-none"
           >
             <option value="">All Priorities</option>
             {Object.entries(priorityLabel).map(([k, v]) => (

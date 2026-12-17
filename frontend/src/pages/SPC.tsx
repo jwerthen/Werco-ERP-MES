@@ -22,6 +22,8 @@ import {
 } from 'recharts';
 import { Modal } from '../components/ui/Modal';
 import { Button, EmptyState, ErrorState, FormField, LoadingButton, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { useAuth } from '../context/AuthContext';
 import { MiniStat, MiniStatStrip, CockpitPanel } from '../components/cockpit';
 import { formatCentralDateTime } from '../utils/centralTime';
@@ -672,8 +674,10 @@ const SPC = () => {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-fd-blue" />
+      <div className="space-y-4">
+        <PageHeader title="Statistical Process Control" />
+        <SkeletonTable />
+        <span className="sr-only">Loading SPC</span>
       </div>
     );
   }
@@ -681,14 +685,16 @@ const SPC = () => {
   const partOptions = [...parts].sort((a, b) => a.part_number.localeCompare(b.part_number));
 
   return (
-    <div className="p-4 space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-white">Statistical Process Control</h1>
-        <Button size="sm" onClick={openCreateCharacteristic} className="inline-flex items-center">
-          <PlusIcon className="h-4 w-4 mr-2" aria-hidden="true" />
-          New Characteristic
-        </Button>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Statistical Process Control"
+        actions={
+          <Button size="sm" onClick={openCreateCharacteristic} className="inline-flex items-center">
+            <PlusIcon className="h-4 w-4 mr-2" aria-hidden="true" />
+            New Characteristic
+          </Button>
+        }
+      />
 
       {dashboardError && (
         <ErrorState
@@ -700,39 +706,41 @@ const SPC = () => {
       {/* Summary Cards -- field names come straight off GET /spc/dashboard. There is no
           `measurements_today` on that response; the fourth tile shows the below-threshold
           Cpk count, which the endpoint does return. */}
+      {stats && !dashboardError && (
       <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <MiniStat
           icon={ChartBarIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Characteristics Monitored"
-          value={stats?.total_characteristics ?? 0}
+          value={stats.total_characteristics}
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg="bg-fd-red/15"
-          iconColor="text-fd-red"
+          iconBg={stats.out_of_control_count > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={stats.out_of_control_count > 0 ? 'text-fd-red' : 'text-fd-green'}
           label="Out-of-Control Alerts"
-          value={stats?.out_of_control_count ?? 0}
-          valueColor={(stats?.out_of_control_count ?? 0) > 0 ? 'text-fd-red' : undefined}
+          value={stats.out_of_control_count}
+          valueColor={stats.out_of_control_count > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
         <MiniStat
           icon={BeakerIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Average Cpk"
-          value={fmtFixed(stats?.average_cpk, 2)}
+          value={fmtFixed(stats.average_cpk, 2)}
           subtitle="Latest study per characteristic"
         />
         <MiniStat
           icon={ClipboardDocumentCheckIcon}
-          iconBg="bg-fd-cyan/15"
-          iconColor="text-fd-cyan"
+          iconBg={(stats.characteristics_below_cpk_threshold ?? 0) > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={(stats.characteristics_below_cpk_threshold ?? 0) > 0 ? 'text-fd-amber' : 'text-fd-green'}
           label="Below Cpk 1.33"
-          value={stats?.characteristics_below_cpk_threshold ?? 0}
-          valueColor={(stats?.characteristics_below_cpk_threshold ?? 0) > 0 ? 'text-fd-amber' : undefined}
+          value={stats.characteristics_below_cpk_threshold ?? 0}
+          valueColor={(stats.characteristics_below_cpk_threshold ?? 0) > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
       </MiniStatStrip>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 items-start">
         {/* Characteristic Selector. The count in the footer is a REAL total: the client

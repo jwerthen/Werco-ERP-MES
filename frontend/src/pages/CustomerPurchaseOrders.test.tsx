@@ -121,7 +121,8 @@ it('opens a PO using its exact customer and encoded PO number', async () => {
 
 it('shows global PO totals, routing progress, current station, quantities and detail links', async () => {
   renderPage(selectedUrl);
-  const table = await screen.findByRole('table');
+  await screen.findByRole('progressbar', { name: '1/3 ops complete' });
+  const table = screen.getByRole('table');
   expect(screen.getByText('52')).toBeInTheDocument();
   expect(screen.getByText(/19 of 51 non-cancelled work orders/)).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: 'Jobs complete' })).toHaveAttribute(

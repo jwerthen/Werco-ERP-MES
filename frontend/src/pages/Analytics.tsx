@@ -28,7 +28,9 @@ import ReportBuilder from '../components/analytics/reportBuilder/ReportBuilder';
 import { getMetricTrend, METRIC_POLARITY, MetricKey } from '../components/analytics/metricPolarity';
 import { findProductionSpikes, isSevereTargetMiss } from '../components/analytics/analyticsSignals';
 import { usePermissions } from '../hooks/usePermissions';
-import { Breadcrumbs, ErrorState } from '../components/ui';
+import { Breadcrumbs, ErrorState, Tabs } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { getBreadcrumbParent, getRouteTitle } from '../utils/routeMeta';
 
 interface KPIValue {
@@ -454,15 +456,15 @@ export default function Analytics() {
       >
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-sm bg-werco-primary/15">
-              <Icon className="h-3.5 w-3.5 text-werco-primary" />
+            <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-sm bg-fd-raised">
+              <Icon className="h-3.5 w-3.5 text-fd-mute" />
             </span>
             <p className="stat-label !text-[10px] uppercase tracking-wide critical-text">{title}</p>
           </div>
           {unverifiedTurnover ? <span className="text-[10px] text-slate-300">Unverified</span> : kpi.target !== null && (
             <span
               className={`text-[10px] px-1.5 py-0.5 rounded-sm tabular-nums flex-shrink-0 ${
-                isOnTarget ? 'bg-green-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
+                isOnTarget ? 'bg-fd-green/15 text-fd-green' : 'bg-fd-amber/15 text-fd-amber'
               }`}
             >
               tgt {formatKPIValue(kpi.target, type)}
@@ -546,8 +548,10 @@ export default function Analytics() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <ArrowPathIcon className="h-8 w-8 animate-spin text-werco-primary" />
+      <div className="space-y-4">
+        <PageHeader title={viewMeta.title} description={viewMeta.subtitle} />
+        <SkeletonTable />
+        <span className="sr-only">Loading analytics</span>
       </div>
     );
   }
@@ -557,62 +561,62 @@ export default function Analytics() {
       {/* Breadcrumbs — Analytics › {sub-view}; nothing on the bare hub */}
       {crumbParent && <Breadcrumbs crumbs={[crumbParent, { label: getRouteTitle(location) }]} />}
 
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-white">{viewMeta.title}</h1>
-          <p className="text-slate-400 mt-0.5 text-sm">{viewMeta.subtitle}</p>
-        </div>
-        <div className="flex items-center gap-3">
-          {showPeriodSelector && (
-            <select
-              value={period}
-              onChange={(e) => setPeriod(e.target.value)}
-              className="input"
-            >
-              {PERIODS.map(p => (
-                <option key={p.value} value={p.value}>{p.label}</option>
-              ))}
-            </select>
-          )}
-          {showRefresh && (
-            <button onClick={() => loadData(true)} className="btn-secondary flex items-center gap-2">
-              <ArrowPathIcon className="h-4 w-4" />
-              Refresh
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHeader
+        title={viewMeta.title}
+        description={viewMeta.subtitle}
+        actions={
+          <>
+            {showPeriodSelector && (
+              <select
+                aria-label="Analytics period"
+                value={period}
+                onChange={(e) => setPeriod(e.target.value)}
+                className="input"
+              >
+                {PERIODS.map(p => (
+                  <option key={p.value} value={p.value}>{p.label}</option>
+                ))}
+              </select>
+            )}
+            {showRefresh && (
+              <button onClick={() => loadData(true)} className="btn-secondary flex items-center gap-2">
+                <ArrowPathIcon className="h-4 w-4" />
+                Refresh
+              </button>
+            )}
+          </>
+        }
+      />
 
-      {/* Section nav — the path-based analytics views, as tabs (Flow is
-          role-gated to the set that can load its endpoints). */}
-      <div className="border-b border-fd-line">
-        <nav className="-mb-px flex flex-wrap gap-x-6">
-          {[
-            { id: 'overview', label: 'Overview', href: '/analytics' },
-            { id: 'production', label: 'Production', href: '/analytics/production' },
-            { id: 'quality', label: 'Quality', href: '/analytics/quality' },
-            { id: 'inventory', label: 'Inventory', href: '/analytics/inventory' },
-            { id: 'forecasting', label: 'Forecasting', href: '/analytics/forecasting' },
-            { id: 'costs', label: 'Costs', href: '/analytics/costs' },
-            ...(canSeeFlow ? [{ id: 'flow', label: 'Flow', href: '/analytics/flow' }] : []),
-            ...(canSeeReports ? [{ id: 'reports', label: 'Custom Reports', href: '/analytics/reports' }] : []),
-          ].map((section) => (
-            <button
-              key={section.id}
-              type="button"
-              onClick={() => navigate(section.href)}
-              className={`py-2 px-1 border-b-2 font-medium text-sm ${
-                view === section.id
-                  ? 'border-werco-primary text-werco-primary'
-                  : 'border-transparent text-slate-400 hover:text-slate-300'
-              }`}
-            >
-              {section.label}
-            </button>
-          ))}
-        </nav>
-      </div>
+      {/* Section nav — the path-based analytics views. Flow and custom reports
+          stay role-gated to the set that can load their endpoints. */}
+      <Tabs
+        tabs={[
+          { id: 'overview', label: 'Overview', panelId: 'analytics-overview' },
+          { id: 'production', label: 'Production', panelId: 'analytics-production' },
+          { id: 'quality', label: 'Quality', panelId: 'analytics-quality' },
+          { id: 'inventory', label: 'Inventory', panelId: 'analytics-inventory' },
+          { id: 'forecasting', label: 'Forecasting', panelId: 'analytics-forecasting' },
+          { id: 'costs', label: 'Costs', panelId: 'analytics-costs' },
+          ...(canSeeFlow ? [{ id: 'flow', label: 'Flow', panelId: 'analytics-flow' }] : []),
+          ...(canSeeReports ? [{ id: 'reports', label: 'Custom Reports', panelId: 'analytics-reports' }] : []),
+        ]}
+        activeTab={view}
+        onChange={tabId => {
+          const href: Record<string, string> = {
+            overview: '/analytics',
+            production: '/analytics/production',
+            quality: '/analytics/quality',
+            inventory: '/analytics/inventory',
+            forecasting: '/analytics/forecasting',
+            costs: '/analytics/costs',
+            flow: '/analytics/flow',
+            reports: '/analytics/reports',
+          };
+          if (href[tabId]) navigate(href[tabId]);
+        }}
+      />
+      <div role="tabpanel" id={`analytics-${view}`} aria-labelledby={`analytics-${view}-tab`} className="space-y-4">
 
       {/* Load failure: shared ErrorState with a Retry that re-runs the fetch.
           Kept in the banner slot (not a full-page swap) because the data below
@@ -818,7 +822,7 @@ export default function Analytics() {
       )}
 
       {view === 'production' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {oeeDetails ? (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -933,7 +937,7 @@ export default function Analytics() {
       )}
 
       {view === 'quality' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {qualityMetrics ? (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -1024,7 +1028,7 @@ export default function Analytics() {
       )}
 
       {view === 'inventory' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {inventoryAnalytics ? (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -1091,7 +1095,7 @@ export default function Analytics() {
       )}
 
       {view === 'forecasting' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="card">
               <h3 className="text-lg font-semibold mb-4">Capacity Forecast</h3>
@@ -1158,7 +1162,7 @@ export default function Analytics() {
       )}
 
       {view === 'costs' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {costAnalysis ? (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -1194,7 +1198,7 @@ export default function Analytics() {
                             <td className="px-3 py-2">{job.part_number || '—'}</td>
                             <td className="px-3 py-2 text-right">${job.estimated_cost.toFixed(2)}</td>
                             <td className="px-3 py-2 text-right">${job.actual_cost.toFixed(2)}</td>
-                            <td className={`px-3 py-2 text-right ${job.variance > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                            <td className={`px-3 py-2 text-right ${job.variance > 0 ? 'text-fd-red' : job.variance < 0 ? 'text-fd-mute' : 'text-fd-green'}`}>
                               {job.variance.toFixed(2)}
                             </td>
                             <td className="px-3 py-2 text-right">{job.margin_pct !== null && job.margin_pct !== undefined ? `${job.margin_pct.toFixed(1)}%` : '—'}</td>
@@ -1222,6 +1226,7 @@ export default function Analytics() {
       {/* Custom Reports — the builder owns its own loading; mounted only when the
           user may call the (ADMIN / MANAGER) report endpoints. */}
       {view === 'reports' && canSeeReports && <ReportBuilder />}
+      </div>
     </div>
   );
 }

@@ -96,8 +96,8 @@ describe.each(ALL_ROLES)('role %s', role => {
   it(`${allowed ? 'shows' : 'hides'} the Custom Reports tab and ${allowed ? 'admits' : 'refuses'} the route`, async () => {
     renderAnalyticsAs(role);
     // The page has rendered its section tabs once Production is there.
-    expect(await screen.findByRole('button', { name: 'Production' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Custom Reports' }) !== null).toBe(allowed);
+    expect(await screen.findByRole('tab', { name: 'Production' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Custom Reports' }) !== null).toBe(allowed);
     expect(canAccessPath('/analytics/reports', permission => hasPermission(role, permission))).toBe(allowed);
     // No report endpoint is called from the hub, whatever the role.
     expect(mockedApi.getDataSources).not.toHaveBeenCalled();
@@ -107,5 +107,5 @@ describe.each(ALL_ROLES)('role %s', role => {
 
 test('a superuser sees the tab whatever its role, as require_role admits a superuser', async () => {
   renderAnalyticsAs('supervisor', true);
-  expect(await screen.findByRole('button', { name: 'Custom Reports' })).toBeInTheDocument();
+  expect(await screen.findByRole('tab', { name: 'Custom Reports' })).toBeInTheDocument();
 });

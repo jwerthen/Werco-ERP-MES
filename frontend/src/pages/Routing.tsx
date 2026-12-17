@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState, useRef } from 'react';
 import api from '../services/api';
 import { Modal } from '../components/ui/Modal';
 import { ConfirmDialog, EmptyState, ErrorState, SelectField, SelectOption, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { FormField } from '../components/ui/FormField';
 import { RoutingImportWizard } from '../components/routing/RoutingImportWizard';
 import { useAuth } from '../context/AuthContext';
@@ -743,27 +745,32 @@ export default function RoutingPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary"></div>
+      <div className="space-y-4">
+        <PageHeader title="Operations Routing" />
+        <SkeletonTable />
+        <span className="sr-only">Loading routings</span>
       </div>
     );
   }
 
   if (loadError) {
     return (
-      <ErrorState
-        message="Could not load routings, parts, or work centers."
-        onRetry={loadData}
-        className="h-64"
-      />
+      <div className="space-y-4">
+        <PageHeader title="Operations Routing" />
+        <ErrorState
+          message="Could not load routings, parts, or work centers."
+          onRetry={loadData}
+        />
+      </div>
     );
   }
 
   return (
-    <div className="space-y-6" data-tour="eng-routing">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Operations Routing</h1>
-        <div className="flex gap-3">
+    <div className="space-y-4" data-tour="eng-routing">
+      <PageHeader
+        title="Operations Routing"
+        actions={
+        <div className="flex flex-wrap gap-2">
           <button
             onClick={openGenerateModal}
             className="btn-secondary flex items-center"
@@ -792,7 +799,8 @@ export default function RoutingPage() {
             New Routing
           </button>
         </div>
-      </div>
+        }
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Routings List */}

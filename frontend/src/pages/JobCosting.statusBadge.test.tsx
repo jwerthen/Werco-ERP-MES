@@ -112,7 +112,7 @@ it.each([
 
   // completed/reviewed rows live on the Completed tab (default tab is Active).
   if (status !== 'in_progress') {
-    fireEvent.click(screen.getByRole('button', { name: /completed/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /completed/i }));
   }
 
   const badge = await screen.findByText(status.replace(/_/g, ' '));

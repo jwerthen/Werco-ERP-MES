@@ -32,8 +32,10 @@ import {
   FormField,
   SkeletonTableRow,
   StatusBadge,
+  Tabs,
   useToast,
 } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { getCentralTodayISODate } from '../utils/centralTime';
 
 // ── Types ────────────────────────────────────────────────────────
@@ -109,10 +111,10 @@ const fmt = (n: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n);
 
 const varianceColor = (v: number) =>
-  v > 0 ? 'text-red-600' : v < 0 ? 'text-green-600' : 'text-slate-400';
+  v > 0 ? 'text-fd-red' : v < 0 ? 'text-fd-mute' : 'text-fd-green';
 
 const varianceBg = (v: number) =>
-  v > 0 ? 'bg-red-500/10' : v < 0 ? 'bg-green-500/10' : 'bg-slate-800';
+  v > 0 ? 'bg-fd-red/10' : v < 0 ? 'bg-fd-raised' : 'bg-fd-green/10';
 
 const entryTypeLabel: Record<string, string> = {
   material: 'Material',
@@ -409,25 +411,22 @@ export default function JobCosting() {
   // ── Render ─────────────────────────────────────────────────────
 
   return (
-    <div className="p-3 space-y-3">
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div className="min-w-0">
-          <h1 className="text-xl font-bold text-white truncate">Job Costing & Financial Integration</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Track estimated vs. actual costs, margins, and variances across work orders
-          </p>
-        </div>
-        {canWrite && (
-          <button
-            onClick={openCreateModal}
-            className={`du-btn ${firstRunEmpty ? 'du-btn-outline' : 'du-btn-primary'} du-btn-sm gap-1 flex-shrink-0`}
-          >
-            <PlusIcon className="h-4 w-4" />
-            New Job Cost
-          </button>
-        )}
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Job Costing & Financial Integration"
+        description="Track estimated vs. actual costs, margins, and variances across work orders"
+        actions={
+          canWrite ? (
+            <button
+              onClick={openCreateModal}
+              className={`${firstRunEmpty ? 'btn-secondary' : 'btn-primary'} btn-sm inline-flex items-center gap-1`}
+            >
+              <PlusIcon className="h-4 w-4" />
+              New Job Cost
+            </button>
+          ) : undefined
+        }
+      />
 
       {/* KPI strip + Variance chart, side-by-side */}
       <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-12 gap-4 items-start">
@@ -436,30 +435,30 @@ export default function JobCosting() {
             <MiniStatStrip className="grid grid-cols-2 gap-2">
               <MiniStat
                 icon={CurrencyDollarIcon}
-                iconBg="bg-fd-blue/15"
-                iconColor="text-fd-blue"
+                iconBg="bg-fd-raised"
+                iconColor="text-fd-mute"
                 label="Total WIP Value"
                 value={fmt(summary.total_wip_value)}
               />
               <MiniStat
                 icon={ChartBarIcon}
-                iconBg="bg-fd-green/15"
-                iconColor="text-fd-green"
+                iconBg="bg-fd-raised"
+                iconColor="text-fd-mute"
                 label="Average Margin"
                 value={`${summary.average_margin_percent.toFixed(1)}%`}
               />
               <MiniStat
                 icon={ExclamationTriangleIcon}
-                iconBg="bg-fd-red/15"
-                iconColor="text-fd-red"
+                iconBg={summary.jobs_over_budget > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+                iconColor={summary.jobs_over_budget > 0 ? 'text-fd-red' : 'text-fd-green'}
                 label="Over Budget"
                 value={summary.jobs_over_budget}
-                valueColor={summary.jobs_over_budget > 0 ? 'text-fd-red' : undefined}
+                valueColor={summary.jobs_over_budget > 0 ? 'text-fd-red' : 'text-fd-green'}
               />
               <MiniStat
                 icon={CheckCircleIcon}
-                iconBg="bg-fd-cyan/15"
-                iconColor="text-fd-cyan"
+                iconBg="bg-fd-raised"
+                iconColor="text-fd-mute"
                 label="Completed This Month"
                 wrapLabel
                 value={summary.jobs_completed_this_month}
@@ -495,23 +494,16 @@ export default function JobCosting() {
         )}
       </div>
 
-      {/* Tabs + Filters */}
-      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-        <div className="du-tabs du-tabs-boxed">
-          <button
-            className={`du-tab ${activeTab === 'active' ? 'du-tab-active' : ''}`}
-            onClick={() => setActiveTab('active')}
-          >
-            Active Jobs
-          </button>
-          <button
-            className={`du-tab ${activeTab === 'completed' ? 'du-tab-active' : ''}`}
-            onClick={() => setActiveTab('completed')}
-          >
-            Completed Jobs
-          </button>
-        </div>
+      <Tabs
+        tabs={[
+          { id: 'active', label: 'Active Jobs', panelId: 'job-cost-active' },
+          { id: 'completed', label: 'Completed Jobs', panelId: 'job-cost-completed' },
+        ]}
+        activeTab={activeTab}
+        onChange={tabId => setActiveTab(tabId as 'active' | 'completed')}
+      />
 
+      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
         <div className="flex-1" />
 
         <input
@@ -535,8 +527,12 @@ export default function JobCosting() {
         </select>
       </div>
 
-      {/* Job Costs Table */}
-      <div className="card card-compact overflow-x-auto">
+      <div
+        className="card card-compact overflow-x-auto"
+        role="tabpanel"
+        id={`job-cost-${activeTab}`}
+        aria-labelledby={`job-cost-${activeTab}-tab`}
+      >
         <table className="du-table du-table-sm w-full">
           <thead>
             <tr>
@@ -611,11 +607,7 @@ export default function JobCosting() {
                     </td>
                     <td
                       className={`text-right font-mono text-sm font-medium ${
-                        jc.margin_percent >= 20
-                          ? 'text-green-600'
-                          : jc.margin_percent >= 0
-                          ? 'text-yellow-600'
-                          : 'text-red-600'
+                        jc.margin_percent < 0 ? 'text-fd-red' : 'text-fd-mute'
                       }`}
                     >
                       {jc.revenue > 0 ? `${jc.margin_percent.toFixed(1)}%` : '-'}

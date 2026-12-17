@@ -7,6 +7,8 @@ import MRPPurchaseBatchReview from './MRPPurchaseBatchReview';
 import { formatCentralDate, formatCentralDateTime } from '../utils/centralTime';
 import { MiniStat, MiniStatStrip, CockpitPanel } from '../components/cockpit';
 import { EmptyState, ErrorState, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import {
   MRPRunSkipFields,
   MRPSkippedLine,
@@ -483,8 +485,10 @@ export default function MRPPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary"></div>
+      <div className="space-y-4">
+        <PageHeader title="Material Requirements Planning" />
+        <SkeletonTable />
+        <span className="sr-only">Loading material requirements</span>
       </div>
     );
   }
@@ -504,8 +508,8 @@ export default function MRPPage() {
   return (
     <div className="space-y-4">
       {/* Header + Run MRP toolbar */}
+      <PageHeader title="Material Requirements Planning" />
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <h1 className="text-2xl font-bold text-white">Material Requirements Planning</h1>
         <div className={firstRun ? 'card w-full space-y-4 p-5' : ''}>
         {firstRun && <div><h2 className="text-lg font-semibold">No shortage analysis yet</h2><p className="mt-1 text-sm text-slate-300">Choose a planning horizon and whether to include safety stock, then run MRP to calculate material shortages. Review the resulting recommendations before creating purchase or work order drafts.</p></div>}
         <div className="flex flex-wrap items-end gap-3">
@@ -562,51 +566,51 @@ export default function MRPPage() {
         </p>
       )}
       {/* KPI strip */}
-      {!firstRun && <MiniStatStrip className={`grid grid-cols-2 ${skipRunTotal > 0 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2`}>
+      {!firstRun && !loadError && <MiniStatStrip className={`grid grid-cols-2 ${skipRunTotal > 0 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2`}>
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg={totalShortages > 0 ? 'bg-amber-500/20' : 'bg-fd-green/15'}
-          iconColor={totalShortages > 0 ? 'text-amber-600' : 'text-fd-green'}
+          iconBg={shortages == null ? 'bg-fd-raised' : totalShortages > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={shortages == null ? 'text-fd-mute' : totalShortages > 0 ? 'text-fd-amber' : 'text-fd-green'}
           label="Total Shortages"
           value={shortages?.total_shortages ?? '—'}
-          valueColor={totalShortages > 0 ? 'text-fd-amber' : undefined}
+          valueColor={shortages == null ? undefined : totalShortages > 0 ? 'text-fd-amber' : 'text-fd-green'}
           subtitle={shortages?.mrp_run_id ? `Run ${shortageRunLabel}` : 'No run yet'}
         />
         <MiniStat
           icon={BoltIcon}
-          iconBg={expediteCount > 0 ? 'bg-red-500/20' : 'bg-fd-green/15'}
-          iconColor={expediteCount > 0 ? 'text-red-600' : 'text-fd-green'}
+          iconBg={shortages == null ? 'bg-fd-raised' : expediteCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={shortages == null ? 'text-fd-mute' : expediteCount > 0 ? 'text-fd-red' : 'text-fd-green'}
           label="Need Expedite"
           value={shortages?.expedite_count ?? '—'}
-          valueColor={expediteCount > 0 ? 'text-fd-red' : undefined}
+          valueColor={shortages == null ? undefined : expediteCount > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
         <MiniStat
           icon={CubeIcon}
-          iconBg="bg-blue-500/20"
-          iconColor="text-blue-600"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Parts Analyzed"
-          value={latestRun?.total_parts_analyzed ?? 0}
+          value={latestRun?.total_parts_analyzed ?? '—'}
           subtitle={latestRun ? `Run ${latestRun.run_number || `#${latestRun.id}`}` : 'No runs yet'}
         />
         <MiniStat
           icon={ClipboardDocumentListIcon}
-          iconBg="bg-blue-500/20"
-          iconColor="text-werco-navy-600"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Requirements"
-          value={latestRun?.total_requirements ?? 0}
+          value={latestRun?.total_requirements ?? '—'}
         />
         <MiniStat
           icon={WrenchScrewdriverIcon}
-          iconBg="bg-blue-500/20"
-          iconColor="text-blue-600"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Actions"
-          value={latestRun?.total_actions ?? 0}
+          value={latestRun?.total_actions ?? '—'}
         />
         {skipRunTotal > 0 && skipRun && (
           <MiniStat
             icon={ArchiveBoxXMarkIcon}
-            iconBg="bg-amber-500/20"
-            iconColor="text-amber-600"
+            iconBg="bg-fd-amber/15"
+            iconColor="text-fd-amber"
             label="Skipped: retired components"
             value={skipRunTotal}
             valueColor="text-fd-amber"

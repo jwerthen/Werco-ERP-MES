@@ -84,7 +84,7 @@ beforeEach(() => {
 
 test('shows the Custom Reports tab with analytics:export and never loads report data on another view', async () => {
   renderAt('/analytics');
-  expect(await screen.findByRole('button', { name: 'Custom Reports' })).toBeInTheDocument();
+  expect(await screen.findByRole('tab', { name: 'Custom Reports' })).toBeInTheDocument();
   expect(mockedApi.getDataSources).not.toHaveBeenCalled();
   expect(mockedApi.listReportTemplates).not.toHaveBeenCalled();
 });
@@ -92,8 +92,8 @@ test('shows the Custom Reports tab with analytics:export and never loads report 
 test('hides the Custom Reports tab without analytics:export', async () => {
   mockGranted = permission => permission !== 'analytics:export';
   renderAt('/analytics');
-  expect(await screen.findByRole('button', { name: 'Production' })).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Custom Reports' })).not.toBeInTheDocument();
+  expect(await screen.findByRole('tab', { name: 'Production' })).toBeInTheDocument();
+  expect(screen.queryByRole('tab', { name: 'Custom Reports' })).not.toBeInTheDocument();
 });
 
 test('the reports view mounts the builder (which loads its own data) only when permitted', async () => {

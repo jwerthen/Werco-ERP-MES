@@ -24,6 +24,7 @@ import {
   MobileDataCard,
   FormField,
 } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { formatCentralDate, getCentralTodayISODate } from '../utils/centralTime';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import usePermissions from '../hooks/usePermissions';
@@ -600,42 +601,35 @@ export default function CustomerComplaints() {
   );
 
   return (
-    <div className="p-6 space-y-6">
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-white">
-            Customer Complaints & RMA Management
-          </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            Track, investigate, and resolve customer complaints and return material authorizations
-          </p>
-        </div>
-        {canRecord && (
-          <button
-            onClick={openCreateModal}
-            className="du-btn du-btn-primary du-btn-sm gap-1"
-          >
-            <PlusIcon className="h-4 w-4" />
-            New Complaint
-          </button>
-        )}
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Customer Complaints & RMA Management"
+        description="Track, investigate, and resolve customer complaints and return material authorizations"
+        actions={
+          canRecord ? (
+            <button onClick={openCreateModal} className="btn-primary btn-sm inline-flex items-center gap-1">
+              <PlusIcon className="h-4 w-4" />
+              New Complaint
+            </button>
+          ) : undefined
+        }
+      />
 
       {/* Summary Cards */}
       {dashboard && (
         <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <MiniStat
             icon={ExclamationTriangleIcon}
-            iconBg="bg-fd-red/15"
-            iconColor="text-fd-red"
+            iconBg={dashboard.open_complaints > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+            iconColor={dashboard.open_complaints > 0 ? 'text-fd-red' : 'text-fd-green'}
             label="Open Complaints"
             value={dashboard.open_complaints}
+            valueColor={dashboard.open_complaints > 0 ? 'text-fd-red' : 'text-fd-green'}
           />
           <MiniStat
             icon={ClockIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Avg Resolution Time"
             value={
               dashboard.avg_resolution_days != null
@@ -645,15 +639,16 @@ export default function CustomerComplaints() {
           />
           <MiniStat
             icon={TruckIcon}
-            iconBg="bg-werco-navy/15"
-            iconColor="text-werco-navy"
+            iconBg={dashboard.open_rmas > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+            iconColor={dashboard.open_rmas > 0 ? 'text-fd-amber' : 'text-fd-green'}
             label="Open RMAs"
             value={dashboard.open_rmas}
+            valueColor={dashboard.open_rmas > 0 ? 'text-fd-amber' : 'text-fd-green'}
           />
           <MiniStat
             icon={CheckCircleIcon}
-            iconBg="bg-fd-green/15"
-            iconColor="text-fd-green"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Satisfaction Rate"
             value={
               dashboard.satisfaction_rate != null
