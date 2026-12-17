@@ -13,6 +13,7 @@ import api from '../services/api';
 import BackgroundEmailActivity from '../components/BackgroundEmailActivity';
 import { useNotificationState } from '../hooks/useNotificationState';
 import { DataTable, DataTableColumn, StatusBadge, Button, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { formatCentralDateTime } from '../utils/centralTime';
 import { SEVERITY_COLOR_MAP } from '../utils/notificationSeverity';
@@ -265,39 +266,36 @@ export default function Notifications() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center">
-          <BellIcon className="h-8 w-8 text-werco-primary mr-3" />
-          <div>
-            <h1 className="text-2xl font-bold text-white">Notifications</h1>
-            <p className="text-sm text-slate-400">Your in-app notification inbox</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <Link to="/settings">
-            <Button variant="secondary" size="sm">
-              <Cog6ToothIcon className="h-4 w-4 mr-1.5" aria-hidden="true" />
-              Notification settings
+      <PageHeader
+        title="Notifications"
+        description="Your in-app notification inbox"
+        actions={
+          <>
+            <Link to="/settings">
+              <Button variant="secondary" size="sm">
+                <Cog6ToothIcon className="h-4 w-4 mr-1.5" aria-hidden="true" />
+                Notification settings
+              </Button>
+            </Link>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={markAllRead}
+              title="Mark all notifications read across every page and filter"
+              disabled={notificationState.unreadCount === 0 || notificationState.pending}
+            >
+              <CheckIcon className="h-4 w-4 mr-1.5" aria-hidden="true" />
+              Mark all read
             </Button>
-          </Link>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={markAllRead}
-            title="Mark all notifications read across every page and filter"
-            disabled={notificationState.unreadCount === 0 || notificationState.pending}
-          >
-            <CheckIcon className="h-4 w-4 mr-1.5" aria-hidden="true" />
-            Mark all read
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-3 gap-2">
         <MiniStat
           icon={BellIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Total (this page)"
           value={items.length}
         />
@@ -311,8 +309,8 @@ export default function Notifications() {
         />
         <MiniStat
           icon={BellIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label={unreadFilter === 'all' && !categoryFilter && !severityFilter ? 'Total notifications' : 'Matching notifications'}
           value={meta?.total_count ?? 0}
         />

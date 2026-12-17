@@ -21,6 +21,7 @@ import {
   UsersIcon,
 } from '@heroicons/react/24/outline';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   useToast,
   DataTable,
@@ -655,65 +656,67 @@ export default function Users() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-white">User Management</h1>
-          {pendingUsers.length > 0 && (
-            <p className="mt-1 text-sm text-amber-300">
+    <div className="space-y-4">
+      <PageHeader
+        title="User Management"
+        description={
+          pendingUsers.length > 0 ? (
+            <span className="text-fd-amber">
               {pendingUsers.length} account{pendingUsers.length === 1 ? '' : 's'} awaiting approval
-            </p>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          {pendingUsers.length > 0 && (
-            <button
-              onClick={() => {
-                const nextParams = new URLSearchParams(searchParams);
-                nextParams.set('approvals', 'pending');
-                setSearchParams(nextParams, { replace: true });
-                setShowInactive(true);
-              }}
-              className="btn-secondary flex items-center"
-            >
-              <ClockIcon className="h-5 w-5 mr-2 text-amber-300" />
-              Pending ({pendingUsers.length})
-            </button>
-          )}
-          {canManageUsers && (
-            <div className="flex flex-col items-start gap-1">
-            <button
-              onClick={handlePrintBadges}
-              className="btn-secondary flex items-center !text-slate-100 !border-slate-400 disabled:!text-slate-400"
-              disabled={selectedUserIds.length === 0}
-              title={selectedUserIds.length === 0 ? 'Select users below to print badges' : 'Print badges for selected users'}
-            >
-              <IdentificationIcon className="h-5 w-5 mr-2" />
-              Print Badges{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
-            </button>
-            {selectedUserIds.length === 0 && <span className="text-xs text-slate-400">Select users to print badges</span>}
-            </div>
-          )}
-          {canManageUsers && (
-            <button
-              onClick={() => setShowImportModal(true)}
-              className="btn-secondary flex items-center"
-            >
-              <ArrowUpTrayIcon className="h-5 w-5 mr-2" />
-              Import CSV
-            </button>
-          )}
-          {canManageUsers && (
-            <button
-              onClick={() => { resetForm(); setShowModal(true); }}
-              className="btn-primary flex items-center"
-            >
-              <PlusIcon className="h-5 w-5 mr-2" />
-              Add User
-            </button>
-          )}
-        </div>
-      </div>
+            </span>
+          ) : undefined
+        }
+        actions={
+          <>
+            {pendingUsers.length > 0 && (
+              <button
+                onClick={() => {
+                  const nextParams = new URLSearchParams(searchParams);
+                  nextParams.set('approvals', 'pending');
+                  setSearchParams(nextParams, { replace: true });
+                  setShowInactive(true);
+                }}
+                className="btn-secondary flex items-center"
+              >
+                <ClockIcon className="h-5 w-5 mr-2 text-fd-amber" />
+                Pending ({pendingUsers.length})
+              </button>
+            )}
+            {canManageUsers && (
+              <div className="flex flex-col items-start gap-1">
+                <button
+                  onClick={handlePrintBadges}
+                  className="btn-secondary flex items-center !text-slate-100 !border-slate-400 disabled:!text-slate-400"
+                  disabled={selectedUserIds.length === 0}
+                  title={selectedUserIds.length === 0 ? 'Select users below to print badges' : 'Print badges for selected users'}
+                >
+                  <IdentificationIcon className="h-5 w-5 mr-2" />
+                  Print Badges{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
+                </button>
+                {selectedUserIds.length === 0 && <span className="text-xs text-fd-mute">Select users to print badges</span>}
+              </div>
+            )}
+            {canManageUsers && (
+              <button
+                onClick={() => setShowImportModal(true)}
+                className="btn-secondary flex items-center"
+              >
+                <ArrowUpTrayIcon className="h-5 w-5 mr-2" />
+                Import CSV
+              </button>
+            )}
+            {canManageUsers && (
+              <button
+                onClick={() => { resetForm(); setShowModal(true); }}
+                className="btn-primary flex items-center"
+              >
+                <PlusIcon className="h-5 w-5 mr-2" />
+                Add User
+              </button>
+            )}
+          </>
+        }
+      />
 
       <div className="flex items-center">
         <label className="flex items-center cursor-pointer">

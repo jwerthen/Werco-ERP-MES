@@ -3,6 +3,7 @@ import api from '../services/api';
 import { Modal } from '../components/ui/Modal';
 import { FormField } from '../components/ui/FormField';
 import { ConfirmDialog, EmptyState, ErrorState, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   PlusIcon,
   PencilIcon,
@@ -199,21 +200,26 @@ export default function CustomFieldsPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary"></div>
+      <div className="space-y-4">
+        <PageHeader title="Custom Fields" />
+        <div className="flex items-center justify-center h-64">
+          <div className="spinner h-8 w-8" role="status" aria-label="Loading custom fields" />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Custom Fields</h1>
-        <button onClick={openCreateModal} className="btn-primary flex items-center">
-          <PlusIcon className="h-5 w-5 mr-2" />
-          New Field
-        </button>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Custom Fields"
+        actions={
+          <button onClick={openCreateModal} className="btn-primary flex items-center">
+            <PlusIcon className="h-5 w-5 mr-2" />
+            New Field
+          </button>
+        }
+      />
 
       {/* Entity Type Filter */}
       <div className="card">

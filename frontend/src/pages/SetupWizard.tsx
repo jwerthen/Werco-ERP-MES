@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { EmptyState, ErrorState } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { StorageStatusPanel } from '../components/setup/StorageStatusPanel';
 import type { SetupHealthResponse, SetupStep } from '../types/setup';
 import {
@@ -10,7 +11,6 @@ import {
   CheckCircleIcon,
   ExclamationTriangleIcon,
   PlayCircleIcon,
-  RocketLaunchIcon,
   SparklesIcon,
 } from '@heroicons/react/24/outline';
 
@@ -141,8 +141,8 @@ export default function SetupWizard() {
 
   if (!health)
     return (
-      <div className="space-y-6">
-        <h1 className="text-2xl font-bold text-white">Setup Wizard</h1>
+      <div className="space-y-4">
+        <PageHeader title="Setup Wizard" />
         {loading ? (
           <p role="status">Checking setup health…</p>
         ) : (
@@ -169,20 +169,17 @@ export default function SetupWizard() {
     );
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <RocketLaunchIcon className="h-8 w-8 text-cyan-300" />
-            <h1 className="text-2xl font-bold text-white">Setup Wizard</h1>
-          </div>
-          <p className="text-slate-400 mt-1">Load the minimum master data needed to run your first clean job.</p>
-        </div>
-        <button onClick={loadHealth} className="btn-secondary flex items-center" disabled={loading}>
-          <ArrowPathIcon className={`h-5 w-5 mr-2 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Setup Wizard"
+        description="Load the minimum master data needed to run your first clean job."
+        actions={
+          <button onClick={loadHealth} className="btn-secondary flex items-center" disabled={loading}>
+            <ArrowPathIcon className={`h-5 w-5 mr-2 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        }
+      />
 
       {loadError && (
         <ErrorState
@@ -228,8 +225,8 @@ export default function SetupWizard() {
                   <div className="text-xs text-slate-400 mt-2 leading-5">{item.detail}</div>
                 </div>
                 <span
-                  className={`shrink-0 rounded px-2 py-1 text-xs font-semibold ${
-                    item.count > 0 ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'
+                  className={`shrink-0 rounded-sm px-2 py-1 text-xs font-semibold ${
+                    item.count > 0 ? 'bg-fd-amber/15 text-fd-amber' : 'bg-fd-green/15 text-fd-green'
                   }`}
                 >
                   {item.count}
@@ -253,7 +250,7 @@ export default function SetupWizard() {
             <div className="flex items-start gap-3">
               <div
                 className={`h-9 w-9 rounded-lg flex items-center justify-center ${
-                  step.status === 'complete' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                  step.status === 'complete' ? 'bg-fd-green/15 text-fd-green' : 'bg-fd-amber/15 text-fd-amber'
                 }`}
               >
                 {step.status === 'complete' ? (
@@ -294,8 +291,8 @@ export default function SetupWizard() {
                     <div className="text-sm text-slate-400 mt-1">{issue.detail}</div>
                   </div>
                   <span
-                    className={`px-2 py-1 rounded text-xs font-semibold ${
-                      issue.severity === 'high' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'
+                    className={`px-2 py-1 rounded-sm text-xs font-semibold ${
+                      issue.severity === 'high' ? 'bg-fd-red/15 text-fd-red' : 'bg-fd-amber/15 text-fd-amber'
                     }`}
                   >
                     {issue.count}

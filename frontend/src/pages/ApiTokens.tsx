@@ -25,6 +25,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ExclamationTriangleIcon, KeyIcon, NoSymbolIcon, PlusIcon } from '@heroicons/react/24/outline';
 import api from '../services/api';
 import { Button, DataTable, InputDialog, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import type { ComboBoxOption, DataTableColumn } from '../components/ui';
 import ApiTokenIssueDialog from '../components/admin/ApiTokenIssueDialog';
 import ApiTokenRevealDialog from '../components/admin/ApiTokenRevealDialog';
@@ -291,23 +292,22 @@ export default function ApiTokens() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <KeyIcon className="h-7 w-7 flex-shrink-0 text-fd-blue" aria-hidden="true" />
-          <div>
-            <h1 className="text-2xl font-bold text-fd-ink">API Tokens</h1>
-            <p className="max-w-3xl text-sm text-fd-mute">
-              Long-lived credentials for bots and AI connectors. A token acts as one user and can never do more than
-              that user&apos;s role allows; a read-only scope narrows it further. Issuance and revocation are audited,
-              and a revoked token is refused on its next request.
-            </p>
-          </div>
-        </div>
-        <Button onClick={() => setIssueOpen(true)} disabled={usersError}>
-          <PlusIcon className="mr-1 h-4 w-4" aria-hidden="true" />
-          Issue token
-        </Button>
-      </div>
+      <PageHeader
+        title="API Tokens"
+        description={
+          <span className="block max-w-3xl">
+            Long-lived credentials for bots and AI connectors. A token acts as one user and can never do more than
+            that user&apos;s role allows; a read-only scope narrows it further. Issuance and revocation are audited,
+            and a revoked token is refused on its next request.
+          </span>
+        }
+        actions={
+          <Button onClick={() => setIssueOpen(true)} disabled={usersError}>
+            <PlusIcon className="mr-1 h-4 w-4" aria-hidden="true" />
+            Issue token
+          </Button>
+        }
+      />
 
       {aiEgressAllowed === false && (
         <div

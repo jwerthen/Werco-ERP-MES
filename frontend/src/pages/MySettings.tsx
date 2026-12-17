@@ -16,29 +16,27 @@
 
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { BellIcon, Cog6ToothIcon } from '@heroicons/react/24/outline';
+import { BellIcon } from '@heroicons/react/24/outline';
 import PasswordSettingsSection from '../components/settings/PasswordSettingsSection';
 import SmsSettingsSection from '../components/settings/SmsSettingsSection';
 import { Button } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 
 export default function MySettings() {
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center">
-          <Cog6ToothIcon className="h-8 w-8 text-werco-primary mr-3" aria-hidden="true" />
-          <div>
-            <h1 className="text-2xl font-bold text-white">My Settings</h1>
-            <p className="text-sm text-slate-400">How and where Werco reaches you, and your password</p>
-          </div>
-        </div>
-        <Link to="/notifications">
-          <Button variant="secondary" size="sm">
-            <BellIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            View notifications
-          </Button>
-        </Link>
-      </div>
+      <PageHeader
+        title="My Settings"
+        description="How and where Werco reaches you, and your password"
+        actions={
+          <Link to="/notifications">
+            <Button variant="secondary" size="sm">
+              <BellIcon className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              View notifications
+            </Button>
+          </Link>
+        }
+      />
 
       <SmsSettingsSection />
 

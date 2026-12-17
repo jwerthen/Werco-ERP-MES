@@ -53,7 +53,7 @@ it('opens the System Health tab from the deep link', async () => {
   });
   renderAt('/admin/settings?tab=health');
   expect(await screen.findByRole('heading', { name: 'System health' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /System Health/ })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('tab', { name: /System Health/ })).toHaveAttribute('aria-selected', 'true');
   expect(mockedApi.getSystemHealth).toHaveBeenCalledTimes(1);
 });
 

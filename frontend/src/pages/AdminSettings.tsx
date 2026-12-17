@@ -4,7 +4,6 @@ import api from '../services/api';
 import type { UserRole } from '../types';
 import { formatCentralDateTime } from '../utils/centralTime';
 import {
-  Cog6ToothIcon,
   PlusIcon,
   PencilIcon,
   TrashIcon,
@@ -39,11 +38,13 @@ import DisplayTokensTab from '../components/admin/DisplayTokensTab';
 import ProductionCalendarTab from '../components/admin/ProductionCalendarTab';
 import SystemHealthTab from '../components/admin/SystemHealthTab';
 import { ConfirmDialog, EmptyState, ErrorState, FormField, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Tabs, type Tab } from '../components/ui/Tabs';
 
 type TabKey = 'workcenters' | 'workcentertypes' | 'calendar' | 'employees' | 'roles' | 'carriers' | 'printing' | 'performance' | 'aiusage' | 'aiprivacy' | 'laborai' | 'smsprivacy' | 'floorpin' | 'emails' | 'displays' | 'health' | 'audit';
 
 
-const tabs: { key: TabKey; label: string; icon: React.ComponentType<any> }[] = [
+const tabs: { key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'workcenters', label: 'Work Center Rates', icon: BuildingOfficeIcon },
   { key: 'workcentertypes', label: 'Work Center Types', icon: BuildingOfficeIcon },
   { key: 'calendar', label: 'Production Calendar', icon: CalendarDaysIcon },
@@ -62,6 +63,13 @@ const tabs: { key: TabKey; label: string; icon: React.ComponentType<any> }[] = [
   { key: 'health', label: 'System Health', icon: HeartIcon },
   { key: 'audit', label: 'Audit Log', icon: ClockIcon },
 ];
+
+const settingsTabs: Tab[] = tabs.map(tab => ({
+  id: tab.key,
+  label: tab.label,
+  icon: tab.icon,
+  panelId: `admin-settings-${tab.key}`,
+}));
 
 const EMPLOYEE_ID_PATTERN = /^\d{4}$/;
 
@@ -83,11 +91,11 @@ export default function AdminSettings() {
   })();
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
-  const tabNavigationRef = useRef<HTMLElement>(null);
+  const tabNavigationRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const revealActiveTab = () => {
-      const navigation = tabNavigationRef.current;
-      const active = navigation?.querySelector('[aria-current="page"]');
+      const navigation = tabNavigationRef.current?.querySelector<HTMLElement>('[role="tablist"]');
+      const active = navigation?.querySelector('[aria-selected="true"]');
       if (!navigation || !active) return;
       const bounds = navigation.getBoundingClientRect();
       const selected = active.getBoundingClientRect();
@@ -248,43 +256,27 @@ export default function AdminSettings() {
   }, [employees]);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="page-header">
-        <div>
-          <h1 className="page-title flex items-center gap-3">
-            <Cog6ToothIcon className="h-8 w-8 text-werco-600" />
-            {tabs.find(tab => tab.key === activeTab)?.label || 'Admin Settings'}
-          </h1>
-          <p className="page-subtitle">Manage work centers, people and system configuration</p>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Admin Settings"
+        description="Manage work centers, people and system configuration"
+      />
 
-      {/* Tabs */}
-      <div className="border-b border-surface-200">
-        <nav ref={tabNavigationRef} aria-label="Settings sections" className="flex flex-wrap gap-1 pb-px">
-          {tabs.map(tab => (
-            <button
-              key={tab.key}
-              aria-current={activeTab === tab.key ? 'page' : undefined}
-              onClick={() => setActiveTab(tab.key)}
-              className={`
-                flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors
-                ${activeTab === tab.key
-                  ? 'border-werco-600 text-werco-600'
-                  : 'border-transparent text-surface-500 hover:text-surface-700 hover:border-surface-300'
-                }
-              `}
-            >
-              <tab.icon className="h-5 w-5" />
-              {tab.label}
-            </button>
-          ))}
-        </nav>
+      <div ref={tabNavigationRef}>
+        <Tabs
+          tabs={settingsTabs}
+          activeTab={activeTab}
+          onChange={tabId => setActiveTab(tabId as TabKey)}
+        />
       </div>
 
       {/* Tab content */}
-      <div className="card">
+      <div
+        className="card"
+        role="tabpanel"
+        id={`admin-settings-${activeTab}`}
+        aria-labelledby={`admin-settings-${activeTab}-tab`}
+      >
         {/* Show inactive toggle (not for configuration-only tabs) */}
         {['workcenters', 'employees'].includes(activeTab) && (
           <div className="flex items-center justify-between mb-4 pb-4 border-b border-surface-200">
@@ -403,7 +395,7 @@ function WorkCenterRatesTable({ data, onEdit }: { data: any[]; onEdit: (item: an
               <td className="font-mono font-medium">{wc.code}</td>
               <td className="font-medium">{wc.name}</td>
               <td><span className="badge badge-neutral">{wc.work_center_type?.replace(/_/g, ' ')}</span></td>
-              <td className="tabular-nums text-lg font-semibold text-werco-600">${wc.hourly_rate?.toFixed(2)}</td>
+              <td className="tabular-nums text-lg font-semibold text-fd-ink">${wc.hourly_rate?.toFixed(2)}</td>
               <td><StatusBadge active={wc.is_active} /></td>
               <td>
                 <button onClick={() => onEdit(wc)} aria-label={`Edit rate for ${wc.code}`} className="btn-secondary inline-flex items-center gap-2 whitespace-nowrap">
@@ -440,7 +432,7 @@ function WorkCenterTypesPanel({
   const lockedTypes = new Set(inUse || []);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <div className="flex items-start justify-between gap-6">
         <div>
           <h3 className="text-lg font-semibold text-surface-900">Work Center Types</h3>
@@ -842,7 +834,7 @@ function RolePermissionsManager({ data, onUpdate }: { data: RolePermissionsData;
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Role selector and actions */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-4">
