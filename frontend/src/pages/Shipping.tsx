@@ -576,10 +576,10 @@ export default function Shipping({ embedded }: { embedded?: boolean }) {
   );
   if (loading) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
         {pageHeader}
-        <div role="status" className="flex items-center justify-center gap-3 h-64 text-slate-400">
-          <div aria-hidden="true" className="animate-spin rounded-full h-8 w-8 border-b-2 border-werco-primary" />
+        <div role="status" className="flex h-64 items-center justify-center gap-3 text-fd-mute">
+          <div aria-hidden="true" className="spinner h-8 w-8" />
           Loading shipping…
         </div>
       </div>
@@ -587,7 +587,7 @@ export default function Shipping({ embedded }: { embedded?: boolean }) {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {pageHeader}
 
       {loadError && <ErrorState message="Could not load shipping data." onRetry={loadData} />}

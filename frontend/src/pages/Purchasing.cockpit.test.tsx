@@ -116,6 +116,13 @@ test('MiniStat summary strip renders its derived counts', async () => {
   // Approved Vendors == vendors with is_approved (1).
   const approved = screen.getByText('Approved Vendors').closest('div')!.parentElement!;
   expect(within(approved).getByText('1')).toBeInTheDocument();
+
+  // Both tiles are book totals, so the exception colors stay off.
+  expect(openPos.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(within(openPos).getByText('2')).not.toHaveClass('text-fd-red');
+  expect(approved.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(within(approved).getByText('1')).not.toHaveClass('text-fd-green');
+  expect(screen.getByRole('tabpanel')).toHaveClass('card-compact');
 });
 
 test('tab badges carry the orders and vendors counts', async () => {

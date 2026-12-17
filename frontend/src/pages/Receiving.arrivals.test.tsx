@@ -176,7 +176,7 @@ describe('Receiving — Arriving Today strip', () => {
     renderPage();
 
     const strip = await screen.findByTestId('arriving-today-strip');
-    expect(within(strip).getByText('0')).toBeInTheDocument();
+    expect(within(strip).getByText('0')).toHaveClass('text-fd-green');
     expect(within(strip).getByText(/expected today/i)).toBeInTheDocument();
     expect(within(strip).queryByText(/overdue/i)).toBeNull();
   });
@@ -192,9 +192,9 @@ describe('Receiving — Arriving Today strip', () => {
 
     const strip = await screen.findByTestId('arriving-today-strip');
     // 1 expected today (with its open-line count) + 1 overdue.
-    expect(within(strip).getByText('1', { selector: '.text-amber-300' })).toBeInTheDocument();
+    expect(within(strip).getByText('1', { selector: '.text-fd-amber' })).toBeInTheDocument();
     expect(within(strip).getByText(/1 open line$/i)).toBeInTheDocument();
-    expect(within(strip).getByText('1', { selector: '.text-red-400' })).toBeInTheDocument();
+    expect(within(strip).getByText('1', { selector: '.text-fd-red' })).toBeInTheDocument();
     expect(within(strip).getByText(/overdue/i)).toBeInTheDocument();
 
     // Card badges.

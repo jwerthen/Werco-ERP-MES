@@ -5,7 +5,6 @@ import { DraftRecovery } from '../components/ui/DraftRecovery';
 import { useTableWorkspace } from '../hooks/useTableWorkspace';
 import { TableWorkspaceControls } from '../components/ui/TableWorkspaceControls';
 import React, { useEffect, useRef, useState } from 'react';
-import { tabKeyboard } from '../components/operations/tabKeyboard';
 import api from '../services/api';
 import PurchaseOrderDetail from '../components/operations/PurchaseOrderDetail';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -41,6 +40,7 @@ import {
   FormField,
   LoadingButton,
   StatusBadge,
+  Tabs,
   useToast,
   DataTable,
   DataTableColumn,
@@ -1785,25 +1785,23 @@ export default function Purchasing() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary"></div>
+      <div className="flex h-64 items-center justify-center" role="status" aria-label="Loading purchasing">
+        <div className="spinner h-8 w-8" />
       </div>
     );
   }
 
   if (loadError) {
     return (
-      <div className="space-y-6">
-        <h1 className="text-2xl font-bold text-white">Purchasing &amp; Receiving</h1>
-        <div className="card">
-          <ErrorState message="Could not load purchasing data." onRetry={loadData} />
-        </div>
+      <div className="space-y-4">
+        <PageHeader title="Purchasing" description="Review supplier orders, deliveries and vendor records." />
+        <ErrorState message="Could not load purchasing data." onRetry={loadData} />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {detailPOId > 0 && (
         <PurchaseOrderDetail id={detailPOId} onClose={closePODetail} onSaved={loadData} onLoaded={onPODetailLoaded} />
       )}
@@ -1830,11 +1828,12 @@ export default function Purchasing() {
       </>} />
 
       {/* KPI strip */}
+      {/* Open POs and approved vendors are book totals, so they stay neutral. */}
       <MiniStatStrip className="grid grid-cols-2 gap-2">
         <MiniStat
           icon={ClipboardDocumentListIcon}
-          iconBg="bg-werco-navy-500/15"
-          iconColor="text-werco-navy-400"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Open POs"
           value={openPOs.length}
           active={activeTab === 'orders' && poView === 'active' && poStatusFilter === 'open'}
@@ -1847,60 +1846,38 @@ export default function Purchasing() {
         />
         <MiniStat
           icon={CheckCircleIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Approved Vendors"
           value={vendors.filter(v => v.is_approved).length}
-          valueColor="text-fd-green"
         />
       </MiniStatStrip>
 
-      {/* Tabs */}
-      <div className="border-b border-slate-700">
-        <div
-          tabIndex={-1}
-          role="tablist"
-          aria-label="Purchasing sections"
-          onKeyDown={tabKeyboard}
-          className="flex space-x-8"
-        >
-          {[
-            { id: 'orders', label: 'Purchase Orders', count: purchaseOrders.length },
-            { id: 'vendors', label: 'Vendors', count: vendors.length },
-            ...(canManageFlowdown ? [{ id: 'flowdown', label: 'Quality flow-down', count: 0 }] : []),
-          ].map(tab => (
-            <button
-              key={tab.id}
-              role="tab"
-              id={`purchasing-tab-${tab.id}`}
-              aria-controls={tab.id === 'flowdown' ? 'purchasing-panel-flowdown' : 'purchasing-panel'}
-              aria-selected={activeTab === tab.id}
-              tabIndex={activeTab === tab.id ? 0 : -1}
-              onClick={() => selectTab(tab.id as TabType)}
-              className={`py-2 px-1 border-b-2 font-medium text-sm ${
-                activeTab === tab.id
-                  ? 'border-werco-primary text-werco-primary'
-                  : 'border-transparent text-slate-400 hover:text-slate-300'
-              }`}
-            >
-              {tab.label}
-              {tab.count > 0 && (
-                <span
-                  className={`ml-2 px-2 py-0.5 rounded-full text-xs ${
-                    activeTab === tab.id ? 'bg-werco-primary text-white' : 'bg-slate-800/50'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Tabs
+        tabs={[
+          {
+            id: 'orders',
+            label: 'Purchase Orders',
+            badge: purchaseOrders.length > 0 ? purchaseOrders.length : undefined,
+            panelId: 'purchasing-panel-orders',
+          },
+          {
+            id: 'vendors',
+            label: 'Vendors',
+            badge: vendors.length > 0 ? vendors.length : undefined,
+            panelId: 'purchasing-panel-vendors',
+          },
+          ...(canManageFlowdown
+            ? [{ id: 'flowdown', label: 'Quality flow-down', panelId: 'purchasing-panel-flowdown' }]
+            : []),
+        ]}
+        activeTab={activeTab}
+        onChange={tabId => selectTab(tabId as TabType)}
+      />
 
       {/* Purchase Orders Tab */}
       {activeTab === 'orders' && (
-        <div className="card" role="tabpanel" id="purchasing-panel" aria-labelledby="purchasing-tab-orders">
+        <div className="card card-compact" role="tabpanel" id="purchasing-panel-orders" aria-labelledby="purchasing-panel-orders-tab">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-4">
             <h2 className="text-lg font-semibold">
               {poView === 'deleted' ? 'Deleted Purchase Orders' : 'Purchase Orders'}
@@ -2036,7 +2013,7 @@ export default function Purchasing() {
 
       {/* Vendors Tab */}
       {activeTab === 'vendors' && (
-        <div className="card" role="tabpanel" id="purchasing-panel" aria-labelledby="purchasing-tab-vendors">
+        <div className="card card-compact" role="tabpanel" id="purchasing-panel-vendors" aria-labelledby="purchasing-panel-vendors-tab">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-4">
             <h2 className="text-lg font-semibold">
               {vendorView === 'deleted'
@@ -2233,10 +2210,10 @@ export default function Purchasing() {
           tab's panel in the DOM. */}
       {canManageFlowdown && flowdownVisited && (
         <div
-          className="card"
+          className="card card-compact"
           role="tabpanel"
           id="purchasing-panel-flowdown"
-          aria-labelledby="purchasing-tab-flowdown"
+          aria-labelledby="purchasing-panel-flowdown-tab"
           hidden={activeTab !== 'flowdown'}
         >
           <QualityFlowdownSettings />

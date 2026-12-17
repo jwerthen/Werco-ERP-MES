@@ -53,7 +53,7 @@ test('quality reads the page and gets no scorecard or audit write button', async
   renderAs('quality');
   expect(await screen.findAllByText('No scorecards found')).not.toHaveLength(0);
   expect(screen.queryByRole('button', { name: /New Scorecard/ })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Audits' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Audits' }));
   expect(await screen.findAllByText('No audits found')).not.toHaveLength(0);
   expect(screen.queryByRole('button', { name: /New Audit/ })).not.toBeInTheDocument();
   expect(mockedApi.getSupplierScorecardsDashboard).toHaveBeenCalled();
@@ -69,6 +69,6 @@ test('quality keeps the ASL tab and its Update approval control', async () => {
 test.each(['admin', 'manager'])('%s still gets the scorecard and audit write buttons', async role => {
   renderAs(role);
   expect(await screen.findAllByRole('button', { name: /New Scorecard/ })).not.toHaveLength(0);
-  fireEvent.click(screen.getByRole('button', { name: 'Audits' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Audits' }));
   expect(await screen.findAllByRole('button', { name: /New Audit/ })).not.toHaveLength(0);
 });

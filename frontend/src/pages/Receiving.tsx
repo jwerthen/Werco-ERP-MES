@@ -8,7 +8,6 @@ import type { OwnershipType } from '../types/ownership';
 import { isOwnershipComplete, ownershipPayload } from '../utils/ownership';
 import { PageHeader } from '../components/ui/PageHeader';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { tabKeyboard } from '../components/operations/tabKeyboard';
 import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -45,6 +44,7 @@ import {
   FormField,
   InputDialog,
   ConfirmDialog,
+  Tabs,
   statusColor,
 } from '../components/ui';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
@@ -278,6 +278,19 @@ const QUEUE_DAYS_BADGE: Record<string, string> = {
   warn: 'bg-amber-500/20 text-amber-300',
   ok: 'bg-green-500/20 text-emerald-300',
 };
+
+const NEUTRAL_STAT = { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute' };
+
+/** Alarm color above zero, green at zero, neutral while the count is unknown. */
+function exceptionStat(count: number | null | undefined, alarm: 'red' | 'amber') {
+  if (typeof count !== 'number' || Number.isNaN(count)) return { ...NEUTRAL_STAT, valueColor: undefined };
+  if (count > 0) {
+    return alarm === 'red'
+      ? { iconBg: 'bg-fd-red/15', iconColor: 'text-fd-red', valueColor: 'text-fd-red' }
+      : { iconBg: 'bg-fd-amber/15', iconColor: 'text-fd-amber', valueColor: 'text-fd-amber' };
+  }
+  return { iconBg: 'bg-fd-green/15', iconColor: 'text-fd-green', valueColor: 'text-fd-green' };
+}
 
 export default function ReceivingPage({ embedded }: { embedded?: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1464,21 +1477,32 @@ export default function ReceivingPage({ embedded }: { embedded?: boolean }) {
   );
   if (loading) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
         {pageHeader}
-        <div role="status" className="flex items-center justify-center gap-3 h-64 text-slate-400">
-          <div
-            aria-hidden="true"
-            className="animate-spin rounded-full h-8 w-8 border-4 border-werco-primary border-t-transparent"
-          />
+        <div role="status" className="flex h-64 items-center justify-center gap-3 text-fd-mute">
+          <div aria-hidden="true" className="spinner h-8 w-8" />
           Loading receiving and inspection…
         </div>
       </div>
     );
   }
 
+  const pendingTone = exceptionStat(stats?.pending_inspection, 'amber');
+  const rejectionTone = exceptionStat(stats?.rejections_in_period, 'red');
+  const receivingTabs = [
+    { id: 'receive', label: 'Receive Material', icon: TruckIcon, panelId: 'receiving-panel-receive' },
+    {
+      id: 'queue',
+      label: 'Inspection Queue',
+      icon: ClipboardDocumentCheckIcon,
+      badge: (stats?.pending_inspection ?? 0) > 0 ? stats?.pending_inspection : undefined,
+      panelId: 'receiving-panel-queue',
+    },
+    { id: 'history', label: 'History', icon: ClockIcon, panelId: 'receiving-panel-history' },
+  ];
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {pageHeader}
 
       {pendingDeliveryRecord && (
@@ -1491,7 +1515,7 @@ export default function ReceivingPage({ embedded }: { embedded?: boolean }) {
       )}
       {/* Success/Error Messages */}
       {success && (
-        <div className="bg-green-500/10 border border-green-500/30 rounded-xl p-4 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-fd-green/30 bg-fd-green/10 p-4">
           <CheckCircleIcon className="h-5 w-5 text-green-600" />
           <span role="status" className="min-w-0 flex-1 text-emerald-300 [overflow-wrap:anywhere]">
             {success}
@@ -1509,7 +1533,7 @@ export default function ReceivingPage({ embedded }: { embedded?: boolean }) {
         </div>
       )}
       {error && !showReceiveModal && !showInspectModal && (
-        <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-fd-red/30 bg-fd-red/10 p-4">
           <ExclamationTriangleIcon className="h-5 w-5 text-red-600" />
           <span role="alert" className="min-w-0 flex-1 text-red-300 [overflow-wrap:anywhere]">
             {error}
@@ -1530,91 +1554,55 @@ export default function ReceivingPage({ embedded }: { embedded?: boolean }) {
         <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <MiniStat
             icon={ClockIcon}
-            iconBg="bg-fd-amber/15"
-            iconColor="text-fd-amber"
+            iconBg={pendingTone.iconBg}
+            iconColor={pendingTone.iconColor}
             label="Pending Inspection"
             value={stats.pending_inspection}
-            valueColor="text-fd-amber"
+            valueColor={pendingTone.valueColor}
           />
           <MiniStat
             icon={InboxArrowDownIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
+            iconBg={NEUTRAL_STAT.iconBg}
+            iconColor={NEUTRAL_STAT.iconColor}
             label="Received (30d)"
             value={stats.receipts_in_period}
-            valueColor="text-fd-blue"
           />
           <MiniStat
             icon={DocumentCheckIcon}
-            iconBg="bg-fd-green/15"
-            iconColor="text-fd-green"
+            iconBg={NEUTRAL_STAT.iconBg}
+            iconColor={NEUTRAL_STAT.iconColor}
             label="Acceptance Rate"
             value={`${stats.acceptance_rate}%`}
-            valueColor="text-fd-green"
           />
           <MiniStat
             icon={ExclamationTriangleIcon}
-            iconBg="bg-fd-red/15"
-            iconColor="text-fd-red"
+            iconBg={rejectionTone.iconBg}
+            iconColor={rejectionTone.iconColor}
             label="Rejections (30d)"
             value={stats.rejections_in_period}
-            valueColor="text-fd-red"
+            valueColor={rejectionTone.valueColor}
           />
         </MiniStatStrip>
       )}
 
-      {/* Tabs */}
-      <div className="border-b border-slate-700">
-        <div
-          tabIndex={-1}
-          role="tablist"
-          aria-label="Receiving sections"
-          onKeyDown={tabKeyboard}
-          className="-mb-px flex gap-4 sm:gap-8 overflow-x-auto"
-        >
-          {[
-            { id: 'receive', label: 'Receive Material', icon: TruckIcon },
-            {
-              id: 'queue',
-              label: 'Inspection Queue',
-              icon: ClipboardDocumentCheckIcon,
-              count: stats?.pending_inspection,
-            },
-            { id: 'history', label: 'History', icon: ClockIcon },
-          ].map(tab => (
-            <button
-              key={tab.id}
-              role="tab"
-              id={`receiving-tab-${tab.id}`}
-              aria-controls="receiving-panel"
-              aria-selected={activeTab === tab.id}
-              tabIndex={activeTab === tab.id ? 0 : -1}
-              onClick={() => {
-                if (activeTab === tab.id) return;
-                const next = new URLSearchParams(searchParams);
-                next.set(embedded ? 'receivingTab' : 'tab', tab.id);
-                setSearchParams(next);
-              }}
-              className={`shrink-0 whitespace-nowrap flex items-center gap-2 py-4 px-1 border-b-2 font-medium text-sm ${
-                activeTab === tab.id
-                  ? 'border-werco-primary text-werco-primary'
-                  : 'border-transparent text-slate-400 hover:text-slate-300'
-              }`}
-            >
-              <tab.icon className="h-5 w-5" />
-              {tab.label}
-              {tab.count !== undefined && tab.count > 0 && (
-                <span className="ml-1 px-2 py-0.5 rounded-full text-xs bg-amber-500/20 text-amber-300">
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Tabs
+        tabs={receivingTabs}
+        activeTab={activeTab}
+        onChange={tabId => {
+          if (activeTab === tabId) return;
+          const next = new URLSearchParams(searchParams);
+          next.set(embedded ? 'receivingTab' : 'tab', tabId);
+          setSearchParams(next);
+        }}
+      />
 
       {/* Tab Content */}
-      <div className="card" role="tabpanel" id="receiving-panel" aria-labelledby={`receiving-tab-${activeTab}`}>
+      <div
+        className="card card-compact"
+        role="tabpanel"
+        id={`receiving-panel-${activeTab}`}
+        aria-labelledby={`receiving-panel-${activeTab}-tab`}
+      >
         {/* RECEIVE TAB */}
         {activeTab === 'receive' && (
           <div className="space-y-4">
@@ -1647,17 +1635,17 @@ export default function ReceivingPage({ embedded }: { embedded?: boolean }) {
                     trustworthy "nothing due", not a missing signal. */}
                 <div
                   data-testid="arriving-today-strip"
-                  className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 border border-slate-700 bg-fd-panel px-3 py-2"
+                  className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 border border-fd-line bg-fd-panel px-3 py-2"
                 >
                   <div className="flex items-baseline gap-1.5">
                     <span
                       className={`text-xl font-bold tabular-nums ${
-                        poArrivals.todayCount > 0 ? 'text-amber-300' : 'text-slate-400'
+                        poArrivals.todayCount > 0 ? 'text-fd-amber' : 'text-fd-green'
                       }`}
                     >
                       {poArrivals.todayCount}
                     </span>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-fd-mute">
                       expected today
                     </span>
                   </div>
@@ -1668,8 +1656,8 @@ export default function ReceivingPage({ embedded }: { embedded?: boolean }) {
                   )}
                   {poArrivals.overdueCount > 0 && (
                     <div className="flex items-baseline gap-1.5">
-                      <span className="text-xl font-bold tabular-nums text-red-400">{poArrivals.overdueCount}</span>
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-red-300">overdue</span>
+                      <span className="text-xl font-bold tabular-nums text-fd-red">{poArrivals.overdueCount}</span>
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-fd-red">overdue</span>
                     </div>
                   )}
                 </div>
