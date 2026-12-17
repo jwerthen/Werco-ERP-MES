@@ -123,7 +123,7 @@ function NoteStrip({ entry }: { entry: KioskJobNoteEntry }) {
       {overflows && (
         <button
           type="button"
-          className="min-h-11 shrink-0 rounded px-2 font-mono text-sm font-bold uppercase tracking-wide text-fd-blue"
+          className="min-h-12 shrink-0 rounded px-2 font-mono text-sm font-bold uppercase tracking-wide text-fd-blue"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
         >

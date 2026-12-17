@@ -721,11 +721,14 @@ cannot drift into showing different subsets:
   and **above the crew roster** — it is what the operator opened the job to read. Each field is a
   one- or two-line strip. **More** appears only when that field's text overflows, and expands just
   that field. The station bar compacts while a job is open, and the CNC number is one strip (number,
-  nest, material, thickness, sheet, and **View nest**) rather than a second card, so Join / Leave,
-  Report production, Complete, Hold, Suggest, and Back to jobs stay on a portrait tablet
-  (800×1280 and 768×1024) without scrolling the page. The job card itself scrolls if a
-  roster, an expanded note, or a change list no longer fits, and the action grid stays put.
-  Action targets stay at least 48px.
+  nest, material, thickness, sheet, a replaced nest's revision, and **View nest**) rather than a
+  second card, so Join / Leave, Report production, Complete, Hold, Suggest, and Back to jobs
+  stay on a portrait tablet (800×1280 and 768×1024) without scrolling the page. A long nest
+  name truncates before the sheet size. Offline, dispatch, unsaved-piece, and
+  production-recovery notices scroll with the job card, so a banner or the recovery keypad
+  cannot push Hold, Back to jobs, or that keypad off the locked screen. The action grid stays
+  put. Join / Leave, Report production, Complete, Hold, Suggest, Back to jobs, View nest,
+  Lock station, and a note's More control stay at least 48px.
 - **Single-operator kiosk → the CLOCK IN? confirm card.** Under the quantity line, above the
   laser-nest panel, so the guidance is readable *before* work starts. Same one- or two-line strips.
 - **Single-operator kiosk → the running-job hero** (still clocked in). Compact size, above the

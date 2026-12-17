@@ -149,6 +149,22 @@ describe('KioskJobNotes', () => {
     expect(body.className).toMatch(/max-h-\[8\.5rem\]/);
   });
 
+  it('offers More at a 48px target once the clamped note overflows', () => {
+    const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    const client = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 80 });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 40 });
+    try {
+      render(<KioskJobNotes job={{ work_order_notes: 'Line one\nLine two\nLine three\nLine four' }} />);
+      const more = screen.getByRole('button', { name: 'More' });
+      expect(more.className).toMatch(/min-h-12/);
+      expect(more).toHaveAttribute('aria-expanded', 'false');
+    } finally {
+      if (scroll) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scroll);
+      if (client) Object.defineProperty(HTMLElement.prototype, 'clientHeight', client);
+    }
+  });
+
   it('renders the same five fields at the compact (running-job hero) size', () => {
     render(<KioskJobNotes job={ALL_FIVE} size="sm" />);
     ['Job Notes', 'Special Instructions', 'Operation Detail', 'Setup', 'Run'].forEach((label) => {
