@@ -150,7 +150,7 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
         )}
 
         {item.laser_nest && (
-          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-fd-red/40 bg-fd-red/5 px-3 py-2">
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-fd-red bg-fd-sunken px-3 py-2">
             <span className="flex items-center gap-1.5 font-mono text-xl font-bold text-fd-ink">
               <FireIcon className="h-5 w-5 text-fd-red" />
               {item.laser_nest.cnc_number ? `CNC# ${item.laser_nest.cnc_number}` : item.laser_nest.nest_name}
@@ -160,7 +160,7 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
               {Number(item.laser_nest.completed_runs)} / {Number(item.laser_nest.planned_runs)} runs
             </span>
             {(item.laser_nest.material || item.laser_nest.thickness) && (
-              <span className="text-base text-fd-mute">
+              <span className="text-base text-fd-body">
                 {[item.laser_nest.material, item.laser_nest.thickness].filter(Boolean).join(' • ')}
               </span>
             )}

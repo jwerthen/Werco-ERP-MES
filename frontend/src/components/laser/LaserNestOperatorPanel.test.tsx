@@ -37,6 +37,11 @@ describe('LaserNestOperatorPanel', () => {
     expect(panel).toHaveTextContent('6');
     expect(panel).toHaveTextContent(/runs/i);
     expect(screen.getByText(/304 SS/)).toBeInTheDocument();
+    // Dark surface + solid border. A /5 red wash is what Android paints opaque.
+    expect(panel.className).toContain('bg-fd-sunken');
+    expect(panel.className).toContain('border-fd-red');
+    expect(panel.className).not.toContain('bg-fd-red/');
+    expect(screen.getByText(/304 SS/).parentElement?.className).toContain('text-fd-body');
   });
 
   it('does not show a Preview button when there is no attached PDF', () => {
