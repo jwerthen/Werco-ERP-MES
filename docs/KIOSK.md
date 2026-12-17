@@ -600,11 +600,12 @@ shape). The optional reference PDF is fetched **inline** through the fence-safe
 route remains for desktop callers); there is no approval workflow, and it never gates clock-in.
 
 **Nest parts lines (Unit Change Log PR 6b, owner decision Q1, 2026-12-10).** Under the nest strip,
-the single-operator kiosk, the crew station and the desktop shop-floor / dashboard nest panels
+the single-operator kiosk and the desktop shop-floor / dashboard nest panels
 (`LaserNestOperatorPanel`) list the parts the program cuts: find number, the **controlled** part
 number and name, and the quantities (`×n/sheet` when the program's pieces divide exactly by its runs,
 else the pieces across all runs, plus the job total). The data is the `parts` list on the same
-`laser_nest` object. What it deliberately does **not** show, decided server-side so no screen filters:
+`laser_nest` object. The crew station's open job shows one CNC strip instead of this panel, so the
+parts list is not repeated there; **View nest** still badge-gates the drawing. What it deliberately does **not** show, decided server-side so no screen filters:
 
 - **Only confirmed links.** A row the server merely proposed, or one nobody has matched, never
   reaches a floor screen — a planner confirms it first (import review or the office **Unmatched Nest
@@ -717,16 +718,27 @@ contract.
 cannot drift into showing different subsets:
 
 - **Crew station → Job detail** (tap a queue card). The block sits under the WO / part / op header
-  and **above the crew roster** — it is what the operator opened the job to read. Full size.
+  and **above the crew roster** — it is what the operator opened the job to read. Each field is a
+  one- or two-line strip. **More** appears only when that field's text overflows, and expands just
+  that field. The station bar compacts while a job is open, and the CNC number is one strip (number,
+  nest, material, thickness, sheet, a replaced nest's revision, and **View nest**) rather than a
+  second card, so Join / Leave, Report production, Complete, Hold, Suggest, and Back to jobs
+  stay on a portrait tablet (800×1280 and 768×1024) without scrolling the page. A long CNC
+  number or nest name truncates first, so an ordinary sheet size stays fully visible. A sheet
+  size wider than about 40% of the row ellipsizes rather than pushing **View nest** off the row.
+  Offline, dispatch, unsaved-piece, and
+  production-recovery notices scroll with the job card, so a banner or the recovery keypad
+  cannot push Hold, Back to jobs, or that keypad off the locked screen. The action grid stays
+  put. Join / Leave, Report production, Complete, Hold, Suggest, Back to jobs, View nest,
+  Lock station, and a note's More control stay at least 48px.
 - **Single-operator kiosk → the CLOCK IN? confirm card.** Under the quantity line, above the
-  laser-nest panel, so the guidance is readable *before* work starts.
+  laser-nest panel, so the guidance is readable *before* work starts. Same one- or two-line strips.
 - **Single-operator kiosk → the running-job hero** (still clocked in). Compact size, above the
-  process-steps row. Deliberately still on screen after clock-in: a note that vanishes the moment
-  work starts is useless.
+  process-steps row, still a short block that scrolls inside itself. Deliberately still on screen
+  after clock-in: a note that vanishes the moment work starts is useless.
 
 A job with no written guidance renders **nothing at all** — no heading, no empty panel — so those
-jobs look exactly as they did before. A long note is capped and scrolls inside its own block, so
-REPORT PRODUCTION / COMPLETE / HOLD can never be pushed off the bottom. The **held** card is not one
+jobs look exactly as they did before. The **held** card is not one
 of the three surfaces: it still shows only the hold reason and RESUME (the keys ride held rows on
 the wire because held rows are built from the same job-card helper).
 
