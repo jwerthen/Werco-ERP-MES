@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/ui/Toast';
 import api from '../services/api';
@@ -140,6 +140,84 @@ it('keeps unscheduled and overdue neutral when the schedule has not loaded', asy
   expect(within(unscheduledStat as HTMLElement).queryByText('0')).not.toBeInTheDocument();
   expect(unscheduledStat.querySelector('svg')).toHaveClass('text-fd-mute');
   expect(overdueStat.querySelector('svg')).toHaveClass('text-fd-mute');
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+it('does not let an older schedule load clear a newer failure', async () => {
+  renderPage();
+  await screen.findByRole('heading', { name: 'Production Schedule' });
+
+  const staleCenters = deferred<unknown>();
+  const staleJobs = deferred<unknown>();
+  const staleHeatmap = deferred<unknown>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(staleCenters.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(staleJobs.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(staleHeatmap.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+
+  const failed = deferred<unknown>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(failed.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(failed.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(failed.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+  failed.reject(new Error('down'));
+
+  expect(await screen.findByText('Could not load scheduling data.')).toBeInTheDocument();
+  staleCenters.resolve([{ id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 }]);
+  staleJobs.resolve([{ ...jobs[0], work_order_number: 'WO-STALE', status: 'released', scheduled_start: null }]);
+  staleHeatmap.resolve({ work_centers: [], overloaded_work_centers: [] });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(screen.queryByText('WO-STALE')).not.toBeInTheDocument();
+  expect(screen.getByText('Could not load scheduling data.')).toBeInTheDocument();
+  const unscheduledStat = screen.getByText('Unscheduled', { selector: 'p' }).closest('.card')!;
+  expect(within(unscheduledStat as HTMLElement).getByText('2')).toBeInTheDocument();
+});
+
+it('does not let an older schedule failure replace a newer success', async () => {
+  renderPage();
+  await screen.findByRole('heading', { name: 'Production Schedule' });
+
+  const stale = deferred<never>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(stale.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(stale.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(stale.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+
+  const freshJob = {
+    ...jobs[0],
+    id: 99,
+    work_order_id: 99,
+    work_order_number: 'WO-FRESH',
+    status: 'released',
+    scheduled_start: null,
+  };
+  mockedApi.getWorkCenters.mockResolvedValueOnce([
+    { id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 },
+  ] as never);
+  mockedApi.getSchedulableWorkOrders.mockResolvedValueOnce([freshJob] as never);
+  mockedApi.getCapacityHeatmap.mockResolvedValueOnce({ work_centers: [], overloaded_work_centers: [] } as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+
+  expect(await screen.findByText('WO-FRESH')).toBeInTheDocument();
+  stale.reject(new Error('late'));
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(screen.queryByText('Could not load scheduling data.')).not.toBeInTheDocument();
+  expect(screen.getByText('WO-FRESH')).toBeInTheDocument();
 });
 
 it('leaves capacity collapsed when initial data has no overload', async () => {

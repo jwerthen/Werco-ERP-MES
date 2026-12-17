@@ -211,6 +211,7 @@ export default function Scheduling() {
   const pendingJobsRef = useRef(new Set<number>());
   const [pendingJobIds, setPendingJobIds] = useState(new Set<number>());
   const capacityRequestRef = useRef(0);
+  const loadRequestRef = useRef(0);
   const beginJob = (id: number) => {
     if (pendingJobsRef.current.has(id) || bulkPendingRef.current) return false;
     pendingJobsRef.current.add(id);
@@ -369,6 +370,10 @@ export default function Scheduling() {
   }, [capacityHeatmap]);
 
   const loadData = useCallback(async () => {
+    // Week changes and refreshes overlap. Only the newest request may publish
+    // counts or change the error; a slower earlier one is dropped.
+    const requestId = ++loadRequestRef.current;
+    const current = () => requestId === loadRequestRef.current;
     try {
       const startDate = getCentralDateStamp(visibleStart);
       const endDate = getCentralDateStamp(visibleEnd);
@@ -380,6 +385,7 @@ export default function Scheduling() {
         }),
         api.getCapacityHeatmap(startDate, endDate),
       ]);
+      if (!current()) return;
       setWorkCenters(wcRes);
       // Scheduling stores date-level values in legacy DateTime columns. Keep
       // their calendar date; interpreting midnight as a UTC instant shifts the
@@ -400,10 +406,11 @@ export default function Scheduling() {
         ));
       }
     } catch (err) {
+      if (!current()) return;
       console.error('Failed to load scheduling data:', err);
       setLoadError(true);
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [visibleEnd, visibleStart]);
 
