@@ -10,11 +10,12 @@
  */
 
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import BOMPage from './BOM';
 import api from '../services/api';
 import { Part } from '../types';
+import { selectComboBoxOption, typeInComboBox } from '../test-utils/comboBox';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -78,13 +79,11 @@ describe('BOM Create double-submit guard', () => {
     // Open the Create BOM modal.
     fireEvent.click(await screen.findByRole('button', { name: /create bom/i }));
 
-    // Select the assembly part so the form is realistic. The modal portals to
-    // document.body; the Part select is the first <select> in the create form.
-    const partSelect = document.body.querySelector('form select') as HTMLSelectElement;
-    expect(partSelect).not.toBeNull();
-    fireEvent.change(partSelect, { target: { value: String(ASSEMBLY_PART.id) } });
+    // The part catalog is a ComboBox. Its accessible name includes the required marker.
+    const partPicker = screen.getByRole('combobox', { name: /part/i });
+    selectComboBoxOption(partPicker, /PN-ASM-1/);
 
-    const form = partSelect.closest('form')!;
+    const form = partPicker.closest('form')!;
 
     // First submit kicks off the (hung) create; button flips to its loading state.
     fireEvent.submit(form);
@@ -111,6 +110,42 @@ describe('BOM Create double-submit guard', () => {
     expect(mockedApi.createBOM).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(mockedApi.getBOM).toHaveBeenCalledWith(99));
   });
+});
+
+it('finds an add-item component by description', async () => {
+  const described: Part = {
+    ...ASSEMBLY_PART,
+    id: 8,
+    part_number: 'PN-DESC-1',
+    name: 'Plain washer',
+    description: 'zinc-plated fender washer, left-hand door assembly, bag of 100',
+    part_type: 'purchased',
+  };
+  const bom = {
+    id: 19,
+    part_id: ASSEMBLY_PART.id,
+    revision: 'A',
+    bom_type: 'standard',
+    description: '',
+    status: 'draft',
+    items: [],
+    part: ASSEMBLY_PART,
+  };
+  mockedApi.getBOMs.mockResolvedValue([bom]);
+  mockedApi.getParts.mockResolvedValue([ASSEMBLY_PART, described]);
+  mockedApi.getBOM.mockResolvedValue(bom);
+  renderBOM();
+
+  const [addItem] = await screen.findAllByRole('button', { name: 'Add Item' });
+  fireEvent.click(addItem);
+  const picker = await screen.findByRole('combobox', { name: /component/i });
+  const list = typeInComboBox(picker, 'zinc-plated');
+  const option = within(list).getByRole('option', { name: /PN-DESC-1/ });
+  expect(option.querySelector('.truncate')?.textContent).toMatch(/^PN-DESC-1 — Plain washer/);
+  expect(option.querySelector('.truncate')?.textContent).toContain('bag of 100');
+  // The type stays in the non-shrinking hint. A description there would
+  // truncate the part number instead of the extra text.
+  expect(option.querySelector('.ml-auto')?.textContent).toBe('Purchased COTS');
 });
 
 it('opens the first BOM on a fresh visit without a selection click', async () => {

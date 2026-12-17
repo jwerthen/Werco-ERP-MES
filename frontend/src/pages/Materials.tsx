@@ -5,6 +5,7 @@ import { Part, PartType } from '../types';
 import { MATERIAL_SUPPLY_PART_TYPE_OPTIONS } from '../utils/catalogGroups';
 import { partTypeColors } from '../types/engineering';
 import { StatusBadge } from '../components/ui/StatusBadge';
+import { PageHeader } from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
 import {
@@ -442,7 +443,7 @@ export default function MaterialsPage() {
       csv: material => material.description ? `${material.name} — ${material.description}` : material.name,
       render: material => (
         <div>
-          <div className="text-sm text-white">
+          <div className="text-sm text-fd-ink">
             {material.name}
             {material.customer_supplied === true && <CustomerSuppliedChip />}
           </div>
@@ -590,32 +591,30 @@ export default function MaterialsPage() {
   const hasFilters = Boolean(search || typeFilter || statusFilter || activityFilter);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Materials & Supplies</h1>
-          <p className="text-sm text-slate-400 mt-0.5">
-            {stats.total} items · {stats.active} active · {stats.raw} raw material · {stats.hardware} hardware
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {canViewPriceHistory && (
-            <Link to="/purchasing/price-history" className="btn-secondary flex items-center gap-2">
-              <ChartBarIcon className="h-4 w-4" />
-              Price history
-            </Link>
-          )}
-          <input ref={importInputRef} type="file" accept=".csv" className="hidden" onChange={handleImport} aria-label="Import materials from CSV file" />
-          <button type="button" onClick={() => importInputRef.current?.click()} className="btn-secondary flex items-center gap-2">
-            <ArrowUpTrayIcon className="h-4 w-4" />
-            Import CSV
-          </button>
-          <button type="button" onClick={openCreate} className="btn-primary flex items-center gap-2">
-            <PlusIcon className="h-4 w-4" />
-            New Item
-          </button>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Materials & Supplies"
+        description={`${stats.total} items · ${stats.active} active · ${stats.raw} raw material · ${stats.hardware} hardware`}
+        actions={
+          <>
+            {canViewPriceHistory && (
+              <Link to="/purchasing/price-history" className="btn-secondary flex items-center gap-2">
+                <ChartBarIcon className="h-4 w-4" />
+                Price history
+              </Link>
+            )}
+            <input ref={importInputRef} type="file" accept=".csv" className="hidden" onChange={handleImport} aria-label="Import materials from CSV file" />
+            <button type="button" onClick={() => importInputRef.current?.click()} className="btn-secondary flex items-center gap-2">
+              <ArrowUpTrayIcon className="h-4 w-4" />
+              Import CSV
+            </button>
+            <button type="button" onClick={openCreate} className="btn-primary flex items-center gap-2">
+              <PlusIcon className="h-4 w-4" />
+              New Item
+            </button>
+          </>
+        }
+      />
 
       <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
         <div className="relative flex-1 max-w-md">
@@ -687,7 +686,7 @@ export default function MaterialsPage() {
       <Modal open={showModal} onClose={requestCloseModal} size="lg">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold">{editingMaterial ? 'Edit Supply Item' : 'New Supply Item'}</h3>
-              <button type="button" onClick={requestCloseModal} className="text-slate-500 hover:text-slate-200">
+              <button type="button" onClick={requestCloseModal} className="text-fd-mute hover:text-fd-ink" aria-label="Close">
                 <XMarkIcon className="h-5 w-5" />
               </button>
             </div>

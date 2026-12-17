@@ -16,6 +16,7 @@ import api from '../services/api';
 import { Part } from '../types';
 import { neutralizeCsvFormula } from '../utils/csv';
 import { Button, ComboBox, ConfirmDialog, InputDialog, OverflowMenu, OverflowMenuItem } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -72,7 +73,7 @@ function readCustomerLayout(): CustomerLayout {
 }
 
 const segmentClass = (pressed: boolean) =>
-  `px-3 py-1 text-sm ${pressed ? 'bg-werco-navy-600 text-white' : 'text-fd-body-2 hover:bg-fd-raised hover:text-fd-ink'}`;
+  `px-3 py-1 text-sm ${pressed ? 'bg-fd-blue text-white' : 'text-fd-body-2 hover:bg-fd-raised hover:text-fd-ink'}`;
 
 interface BOMSummary {
   part_id: number;
@@ -521,13 +522,13 @@ export default function PartsPage() {
 
   if (loading && !hasLoaded) {
     return (
-      <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="h-8 w-48 animate-pulse bg-slate-700" />
-          <div className="h-10 w-32 animate-pulse bg-slate-700" />
-        </div>
-        <div className="card">
-          <SkeletonTable rows={8} columns={6} />
+      <div className="space-y-4" data-tour="eng-parts">
+        <PageHeader title="Parts & Assemblies" />
+        <div className="card card-compact">
+          <p role="status" className="sr-only">Loading parts</p>
+          <div aria-hidden="true">
+            <SkeletonTable rows={8} columns={6} />
+          </div>
         </div>
       </div>
     );
@@ -541,12 +542,15 @@ export default function PartsPage() {
         </p>
       )}
       {loadError && (
-        <p role="alert" className="text-amber-300">
-          The parts list could not refresh. Displayed data may be out of date.{' '}
-          <button className="underline" onClick={() => void loadParts()}>
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-fd-amber/40 bg-fd-amber/10 px-3 py-2 text-sm text-fd-amber"
+        >
+          <p>The parts list could not refresh. Displayed data may be out of date.</p>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => void loadParts()}>
             Retry
           </button>
-        </p>
+        </div>
       )}
 
       {/* Header */}
@@ -556,10 +560,24 @@ export default function PartsPage() {
             <ChevronLeftIcon className="h-4 w-4" aria-hidden="true" />
             All customers
           </Link>
+          <PageHeader
+            title={
+              <span className={currentCustomer.isNone ? 'text-fd-mute' : undefined}>{currentCustomer.label}</span>
+            }
+            description={<span className="tabular-nums">{customerStats}</span>}
+            actions={
+              <>
+                <OverflowMenu items={menuItems} label="More parts actions" className="border border-fd-line p-2" />
+                {canCreateParts && (
+                  <Button onClick={() => setShowCreateModal(true)} className="flex items-center gap-2">
+                    <PlusIcon className="h-4 w-4" aria-hidden="true" />
+                    {currentCustomer.isNone ? 'New part' : `New ${currentCustomer.label} part`}
+                  </Button>
+                )}
+              </>
+            }
+          />
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className={`text-2xl font-bold ${currentCustomer.isNone ? 'text-fd-mute' : 'text-white'}`}>
-              {currentCustomer.label}
-            </h1>
             <div className="w-56">
               <ComboBox
                 options={customerOptions}
@@ -571,7 +589,6 @@ export default function PartsPage() {
                 className="input py-1.5 text-sm"
               />
             </div>
-            <p className="text-sm text-fd-mute tabular-nums">{customerStats}</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative min-w-[14rem] max-w-md flex-1">
@@ -588,21 +605,25 @@ export default function PartsPage() {
                 aria-label={`Search ${currentCustomer.label} parts`}
               />
             </div>
-            <div className="ml-auto flex items-center gap-2">
-              <OverflowMenu items={menuItems} label="More parts actions" className="border border-fd-line p-2" />
-              {canCreateParts && (
-                <Button onClick={() => setShowCreateModal(true)} className="flex items-center gap-2">
-                  <PlusIcon className="h-4 w-4" aria-hidden="true" />
-                  {currentCustomer.isNone ? 'New part' : `New ${currentCustomer.label} part`}
-                </Button>
-              )}
-            </div>
           </div>
         </div>
       ) : (
         <>
+          <PageHeader
+            title="Parts & Assemblies"
+            actions={
+              <>
+                <OverflowMenu items={menuItems} label="More parts actions" className="border border-fd-line p-2" />
+                {canCreateParts && (
+                  <Button onClick={() => setShowCreateModal(true)} className="flex items-center gap-2">
+                    <PlusIcon className="h-4 w-4" aria-hidden="true" />
+                    New part
+                  </Button>
+                )}
+              </>
+            }
+          />
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-2xl font-bold text-white">Parts &amp; Assemblies</h1>
             <div className="relative min-w-[14rem] max-w-md flex-1">
               <MagnifyingGlassIcon
                 className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
@@ -626,15 +647,6 @@ export default function PartsPage() {
                   className="input py-2 pl-9 text-sm"
                   aria-label="Search parts"
                 />
-              )}
-            </div>
-            <div className="ml-auto flex items-center gap-2">
-              <OverflowMenu items={menuItems} label="More parts actions" className="border border-fd-line p-2" />
-              {canCreateParts && (
-                <Button onClick={() => setShowCreateModal(true)} className="flex items-center gap-2">
-                  <PlusIcon className="h-4 w-4" aria-hidden="true" />
-                  New part
-                </Button>
               )}
             </div>
           </div>
@@ -800,12 +812,12 @@ export default function PartsPage() {
               </div>
 
               {selectedParts.length > 0 && (
-                <div className="flex flex-col gap-2 border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="text-sm text-cyan-100 tabular-nums">
+                <div className="flex flex-col gap-2 rounded-sm border border-fd-blue/40 bg-fd-blue/10 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="text-sm text-fd-body tabular-nums">
                     <span className="font-semibold">{selectedParts.length}</span> part
                     {selectedParts.length !== 1 ? 's' : ''} selected
                     {visibleSelectedCount !== selectedParts.length && (
-                      <span className="text-cyan-200/70"> · {visibleSelectedCount} visible in current filter</span>
+                      <span className="text-fd-mute"> · {visibleSelectedCount} visible in current filter</span>
                     )}
                   </div>
                   <div className="flex flex-wrap gap-2">

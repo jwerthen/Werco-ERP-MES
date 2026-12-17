@@ -19,6 +19,8 @@ import type { BOM } from '../types/engineering';
 import { BOM_SOURCING_LABELS, type BOMSourcing } from '../types/engineering';
 import type { BOMCompareLine, BOMCompareResult, BOMCompareRowStatus } from '../types/bomCompare';
 import { Breadcrumbs, Button, EmptyState, ErrorState, LoadingButton, StatusBadge, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { bomRevisionLabel, defaultCompareFrom } from '../components/parts/BOMRevisionBar';
 import { useAuth } from '../context/AuthContext';
 import { canExportRecords } from '../utils/recordWriteAccess';
@@ -26,18 +28,23 @@ import { toDisplayString } from '../utils/apiError';
 import { saveImportDownload } from '../components/imports/RecoverableImport';
 
 const ROW_STATUS_COLORS: Record<BOMCompareRowStatus, string> = {
-  added: 'bg-green-500/20 text-emerald-300',
-  removed: 'bg-red-500/20 text-red-300',
-  changed: 'bg-amber-500/20 text-amber-300',
-  unchanged: 'bg-slate-800/50 text-slate-400',
+  added: 'bg-fd-raised text-fd-body',
+  removed: 'bg-fd-red/15 text-fd-red',
+  changed: 'bg-fd-amber/15 text-fd-amber',
+  unchanged: 'bg-fd-raised text-fd-mute',
 };
 
 const ROW_TINT: Record<BOMCompareRowStatus, string> = {
-  added: 'bg-green-500/5',
-  removed: 'bg-red-500/5',
-  changed: 'bg-amber-500/5',
+  added: '',
+  removed: 'bg-fd-red/5',
+  changed: 'bg-fd-amber/5',
   unchanged: '',
 };
+
+function summaryChipClass(status: BOMCompareRowStatus, count: number): string {
+  if (count === 0 && (status === 'removed' || status === 'changed')) return 'bg-fd-green/15 text-fd-green';
+  return ROW_STATUS_COLORS[status];
+}
 
 /** The line columns each side shows, and the compare field names that light each one up. */
 const SIDE_COLUMNS: { label: string; fields: string[]; render: (line: BOMCompareLine) => React.ReactNode }[] = [
@@ -96,7 +103,7 @@ function SideCells({
     return (
       <td
         colSpan={SIDE_COLUMNS.length}
-        className={`px-2 py-1.5 text-xs italic text-slate-500 ${side === 'left' ? 'border-r border-slate-700' : ''}`}
+        className={`px-2 py-1.5 text-xs italic text-fd-mute ${side === 'left' ? 'border-r border-fd-line' : ''}`}
       >
         Not on this revision
       </td>
@@ -110,8 +117,8 @@ function SideCells({
         return (
           <td
             key={col.label}
-            className={`px-2 py-1.5 text-xs whitespace-nowrap ${hit ? 'text-amber-200 font-semibold' : 'text-slate-200'} ${
-              last && side === 'left' ? 'border-r border-slate-700' : ''
+            className={`whitespace-nowrap px-2 py-1.5 text-xs ${hit ? 'font-semibold text-fd-amber' : 'text-fd-body'} ${
+              last && side === 'left' ? 'border-r border-fd-line' : ''
             }`}
             data-changed={hit ? 'true' : undefined}
           >
@@ -125,8 +132,8 @@ function SideCells({
 
 function UnmatchedList({ title, lines }: { title: string; lines: BOMCompareLine[] }) {
   return (
-    <div className="border border-slate-700">
-      <div className="px-3 py-1.5 border-b border-slate-700 text-[11px] uppercase tracking-wide text-slate-400">
+    <div className="border border-fd-line">
+      <div className="border-b border-fd-line px-3 py-1.5 text-[11px] uppercase tracking-wide text-fd-mute">
         {title} ({lines.length})
       </div>
       {lines.length === 0 ? (
@@ -272,12 +279,11 @@ export default function BOMCompare() {
           { label: 'Compare BOM revisions' },
         ]}
       />
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-white tabular-nums">{partLabel}</h1>
-          <p className="text-sm text-slate-400">Compare BOM revisions{part?.name ? ` — ${part.name}` : ''}</p>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap print:hidden">
+      <PageHeader
+        title={<span className="font-mono tabular-nums">{partLabel}</span>}
+        description={`Compare BOM revisions${part?.name ? ` — ${part.name}` : ''}`}
+        actions={
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
           <Button variant="secondary" size="sm" onClick={() => window.print()}>
             <PrinterIcon className="h-4 w-4 mr-1 inline" aria-hidden="true" />
             Print
@@ -301,18 +307,24 @@ export default function BOMCompare() {
                   </LoadingButton>
                 )
             )}
-        </div>
-      </div>
+          </div>
+        }
+      />
 
       {boms === null ? (
-        <p className="text-sm text-slate-400">Loading…</p>
+        <div className="card card-compact">
+          <p role="status" className="sr-only">Loading bills of materials</p>
+          <div aria-hidden="true">
+            <SkeletonTable rows={4} columns={4} />
+          </div>
+        </div>
       ) : boms.length < 2 ? (
         <EmptyState title="Nothing to compare" description="This part has fewer than two BOM revisions." />
       ) : (
         <>
-          <div className="flex flex-wrap items-end gap-3 border border-slate-700 bg-fd-panel px-3 py-2 print:hidden">
+          <div className="flex flex-wrap items-end gap-3 rounded-sm border border-fd-line bg-fd-panel px-3 py-2 print:hidden">
             <div>
-              <label htmlFor="bom-compare-from" className="block text-[11px] uppercase tracking-wide text-slate-500">
+              <label htmlFor="bom-compare-from" className="block text-[11px] uppercase tracking-wide text-fd-mute">
                 From
               </label>
               <select
@@ -338,7 +350,7 @@ export default function BOMCompare() {
               <ArrowsRightLeftIcon className="h-4 w-4" aria-hidden="true" />
             </Button>
             <div>
-              <label htmlFor="bom-compare-to" className="block text-[11px] uppercase tracking-wide text-slate-500">
+              <label htmlFor="bom-compare-to" className="block text-[11px] uppercase tracking-wide text-fd-mute">
                 To
               </label>
               <select
@@ -365,7 +377,7 @@ export default function BOMCompare() {
           </div>
 
           {sameSide ? (
-            <p className="text-sm text-amber-300" role="status">
+            <p className="text-sm text-fd-amber" role="status">
               Pick two different revisions to compare.
             </p>
           ) : compareError ? (
@@ -376,32 +388,32 @@ export default function BOMCompare() {
             <>
               <div className="flex flex-wrap gap-2 text-xs" data-testid="bom-compare-summary">
                 {(['added', 'removed', 'changed', 'unchanged'] as BOMCompareRowStatus[]).map(status => (
-                  <span key={status} className={`px-2 py-1 ${ROW_STATUS_COLORS[status]}`}>
+                  <span key={status} className={`rounded-sm px-2 py-1 ${summaryChipClass(status, result.summary[status])}`}>
                     {result.summary[status]} {status}
                   </span>
                 ))}
-                {unmatchedCount > 0 && (
-                  <span className="px-2 py-1 bg-red-500/20 text-red-300">{unmatchedCount} not paired</span>
-                )}
+                <span className={`rounded-sm px-2 py-1 ${unmatchedCount > 0 ? 'bg-fd-red/15 text-fd-red' : 'bg-fd-green/15 text-fd-green'}`}>
+                  {unmatchedCount} not paired
+                </span>
               </div>
 
               <div className="card overflow-hidden p-0">
                 <div className="overflow-x-auto">
-                  <table className="min-w-full divide-y divide-slate-700" aria-label="BOM revision compare">
-                    <thead className="bg-slate-800">
+                  <table className="min-w-full divide-y divide-fd-line" aria-label="BOM revision compare">
+                    <thead className="bg-fd-raised">
                       <tr>
-                        <th rowSpan={2} className="px-2 py-1.5 text-left text-xs font-medium text-slate-400 uppercase">
+                        <th rowSpan={2} className="px-2 py-1.5 text-left text-xs font-medium uppercase text-fd-mute">
                           Change
                         </th>
                         <th
                           colSpan={SIDE_COLUMNS.length}
-                          className="px-2 py-1.5 text-left text-xs font-semibold text-slate-200 border-r border-slate-700"
+                          className="border-r border-fd-line px-2 py-1.5 text-left text-xs font-semibold text-fd-body"
                         >
                           From: Rev {result.from_bom.revision || '—'}
                         </th>
                         <th
                           colSpan={SIDE_COLUMNS.length}
-                          className="px-2 py-1.5 text-left text-xs font-semibold text-slate-200"
+                          className="px-2 py-1.5 text-left text-xs font-semibold text-fd-body"
                         >
                           To: Rev {result.to_bom.revision || '—'}
                         </th>
@@ -411,8 +423,8 @@ export default function BOMCompare() {
                           SIDE_COLUMNS.map((col, index) => (
                             <th
                               key={`${side}-${col.label}`}
-                              className={`px-2 py-1 text-left text-[11px] font-medium text-slate-500 uppercase ${
-                                side === 'left' && index === SIDE_COLUMNS.length - 1 ? 'border-r border-slate-700' : ''
+                              className={`px-2 py-1 text-left text-[11px] font-medium uppercase text-fd-mute ${
+                                side === 'left' && index === SIDE_COLUMNS.length - 1 ? 'border-r border-fd-line' : ''
                               }`}
                             >
                               {col.label}
@@ -463,7 +475,7 @@ export default function BOMCompare() {
                     them side by side instead of guessing which line became which.
                   </p>
                   {unmatched.map(group => (
-                    <div key={group.key} className="border border-slate-700 bg-fd-panel p-2 space-y-2">
+                    <div key={group.key} className="space-y-2 rounded-sm border border-fd-line bg-fd-panel p-2">
                       <div className="text-xs text-slate-300">
                         <span className="font-semibold">Key {group.key}</span>
                         <span className="text-slate-500"> — {group.reason}</span>
@@ -482,7 +494,7 @@ export default function BOMCompare() {
       )}
 
       <div className="print:hidden">
-        <Link to={`/parts/${partId}?tab=bom`} className="text-sm text-werco-navy-300 hover:underline">
+        <Link to={`/parts/${partId}?tab=bom`} className="text-sm text-fd-link hover:underline">
           Back to the part&apos;s BOM
         </Link>
       </div>

@@ -4,6 +4,8 @@ import api from '../services/api';
 import { Part } from '../types';
 import { BOM, BOMItem, BOMRevisionCopyResult, CustomerRevisionResult, Routing } from '../types/engineering';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonDetail } from '../components/ui/Skeleton';
 import { getBreadcrumbParent } from '../utils/routeMeta';
 import { Tabs, Tab } from '../components/ui/Tabs';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -104,8 +106,20 @@ const variantValueColor: Record<StatusVariant, string> = {
   slate: 'text-slate-400',
 };
 
-function statusValueColor(status: string): string {
-  return variantValueColor[statusVariant(status)];
+function statusAlarm(status: string): 'red' | 'amber' | null {
+  const variant = statusVariant(status);
+  return variant === 'red' || variant === 'amber' ? variant : null;
+}
+
+function alarmChrome(status: string | undefined): { iconBg: string; iconColor: string; valueColor?: string } {
+  const alarm = status ? statusAlarm(status) : null;
+  if (alarm === 'red') {
+    return { iconBg: 'bg-fd-red/15', iconColor: 'text-fd-red', valueColor: variantValueColor.red };
+  }
+  if (alarm === 'amber') {
+    return { iconBg: 'bg-fd-amber/15', iconColor: 'text-fd-amber', valueColor: variantValueColor.amber };
+  }
+  return { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute' };
 }
 
 export default function PartDetail() {
@@ -440,11 +454,9 @@ export default function PartDetail() {
 
   if (loading) {
     return (
-      <div className="space-y-4 animate-pulse">
-        <div className="h-6 w-48 bg-fd-sunken rounded-sm" />
-        <div className="h-10 w-72 bg-fd-sunken rounded-sm" />
-        <div className="h-8 w-full bg-fd-sunken rounded-sm" />
-        <div className="h-64 bg-fd-sunken rounded-sm" />
+      <div className="space-y-4">
+        <p role="status" className="sr-only">Loading part</p>
+        <SkeletonDetail />
       </div>
     );
   }
@@ -472,47 +484,47 @@ export default function PartDetail() {
         ]}
       />
 
-      {/* Part Header */}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-2xl font-bold text-white truncate tabular-nums">{part.part_number}</h1>
+      <PageHeader
+        title={<span className="font-mono tabular-nums">{part.part_number}</span>}
+        description={part.name}
+        metadata={
+          <>
             <span
-              className={`inline-flex px-2 py-0.5 rounded-sm text-xs font-semibold ${partTypeColors[part.part_type] || 'bg-fd-sunken text-slate-100'}`}
+              className={`inline-flex rounded-sm px-2 py-0.5 text-xs font-semibold ${partTypeColors[part.part_type] || 'bg-fd-sunken text-fd-body'}`}
             >
               {part.part_type.replace('_', ' ')}
             </span>
             <StatusBadge status={part.status} />
             {part.is_critical && (
-              <span className="inline-flex px-2 py-0.5 rounded-sm bg-fd-red/15 text-fd-red text-xs font-medium">
+              <span className="inline-flex rounded-sm bg-fd-red/15 px-2 py-0.5 text-xs font-medium text-fd-red">
                 Critical
               </span>
             )}
-          </div>
-          <p className="text-slate-400 mt-1 truncate">{part.name}</p>
-          <div className="flex items-center gap-4 text-sm text-slate-400 mt-1">
             <span className="tabular-nums">Rev {part.revision}</span>
             {part.customer_name && <span className="min-w-0 truncate">Customer: {part.customer_name}</span>}
             {part.drawing_number && <span className="min-w-0 truncate tabular-nums">Dwg: {part.drawing_number}</span>}
-          </div>
-        </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
-          {canRevisePart && (
-            <Button variant="secondary" onClick={() => setRevisionDialogOpen(true)} className="flex items-center gap-2">
-              <ArrowPathRoundedSquareIcon className="h-4 w-4" />
-              New revision
+          </>
+        }
+        actions={
+          <>
+            {canRevisePart && (
+              <Button variant="secondary" size="sm" onClick={() => setRevisionDialogOpen(true)} className="flex items-center gap-2">
+                <ArrowPathRoundedSquareIcon className="h-4 w-4" />
+                New revision
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate(`/parts/${part.id}/edit`)}
+              className="flex items-center gap-2"
+            >
+              <PencilIcon className="h-4 w-4" />
+              Edit Part
             </Button>
-          )}
-          <Button
-            variant="secondary"
-            onClick={() => navigate(`/parts/${part.id}/edit`)}
-            className="flex items-center gap-2"
-          >
-            <PencilIcon className="h-4 w-4" />
-            Edit Part
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {canRevisePart && (
         <PartRevisionDialog
@@ -581,31 +593,27 @@ export default function PartDetail() {
       <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <MiniStat
           icon={CurrencyDollarIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Standard Cost"
           value={`$${Number(part.standard_cost || 0).toFixed(2)}`}
         />
         <MiniStat
           icon={ListBulletIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          {...alarmChrome(bom?.status)}
           label="BOM Status"
           value={bom ? bom.status.replace(/_/g, ' ') : 'None'}
-          valueColor={bom ? statusValueColor(bom.status) : 'text-slate-500'}
         />
         <MiniStat
           icon={WrenchScrewdriverIcon}
-          iconBg="bg-fd-cyan/15"
-          iconColor="text-fd-cyan"
+          {...alarmChrome(routing?.status)}
           label="Routing Status"
           value={routing ? routing.status.replace(/_/g, ' ') : 'None'}
-          valueColor={routing ? statusValueColor(routing.status) : 'text-slate-500'}
         />
         <MiniStat
           icon={ClipboardDocumentCheckIcon}
-          iconBg="bg-fd-amber/15"
-          iconColor="text-fd-amber"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Inspection"
           value={part.requires_inspection ? 'Required' : 'Not required'}
         />
