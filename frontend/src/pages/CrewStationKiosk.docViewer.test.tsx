@@ -197,8 +197,12 @@ describe('CrewStationKiosk doc viewer (badge-gated)', () => {
     const sheet = screen.getByTestId('crew-nest-sheet');
     expect(sheet).toHaveTextContent('Sheet 144 x 60');
     expect(sheet).toHaveAttribute('title', 'Sheet 144 x 60');
+    // Ordinary sheet sizes stay fully visible: the title truncates first.
+    // A sheet that is itself too long still ellipsizes (max-w) so View nest stays.
+    expect(sheet.className).toMatch(/w-max/);
+    expect(sheet.className).toMatch(/shrink-0/);
+    expect(sheet.className).toMatch(/max-w-\[40%\]/);
     expect(sheet.className).toMatch(/truncate/);
-    expect(sheet.className).not.toMatch(/shrink-0/);
     expect(screen.getByTestId('crew-nest-details').textContent).not.toMatch(/144 x 60/);
     const title = screen.getByTestId('crew-nest-title');
     expect(title.className).toMatch(/min-w-0/);

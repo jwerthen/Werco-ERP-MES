@@ -724,8 +724,9 @@ cannot drift into showing different subsets:
   nest, material, thickness, sheet, a replaced nest's revision, and **View nest**) rather than a
   second card, so Join / Leave, Report production, Complete, Hold, Suggest, and Back to jobs
   stay on a portrait tablet (800×1280 and 768×1024) without scrolling the page. A long CNC
-  number or nest name truncates before the sheet size, and a very long sheet size ellipsizes
-  rather than pushing **View nest** off the row. Offline, dispatch, unsaved-piece, and
+  number or nest name truncates first, so an ordinary sheet size stays fully visible. A sheet
+  size wider than about 40% of the row ellipsizes rather than pushing **View nest** off the row.
+  Offline, dispatch, unsaved-piece, and
   production-recovery notices scroll with the job card, so a banner or the recovery keypad
   cannot push Hold, Back to jobs, or that keypad off the locked screen. The action grid stays
   put. Join / Leave, Report production, Complete, Hold, Suggest, Back to jobs, View nest,

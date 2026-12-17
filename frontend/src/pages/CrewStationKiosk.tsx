@@ -2273,9 +2273,11 @@ export default function CrewStationKiosk() {
                       second CNC card would push the verbs below the fold. The
                       view control stays on this row and still badge-gates the
                       PDF — a preview here would fetch with no operator token.
-                      The title and sheet size can ellipsize. View nest cannot
-                      shrink, so a long CNC number or sheet size cannot push it
-                      off the row. A replaced nest keeps its revision chip here. */}
+                      The CNC title truncates first. The sheet keeps its own
+                      width, so an ordinary size stays readable, and only a
+                      sheet wider than about 40% of the row ellipsizes. View
+                      nest stays full size on the row. A replaced nest keeps
+                      its revision chip here. */}
                   <FireIcon className="h-5 w-5 shrink-0 text-fd-red" aria-hidden="true" />
                   <span
                     data-testid="crew-nest-title"
@@ -2305,7 +2307,7 @@ export default function CrewStationKiosk() {
                     <span
                       data-testid="crew-nest-sheet"
                       title={`Sheet ${viewItem.laser_nest.sheet_size}`}
-                      className="min-w-0 max-w-[40%] truncate text-base text-fd-body"
+                      className="w-max min-w-0 max-w-[40%] shrink-0 truncate text-base text-fd-body"
                     >
                       Sheet {viewItem.laser_nest.sheet_size}
                     </span>
