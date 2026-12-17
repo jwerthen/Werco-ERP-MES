@@ -88,7 +88,7 @@ export default function TourHighlight() {
   if (!isActive || !currentStep) return null;
 
   const padding = 8;
-  const borderRadius = 12;
+  const borderRadius = 2;
 
   return createPortal(
     <div className="fixed inset-0 z-[9999] pointer-events-none">
@@ -123,13 +123,13 @@ export default function TourHighlight() {
       {/* Spotlight border/glow */}
       {targetRect && (
         <div
-          className="absolute border-2 border-blue-400 rounded-xl pointer-events-none"
+          className="absolute border-2 border-fd-blue rounded-sm pointer-events-none"
           style={{
             top: targetRect.top - padding,
             left: targetRect.left - padding,
             width: targetRect.width + padding * 2,
             height: targetRect.height + padding * 2,
-            boxShadow: '0 0 0 4px rgba(6, 182, 212, 0.3), 0 0 30px rgba(6, 182, 212, 0.4)',
+            boxShadow: '0 0 0 4px rgba(47, 129, 247, 0.3), 0 0 30px rgba(47, 129, 247, 0.35)',
             transition: 'all 0.3s ease-out',
           }}
         />

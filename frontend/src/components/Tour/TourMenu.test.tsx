@@ -49,7 +49,15 @@ jest.mock('../../hooks/usePermissions', () => ({
 // footer (with the Keyboard Shortcuts button) renders regardless.
 jest.mock('../../data/tours', () => ({
   __esModule: true,
-  getToursForRole: () => [],
+  getToursForRole: () => [
+    {
+      id: 'getting-started',
+      name: 'Getting Started',
+      description: 'Learn the basics of navigating the Werco MES system',
+      category: 'getting-started',
+      steps: [{ target: 'body', title: 'Start', description: 'Begin here.' }],
+    },
+  ],
   getHelpTipsForRole: () => [],
   getTour: () => undefined,
 }));
@@ -71,5 +79,31 @@ describe('TourMenu — Keyboard Shortcuts button', () => {
 
     expect(mockShowHelp).toHaveBeenCalledTimes(1);
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('TourMenu — instrument panel chrome', () => {
+  it('uses a raised header, hairline panel, and blue progress track', () => {
+    render(<TourMenu />);
+    fireEvent.click(screen.getByRole('button', { name: /help & tours/i }));
+
+    const heading = screen.getByRole('heading', { name: 'Help & Tours' });
+    const header = heading.closest('.bg-fd-raised');
+    const panel = header?.parentElement;
+
+    expect(panel).toHaveClass('rounded-lg', 'border', 'border-fd-line', 'bg-fd-panel', 'shadow-md');
+    expect(panel?.className).not.toMatch(/rounded-2xl|shadow-2xl|from-werco-navy|bg-gradient/);
+    expect(header).toHaveClass('bg-fd-raised', 'text-fd-ink', 'border-b', 'border-fd-line');
+    expect(header?.className).not.toMatch(/bg-gradient|from-werco-navy|to-blue-700/);
+
+    const toursTab = screen.getByRole('button', { name: /guided tours/i });
+    expect(toursTab).toHaveClass('border-fd-blue', 'text-fd-ink');
+    expect(toursTab.className).not.toMatch(/werco-navy/);
+
+    const progressLabel = screen.getByText('Tour Progress');
+    const track = progressLabel.parentElement?.nextElementSibling;
+    expect(track).toHaveClass('bg-fd-sunken');
+    expect(track?.firstElementChild).toHaveClass('bg-fd-blue');
+    expect(track?.firstElementChild?.className).not.toMatch(/emerald/);
   });
 });

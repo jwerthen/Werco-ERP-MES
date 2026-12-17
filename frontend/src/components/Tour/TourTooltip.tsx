@@ -102,7 +102,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
   return (
     <div
       ref={tooltipRef}
-      className="fixed pointer-events-auto bg-fd-panel rounded-2xl shadow-2xl border border-slate-700 overflow-hidden animate-fade-in"
+      className="fixed pointer-events-auto rounded-lg border border-fd-line bg-fd-panel shadow-md overflow-hidden animate-fade-in"
       style={{
         top: position.top,
         left: position.left,
@@ -112,18 +112,18 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
       }}
     >
       {/* Header */}
-      <div className="bg-gradient-to-r from-werco-navy-600 to-blue-700 px-5 py-4 flex items-center justify-between">
+      <div className="bg-fd-raised text-fd-ink border-b border-fd-line px-5 py-4 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-white/20 flex items-center justify-center text-white font-bold text-sm">
+          <div className="w-8 h-8 rounded-sm border border-fd-line bg-fd-sunken flex items-center justify-center text-fd-ink font-bold text-sm">
             {stepIndex + 1}
           </div>
-          <span className="text-white/80 text-sm font-medium">
+          <span className="text-fd-mute text-sm font-medium">
             of {totalSteps}
           </span>
         </div>
         <button
           onClick={endTour}
-          className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
+          className="text-fd-mute hover:text-fd-ink p-1 rounded-lg hover:bg-white/5 transition-colors"
           aria-label="Close tour"
         >
           <XMarkIcon className="h-5 w-5" />
@@ -132,10 +132,10 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
 
       {/* Content */}
       <div className="p-5">
-        <h3 className="text-lg font-bold text-white mb-2">
+        <h3 className="text-lg font-bold text-fd-ink mb-2">
           {step.title}
         </h3>
-        <p className="text-slate-300 text-sm leading-relaxed">
+        <p className="text-fd-body text-sm leading-relaxed">
           {step.description}
         </p>
       </div>
@@ -148,7 +148,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
             <div
               key={i}
               className={`w-2 h-2 rounded-full transition-colors ${
-                i === stepIndex ? 'bg-werco-navy-400' : 'bg-slate-600'
+                i === stepIndex ? 'bg-fd-blue' : 'bg-fd-line'
               }`}
             />
           ))}
@@ -159,7 +159,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
           {!isFirstStep && (
             <button
               onClick={prevStep}
-              className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-700 rounded-lg transition-colors"
+              className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-fd-body hover:text-fd-ink hover:bg-white/5 rounded-lg transition-colors"
             >
               <ChevronLeftIcon className="h-4 w-4" />
               Back
@@ -167,7 +167,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
           )}
           <button
             onClick={nextStep}
-            className="flex items-center gap-1 px-4 py-2 text-sm font-medium text-white bg-werco-navy-600 hover:bg-werco-navy-700 rounded-lg transition-colors shadow-sm"
+            className="flex items-center gap-1 px-4 py-2 text-sm font-medium text-[#04101f] bg-fd-blue hover:bg-[#4a93f9] rounded-lg transition-colors shadow-sm"
           >
             {isLastStep ? 'Finish' : 'Next'}
             {!isLastStep && <ChevronRightIcon className="h-4 w-4" />}
