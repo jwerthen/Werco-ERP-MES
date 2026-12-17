@@ -28,23 +28,41 @@ repair_fernet_key_if_needed() {
   # shellcheck source=/dev/null
   source "$WERCO_ENV_FILE"
   set +a
-  if py - <<'PY'
+  # Fernet decodes the stored token as-is and does not add padding. A key that
+  # only decodes after we invent '=' is not a key the app can load, so either
+  # write the padded form (same 32 bytes) or replace a key that is not 32 bytes.
+  local verdict=""
+  if verdict="$(py - <<'PY'
 import base64, os, sys
 
 key = (os.environ.get("WEBHOOK_ENCRYPTION_KEY") or "").strip().encode()
-pad = b"=" * ((-len(key)) % 4)
 try:
-    raw = base64.urlsafe_b64decode(key + pad)
+    raw = base64.urlsafe_b64decode(key)
 except Exception:
-    sys.exit(1)
-sys.exit(0 if len(raw) == 32 else 1)
+    raw = b""
+if len(raw) == 32:
+    sys.exit(0)
+padded = key + b"=" * ((-len(key)) % 4)
+try:
+    restored = base64.urlsafe_b64decode(padded)
+except Exception:
+    restored = b""
+if padded != key and len(restored) == 32:
+    sys.stdout.write(padded.decode())
+    sys.exit(2)
+sys.exit(1)
 PY
-  then
+)"; then
     return 0
   fi
-  werco_log "Repairing invalid WEBHOOK_ENCRYPTION_KEY in $WERCO_ENV_FILE"
   local new_key
-  new_key="$(py -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
+  if [[ -n "$verdict" ]]; then
+    werco_log "Restoring Fernet padding on WEBHOOK_ENCRYPTION_KEY in $WERCO_ENV_FILE"
+    new_key="$verdict"
+  else
+    werco_log "Repairing invalid WEBHOOK_ENCRYPTION_KEY in $WERCO_ENV_FILE"
+    new_key="$(py -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
+  fi
   # Rewrite only that line; keep everything else.
   py - "$WERCO_ENV_FILE" "$new_key" <<'PY'
 import pathlib, sys
