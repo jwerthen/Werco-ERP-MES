@@ -104,7 +104,8 @@ export default function TourMenu() {
     <div className="relative">
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+        className="flex h-[34px] w-[34px] items-center justify-center rounded-[3px] text-fd-mute transition-colors hover:text-fd-body"
+        style={{ background: 'var(--fd-sunken)', border: '1px solid var(--fd-line)' }}
         aria-label="Help & Tours"
         data-tour="help-menu"
       >
@@ -123,44 +124,44 @@ export default function TourMenu() {
           />
 
           {/* Menu */}
-          <div className="absolute right-0 top-full mt-2 w-96 max-w-[calc(100vw-2rem)] max-h-[80vh] overflow-y-auto bg-fd-panel rounded-2xl shadow-2xl border border-slate-700 overflow-hidden z-50 animate-slide-down">
+          <div className="absolute right-0 top-full mt-2 w-96 max-w-[calc(100vw-2rem)] max-h-[80vh] overflow-y-auto rounded-lg border border-fd-line bg-fd-panel shadow-md overflow-hidden z-50 animate-slide-down">
             {/* Header with role badge */}
-            <div className="bg-gradient-to-r from-werco-navy-600 to-blue-700 px-5 py-4">
+            <div className="bg-fd-raised text-fd-ink border-b border-fd-line px-5 py-4">
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2">
-                  <QuestionMarkCircleIcon className="h-5 w-5 text-white" />
-                  <h3 className="text-white font-bold">Help & Tours</h3>
+                  <QuestionMarkCircleIcon className="h-5 w-5 text-fd-ink" />
+                  <h3 className="text-fd-ink font-bold">Help & Tours</h3>
                 </div>
                 <button
                   onClick={() => setIsOpen(false)}
                   aria-label="Close help and tours"
-                  className="text-white/70 hover:text-white p-1 rounded-lg hover:bg-white/10"
+                  className="text-fd-mute hover:text-fd-ink p-1 rounded-lg hover:bg-white/5"
                 >
                   <XMarkIcon className="h-5 w-5" />
                 </button>
               </div>
 
               {/* Role info bar */}
-              <div className="flex items-center gap-2 bg-white/10 rounded-xl px-3 py-2">
-                <UserCircleIcon className="h-4 w-4 text-white/80 flex-shrink-0" />
-                <span className="text-white/90 text-sm">
-                  Showing help for <span className="font-semibold text-white">{roleLabel}</span>
-                  {user?.first_name && <span className="text-white/70"> — {user.first_name}</span>}
+              <div className="flex items-center gap-2 bg-fd-sunken border border-fd-line rounded-sm px-3 py-2">
+                <UserCircleIcon className="h-4 w-4 text-fd-mute flex-shrink-0" />
+                <span className="text-fd-body text-sm">
+                  Showing help for <span className="font-semibold text-fd-ink">{roleLabel}</span>
+                  {user?.first_name && <span className="text-fd-mute"> — {user.first_name}</span>}
                 </span>
               </div>
 
               {/* Progress bar */}
               {totalCount > 0 && (
                 <div className="mt-3">
-                  <div className="flex items-center justify-between text-xs text-white/80 mb-1">
+                  <div className="flex items-center justify-between text-xs text-fd-mute mb-1">
                     <span>Tour Progress</span>
                     <span>
                       {completedCount}/{totalCount} completed
                     </span>
                   </div>
-                  <div className="h-1.5 bg-white/20 rounded-full overflow-hidden">
+                  <div className="h-1.5 bg-fd-sunken rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-emerald-400 rounded-full transition-all duration-500"
+                      className="h-full bg-fd-blue rounded-full transition-all duration-500"
                       style={{ width: `${progressPct}%` }}
                     />
                   </div>
@@ -169,33 +170,33 @@ export default function TourMenu() {
             </div>
 
             {/* Tabs */}
-            <div className="flex border-b border-slate-700">
+            <div className="flex border-b border-fd-line">
               <button
                 onClick={() => setActiveTab('tours')}
                 className={`flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium transition-colors ${
                   activeTab === 'tours'
-                    ? 'text-werco-navy-600 border-b-2 border-werco-navy-600'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'border-b-2 border-fd-blue text-fd-ink'
+                    : 'text-fd-mute hover:text-fd-body'
                 }`}
               >
                 <RocketLaunchIcon className="h-4 w-4" />
                 Guided Tours
                 {totalCount > 0 && (
-                  <span className="text-xs bg-slate-700 text-slate-300 px-1.5 py-0.5 rounded-full">{totalCount}</span>
+                  <span className="text-xs bg-fd-sunken text-fd-mute px-1.5 py-0.5 rounded-sm">{totalCount}</span>
                 )}
               </button>
               <button
                 onClick={() => setActiveTab('tips')}
                 className={`flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium transition-colors ${
                   activeTab === 'tips'
-                    ? 'text-werco-navy-600 border-b-2 border-werco-navy-600'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'border-b-2 border-fd-blue text-fd-ink'
+                    : 'text-fd-mute hover:text-fd-body'
                 }`}
               >
                 <LightBulbIcon className="h-4 w-4" />
                 Quick Tips
                 {helpTips.length > 0 && (
-                  <span className="text-xs bg-slate-700 text-slate-300 px-1.5 py-0.5 rounded-full">
+                  <span className="text-xs bg-fd-sunken text-fd-mute px-1.5 py-0.5 rounded-sm">
                     {helpTips.length}
                   </span>
                 )}
@@ -208,7 +209,7 @@ export default function TourMenu() {
                 <div className="p-3">
                   {CATEGORY_ORDER.filter(cat => toursByCategory[cat]).map(category => (
                     <div key={category} className="mb-3 last:mb-0">
-                      <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider px-3 mb-1">
+                      <h4 className="text-xs font-semibold text-fd-mute uppercase tracking-wider px-3 mb-1">
                         {CATEGORY_LABELS[category]}
                       </h4>
                       {toursByCategory[category].map(tour => {
@@ -218,13 +219,13 @@ export default function TourMenu() {
                           <button
                             key={tour.id}
                             onClick={() => handleStartTour(tour.id)}
-                            className="w-full flex items-start gap-3 p-3 rounded-xl hover:bg-slate-700/50 transition-colors text-left group"
+                            className="w-full flex items-start gap-3 p-3 rounded-sm border border-transparent text-fd-ink hover:border-fd-line hover:bg-white/5 transition-colors text-left group"
                           >
                             <div
-                              className={`flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center ${
+                              className={`flex-shrink-0 w-9 h-9 rounded-sm flex items-center justify-center ${
                                 isComplete
                                   ? 'bg-emerald-500/20 text-emerald-400'
-                                  : 'bg-blue-500/10 text-blue-400 group-hover:bg-blue-500/20'
+                                  : 'bg-fd-blue/15 text-fd-blue group-hover:bg-fd-blue/20'
                               }`}
                             >
                               {isComplete ? (
@@ -235,22 +236,22 @@ export default function TourMenu() {
                             </div>
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2">
-                                <span className="font-medium text-sm text-slate-100">{tour.name}</span>
+                                <span className="font-medium text-sm text-fd-ink">{tour.name}</span>
                                 {isComplete && (
                                   <CheckCircleIcon className="h-3.5 w-3.5 text-emerald-500 flex-shrink-0" />
                                 )}
                               </div>
-                              <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">{tour.description}</p>
+                              <p className="text-xs text-fd-mute mt-0.5 line-clamp-2">{tour.description}</p>
                               <div className="flex items-center gap-2 mt-1">
-                                <span className="text-xs text-slate-400">{tour.steps.length} steps</span>
+                                <span className="text-xs text-fd-mute">{tour.steps.length} steps</span>
                                 {!isComplete && (
-                                  <span className="flex items-center gap-0.5 text-xs text-blue-600 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  <span className="flex items-center gap-0.5 text-xs text-fd-blue opacity-0 group-hover:opacity-100 transition-opacity">
                                     <PlayIcon className="h-3 w-3" />
                                     Start
                                   </span>
                                 )}
                                 {isComplete && (
-                                  <span className="flex items-center gap-0.5 text-xs text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  <span className="flex items-center gap-0.5 text-xs text-fd-mute opacity-0 group-hover:opacity-100 transition-opacity">
                                     <ArrowPathIcon className="h-3 w-3" />
                                     Replay
                                   </span>
@@ -263,7 +264,7 @@ export default function TourMenu() {
                     </div>
                   ))}
                   {roleTours.length === 0 && (
-                    <div className="text-center py-6 text-slate-400 text-sm">No tours available for your role.</div>
+                    <div className="text-center py-6 text-fd-mute text-sm">No tours available for your role.</div>
                   )}
                 </div>
               )}
@@ -273,49 +274,49 @@ export default function TourMenu() {
                   {helpTips.map(tip => (
                     <div
                       key={tip.id}
-                      className="flex items-start gap-3 p-3 rounded-xl hover:bg-amber-500/5 transition-colors"
+                      className="flex items-start gap-3 rounded-sm border border-transparent p-3 hover:border-fd-line hover:bg-white/5 transition-colors"
                     >
-                      <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center">
+                      <div className="flex-shrink-0 w-8 h-8 rounded-sm bg-fd-amber/15 text-fd-amber flex items-center justify-center">
                         <LightBulbIcon className="h-4 w-4" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium text-sm text-slate-100">{tip.title}</span>
+                          <span className="font-medium text-sm text-fd-ink">{tip.title}</span>
                           {tip.shortcut && (
-                            <kbd className="text-xs bg-slate-700 text-slate-300 px-1.5 py-0.5 rounded border border-slate-600 font-mono">
+                            <kbd className="text-xs bg-fd-sunken text-fd-ink px-1.5 py-0.5 rounded-sm border border-fd-line font-mono">
                               {tip.shortcut}
                             </kbd>
                           )}
                         </div>
-                        <p className="text-xs text-slate-400 mt-0.5">{tip.description}</p>
+                        <p className="text-xs text-fd-mute mt-0.5">{tip.description}</p>
                       </div>
                     </div>
                   ))}
                   {helpTips.length === 0 && (
-                    <div className="text-center py-6 text-slate-400 text-sm">No tips available for your role.</div>
+                    <div className="text-center py-6 text-fd-mute text-sm">No tips available for your role.</div>
                   )}
                 </div>
               )}
             </div>
 
             {/* Footer */}
-            <div className="border-t border-slate-700 p-3 flex items-center gap-2">
+            <div className="border-t border-fd-line p-3 flex items-center gap-2">
               <button
                 onClick={() => {
                   resetAllTours();
                 }}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700 rounded-lg transition-colors"
+                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs text-fd-mute hover:text-fd-ink hover:bg-white/5 rounded-lg transition-colors"
               >
                 <ArrowPathIcon className="h-3.5 w-3.5" />
                 Reset Tours
               </button>
-              <div className="w-px h-4 bg-slate-700" />
+              <div className="w-px h-4 bg-fd-line" />
               <button
                 onClick={() => {
                   setIsOpen(false);
                   showHelp();
                 }}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700 rounded-lg transition-colors"
+                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs text-fd-mute hover:text-fd-ink hover:bg-white/5 rounded-lg transition-colors"
               >
                 <CommandLineIcon className="h-3.5 w-3.5" />
                 Keyboard Shortcuts
