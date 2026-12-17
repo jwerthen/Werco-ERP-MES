@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { KioskJobInstructions } from '../../types';
 
 /**
@@ -26,10 +26,10 @@ import type { KioskJobInstructions } from '../../types';
  *     component renders `null`. A job with no written guidance must look exactly
  *     as it did before this shipped.
  *
- * Long notes are capped and scroll INSIDE this block. The action buttons
- * (REPORT PRODUCTION / COMPLETE / JOIN-LEAVE / HOLD) sit below it on every
- * surface and an operator must always be able to reach them, so the notes
- * yield, not the verbs.
+ * On the full job detail (`lg`), each field is a one- or two-line strip. It
+ * grows only when the operator taps More, and only if the text actually
+ * overflows those two lines. The running-job hero (`sm`) keeps a short internal
+ * scroll so it can share a column with the action bar.
  */
 
 /** Field order: work-order-level first, then operation-level. Labels are shop language. */
@@ -85,6 +85,47 @@ interface KioskJobNotesProps {
   className?: string;
 }
 
+function NoteStrip({ entry }: { entry: KioskJobNoteEntry }) {
+  const textRef = useRef<HTMLElement>(null);
+  const [open, setOpen] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el || open) return;
+    setOverflows(el.scrollHeight > el.clientHeight + 1);
+  }, [entry.value, open]);
+
+  return (
+    <div data-testid={`kiosk-job-note-${entry.key}`} className="flex items-start gap-2 border-t border-fd-line px-3 py-1.5 first:border-t-0">
+      <div className="min-w-0 flex-1">
+        <dt className="font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-fd-mute">{entry.label}</dt>
+        {/* whitespace-pre-wrap preserves the author's line breaks; break-words
+            keeps an unbroken part/serial string from widening the panel.
+            line-clamp-2 is the resting height — More reveals the rest. */}
+        <dd
+          ref={textRef}
+          className={`mt-0.5 break-words text-base leading-snug text-fd-ink whitespace-pre-wrap ${
+            open ? '' : 'line-clamp-2'
+          }`}
+        >
+          {entry.value}
+        </dd>
+      </div>
+      {overflows && (
+        <button
+          type="button"
+          className="min-h-11 shrink-0 rounded px-2 font-mono text-sm font-bold uppercase tracking-wide text-fd-blue"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? 'Less' : 'More'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function KioskJobNotes({ job, size = 'lg', className = '' }: KioskJobNotesProps) {
   const entries = kioskJobNoteEntries(job);
   // No guidance on this job ⇒ no block. Never an empty panel.
@@ -99,41 +140,32 @@ export default function KioskJobNotes({ job, size = 'lg', className = '' }: Kios
       className={`rounded-[4px] border border-fd-line bg-fd-sunken ${className}`.trim()}
     >
       <p
-        className={`border-b border-fd-line px-4 py-2 font-mono font-bold uppercase tracking-[0.16em] text-fd-mute ${
+        className={`border-b border-fd-line px-3 py-1.5 font-mono font-bold uppercase tracking-[0.16em] text-fd-mute ${
           lg ? 'text-[11px]' : 'text-[10px]'
         }`}
       >
         Job instructions
       </p>
-      {/* Height cap + internal scroll: a long note must never push the verbs
-          below the fold. `overscroll-contain` keeps a scroll gesture that runs
-          out of note from dragging the whole screen underneath it. */}
+      {/* `lg` is one strip per field (two lines, then More). `sm` stays a short
+          internal scroll so the running-job hero does not grow the column.
+          `overscroll-contain` keeps a scroll that runs out of note from dragging
+          the screen underneath it. */}
       <dl
         data-testid="kiosk-job-notes-body"
-        className={`overflow-y-auto overscroll-contain px-4 py-3 ${
-          lg ? 'max-h-[13.5rem] space-y-3.5' : 'max-h-[8.5rem] space-y-2.5'
-        }`}
+        className={lg ? '' : 'max-h-[8.5rem] space-y-2.5 overflow-y-auto overscroll-contain px-4 py-3'}
       >
-        {entries.map((entry) => (
-          <div key={entry.key} data-testid={`kiosk-job-note-${entry.key}`}>
-            <dt
-              className={`font-mono font-bold uppercase tracking-[0.14em] text-fd-mute ${
-                lg ? 'text-[11px]' : 'text-[10px]'
-              }`}
-            >
-              {entry.label}
-            </dt>
-            {/* whitespace-pre-wrap preserves the author's line breaks; break-words
-                keeps an unbroken part/serial string from widening the panel. */}
-            <dd
-              className={`mt-1 whitespace-pre-wrap break-words leading-snug text-fd-ink ${
-                lg ? 'text-xl' : 'text-sm min-[1100px]:text-base'
-              }`}
-            >
-              {entry.value}
-            </dd>
-          </div>
-        ))}
+        {entries.map((entry) =>
+          lg ? (
+            <NoteStrip key={entry.key} entry={entry} />
+          ) : (
+            <div key={entry.key} data-testid={`kiosk-job-note-${entry.key}`}>
+              <dt className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-fd-mute">{entry.label}</dt>
+              <dd className="mt-1 whitespace-pre-wrap break-words text-sm leading-snug text-fd-ink min-[1100px]:text-base">
+                {entry.value}
+              </dd>
+            </div>
+          )
+        )}
       </dl>
     </section>
   );

@@ -11,8 +11,9 @@
  *  - the text is TEXT. This system has no ingest sanitizer by design, so markup
  *    in a note must reach the DOM as characters, never as elements;
  *  - author line breaks survive via CSS, never a parse;
- *  - a long note is capped and scrolls internally, so it can never push the
- *    action verbs off a shop tablet.
+ *  - a long note on the job detail is two lines until the operator taps More,
+ *    so it cannot push the action verbs off a shop tablet. The running-job
+ *    hero still scrolls inside a short cap.
  */
 import React from 'react';
 import { render, screen, within } from '@testing-library/react';
@@ -132,19 +133,20 @@ describe('KioskJobNotes', () => {
     expect(value.querySelector('br')).toBeNull();
   });
 
-  it('caps its height and scrolls internally so the action verbs stay reachable', () => {
+  it('keeps a job-detail note to two lines until it overflows, and caps the running-job hero', () => {
     const wall = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of a very long shop note`).join('\n');
     const { rerender } = render(<KioskJobNotes job={{ work_order_notes: wall }} />);
 
-    const body = () => screen.getByTestId('kiosk-job-notes-body');
-    expect(body().className).toMatch(/overflow-y-auto/);
-    expect(body().className).toMatch(/max-h-\[13\.5rem\]/);
+    const value = within(screen.getByTestId('kiosk-job-note-work_order_notes')).getByRole('definition');
+    expect(value).toHaveClass('line-clamp-2');
+    expect(screen.getByTestId('kiosk-job-notes-body').className).not.toMatch(/max-h-/);
 
     // The running-job hero shares its column with the telemetry tiles and the
     // action bar, so its cap is tighter — but it is still capped.
     rerender(<KioskJobNotes job={{ work_order_notes: wall }} size="sm" />);
-    expect(body().className).toMatch(/overflow-y-auto/);
-    expect(body().className).toMatch(/max-h-\[8\.5rem\]/);
+    const body = screen.getByTestId('kiosk-job-notes-body');
+    expect(body.className).toMatch(/overflow-y-auto/);
+    expect(body.className).toMatch(/max-h-\[8\.5rem\]/);
   });
 
   it('renders the same five fields at the compact (running-job hero) size', () => {
