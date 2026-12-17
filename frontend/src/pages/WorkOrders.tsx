@@ -46,6 +46,7 @@ import {
 import { SkeletonTable } from '../components/ui/Skeleton';
 import {
   ConfirmDialog,
+  ComboBox,
   EmptyState,
   ErrorState,
   useToast,
@@ -55,10 +56,12 @@ import {
   MobileDataCard,
   StatusBadge,
   Button,
+  Tabs,
   UnitBadge,
   OverflowMenu,
 } from '../components/ui';
-import type { OverflowMenuItem } from '../components/ui';
+import type { OverflowMenuItem, Tab } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { useOptimisticMutation } from '../hooks/useOptimisticMutation';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -113,6 +116,22 @@ type GroupBy = 'none' | 'customer' | 'part' | 'status';
  * superuser), so a hidden control and a refused call agree.
  */
 type WorkOrdersTab = 'orders' | 'templates' | 'deleted';
+
+const WORK_ORDER_PANEL_IDS: Record<WorkOrdersTab, string> = {
+  orders: 'work-orders-panel-orders',
+  templates: 'work-orders-panel-templates',
+  deleted: 'work-orders-panel-deleted',
+};
+
+/** The tab strip's `aria-controls` target. Only render this when the strip is shown. */
+function workOrderPanelProps(tab: WorkOrdersTab): {
+  id: string;
+  role: 'tabpanel';
+  'aria-labelledby': string;
+} {
+  const id = WORK_ORDER_PANEL_IDS[tab];
+  return { id, role: 'tabpanel', 'aria-labelledby': `${id}-tab` };
+}
 
 const statusOptions: { value: string; label: string }[] = [
   { value: '', label: 'All Active' },
@@ -1803,62 +1822,60 @@ export default function WorkOrders() {
   // ?tab=templates used to land on the full-page skeleton — which only the WORK
   // ORDER fetch ever clears — leaving the tab it asked for unreachable.
   //
-  // The nest-import wizard is mounted HERE, inside the header, rather than down in
-  // the orders-tab return: the button that opens it lives in this fragment, which
-  // every branch renders, so a wizard mounted anywhere else is a live button that
-  // does nothing on the Templates and Deleted tabs. Everyone who can see either tab
-  // clears `canImportNests`, so it was inert for all of them. Keeping the control
-  // and its dialog in one place is what stops the next tab reopening the hole; the
-  // Modal portals to document.body, so sitting inside the header costs no layout.
+  // The nest-import wizard is mounted beside this header in every branch: the
+  // button that opens it lives in this fragment, which every branch renders, so a
+  // wizard mounted only on the orders return is a live button that does nothing
+  // on the Templates and Deleted tabs. Everyone who can see either tab clears
+  // `canImportNests`, so it was inert for all of them. Keeping the control and
+  // its dialog in one place is what stops the next tab reopening the hole; the
+  // Modal portals to document.body, so the extra node costs no layout.
   const pageHeader = (
-    <div className="page-header mb-0">
-      <div className="min-w-0">
-        <h1 className="page-title">Work Orders</h1>
-        <p className="page-subtitle">Manage and track manufacturing orders</p>
-      </div>
-      <div className="page-actions w-full flex-wrap sm:w-auto" data-tour="wo-create">
-        <Link to="/work-orders/customer-pos" className="btn-secondary w-full sm:w-auto">
-          Customer POs
-        </Link>
-        <Link to="/work-orders/new" className="btn-primary w-full sm:w-auto">
-          <PlusIcon className="h-5 w-5 mr-2 flex-shrink-0" />
-          New Work Order
-        </Link>
-        {canImportNests && (
-          <Button
-            variant="secondary"
-            onClick={() => setNestWizardOpen(true)}
-            className="w-full sm:w-auto flex items-center justify-center"
-          >
-            <ArrowUpTrayIcon className="h-5 w-5 mr-2 flex-shrink-0" />
-            Import Nest Package
-          </Button>
-        )}
-        {canEditWorkOrders && (
-          <Button
-            variant="secondary"
-            onClick={() => setActiveTab('templates')}
-            className="w-full sm:w-auto flex items-center justify-center"
-          >
-            <BookmarkSquareIcon className="h-5 w-5 mr-2 flex-shrink-0" aria-hidden="true" />
-            New from template
-          </Button>
-        )}
-
-      </div>
-      {canImportNests && nestWizardOpen && (
-        <LaserNestImportWizard
-          open={nestWizardOpen}
-          onClose={() => setNestWizardOpen(false)}
-          onImported={handleNestPackageImported}
-        />
-      )}
-    </div>
+    <PageHeader
+      title="Work Orders"
+      description="Manage and track manufacturing orders"
+      actions={
+        <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:justify-end" data-tour="wo-create">
+          <Link to="/work-orders/customer-pos" className="btn-secondary btn-sm w-full sm:w-auto">
+            Customer POs
+          </Link>
+          <Link to="/work-orders/new" className="btn-primary btn-sm w-full sm:w-auto">
+            <PlusIcon className="h-4 w-4 flex-shrink-0" />
+            New Work Order
+          </Link>
+          {canImportNests && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setNestWizardOpen(true)}
+              className="w-full sm:w-auto"
+            >
+              <ArrowUpTrayIcon className="h-4 w-4 flex-shrink-0" />
+              Import Nest Package
+            </Button>
+          )}
+          {canEditWorkOrders && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setActiveTab('templates')}
+              className="w-full sm:w-auto"
+            >
+              <BookmarkSquareIcon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+              New from template
+            </Button>
+          )}
+        </div>
+      }
+    />
+  );
+  const nestImportWizard = canImportNests && nestWizardOpen && (
+    <LaserNestImportWizard
+      open={nestWizardOpen}
+      onClose={() => setNestWizardOpen(false)}
+      onImported={handleNestPackageImported}
+    />
   );
 
-  // Hand-rolled rather than the <Tabs> primitive, matching the neighbouring
-  // Inventory / Purchasing / Warehouse pages.
-  //
   // Each entry is gated on the permission its OWN view needs, not on one blanket
   // gate: Templates on work_orders:edit (the trio every template verb is role-gated
   // to), Deleted on the admin/manager (+superuser) population that `deleted_only=true`
@@ -1867,31 +1884,17 @@ export default function WorkOrders() {
   // convention (see Purchasing) errs toward a hidden control over a button that 403s.
   // The strip renders as soon as any view beyond the list is visible, so nobody who
   // can reach a tab is left without a way back off it.
-  const visibleTabs: Array<{ id: WorkOrdersTab; label: string }> = [
-    { id: 'orders', label: 'Work Orders' },
-    ...(canEditWorkOrders ? [{ id: 'templates' as const, label: 'Templates' }] : []),
-    ...(canDeleteWorkOrders ? [{ id: 'deleted' as const, label: 'Deleted' }] : []),
+  const visibleTabs: Tab[] = [
+    { id: 'orders', label: 'Work Orders', panelId: WORK_ORDER_PANEL_IDS.orders },
+    ...(canEditWorkOrders
+      ? [{ id: 'templates', label: 'Templates', panelId: WORK_ORDER_PANEL_IDS.templates }]
+      : []),
+    ...(canDeleteWorkOrders
+      ? [{ id: 'deleted', label: 'Deleted', panelId: WORK_ORDER_PANEL_IDS.deleted }]
+      : []),
   ];
   const tabStrip = visibleTabs.length > 1 ? (
-    <div className="border-b border-slate-700">
-      <nav className="-mb-px flex space-x-8">
-        {visibleTabs.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setActiveTab(tab.id)}
-            aria-current={activeTab === tab.id ? 'page' : undefined}
-            className={`py-4 px-1 border-b-2 font-medium text-sm ${
-              activeTab === tab.id
-                ? 'border-werco-primary text-werco-primary'
-                : 'border-transparent text-slate-400 hover:text-slate-300'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </nav>
-    </div>
+    <Tabs tabs={visibleTabs} activeTab={activeTab} onChange={(id) => setActiveTab(id as WorkOrdersTab)} />
   ) : null;
 
   // Templates is its own view over its own endpoint, and it returns BEFORE the
@@ -1899,9 +1902,11 @@ export default function WorkOrders() {
   // fetch it does not use.
   if (activeTab === 'templates') {
     return (
-      <div className="space-y-5 sm:space-y-6">
+      <div className="space-y-4">
         {pageHeader}
+        {nestImportWizard}
         {tabStrip}
+        <div {...workOrderPanelProps('templates')}>
         <WorkOrderTemplatesPanel
           // ONE copy: a template's output is a DRAFT nobody has reviewed, so the
           // hand-off is the same as Duplicate's — land on the new work order.
@@ -1931,6 +1936,7 @@ export default function WorkOrders() {
           // ?tab=deleted falls back to the orders list below Admin/Manager.
           canRestoreWorkOrders={canDeleteWorkOrders}
         />
+        </div>
       </div>
     );
   }
@@ -1942,9 +1948,11 @@ export default function WorkOrders() {
   // does not use resolves.
   if (activeTab === 'deleted') {
     return (
-      <div className="space-y-5 sm:space-y-6">
+      <div className="space-y-4">
         {pageHeader}
+        {nestImportWizard}
         {tabStrip}
+        <div className="space-y-4" {...workOrderPanelProps('deleted')}>
 
         <div className="flex items-start gap-2 rounded-sm border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
           <TrashIcon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
@@ -2036,14 +2044,24 @@ export default function WorkOrders() {
             if (!restorePending) setRestoreTarget(null);
           }}
         />
+        </div>
       </div>
     );
   }
 
+  const customerOptions = [
+    ...(customerFilter && !customers.includes(customerFilter)
+      ? [{ value: customerFilter, label: customerFilter }]
+      : []),
+    ...customers.map(name => ({ value: name, label: name })),
+  ];
+
   return (
     <div className="space-y-3">
       {pageHeader}
+      {nestImportWizard}
       {tabStrip}
+      <div className="space-y-3" {...(tabStrip ? workOrderPanelProps('orders') : {})}>
 
       {/* Quick Stats */}
       <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -2051,28 +2069,41 @@ export default function WorkOrders() {
           label="Overdue"
           value={stats.overdue}
           icon={ExclamationTriangleIcon}
-          iconBg={stats.overdue > 0 ? 'bg-red-500/20' : 'bg-fd-green/15'}
-          iconColor={stats.overdue > 0 ? 'text-red-500' : 'text-fd-green'}
-          valueColor={stats.overdue > 0 ? 'text-red-500' : undefined}
+          iconBg={stats.overdue > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={stats.overdue > 0 ? 'text-fd-red' : 'text-fd-green'}
+          valueColor={stats.overdue > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
         <MiniStat
           label="In Progress"
           value={stats.inProgress}
           icon={Squares2X2Icon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
         />
         <MiniStat
           label="Due Today"
           value={stats.dueToday}
           icon={ClockIcon}
-          iconBg={stats.dueToday > 0 ? 'bg-amber-500/20' : 'bg-slate-800/50'}
-          iconColor={stats.dueToday > 0 ? 'text-fd-amber' : 'text-slate-400'}
-          valueColor={stats.dueToday > 0 ? 'text-fd-amber' : undefined}
+          iconBg={stats.dueToday > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={stats.dueToday > 0 ? 'text-fd-amber' : 'text-fd-green'}
+          valueColor={stats.dueToday > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
       </MiniStatStrip>
 
-      {dashboardScope && <div className="flex flex-wrap items-center gap-3 text-sm text-slate-300" role="status"><span>{dashboardScope === 'late' ? 'Late work orders (past ship-by date, else due date) · Central time' : dashboardScope === 'held_or_blocked' ? 'Dashboard: Held or blocked work orders' : `Dashboard: ${dashboardScope === 'overdue' ? 'Overdue' : 'Due today'} work orders · Central time`}</span><button className="text-blue-300 underline" onClick={() => setFilterParam('scope', '')}>Clear dashboard filter</button></div>}
+      {dashboardScope && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-fd-body" role="status">
+          <span>
+            {dashboardScope === 'late'
+              ? 'Late work orders (past ship-by date, else due date) · Central time'
+              : dashboardScope === 'held_or_blocked'
+                ? 'Dashboard: Held or blocked work orders'
+                : `Dashboard: ${dashboardScope === 'overdue' ? 'Overdue' : 'Due today'} work orders · Central time`}
+          </span>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => setFilterParam('scope', '')}>
+            Clear filter
+          </button>
+        </div>
+      )}
       {/* Filters */}
       <div className="card rounded-sm border-fd-line p-2.5 sm:p-3" data-tour="wo-filters">
         {/* Type quick filter. Counts come from the server and ignore the type filter
@@ -2095,7 +2126,7 @@ export default function WorkOrders() {
                 className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-sm font-medium transition-colors ${
                   active
                     ? 'border-fd-blue/50 bg-fd-blue/20 text-fd-blue'
-                    : 'border-fd-line bg-slate-900/70 text-slate-300 hover:border-fd-line-bright'
+                    : 'border-fd-line bg-fd-sunken text-fd-body hover:border-fd-line-bright'
                 }`}
               >
                 {option.value === 'laser_cutting' && <FireIcon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />}
@@ -2136,24 +2167,18 @@ export default function WorkOrders() {
             ))}
           </select>
 
-          {/* Customer Filter */}
-          <select
+          {/* Customer Filter. A URL-borne customer no loaded row carries is pinned
+              into the options — otherwise the combobox shows blank while the filter
+              quietly hides every row. */}
+          <ComboBox
+            ariaLabel="Customer filter"
+            options={customerOptions}
             value={customerFilter}
-            onChange={(e) => setCustomerFilter(e.target.value)}
-            className="input px-3 text-sm sm:px-4 sm:text-base"
-            aria-label="Customer filter"
-          >
-            <option value="">All Customers</option>
-            {/* A URL-borne customer no loaded row carries must still render as the
-                selected option — otherwise the select shows blank while the filter
-                quietly hides every row. */}
-            {customerFilter && !customers.includes(customerFilter) && (
-              <option value={customerFilter}>{customerFilter}</option>
-            )}
-            {customers.map(c => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
+            onChange={setCustomerFilter}
+            emptyOptionLabel="All Customers"
+            placeholder="All Customers"
+            className="!min-h-11 !rounded-sm !py-2.5 !pl-3 !pr-12 !text-base sm:!pl-4"
+          />
 
           {/* Group By */}
           <select
@@ -2556,6 +2581,7 @@ export default function WorkOrders() {
           if (!savingDueDate) setDueDateConflict(null);
         }}
       />
+      </div>
     </div>
   );
 }

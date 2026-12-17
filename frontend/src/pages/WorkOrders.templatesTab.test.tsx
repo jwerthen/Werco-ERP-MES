@@ -181,7 +181,8 @@ describe('WorkOrders: ?tab=templates renders the catalog', () => {
     // The header and the tab strip render above the gate too, so the tab the
     // planner asked for is reachable rather than hidden behind the skeleton.
     expect(screen.getByRole('heading', { name: 'Work Orders' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Templates' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Templates', selected: true })).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: 'Templates' })).toBeInTheDocument();
   });
 
   it('defaults to the work-order list with no tab param, and keeps the URL clean', async () => {
@@ -200,7 +201,7 @@ describe('WorkOrders: switching tabs preserves the other filters', () => {
     renderAt('/work-orders?status=in_progress');
     await findWorkOrderRow();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Templates' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Templates' }));
 
     await waitFor(() => expect(screen.getByText('Bracket brake set')).toBeInTheDocument());
     const search = new URLSearchParams(locationSearch() ?? '');
@@ -212,7 +213,7 @@ describe('WorkOrders: switching tabs preserves the other filters', () => {
     renderAt('/work-orders?status=in_progress&tab=templates');
     await screen.findByText('Bracket brake set');
 
-    await userEvent.click(screen.getByRole('button', { name: 'Work Orders' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
 
     await waitFor(() => expect(screen.getAllByText('WO-1001').length).toBeGreaterThan(0));
     const search = new URLSearchParams(locationSearch() ?? '');
@@ -257,7 +258,7 @@ describe('WorkOrders: the tab is gated on work_orders:edit', () => {
     renderAt('/work-orders');
 
     await findWorkOrderRow();
-    expect(screen.queryByRole('button', { name: 'Templates' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Templates' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /New from template/i })).not.toBeInTheDocument();
   });
 
