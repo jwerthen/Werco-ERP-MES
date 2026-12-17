@@ -48,9 +48,18 @@ Top to bottom:
    - *Machine status* — one tile per active work center from the heartbeat, classified in this order:
      **Down** (an open downtime event; the wallboard's `down` when the viewer is not offered the
      downtime source), **Running** (someone clocked in there), **Blocked** (an open blocker on work at
-     that machine), **Idle**. A running tile names the job, the operator ("+N" for more) and the
-     operation's own progress (see [Progress is operation-scoped](#progress-is-operation-scoped)).
-     A legend counts each state.
+     that machine), **Idle**. Tiles are ordered in three groups, alphabetical by name inside each
+     group: a running machine first (the Running label, a heartbeat active operation, or someone
+     clocked in, unless the tile is down or blocked), then a machine that is queued or otherwise
+     not idle (idle with work queued, and down or blocked), then an idle machine with nothing
+     queued. A wallboard active job the heartbeat no longer shows does not count as running: with
+     no heartbeat active operation and nobody clocked in, the tile already says Idle and sorts
+     with the idle machines. Work-center status is only available, in use, maintenance, or
+     offline, and a held work order is not a machine status, so neither changes the group. A
+     running machine stays above a queued one, and a queued one stays above an idle machine with
+     nothing waiting. A running tile names the job,
+     the operator ("+N" for more) and the operation's own progress (see
+     [Progress is operation-scoped](#progress-is-operation-scoped)). A legend counts each state.
 5. **Today's output** beside **Machine load · next 7 days** (half each).
    - *Today's output* — the wallboard's plant-wide `today` block for the current production day:
      operations done, pieces done, WOs completed, operators on the clock, hours logged, receipts and
