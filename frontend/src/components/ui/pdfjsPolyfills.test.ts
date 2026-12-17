@@ -110,7 +110,7 @@ describe('pdfjs polyfills', () => {
     }
     SetCtor.prototype = setProto;
 
-    const bytesProto: { toBase64?: () => string } = {};
+    const bytesProto: { toBase64?: () => string; toHex?: () => string } = {};
     function Uint8Ctor(this: Uint8Array) {
       return new Uint8Array();
     }
@@ -128,8 +128,13 @@ describe('pdfjs polyfills', () => {
     const intersection = setProto.intersection as (this: Set<number>, other: Set<number>) => Set<number>;
     expect(Array.from(intersection.call(new Set([1, 2, 3]), new Set([2, 4])))).toEqual([2]);
     expect(bytesProto.toBase64?.call(new Uint8Array([72, 105]))).toBe('SGk=');
-    const bytes = scope.Uint8Array as unknown as { fromBase64: (value: string) => Uint8Array };
+    expect(bytesProto.toHex?.call(new Uint8Array([0, 15, 255]))).toBe('000fff');
+    const bytes = scope.Uint8Array as unknown as {
+      fromBase64: (value: string) => Uint8Array;
+      fromHex: (value: string) => Uint8Array;
+    };
     expect(Array.from(bytes.fromBase64('SGk='))).toEqual([72, 105]);
+    expect(Array.from(bytes.fromHex('000fff'))).toEqual([0, 15, 255]);
   });
 
   it('leaves a method that already exists untouched', () => {

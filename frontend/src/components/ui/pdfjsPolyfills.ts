@@ -17,6 +17,7 @@
  *   Set.intersection    Chrome 122  (named destinations in the worker)
  *   Math.sumPrecise     not in Chrome 145 either; pdf.js calls it for text
  *   Uint8Array base64   Chrome 140  (embedded-font data URLs)
+ *   Uint8Array toHex    Chrome 140  (document fingerprints in the worker)
  *
  * Installed on the main thread before pdfjs-dist is imported, and again at the
  * top of the bundled worker (a worker has its own global).
@@ -213,6 +214,24 @@ export function installPdfjsPolyfills(scope: PolyfillScope = globalThis): void {
   }
 
   if (scope.Uint8Array) {
+    defineMethod(scope.Uint8Array.prototype, 'toHex', function toHex(this: Uint8Array) {
+      let hex = '';
+      for (let index = 0; index < this.length; index += 1) {
+        hex += this[index].toString(16).padStart(2, '0');
+      }
+      return hex;
+    });
+    defineMethod(scope.Uint8Array, 'fromHex', (value: string) => {
+      const normalized = value.length % 2 === 0 ? value : `0${value}`;
+      const bytes = new Uint8Array(normalized.length / 2);
+      for (let index = 0; index < bytes.length; index += 1) {
+        const pair = normalized.slice(index * 2, index * 2 + 2);
+        const parsed = Number.parseInt(pair, 16);
+        if (!/^[0-9a-fA-F]{2}$/.test(pair)) throw new SyntaxError('Invalid hex');
+        bytes[index] = parsed;
+      }
+      return bytes;
+    });
     defineMethod(scope.Uint8Array.prototype, 'toBase64', function toBase64(this: Uint8Array) {
       const chunk = 0x8000;
       let binary = '';

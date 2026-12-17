@@ -67,6 +67,7 @@ it('shows a loading state, then draws every page of the authorized PDF', async (
   expect(data.pdf.getPage).toHaveBeenCalledWith(2);
   const first = screen.getByRole('img', { name: 'Nest 06843 page 1 of 2' }) as HTMLCanvasElement;
   expect(first.style.width).toBe('600px');
+  expect(first.parentElement).toHaveClass('w-max', 'min-w-full');
 });
 
 it('pages, zooms, and fits width from 48px controls', async () => {
@@ -110,4 +111,33 @@ it('offers open and download when rendering fails, and retries the same URL', as
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(screen.getByRole('img', { name: 'Nest 06843 page 1 of 1' })).toBeInTheDocument());
   expect(mockGetDocument).toHaveBeenCalledTimes(2);
+});
+
+it('finishes a zoom after cancelling the in-flight render instead of showing the fallback', async () => {
+  let rejectFirst: (err: Error) => void = () => undefined;
+  const page = {
+    getViewport: jest.fn(({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale })),
+    render: jest.fn(() => {
+      if (page.render.mock.calls.length === 1) {
+        const promise = new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+        return {
+          promise,
+          cancel: jest.fn(() => {
+            rejectFirst(Object.assign(new Error('Rendering cancelled'), { name: 'RenderingCancelledException' }));
+          }),
+        };
+      }
+      return { promise: Promise.resolve(), cancel: jest.fn() };
+    }),
+  };
+  const pdf = { numPages: 1, getPage: jest.fn().mockResolvedValue(page) };
+  mockGetDocument.mockReturnValue({ promise: Promise.resolve(pdf), destroy: jest.fn().mockResolvedValue(undefined) });
+  render(<InlinePdfViewer url="blob:nest" title="Nest 06843" />);
+  await waitFor(() => expect(page.render).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+  await waitFor(() => expect(screen.getByText('125%')).toBeInTheDocument());
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByText(/cannot display the PDF inline/i)).not.toBeInTheDocument();
 });

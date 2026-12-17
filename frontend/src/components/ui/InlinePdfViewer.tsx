@@ -31,7 +31,8 @@ const controlClass =
 
 function isBenignRenderError(err: unknown) {
   const name = (err as { name?: string })?.name;
-  return name === 'RenderingCancelledException' || name === 'AbortException';
+  const message = (err as { message?: string })?.message ?? '';
+  return name === 'RenderingCancelledException' || name === 'AbortException' || /rendering cancelled/i.test(message);
 }
 
 /**
@@ -69,6 +70,8 @@ function InlinePdfDocument({
   const [width, setWidth] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
+  const renderQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const pageChangeFromControl = useRef(false);
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
@@ -118,8 +121,12 @@ function InlinePdfDocument({
     if (!pdf || !width) return undefined;
     let cancelled = false;
     const tasks: Array<{ cancel: () => void }> = [];
-    setStatus('rendering');
-    void (async () => {
+    // pdf.js keeps a canvas busy until a cancelled render rejects. Wait for
+    // that rejection before drawing the same canvas again, or the next render
+    // throws and a zoom looks like a failed PDF.
+    const job = renderQueue.current.catch(() => undefined).then(async () => {
+      if (cancelled) return;
+      setStatus('rendering');
       try {
         let shown = 0;
         for (let number = 1; number <= pdf.numPages; number += 1) {
@@ -155,7 +162,8 @@ function InlinePdfDocument({
       } catch (err) {
         if (!cancelled && !isBenignRenderError(err)) setStatus('error');
       }
-    })();
+    });
+    renderQueue.current = job;
     return () => {
       cancelled = true;
       for (const task of tasks) task.cancel();
@@ -163,9 +171,32 @@ function InlinePdfDocument({
   }, [document, width, zoom]);
 
   useEffect(() => {
-    if (status !== 'ready') return;
+    if (!pageChangeFromControl.current) return;
+    pageChangeFromControl.current = false;
     canvasRefs.current[page - 1]?.scrollIntoView?.({ block: 'nearest' });
-  }, [page, status]);
+  }, [page]);
+
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || status !== 'ready') return undefined;
+    const syncVisiblePage = () => {
+      const origin = scroll.getBoundingClientRect().top;
+      let visible = 1;
+      canvasRefs.current.forEach((canvas, index) => {
+        if (!canvas) return;
+        const top = canvas.getBoundingClientRect().top - origin;
+        if (top <= scroll.clientHeight * 0.35) visible = index + 1;
+      });
+      setPage(current => (current === visible ? current : visible));
+    };
+    scroll.addEventListener('scroll', syncVisiblePage, { passive: true });
+    return () => scroll.removeEventListener('scroll', syncVisiblePage);
+  }, [status, document]);
+
+  const choosePage = (next: number) => {
+    pageChangeFromControl.current = true;
+    setPage(next);
+  };
 
   const stepZoom = (direction: 1 | -1) => {
     const current = zoom === 'fit' ? (displayPct ?? 100) : zoom;
@@ -185,7 +216,7 @@ function InlinePdfDocument({
             className={controlClass}
             aria-label="Previous page"
             disabled={page <= 1 || status === 'rendering'}
-            onClick={() => setPage(current => Math.max(1, current - 1))}
+            onClick={() => choosePage(Math.max(1, page - 1))}
           >
             Prev
           </button>
@@ -197,7 +228,7 @@ function InlinePdfDocument({
             className={controlClass}
             aria-label="Next page"
             disabled={page >= numPages || status === 'rendering'}
-            onClick={() => setPage(current => Math.min(numPages, current + 1))}
+            onClick={() => choosePage(Math.min(numPages, page + 1))}
           >
             Next
           </button>
@@ -253,7 +284,7 @@ function InlinePdfDocument({
               </div>
             )}
             {numPages > 0 && (
-              <div className="flex flex-col items-center gap-4 p-4 pb-10">
+              <div className="flex w-max min-w-full flex-col items-center gap-4 p-4 pb-10">
                 {Array.from({ length: numPages }, (_, index) => {
                   const number = index + 1;
                   return (
