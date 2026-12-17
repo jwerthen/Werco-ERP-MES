@@ -155,12 +155,26 @@ describe('WorkOrderDetail header layout', () => {
 
   it('prints the work order number in foundry mono ink and keeps a normal job neutral', async () => {
     await renderDetail();
+    expect(await screen.findByText('No blockers reported')).toBeInTheDocument();
     const heading = screen.getByRole('heading', { name: 'WO-0042' });
     expect(heading).toHaveClass('font-mono', 'tabular-nums', 'text-fd-ink');
     const badge = heading.parentElement?.querySelector('span');
     expect(badge).toHaveTextContent('in progress');
     expect(badge).toHaveClass('bg-fd-sunken', 'text-fd-body', 'border-fd-line');
     expect(badge?.className ?? '').not.toMatch(/blue|fd-red|fd-amber/);
+  });
+
+  it('does not paint a failed blocker load as an unblocked job', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({ ...makeWorkOrder(), due_date: '2099-01-01' });
+    mockedApi.getWorkOrderBlockers.mockRejectedValue(new Error('Offline'));
+    await renderDetail();
+    expect(await screen.findByText(/Could not verify blockers/)).toBeInTheDocument();
+    const badge = screen.getByRole('heading', { name: 'WO-0042' }).parentElement?.querySelector('span');
+    expect(badge).toHaveTextContent('in progress');
+    expect(badge).toHaveTextContent('Blockers could not be verified');
+    expect(badge).toHaveClass('text-fd-amber', 'bg-fd-amber/15');
+    expect(badge).not.toHaveClass('bg-fd-sunken', 'text-fd-body');
+    expect(screen.queryByText('No blockers reported')).not.toBeInTheDocument();
   });
 
   it('colors an overdue job red', async () => {

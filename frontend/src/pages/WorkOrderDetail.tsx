@@ -679,19 +679,22 @@ const hydrateOperationsFromShopFloor = async (workOrder: WorkOrder): Promise<Wor
 const HEADER_TERMINAL_STATUSES = ['complete', 'closed', 'cancelled'];
 
 /**
- * Record-header badge. Color is an exception only: overdue is red, a hold or an
- * unresolved blocker is amber, and a normal released or in-progress job stays
- * neutral. Operation pills keep `statusColor`; this is the title row only.
+ * Record-header badge. Color is an exception only: overdue is red, a hold, an
+ * unresolved blocker, or a failed blocker load is amber, and a normal released
+ * or in-progress job stays neutral. An empty list is neutral only after a
+ * successful read — a failed read must not look unblocked. Operation pills
+ * keep `statusColor`; this is the title row only.
  */
 function workOrderHeaderStatusClass(
   workOrder: { status: string; due_date?: string | null },
   unresolvedBlockers: number,
+  blockersUnverified: boolean,
 ): string {
   const terminal = HEADER_TERMINAL_STATUSES.includes(workOrder.status);
   const overdue =
     Boolean(workOrder.due_date) && !terminal && isDateBeforeTodayInCentral(workOrder.due_date as string);
   if (overdue) return 'border border-fd-red/40 bg-fd-red/15 text-fd-red';
-  if (workOrder.status === 'on_hold' || (!terminal && unresolvedBlockers > 0)) {
+  if (workOrder.status === 'on_hold' || (!terminal && (unresolvedBlockers > 0 || blockersUnverified))) {
     return 'border border-fd-amber/40 bg-fd-amber/15 text-fd-amber';
   }
   return 'border border-fd-line bg-fd-sunken text-fd-body';
@@ -3168,9 +3171,13 @@ export default function WorkOrderDetail() {
                 className={`inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium capitalize ${workOrderHeaderStatusClass(
                   workOrder,
                   blockers.filter(item => item.status === 'open' || item.status === 'acknowledged').length,
+                  secondaryErrors.blockers,
                 )}`}
               >
                 {workOrder.status.replace('_', ' ')}
+                {secondaryErrors.blockers && !HEADER_TERMINAL_STATUSES.includes(workOrder.status) && (
+                  <span className="sr-only">. Blockers could not be verified</span>
+                )}
               </span>
             </div>
             <p className="text-sm text-fd-mute">Work Order Details</p>
