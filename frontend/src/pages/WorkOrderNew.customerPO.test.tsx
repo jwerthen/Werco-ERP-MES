@@ -132,6 +132,26 @@ it('limits suggestions to the entered customer and retains that customer in the 
   );
 });
 
+it('keeps keyboard selection on the foundry part suggestion panel', async () => {
+  render(
+    <ToastProvider>
+      <MemoryRouter initialEntries={['/work-orders/new']}>
+        <WorkOrderNew />
+      </MemoryRouter>
+    </ToastProvider>
+  );
+  await screen.findByRole('combobox', { name: 'Customer PO #' });
+  const input = screen.getByRole('combobox', { name: /^Part/ });
+  fireEvent.change(input, { target: { value: part.part_number } });
+  const list = await screen.findByRole('listbox');
+  expect(list).toHaveClass('rounded-lg', 'border-fd-line', 'bg-fd-panel', 'shadow-md');
+  expect(list).not.toHaveClass('rounded-xl', 'shadow-xl', 'border-slate-700');
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(mockedApi.getPartReadiness).toHaveBeenCalledWith(part.id));
+  expect(input).toHaveValue(`${part.part_number} - ${part.name}`);
+});
+
 it('keeps a new typed PO number valid when no existing PO matches', async () => {
   mockedApi.getCustomerPOSuggestions.mockResolvedValue({ items: [], has_more: false });
   await renderPage();

@@ -83,6 +83,7 @@ import {
   InputDialog,
   LoadingButton,
   Modal,
+  SkeletonDetail,
   Spinner,
   UnitBadge,
 } from '../components/ui';
@@ -93,6 +94,7 @@ import {
   formatCentralDateTime,
   formatCompactCentralDateTime,
   getCentralDateStamp,
+  isDateBeforeTodayInCentral,
 } from '../utils/centralTime';
 import { formatOperationLabel, operationNumberText, sortOperationsForDisplay } from '../utils/operationLabel';
 import { formatShortQuantity, shortUnitLabel, SHORT_EPSILON } from '../utils/shortCount';
@@ -673,6 +675,30 @@ const hydrateOperationsFromShopFloor = async (workOrder: WorkOrder): Promise<Wor
     return syncOperationProgressSummary(workOrder);
   }
 };
+
+const HEADER_TERMINAL_STATUSES = ['complete', 'closed', 'cancelled'];
+
+/**
+ * Record-header badge. Color is an exception only: overdue is red, a hold, an
+ * unresolved blocker, or a failed blocker load is amber, and a normal released
+ * or in-progress job stays neutral. An empty list is neutral only after a
+ * successful read — a failed read must not look unblocked. Operation pills
+ * keep `statusColor`; this is the title row only.
+ */
+function workOrderHeaderStatusClass(
+  workOrder: { status: string; due_date?: string | null },
+  unresolvedBlockers: number,
+  blockersUnverified: boolean,
+): string {
+  const terminal = HEADER_TERMINAL_STATUSES.includes(workOrder.status);
+  const overdue =
+    Boolean(workOrder.due_date) && !terminal && isDateBeforeTodayInCentral(workOrder.due_date as string);
+  if (overdue) return 'border border-fd-red/40 bg-fd-red/15 text-fd-red';
+  if (workOrder.status === 'on_hold' || (!terminal && (unresolvedBlockers > 0 || blockersUnverified))) {
+    return 'border border-fd-amber/40 bg-fd-amber/15 text-fd-amber';
+  }
+  return 'border border-fd-line bg-fd-sunken text-fd-body';
+}
 
 export default function WorkOrderDetail() {
   const { id } = useParams();
@@ -2577,9 +2603,12 @@ export default function WorkOrderDetail() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary"></div>
-      </div>
+      <>
+        <SkeletonDetail />
+        <p className="sr-only" role="status">
+          Loading work order
+        </p>
+      </>
     );
   }
 
@@ -3121,26 +3150,42 @@ export default function WorkOrderDetail() {
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center">
-          <button onClick={() => navigate(woParent.href)} className="mr-4 text-slate-400 hover:text-slate-300">
+      {/* Header — one record title, status on the number, actions in one cluster. */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center">
+          <button
+            type="button"
+            onClick={() => navigate(woParent.href)}
+            className="mr-4 text-fd-mute hover:text-fd-ink"
+            aria-label="Back to work orders"
+          >
             <ArrowLeftIcon className="h-6 w-6" />
           </button>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-bold text-white">{workOrder.work_order_number}</h1>
+              <h1 className="font-mono text-2xl font-bold tabular-nums tracking-tight text-fd-ink">
+                {workOrder.work_order_number}
+              </h1>
               <UnitBadge unitNumber={workOrder.unit_number} size="md" />
+              <span
+                className={`inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium capitalize ${workOrderHeaderStatusClass(
+                  workOrder,
+                  blockers.filter(item => item.status === 'open' || item.status === 'acknowledged').length,
+                  secondaryErrors.blockers,
+                )}`}
+              >
+                {workOrder.status.replace('_', ' ')}
+                {secondaryErrors.blockers && !HEADER_TERMINAL_STATUSES.includes(workOrder.status) && (
+                  <span className="sr-only">. Blockers could not be verified</span>
+                )}
+              </span>
             </div>
-            <p className="text-slate-400">Work Order Details</p>
+            <p className="text-sm text-fd-mute">Work Order Details</p>
           </div>
         </div>
         {/* Actions wrap onto further rows rather than squeezing: `whitespace-nowrap`
-            is inherited, so no button label or the status pill breaks mid-label. */}
-        <div className="flex flex-wrap items-center gap-2 whitespace-nowrap sm:gap-3">
-          <span className={`px-3 py-1 rounded-full text-sm font-medium capitalize ${statusColor(workOrder.status)}`}>
-            {workOrder.status.replace('_', ' ')}
-          </span>
+            is inherited, so no button label breaks mid-label. */}
+        <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
           {workOrder.status === 'draft' && canReleaseWorkOrder && (
             <LoadingButton
               type="button"
@@ -3177,6 +3222,7 @@ export default function WorkOrderDetail() {
             <Button
               type="button"
               variant="secondary"
+              size="sm"
               onClick={() => setHoldConfirmOpen(true)}
               className="flex items-center"
             >
@@ -3199,7 +3245,7 @@ export default function WorkOrderDetail() {
             </Button>
           )}
           {canDuplicateWorkOrder && (
-            <Button variant="secondary" onClick={() => setDuplicateOpen(true)} className="flex items-center">
+            <Button variant="secondary" size="sm" onClick={() => setDuplicateOpen(true)} className="flex items-center">
               <DocumentDuplicateIcon className="h-5 w-5 mr-2" />
               Duplicate
             </Button>
@@ -3215,19 +3261,20 @@ export default function WorkOrderDetail() {
               (canCorrectRecordedWork && workOrder.status === 'in_progress')) &&
             workOrder.part_id != null &&
             workOrder.work_order_type !== 'laser_cutting' && (
-              <Button variant="secondary" onClick={() => setChangePartOpen(true)} className="flex items-center">
+              <Button variant="secondary" size="sm" onClick={() => setChangePartOpen(true)} className="flex items-center">
                 <ArrowsRightLeftIcon className="h-5 w-5 mr-2" aria-hidden="true" />
                 Change part
               </Button>
             )}
           {canSaveAsTemplate && (
-            <Button variant="secondary" onClick={() => setSaveTemplateOpen(true)} className="flex items-center">
+            <Button variant="secondary" size="sm" onClick={() => setSaveTemplateOpen(true)} className="flex items-center">
               <BookmarkSquareIcon className="h-5 w-5 mr-2" aria-hidden="true" />
               Save as template
             </Button>
           )}
           <Button
             variant="secondary"
+            size="sm"
             onClick={() => window.open(`/print/traveler/${workOrder.id}?autoprint=1`, '_blank')}
             className="flex items-center"
           >
@@ -3237,9 +3284,10 @@ export default function WorkOrderDetail() {
           {canDeleteWorkOrder && (
             <Button
               variant="secondary"
+              size="sm"
               onClick={handleDelete}
               disabled={deleting}
-              className="flex items-center text-red-300 hover:text-red-200 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex items-center text-fd-red hover:text-fd-red disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <TrashIcon className="h-5 w-5 mr-2" />
               {deleting ? 'Deleting...' : 'Delete'}
