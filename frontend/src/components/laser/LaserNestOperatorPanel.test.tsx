@@ -4,6 +4,11 @@ import LaserNestOperatorPanel from './LaserNestOperatorPanel';
 import { LaserNestInfo } from '../../types';
 import api from '../../services/api';
 
+jest.mock('../ui/InlinePdfViewer', () => ({
+  __esModule: true,
+  default: ({ url }: { url: string }) => <div data-testid="inline-pdf-viewer" data-pdf-url={url} />,
+}));
+
 jest.mock('../../services/api', () => ({
   __esModule: true,
   default: { fetchLaserNestDocument: jest.fn() },
@@ -49,9 +54,9 @@ describe('LaserNestOperatorPanel', () => {
     expect(screen.queryByRole('button', { name: /preview nest/i })).not.toBeInTheDocument();
   });
 
-  it('expands the embedded PDF preview (object URL from a mocked blob) when Preview is tapped', async () => {
+  it('expands the in-app PDF preview (object URL from a mocked blob) when Preview is tapped', async () => {
     mockApi.fetchLaserNestDocument.mockResolvedValue('blob:operator-nest');
-    const { container } = render(
+    render(
       <LaserNestOperatorPanel
         nest={{ ...baseNest, has_document: true, document_id: 99, document_file_name: 'cut.pdf' }}
       />
@@ -60,9 +65,7 @@ describe('LaserNestOperatorPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /preview nest/i }));
 
     await waitFor(() => expect(mockApi.fetchLaserNestDocument).toHaveBeenCalledWith(42));
-    await waitFor(() =>
-      expect(container.querySelector('object')).toHaveAttribute('data', 'blob:operator-nest')
-    );
+    expect(await screen.findByTestId('inline-pdf-viewer')).toHaveAttribute('data-pdf-url', 'blob:operator-nest');
   });
 });
 

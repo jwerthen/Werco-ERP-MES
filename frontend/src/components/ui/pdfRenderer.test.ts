@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import path from 'path';
-import { getDocument as pdfjsGetDocument } from 'pdfjs-dist';
+import { getDocument as pdfjsGetDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import { getDocument, pdfResourceUrls } from './pdfRenderer';
 
 jest.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument: jest.fn(), version: '1.2.3' }));
@@ -11,6 +11,16 @@ jest.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ __esModule: true, 
 const packageDir = path.dirname(require.resolve('pdfjs-dist/package.json'));
 
 describe('pdfRenderer decoder URLs', () => {
+  it('points the worker at the Vite bundle, never a CDN', () => {
+    expect(GlobalWorkerOptions.workerSrc).toBe('pdf-worker-url');
+    const source = readFileSync(path.join(__dirname, 'pdfRenderer.ts'), 'utf8');
+    const worker = readFileSync(path.join(__dirname, 'pdfjsWorker.ts'), 'utf8');
+    expect(source).toContain("from './pdfjsWorker?worker&url'");
+    expect(source).not.toMatch(/cdnjs|unpkg|jsdelivr|mozilla\.github\.io/);
+    expect(worker).toContain("import './pdfjsPolyfills'");
+    expect(worker).toContain("from 'pdfjs-dist/build/pdf.worker.min.mjs'");
+  });
+
   it('points every resource option at the version-stamped /pdfjs path, each ending in a slash', () => {
     const urls = pdfResourceUrls('1.2.3');
     expect(urls).toEqual({

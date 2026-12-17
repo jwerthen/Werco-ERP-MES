@@ -16,6 +16,11 @@ import DocumentDetail from './DocumentDetail';
 import api from '../../services/api';
 import type { UserRole } from '../../types';
 
+jest.mock('../ui/InlinePdfViewer', () => ({
+  __esModule: true,
+  default: () => null,
+}));
+
 let mockRole: UserRole = 'quality';
 jest.mock('../../hooks/usePermissions', () => ({
   usePermissions: () => ({ role: mockRole, isSuperuser: false }),

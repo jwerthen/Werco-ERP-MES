@@ -1,0 +1,278 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { MinusIcon, PlusIcon } from '@heroicons/react/24/outline';
+import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
+
+let rendererPromise: Promise<typeof import('./pdfRenderer')> | null = null;
+
+function loadRenderer() {
+  if (!rendererPromise) {
+    rendererPromise = import('./pdfRenderer');
+    void rendererPromise.catch(() => {
+      rendererPromise = null;
+    });
+  }
+  return rendererPromise;
+}
+
+export interface InlinePdfViewerProps {
+  /** Authorized blob or same-origin URL. The caller owns and revokes it. */
+  url: string;
+  title: string;
+  fileName?: string;
+  className?: string;
+}
+
+const ZOOM_MIN = 50;
+const ZOOM_MAX = 300;
+const ZOOM_STEP = 25;
+
+const controlClass =
+  'inline-flex h-12 min-w-12 shrink-0 items-center justify-center rounded-[3px] border border-fd-line bg-fd-raised px-3 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:opacity-40';
+
+function isBenignRenderError(err: unknown) {
+  const name = (err as { name?: string })?.name;
+  return name === 'RenderingCancelledException' || name === 'AbortException';
+}
+
+/**
+ * In-app PDF renderer for shop-floor panel PCs. Draws every page to canvas
+ * through the shared pdf.js loader (same-origin worker, no browser PDF plugin).
+ * Scroll the stack, or use previous / next. Fit width and zoom sit on 48px targets.
+ * A failed render offers open and download of the same authorized URL.
+ */
+export default function InlinePdfViewer({ url, title, fileName = 'document.pdf', className = '' }: InlinePdfViewerProps) {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <InlinePdfDocument
+      key={`${url}:${attempt}`}
+      url={url}
+      title={title}
+      fileName={fileName}
+      className={className}
+      onRetry={() => setAttempt(value => value + 1)}
+    />
+  );
+}
+
+function InlinePdfDocument({
+  url,
+  title,
+  fileName,
+  className,
+  onRetry,
+}: Required<Pick<InlinePdfViewerProps, 'url' | 'title' | 'fileName' | 'className'>> & { onRetry: () => void }) {
+  const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
+  const [status, setStatus] = useState<'loading' | 'rendering' | 'ready' | 'error'>('loading');
+  const [page, setPage] = useState(1);
+  const [zoom, setZoom] = useState<number | 'fit'>('fit');
+  const [displayPct, setDisplayPct] = useState<number | null>(null);
+  const [width, setWidth] = useState(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const canvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return undefined;
+    const measure = () => setWidth(Math.max(0, Math.floor(scroll.clientWidth)));
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(scroll);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let loadingTask: PDFDocumentLoadingTask | undefined;
+    setDocument(null);
+    setPage(1);
+    setZoom('fit');
+    setStatus('loading');
+    void (async () => {
+      try {
+        const renderer = await loadRenderer();
+        if (cancelled) return;
+        loadingTask = renderer.getDocument({ url });
+        const pdf = await loadingTask.promise;
+        if (cancelled) return;
+        if (!pdf.numPages) throw new Error('PDF has no pages');
+        setDocument(pdf);
+        setStatus('rendering');
+      } catch {
+        if (!cancelled) setStatus('error');
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (loadingTask && typeof loadingTask.destroy === 'function') {
+        void Promise.resolve(loadingTask.destroy()).catch(() => undefined);
+      }
+    };
+  }, [url]);
+
+  useEffect(() => {
+    const pdf = document;
+    if (!pdf || !width) return undefined;
+    let cancelled = false;
+    const tasks: Array<{ cancel: () => void }> = [];
+    setStatus('rendering');
+    void (async () => {
+      try {
+        let shown = 0;
+        for (let number = 1; number <= pdf.numPages; number += 1) {
+          const pdfPage = await pdf.getPage(number);
+          if (cancelled) return;
+          const canvas = canvasRefs.current[number - 1];
+          if (!canvas) throw new Error('Canvas is unavailable');
+          const natural = pdfPage.getViewport({ scale: 1 });
+          const scale = zoom === 'fit' ? Math.max(0.1, (width - 32) / natural.width) : zoom / 100;
+          const density = Math.min(window.devicePixelRatio || 1, 2);
+          const viewport = pdfPage.getViewport({ scale });
+          canvas.width = Math.ceil(viewport.width * density);
+          canvas.height = Math.ceil(viewport.height * density);
+          canvas.style.width = `${Math.floor(viewport.width)}px`;
+          canvas.style.height = `${Math.floor(viewport.height)}px`;
+          const context = canvas.getContext('2d');
+          if (!context) throw new Error('Canvas is unavailable');
+          const task = pdfPage.render({
+            canvas,
+            canvasContext: context,
+            viewport,
+            transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0],
+          });
+          tasks.push(task);
+          await task.promise;
+          if (cancelled) return;
+          shown = Math.round(scale * 100);
+        }
+        if (!cancelled) {
+          setDisplayPct(shown);
+          setStatus('ready');
+        }
+      } catch (err) {
+        if (!cancelled && !isBenignRenderError(err)) setStatus('error');
+      }
+    })();
+    return () => {
+      cancelled = true;
+      for (const task of tasks) task.cancel();
+    };
+  }, [document, width, zoom]);
+
+  useEffect(() => {
+    if (status !== 'ready') return;
+    canvasRefs.current[page - 1]?.scrollIntoView?.({ block: 'nearest' });
+  }, [page, status]);
+
+  const stepZoom = (direction: 1 | -1) => {
+    const current = zoom === 'fit' ? (displayPct ?? 100) : zoom;
+    const snapped = Math.round(current / ZOOM_STEP) * ZOOM_STEP;
+    setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, snapped + direction * ZOOM_STEP)));
+  };
+
+  const numPages = document?.numPages ?? 0;
+  const failed = status === 'error';
+
+  return (
+    <div data-testid="inline-pdf-viewer" className={`flex min-h-0 flex-col ${className}`}>
+      {!failed && numPages > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-fd-line bg-fd-panel px-3 py-2">
+          <button
+            type="button"
+            className={controlClass}
+            aria-label="Previous page"
+            disabled={page <= 1 || status === 'rendering'}
+            onClick={() => setPage(current => Math.max(1, current - 1))}
+          >
+            Prev
+          </button>
+          <span className="font-mono text-xs uppercase text-fd-mute" aria-live="polite">
+            Page <span className="tabular-nums text-fd-ink">{page}</span> of {numPages}
+          </span>
+          <button
+            type="button"
+            className={controlClass}
+            aria-label="Next page"
+            disabled={page >= numPages || status === 'rendering'}
+            onClick={() => setPage(current => Math.min(numPages, current + 1))}
+          >
+            Next
+          </button>
+          <button type="button" className={controlClass} aria-label="Zoom out" onClick={() => stepZoom(-1)}>
+            <MinusIcon className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <span className="flex h-12 min-w-12 items-center justify-center font-mono text-xs tabular-nums text-fd-ink">
+            {displayPct != null ? `${displayPct}%` : '—'}
+          </span>
+          <button type="button" className={controlClass} aria-label="Zoom in" onClick={() => stepZoom(1)}>
+            <PlusIcon className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={`${controlClass} ${zoom === 'fit' ? 'border-fd-blue/40 text-fd-blue' : ''}`}
+            aria-label="Fit width"
+            aria-pressed={zoom === 'fit'}
+            onClick={() => setZoom('fit')}
+          >
+            Fit width
+          </button>
+        </div>
+      )}
+      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto" aria-busy={status === 'loading' || status === 'rendering'}>
+        {failed ? (
+          <div role="alert" className="flex min-h-[240px] flex-col items-center justify-center gap-3 p-6 text-center">
+            <p className="text-lg text-fd-body">Could not display this PDF. Open or download it instead.</p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <a href={url} target="_blank" rel="noopener noreferrer" className={controlClass}>
+                Open PDF
+              </a>
+              <a href={url} download={fileName} className={controlClass}>
+                Download PDF
+              </a>
+              <button type="button" onClick={onRetry} className={controlClass}>
+                Retry
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {status === 'loading' && (
+              <div
+                role="status"
+                className="flex min-h-[240px] items-center justify-center p-6 font-mono text-sm uppercase tracking-[0.14em] text-fd-mute"
+              >
+                Loading PDF…
+              </div>
+            )}
+            {status === 'rendering' && (
+              <div role="status" className="px-6 pt-4 font-mono text-sm uppercase tracking-[0.14em] text-fd-mute">
+                Rendering page…
+              </div>
+            )}
+            {numPages > 0 && (
+              <div className="flex flex-col items-center gap-4 p-4 pb-10">
+                {Array.from({ length: numPages }, (_, index) => {
+                  const number = index + 1;
+                  return (
+                    <canvas
+                      key={number}
+                      ref={node => {
+                        canvasRefs.current[index] = node;
+                      }}
+                      role="img"
+                      aria-label={`${title} page ${number} of ${numPages}`}
+                      className="bg-white shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

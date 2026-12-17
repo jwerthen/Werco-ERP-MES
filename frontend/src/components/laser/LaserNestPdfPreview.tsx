@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DocumentTextIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
+import InlinePdfViewer from '../ui/InlinePdfViewer';
 
 interface LaserNestPdfPreviewProps {
   /** Nest id whose attached PDF is served inline by GET /laser-nests/{id}/document. */
@@ -27,8 +28,8 @@ interface LaserNestPdfPreviewProps {
  * GET /laser-nests/{id}/document requires the JWT, so a bare
  * `<iframe src="/api/...">` would NOT send the auth header. We fetch the PDF
  * through the authenticated Axios client as a blob (see api.fetchLaserNestDocument),
- * build a same-origin object URL, point the <iframe> at it, and revoke the URL
- * on unmount / nest change so we never leak blob URLs.
+ * build a same-origin object URL, and draw it with the in-app canvas viewer.
+ * The URL is revoked on unmount / nest change so we never leak blob URLs.
  *
  * Reused by the work-order-detail "View PDF" action and the operator kiosk /
  * shop-floor "Preview nest" surfaces.
@@ -132,18 +133,11 @@ export default function LaserNestPdfPreview({
   }
 
   return (
-    <object
-      data={objectUrl}
-      type="application/pdf"
-      aria-label={fileName || 'Laser nest drawing PDF'}
+    <InlinePdfViewer
+      url={objectUrl}
+      title={fileName || 'Laser nest drawing PDF'}
+      fileName={fileName || 'nest.pdf'}
       className={`w-full bg-white ${frame}`}
-    >
-      <div className="flex flex-col items-center justify-center gap-2 px-4 text-center text-sm text-fd-mute">
-        <DocumentTextIcon className="h-8 w-8" />
-        <a href={objectUrl} target="_blank" rel="noreferrer" className="text-fd-blue underline">
-          Open {fileName || 'nest PDF'}
-        </a>
-      </div>
-    </object>
+    />
   );
 }

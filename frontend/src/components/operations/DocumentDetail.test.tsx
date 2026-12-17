@@ -4,6 +4,11 @@ import { MemoryRouter } from 'react-router-dom';
 import DocumentDetail from './DocumentDetail';
 import api from '../../services/api';
 import type { UserRole } from '../../types';
+
+jest.mock('../ui/InlinePdfViewer', () => ({
+  __esModule: true,
+  default: () => null,
+}));
 let mockRole: UserRole = 'admin';
 let mockEngineering = false;
 jest.mock('../../services/api', () => ({
@@ -48,7 +53,7 @@ const view = (id = 2) => (
 test('PDF preview and revision identity remain visible; previous revision opens the latest before upload', async () => {
   mocked.getDocument.mockResolvedValue(original);
   const mounted = render(view(1));
-  expect(await screen.findByTitle('Preview Fixture drawing revision A')).toHaveAttribute('src', 'blob:local-preview');
+  expect(await screen.findByTitle('Preview Fixture drawing revision A')).toHaveAttribute('data-pdf-url', 'blob:local-preview');
   expect(screen.getByText('Revision history (2)')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Upload new revision' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Open latest revision to upload' }));
