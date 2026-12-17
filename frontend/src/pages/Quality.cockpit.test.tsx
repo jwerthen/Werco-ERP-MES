@@ -94,8 +94,43 @@ describe('Quality cockpit MiniStat strip', () => {
     expect(within(carTile).getByText('2')).toBeInTheDocument();
     expect(within(faiTile).getByText('1')).toBeInTheDocument();
 
+    // Open counts take the exception color. Pending FAIs is a total, so it stays neutral.
+    expect(within(ncrTile).getByText('3')).toHaveClass('text-fd-red');
+    expect(ncrTile.querySelector('svg')).toHaveClass('text-fd-red');
+    expect(within(carTile).getByText('2')).toHaveClass('text-fd-amber');
+    expect(carTile.querySelector('svg')).toHaveClass('text-fd-amber');
+    expect(within(faiTile).getByText('1')).not.toHaveClass('text-fd-blue');
+    expect(faiTile.querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(screen.getByRole('heading', { level: 1, name: 'Quality' })).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel')).toHaveClass('card-compact');
+
     // Default tab is NCR.
     expect(screen.getByText('Non-Conformance Reports')).toBeInTheDocument();
+  });
+
+  it('turns NCR and CAR green when nothing is open', async () => {
+    mockedApi.getQualitySummary.mockResolvedValue({ open_ncrs: 0, open_cars: 0, pending_fais: 0 });
+    renderQuality();
+
+    const ncrTile = await screen.findByRole('button', { name: /Open NCRs/i });
+    const carTile = screen.getByRole('button', { name: /Open CARs/i });
+    const faiTile = screen.getByRole('button', { name: /Pending FAIs/i });
+
+    expect(within(ncrTile).getByText('0')).toHaveClass('text-fd-green');
+    expect(ncrTile.querySelector('svg')).toHaveClass('text-fd-green');
+    expect(within(carTile).getByText('0')).toHaveClass('text-fd-green');
+    expect(carTile.querySelector('svg')).toHaveClass('text-fd-green');
+    expect(faiTile.querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(within(faiTile).getByText('0').className).not.toMatch(/text-fd-(red|amber|green|blue)/);
+  });
+
+  it('keeps the Quality header when the lists fail to load', async () => {
+    mockedApi.getNCRs.mockRejectedValue(new Error('down'));
+    renderQuality();
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Quality' })).toBeInTheDocument();
+    expect(await screen.findByText('Could not load quality data (NCRs, CARs, FAIs).')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
   });
 
   it('clicking the Open CARs tile switches to the CAR tab', async () => {
@@ -130,8 +165,7 @@ describe('Quality cockpit MiniStat strip', () => {
     // The NCR list renders both a desktop <table> and a parallel mobile-card list
     // (DataTable.mobileCards), so each NCR number appears twice in jsdom. Scope
     // the row assertions to the desktop table to keep the filter intent intact.
-    const desktopTable = () =>
-      within(screen.getByTestId('data-table'));
+    const desktopTable = () => within(screen.getByTestId('data-table'));
     // The first visit is the open-work queue; all statuses remain reachable.
     expect(desktopTable().getByText('NCR-0001')).toBeInTheDocument();
     expect(desktopTable().queryByText('NCR-0002')).not.toBeInTheDocument();

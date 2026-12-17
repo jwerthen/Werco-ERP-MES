@@ -635,7 +635,7 @@ export default function FaiInspectionPanel({
           <div className="overflow-x-auto">
             <table className="min-w-full text-sm">
               <thead>
-                <tr className="border-b border-slate-700 text-left text-xs uppercase tracking-wider text-slate-400">
+                <tr className="border-b border-fd-line text-left font-mono text-xs uppercase tracking-wider text-fd-mute">
                   <th className="py-2 pr-3">#</th>
                   <th className="py-2 pr-3">Characteristic</th>
                   <th className="py-2 pr-3">Nominal / Spec</th>

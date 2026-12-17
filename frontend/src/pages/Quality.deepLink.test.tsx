@@ -89,7 +89,7 @@ const renderAt = (url: string) =>
           <Route path="/quality" element={<QualityPage />} />
         </Routes>
       </ToastProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
 
 const query = () => screen.getByTestId('query').textContent;
@@ -101,8 +101,8 @@ const query = () => screen.getByTestId('query').textContent;
  */
 const tabButton = (label: string) => screen.getByRole('tab', { name: label });
 
-/** The strip marks the active tab with the brand underline. */
-const isActive = (label: string) => tabButton(label).className.includes('border-werco-primary');
+/** The shared Tabs strip marks the active tab with the Foundry blue underline. */
+const isActive = (label: string) => tabButton(label).className.includes('border-fd-blue');
 
 beforeEach(() => {
   jest.clearAllMocks();
