@@ -26,6 +26,7 @@ import { workOrderBrowseFixture } from '../testUtils/workOrderBrowseFixture';
 
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { selectComboBoxOption } from '../test-utils/comboBox';
 import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrders from './WorkOrders';
@@ -318,7 +319,7 @@ describe('WorkOrders inline due-date quick edit', () => {
 
     // The customer filter is CLIENT-side and triggers no refetch — the row simply
     // stops being rendered. Watching the unfiltered list missed this entirely.
-    fireEvent.change(screen.getByLabelText('Customer filter'), { target: { value: 'Beta Defense' } });
+    selectComboBoxOption(screen.getByLabelText('Customer filter'), 'Beta Defense');
 
     await waitFor(() =>
       expect(screen.queryAllByRole('link', { name: 'WO-1001' })).toHaveLength(0)
@@ -347,7 +348,7 @@ describe('WorkOrders inline due-date quick edit', () => {
     expect(await screen.findByText('Due date changed by someone else')).toBeInTheDocument();
 
     // "Replace with mine" must not stay clickable for a row the list no longer shows.
-    fireEvent.change(screen.getByLabelText('Customer filter'), { target: { value: 'Beta Defense' } });
+    selectComboBoxOption(screen.getByLabelText('Customer filter'), 'Beta Defense');
 
     await waitFor(() =>
       expect(screen.queryByText('Due date changed by someone else')).not.toBeInTheDocument()

@@ -270,7 +270,7 @@ describe('WorkOrders: the Deleted tab is gated on the restore population', () =>
     renderAt('/work-orders');
 
     expect(await screen.findAllByText('WO-1001')).not.toHaveLength(0);
-    expect(screen.queryByRole('button', { name: 'Deleted' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Deleted' })).not.toBeInTheDocument();
   });
 
   it('falls back to the work-order list on an operator deep link, and asks the server for nothing', async () => {
@@ -290,7 +290,7 @@ describe('WorkOrders: the Deleted tab is gated on the restore population', () =>
     renderAt('/work-orders');
     await screen.findAllByText('WO-1001');
 
-    expect(screen.getByRole('button', { name: 'Deleted' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Deleted' })).toBeInTheDocument();
   });
 
   it('renders the tab for a manager', async () => {
@@ -300,7 +300,7 @@ describe('WorkOrders: the Deleted tab is gated on the restore population', () =>
     renderAt('/work-orders');
     await screen.findAllByText('WO-1001');
 
-    expect(screen.getByRole('button', { name: 'Deleted' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Deleted' })).toBeInTheDocument();
   });
 });
 
@@ -321,7 +321,7 @@ describe('WorkOrders: the archive read is lazy', () => {
     renderAt('/work-orders');
     await screen.findAllByText('WO-1001');
 
-    await userEvent.click(screen.getByRole('button', { name: 'Deleted' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Deleted' }));
 
     await archiveRow('WO-20260801-007');
     expect(mockedApi.getWorkOrders).toHaveBeenCalledWith({ deleted_only: true });
@@ -340,9 +340,9 @@ describe('WorkOrders: the archive read is lazy', () => {
     renderAt('/work-orders?tab=deleted');
 
     expect(await archiveRow('WO-20260801-007')).toBeInTheDocument();
-    // `current: 'page'` disambiguates the TAB from the archive's sortable
-    // "Deleted" column header, and asserts the tab is the selected one.
-    expect(screen.getByRole('button', { name: 'Deleted', current: 'page' })).toBeInTheDocument();
+    // `selected` disambiguates the TAB from the archive's sortable "Deleted"
+    // column header, and asserts the tab is the selected one.
+    expect(screen.getByRole('tab', { name: 'Deleted', selected: true })).toBeInTheDocument();
   });
 });
 
@@ -598,8 +598,8 @@ describe('WorkOrders: the archive read is latched and re-run on every entry', ()
     renderAt('/work-orders?tab=deleted');
     await waitFor(() => expect(pending).toHaveLength(1));
 
-    await userEvent.click(screen.getByRole('button', { name: 'Work Orders' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Deleted' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Deleted' }));
     await waitFor(() => expect(pending).toHaveLength(2));
 
     // The SECOND (current) read answers first.
@@ -623,14 +623,14 @@ describe('WorkOrders: the archive read is latched and re-run on every entry', ()
     await archiveRow('WO-20260801-007');
     expect(deletedFetchCalls()).toHaveLength(1);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Work Orders' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
     await screen.findAllByText('WO-1001');
     // Leaving does NOT re-read — the archive stays out of the orders tab's traffic.
     expect(deletedFetchCalls()).toHaveLength(1);
 
     // A row this session never saw was deleted while the user was away.
     deletedRows = [deletedComplete, deletedDraft, deletedOverdue];
-    await userEvent.click(screen.getByRole('button', { name: 'Deleted' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Deleted' }));
 
     expect(await archiveRow('WO-20260803-009')).toBeInTheDocument();
     expect(deletedFetchCalls()).toHaveLength(2);
@@ -703,9 +703,9 @@ describe('WorkOrders: the archive is structurally separate from the orders book'
     const before = statValues();
     const countBefore = screen.getByText(/work orders$/).textContent;
 
-    await userEvent.click(screen.getByRole('button', { name: 'Deleted' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Deleted' }));
     await archiveRow('WO-20260803-009');
-    await userEvent.click(screen.getByRole('button', { name: 'Work Orders' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
     await screen.findAllByText('WO-1001');
 
     expect(statValues()).toEqual(before);
@@ -788,7 +788,7 @@ describe('WorkOrders: finding a row in an archive that only grows', () => {
     );
     await waitFor(() => expect(screen.queryAllByText('WO-20260802-008')).toHaveLength(0));
 
-    await userEvent.click(screen.getByRole('button', { name: 'Work Orders' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
     const liveBox = await screen.findByRole('textbox', { name: 'Search work orders' });
     expect(liveBox).toHaveValue('');
     expect(await screen.findAllByText('WO-1001')).not.toHaveLength(0);
@@ -841,11 +841,11 @@ describe('WorkOrders: the restore dialog does not outlive the view', () => {
     await archiveRow('WO-20260802-008');
     await openRestoreDialog('WO-20260802-008');
 
-    await userEvent.click(screen.getByRole('button', { name: 'Work Orders' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
     await screen.findAllByText('WO-1001');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Deleted' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Deleted' }));
     await archiveRow('WO-20260802-008');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(mockedApi.restoreWorkOrder).not.toHaveBeenCalled();
@@ -871,7 +871,7 @@ describe('WorkOrders: the header actions work on every tab that shows them', () 
   it('opens the nest-import wizard from the Templates tab', async () => {
     // Same hole, shipped one commit earlier. Fixing it in one place is the point.
     renderAt('/work-orders?tab=templates');
-    await screen.findByRole('button', { name: 'Templates', current: 'page' });
+    await screen.findByRole('tab', { name: 'Templates', selected: true });
 
     await userEvent.click(screen.getByRole('button', { name: /import nest package/i }));
 

@@ -30,6 +30,7 @@ import React from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import api from '../services/api';
+import { selectComboBoxOption } from '../test-utils/comboBox';
 import WorkOrders from './WorkOrders';
 
 jest.mock('../services/api', () => ({
@@ -135,6 +136,49 @@ async function waitForLoadedList() {
   await screen.findAllByRole('link', { name: 'WO-1001' });
 }
 
+describe('WorkOrders — foundry list chrome', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedApi.browseWorkOrders.mockImplementation(async params => {
+      const sourceParams: Record<string, string> = {};
+      if (params?.status) sourceParams.status = params.status;
+      if (params?.search) sourceParams.search = params.search;
+      return workOrderBrowseFixture(await mockRows(sourceParams), params);
+    });
+    mockRows.mockResolvedValue(workOrders);
+  });
+
+  it('uses the shared header and tabs, and colors only exception counts', async () => {
+    renderAt('/work-orders');
+    await waitForLoadedList();
+
+    expect(screen.getByRole('heading', { name: 'Work Orders' })).toHaveClass('text-fd-ink');
+    expect(screen.getByRole('tab', { name: 'Work Orders', selected: true })).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: 'Work Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'New Work Order' })).toHaveClass('btn-sm', 'w-full', 'sm:w-auto');
+    expect(screen.getByRole('button', { name: /New from template/i })).toHaveClass('btn-sm', 'w-full', 'sm:w-auto');
+
+    const card = (label: string) => {
+      const labelNode = screen.getAllByText(label).find((node) => node.className.includes('stat-label'));
+      if (!labelNode) throw new Error(`No stat labelled ${label}`);
+      const tile = labelNode.closest('.card');
+      if (!tile) throw new Error(`No stat card for ${label}`);
+      return tile as HTMLElement;
+    };
+    // Both counts are zero in this fixture, so both values and icon chips are green.
+    expect(card('Overdue').querySelector('.stat-value')).toHaveClass('text-fd-green');
+    expect(card('Overdue').querySelector('svg')).toHaveClass('text-fd-green');
+    expect(card('Due Today').querySelector('.stat-value')).toHaveClass('text-fd-green');
+    expect(card('Due Today').querySelector('svg')).toHaveClass('text-fd-green');
+    // In progress is a total, not an exception.
+    expect(card('In Progress').querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(card('In Progress').querySelector('.stat-value')?.className ?? '').not.toMatch(/text-fd-(red|amber|green|blue)/);
+
+    expect(screen.getByRole('button', { name: /^Production/ })).toHaveClass('bg-fd-sunken', 'text-fd-body');
+    expect(screen.getByRole('combobox', { name: 'Customer filter' })).toHaveAttribute('placeholder', 'All Customers');
+  });
+});
+
 describe('WorkOrders — filters round-trip through URL params', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -189,9 +233,10 @@ describe('WorkOrders — filters round-trip through URL params', () => {
     await waitForLoadedList();
 
     // Customer filter (options are derived from the loaded rows).
-    fireEvent.change(screen.getByLabelText('Customer filter'), { target: { value: 'Acme Aero' } });
+    const customer = screen.getByLabelText('Customer filter');
+    selectComboBoxOption(customer, 'Acme Aero');
     expect(locationSearch()).toBe('?customer=Acme+Aero');
-    fireEvent.change(screen.getByLabelText('Customer filter'), { target: { value: '' } });
+    selectComboBoxOption(customer, 'All Customers');
     expect(locationSearch()).toBe('');
 
     // hideCOTS defaults ON → the param appears only when SHOWING COTS.
@@ -212,7 +257,7 @@ describe('WorkOrders — filters round-trip through URL params', () => {
   it('keeps a URL-borne customer selected even when no loaded row carries it', async () => {
     // The customer options are derived from the LOADED rows, so a shared URL can
     // name a customer with no current work orders. The filter must still apply
-    // AND the select must still show it — without the injected option the select
+    // AND the combobox must still show it — without the pinned option the field
     // renders blank while the filter quietly hides every row.
     renderAt('/work-orders?customer=Vanished+Corp');
 
@@ -263,7 +308,7 @@ describe('WorkOrders — filters round-trip through URL params', () => {
     // Two filter steps → two history entries.
     fireEvent.change(screen.getByLabelText('Status filter'), { target: { value: 'in_progress' } });
     expect(locationSearch()).toBe('?status=in_progress');
-    fireEvent.change(screen.getByLabelText('Customer filter'), { target: { value: 'Acme Aero' } });
+    selectComboBoxOption(screen.getByLabelText('Customer filter'), 'Acme Aero');
     expect(locationSearch()).toBe('?status=in_progress&customer=Acme+Aero');
 
     // Wait for the server-filtered response before asserting the displayed population.
@@ -414,7 +459,7 @@ describe('Dashboard work-order drill-down scope', () => {
     await waitForLoadedList();
     expect(screen.queryByRole('link', { name: 'WO-1002' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'WO-DONE' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Clear dashboard filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
     expect(await screen.findAllByRole('link', { name: 'WO-1002' })).toHaveLength(1); // Only the active responsive list mounts.
     expect(locationSearch()).toBe('?cots=1');
   });
@@ -433,7 +478,7 @@ describe('Dashboard work-order drill-down scope', () => {
       expect.objectContaining({ scope: 'held_or_blocked', hide_cots: false })
     );
     expect(screen.getByText('Dashboard: Held or blocked work orders')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Clear dashboard filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
     await waitFor(() => expect(locationSearch()).toBe('?cots=1'));
   });
 });
