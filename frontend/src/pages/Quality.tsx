@@ -1,7 +1,6 @@
 import { useTableWorkspace } from '../hooks/useTableWorkspace';
 import { TableWorkspaceControls } from '../components/ui/TableWorkspaceControls';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { tabKeyboard } from '../components/operations/tabKeyboard';
 import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import QualityRecordDetail from '../components/operations/QualityRecordDetail';
@@ -14,9 +13,11 @@ import FaiInspectionPanel, { type FAIDetailRecord } from '../components/quality/
 import FaiLogView from '../components/quality/FaiLogView';
 import FaiWorkOrderPicker from '../components/quality/FaiWorkOrderPicker';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   ComboBox,
   ErrorState,
+  Tabs,
   useToast,
   DataTable,
   DataTableColumn,
@@ -1087,38 +1088,52 @@ export default function QualityPage() {
     applyQualitySearch
   );
 
+  const qualityTabs = [
+    { id: 'ncr', label: 'NCR', icon: ExclamationTriangleIcon, panelId: 'quality-panel-ncr' },
+    { id: 'car', label: 'CAR', icon: ClipboardDocumentCheckIcon, panelId: 'quality-panel-car' },
+    { id: 'fai', label: 'FAI', icon: DocumentMagnifyingGlassIcon, panelId: 'quality-panel-fai' },
+    { id: 'scrap', label: 'Scrap Codes', icon: TagIcon, panelId: 'quality-panel-scrap' },
+    ...(canReviewSheetGaps
+      ? [{ id: 'sheetgaps', label: 'Sheet Gaps', icon: ListBulletIcon, panelId: 'quality-panel-sheetgaps' }]
+      : []),
+    ...(canManageFlowdown
+      ? [{ id: 'flowdown', label: 'PO Flow-down', icon: ShieldCheckIcon, panelId: 'quality-panel-flowdown' }]
+      : []),
+  ];
+  // One shared panel serves every tab except PO Flow-down, which stays mounted on its own
+  // panel so a tab switch cannot drop an unsaved edit. Its id tracks the active tab so
+  // each Tabs button's aria-controls names the panel that is actually showing.
+  const sharedPanelId = activeTab === 'flowdown' ? 'quality-panel' : `quality-panel-${activeTab}`;
+
   if (loadError) {
     return (
-      <div className="space-y-6">
-        <div className="flex justify-between items-center">
-          <h1 className="text-2xl font-bold text-white">Quality Management</h1>
-        </div>
+      <div className="space-y-4">
+        <PageHeader title="Quality" />
         <ErrorState message="Could not load quality data (NCRs, CARs, FAIs)." onRetry={loadData} />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {recordId > 0 && (
         <QualityRecordDetail kind={recordKind} id={recordId} onClose={closeQualityRecord} onSaved={loadData} />
       )}
 
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Quality Management</h1>
-      </div>
+      <PageHeader title="Quality" />
 
-      {/* Summary strip */}
+      {/* Summary strip. NCR and CAR follow the dashboard exception rule: alarm color
+          above zero, green at zero. Pending FAIs is a queue total, so it stays neutral. */}
       {summary && (
         <div data-tour="qa-ncr">
           <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <MiniStat
               icon={ExclamationTriangleIcon}
-              iconBg="bg-fd-red/15"
-              iconColor="text-fd-red"
+              iconBg={summary.open_ncrs > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+              iconColor={summary.open_ncrs > 0 ? 'text-fd-red' : 'text-fd-green'}
               label="Open NCRs"
               value={summary.open_ncrs}
-              valueColor={summary.open_ncrs > 0 ? 'text-fd-red' : undefined}
+              valueColor={summary.open_ncrs > 0 ? 'text-fd-red' : 'text-fd-green'}
               active={activeTab === 'ncr' && ncrStatusFilter === 'open'}
               onClick={() => {
                 setActiveTab('ncr');
@@ -1133,21 +1148,20 @@ export default function QualityPage() {
             />
             <MiniStat
               icon={ClipboardDocumentCheckIcon}
-              iconBg="bg-fd-amber/15"
-              iconColor="text-fd-amber"
+              iconBg={summary.open_cars > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+              iconColor={summary.open_cars > 0 ? 'text-fd-amber' : 'text-fd-green'}
               label="Open CARs"
               value={summary.open_cars}
-              valueColor={summary.open_cars > 0 ? 'text-fd-amber' : undefined}
+              valueColor={summary.open_cars > 0 ? 'text-fd-amber' : 'text-fd-green'}
               active={activeTab === 'car'}
               onClick={() => selectTab('car')}
             />
             <MiniStat
               icon={DocumentMagnifyingGlassIcon}
-              iconBg="bg-fd-blue/15"
-              iconColor="text-fd-blue"
+              iconBg="bg-fd-raised"
+              iconColor="text-fd-mute"
               label="Pending FAIs"
               value={summary.pending_fais}
-              valueColor={summary.pending_fais > 0 ? 'text-fd-blue' : undefined}
               active={activeTab === 'fai'}
               onClick={() => selectTab('fai')}
             />
@@ -1155,50 +1169,14 @@ export default function QualityPage() {
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="border-b border-slate-700">
-        <div
-          tabIndex={-1}
-          role="tablist"
-          aria-label="Quality sections"
-          onKeyDown={tabKeyboard}
-          className="-mb-px flex space-x-8"
-        >
-          {[
-            { id: 'ncr', label: 'NCR', icon: ExclamationTriangleIcon },
-            { id: 'car', label: 'CAR', icon: ClipboardDocumentCheckIcon },
-            { id: 'fai', label: 'FAI', icon: DocumentMagnifyingGlassIcon },
-            { id: 'scrap', label: 'Scrap Codes', icon: TagIcon },
-            ...(canReviewSheetGaps ? [{ id: 'sheetgaps', label: 'Sheet Gaps', icon: ListBulletIcon }] : []),
-            ...(canManageFlowdown ? [{ id: 'flowdown', label: 'PO Flow-down', icon: ShieldCheckIcon }] : []),
-          ].map(tab => (
-            <button
-              key={tab.id}
-              role="tab"
-              id={`quality-tab-${tab.id}`}
-              aria-controls={tab.id === 'flowdown' ? 'quality-panel-flowdown' : 'quality-panel'}
-              aria-selected={activeTab === tab.id}
-              tabIndex={activeTab === tab.id ? 0 : -1}
-              onClick={() => selectTab(tab.id as TabType)}
-              className={`flex items-center py-4 px-1 border-b-2 font-medium text-sm ${
-                activeTab === tab.id
-                  ? 'border-werco-primary text-werco-primary'
-                  : 'border-transparent text-slate-400 hover:text-slate-300 hover:border-slate-600'
-              }`}
-            >
-              <tab.icon className="h-5 w-5 mr-2" />
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Tabs tabs={qualityTabs} activeTab={activeTab} onChange={tabId => selectTab(tabId as TabType)} />
 
       {/* Tab Content */}
       <div
-        className="card"
+        className="card card-compact"
         role="tabpanel"
-        id="quality-panel"
-        aria-labelledby={`quality-tab-${activeTab}`}
+        id={sharedPanelId}
+        aria-labelledby={activeTab === 'flowdown' ? undefined : `${sharedPanelId}-tab`}
         hidden={activeTab === 'flowdown'}
       >
         {/* NCR Tab */}
@@ -1524,10 +1502,10 @@ export default function QualityPage() {
           mounted and hidden — see flowdownVisited. */}
       {canManageFlowdown && flowdownVisited && (
         <div
-          className="card"
+          className="card card-compact"
           role="tabpanel"
           id="quality-panel-flowdown"
-          aria-labelledby="quality-tab-flowdown"
+          aria-labelledby="quality-panel-flowdown-tab"
           hidden={activeTab !== 'flowdown'}
         >
           <p className="mb-6 text-sm text-slate-400">
