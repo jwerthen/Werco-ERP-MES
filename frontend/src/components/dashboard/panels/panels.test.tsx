@@ -168,6 +168,8 @@ describe('MachineStatusPanel', () => {
             center(9, 'Hold Bay', { queued_operations: 0, active_operations: 0, status: 'on hold' }),
             center(10, 'Active Job', { queued_operations: 0, active_operations: 2 }),
             center(11, 'Blocked Mill', { queued_operations: 0, active_operations: 0 }),
+            center(12, 'Maint Job', { queued_operations: 0, active_operations: 1, status: 'maintenance' }),
+            center(13, 'Maint Idle', { queued_operations: 0, active_operations: 0, status: 'offline' }),
           ],
           active_assignments: [
             {
@@ -208,6 +210,7 @@ describe('MachineStatusPanel', () => {
     // Running stays above every queued tile, and every queued tile stays above idle-with-zero.
     expect(names).toEqual([
       'Active Job',
+      'Maint Job',
       'Running Alpha',
       'Running Zebra',
       'Blocked Mill',
@@ -218,6 +221,7 @@ describe('MachineStatusPanel', () => {
       'Setup Bay',
       'Idle Alpha',
       'Idle Zebra',
+      'Maint Idle',
     ]);
   });
 });

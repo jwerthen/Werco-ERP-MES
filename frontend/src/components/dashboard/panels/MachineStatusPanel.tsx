@@ -44,12 +44,12 @@ const STATE_META: Record<MachineState, { label: string; dot: string; text: strin
 const STATE_ORDER: MachineState[] = ['running', 'down', 'blocked', 'idle'];
 
 /**
- * Work-center status strings that are not "sitting idle", when the tile's own
- * classification does not already say down or blocked. The heartbeat's
- * `current_status` vocabulary is available / in_use / maintenance / offline;
- * setup and hold are included for a payload that carries them.
+ * Status strings that keep a machine in the queued / not-idle group even when
+ * it also has an active job. Maintenance and offline are not in this set: those
+ * heartbeat statuses do not hide a running job, and with no job and nothing
+ * queued the tile stays with the idle machines.
  */
-const NON_IDLE_STATUSES = new Set(['setup', 'down', 'hold', 'on_hold', 'blocked', 'maintenance', 'offline']);
+const NON_IDLE_STATUSES = new Set(['setup', 'down', 'hold', 'on_hold', 'blocked']);
 
 function normalizeMachineStatus(value: string | null | undefined): string {
   return (value || '')
