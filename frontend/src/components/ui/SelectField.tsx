@@ -230,10 +230,10 @@ export function SelectField<TValue extends string | number = string | number>({
           <div
             ref={menuRef}
             style={menuStyle}
-            className={`z-[70] overflow-hidden rounded-xl border border-slate-700 bg-fd-panel shadow-2xl shadow-black/40 ${menuClassName}`}
+            className={`z-[70] overflow-hidden rounded-lg border border-fd-line bg-fd-panel shadow-2xl shadow-black/40 ${menuClassName}`}
           >
             {searchable && (
-              <div className="relative border-b border-slate-700/70">
+              <div className="relative border-b border-fd-line">
                 <MagnifyingGlassIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
                 <input
                   ref={searchRef}

@@ -43,7 +43,7 @@ function LoadingSpinner({ label = 'Loading...' }: { label?: string }) {
  */
 export function CardSkeleton() {
   return (
-    <div className="animate-pulse bg-fd-panel rounded-xl p-6 shadow-sm">
+    <div className="animate-pulse rounded-lg border border-fd-line bg-fd-panel p-6">
       <div className="flex items-center gap-4 mb-4">
         <div className="w-12 h-12 bg-slate-700 rounded-lg"></div>
         <div className="flex-1">
@@ -65,9 +65,9 @@ export function CardSkeleton() {
  */
 export function TableSkeleton({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="animate-pulse">
+    <div className="animate-pulse rounded-lg border border-fd-line">
       {/* Header */}
-      <div className="flex gap-4 p-4 bg-slate-800 rounded-t-xl">
+      <div className="flex gap-4 p-4 bg-fd-raised rounded-t-lg">
         <div className="h-4 bg-slate-600 rounded w-1/6"></div>
         <div className="h-4 bg-slate-600 rounded w-1/4"></div>
         <div className="h-4 bg-slate-600 rounded w-1/5"></div>
@@ -91,7 +91,7 @@ export function TableSkeleton({ rows = 5 }: { rows?: number }) {
  */
 export function ChartSkeleton() {
   return (
-    <div className="animate-pulse bg-fd-panel rounded-xl p-6">
+    <div className="animate-pulse rounded-lg border border-fd-line bg-fd-panel p-6">
       <div className="h-5 bg-slate-700 rounded w-1/4 mb-6"></div>
       <div className="flex items-end justify-between h-48 gap-2">
         {Array.from({ length: 7 }).map((_, i) => (

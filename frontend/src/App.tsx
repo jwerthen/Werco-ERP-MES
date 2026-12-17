@@ -11,7 +11,7 @@ import { ToastProvider } from './components/ui/Toast';
 import { TourHighlight } from './components/Tour';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import Layout from './components/Layout';
-import { SkeletonDashboard, LoadingOverlay } from './components/ui/Skeleton';
+import { SkeletonPage, LoadingOverlay } from './components/ui/Skeleton';
 import { getKioskStationId, isKioskMode, syncKioskMode } from './utils/kiosk';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
@@ -99,11 +99,7 @@ const VisitorSignIn = lazyWithRetry(() => import('./pages/VisitorSignIn'));
 const VisitorLog = lazyWithRetry(() => import('./pages/VisitorLog'));
 
 // Loading fallback for lazy-loaded pages
-const PageLoader = () => (
-  <div className="p-6">
-    <SkeletonDashboard />
-  </div>
-);
+const PageLoader = () => <SkeletonPage />;
 
 /**
  * Legacy notification / QMS-evidence deep links.

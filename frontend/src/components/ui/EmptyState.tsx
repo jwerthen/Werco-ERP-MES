@@ -52,7 +52,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
 }) => {
   return (
     <div
-      className={`flex flex-col items-center justify-center text-center px-6 py-12 border border-dashed border-[#243042] rounded-sm bg-[#10151e]/40 ${className}`}
+      className={`flex flex-col items-center justify-center text-center px-6 py-12 border border-dashed border-fd-line rounded-sm bg-fd-sunken/40 ${className}`}
       data-testid="empty-state"
     >
       {Icon && (

@@ -1,12 +1,12 @@
 import React, { useId, useState } from 'react';
 import { TableWorkspace } from '../../hooks/useTableWorkspace';
 
-const workspaceButton = 'btn-secondary btn-sm enabled:border-slate-500 enabled:bg-slate-800 enabled:text-slate-100 enabled:hover:border-sky-300 enabled:hover:bg-slate-700 focus-visible:ring-sky-300 disabled:border-slate-600 disabled:text-slate-400 disabled:opacity-100';
+const workspaceButton = 'btn-secondary btn-sm';
 
 export function TableWorkspaceControls<T>({
   workspace: w,
   tableOptions = true,
-  className = 'mb-3 border border-fd-line bg-surface-50 p-3',
+  className = 'mb-3 rounded-lg border border-fd-line bg-fd-panel p-3',
 }: {
   workspace: TableWorkspace<T>;
   tableOptions?: boolean;

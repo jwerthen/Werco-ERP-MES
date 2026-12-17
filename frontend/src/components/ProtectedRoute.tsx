@@ -65,11 +65,7 @@ export function ProtectedRoute({
   if (isLoading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
-        <div
-          className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-navy-600"
-          role="status"
-          aria-label="Loading"
-        ></div>
+        <div className="spinner h-8 w-8" role="status" aria-label="Loading"></div>
       </div>
     );
   }

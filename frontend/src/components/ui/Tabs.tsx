@@ -18,7 +18,7 @@ interface TabsProps {
 export function Tabs({ tabs, activeTab, onChange }: TabsProps) {
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   return (
-    <div className="border-b border-slate-700">
+    <div className="border-b border-fd-line">
       <div className="-mb-px flex space-x-6 overflow-x-auto" role="tablist" aria-label="Tabs">
         {tabs.map((tab, index) => {
           const isActive = tab.id === activeTab;
@@ -54,16 +54,16 @@ export function Tabs({ tabs, activeTab, onChange }: TabsProps) {
               onClick={() => onChange(tab.id)}
               className={`whitespace-nowrap py-3 px-1 border-b-2 text-sm font-medium transition-colors flex items-center gap-2 ${
                 isActive
-                  ? 'border-werco-navy-600 text-blue-300'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-500'
+                  ? 'border-fd-blue text-fd-ink'
+                  : 'border-transparent text-fd-mute hover:text-fd-body hover:border-fd-line-bright'
               }`}
             >
               {Icon && <Icon className="h-4 w-4" />}
               {tab.label}
               {tab.badge !== undefined && (
                 <span
-                  className={`inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                    isActive ? 'bg-werco-navy-600/20 text-werco-navy-300' : 'bg-slate-700 text-slate-400'
+                  className={`inline-flex items-center justify-center px-2 py-0.5 rounded-sm text-xs font-medium ${
+                    isActive ? 'bg-fd-blue/15 text-fd-blue' : 'bg-fd-raised text-fd-mute'
                   }`}
                 >
                   {tab.badge}
