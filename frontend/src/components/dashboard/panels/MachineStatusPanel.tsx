@@ -14,11 +14,17 @@
  * is worked: the Dispatch Board's machine view filtered to it, or — for a viewer who cannot
  * dispatch — the Scheduling queue filtered to it.
  *
- * Tiles are not alphabetical. A running machine (the Running label, an active job, or
- * someone clocked in) comes first, then a machine that is queued or otherwise not idle
- * (idle with work waiting, and down, blocked, setup, or hold), then an idle machine with
- * nothing queued. Names are alphabetical only inside each group, so a running machine
- * stays above a queued one and a queued one stays above an idle machine with nothing waiting.
+ * Tiles are not alphabetical. A running machine comes first: the Running label, a
+ * heartbeat active operation, or someone clocked in, unless the tile is down or blocked.
+ * Then a machine that is queued or otherwise not idle (idle with work waiting, and down
+ * or blocked). Then an idle machine with nothing queued. Names are alphabetical only
+ * inside each group, so a running machine stays above a queued one and a queued one
+ * stays above an idle machine with nothing waiting.
+ *
+ * A wallboard active job can lag the heartbeat by a minute. It does not count as
+ * running. With no heartbeat active operation and nobody clocked in, the tile already
+ * says Idle and sorts with the idle machines. Work-center status is only available,
+ * in use, maintenance, or offline, and a held work order is not a machine status.
  */
 import React, { useMemo } from 'react';
 import { WrenchScrewdriverIcon } from '@heroicons/react/24/outline';
@@ -43,21 +49,6 @@ const STATE_META: Record<MachineState, { label: string; dot: string; text: strin
 };
 const STATE_ORDER: MachineState[] = ['running', 'down', 'blocked', 'idle'];
 
-/**
- * Status strings that keep a machine in the queued / not-idle group even when
- * it also has an active job. Maintenance and offline are not in this set: those
- * heartbeat statuses do not hide a running job, and with no job and nothing
- * queued the tile stays with the idle machines.
- */
-const NON_IDLE_STATUSES = new Set(['setup', 'down', 'hold', 'on_hold', 'blocked']);
-
-function normalizeMachineStatus(value: string | null | undefined): string {
-  return (value || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_');
-}
-
 function queuedCount(center: WorkCenterStatus, board: WallboardWorkCenter | null): number {
   return center.queued_operations ?? board?.queued_count ?? 0;
 }
@@ -65,16 +56,16 @@ function queuedCount(center: WorkCenterStatus, board: WallboardWorkCenter | null
 /**
  * 0 running, 1 queued or otherwise not idle, 2 idle with nothing queued.
  * The number is the only ordering between groups — a later name never lifts
- * a machine into an earlier group. Down, blocked, setup, and hold stay in the
- * middle group even when someone is clocked in, because that tile is not Running.
+ * a machine into an earlier group. Down and blocked stay in the middle group
+ * because that is the tile's own state, even when someone is clocked in.
+ * A wallboard job the heartbeat does not still show never opens the running group.
  */
 function machineActivityBand(model: MachineTileModel): 0 | 1 | 2 {
-  const activeJob = model.center.active_operations > 0 || (model.wallboard?.active_jobs.length ?? 0) > 0;
   const clockedIn = model.assignments.length > 0 || model.center.active_people_count > 0;
-  const status = normalizeMachineStatus(model.center.status || model.wallboard?.status);
-  const nonIdleState = model.state === 'down' || model.state === 'blocked' || NON_IDLE_STATUSES.has(status);
-  if (model.state === 'running' || ((activeJob || clockedIn) && !nonIdleState)) return 0;
-  if (nonIdleState || queuedCount(model.center, model.wallboard) > 0) return 1;
+  const heartbeatActive = model.center.active_operations > 0;
+  const downOrBlocked = model.state === 'down' || model.state === 'blocked';
+  if (model.state === 'running' || ((heartbeatActive || clockedIn) && !downOrBlocked)) return 0;
+  if (downOrBlocked || queuedCount(model.center, model.wallboard) > 0) return 1;
   return 2;
 }
 

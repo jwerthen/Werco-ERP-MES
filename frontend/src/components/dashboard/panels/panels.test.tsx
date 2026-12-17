@@ -208,6 +208,7 @@ describe('MachineStatusPanel', () => {
       .map(item => within(item).getAllByRole('link')[0].textContent);
     // Alphabetical would lead with Active Job, Blocked Mill, Down Press, Hold Bay, Idle Alpha.
     // Running stays above every queued tile, and every queued tile stays above idle-with-zero.
+    // Setup and hold are not work-center statuses, so those names sort with the idle machines.
     expect(names).toEqual([
       'Active Job',
       'Maint Job',
@@ -215,14 +216,79 @@ describe('MachineStatusPanel', () => {
       'Running Zebra',
       'Blocked Mill',
       'Down Press',
-      'Hold Bay',
       'Queued Alpha',
       'Queued Zebra',
-      'Setup Bay',
+      'Hold Bay',
       'Idle Alpha',
       'Idle Zebra',
       'Maint Idle',
+      'Setup Bay',
     ]);
+  });
+
+  it('does not sort a stale wallboard job as running when the heartbeat shows an idle machine', () => {
+    const staleJob = {
+      wo_number: 'WO-STALE',
+      part_number: 'P-1',
+      op_name: 'Turn',
+      operator_name: 'Sam O.',
+      elapsed_minutes: 12,
+      qty_done: 1,
+      qty_target: 4,
+    };
+    renderWithDashboardContext(
+      <MachineStatusPanel
+        data={heartbeat({
+          work_centers: [
+            center(1, 'Aaa Stale', { queued_operations: 0, active_operations: 0, active_people_count: 0 }),
+            center(2, 'Queued Stale', { queued_operations: 3, active_operations: 0, active_people_count: 0 }),
+            center(3, 'Heartbeat Job', { queued_operations: 0, active_operations: 1, active_people_count: 0 }),
+            center(4, 'Idle Beta', { queued_operations: 0, active_operations: 0 }),
+          ],
+          active_assignments: [],
+        })}
+      />,
+      {
+        sources: {
+          wallboard: readySource(
+            wallboard({
+              work_centers: [
+                {
+                  id: 1,
+                  code: 'WC-1',
+                  name: 'Aaa Stale',
+                  status: 'available',
+                  active_jobs: [staleJob],
+                  queued_count: 0,
+                  blocked_count: 0,
+                  down: null,
+                },
+                {
+                  id: 2,
+                  code: 'WC-2',
+                  name: 'Queued Stale',
+                  status: 'available',
+                  active_jobs: [staleJob],
+                  queued_count: 3,
+                  blocked_count: 0,
+                  down: null,
+                },
+              ],
+            })
+          ),
+        },
+      }
+    );
+
+    const machines = screen.getByRole('list', { name: 'Machines' });
+    const tileFor = (name: string) => within(machines).getByRole('link', { name }).closest('li') as HTMLElement;
+    expect(tileFor('Aaa Stale')).toHaveTextContent('Idle');
+    expect(tileFor('Queued Stale')).toHaveTextContent('Idle');
+    expect(tileFor('Heartbeat Job')).toHaveTextContent('Idle');
+    const names = within(machines)
+      .getAllByRole('listitem')
+      .map(item => within(item).getAllByRole('link')[0].textContent);
+    expect(names).toEqual(['Heartbeat Job', 'Queued Stale', 'Aaa Stale', 'Idle Beta']);
   });
 });
 
