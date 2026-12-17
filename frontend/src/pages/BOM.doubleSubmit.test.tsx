@@ -15,6 +15,7 @@ import { MemoryRouter } from 'react-router-dom';
 import BOMPage from './BOM';
 import api from '../services/api';
 import { Part } from '../types';
+import { selectComboBoxOption } from '../test-utils/comboBox';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -78,13 +79,11 @@ describe('BOM Create double-submit guard', () => {
     // Open the Create BOM modal.
     fireEvent.click(await screen.findByRole('button', { name: /create bom/i }));
 
-    // Select the assembly part so the form is realistic. The modal portals to
-    // document.body; the Part select is the first <select> in the create form.
-    const partSelect = document.body.querySelector('form select') as HTMLSelectElement;
-    expect(partSelect).not.toBeNull();
-    fireEvent.change(partSelect, { target: { value: String(ASSEMBLY_PART.id) } });
+    // The part catalog is a ComboBox. Its accessible name includes the required marker.
+    const partPicker = screen.getByRole('combobox', { name: /part/i });
+    selectComboBoxOption(partPicker, /PN-ASM-1/);
 
-    const form = partSelect.closest('form')!;
+    const form = partPicker.closest('form')!;
 
     // First submit kicks off the (hung) create; button flips to its loading state.
     fireEvent.submit(form);

@@ -136,7 +136,7 @@ describe('PartDetail cockpit: header identity + MiniStat Quick Stats', () => {
     // Scope the supporting identity to the header block (the h1's container).
     // The part name also appears in the Overview tab body, so an unscoped
     // query would be ambiguous — the point is that the header carries it.
-    const header = within(headings[0].closest('div.min-w-0') as HTMLElement);
+    const header = within(headings[0].closest('header') as HTMLElement);
     expect(header.getByText('Titanium Bracket')).toBeInTheDocument();
     expect(header.getByText('Rev C')).toBeInTheDocument();
     expect(header.getByText('Customer: Acme Aero')).toBeInTheDocument();

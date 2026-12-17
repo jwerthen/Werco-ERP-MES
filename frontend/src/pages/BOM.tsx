@@ -3,7 +3,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../services/api';
 import { Modal } from '../components/ui/Modal';
 import { LoadingButton } from '../components/ui/LoadingButton';
-import { ConfirmDialog, EmptyState, ErrorState, FormField, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
+import { ComboBox, ConfirmDialog, EmptyState, ErrorState, FormField, useToast } from '../components/ui';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import { normalizeSourcingCell } from '../utils/bomSourcing';
 import { toDisplayString } from '../utils/apiError';
@@ -28,7 +30,7 @@ type LineType = 'component' | 'hardware' | 'consumable' | 'reference';
 function DeadLineCount({ bomId, count }: { bomId: number; count: number }) {
   if (count === 0) return null;
   return (
-    <span className="ml-1 text-red-300" data-testid={`bom-dead-count-${bomId}`}>
+    <span className="ml-1 text-fd-red" data-testid={`bom-dead-count-${bomId}`}>
       | {count} line{count === 1 ? '' : 's'} to replace
     </span>
   );
@@ -137,15 +139,6 @@ const lineTypeLabels: Record<string, string> = {
   reference: 'Reference',
 };
 
-const partTypeBadge: Record<string, string> = {
-  manufactured: 'bg-blue-500/20 text-blue-300',
-  assembly: 'bg-indigo-500/20 text-indigo-800',
-  purchased: 'bg-emerald-500/20 text-emerald-300',
-  raw_material: 'bg-blue-500/20 text-blue-300',
-  hardware: 'bg-amber-500/20 text-amber-300',
-  consumable: 'bg-orange-500/20 text-orange-300',
-};
-
 export default function BOMPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -187,7 +180,6 @@ export default function BOMPage() {
   const [deleteBOMPending, setDeleteBOMPending] = useState(false);
   const [unreleaseConfirmOpen, setUnreleaseConfirmOpen] = useState(false);
   const [unreleasePending, setUnreleasePending] = useState(false);
-  const [partSearch, setPartSearch] = useState('');
   const [partTypeFilter, setPartTypeFilter] = useState('all');
 
   const EMPTY_BOM = { part_id: 0, revision: 'A', description: '', bom_type: 'standard' };
@@ -334,20 +326,11 @@ export default function BOMPage() {
   ];
 
   const filteredParts = useMemo(() => {
-    const search = partSearch.toLowerCase();
     return parts
       .filter(p => p.id !== selectedBOM?.part_id)
       .filter(p => (partTypeFilter === 'all' ? true : p.part_type === partTypeFilter))
-      .filter(p => {
-        if (!search) return true;
-        return (
-          p.part_number.toLowerCase().includes(search) ||
-          p.name.toLowerCase().includes(search) ||
-          p.description?.toLowerCase().includes(search)
-        );
-      })
       .sort((a, b) => a.part_number.localeCompare(b.part_number));
-  }, [partSearch, partTypeFilter, parts, selectedBOM?.part_id]);
+  }, [partTypeFilter, parts, selectedBOM?.part_id]);
 
   const handleSelectPart = (partId: number) => {
     const selectedPart = parts.find(p => p.id === partId);
@@ -554,7 +537,6 @@ export default function BOMPage() {
       setSelectedBOM(updated);
       setBoms(boms.map(b => b.id === updated.id ? updated : b));
       setShowAddItemModal(false);
-      setPartSearch('');
       setNewItem({
         component_part_id: 0,
         item_number: (selectedBOM.items.length + 1) * 10,
@@ -713,7 +695,7 @@ export default function BOMPage() {
           <td className="px-3 py-2 font-medium">{item.find_number || item.item_number}</td>
           <td className="px-3 py-2" aria-label={`Component ${item.component_part?.part_number || ''} ${item.component_part?.name || ''}`.trim()}>
             <div>
-              <div className="font-medium text-werco-primary">{item.component_part?.part_number}</div>
+              <div className="font-medium text-fd-ink">{item.component_part?.part_number}</div>
               <div className="text-sm text-slate-400">{item.component_part?.name}</div>
               <DeadComponentChip line={item} />
             </div>
@@ -734,16 +716,22 @@ export default function BOMPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary"></div>
+      <div className="space-y-4">
+        <PageHeader title="Bill of Materials" />
+        <div className="card card-compact">
+          <p role="status" className="sr-only">Loading bills of materials</p>
+          <div aria-hidden="true">
+            <SkeletonTable rows={6} columns={4} />
+          </div>
+        </div>
       </div>
     );
   }
 
   if (loadError) {
     return (
-      <div className="space-y-6">
-        <h1 className="text-2xl font-bold text-white">Bill of Materials</h1>
+      <div className="space-y-4">
+        <PageHeader title="Bill of Materials" />
         <ErrorState
           message="Could not load bills of materials."
           onRetry={loadData}
@@ -753,22 +741,25 @@ export default function BOMPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Bill of Materials</h1>
-        <div className="flex gap-2">
-          <button onClick={() => setShowImportModal(true)} className="btn-secondary flex items-center">
-            <DocumentDuplicateIcon className="h-5 w-5 mr-2" />
-            Import BOM/Drawing
-          </button>
-          <button onClick={openCreateBOMModal} className="btn-primary flex items-center">
-            <PlusIcon className="h-5 w-5 mr-2" />
-            Create BOM
-          </button>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Bill of Materials"
+        description="Assemblies and the components they use"
+        actions={
+          <>
+            <button onClick={() => setShowImportModal(true)} className="btn-secondary flex items-center">
+              <DocumentDuplicateIcon className="h-5 w-5 mr-2" />
+              Import BOM/Drawing
+            </button>
+            <button onClick={openCreateBOMModal} className="btn-primary flex items-center">
+              <PlusIcon className="h-5 w-5 mr-2" />
+              Create BOM
+            </button>
+          </>
+        }
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6" data-tour="eng-bom">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3" data-tour="eng-bom">
         {/* BOM List */}
         <div className="card lg:col-span-1">
           <h2 className="text-lg font-semibold mb-4">BOMs</h2><input aria-label="Search BOMs" placeholder="Part, revision or status" className="input mb-3" value={catalogSearch} onChange={e => setCatalogSearch(e.target.value)} />
@@ -779,10 +770,10 @@ export default function BOMPage() {
                 type="button"
                 key={bom.id}
                 onClick={() => { const next = new URLSearchParams(searchParams); next.set('id', String(bom.id)); setSearchParams(next); }}
-                className={`w-full text-left p-3 rounded-lg cursor-pointer border transition-colors ${
+                className={`w-full cursor-pointer rounded-sm border p-3 text-left transition-colors ${
                   selectedBOM?.id === bom.id
-                    ? 'border-werco-primary bg-blue-500/10'
-                    : 'border-slate-700 hover:border-slate-600'
+                    ? 'border-fd-blue bg-fd-blue/10'
+                    : 'border-fd-line hover:border-fd-line-bright'
                 }`}
               >
                 <div className="flex justify-between items-start">
@@ -790,10 +781,10 @@ export default function BOMPage() {
                     <div className="font-medium">{bom.part?.part_number}</div>
                     <div className="text-sm text-slate-400">{bom.part?.name}</div>
                   </div>
-                  <span className={`text-xs px-2 py-1 rounded ${
-                    bom.status === 'released' ? 'bg-green-500/20 text-green-300' :
-                    bom.status === 'draft' ? 'bg-slate-800 text-slate-100' :
-                    'bg-yellow-500/20 text-yellow-300'
+                  <span className={`rounded-sm px-2 py-0.5 text-xs ${
+                    bom.status === 'released' || bom.status === 'draft'
+                      ? 'bg-fd-raised text-fd-body'
+                      : 'bg-fd-amber/15 text-fd-amber'
                   }`}>
                     {bom.status}
                   </span>
@@ -825,16 +816,16 @@ export default function BOMPage() {
                   <p className="text-sm text-slate-500">Revision {selectedBOM.revision}</p>
                 </div>
                 <div className="flex gap-2">
-                  <div className="flex rounded-lg border border-slate-600 overflow-hidden">
+                  <div className="flex overflow-hidden rounded-sm border border-fd-line">
                     <button
                       onClick={() => setViewMode('single')}
-                      className={`px-3 py-1 text-sm ${viewMode === 'single' ? 'bg-werco-primary text-white' : 'bg-fd-panel'}`}
+                      className={`px-3 py-1 text-sm ${viewMode === 'single' ? 'bg-fd-blue text-white' : 'bg-fd-panel text-fd-body'}`}
                     >
                       Single Level
                     </button>
                     <button
                       onClick={() => setViewMode('exploded')}
-                      className={`px-3 py-1 text-sm ${viewMode === 'exploded' ? 'bg-werco-primary text-white' : 'bg-fd-panel'}`}
+                      className={`px-3 py-1 text-sm ${viewMode === 'exploded' ? 'bg-fd-blue text-white' : 'bg-fd-panel text-fd-body'}`}
                     >
                       Multi-Level
                     </button>
@@ -906,7 +897,7 @@ export default function BOMPage() {
                           <td className="px-3 py-2">
                             <div className="flex items-center">
                               <div>
-                                <div className="font-medium text-werco-primary">{item.component_part?.part_number}</div>
+                                <div className="font-medium text-fd-ink">{item.component_part?.part_number}</div>
                                 <div className="text-sm text-slate-400">{item.component_part?.name}</div>
                                 <DeadComponentChip line={item} />
                                 {item.torque_spec && (
@@ -945,7 +936,7 @@ export default function BOMPage() {
                               <button
                                 type="button"
                                 onClick={() => navigate(`/routing?part_id=${item.component_part?.id}`)}
-                                className="text-werco-primary hover:underline text-sm"
+                                className="text-sm text-fd-link hover:underline"
                               >
                                 Create Routing
                               </button>
@@ -1000,22 +991,22 @@ export default function BOMPage() {
             <form onSubmit={handleCreateBOM} className="space-y-4">
               <FormField label="Part" required>
                 {(field) => (
-                  <select
-                    {...field}
-                    value={newBOM.part_id}
-                    onChange={(e) => setNewBOM({ ...newBOM, part_id: parseInt(e.target.value) })}
-                    className="input"
-                    required
-                  >
-                    <option value={0}>Select a part...</option>
-                    {parts
+                  <ComboBox
+                    id={field.id}
+                    ariaDescribedBy={field['aria-describedby']}
+                    options={parts
                       .filter(p => ['assembly', 'manufactured'].includes(p.part_type))
-                      .map(part => (
-                        <option key={part.id} value={part.id}>
-                          {part.part_number} - {part.name} ({part.part_type})
-                        </option>
-                      ))}
-                  </select>
+                      .map(part => ({
+                        value: String(part.id),
+                        label: `${part.part_number} - ${part.name}`,
+                        hint: part.part_type,
+                      }))}
+                    value={newBOM.part_id ? String(newBOM.part_id) : ''}
+                    onChange={value => setNewBOM({ ...newBOM, part_id: value ? parseInt(value, 10) : 0 })}
+                    placeholder="Select a part..."
+                    noResultsLabel="No assembly or manufactured parts"
+                    className="input"
+                  />
                 )}
               </FormField>
               {parts.filter(p => ['assembly', 'manufactured'].includes(p.part_type)).length === 0 && (
@@ -1437,12 +1428,10 @@ export default function BOMPage() {
         open={showAddItemModal && !!selectedBOM}
         onClose={() => {
           setShowAddItemModal(false);
-          setPartSearch('');
           setPartTypeFilter('all');
         }}
         size="5xl"
         closeOnBackdrop={false}
-        className="rounded-2xl"
       >
             <div className="flex items-center justify-between mb-5">
               <div>
@@ -1462,82 +1451,57 @@ export default function BOMPage() {
             <form onSubmit={handleAddItem} className="space-y-5">
               <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
                 <div className="lg:col-span-2 space-y-3">
-                  <div className="relative">
-                    <input
-                      type="text"
-                      placeholder="Search parts..."
-                      aria-label="Search parts"
-                      value={partSearch}
-                      onChange={(e) => setPartSearch(e.target.value)}
-                      className="input pr-10"
-                    />
-                    {partSearch && (
-                      <button
-                        type="button"
-                        onClick={() => setPartSearch('')}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-400"
-                        aria-label="Clear search"
-                      >
-                        <XMarkIcon className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2 text-xs">
+                  <FormField label="Component">
+                    {(field) => {
+                      const selectedPart = parts.find(p => p.id === newItem.component_part_id);
+                      const pickerParts = [...filteredParts];
+                      if (selectedPart && !pickerParts.some(p => p.id === selectedPart.id)) {
+                        pickerParts.unshift(selectedPart);
+                      }
+                      return (
+                        <ComboBox
+                          id={field.id}
+                          ariaDescribedBy={field['aria-describedby']}
+                          options={pickerParts.map(part => ({
+                            value: String(part.id),
+                            label: `${part.part_number} — ${part.name}`,
+                            hint: partTypeLabel(part.part_type),
+                          }))}
+                          value={newItem.component_part_id ? String(newItem.component_part_id) : ''}
+                          onChange={value => handleSelectPart(value ? parseInt(value, 10) : 0)}
+                          placeholder="Search parts..."
+                          noResultsLabel="No parts match your filters."
+                          className="input"
+                        />
+                      );
+                    }}
+                  </FormField>
+                  <div className="flex flex-wrap gap-2 text-xs" role="group" aria-label="Component type">
                     {partTypeOptions.map(option => (
                       <button
                         key={option.id}
                         type="button"
                         onClick={() => setPartTypeFilter(option.id)}
-                        className={`rounded-full border px-3 py-1 font-medium transition ${
+                        className={`rounded-sm border px-3 py-1 font-medium transition ${
                           partTypeFilter === option.id
-                            ? 'border-werco-500 bg-werco-50 text-werco-700'
-                            : 'border-slate-700 text-slate-400 hover:border-werco-300'
+                            ? 'border-fd-blue bg-fd-blue/15 text-fd-blue'
+                            : 'border-fd-line text-fd-mute hover:border-fd-line-bright hover:text-fd-body'
                         }`}
                       >
                         {option.label}
                       </button>
                     ))}
                   </div>
-                  <div className="text-xs text-slate-400">
+                  <p className="text-xs text-fd-mute">
                     Showing {filteredParts.length} part{filteredParts.length === 1 ? '' : 's'}
-                  </div>
-                  <div className="max-h-[360px] overflow-y-auto space-y-2 pr-1">
-                    {filteredParts.map(part => (
-                      <button
-                        key={part.id}
-                        type="button"
-                        onClick={() => handleSelectPart(part.id)}
-                        aria-label={`Select part ${part.part_number}`}
-                        className={`w-full text-left rounded-xl border px-3 py-2.5 transition ${
-                          newItem.component_part_id === part.id
-                            ? 'border-werco-500 bg-werco-50 shadow-sm'
-                            : 'border-slate-700 hover:border-werco-300 hover:bg-slate-800/50'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="font-semibold text-white">{part.part_number}</div>
-                            <div className="text-sm text-slate-400">{part.name}</div>
-                          </div>
-                          <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${partTypeBadge[part.part_type] || 'bg-slate-800 text-slate-400'}`}>
-                            {partTypeLabel(part.part_type)}
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                    {filteredParts.length === 0 && (
-                      <div className="border border-dashed border-slate-700 rounded-xl p-4 text-sm text-slate-400 text-center">
-                        No parts match your filters.
-                      </div>
-                    )}
-                  </div>
+                  </p>
                 </div>
                 <div className="lg:col-span-3 space-y-4">
-                  <div className="rounded-xl border border-slate-700 bg-slate-800/50 p-4">
-                    <div className="text-xs text-slate-400 uppercase tracking-wide mb-2">Selected Component</div>
+                  <div className="rounded-sm border border-fd-line bg-fd-raised p-4">
+                    <div className="mb-2 text-[11px] uppercase tracking-wide text-fd-mute">Selected Component</div>
                     {newItem.component_part_id > 0 ? (
                       <div>
-                        <div className="font-semibold text-white">
+                        <div className="font-semibold text-fd-ink">
                           {parts.find(p => p.id === newItem.component_part_id)?.part_number}
                         </div>
                         <div className="text-sm text-slate-400">
@@ -1705,7 +1669,6 @@ export default function BOMPage() {
                   type="button"
                   onClick={() => {
                     setShowAddItemModal(false);
-                    setPartSearch('');
                     setPartTypeFilter('all');
                   }}
                   className="btn-secondary"

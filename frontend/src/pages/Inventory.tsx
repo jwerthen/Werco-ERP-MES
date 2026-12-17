@@ -1,6 +1,7 @@
 import { useTableWorkspace } from '../hooks/useTableWorkspace';
 import { TableWorkspaceControls } from '../components/ui/TableWorkspaceControls';
 import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
@@ -128,9 +129,9 @@ const lowStockOnlySummaryRow = (alert: LowStockAlert): InventorySummary => ({
 /** OUT OF STOCK / LOW STOCK flag under a part, with its reorder point; null when not low. */
 const lowStockLabel = (alert: LowStockAlert | undefined) =>
   alert ? (
-    <span className="block text-xs text-red-600 font-medium">
+    <span className={`block text-xs font-medium ${alert.out_of_stock ? 'text-fd-red' : 'text-fd-amber'}`}>
       {alert.out_of_stock ? 'OUT OF STOCK' : 'LOW STOCK'}
-      <span className="font-normal text-slate-400"> · reorder at {formatStockQuantity(alert.reorder_point)}</span>
+      <span className="font-normal text-fd-mute"> · reorder at {formatStockQuantity(alert.reorder_point)}</span>
     </span>
   ) : null;
 
@@ -520,11 +521,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
   };
 
   const renderTypeBadge = (partType?: string) => (
-    <span
-      className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${
-        PART_TYPES.has(partType || '') ? 'bg-blue-500/20 text-fd-link' : 'bg-amber-500/20 text-amber-400'
-      }`}
-    >
+    <span className="inline-flex items-center gap-1 rounded-sm bg-fd-raised px-2 py-0.5 text-xs font-medium text-fd-body">
       {getPartTypeIcon(partType)}
       {getPartTypeLabel(partType)}
     </span>
@@ -583,7 +580,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
         header: 'Available',
         sortable: true,
         align: 'right',
-        className: 'text-green-600 font-medium',
+        className: 'font-medium',
         accessor: item => item.available,
         render: item => stockQuantity(item.available),
       },
@@ -670,7 +667,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
         header: 'Available',
         sortable: true,
         align: 'right',
-        className: 'text-green-600',
+        className: 'font-medium',
         accessor: item => item.quantity_available,
         render: item => stockQuantity(item.quantity_available),
       },
@@ -681,12 +678,8 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
         accessor: item => item.status,
         render: item => (
           <span
-            className={`px-2 py-1 rounded text-xs ${
-              item.status === 'available'
-                ? 'bg-green-500/20 text-emerald-300'
-                : item.status === 'quarantine'
-                  ? 'bg-yellow-500/20 text-yellow-300'
-                  : 'bg-slate-800/50 text-slate-100'
+            className={`rounded-sm px-2 py-0.5 text-xs ${
+              item.status === 'quarantine' ? 'bg-fd-amber/15 text-fd-amber' : 'bg-fd-raised text-fd-body'
             }`}
           >
             {item.status}
@@ -707,7 +700,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
                     e.stopPropagation();
                     openTransfer(item);
                   }}
-                  className="text-werco-primary hover:text-blue-400"
+                  className="text-fd-blue hover:text-fd-ink"
                   aria-label="Transfer inventory"
                 >
                   <ArrowsRightLeftIcon className="h-5 w-5" aria-hidden="true" />
@@ -719,7 +712,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
                       e.stopPropagation();
                       setOwnershipItem(item);
                     }}
-                    className="text-werco-primary hover:text-blue-400"
+                    className="text-fd-blue hover:text-fd-ink"
                     aria-label="Change ownership"
                     title="Change ownership"
                   >
@@ -760,7 +753,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
           { label: 'Allocated', value: formatStockQuantity(item.total_allocated) },
           {
             label: 'Available',
-            value: <span className="text-green-600 font-medium">{stockQuantity(item.available)}</span>,
+            value: <span className="font-medium">{stockQuantity(item.available)}</span>,
           },
           {
             label: 'Status',
@@ -809,18 +802,14 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
         },
         {
           label: 'Available',
-          value: <span className="text-green-600">{stockQuantity(item.quantity_available)}</span>,
+          value: <span className="font-medium">{stockQuantity(item.quantity_available)}</span>,
         },
         {
           label: 'Status',
           value: (
             <span
-              className={`px-2 py-1 rounded text-xs ${
-                item.status === 'available'
-                  ? 'bg-green-500/20 text-emerald-300'
-                  : item.status === 'quarantine'
-                    ? 'bg-yellow-500/20 text-yellow-300'
-                    : 'bg-slate-800/50 text-slate-100'
+              className={`rounded-sm px-2 py-0.5 text-xs ${
+                item.status === 'quarantine' ? 'bg-fd-amber/15 text-fd-amber' : 'bg-fd-raised text-fd-body'
               }`}
             >
               {item.status}
@@ -836,7 +825,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
               e.stopPropagation();
               openTransfer(item);
             }}
-            className="inline-flex items-center gap-1.5 border border-slate-600 text-slate-200 hover:border-werco-primary hover:text-werco-primary text-sm px-3 py-1 transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-sm border border-fd-line px-3 py-1 text-sm text-fd-body transition-colors hover:border-fd-blue hover:text-fd-blue"
             aria-label="Transfer inventory"
           >
             <ArrowsRightLeftIcon className="h-4 w-4" />
@@ -848,7 +837,7 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
               e.stopPropagation();
               setOwnershipItem(item);
             }}
-            className="inline-flex items-center gap-1.5 border border-slate-600 text-slate-200 hover:border-werco-primary hover:text-werco-primary text-sm px-3 py-1 transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-sm border border-fd-line px-3 py-1 text-sm text-fd-body transition-colors hover:border-fd-blue hover:text-fd-blue"
             aria-label="Change ownership"
           >
             <TagIcon className="h-4 w-4" aria-hidden="true" />
@@ -957,9 +946,11 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
       <div className="space-y-4">
         {pageContext}
         {loading ? (
-          <div role="status" className="flex items-center justify-center gap-3 h-64 text-slate-400">
-            <div aria-hidden="true" className="animate-spin rounded-full h-8 w-8 border-b-2 border-werco-primary" />
-            Loading inventory…
+          <div className="card card-compact">
+            <p role="status" className="sr-only">Loading inventory…</p>
+            <div aria-hidden="true">
+              <SkeletonTable rows={8} columns={6} />
+            </div>
           </div>
         ) : (
           <ErrorState message="Could not load inventory data." onRetry={loadData} className="my-8" />
@@ -976,32 +967,32 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
       {activeTab !== 'observations' && <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <MiniStat
           icon={CubeIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Unique Items"
           value={filteredSummary.length}
         />
         <MiniStat
           icon={Squares2X2Icon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Total On Hand"
           value={summaryTotals.totalOnHand.toLocaleString(undefined, { maximumFractionDigits: 0 })}
         />
         <MiniStat
           icon={ArrowsRightLeftIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Total Available"
           value={summaryTotals.totalAvailable.toLocaleString(undefined, { maximumFractionDigits: 0 })}
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg="bg-fd-amber/15"
-          iconColor="text-fd-amber"
+          iconBg={lowStockCount > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={lowStockCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
           label="Low Stock Alerts"
           value={lowStockCount}
-          valueColor={lowStockCount > 0 ? 'text-fd-amber' : undefined}
+          valueColor={lowStockCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
       </MiniStatStrip>}
 
@@ -1052,10 +1043,10 @@ export default function InventoryPage({ embedded }: { embedded?: boolean }) {
                     }
                     setSearchParams(nextParams);
                   }}
-                  className={`rounded-full border px-3 py-1 font-medium transition ${
+                  className={`rounded-sm border px-3 py-1 font-medium transition ${
                     groupFilter === chip.id
-                      ? 'border-werco-500 bg-werco-500/10 text-fd-link'
-                      : 'border-slate-700 text-slate-400 hover:border-werco-300'
+                      ? 'border-fd-blue bg-fd-blue/15 text-fd-blue'
+                      : 'border-fd-line text-fd-mute hover:border-fd-line-bright hover:text-fd-body'
                   }`}
                 >
                   {chip.label}

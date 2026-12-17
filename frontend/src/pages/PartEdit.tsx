@@ -4,6 +4,8 @@ import api from '../services/api';
 import { Part, PartType } from '../types';
 import { PartUpdate } from '../types/api';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonForm } from '../components/ui/Skeleton';
 import { ComboBox, FormField } from '../components/ui';
 import type { CustomerNameOption } from '../types/api';
 import { useToast } from '../components/ui/Toast';
@@ -185,10 +187,11 @@ export default function PartEdit() {
 
   if (loading || !part) {
     return (
-      <div className="space-y-6 animate-pulse">
-        <div className="h-6 w-48 bg-slate-700 rounded" />
-        <div className="h-10 w-72 bg-slate-700 rounded" />
-        <div className="h-96 bg-slate-700 rounded-xl" />
+      <div className="mx-auto max-w-3xl space-y-4">
+        <p role="status" className="sr-only">Loading part</p>
+        <div className="card card-compact">
+          <SkeletonForm fields={6} />
+        </div>
       </div>
     );
   }
@@ -201,12 +204,15 @@ export default function PartEdit() {
         { label: 'Edit' },
       ]} />
 
-      <h1 className="text-2xl font-bold text-white">Edit {part.part_number}</h1>
+      <PageHeader
+        title={<span className="font-mono tabular-nums">Edit {part.part_number}</span>}
+        description="Update the part record. Revision changes stay on the part page."
+      />
 
-      <form onSubmit={handleSubmit} className="space-y-6">
+      <form onSubmit={handleSubmit} className="space-y-4">
         {/* Basic Information */}
         <div className="card">
-          <h2 className="text-base font-semibold text-white mb-4">Basic Information</h2>
+          <h2 className="mb-4 text-base font-semibold text-fd-ink">Basic Information</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <FormField label="Part Number">
               {(field) => (
@@ -292,7 +298,7 @@ export default function PartEdit() {
 
         {/* Customer */}
         <div className="card">
-          <h2 className="text-base font-semibold text-white mb-4">Customer Information</h2>
+          <h2 className="mb-4 text-base font-semibold text-fd-ink">Customer Information</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label htmlFor={customerInputId} className="label">Customer</label>
@@ -348,7 +354,7 @@ export default function PartEdit() {
 
         {/* Quality */}
         <div className="card">
-          <h2 className="text-base font-semibold text-white mb-4">Quality (AS9100D)</h2>
+          <h2 className="mb-4 text-base font-semibold text-fd-ink">Quality (AS9100D)</h2>
           <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
             <label className="flex items-center gap-2">
               <input
