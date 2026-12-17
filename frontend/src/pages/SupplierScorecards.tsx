@@ -205,6 +205,8 @@ const SupplierScorecards = () => {
     at_risk_count: 0,
     audits_due_soon: 0,
   });
+  // Placeholder zeros are not a result. Exception color waits for a successful dashboard read.
+  const [statsKnown, setStatsKnown] = useState(false);
   const [scorecards, setScorecards] = useState<Scorecard[]>([]);
   const [audits, setAudits] = useState<Audit[]>([]);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
@@ -246,6 +248,7 @@ const SupplierScorecards = () => {
         api.getSupplierAudits({}),
       ]);
       setStats(dashRes.data ?? dashRes);
+      setStatsKnown(true);
       setScorecards(scRes.data?.results ?? scRes.data ?? scRes);
       setAudits(audRes.data?.results ?? audRes.data ?? audRes);
     } catch (e) {
@@ -357,8 +360,9 @@ const SupplierScorecards = () => {
   }, []);
 
   const statCards = useMemo(() => {
-    const atRiskTone = exceptionStat(stats.at_risk_count, 'red');
-    const auditsDueTone = exceptionStat(stats.audits_due_soon, 'amber');
+    const unknownTone = { ...NEUTRAL_STAT };
+    const atRiskTone = statsKnown ? exceptionStat(stats.at_risk_count, 'red') : unknownTone;
+    const auditsDueTone = statsKnown ? exceptionStat(stats.audits_due_soon, 'amber') : unknownTone;
     return [
       {
         label: 'Suppliers Rated',
@@ -374,18 +378,18 @@ const SupplierScorecards = () => {
       },
       {
         label: 'At-Risk Suppliers',
-        value: stats.at_risk_count,
+        value: statsKnown ? stats.at_risk_count : '—',
         icon: ExclamationTriangleIcon,
         ...atRiskTone,
       },
       {
         label: 'Audits Due Soon',
-        value: stats.audits_due_soon,
+        value: statsKnown ? stats.audits_due_soon : '—',
         icon: CalendarDaysIcon,
         ...auditsDueTone,
       },
     ];
-  }, [stats]);
+  }, [stats, statsKnown]);
 
   // ---- Scorecards table columns ----
   const scorecardColumns = useMemo<Array<DataTableColumn<Scorecard>>>(
