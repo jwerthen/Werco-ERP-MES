@@ -35,6 +35,34 @@ function isBenignRenderError(err: unknown) {
   return name === 'RenderingCancelledException' || name === 'AbortException' || /rendering cancelled/i.test(message);
 }
 
+export interface PageScrollBox {
+  top: number;
+  height: number;
+}
+
+/**
+ * 1-based page the scroller is showing. A page counts once its top has reached
+ * the top of the viewport. The last page counts when the scroller is at the
+ * end, even if that page is shorter than the leftover viewport. Null when
+ * layout has not been measured, so a zero-size test document does not jump.
+ */
+export function pageInView(
+  scroll: { scrollTop: number; clientHeight: number; scrollHeight: number; top: number },
+  pages: PageScrollBox[],
+): number | null {
+  if (scroll.clientHeight <= 0 || pages.length === 0) return null;
+  if (pages.every(page => page.height === 0 && page.top === 0)) return null;
+  const overflows = scroll.scrollHeight > scroll.clientHeight + 1;
+  const atEnd = overflows && scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1;
+  if (atEnd) return pages.length;
+  let visible = 1;
+  for (let index = 0; index < pages.length; index += 1) {
+    const top = pages[index].top - scroll.top;
+    if (top <= 8) visible = index + 1;
+  }
+  return visible;
+}
+
 /**
  * In-app PDF renderer for shop-floor panel PCs. Draws every page to canvas
  * through the shared pdf.js loader (same-origin worker, no browser PDF plugin).
@@ -68,10 +96,12 @@ function InlinePdfDocument({
   const [zoom, setZoom] = useState<number | 'fit'>('fit');
   const [displayPct, setDisplayPct] = useState<number | null>(null);
   const [width, setWidth] = useState(0);
+  const [layoutEpoch, setLayoutEpoch] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
   const renderQueue = useRef<Promise<unknown>>(Promise.resolve());
   const pageChangeFromControl = useRef(false);
+  const suppressScrollSync = useRef(false);
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
@@ -158,6 +188,7 @@ function InlinePdfDocument({
         if (!cancelled) {
           setDisplayPct(shown);
           setStatus('ready');
+          setLayoutEpoch(value => value + 1);
         }
       } catch (err) {
         if (!cancelled && !isBenignRenderError(err)) setStatus('error');
@@ -170,30 +201,49 @@ function InlinePdfDocument({
     };
   }, [document, width, zoom]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!pageChangeFromControl.current) return;
     pageChangeFromControl.current = false;
-    canvasRefs.current[page - 1]?.scrollIntoView?.({ block: 'nearest' });
+    const canvas = canvasRefs.current[page - 1];
+    if (!canvas) return;
+    // Ignore the scroll event this alignment fires. Measuring it would undo
+    // the page the operator just picked when the page cannot sit on the
+    // viewport's top line.
+    suppressScrollSync.current = true;
+    canvas.scrollIntoView?.({ block: 'start' });
+    requestAnimationFrame(() => {
+      suppressScrollSync.current = false;
+    });
   }, [page]);
 
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || status !== 'ready') return undefined;
     const syncVisiblePage = () => {
-      const origin = scroll.getBoundingClientRect().top;
-      let visible = 1;
-      canvasRefs.current.forEach((canvas, index) => {
-        if (!canvas) return;
-        const top = canvas.getBoundingClientRect().top - origin;
-        if (top <= scroll.clientHeight * 0.35) visible = index + 1;
+      if (suppressScrollSync.current) return;
+      const pages = canvasRefs.current.filter((canvas): canvas is HTMLCanvasElement => canvas != null).map(canvas => {
+        const box = canvas.getBoundingClientRect();
+        return { top: box.top, height: box.height };
       });
+      const visible = pageInView(
+        {
+          scrollTop: scroll.scrollTop,
+          clientHeight: scroll.clientHeight,
+          scrollHeight: scroll.scrollHeight,
+          top: scroll.getBoundingClientRect().top,
+        },
+        pages,
+      );
+      if (visible == null) return;
       setPage(current => (current === visible ? current : visible));
     };
+    syncVisiblePage();
     scroll.addEventListener('scroll', syncVisiblePage, { passive: true });
     return () => scroll.removeEventListener('scroll', syncVisiblePage);
-  }, [status, document]);
+  }, [status, document, layoutEpoch]);
 
   const choosePage = (next: number) => {
+    if (next === page) return;
     pageChangeFromControl.current = true;
     setPage(next);
   };
@@ -252,7 +302,12 @@ function InlinePdfDocument({
           </button>
         </div>
       )}
-      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto" aria-busy={status === 'loading' || status === 'rendering'}>
+      <div
+        ref={scrollRef}
+        data-testid="inline-pdf-scroll"
+        className="relative min-h-0 flex-1 overflow-auto"
+        aria-busy={status === 'loading' || status === 'rendering'}
+      >
         {failed ? (
           <div role="alert" className="flex min-h-[240px] flex-col items-center justify-center gap-3 p-6 text-center">
             <p className="text-lg text-fd-body">Could not display this PDF. Open or download it instead.</p>
