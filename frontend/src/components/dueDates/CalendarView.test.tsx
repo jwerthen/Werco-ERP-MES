@@ -74,6 +74,35 @@ describe('CalendarView', () => {
     expect(within(tile('Due this week')).getByText('4')).toBeInTheDocument();
     expect(within(tile('Due this week')).getByText('Dec 6 – Dec 12')).toBeInTheDocument();
     expect(within(tile('Not released')).getByText('1')).toBeInTheDocument();
+    // Late and at-risk take the exception color. Ordinary totals stay neutral.
+    expect(within(tile('Overdue')).getByText('2')).toHaveClass('text-fd-red');
+    expect(tile('Overdue').querySelector('svg')).toHaveClass('text-fd-red');
+    expect(within(tile('At risk')).getByText('2')).toHaveClass('text-fd-amber');
+    expect(tile('At risk').querySelector('svg')).toHaveClass('text-fd-amber');
+    expect(tile('Due this week').querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(within(tile('Due this week')).getByText('4').className).not.toMatch(/text-fd-(red|amber|green|blue)/);
+    expect(tile('Not released').querySelector('svg')).toHaveClass('text-fd-mute');
+  });
+
+  it('turns late and at-risk tiles green when both counts are zero', () => {
+    render(
+      <MemoryRouter>
+        <CalendarView
+          data={makeDueDatesResponse([])}
+          month="2026-12"
+          selectedDay={null}
+          onSelectDay={() => undefined}
+        />
+      </MemoryRouter>
+    );
+    const kpis = screen.getByTestId('due-dates-kpis');
+    const tile = (label: string) => within(kpis).getByText(label).closest('.card') as HTMLElement;
+    expect(within(tile('Overdue')).getByText('0')).toHaveClass('text-fd-green');
+    expect(tile('Overdue').querySelector('svg')).toHaveClass('text-fd-green');
+    expect(within(tile('At risk')).getByText('0')).toHaveClass('text-fd-green');
+    expect(tile('At risk').querySelector('svg')).toHaveClass('text-fd-green');
+    expect(tile('Due this week').querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(tile('Not released').querySelector('svg')).toHaveClass('text-fd-mute');
   });
 
   it('labels only the selected-day panel "Selected day", not the KPI tiles', () => {

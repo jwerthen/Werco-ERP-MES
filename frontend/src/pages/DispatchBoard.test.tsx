@@ -1453,7 +1453,10 @@ describe('DispatchBoard shell — view + filters live in the URL', () => {
     // The work-order view's own empty state (no open work orders in this fixture).
     expect(await screen.findByText('No open work orders')).toBeInTheDocument();
     expect(mockApi.getDispatchWorkOrderBoard).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('heading', { level: 1, name: 'Dispatch Board' })).toHaveClass('text-fd-ink');
     expect(screen.getByRole('button', { name: 'Work orders' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Work orders' })).toHaveClass('bg-fd-blue/20', 'text-fd-ink');
+    expect(screen.getByRole('button', { name: 'Machines' })).toHaveClass('text-fd-mute');
     // Only the ACTIVE view loads (and polls).
     expect(mockApi.getDispatchBoard).not.toHaveBeenCalled();
 

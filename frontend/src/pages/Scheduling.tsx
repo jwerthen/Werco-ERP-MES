@@ -36,6 +36,7 @@ import type { StatusVariant } from '../components/ui';
 import WorkingCalendarEditor from '../components/scheduling/WorkingCalendarEditor';
 import type { SchedulingImpactRequest, SchedulingImpactResponse } from '../types/schedulingImpact';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
+import { PageHeader } from '../components/ui/PageHeader';
 
 interface WorkCenter {
   id: number;
@@ -969,55 +970,85 @@ export default function Scheduling() {
   if (loading) {
     return (
       <div className="space-y-4">
-        <div className="page-header">
-          <div className="skeleton-title w-48" />
-          <div className="flex gap-2"><div className="skeleton w-24 h-9" /><div className="skeleton w-32 h-9" /></div>
+        <p className="sr-only" role="status">
+          Loading production schedule
+        </p>
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="h-8 w-56 rounded-sm bg-fd-sunken" />
+            <div className="mt-2 h-4 w-40 rounded-sm bg-fd-sunken" />
+          </div>
+          <div className="flex gap-2">
+            <div className="h-8 w-40 rounded-sm bg-fd-raised" />
+            <div className="h-8 w-28 rounded-sm bg-fd-raised" />
+          </div>
         </div>
-        <div className="grid grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
           {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="stat-card"><div className="skeleton-text w-20" /><div className="skeleton-title w-12 mt-2" /></div>
+            <div
+              key={i}
+              data-testid="schedule-stat-skeleton"
+              className="animate-pulse rounded-sm border border-fd-line bg-fd-panel p-2.5"
+            >
+              <div className="h-3 w-20 rounded-sm bg-fd-sunken" />
+              <div className="mt-2 h-6 w-12 rounded-sm bg-fd-raised" />
+            </div>
           ))}
         </div>
-        <div className="card p-0"><div className="skeleton w-full h-96" /></div>
+        <div className="card p-0">
+          <div className="skeleton h-96 w-full" />
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-3">
-      {/* Page Header */}
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Production Schedule</h1>
-          <p className="text-sm text-slate-400 mt-0.5">
-            {formatCentralDate(visibleStart, { month: 'short', day: 'numeric', year: undefined })} &ndash; {formatCentralDate(visibleEnd)}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            onClick={handleAutoScheduleAll}
-            disabled={!!impactRequest || !!bulkActionRunning || pendingJobIds.size > 0}
-            size="sm"
-            className="flex items-center disabled:opacity-50"
-            title="Auto-schedule all unscheduled work orders to their earliest available capacity"
-          >
-            <BoltIcon className="h-4 w-4 mr-1" />
-            Preview Visible Unscheduled
-          </Button>
-          <div className="flex items-center gap-0.5 border-l border-slate-700 pl-2 ml-1">
-            <button onClick={() => navigateWeek(-1)} className="p-1.5 hover:bg-slate-800 rounded-md transition-colors">
-              <ChevronLeftIcon className="h-4 w-4 text-slate-400" />
-            </button>
-            <Button variant="secondary" size="sm" onClick={goToToday} className="flex items-center">
-              <CalendarIcon className="h-3.5 w-3.5 mr-1" />
-              Today
+      <PageHeader
+        title="Production Schedule"
+        description={
+          <>
+            {formatCentralDate(visibleStart, { month: 'short', day: 'numeric', year: undefined })} &ndash;{' '}
+            {formatCentralDate(visibleEnd)}
+          </>
+        }
+        actions={
+          <>
+            <Button
+              onClick={handleAutoScheduleAll}
+              disabled={!!impactRequest || !!bulkActionRunning || pendingJobIds.size > 0}
+              size="sm"
+              className="flex items-center disabled:opacity-50"
+              title="Auto-schedule all unscheduled work orders to their earliest available capacity"
+            >
+              <BoltIcon className="h-4 w-4 mr-1" />
+              Preview Visible Unscheduled
             </Button>
-            <button onClick={() => navigateWeek(1)} className="p-1.5 hover:bg-slate-800 rounded-md transition-colors">
-              <ChevronRightIcon className="h-4 w-4 text-slate-400" />
-            </button>
-          </div>
-        </div>
-      </div>
+            <div className="flex items-center gap-0.5 border-l border-fd-line pl-2 ml-1">
+              <button
+                type="button"
+                onClick={() => navigateWeek(-1)}
+                aria-label="Previous week"
+                className="rounded-sm p-1.5 text-fd-mute hover:bg-white/5 hover:text-fd-ink"
+              >
+                <ChevronLeftIcon className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <Button variant="secondary" size="sm" onClick={goToToday} className="flex items-center">
+                <CalendarIcon className="h-3.5 w-3.5 mr-1" />
+                Today
+              </Button>
+              <button
+                type="button"
+                onClick={() => navigateWeek(1)}
+                aria-label="Next week"
+                className="rounded-sm p-1.5 text-fd-mute hover:bg-white/5 hover:text-fd-ink"
+              >
+                <ChevronRightIcon className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        }
+      />
 
       {calendarCenter && <WorkingCalendarEditor center={calendarCenter} onClose={() => setCalendarCenter(null)} onSaved={() => { setImpactStale(true); void loadData(); }} />}
 
@@ -1029,44 +1060,43 @@ export default function Scheduling() {
         />
       )}
 
-      {/* Stats Strip */}
+      {/* Unscheduled and overdue follow the dashboard exception rule. Scheduled
+          and the machine totals stay neutral. */}
       <MiniStatStrip>
         <MiniStat
           icon={CalendarIcon}
-          iconBg="bg-fd-amber/15"
-          iconColor="text-fd-amber"
+          iconBg={stats.unscheduledCount > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
           label="Unscheduled"
           value={stats.unscheduledCount}
-          valueColor={stats.unscheduledCount > 0 ? 'text-fd-amber' : undefined}
+          valueColor={stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
         <MiniStat
           icon={CheckCircleIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Scheduled"
           value={stats.scheduledCount}
-          valueColor="text-fd-green"
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg="bg-fd-red/15"
-          iconColor="text-fd-red"
+          iconBg={stats.overdueCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
           label="Overdue"
           value={stats.overdueCount}
-          valueColor={stats.overdueCount > 0 ? 'text-fd-red' : undefined}
+          valueColor={stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
         <MiniStat
           icon={Squares2X2Icon}
-          iconBg="bg-fd-red/15"
-          iconColor="text-fd-red"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Overloaded WCs"
           value={stats.overloadedWcCount}
-          valueColor={stats.overloadedWcCount > 0 ? 'text-fd-red' : undefined}
         />
         <MiniStat
           icon={ClockIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Hours Remaining"
           value={`${stats.totalHoursRemaining.toFixed(0)}h`}
         />

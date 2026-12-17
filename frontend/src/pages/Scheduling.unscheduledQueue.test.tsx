@@ -38,14 +38,36 @@ beforeEach(() => {
   mockedApi.getCapacityHeatmap.mockResolvedValue({ work_centers: [], overloaded_work_centers: [] } as never);
 });
 
+it('shows five compact tiles while the schedule is loading', () => {
+  mockedApi.getWorkCenters.mockReturnValue(new Promise(() => undefined));
+  renderPage();
+  expect(screen.getByRole('status')).toHaveTextContent('Loading production schedule');
+  const tiles = screen.getAllByTestId('schedule-stat-skeleton');
+  expect(tiles).toHaveLength(5);
+  expect(tiles[0]).toHaveClass('rounded-sm', 'border-fd-line', 'bg-fd-panel', 'p-2.5');
+  expect(tiles[0]).not.toHaveClass('stat-card');
+  expect(document.querySelector('.page-header')).not.toBeInTheDocument();
+});
+
 it('offers a primary first-paint path to every unscheduled job and retains accurate KPIs', async () => {
   renderPage('/scheduling?work_center=7');
   const action = await screen.findByRole('button', { name: 'View unscheduled jobs (2)' });
   expect(screen.getByRole('heading', { name: '2 jobs await scheduling' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Production Schedule' })).toHaveClass('text-fd-ink');
+  expect(screen.getByRole('button', { name: 'Previous week' })).toHaveClass('rounded-sm', 'text-fd-mute');
+  expect(screen.getByRole('button', { name: 'Next week' })).toHaveClass('rounded-sm', 'hover:text-fd-ink');
   const unscheduledStat = screen.getByText('Unscheduled', { selector: 'p' }).closest('.card')!;
   const scheduledStat = screen.getByText('Scheduled', { selector: 'p' }).closest('.card')!;
-  expect(within(unscheduledStat as HTMLElement).getByText('2')).toBeInTheDocument();
+  const overdueStat = screen.getByText('Overdue', { selector: 'p' }).closest('.card')!;
+  const hoursStat = screen.getByText('Hours Remaining', { selector: 'p' }).closest('.card')!;
+  expect(within(unscheduledStat as HTMLElement).getByText('2')).toHaveClass('text-fd-amber');
+  expect(unscheduledStat.querySelector('svg')).toHaveClass('text-fd-amber');
   expect(within(scheduledStat as HTMLElement).getByText('1')).toBeInTheDocument();
+  expect(scheduledStat.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(within(scheduledStat as HTMLElement).getByText('1').className).not.toMatch(/text-fd-(red|amber|green|blue)/);
+  expect(within(overdueStat as HTMLElement).getByText('0')).toHaveClass('text-fd-green');
+  expect(overdueStat.querySelector('svg')).toHaveClass('text-fd-green');
+  expect(hoursStat.querySelector('svg')).toHaveClass('text-fd-mute');
 
   fireEvent.change(screen.getByRole('textbox', { name: 'Search WO#, part' }), { target: { value: 'missing' } });
   fireEvent.click(action);
@@ -70,7 +92,10 @@ it('does not show the unscheduled callout when all open work has a start date', 
   await screen.findByRole('heading', { name: 'Production Schedule' });
   expect(screen.queryByRole('button', { name: /View unscheduled jobs/ })).not.toBeInTheDocument();
   const unscheduledStat = screen.getByText('Unscheduled', { selector: 'p' }).closest('.card')!;
-  expect(within(unscheduledStat as HTMLElement).getByText('0')).toBeInTheDocument();
+  const scheduledStat = screen.getByText('Scheduled', { selector: 'p' }).closest('.card')!;
+  expect(within(unscheduledStat as HTMLElement).getByText('0')).toHaveClass('text-fd-green');
+  expect(unscheduledStat.querySelector('svg')).toHaveClass('text-fd-green');
+  expect(scheduledStat.querySelector('svg')).toHaveClass('text-fd-mute');
 });
 
 
@@ -83,6 +108,9 @@ it('opens an initially overloaded capacity panel and respects a later manual col
   const capacity = await screen.findByRole('button', { name: /Machine Capacity/ });
   expect(capacity).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByText('1 overloaded day')).toBeInTheDocument();
+  const overloadedStat = screen.getByText('Overloaded WCs', { selector: 'p' }).closest('.card')!;
+  expect(within(overloadedStat as HTMLElement).getByText('1').className).not.toMatch(/text-fd-(red|amber|green|blue)/);
+  expect(overloadedStat.querySelector('svg')).toHaveClass('text-fd-mute');
   fireEvent.click(capacity);
   expect(capacity).toHaveAttribute('aria-expanded', 'false');
   const requests = mockedApi.getCapacityHeatmap.mock.calls.length;
