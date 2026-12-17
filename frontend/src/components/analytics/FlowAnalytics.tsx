@@ -57,6 +57,7 @@ import {
   StatusBadge,
   statusVariantClass,
 } from '../ui';
+import { SkeletonTable } from '../ui/Skeleton';
 import { formatCentralDate } from '../../utils/centralTime';
 import { operationNumberText } from '../../utils/operationLabel';
 import type {
@@ -512,8 +513,9 @@ export default function FlowAnalytics({ period }: FlowAnalyticsProps) {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-48">
-        <ArrowPathIcon className="h-8 w-8 animate-spin text-werco-primary" />
+      <div role="status" aria-label="Loading flow analytics">
+        <span className="sr-only">Loading flow analytics</span>
+        <SkeletonTable rows={4} />
       </div>
     );
   }
@@ -532,16 +534,16 @@ export default function FlowAnalytics({ period }: FlowAnalyticsProps) {
               <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                 <MiniStat
                   icon={ClockIcon}
-                  iconBg="bg-fd-blue/15"
-                  iconColor="text-fd-blue"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Avg Lead Time"
                   value={fmt(summary.avg_lead_time_days, 1, 'd')}
                   subtitle={`${summary.work_orders_completed} WOs completed`}
                 />
                 <MiniStat
                   icon={ScaleIcon}
-                  iconBg="bg-fd-blue/15"
-                  iconColor="text-fd-blue"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Median Lead Time"
                   value={fmt(summary.median_lead_time_days, 1, 'd')}
                   subtitle={
@@ -552,8 +554,8 @@ export default function FlowAnalytics({ period }: FlowAnalyticsProps) {
                 />
                 <MiniStat
                   icon={ArrowPathIcon}
-                  iconBg="bg-fd-cyan/15"
-                  iconColor="text-fd-cyan"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Little's Law"
                   value={fmt(summary.littles_law_throughput_days, 1, 'd')}
                   subtitle={
@@ -564,23 +566,42 @@ export default function FlowAnalytics({ period }: FlowAnalyticsProps) {
                 />
                 <MiniStat
                   icon={BoltIcon}
-                  iconBg="bg-fd-green/15"
-                  iconColor="text-fd-green"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Avg PCE"
                   value={fmt(summary.avg_pce_pct, 1, '%')}
                   subtitle="value-add / lead time"
                 />
                 <MiniStat
                   icon={QueueListIcon}
-                  iconBg="bg-fd-amber/15"
-                  iconColor="text-fd-amber"
+                  iconBg={
+                    summary.avg_queue_hours == null
+                      ? 'bg-fd-raised'
+                      : summary.avg_queue_hours > 0
+                        ? 'bg-fd-amber/15'
+                        : 'bg-fd-green/15'
+                  }
+                  iconColor={
+                    summary.avg_queue_hours == null
+                      ? 'text-fd-mute'
+                      : summary.avg_queue_hours > 0
+                        ? 'text-fd-amber'
+                        : 'text-fd-green'
+                  }
+                  valueColor={
+                    summary.avg_queue_hours == null
+                      ? undefined
+                      : summary.avg_queue_hours > 0
+                        ? 'text-fd-amber'
+                        : 'text-fd-green'
+                  }
                   label="Avg Queue"
                   value={fmt(summary.avg_queue_hours, 1, 'h')}
                 />
                 <MiniStat
                   icon={CubeIcon}
-                  iconBg="bg-fd-cyan/15"
-                  iconColor="text-fd-cyan"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Avg WIP"
                   value={fmt(summary.avg_wip, 1)}
                   subtitle={wip.data ? `${wip.data.total_open} open now` : undefined}
@@ -833,32 +854,58 @@ export default function FlowAnalytics({ period }: FlowAnalyticsProps) {
                 <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                   <MiniStat
                     icon={BoltIcon}
-                    iconBg="bg-fd-green/15"
-                    iconColor="text-fd-green"
+                    iconBg="bg-fd-raised"
+                    iconColor="text-fd-mute"
                     label="Digital Completion"
                     value={fmt(adoption.data.digital_completion_pct, 1, '%')}
                     subtitle={`${adoption.data.live_completions} live / ${adoption.data.backfill_completions} backfill / ${adoption.data.unknown_completions} unknown`}
                   />
                   <MiniStat
                     icon={ClockIcon}
-                    iconBg="bg-fd-blue/15"
-                    iconColor="text-fd-blue"
+                    iconBg="bg-fd-raised"
+                    iconColor="text-fd-mute"
                     label="Clock-in Coverage"
                     value={fmt(adoption.data.clock_in_coverage_pct, 1, '%')}
                     subtitle="completed ops with live labor"
                   />
                   <MiniStat
                     icon={ArrowPathIcon}
-                    iconBg="bg-fd-red/15"
-                    iconColor="text-fd-red"
+                    iconBg={
+                      adoption.data.backfill_rate_pct == null
+                        ? 'bg-fd-raised'
+                        : adoption.data.backfill_rate_pct > 0
+                          ? 'bg-fd-red/15'
+                          : 'bg-fd-green/15'
+                    }
+                    iconColor={
+                      adoption.data.backfill_rate_pct == null
+                        ? 'text-fd-mute'
+                        : adoption.data.backfill_rate_pct > 0
+                          ? 'text-fd-red'
+                          : 'text-fd-green'
+                    }
+                    valueColor={
+                      adoption.data.backfill_rate_pct == null
+                        ? undefined
+                        : adoption.data.backfill_rate_pct > 0
+                          ? 'text-fd-red'
+                          : 'text-fd-green'
+                    }
                     label="Backfill Rate"
                     value={fmt(adoption.data.backfill_rate_pct, 1, '%')}
                     subtitle="of time entries"
                   />
                   <MiniStat
                     icon={WrenchScrewdriverIcon}
-                    iconBg="bg-fd-amber/15"
-                    iconColor="text-fd-amber"
+                    iconBg={
+                      adoption.data.hidden_factory.rework_hours > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'
+                    }
+                    iconColor={
+                      adoption.data.hidden_factory.rework_hours > 0 ? 'text-fd-amber' : 'text-fd-green'
+                    }
+                    valueColor={
+                      adoption.data.hidden_factory.rework_hours > 0 ? 'text-fd-amber' : 'text-fd-green'
+                    }
                     label="Rework Hours"
                     value={fmt(adoption.data.hidden_factory.rework_hours, 1, 'h')}
                     subtitle={`${fmt(adoption.data.hidden_factory.rework_hours_pct, 1, '%')} of labor`}

@@ -16,6 +16,7 @@ import {
 import { DocumentUploadModal } from '../components/documents/DocumentUploadModal';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { ConfirmDialog, useToast, DataTable, DataTableColumn, MobileDataCard } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { formatCentralDate } from '../utils/centralTime';
 import {
   ArrowUpTrayIcon,
@@ -379,7 +380,7 @@ export default function Documents() {
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {detailId > 0 && (
         <DocumentDetail
           id={detailId}
@@ -391,9 +392,10 @@ export default function Documents() {
           }}
         />
       )}
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <h1 className="text-2xl font-bold text-white">Documents</h1>
-        <div className="flex flex-wrap items-center gap-2">
+      <PageHeader
+        title="Documents"
+        actions={
+          <>
           {canManageAccess && (
             <button
               type="button"
@@ -411,8 +413,9 @@ export default function Documents() {
               Upload Document
             </button>
           )}
-        </div>
-      </div>
+        </>
+        }
+      />
 
       {showReview && (
         <DocumentAccessReviewPanel

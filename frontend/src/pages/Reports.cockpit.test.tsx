@@ -132,6 +132,16 @@ test('renders the MiniStat KPI strip after the initial data load', async () => {
   expect(screen.getByText('$125,000.00')).toBeInTheDocument();
 });
 
+test('does not paint a non-zero NCR total green when none are open', async () => {
+  mockedApi.getQualityMetrics.mockResolvedValue({ ...quality, total_ncrs: 4, open_ncrs: 0 } as any);
+  renderReports();
+  const label = await screen.findByText('Total NCRs');
+  const value = label.parentElement?.parentElement?.querySelector('.stat-value');
+  expect(value).toHaveTextContent('4');
+  expect(value).not.toHaveClass('text-fd-green');
+  expect(value).not.toHaveClass('text-fd-red');
+});
+
 test('renders the CockpitPanel report sections', async () => {
   renderReports();
 

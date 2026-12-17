@@ -13,6 +13,8 @@ import {
 import api from '../services/api';
 import { getAccessToken } from '../services/realtime';
 import { EmptyState, ErrorState, StatusBadge, UnitBadge } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ResponsiveViews } from '../components/ui/ResponsiveViews';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -432,44 +434,47 @@ function DashboardStats({ stats }: { stats: CustomerPOStats }) {
           label="All work orders"
           value={stats.total_work_orders}
           icon={ClipboardDocumentListIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           subtitle={`${stats.active_work_orders} active · ${stats.cancelled_work_orders} cancelled`}
         />
         <MiniStat
           label="Complete / closed"
           value={stats.completed_work_orders}
           icon={CheckCircleIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
         />
         <MiniStat
           label="In progress"
           value={stats.in_progress_work_orders}
           icon={PlayCircleIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
         />
         <MiniStat
           label="On hold"
           value={stats.on_hold_work_orders}
           icon={PauseCircleIcon}
-          iconBg="bg-amber-500/15"
-          iconColor="text-amber-400"
+          iconBg={stats.on_hold_work_orders > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={stats.on_hold_work_orders > 0 ? 'text-fd-amber' : 'text-fd-green'}
+          valueColor={stats.on_hold_work_orders > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
         <MiniStat
           label="Overdue"
           value={stats.overdue_work_orders}
           icon={ExclamationTriangleIcon}
-          iconBg="bg-rose-500/15"
-          iconColor="text-rose-400"
+          iconBg={stats.overdue_work_orders > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={stats.overdue_work_orders > 0 ? 'text-fd-red' : 'text-fd-green'}
+          valueColor={stats.overdue_work_orders > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
         <MiniStat
           label="Due today"
           value={stats.due_today_work_orders}
           icon={ClockIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg={stats.due_today_work_orders > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={stats.due_today_work_orders > 0 ? 'text-fd-amber' : 'text-fd-green'}
+          valueColor={stats.due_today_work_orders > 0 ? 'text-fd-amber' : 'text-fd-green'}
           subtitle={`Next due ${date(stats.next_due_date)}`}
         />
       </MiniStatStrip>
@@ -527,20 +532,20 @@ export default function CustomerPurchaseOrders() {
         <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
         {selected ? 'All customer POs' : 'Work orders'}
       </Link>
-      <div className="page-header mb-0">
-        <div className="min-w-0">
-          <h1 className="page-title break-words">{selected ? `PO ${selectedPO}` : 'Customer Purchase Orders'}</h1>
-          <p className="page-subtitle break-words">
-            {selected
-              ? `${customer(selectedCustomer)} · Production dashboard`
-              : 'Open a customer PO to track every attached work order.'}
-          </p>
-        </div>
-        <button type="button" className="btn-secondary" disabled={state.loading} onClick={() => void state.reload()}>
-          <ArrowPathIcon className={`mr-2 h-4 w-4 ${state.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-          Refresh
-        </button>
-      </div>
+      <PageHeader
+        title={selected ? `PO ${selectedPO}` : 'Customer Purchase Orders'}
+        description={
+          selected
+            ? `${customer(selectedCustomer)} · Production dashboard`
+            : 'Open a customer PO to track every attached work order.'
+        }
+        actions={
+          <button type="button" className="btn-secondary" disabled={state.loading} onClick={() => void state.reload()}>
+            <ArrowPathIcon className={`mr-2 h-4 w-4 ${state.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Refresh
+          </button>
+        }
+      />
       <p className="text-xs text-slate-400">
         {state.updated ? `Updated ${formatCentralDateTime(state.updated)} · ` : ''}Refreshes every 30 seconds. Includes
         completed and cancelled jobs.
@@ -587,11 +592,11 @@ export default function CustomerPurchaseOrders() {
         />
       )}
       {state.loading && !state.data && (
-        <div className="card space-y-4 p-6" role="status">
-          <p className="text-sm text-slate-400">
+        <div className="space-y-3" role="status">
+          <p className="text-sm text-fd-mute">
             Loading {selected ? 'purchase order dashboard' : 'customer purchase orders'}…
           </p>
-          <div className="h-24 animate-pulse bg-slate-800/50" />
+          <SkeletonTable rows={4} />
         </div>
       )}
       {dashboard && (

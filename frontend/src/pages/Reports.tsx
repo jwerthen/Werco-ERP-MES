@@ -4,6 +4,8 @@ import api from '../services/api';
 import { formatCentralDate } from '../utils/centralTime';
 import { MiniStat, MiniStatStrip, CockpitPanel } from '../components/cockpit';
 import { EmptyState, ErrorState, Tabs } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import ShipOtdReport from '../components/reports/ShipOtdReport';
 import {
   ClockIcon,
@@ -218,27 +220,38 @@ export default function Reports() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary"></div>
+      <div className="space-y-4">
+        <PageHeader title="Reports & Analytics" />
+        <SkeletonTable />
+        <span className="sr-only">Loading reports</span>
       </div>
     );
   }
 
+  const scrapRate = production?.scrap_rate_pct;
+  const openNcrs = quality?.open_ncrs;
+  const totalNcrs = quality?.total_ncrs;
+  const ncrsKnown = !errors.quality && quality != null;
+  // Color the open-NCR exception. A closed history (total above zero, none open)
+  // stays neutral so that non-zero total is not painted green.
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <h1 className="text-2xl font-bold text-white">Reports & Analytics</h1>
-        <select
-          aria-label="Report period"
-          value={period}
-          onChange={e => setPeriod(parseInt(e.target.value))}
-          className="input w-40"
-        >
-          <option value={7}>Last 7 Days</option>
-          <option value={30}>Last 30 Days</option>
-          <option value={90}>Last 90 Days</option>
-        </select>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Reports & Analytics"
+        actions={
+          <select
+            aria-label="Report period"
+            value={period}
+            onChange={e => setPeriod(parseInt(e.target.value))}
+            className="input w-40"
+          >
+            <option value={7}>Last 7 Days</option>
+            <option value={30}>Last 30 Days</option>
+            <option value={90}>Last 90 Days</option>
+          </select>
+        }
+      />
 
       {/* Tabs */}
       <Tabs
@@ -256,7 +269,7 @@ export default function Reports() {
         id={`reports-${activeTab}`}
         role="tabpanel"
         aria-labelledby={`reports-${activeTab}-tab`}
-        className="space-y-6"
+        className="space-y-4"
       >
         <p className="text-xs text-slate-400">
           The selected period applies to production, quality, utilization and costing. Daily Output uses 14 days, Vendor
@@ -282,10 +295,14 @@ export default function Reports() {
               <MiniStat
                 wrapLabel
                 icon={CheckCircleIcon}
-                iconBg="bg-fd-blue/15"
-                iconColor="text-fd-blue"
+                iconBg="bg-fd-raised"
+                iconColor="text-fd-mute"
                 label="On-Time Delivery"
-                value={errors.production ? '—' : `${production?.on_time_delivery_pct.toFixed(1) ?? '0.0'}%`}
+                value={
+                  errors.production || production == null
+                    ? '—'
+                    : `${production.on_time_delivery_pct.toFixed(1)}%`
+                }
                 subtitle={
                   errors.production
                     ? 'Unavailable'
@@ -295,8 +312,8 @@ export default function Reports() {
               <MiniStat
                 wrapLabel
                 icon={ClockIcon}
-                iconBg="bg-fd-green/15"
-                iconColor="text-fd-green"
+                iconBg="bg-fd-raised"
+                iconColor="text-fd-mute"
                 label="Hours Worked"
                 value={errors.production ? '—' : (production?.total_hours_worked ?? 0)}
                 subtitle={errors.production ? 'Unavailable' : `Last ${period} days`}
@@ -304,17 +321,38 @@ export default function Reports() {
               <MiniStat
                 wrapLabel
                 icon={ExclamationTriangleIcon}
-                iconBg="bg-fd-amber/15"
-                iconColor="text-fd-amber"
+                iconBg={
+                  errors.production || production == null
+                    ? 'bg-fd-raised'
+                    : (scrapRate ?? 0) > 0
+                      ? 'bg-fd-amber/15'
+                      : 'bg-fd-green/15'
+                }
+                iconColor={
+                  errors.production || production == null
+                    ? 'text-fd-mute'
+                    : (scrapRate ?? 0) > 0
+                      ? 'text-fd-amber'
+                      : 'text-fd-green'
+                }
                 label="Scrap Rate"
-                value={errors.production ? '—' : `${production?.scrap_rate_pct.toFixed(2) ?? '0.00'}%`}
+                value={
+                  errors.production || production == null ? '—' : `${production.scrap_rate_pct.toFixed(2)}%`
+                }
+                valueColor={
+                  errors.production || production == null
+                    ? undefined
+                    : (scrapRate ?? 0) > 0
+                      ? 'text-fd-amber'
+                      : 'text-fd-green'
+                }
                 subtitle={errors.production ? 'Unavailable' : 'see Daily Output'}
               />
               <MiniStat
                 wrapLabel
                 icon={CurrencyDollarIcon}
-                iconBg="bg-fd-cyan/15"
-                iconColor="text-fd-cyan"
+                iconBg="bg-fd-raised"
+                iconColor="text-fd-mute"
                 label="Inventory Value"
                 value={
                   errors.inventory
@@ -326,18 +364,42 @@ export default function Reports() {
               <MiniStat
                 wrapLabel
                 icon={ExclamationTriangleIcon}
-                iconBg="bg-fd-red/15"
-                iconColor="text-fd-red"
+                iconBg={
+                  !ncrsKnown
+                    ? 'bg-fd-raised'
+                    : (openNcrs ?? 0) > 0
+                      ? 'bg-fd-red/15'
+                      : (totalNcrs ?? 0) === 0
+                        ? 'bg-fd-green/15'
+                        : 'bg-fd-raised'
+                }
+                iconColor={
+                  !ncrsKnown
+                    ? 'text-fd-mute'
+                    : (openNcrs ?? 0) > 0
+                      ? 'text-fd-red'
+                      : (totalNcrs ?? 0) === 0
+                        ? 'text-fd-green'
+                        : 'text-fd-mute'
+                }
                 label="Total NCRs"
-                value={errors.quality ? '—' : (quality?.total_ncrs ?? 0)}
-                valueColor="text-fd-red"
+                value={!ncrsKnown ? '—' : quality.total_ncrs}
+                valueColor={
+                  !ncrsKnown
+                    ? undefined
+                    : (openNcrs ?? 0) > 0
+                      ? 'text-fd-red'
+                      : (totalNcrs ?? 0) === 0
+                        ? 'text-fd-green'
+                        : undefined
+                }
                 subtitle={errors.quality ? 'Unavailable' : `${quality?.open_ncrs ?? 0} open`}
               />
               <MiniStat
                 wrapLabel
                 icon={InboxArrowDownIcon}
-                iconBg="bg-fd-blue/15"
-                iconColor="text-fd-blue"
+                iconBg="bg-fd-raised"
+                iconColor="text-fd-mute"
                 label="Qty Received"
                 value={errors.quality ? '—' : (quality?.receiving_total_qty ?? 0).toLocaleString()}
                 subtitle={errors.quality ? 'Unavailable' : `${quality?.receiving_rejected_qty ?? 0} rejected`}
@@ -345,10 +407,31 @@ export default function Reports() {
               <MiniStat
                 wrapLabel
                 icon={ScaleIcon}
-                iconBg="bg-fd-cyan/15"
-                iconColor="text-fd-cyan"
+                iconBg={
+                  errors.quality || quality == null
+                    ? 'bg-fd-raised'
+                    : quality.receiving_reject_rate_pct > 0
+                      ? 'bg-fd-amber/15'
+                      : 'bg-fd-green/15'
+                }
+                iconColor={
+                  errors.quality || quality == null
+                    ? 'text-fd-mute'
+                    : quality.receiving_reject_rate_pct > 0
+                      ? 'text-fd-amber'
+                      : 'text-fd-green'
+                }
+                valueColor={
+                  errors.quality || quality == null
+                    ? undefined
+                    : quality.receiving_reject_rate_pct > 0
+                      ? 'text-fd-amber'
+                      : 'text-fd-green'
+                }
                 label="Recv Reject Rate"
-                value={errors.quality ? '—' : `${quality?.receiving_reject_rate_pct.toFixed(2) ?? '0.00'}%`}
+                value={
+                  errors.quality || quality == null ? '—' : `${quality.receiving_reject_rate_pct.toFixed(2)}%`
+                }
                 subtitle={errors.quality ? 'Unavailable' : 'receiving'}
               />
             </MiniStatStrip>
@@ -575,32 +658,32 @@ export default function Reports() {
                       <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
                         <MiniStat
                           icon={CurrencyDollarIcon}
-                          iconBg="bg-fd-blue/15"
-                          iconColor="text-fd-blue"
+                          iconBg="bg-fd-raised"
+                          iconColor="text-fd-mute"
                           label="Total Estimated"
                           value={`$${totalEst.toLocaleString()}`}
                         />
                         <MiniStat
                           icon={CurrencyDollarIcon}
-                          iconBg="bg-fd-green/15"
-                          iconColor="text-fd-green"
+                          iconBg="bg-fd-raised"
+                          iconColor="text-fd-mute"
                           label="Total Actual"
                           value={`$${totalAct.toLocaleString()}`}
                         />
                         <MiniStat
                           icon={ClockIcon}
-                          iconBg="bg-fd-cyan/15"
-                          iconColor="text-fd-cyan"
+                          iconBg="bg-fd-raised"
+                          iconColor="text-fd-mute"
                           label="Total Hours"
                           value={totalHrs.toFixed(1)}
                         />
                         <MiniStat
                           icon={ScaleIcon}
-                          iconBg={totalVar > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
-                          iconColor={totalVar > 0 ? 'text-fd-red' : 'text-fd-green'}
+                          iconBg={totalVar > 0 ? 'bg-fd-red/15' : totalVar < 0 ? 'bg-fd-raised' : 'bg-fd-green/15'}
+                          iconColor={totalVar > 0 ? 'text-fd-red' : totalVar < 0 ? 'text-fd-mute' : 'text-fd-green'}
                           label="Total Variance"
                           value={`$${totalVar.toLocaleString()}`}
-                          valueColor={totalVar > 0 ? 'text-fd-red' : 'text-fd-green'}
+                          valueColor={totalVar > 0 ? 'text-fd-red' : totalVar < 0 ? 'text-fd-mute' : 'text-fd-green'}
                         />
                       </MiniStatStrip>
                     );
@@ -646,7 +729,7 @@ export default function Reports() {
                             <td className="px-3 py-2 text-right tabular-nums">${wo.actual_total.toFixed(2)}</td>
                             <td
                               className={`px-3 py-2 text-right font-medium tabular-nums ${
-                                wo.cost_variance > 0 ? 'text-fd-red' : wo.cost_variance < 0 ? 'text-fd-green' : ''
+                                wo.cost_variance > 0 ? 'text-fd-red' : wo.cost_variance < 0 ? 'text-fd-mute' : 'text-fd-green'
                               }`}
                             >
                               {wo.cost_variance > 0 ? '+' : ''}${wo.cost_variance.toFixed(2)}
@@ -672,7 +755,7 @@ export default function Reports() {
 
         {/* Timesheets Tab */}
         {activeTab === 'timesheets' && (
-          <div className="space-y-6">
+          <div className="space-y-4">
             {errors.timesheets ? (
               <ErrorState title="Couldn't load employee time" onRetry={loadData} />
             ) : (

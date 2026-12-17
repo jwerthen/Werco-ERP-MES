@@ -111,8 +111,9 @@ beforeEach(() => {
 
 test('renders the MiniStat KPI strip after load', async () => {
   renderAnalytics();
-  // The dashboard heading confirms the overview loaded (not the spinner).
-  expect(await screen.findByText('Analytics Dashboard')).toBeInTheDocument();
+  // The heading is also on the loading skeleton, so wait for a loaded KPI.
+  expect(await screen.findByText('OEE')).toBeInTheDocument();
+  expect(screen.getByText('Analytics Dashboard')).toBeInTheDocument();
 
   // A representative spread of the KPI tiles in the strip.
   expect(screen.getByText('OEE')).toBeInTheDocument();
@@ -125,7 +126,8 @@ test('renders the MiniStat KPI strip after load', async () => {
 
 test('renders the two cockpit panels in the overview grid', async () => {
   renderAnalytics();
-  expect(await screen.findByText('Analytics Dashboard')).toBeInTheDocument();
+  expect(await screen.findByText('Production Trends')).toBeInTheDocument();
+  expect(screen.getByText('Analytics Dashboard')).toBeInTheDocument();
 
   // CockpitPanel titles render as card headings.
   expect(screen.getByText('Production Trends')).toBeInTheDocument();
@@ -136,7 +138,7 @@ test('renders the two cockpit panels in the overview grid', async () => {
 
 test('the redundant Quick Links row is gone', async () => {
   renderAnalytics();
-  await screen.findByText('Analytics Dashboard');
+  await screen.findByText('OEE');
 
   expect(screen.queryByText(/quick links/i)).toBeNull();
 });
@@ -182,8 +184,7 @@ test.each([
     [metric]: { ...kpi(value), prior_value: prior, change_pct: change, trend: apiTrend },
   } as any);
   renderAnalytics();
-  await screen.findByText('Analytics Dashboard');
-  const trend = screen.getByLabelText(`${title} ${movement} from prior period`);
+  const trend = await screen.findByLabelText(`${title} ${movement} from prior period`);
   expect(within(trend).getByText(/vs prior/)).toHaveClass(color);
   expect(trend.querySelector('svg')).toHaveClass(color);
 });

@@ -233,19 +233,19 @@ export function RoutingImportWizard({ onComplete, onClose }: Props) {
 
   const renderChips = (result: RoutingImportResponse) => (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-      <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-3">
+      <div className="bg-fd-raised border border-fd-line rounded-lg p-3">
         <div className="text-xs text-slate-400">Parts detected</div>
         <div className="text-lg font-semibold text-white">{result.parts_detected}</div>
       </div>
-      <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-3">
+      <div className="bg-fd-raised border border-fd-line rounded-lg p-3">
         <div className="text-xs text-slate-400">{result.dry_run ? 'Routings to create' : 'Routings created'}</div>
         <div className="text-lg font-semibold text-emerald-300">{result.routings_created}</div>
       </div>
-      <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-3">
+      <div className="bg-fd-raised border border-fd-line rounded-lg p-3">
         <div className="text-xs text-slate-400">Total operations</div>
         <div className="text-lg font-semibold text-white">{result.total_operations}</div>
       </div>
-      <div className="bg-slate-800/50 border border-slate-700 rounded-lg p-3">
+      <div className="bg-fd-raised border border-fd-line rounded-lg p-3">
         <div className="text-xs text-slate-400">Skipped rows</div>
         <div className={`text-lg font-semibold ${result.skipped_count > 0 ? 'text-amber-300' : 'text-slate-300'}`}>
           {result.skipped_count}
@@ -263,7 +263,7 @@ export function RoutingImportWizard({ onComplete, onClose }: Props) {
       className={`w-full bg-[#0f1420] text-sm text-slate-100 rounded px-2 py-1.5 border focus:outline-none focus:ring-1 ${
         opts?.flag
           ? 'border-accent-500/70 ring-accent-500/40 focus:ring-accent-500'
-          : 'border-slate-600 focus:ring-werco-navy-500'
+          : 'border-fd-line focus:border-fd-blue focus:ring-fd-blue'
       }`}
     >
       <option value="">{opts?.placeholder ?? 'Select work center'}</option>
@@ -403,16 +403,16 @@ export function RoutingImportWizard({ onComplete, onClose }: Props) {
     <Modal open onClose={onClose} size={step === 'upload' ? 'lg' : '4xl'} padded={false} scroll={false}>
       <div className="flex flex-col max-h-[90vh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-fd-line">
           <div>
-            <h3 className="text-lg font-semibold text-white">{heading}</h3>
+            <h3 className="text-lg font-semibold text-fd-ink">{heading}</h3>
             {step === 'preview' && (
               <p className="text-sm text-slate-400">
                 Dry run — assign a work center to every operation, then commit.
               </p>
             )}
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-200" aria-label="Close">
+          <button onClick={onClose} className="text-fd-mute hover:text-fd-ink" aria-label="Close">
             <XMarkIcon className="h-5 w-5" />
           </button>
         </div>
@@ -515,7 +515,7 @@ export function RoutingImportWizard({ onComplete, onClose }: Props) {
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-3 px-6 py-4 border-t border-slate-700 bg-slate-800/60">
+        <div className="flex justify-end gap-3 px-6 py-4 border-t border-fd-line bg-fd-raised">
           {step === 'upload' && (
             <>
               <button type="button" onClick={onClose} className="btn-secondary">
@@ -595,8 +595,8 @@ function RoutingAssignmentCard({ routing, assignments, onAssignRow, onApply, ren
   const routingUnassigned = routing.operations.filter((op) => assignments[op.row] == null).length;
 
   return (
-    <div className="border border-slate-700 rounded-lg overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/70 px-3 py-2 border-b border-slate-700">
+    <div className="border border-fd-line rounded-lg overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-fd-raised px-3 py-2 border-b border-fd-line">
         <div className="flex items-center gap-2 text-sm">
           <span className="font-medium text-white">{routing.part_number}</span>
           <span className="text-slate-400">Rev {routing.routing_revision}</span>

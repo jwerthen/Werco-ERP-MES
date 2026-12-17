@@ -648,7 +648,7 @@ function ImprovementWorkspace({ readOnly }: { readOnly: boolean }) {
   const total = data ? Object.values(data.status_counts).reduce((sum, count) => sum + count, 0) : 0;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <PageHeader
         title="Continuous Improvement"
         description="Turn shop-floor observations into lasting improvements. Capture the idea, review the change, and record the result."
@@ -687,47 +687,53 @@ function ImprovementWorkspace({ readOnly }: { readOnly: boolean }) {
               label: 'New suggestions',
               subtitle: 'Ready for the first review',
               icon: LightBulbIcon,
-              bg: 'bg-blue-500/15',
-              color: 'text-blue-300',
             },
             {
               key: 'under_review',
               label: 'Under review',
               subtitle: 'Assessing the idea and impact',
               icon: ClockIcon,
-              bg: 'bg-amber-500/15',
-              color: 'text-amber-300',
             },
             {
               key: 'in_progress',
               label: 'In progress',
               subtitle: 'Changes being put into practice',
               icon: WrenchScrewdriverIcon,
-              bg: 'bg-violet-500/15',
-              color: 'text-violet-300',
             },
             {
               key: 'implemented',
               label: 'Implemented',
               subtitle: 'Completed improvements',
               icon: CheckCircleIcon,
-              bg: 'bg-emerald-500/15',
-              color: 'text-emerald-300',
             },
           ] as const
-        ).map(tile => (
+        ).map(tile => {
+          const known = Boolean(data) && !error;
+          const count = known ? (data?.status_counts[tile.key] ?? 0) : null;
+          const alarm = tile.key === 'new' || tile.key === 'under_review';
+          const tone =
+            count == null
+              ? { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute', valueColor: undefined }
+              : !alarm
+                ? { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute', valueColor: undefined }
+                : count > 0
+                  ? { iconBg: 'bg-fd-amber/15', iconColor: 'text-fd-amber', valueColor: 'text-fd-amber' }
+                  : { iconBg: 'bg-fd-green/15', iconColor: 'text-fd-green', valueColor: 'text-fd-green' };
+          return (
           <MiniStat
             key={tile.key}
             icon={tile.icon}
-            iconBg={tile.bg}
-            iconColor={tile.color}
+            iconBg={tone.iconBg}
+            iconColor={tone.iconColor}
             label={tile.label}
-            value={data?.status_counts[tile.key] ?? '—'}
+            value={count == null ? '—' : count}
+            valueColor={tone.valueColor}
             subtitle={tile.subtitle}
             active={status === tile.key}
             onClick={() => setFilter(setStatus, status === tile.key ? '' : tile.key)}
           />
-        ))}
+          );
+        })}
       </MiniStatStrip>
 
       {metadata && !canManage && (
@@ -862,9 +868,10 @@ function ImprovementWorkspace({ readOnly }: { readOnly: boolean }) {
             </button>
           </div>
         ) : loading ? (
-          <p role="status" className="p-10 text-center text-slate-400">
-            Loading suggestions…
-          </p>
+          <div role="status" className="p-4" aria-label="Loading suggestions">
+            <p className="sr-only">Loading suggestions…</p>
+            <div className="h-24 animate-pulse rounded-sm bg-fd-sunken" />
+          </div>
         ) : !data?.items.length ? (
           <div className="space-y-2 px-6 py-12 text-center">
             <LightBulbIcon aria-hidden="true" className="mx-auto h-8 w-8 text-slate-500" />

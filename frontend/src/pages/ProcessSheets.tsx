@@ -29,6 +29,8 @@ import {
   StatusBadge,
   useToast,
 } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import ProcessSheetStepModal from '../components/processSheets/ProcessSheetStepModal';
 import StepTypeBadge from '../components/processSheets/StepTypeBadge';
 import { processSheetSchema, ProcessSheetFormData } from '../validation/schemas';
@@ -560,7 +562,7 @@ export default function ProcessSheetsPage() {
 
   if (selectedId) {
     return (
-      <div className="space-y-5">
+      <div className="space-y-4">
         <div className="flex items-center justify-between">
           <Button variant="ghost" size="sm" onClick={() => openSheet(null)} className="flex items-center gap-1.5">
             <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
@@ -569,8 +571,9 @@ export default function ProcessSheetsPage() {
         </div>
 
         {detailLoading ? (
-          <div className="flex items-center justify-center h-64">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-werco-primary" />
+          <div role="status" aria-label="Loading process sheet">
+            <span className="sr-only">Loading process sheet</span>
+            <SkeletonTable />
           </div>
         ) : detailError || !selected ? (
           <ErrorState
@@ -808,16 +811,12 @@ export default function ProcessSheetsPage() {
   }
 
   return (
-    <div className="space-y-5 sm:space-y-6">
-      <div className="page-header mb-0">
-        <div className="min-w-0">
-          <h1 className="page-title">Process Sheets</h1>
-          <p className="page-subtitle">
-            Typed, revision-controlled operation steps — attach released sheets to routing operations
-          </p>
-        </div>
-        {canAuthor && (
-          <div className="page-actions w-full sm:w-auto">
+    <div className="space-y-4">
+      <PageHeader
+        title="Process Sheets"
+        description="Typed, revision-controlled operation steps — attach released sheets to routing operations"
+        actions={
+          canAuthor ? (
             <Button
               onClick={() => setSheetModal({ open: true, sheet: null })}
               className="w-full sm:w-auto flex items-center justify-center"
@@ -825,9 +824,9 @@ export default function ProcessSheetsPage() {
               <PlusIcon className="h-5 w-5 mr-2 flex-shrink-0" aria-hidden="true" />
               New Process Sheet
             </Button>
-          </div>
-        )}
-      </div>
+          ) : undefined
+        }
+      />
 
       <div className="card rounded-sm border-fd-line p-2.5 sm:p-3">
         <div className="grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-[minmax(18rem,1fr)_11rem] gap-2 sm:gap-3">

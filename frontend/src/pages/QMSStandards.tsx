@@ -12,6 +12,8 @@ import api from '../services/api';
 // The shared dialog primitive, aliased because this page still carries its own
 // older local `Modal` helper (below) for its form dialogs.
 import { Button, ComboBox, ConfirmDialog, Modal as UiModal, statusColor, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import type { ComboBoxOption } from '../components/ui';
 import { FormField } from '../components/ui/FormField';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
@@ -485,42 +487,37 @@ export default function QMSStandards() {
 
   if (loading && !standards.length) {
     return (
-      <div className="p-6">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 bg-fd-raised rounded-sm w-1/3"></div>
-          <div className="h-32 bg-fd-raised rounded-sm"></div>
-          <div className="h-64 bg-fd-raised rounded-sm"></div>
-        </div>
+      <div className="space-y-4">
+        <PageHeader title="QMS Standards & Audit Readiness" />
+        <SkeletonTable />
+        <span className="sr-only">Loading QMS standards</span>
       </div>
     );
   }
 
   return (
-    <div className="p-6 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          {view === 'detail' && selectedStandard ? (
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => { setView('overview'); setSelectedStandard(null); fetchData(); }}
-                className="text-sm text-fd-blue hover:text-fd-cyan"
-              >
-                &larr; Back to Standards
-              </button>
-              <h1 className="text-2xl font-bold text-white">
-                {selectedStandard.name} {selectedStandard.version && `(${selectedStandard.version})`}
-              </h1>
-            </div>
-          ) : (
-            <>
-              <h1 className="text-2xl font-bold text-white">QMS Standards & Audit Readiness</h1>
-              <p className="text-sm text-slate-400 mt-1">
-                Manage AS9100D, ISO 9001 and other QMS standards. Map clauses to system evidence for seamless audit preparation.
-              </p>
-            </>
-          )}
-        </div>
+    <div className="space-y-4">
+      {view === 'detail' && selectedStandard && (
+        <button
+          onClick={() => { setView('overview'); setSelectedStandard(null); fetchData(); }}
+          className="text-sm text-fd-blue hover:text-fd-cyan"
+        >
+          &larr; Back to Standards
+        </button>
+      )}
+      <PageHeader
+        title={
+          view === 'detail' && selectedStandard
+            ? `${selectedStandard.name}${selectedStandard.version ? ` (${selectedStandard.version})` : ''}`
+            : 'QMS Standards & Audit Readiness'
+        }
+        description={
+          view === 'overview'
+            ? 'Manage AS9100D, ISO 9001 and other QMS standards. Map clauses to system evidence for seamless audit preparation.'
+            : undefined
+        }
+        actions={
+        <>
         {view === 'overview' && (
           <Button size="sm" onClick={() => setShowAddStandard(true)}>
             + Add Standard
@@ -555,7 +552,9 @@ export default function QMSStandards() {
             </Button>
           </div>
         )}
-      </div>
+        </>
+        }
+      />
 
       {uploading && uploadProgress && (
         <div className="alert alert-info mb-4">
@@ -576,61 +575,60 @@ export default function QMSStandards() {
         <>
           {/* Audit Readiness Dashboard — merged KPI strip + compact compliance figure */}
           {auditSummary && (
-            <div className="mb-6">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-2">Audit Readiness</h2>
+            <div>
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-fd-mute mb-2">Audit Readiness</h2>
               <MiniStatStrip className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2">
                 <MiniStat
                   icon={RectangleStackIcon}
-                  iconBg="bg-fd-blue/15"
-                  iconColor="text-fd-blue"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Standards"
                   value={auditSummary.total_standards}
                 />
                 <MiniStat
                   icon={ListBulletIcon}
-                  iconBg="bg-fd-blue/15"
-                  iconColor="text-fd-blue"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Total Clauses"
                   value={auditSummary.total_clauses}
                 />
                 <MiniStat
                   icon={CheckCircleIcon}
-                  iconBg="bg-fd-green/15"
-                  iconColor="text-fd-green"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Compliant"
                   value={auditSummary.compliant}
-                  valueColor="text-fd-green"
                 />
                 <MiniStat
                   icon={ExclamationTriangleIcon}
-                  iconBg="bg-fd-amber/15"
-                  iconColor="text-fd-amber"
+                  iconBg={auditSummary.partial > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+                  iconColor={auditSummary.partial > 0 ? 'text-fd-amber' : 'text-fd-green'}
                   label="Partial"
                   value={auditSummary.partial}
-                  valueColor="text-fd-amber"
+                  valueColor={auditSummary.partial > 0 ? 'text-fd-amber' : 'text-fd-green'}
                 />
                 <MiniStat
                   icon={XCircleIcon}
-                  iconBg="bg-fd-red/15"
-                  iconColor="text-fd-red"
+                  iconBg={auditSummary.non_compliant > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+                  iconColor={auditSummary.non_compliant > 0 ? 'text-fd-red' : 'text-fd-green'}
                   label="Non-Compliant"
                   value={auditSummary.non_compliant}
-                  valueColor="text-fd-red"
+                  valueColor={auditSummary.non_compliant > 0 ? 'text-fd-red' : 'text-fd-green'}
                 />
                 <MiniStat
                   icon={QuestionMarkCircleIcon}
-                  iconBg="bg-fd-blue/15"
-                  iconColor="text-fd-mute"
+                  iconBg={auditSummary.not_assessed > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+                  iconColor={auditSummary.not_assessed > 0 ? 'text-fd-amber' : 'text-fd-green'}
                   label="Not Assessed"
                   value={auditSummary.not_assessed}
+                  valueColor={auditSummary.not_assessed > 0 ? 'text-fd-amber' : 'text-fd-green'}
                 />
                 <MiniStat
                   icon={CheckCircleIcon}
-                  iconBg="bg-fd-green/15"
-                  iconColor="text-fd-green"
+                  iconBg="bg-fd-raised"
+                  iconColor="text-fd-mute"
                   label="Overall Compliance"
                   value={`${auditSummary.compliance_percentage}%`}
-                  valueColor="text-fd-green"
                   subtitle={`Evidence ${auditSummary.verified_evidence}/${auditSummary.total_evidence_links} verified`}
                 />
               </MiniStatStrip>

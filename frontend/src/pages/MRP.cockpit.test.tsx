@@ -111,9 +111,9 @@ describe('MRP cockpit: MiniStat strip + shared ActionRow de-dup', () => {
   it('renders the MiniStat KPI strip from the loaded run/shortage data', async () => {
     renderMRP();
 
-    // Wait for the initial load to settle (heading is always present, but the
-    // KPI values come from the resolved data).
-    expect(await screen.findByRole('heading', { name: /Material Requirements Planning/i })).toBeInTheDocument();
+    // The heading is also on the loading skeleton, so wait for a loaded KPI.
+    expect(await screen.findByText('Total Shortages')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Material Requirements Planning/i })).toBeInTheDocument();
 
     // KPI tiles render their labels.
     expect(screen.getByText('Total Shortages')).toBeInTheDocument();

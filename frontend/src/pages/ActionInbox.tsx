@@ -3,7 +3,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowPathIcon,
-  BellAlertIcon,
   CheckCircleIcon,
   ChevronRightIcon,
   ExclamationTriangleIcon,
@@ -26,6 +25,7 @@ import {
 import { useOptimisticMutation } from '../hooks/useOptimisticMutation';
 import { useInFlightIds } from '../hooks/useInFlightIds';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { AISuggestionCard, ConfidenceBadge, FeedbackButtons, WhyThisSuggestion } from '../components/ai';
 import { AIRecommendation, recommendationAcceptMode } from '../types/aiLearning';
 import type { SetupHealthResponse } from '../types/setup';
@@ -801,11 +801,10 @@ export default function ActionInbox() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Action Inbox"
         description="Operational issues, shared next actions, AI recommendations and setup gaps."
-        icon={<BellAlertIcon className="h-8 w-8 text-cyan-300" />}
         actions={
           <button onClick={loadInbox} className="btn-secondary" disabled={loading}>
             <ArrowPathIcon aria-hidden="true" className={`h-5 w-5 mr-2 ${loading ? 'animate-spin' : ''}`} />
@@ -842,8 +841,8 @@ export default function ActionInbox() {
       <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <MiniStat
           icon={InboxIcon}
-          iconBg="bg-fd-cyan/15"
-          iconColor="text-fd-cyan"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Recommendation & setup actions"
           value={hasLoaded ? openCount : 'Loading…'}
           subtitle={error || !aiAvailable ? 'Partial · unavailable sources' : 'Includes featured recommendations'}
@@ -851,27 +850,50 @@ export default function ActionInbox() {
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg={highCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
-          iconColor={highCount > 0 ? 'text-fd-red' : 'text-fd-green'}
+          iconBg={
+            !hasLoaded || error || (!aiAvailable && highCount === 0)
+              ? 'bg-fd-raised'
+              : highCount > 0
+                ? 'bg-fd-red/15'
+                : 'bg-fd-green/15'
+          }
+          iconColor={
+            !hasLoaded || error || (!aiAvailable && highCount === 0)
+              ? 'text-fd-mute'
+              : highCount > 0
+                ? 'text-fd-red'
+                : 'text-fd-green'
+          }
           label="High Priority"
-          value={hasLoaded ? highCount : 'Loading…'}
+          value={
+            !hasLoaded
+              ? 'Loading…'
+              : error || (!aiAvailable && highCount === 0)
+                ? '—'
+                : highCount
+          }
           onClick={() => setFilter('high')}
-          valueColor={highCount > 0 ? 'text-fd-red' : undefined}
+          valueColor={
+            !hasLoaded || error || (!aiAvailable && highCount === 0)
+              ? undefined
+              : highCount > 0
+                ? 'text-fd-red'
+                : 'text-fd-green'
+          }
         />
         <MiniStat
           icon={SparklesIcon}
-          iconBg="bg-fd-cyan/15"
-          iconColor="text-fd-cyan"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="AI Suggestions"
           value={aiAvailable && hasLoaded ? aiCount : hasLoaded ? 'Unavailable' : 'Loading…'}
           subtitle="Up to 25 pending recommendations"
           onClick={() => setFilter('ai')}
-          valueColor="text-fd-cyan"
         />
         <div className="card card-compact !p-2.5 flex flex-col gap-1 min-w-0 h-full">
           <div className="flex items-center gap-1.5">
-            <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-sm bg-fd-cyan/15">
-              <CheckCircleIcon className="h-3.5 w-3.5 text-fd-cyan" />
+            <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-sm bg-fd-raised">
+              <CheckCircleIcon className="h-3.5 w-3.5 text-fd-mute" />
             </span>
             <p className="stat-label !text-[10px] uppercase tracking-wide truncate">Setup Progress</p>
           </div>
@@ -958,11 +980,11 @@ export default function ActionInbox() {
         )}
       </div>
 
-      <div className="rounded-lg border border-slate-700 bg-fd-panel overflow-hidden">
+      <div className="rounded-lg border border-fd-line bg-fd-panel overflow-hidden">
         {loading ? (
-          <div className="flex items-center justify-center gap-3 py-16 text-slate-300">
-            <ArrowPathIcon className="h-6 w-6 animate-spin" />
-            Loading action inbox...
+          <div role="status" className="p-4">
+            <span className="sr-only">Loading action inbox</span>
+            <SkeletonTable rows={5} columns={3} />
           </div>
         ) : filteredItems.length ? (
           <div className="divide-y divide-slate-800">

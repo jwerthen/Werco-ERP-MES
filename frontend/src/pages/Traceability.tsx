@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { ErrorState } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { CertificateDownload } from '../components/receiving/ReceiptCertificateField';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -177,17 +178,11 @@ export default function Traceability() {
           : `/purchasing?search=${encodeURIComponent(number)}`;
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold text-white">Lot / Serial Traceability</h1>
-        <p className="flex items-center gap-1.5 text-xs text-fd-blue">
-          <CheckCircleIcon className="h-4 w-4 flex-shrink-0" />
-          <span>
-            <strong className="font-semibold">AS9100D:</strong> lot/serial/cert tracking across the full production
-            lifecycle — receiving through shipment.
-          </span>
-        </p>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Lot / Serial Traceability"
+        description="AS9100D lot, serial, and cert tracking across the full production lifecycle — receiving through shipment."
+      />
 
       {/* Search */}
       <div className="bg-fd-panel border border-fd-line rounded-sm p-3" data-tour="qa-traceability">

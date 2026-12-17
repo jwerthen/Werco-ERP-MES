@@ -3,6 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { EntitySearchResponse, SEARCH_TYPES, SEARCH_TYPE_PATHS } from '../types/search';
 import { Button, ErrorState, EmptyState } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SkeletonTable } from '../components/ui/Skeleton';
 import { FormField } from '../components/ui/FormField';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -60,8 +62,8 @@ export default function SearchResults() {
     setParams(next);
   };
   return (
-    <div className="space-y-5">
-      <h1 className="text-2xl font-semibold">Search results</h1>
+    <div className="space-y-4">
+      <PageHeader title="Search results" description="Find a record by identifier, name, or related text." />
       <form
         className="flex flex-wrap items-end gap-3"
         onSubmit={event => {
@@ -95,7 +97,12 @@ export default function SearchResults() {
         </FormField>
         <Button type="submit">Search</Button>
       </form>
-      {loading && <p role="status">Searching records…</p>}
+      {loading && (
+        <div role="status">
+          <p>Searching records…</p>
+          <SkeletonTable rows={4} />
+        </div>
+      )}
       {error && (
         <ErrorState
           title="Search unavailable"

@@ -160,8 +160,8 @@ describe('JobCosting cockpit', () => {
     mockedApi.get.mockImplementation(async (url: string) => ({ data: url === '/job-costs/summary' ? { ...summary, total_jobs: 0 } : [] }));
     renderPage();
     expect(await screen.findByRole('button', { name: 'Create from work order' })).toHaveClass('btn-primary');
-    expect(screen.getByRole('button', { name: 'New Job Cost' })).toHaveClass('du-btn-outline');
-    expect(screen.getByRole('button', { name: 'New Job Cost' })).not.toHaveClass('du-btn-primary');
+    expect(screen.getByRole('button', { name: 'New Job Cost' })).toHaveClass('btn-secondary');
+    expect(screen.getByRole('button', { name: 'New Job Cost' })).not.toHaveClass('btn-primary');
   });
 
   it('keeps the header action primary when a search hides existing job costs', async () => {
@@ -169,7 +169,7 @@ describe('JobCosting cockpit', () => {
     await screen.findByText('WO-1001');
     fireEvent.change(screen.getByRole('textbox', { name: 'Search job costs by WO number, part, or customer' }), { target: { value: 'no-match' } });
     expect(screen.getByText('No job costs found')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'New Job Cost' })).toHaveClass('du-btn-primary');
+    expect(screen.getByRole('button', { name: 'New Job Cost' })).toHaveClass('btn-primary');
   });
 });
 

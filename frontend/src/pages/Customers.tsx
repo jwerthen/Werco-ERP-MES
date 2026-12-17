@@ -24,6 +24,8 @@ import {
   Button,
   statusColor,
 } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Skeleton } from '../components/ui/Skeleton';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import CustomerExportControlPanel from '../components/customers/CustomerExportControlPanel';
@@ -435,20 +437,22 @@ export default function Customers() {
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-white">Customers</h1>
-        <Button
-          onClick={() => {
-            resetForm();
-            setShowModal(true);
-          }}
-          className="flex items-center"
-        >
-          <PlusIcon className="h-5 w-5 mr-2" />
-          Add Customer
-        </Button>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Customers"
+        actions={
+          <Button
+            onClick={() => {
+              resetForm();
+              setShowModal(true);
+            }}
+            className="flex items-center"
+          >
+            <PlusIcon className="h-5 w-5 mr-2" />
+            Add Customer
+          </Button>
+        }
+      />
 
       {/* Customers Table */}
       <DataTable
@@ -774,27 +778,30 @@ export default function Customers() {
             {/* Content */}
             <div className="p-6 overflow-y-auto flex-1 min-h-0">
               {loadingStats ? (
-                <div className="flex items-center justify-center h-32">
-                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-werco-primary"></div>
+                <div className="grid grid-cols-3 gap-2" role="status" aria-label="Loading customer">
+                  <span className="sr-only">Loading customer</span>
+                  <Skeleton className="h-16" />
+                  <Skeleton className="h-16" />
+                  <Skeleton className="h-16" />
                 </div>
               ) : customerStats ? (
-                <div className="space-y-6">
-                  {/* Stats Cards */}
-                  <div className="grid grid-cols-3 gap-4">
-                    <div className="bg-blue-500/10 rounded-lg p-4">
-                      <div className="text-3xl font-bold text-blue-600">{customerStats.part_count}</div>
-                      <div className="text-sm text-blue-300">Parts</div>
+                <div className="space-y-4">
+                  {/* Totals stay neutral. These are catalog counts, not exceptions. */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-sm border border-fd-line bg-fd-panel p-3">
+                      <div className="text-2xl font-bold tabular-nums text-fd-ink">{customerStats.part_count}</div>
+                      <div className="text-xs uppercase tracking-wide text-fd-mute">Parts</div>
                     </div>
-                    <div className="bg-green-500/10 rounded-lg p-4">
-                      <div className="text-3xl font-bold text-green-600">{customerStats.work_order_counts.total}</div>
-                      <div className="text-sm text-green-300">Total Work Orders</div>
+                    <div className="rounded-sm border border-fd-line bg-fd-panel p-3">
+                      <div className="text-2xl font-bold tabular-nums text-fd-ink">{customerStats.work_order_counts.total}</div>
+                      <div className="text-xs uppercase tracking-wide text-fd-mute">Total Work Orders</div>
                     </div>
-                    <div className="bg-yellow-500/10 rounded-lg p-4">
-                      <div className="text-3xl font-bold text-yellow-600">
+                    <div className="rounded-sm border border-fd-line bg-fd-panel p-3">
+                      <div className="text-2xl font-bold tabular-nums text-fd-ink">
                         {(customerStats.work_order_counts.by_status['in_progress'] || 0) +
                           (customerStats.work_order_counts.by_status['released'] || 0)}
                       </div>
-                      <div className="text-sm text-yellow-300">Active WOs</div>
+                      <div className="text-xs uppercase tracking-wide text-fd-mute">Active WOs</div>
                     </div>
                   </div>
 
