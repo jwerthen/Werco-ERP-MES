@@ -1,4 +1,5 @@
 import { Button } from '../components/ui/Button';
+import { PageHeader } from '../components/ui/PageHeader';
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
@@ -183,11 +184,11 @@ export default function ImportCenter() {
     }
   };
   return (
-    <div className="space-y-5">
-      <h1 className="text-2xl font-semibold">Import Center</h1>
-      <p className="text-fd-mute">
-        Review spreadsheet data, import approved rows, and return to saved receipts to resolve the rest.
-      </p>
+    <div className="space-y-4">
+      <PageHeader
+        title="Import Center"
+        description="Review spreadsheet data, import approved rows, and return to saved receipts to resolve the rest."
+      />
       <nav aria-label="Import record types" className="flex flex-wrap gap-2">
         {Object.entries(importTypes).map(([id, config]) => (
           <Button

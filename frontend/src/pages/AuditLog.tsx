@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../services/api';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import { DataTable, DataTableColumn } from '../components/ui';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { formatCentralDateTime } from '../utils/centralTime';
@@ -250,23 +251,15 @@ export default function AuditLog() {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
-        <div className="flex items-center">
-          <ShieldCheckIcon className="h-8 w-8 text-werco-primary mr-3" />
-          <div>
-            <h1 className="text-2xl font-bold text-white">Audit Log</h1>
-            <p className="text-sm text-slate-400">CMMC Level 2 Compliance Tracking</p>
-          </div>
-        </div>
-      </div>
+      <PageHeader title="Audit Log" description="CMMC Level 2 Compliance Tracking" />
 
       {/* Summary Cards */}
       {summary && (
         <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <MiniStat
             icon={ShieldCheckIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Total Events (30 days)"
             value={summary.total_events}
           />
@@ -280,15 +273,15 @@ export default function AuditLog() {
           />
           <MiniStat
             icon={RectangleStackIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Resource Types"
             value={Object.keys(summary.by_resource).length}
           />
           <MiniStat
             icon={UsersIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
+            iconBg="bg-fd-raised"
+            iconColor="text-fd-mute"
             label="Active Users"
             value={summary.top_users.length}
           />

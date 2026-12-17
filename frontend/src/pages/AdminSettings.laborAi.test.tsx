@@ -67,7 +67,7 @@ it('lists the Labor AI tab and opens it from the deep link', async () => {
   mockedApi.getLaborAiSettings.mockResolvedValue(settings);
   renderAt('/admin/settings?tab=laborai');
   expect(await screen.findByTestId('labor-ai-settings')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /Labor AI/ })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('tab', { name: /Labor AI/ })).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByText('labor_ai_sweep_job')).toBeInTheDocument();
 });
 

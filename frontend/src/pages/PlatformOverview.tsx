@@ -5,6 +5,7 @@ import api from '../services/api';
 import { useCompany } from '../context/CompanyContext';
 import { MiniStat, MiniStatStrip, CockpitPanel } from '../components/cockpit';
 import { EmptyState, ErrorState, useToast } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 
 interface CompanyOverview {
   id: number;
@@ -61,20 +62,18 @@ export default function PlatformOverview() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <span className="loading loading-spinner loading-lg"></span>
+      <div className="space-y-4">
+        <PageHeader title="Platform Overview" description="Monitor all companies across the platform" />
+        <div className="flex items-center justify-center h-64">
+          <div className="spinner h-8 w-8" role="status" aria-label="Loading platform overview" />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="p-4 max-w-7xl mx-auto space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-bold text-base-content truncate">Platform Overview</h1>
-          <p className="text-xs text-fd-mute mt-0.5">Monitor all companies across the platform</p>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <PageHeader title="Platform Overview" description="Monitor all companies across the platform" />
 
       {loadError ? (
         <ErrorState
@@ -87,27 +86,24 @@ export default function PlatformOverview() {
       <MiniStatStrip className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <MiniStat
           icon={BuildingOffice2Icon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Total Companies"
           value={overview?.total_companies || 0}
-          valueColor="text-fd-blue"
         />
         <MiniStat
           icon={UsersIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Total Active Users"
           value={overview?.total_active_users || 0}
-          valueColor="text-fd-green"
         />
         <MiniStat
           icon={ClipboardDocumentListIcon}
-          iconBg="bg-fd-cyan/15"
-          iconColor="text-fd-cyan"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Active Work Orders"
           value={overview?.total_active_work_orders || 0}
-          valueColor="text-fd-cyan"
         />
       </MiniStatStrip>
 
@@ -136,7 +132,7 @@ export default function PlatformOverview() {
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <p className="font-semibold text-sm text-base-content truncate">{company.name}</p>
+                <p className="font-semibold text-sm text-fd-ink truncate">{company.name}</p>
                 <p className="text-[11px] text-fd-faint truncate">{company.slug}</p>
               </div>
               <span className="text-xs text-fd-mute tabular-nums whitespace-nowrap flex-shrink-0">
