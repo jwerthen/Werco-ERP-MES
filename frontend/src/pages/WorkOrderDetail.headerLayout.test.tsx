@@ -19,7 +19,7 @@
  */
 
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrderDetail from './WorkOrderDetail';
@@ -125,10 +125,76 @@ describe('WorkOrderDetail header layout', () => {
   it('wraps the action row instead of squeezing the buttons', async () => {
     await renderDetail();
     const row = screen.getByRole('button', { name: 'Print Traveler' }).parentElement as HTMLElement;
-    expect(row).toHaveClass('flex', 'flex-wrap', 'whitespace-nowrap');
-    // The status pill and every header action share that row.
+    expect(row).toHaveClass('flex', 'flex-wrap', 'whitespace-nowrap', 'gap-2');
+    // Every header action shares that cluster. Secondary actions are the compact size.
     for (const name of ['Hold Work Order', 'Complete', 'Duplicate', 'Save as template', 'Delete']) {
       expect(screen.getByRole('button', { name }).parentElement).toBe(row);
     }
+    expect(screen.getByRole('button', { name: 'Hold Work Order' })).toHaveClass('btn-sm');
+    expect(screen.getByRole('button', { name: 'Print Traveler' })).toHaveClass('btn-sm');
+    expect(screen.getByRole('button', { name: 'Complete' })).not.toHaveClass('btn-sm');
+  });
+
+  it('shows the detail skeleton instead of a full-page spinner', () => {
+    mockedApi.getWorkOrder.mockReturnValue(new Promise(() => undefined));
+    mockedApi.getUsers.mockReturnValue(new Promise(() => undefined));
+    render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={['/work-orders/42']}>
+          <Routes>
+            <Route path="/work-orders/:id" element={<WorkOrderDetail />} />
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
+    );
+    expect(screen.getByTestId('skeleton-detail')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading work order');
+    expect(screen.getByRole('status')).toHaveClass('sr-only');
+    expect(document.querySelector('.border-werco-primary')).toBeNull();
+  });
+
+  it('prints the work order number in foundry mono ink and keeps a normal job neutral', async () => {
+    await renderDetail();
+    const heading = screen.getByRole('heading', { name: 'WO-0042' });
+    expect(heading).toHaveClass('font-mono', 'tabular-nums', 'text-fd-ink');
+    const badge = heading.parentElement?.querySelector('span');
+    expect(badge).toHaveTextContent('in progress');
+    expect(badge).toHaveClass('bg-fd-sunken', 'text-fd-body', 'border-fd-line');
+    expect(badge?.className ?? '').not.toMatch(/blue|fd-red|fd-amber/);
+  });
+
+  it('colors an overdue job red', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({ ...makeWorkOrder(), due_date: '2020-01-01' });
+    await renderDetail();
+    const badge = screen.getByRole('heading', { name: 'WO-0042' }).parentElement?.querySelector('span');
+    expect(badge).toHaveClass('text-fd-red', 'bg-fd-red/15');
+  });
+
+  it('colors a hold amber', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({ ...makeWorkOrder(), status: 'on_hold', due_date: '2099-01-01' });
+    await renderDetail();
+    const badge = screen.getByRole('heading', { name: 'WO-0042' }).parentElement?.querySelector('span');
+    expect(badge).toHaveTextContent('on hold');
+    expect(badge).toHaveClass('text-fd-amber', 'bg-fd-amber/15');
+  });
+
+  it('colors an open blocker amber on an otherwise normal job', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({ ...makeWorkOrder(), due_date: '2099-01-01' });
+    mockedApi.getWorkOrderBlockers.mockResolvedValue([
+      {
+        id: 9,
+        status: 'open',
+        title: 'Material missing',
+        severity: 'high',
+        category: 'material_missing',
+      } as never,
+    ]);
+    await renderDetail();
+    await waitFor(() => {
+      const badge = screen.getByRole('heading', { name: 'WO-0042' }).parentElement?.querySelector('span');
+      expect(badge).toHaveClass('text-fd-amber', 'bg-fd-amber/15');
+    });
+    const badge = screen.getByRole('heading', { name: 'WO-0042' }).parentElement?.querySelector('span');
+    expect(badge).toHaveTextContent('in progress');
   });
 });

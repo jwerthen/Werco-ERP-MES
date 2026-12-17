@@ -1175,7 +1175,7 @@ export default function WorkOrderNew() {
                 {showPartDropdown && (
                   <div
                     id="work-order-part-results"
-                    className="absolute z-20 w-full mt-1 bg-fd-panel border border-slate-700 rounded-xl shadow-xl max-h-96 overflow-y-auto"
+                    className="absolute z-20 mt-1 max-h-96 w-full overflow-y-auto rounded-lg border border-fd-line bg-fd-panel shadow-md"
                     role="listbox"
                   >
                     {workOrderPartOptions.length > 0 ? (
@@ -1184,8 +1184,8 @@ export default function WorkOrderNew() {
                           <button
                             key={part.id}
                             type="button"
-                            className={`w-full text-left px-4 py-3 border-b border-slate-700/40 last:border-b-0 ${
-                              highlightedPartIndex === index ? 'bg-cyan-500/10' : 'hover:bg-slate-800/80'
+                            className={`w-full border-b border-fd-line px-4 py-3 text-left last:border-b-0 ${
+                              highlightedPartIndex === index ? 'bg-fd-blue/10' : 'hover:bg-fd-raised'
                             }`}
                             onMouseEnter={() => setHighlightedPartIndex(index)}
                             onMouseDown={(event) => {
@@ -1197,11 +1197,11 @@ export default function WorkOrderNew() {
                           >
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0">
-                                <div className="font-semibold text-slate-100 truncate">
-                                  {part.part_number} <span className="text-slate-400 font-normal">- {part.name}</span>
+                                <div className="truncate font-semibold text-fd-ink">
+                                  {part.part_number} <span className="font-normal text-fd-mute">- {part.name}</span>
                                 </div>
-                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                                  <span className="rounded-md border border-slate-700 px-2 py-0.5 text-slate-300">
+                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-fd-mute">
+                                  <span className="rounded-sm border border-fd-line px-2 py-0.5 text-fd-body">
                                     {formatPartType(part.part_type)}
                                   </span>
                                   {part.revision && <span>Rev {part.revision}</span>}
@@ -1223,13 +1223,13 @@ export default function WorkOrderNew() {
                           </button>
                         ))}
                         {parts.filter((part) => ['assembly', 'manufactured'].includes(normalizePartType(part.part_type))).length > workOrderPartOptions.length && (
-                          <div className="px-4 py-2 text-xs text-slate-400 border-t border-slate-700/40">
+                          <div className="border-t border-fd-line px-4 py-2 text-xs text-fd-mute">
                             Showing {workOrderPartOptions.length} matches
                           </div>
                         )}
                       </>
                     ) : (
-                      <div className="px-4 py-3 text-sm text-slate-400">No matching work-order parts found</div>
+                      <div className="px-4 py-3 text-sm text-fd-mute">No matching work-order parts found</div>
                     )}
                   </div>
                 )}
