@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/ui/Toast';
+import { useWebSocket } from '../hooks/useWebSocket';
 import api from '../services/api';
 import Scheduling from './Scheduling';
 
@@ -218,6 +219,71 @@ it('does not let an older schedule failure replace a newer success', async () =>
 
   expect(screen.queryByText('Could not load scheduling data.')).not.toBeInTheDocument();
   expect(screen.getByText('WO-FRESH')).toBeInTheDocument();
+});
+
+it('applies a successful load of the week still on screen after a newer refresh fails', async () => {
+  renderPage();
+  await screen.findByRole('heading', { name: 'Production Schedule' });
+
+  const slowCenters = deferred<unknown>();
+  const slowJobs = deferred<unknown>();
+  const slowHeatmap = deferred<unknown>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(slowCenters.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(slowJobs.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(slowHeatmap.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+
+  const failed = deferred<unknown>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(failed.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(failed.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(failed.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+  failed.reject(new Error('down'));
+
+  expect(await screen.findByText('Could not load scheduling data.')).toBeInTheDocument();
+  slowCenters.resolve([{ id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 }]);
+  slowJobs.resolve([{ ...jobs[0], work_order_number: 'WO-KEPT', status: 'released', scheduled_start: null }]);
+  slowHeatmap.resolve({ work_centers: [], overloaded_work_centers: [] });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(screen.getByText('WO-KEPT')).toBeInTheDocument();
+  expect(screen.queryByText('Could not load scheduling data.')).not.toBeInTheDocument();
+});
+
+it('cancels a realtime refresh captured for the previous week', async () => {
+  renderPage();
+  await screen.findByRole('heading', { name: 'Production Schedule' });
+  const onMessage = (useWebSocket as jest.Mock).mock.lastCall?.[0]?.onMessage as (message: { type: string }) => void;
+  expect(onMessage).toEqual(expect.any(Function));
+
+  jest.useFakeTimers();
+  try {
+    onMessage({ type: 'work_order_update' });
+    mockedApi.getWorkCenters.mockResolvedValueOnce([
+      { id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 },
+    ] as never);
+    mockedApi.getSchedulableWorkOrders.mockResolvedValueOnce([
+      { ...jobs[0], work_order_number: 'WO-NEXT', status: 'released', scheduled_start: null },
+    ] as never);
+    mockedApi.getCapacityHeatmap.mockResolvedValueOnce({ work_centers: [], overloaded_work_centers: [] } as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('WO-NEXT')).toBeInTheDocument();
+    const calls = mockedApi.getSchedulableWorkOrders.mock.calls.length;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(mockedApi.getSchedulableWorkOrders).toHaveBeenCalledTimes(calls);
+    expect(screen.getByText('WO-NEXT')).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it('leaves capacity collapsed when initial data has no overload', async () => {

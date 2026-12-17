@@ -212,6 +212,8 @@ export default function Scheduling() {
   const [pendingJobIds, setPendingJobIds] = useState(new Set<number>());
   const capacityRequestRef = useRef(0);
   const loadRequestRef = useRef(0);
+  const loadDataRef = useRef<() => void>(() => undefined);
+  const visibleRangeRef = useRef('');
   const beginJob = (id: number) => {
     if (pendingJobsRef.current.has(id) || bulkPendingRef.current) return false;
     pendingJobsRef.current.add(id);
@@ -292,6 +294,7 @@ export default function Scheduling() {
   const visibleStart = days[0] || weekStart;
   const visibleEnd = days[days.length - 1] || addCalendarDays(weekStart, daysToShow - 1);
   const todayStamp = getCentralTodayISODate();
+  visibleRangeRef.current = `${getCentralDateStamp(visibleStart)}|${getCentralDateStamp(visibleEnd)}`;
 
   const openJobs = useMemo(() => jobs.filter((job) => job.status !== 'complete'), [jobs]);
 
@@ -370,13 +373,17 @@ export default function Scheduling() {
   }, [capacityHeatmap]);
 
   const loadData = useCallback(async () => {
-    // Week changes and refreshes overlap. Only the newest request may publish
-    // counts or change the error; a slower earlier one is dropped.
+    // Overlapping loads are kept or dropped by the week they fetched. A success
+    // for the week still on screen is published even if a later call already
+    // failed. A success for a week the user left is dropped. A failure is shown
+    // only when that call is still the latest one for the week on screen.
     const requestId = ++loadRequestRef.current;
+    const startDate = getCentralDateStamp(visibleStart);
+    const endDate = getCentralDateStamp(visibleEnd);
+    const rangeKey = `${startDate}|${endDate}`;
     const current = () => requestId === loadRequestRef.current;
+    const rangeStillVisible = () => visibleRangeRef.current === rangeKey;
     try {
-      const startDate = getCentralDateStamp(visibleStart);
-      const endDate = getCentralDateStamp(visibleEnd);
       const [wcRes, jobsRes, heatmapRes] = await Promise.all([
         api.getWorkCenters(),
         api.getSchedulableWorkOrders({
@@ -385,7 +392,7 @@ export default function Scheduling() {
         }),
         api.getCapacityHeatmap(startDate, endDate),
       ]);
-      if (!current()) return;
+      if (!rangeStillVisible()) return;
       setWorkCenters(wcRes);
       // Scheduling stores date-level values in legacy DateTime columns. Keep
       // their calendar date; interpreting midnight as a UTC instant shifts the
@@ -406,21 +413,24 @@ export default function Scheduling() {
         ));
       }
     } catch (err) {
-      if (!current()) return;
+      if (!rangeStillVisible() || !current()) return;
       console.error('Failed to load scheduling data:', err);
       setLoadError(true);
     } finally {
       if (current()) setLoading(false);
     }
   }, [visibleEnd, visibleStart]);
+  loadDataRef.current = () => {
+    void loadData();
+  };
 
   const scheduleRealtimeRefresh = useCallback(() => {
     if (realtimeRefreshRef.current) return;
     realtimeRefreshRef.current = setTimeout(() => {
       realtimeRefreshRef.current = null;
-      loadData();
+      loadDataRef.current();
     }, 800);
-  }, [loadData]);
+  }, []);
 
   useWebSocket({
     url: realtimeUrl,
@@ -434,17 +444,16 @@ export default function Scheduling() {
   });
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  useEffect(() => {
+    void loadData();
     return () => {
+      // A refresh scheduled on the previous week must not fire after the
+      // visible week changes. Its closure would fetch the old range.
       if (realtimeRefreshRef.current) {
         clearTimeout(realtimeRefreshRef.current);
         realtimeRefreshRef.current = null;
       }
     };
-  }, []);
+  }, [loadData]);
 
   // Get jobs that START on a specific day OR are continuing from a previous week
   const getJobsStartingOnDay = (wcId: number, day: Date, dayIdx: number): ScheduledJob[] => {
