@@ -8,7 +8,7 @@
   color: var(--fd-body);
   font-size: 14px;
   line-height: 1.5;
-  max-width: 1920px;
+  max-width: none;
   margin: 0 auto;
   padding: 0;
   background: transparent;
@@ -72,23 +72,34 @@
   font-family: var(--fq-mono);
 }
 
+/* Same numbers as .btn in index.css: 3px radius, mono semibold uppercase, 0.78rem, 44px. */
 .fq-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   border: 1px solid transparent;
-  border-radius: var(--fd-radius-lg);
+  border-radius: var(--fd-radius);
   font-weight: 600;
-  font-size: 11px;
-  min-height: 40px;
-  padding: 9px 12px;
+  font-size: 0.78rem;
+  min-height: 44px;
+  padding: 0.625rem 1rem;
   text-decoration: none;
   white-space: nowrap;
   font-family: var(--fq-mono);
-  letter-spacing: .06em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   transition: background-color 150ms, border-color 150ms, box-shadow 150ms;
+}
+
+/* Section and library toolbars use the .btn-sm scale. */
+.fq-library-pagination .fq-btn,
+.fq-section-heading > .fq-btn,
+.fq-subheading .fq-btn {
+  min-height: 32px;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.68rem;
+  border-radius: var(--fd-radius);
 }
 
 .fq-btn-primary {
@@ -227,12 +238,6 @@
   justify-content: space-between;
   gap: 8px;
   margin-top: 8px;
-}
-
-.fq-library-pagination .fq-btn {
-  min-height: 34px;
-  padding: 6px 8px;
-  font-size: 10px;
 }
 
 .fq-library-error {
@@ -1594,10 +1599,6 @@
   }
   .fq-section-heading {
     gap: 8px;
-  }
-  .fq-section-heading .fq-btn {
-    font-size: 10px !important;
-    padding: 7px;
   }
   .fq-row {
     flex-wrap: wrap;
