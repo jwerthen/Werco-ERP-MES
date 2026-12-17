@@ -212,6 +212,7 @@ export default function Scheduling() {
   const [pendingJobIds, setPendingJobIds] = useState(new Set<number>());
   const capacityRequestRef = useRef(0);
   const loadRequestRef = useRef(0);
+  const publishedLoadRef = useRef(0);
   const loadDataRef = useRef<() => void>(() => undefined);
   const visibleRangeRef = useRef('');
   const beginJob = (id: number) => {
@@ -374,9 +375,11 @@ export default function Scheduling() {
 
   const loadData = useCallback(async () => {
     // Overlapping loads are kept or dropped by the week they fetched. A success
-    // for the week still on screen is published even if a later call already
-    // failed. A success for a week the user left is dropped. A failure is shown
-    // only when that call is still the latest one for the week on screen.
+    // for the week still on screen is published when no newer success for that
+    // week has already landed, including after a later call failed. A success
+    // for a week the user left, or an older success after a newer one, is
+    // dropped. A failure is shown only when that call is still the latest one
+    // for the week on screen.
     const requestId = ++loadRequestRef.current;
     const startDate = getCentralDateStamp(visibleStart);
     const endDate = getCentralDateStamp(visibleEnd);
@@ -392,7 +395,8 @@ export default function Scheduling() {
         }),
         api.getCapacityHeatmap(startDate, endDate),
       ]);
-      if (!rangeStillVisible()) return;
+      if (!rangeStillVisible() || requestId < publishedLoadRef.current) return;
+      publishedLoadRef.current = requestId;
       setWorkCenters(wcRes);
       // Scheduling stores date-level values in legacy DateTime columns. Keep
       // their calendar date; interpreting midnight as a UTC instant shifts the

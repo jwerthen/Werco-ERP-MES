@@ -252,6 +252,39 @@ it('applies a successful load of the week still on screen after a newer refresh 
   expect(screen.queryByText('Could not load scheduling data.')).not.toBeInTheDocument();
 });
 
+it('does not let an older success replace a newer load of the same week', async () => {
+  renderPage();
+  await screen.findByRole('heading', { name: 'Production Schedule' });
+
+  const slowCenters = deferred<unknown>();
+  const slowJobs = deferred<unknown>();
+  const slowHeatmap = deferred<unknown>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(slowCenters.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(slowJobs.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(slowHeatmap.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+
+  mockedApi.getWorkCenters.mockResolvedValueOnce([
+    { id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 },
+  ] as never);
+  mockedApi.getSchedulableWorkOrders.mockResolvedValueOnce([
+    { ...jobs[0], work_order_number: 'WO-NEW', status: 'released', scheduled_start: null },
+  ] as never);
+  mockedApi.getCapacityHeatmap.mockResolvedValueOnce({ work_centers: [], overloaded_work_centers: [] } as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+  expect(await screen.findByText('WO-NEW')).toBeInTheDocument();
+
+  slowCenters.resolve([{ id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 }]);
+  slowJobs.resolve([{ ...jobs[0], work_order_number: 'WO-OLD', status: 'released', scheduled_start: null }]);
+  slowHeatmap.resolve({ work_centers: [], overloaded_work_centers: [] });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(screen.queryByText('WO-OLD')).not.toBeInTheDocument();
+  expect(screen.getByText('WO-NEW')).toBeInTheDocument();
+});
+
 it('cancels a realtime refresh captured for the previous week', async () => {
   renderPage();
   await screen.findByRole('heading', { name: 'Production Schedule' });
