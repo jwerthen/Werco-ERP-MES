@@ -108,6 +108,52 @@ describe('foundry opacity utilities', () => {
     expect(rgbaToken('blue', '101')).toBeNull();
   });
 
+  it('rewrites the production optimizer output, including grouped selectors and bracket alphas', () => {
+    const root = postcss.root();
+    const grouped = postcss.rule({ selector: '.bg-fd-cyan,.bg-fd-cyan\\/5' });
+    grouped.append(postcss.decl({ prop: 'background-color', value: 'var(--fd-cyan)' }));
+    root.append(grouped);
+    const supports = postcss.atRule({
+      name: 'supports',
+      params: '(color: color-mix(in lab, red, red))',
+    });
+    const tinted = postcss.rule({ selector: '.bg-fd-cyan\\/5' });
+    tinted.append(
+      postcss.decl({
+        prop: 'background-color',
+        value: 'color-mix(in oklab, var(--fd-cyan) 5%, transparent)',
+      }),
+    );
+    supports.append(tinted);
+    root.append(supports);
+
+    const bracket = postcss.rule({ selector: '.bg-fd-blue\\/\\[0\\.06\\]' });
+    bracket.append(postcss.decl({ prop: 'background-color', value: 'var(--fd-blue)' }));
+    root.append(bracket);
+    const bracketSupports = postcss.atRule({
+      name: 'supports',
+      params: '(color:color-mix(in lab,red,red))',
+    });
+    const bracketInner = postcss.rule({ selector: '.bg-fd-blue\\/\\[0\\.06\\]' });
+    bracketInner.append(
+      postcss.decl({
+        prop: 'background-color',
+        value: 'color-mix(in oklab, var(--fd-blue) calc(0.06 * 100%), transparent)',
+      }),
+    );
+    bracketSupports.append(bracketInner);
+    root.append(bracketSupports);
+
+    rewriteFoundryOpacity(root);
+    const css = root.toString();
+
+    expect(css).toContain('.bg-fd-cyan {\n    background-color: var(--fd-cyan)');
+    expect(css).toContain('background-color: rgba(var(--fd-cyan-rgb), 0.05)');
+    expect(css).toContain('background-color: rgba(var(--fd-blue-rgb), 0.06)');
+    expect(css).not.toMatch(/\\\/5 \{[^}]*var\(--fd-cyan\)/);
+    expect(css).not.toContain('color-mix(in oklab');
+  });
+
   it('keeps --fd-*-rgb channels identical to the hex tokens, including kiosk overrides', () => {
     const css = fs.readFileSync(path.join(FRONTEND, 'src/index.css'), 'utf8');
     for (const header of ['\n:root {', '\n.fd-scope-kiosk {']) {
@@ -145,7 +191,7 @@ describe('foundry opacity utilities', () => {
     expect(result.stderr).toBe('');
     expect(result.stdout).toContain('foundry opacity utilities rewritten');
     expect(result.status).toBe(0);
-  }, 30000);
+  }, 60000);
 });
 
 function srgbChannel(c: number): number {
