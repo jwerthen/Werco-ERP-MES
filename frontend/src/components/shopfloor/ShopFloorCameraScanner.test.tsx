@@ -67,7 +67,10 @@ describe('ShopFloorCameraScanner', () => {
       audio: false,
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
     });
-    expect(screen.getByLabelText('Traveler camera preview')).toHaveAttribute('playsinline');
+    const preview = screen.getByLabelText('Traveler camera preview');
+    expect(preview).toHaveAttribute('playsinline');
+    expect(preview.parentElement).toHaveClass('rounded-lg', 'border', 'border-fd-line');
+    expect(preview.parentElement).not.toHaveClass('rounded-xl');
     expect(decode).toHaveBeenCalled();
     expect(onScan).not.toHaveBeenCalled();
     unmount();

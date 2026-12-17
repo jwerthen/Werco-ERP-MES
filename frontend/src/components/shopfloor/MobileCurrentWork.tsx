@@ -100,7 +100,7 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
         {selected.laser_nest ? <button type="button" onClick={onNest} disabled={!operationAvailable} className="btn-secondary min-h-12 disabled:opacity-50">Nest PDF</button>
           : <button type="button" onClick={onQueue} className="btn-secondary min-h-12">Find next job</button>}
       </div>
-      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-700 bg-fd-panel p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-xl" aria-label="Current job actions">
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-fd-line bg-fd-panel p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-md" aria-label="Current job actions">
         <p className="mb-2 truncate text-xs text-slate-300">{selected.work_order_number} · {formatOperationLabel(selected.operation_number)} — {selected.operation_name}</p>
         <div className="grid grid-cols-4 gap-2">
           <button type="button" onClick={onReport} disabled={!operationAvailable} className="btn-primary min-h-12 px-1 text-xs disabled:opacity-50">Report quantity</button>

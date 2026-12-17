@@ -125,11 +125,36 @@ describe('ShopFloor cockpit: station header + operations grid render', () => {
     mockedApi.getWorkCenterQueue.mockResolvedValue({ queue: queueItems });
   });
 
+  it('shows a page skeleton instead of a spinner while shop floor data is loading', () => {
+    mockedApi.getWorkCenters.mockReturnValue(new Promise(() => undefined));
+    mockedApi.getMyActiveJob.mockReturnValue(new Promise(() => undefined));
+    renderShopFloor();
+    expect(screen.getByTestId('skeleton-page')).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Loading shop floor');
+    expect(status).toHaveClass('sr-only');
+  });
+
+  it('shows a page skeleton while the office page opens the mobile shop floor', () => {
+    render(
+      <MemoryRouter initialEntries={['/shop-floor?kiosk=1']}>
+        <ShopFloor />
+      </MemoryRouter>
+    );
+    expect(screen.getByTestId('skeleton-page')).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Opening shop floor');
+    expect(status).toHaveClass('sr-only');
+  });
+
   it('renders the work-center selector and the Job Queue header with a job count', async () => {
     renderShopFloor();
 
-    // Page heading from the cockpit header.
-    expect(await screen.findByRole('heading', { name: /Shop Floor/i })).toBeInTheDocument();
+    // One page heading, in the shared header ink, with no second title.
+    const heading = await screen.findByRole('heading', { name: 'Shop Floor' });
+    expect(heading).toHaveClass('text-fd-ink');
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Refresh' })).not.toHaveClass('btn-sm');
 
     // Compact selector keeps the queue below a single station control.
     const station = await screen.findByRole('combobox', { name: 'Work center' });

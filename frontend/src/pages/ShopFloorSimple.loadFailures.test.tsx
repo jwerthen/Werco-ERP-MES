@@ -142,6 +142,36 @@ describe('ShopFloorSimple load-failure surfacing', () => {
     consoleError.mockRestore();
   });
 
+  it('shows a page skeleton while operations are loading', () => {
+    mockedApi.getWorkCenters.mockReturnValue(new Promise(() => undefined));
+    mockedApi.getDashboard.mockReturnValue(new Promise(() => undefined));
+    mockedApi.getMyActiveJob.mockReturnValue(new Promise(() => undefined));
+    renderShopFloor();
+    expect(screen.getByTestId('skeleton-page')).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Loading shop floor');
+    expect(status).toHaveClass('sr-only');
+  });
+
+  it('renders one shop floor heading and colors only exception counts', async () => {
+    renderShopFloor();
+    const headings = await screen.findAllByRole('heading', { level: 1 });
+    expect(headings).toHaveLength(1);
+    expect(headings[0]).toHaveTextContent('Shop Floor Operations');
+    expect(headings[0]).toHaveClass('text-fd-ink');
+    expect(screen.getByRole('button', { name: /^refresh$/i })).not.toHaveClass('btn-sm');
+
+    const stat = (label: string) => {
+      const node = screen.getAllByText(label).find(el => el.className.includes('stat-label'));
+      if (!node?.parentElement?.parentElement) throw new Error(`missing stat ${label}`);
+      return node.parentElement.parentElement;
+    };
+    expect(stat('Active').querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(stat('Queue').querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(stat('Due Today').querySelector('.stat-value')).toHaveClass('text-fd-green');
+    expect(stat('Overdue').querySelector('.stat-value')).toHaveClass('text-fd-green');
+  });
+
   it('keeps the last-known clocked-in job, toasts once, and retries inline when the poll fails', async () => {
     mockedApi.getMyActiveJob
       .mockResolvedValueOnce({ active_jobs: [ACTIVE_JOB], active_job: null })

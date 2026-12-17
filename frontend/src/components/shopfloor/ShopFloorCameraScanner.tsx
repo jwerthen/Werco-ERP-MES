@@ -222,7 +222,7 @@ export function ShopFloorCameraScanner({ open, onClose, onScan }: ShopFloorCamer
         </Button>
       </div>
       <p className="mt-1 text-sm text-slate-300">Point your camera at a traveler’s QR code.</p>
-      <div className="relative mt-4 aspect-video overflow-hidden rounded-xl bg-slate-950">
+      <div className="relative mt-4 aspect-video overflow-hidden rounded-lg border border-fd-line bg-slate-950">
         <video
           ref={videoRef}
           autoPlay
