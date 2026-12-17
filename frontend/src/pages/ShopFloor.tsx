@@ -23,14 +23,14 @@ import { KioskRunOrderChip } from '../components/kiosk/KioskQueueCard';
 import { clearHoldToast } from '../components/kiosk/heldOperations';
 import OperationHoldReason from '../components/shopfloor/OperationHoldReason';
 import { useToast } from '../components/ui/Toast';
-import { Button, ConfirmDialog, EmptyState, ErrorState, FormField, InputDialog, StatusBadge, UnitBadge, statusColor, statusVariant } from '../components/ui';
+import { Button, ConfirmDialog, EmptyState, ErrorState, FormField, InputDialog, SkeletonPage, StatusBadge, UnitBadge, statusColor, statusVariant } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   PlayIcon,
   StopIcon,
   ClockIcon,
   CheckCircleIcon,
   XMarkIcon,
-  WrenchScrewdriverIcon,
   ArrowPathIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -560,23 +560,23 @@ export default function ShopFloor() {
 
   if (isKiosk) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-center">
-          <div className="spinner h-12 w-12 mx-auto mb-4"></div>
-          <p className="text-surface-500">Opening mobile shop floor...</p>
-        </div>
-      </div>
+      <>
+        <SkeletonPage />
+        <p className="sr-only" role="status">
+          Opening shop floor
+        </p>
+      </>
     );
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-center">
-          <div className="spinner h-12 w-12 mx-auto mb-4"></div>
-          <p className="text-surface-500">Loading shop floor...</p>
-        </div>
-      </div>
+      <>
+        <SkeletonPage />
+        <p className="sr-only" role="status">
+          Loading shop floor
+        </p>
+      </>
     );
   }
 
@@ -609,26 +609,16 @@ export default function ShopFloor() {
         </div>
       )}
 
-      {/* Page Header */}
-      <div className="page-header">
-        <div>
-          <h1 className="page-title flex items-center gap-3">
-            <WrenchScrewdriverIcon className="h-8 w-8 text-fd-link" />
-            Shop Floor
-          </h1>
-          <p className="page-subtitle">Clock in/out and manage work center queues</p>
-        </div>
-        <div className="page-actions">
-          <Button
-            variant="secondary"
-            onClick={handleRefresh}
-            disabled={refreshing}
-          >
+      <PageHeader
+        title="Shop Floor"
+        description="Clock in/out and manage work center queues"
+        actions={
+          <Button variant="secondary" onClick={handleRefresh} disabled={refreshing}>
             <ArrowPathIcon className={`h-5 w-5 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Initial load failure */}
       {initialError && (

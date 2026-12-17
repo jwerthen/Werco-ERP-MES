@@ -25,7 +25,6 @@ import {
   CheckCircleIcon,
   MinusCircleIcon,
   XMarkIcon,
-  WrenchScrewdriverIcon,
   ArrowPathIcon,
   MagnifyingGlassIcon,
   EyeIcon,
@@ -36,7 +35,8 @@ import {
 } from '@heroicons/react/24/solid';
 import { FunnelIcon, QrCodeIcon } from '@heroicons/react/24/outline';
 import LaserNestOperatorPanel from '../components/laser/LaserNestOperatorPanel';
-import { Button, ConfirmDialog, EmptyState, ErrorState, Modal, SelectField, UnitBadge, statusColor, statusVariant } from '../components/ui';
+import { Button, ConfirmDialog, EmptyState, ErrorState, Modal, SelectField, SkeletonPage, UnitBadge, statusColor, statusVariant } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { HOLD_REASONS } from '../components/kiosk/kioskConstants';
 import { KioskRunOrderChip } from '../components/kiosk/KioskQueueCard';
@@ -1590,12 +1590,12 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-center">
-          <ArrowPathIcon className="h-12 w-12 animate-spin text-werco-primary mx-auto mb-4" />
-          <p className="text-surface-500">Loading shop floor...</p>
-        </div>
-      </div>
+      <>
+        <SkeletonPage />
+        <p className="sr-only" role="status">
+          Loading shop floor
+        </p>
+      </>
     );
   }
 
@@ -1664,17 +1664,19 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
 
       {phone && (
         <div className={`space-y-4 ${mobileView === 'my-work' && selectedActiveJob ? 'pb-28' : ''}`}>
-          <div className="flex items-center justify-between gap-2">
-            <h1 className="text-xl font-bold text-white">My shop floor</h1>
-            <div className="flex gap-2">
-              <button type="button" className="btn-secondary min-h-11 px-3" onClick={() => setShowScanner(true)} aria-label="Scan traveler">
-                <QrCodeIcon className="mr-1 h-5 w-5" /> Scan
-              </button>
-              <button type="button" className="btn-secondary min-h-11 min-w-11" onClick={handleRefresh} disabled={refreshing} aria-label="Refresh jobs">
-                <ArrowPathIcon className={`h-5 w-5 ${refreshing ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-          </div>
+          <PageHeader
+            title="My shop floor"
+            actions={
+              <>
+                <button type="button" className="btn-secondary min-h-11 px-3" onClick={() => setShowScanner(true)} aria-label="Scan traveler">
+                  <QrCodeIcon className="mr-1 h-5 w-5" /> Scan
+                </button>
+                <button type="button" className="btn-secondary min-h-11 min-w-11" onClick={handleRefresh} disabled={refreshing} aria-label="Refresh jobs">
+                  <ArrowPathIcon className={`h-5 w-5 ${refreshing ? 'animate-spin' : ''}`} />
+                </button>
+              </>
+            }
+          />
           <nav aria-label="Shop floor views" className="grid grid-cols-3 gap-2">
             {([['my-work', `My work (${activeJobs.length})`], ['ready', 'Ready here'], ['all', 'All operations']] as const).map(([view, label]) => (
               <button key={view} type="button" aria-pressed={mobileView === view} onClick={() => selectMobileView(view)}
@@ -1726,15 +1728,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       {/* Mobile Header */}
       <div className="md:hidden space-y-3">
         <div className="flex items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-bold text-white flex items-center gap-2">
-              <WrenchScrewdriverIcon className="h-6 w-6 text-fd-link" />
-              Shop Floor
-            </h1>
-            <p className="text-xs text-slate-400">
-              {selectedWorkCenter ? `${selectedWorkCenter.name} station` : 'All stations'}
-            </p>
-          </div>
+          <p className="text-xs text-slate-400">
+            {selectedWorkCenter ? `${selectedWorkCenter.name} station` : 'All stations'}
+          </p>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -1868,60 +1864,50 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
         )}
       </div>
 
-      {/* Page Header */}
-      <div className="page-header hidden md:flex">
-        <div>
-          <h1 className="page-title flex items-center gap-3">
-            <WrenchScrewdriverIcon className="h-8 w-8 text-fd-link" />
-            Shop Floor Operations
-          </h1>
-          <p className="page-subtitle">Check in and out of work order operations</p>
-        </div>
-        <div className="page-actions">
-          <Button
-            variant="secondary"
-            onClick={handleRefresh}
-            disabled={refreshing}
-          >
+      <PageHeader
+        title="Shop Floor Operations"
+        description="Check in and out of work order operations"
+        actions={
+          <Button variant="secondary" onClick={handleRefresh} disabled={refreshing}>
             <ArrowPathIcon className={`h-5 w-5 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Station summary (desktop) — compact KPI strip for the active queue */}
       <MiniStatStrip className="hidden md:grid grid-cols-2 lg:grid-cols-4 gap-2">
         <MiniStat
           icon={PlayIcon}
-          iconBg="bg-fd-amber/15"
-          iconColor="text-fd-amber"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Active"
           value={stationSummary.active}
           subtitle={selectedWorkCenter ? selectedWorkCenter.name : 'All work centers'}
         />
         <MiniStat
           icon={ClockIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Queue"
           value={stationSummary.queue}
           subtitle="Pending + ready"
         />
         <MiniStat
           icon={CubeIcon}
-          iconBg="bg-fd-cyan/15"
-          iconColor="text-fd-cyan"
+          iconBg={stationSummary.dueToday > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={stationSummary.dueToday > 0 ? 'text-fd-amber' : 'text-fd-green'}
           label="Due Today"
           value={stationSummary.dueToday}
-          valueColor={stationSummary.dueToday > 0 ? 'text-fd-blue' : undefined}
+          valueColor={stationSummary.dueToday > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg="bg-fd-red/15"
-          iconColor="text-fd-red"
+          iconBg={stationSummary.overdue > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={stationSummary.overdue > 0 ? 'text-fd-red' : 'text-fd-green'}
           label="Overdue"
           value={stationSummary.overdue}
-          valueColor={stationSummary.overdue > 0 ? 'text-fd-red' : undefined}
+          valueColor={stationSummary.overdue > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
       </MiniStatStrip>
 

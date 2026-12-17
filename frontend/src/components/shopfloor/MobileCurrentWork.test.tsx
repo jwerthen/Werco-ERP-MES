@@ -58,6 +58,8 @@ function renderCard(job: Partial<ActiveJob> = {}, props: Partial<React.Component
 describe('MobileCurrentWork — short count (owner ruling 1)', () => {
   it('shows +1 while pieces are still unaccounted for', () => {
     renderCard();
+    expect(screen.getByLabelText('Current job actions')).toHaveClass('border-fd-line', 'shadow-md');
+    expect(screen.getByLabelText('Current job actions')).not.toHaveClass('border-slate-700', 'shadow-xl');
     expect(screen.getByText('4 remaining')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '+1 Complete' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Complete operation' })).not.toBeInTheDocument();
