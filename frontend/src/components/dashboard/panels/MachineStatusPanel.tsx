@@ -13,6 +13,18 @@
  * The machine name is a stretched link over the whole tile to the screen where its queue
  * is worked: the Dispatch Board's machine view filtered to it, or — for a viewer who cannot
  * dispatch — the Scheduling queue filtered to it.
+ *
+ * Tiles are not alphabetical. A running machine comes first: the Running label, a
+ * heartbeat active operation, or someone clocked in, unless the tile is down or blocked.
+ * Then a machine that is queued or otherwise not idle (idle with work waiting, and down
+ * or blocked). Then an idle machine with nothing queued. Names are alphabetical only
+ * inside each group, so a running machine stays above a queued one and a queued one
+ * stays above an idle machine with nothing waiting.
+ *
+ * A wallboard active job can lag the heartbeat by a minute. It does not count as
+ * running. With no heartbeat active operation and nobody clocked in, the tile already
+ * says Idle and sorts with the idle machines. Work-center status is only available,
+ * in use, maintenance, or offline, and a held work order is not a machine status.
  */
 import React, { useMemo } from 'react';
 import { WrenchScrewdriverIcon } from '@heroicons/react/24/outline';
@@ -36,6 +48,32 @@ const STATE_META: Record<MachineState, { label: string; dot: string; text: strin
   idle: { label: 'Idle', dot: 'bg-slate-500', text: 'text-slate-400', frame: 'border-fd-line' },
 };
 const STATE_ORDER: MachineState[] = ['running', 'down', 'blocked', 'idle'];
+
+function queuedCount(center: WorkCenterStatus, board: WallboardWorkCenter | null): number {
+  return center.queued_operations ?? board?.queued_count ?? 0;
+}
+
+/**
+ * 0 running, 1 queued or otherwise not idle, 2 idle with nothing queued.
+ * The number is the only ordering between groups — a later name never lifts
+ * a machine into an earlier group. Down and blocked stay in the middle group
+ * because that is the tile's own state, even when someone is clocked in.
+ * A wallboard job the heartbeat does not still show never opens the running group.
+ */
+function machineActivityBand(model: MachineTileModel): 0 | 1 | 2 {
+  const clockedIn = model.assignments.length > 0 || model.center.active_people_count > 0;
+  const heartbeatActive = model.center.active_operations > 0;
+  const downOrBlocked = model.state === 'down' || model.state === 'blocked';
+  if (model.state === 'running' || ((heartbeatActive || clockedIn) && !downOrBlocked)) return 0;
+  if (downOrBlocked || queuedCount(model.center, model.wallboard) > 0) return 1;
+  return 2;
+}
+
+function compareMachineTiles(a: MachineTileModel, b: MachineTileModel): number {
+  const byBand = machineActivityBand(a) - machineActivityBand(b);
+  if (byBand !== 0) return byBand;
+  return (a.center.name || '').localeCompare(b.center.name || '');
+}
 
 /** The machine's own queue: Dispatch (machine view) when the viewer may dispatch, else Scheduling. */
 export function machineHrefs(workCenterId: number): string[] {
@@ -174,7 +212,6 @@ export function MachineStatusPanel({ data }: { data: DashboardData }) {
       byCenter.set(id, [...(byCenter.get(id) ?? []), assignment]);
     });
     return [...(data.work_centers || [])]
-      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
       .map(center => {
         const assignments = byCenter.get(center.id) ?? [];
         const downtime = downtimeEvents?.find(event => event.work_center_id === center.id) ?? null;
@@ -188,7 +225,8 @@ export function MachineStatusPanel({ data }: { data: DashboardData }) {
               ? 'blocked'
               : 'idle';
         return { center, state, assignments, downtime, wallboard: board };
-      });
+      })
+      .sort(compareMachineTiles);
   }, [data, downtimeEvents, wallboard]);
 
   const counts = STATE_ORDER.map(state => ({ state, count: models.filter(model => model.state === state).length }));
