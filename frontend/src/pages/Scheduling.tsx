@@ -190,6 +190,9 @@ export default function Scheduling() {
   const [capacityHeatmap, setCapacityHeatmap] = useState<CapacityHeatmapResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  // Stays false until a fetch succeeds, so an empty initial list is unknown
+  // rather than a clear zero. A later failed refresh keeps the last good counts.
+  const [scheduleLoaded, setScheduleLoaded] = useState(false);
   const [weekStart, setWeekStart] = useState(getCurrentWeekStart);
   const [daysToShow, setDaysToShow] = useState(7);
   const [selectedJob, setSelectedJob] = useState<ScheduledJob | null>(null);
@@ -366,7 +369,6 @@ export default function Scheduling() {
   }, [capacityHeatmap]);
 
   const loadData = useCallback(async () => {
-    setLoadError(false);
     try {
       const startDate = getCentralDateStamp(visibleStart);
       const endDate = getCentralDateStamp(visibleEnd);
@@ -388,6 +390,8 @@ export default function Scheduling() {
         scheduled_end: job.scheduled_end?.split('T')[0],
       })));
       setCapacityHeatmap(heatmapRes);
+      setScheduleLoaded(true);
+      setLoadError(false);
       if (!initialCapacityReviewedRef.current) {
         initialCapacityReviewedRef.current = true;
         setShowMachineCapacity(Boolean(
@@ -1060,45 +1064,46 @@ export default function Scheduling() {
         />
       )}
 
-      {/* Unscheduled and overdue follow the dashboard exception rule. Scheduled
-          and the machine totals stay neutral. */}
+      {/* Unscheduled and overdue follow the dashboard exception rule once a
+          load has succeeded. Until then the counts are unknown, not a clear
+          zero. Scheduled and the machine totals stay neutral. */}
       <MiniStatStrip>
         <MiniStat
           icon={CalendarIcon}
-          iconBg={stats.unscheduledCount > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
-          iconColor={stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
+          iconBg={!scheduleLoaded ? 'bg-fd-raised' : stats.unscheduledCount > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={!scheduleLoaded ? 'text-fd-mute' : stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
           label="Unscheduled"
-          value={stats.unscheduledCount}
-          valueColor={stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
+          value={scheduleLoaded ? stats.unscheduledCount : '—'}
+          valueColor={!scheduleLoaded ? undefined : stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
         <MiniStat
           icon={CheckCircleIcon}
           iconBg="bg-fd-raised"
           iconColor="text-fd-mute"
           label="Scheduled"
-          value={stats.scheduledCount}
+          value={scheduleLoaded ? stats.scheduledCount : '—'}
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg={stats.overdueCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
-          iconColor={stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
+          iconBg={!scheduleLoaded ? 'bg-fd-raised' : stats.overdueCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={!scheduleLoaded ? 'text-fd-mute' : stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
           label="Overdue"
-          value={stats.overdueCount}
-          valueColor={stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
+          value={scheduleLoaded ? stats.overdueCount : '—'}
+          valueColor={!scheduleLoaded ? undefined : stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
         <MiniStat
           icon={Squares2X2Icon}
           iconBg="bg-fd-raised"
           iconColor="text-fd-mute"
           label="Overloaded WCs"
-          value={stats.overloadedWcCount}
+          value={scheduleLoaded ? stats.overloadedWcCount : '—'}
         />
         <MiniStat
           icon={ClockIcon}
           iconBg="bg-fd-raised"
           iconColor="text-fd-mute"
           label="Hours Remaining"
-          value={`${stats.totalHoursRemaining.toFixed(0)}h`}
+          value={scheduleLoaded ? `${stats.totalHoursRemaining.toFixed(0)}h` : '—'}
         />
       </MiniStatStrip>
 

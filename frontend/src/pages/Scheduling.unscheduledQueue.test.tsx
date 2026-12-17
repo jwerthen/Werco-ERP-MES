@@ -119,6 +119,29 @@ it('opens an initially overloaded capacity panel and respects a later manual col
   expect(capacity).toHaveAttribute('aria-expanded', 'false');
 });
 
+it('keeps unscheduled and overdue neutral when the schedule has not loaded', async () => {
+  mockedApi.getWorkCenters.mockRejectedValue(new Error('down'));
+  renderPage();
+  expect(await screen.findByText('Could not load scheduling data.')).toBeInTheDocument();
+  const unscheduledStat = screen.getByText('Unscheduled', { selector: 'p' }).closest('.card')!;
+  const overdueStat = screen.getByText('Overdue', { selector: 'p' }).closest('.card')!;
+  expect(within(unscheduledStat as HTMLElement).getByText('—').className).not.toMatch(/text-fd-(red|amber|green)/);
+  expect(unscheduledStat.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(within(overdueStat as HTMLElement).getByText('—').className).not.toMatch(/text-fd-(red|amber|green)/);
+  expect(overdueStat.querySelector('svg')).toHaveClass('text-fd-mute');
+
+  mockedApi.getWorkCenters.mockReturnValue(new Promise(() => undefined));
+  mockedApi.getSchedulableWorkOrders.mockReturnValue(new Promise(() => undefined));
+  mockedApi.getCapacityHeatmap.mockReturnValue(new Promise(() => undefined));
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+  expect(screen.getByText('Could not load scheduling data.')).toBeInTheDocument();
+  expect(within(unscheduledStat as HTMLElement).getByText('—')).toBeInTheDocument();
+  expect(within(unscheduledStat as HTMLElement).queryByText('0')).not.toBeInTheDocument();
+  expect(unscheduledStat.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(overdueStat.querySelector('svg')).toHaveClass('text-fd-mute');
+});
+
 it('leaves capacity collapsed when initial data has no overload', async () => {
   renderPage();
   expect(await screen.findByRole('button', { name: /Machine Capacity/ })).toHaveAttribute('aria-expanded', 'false');
