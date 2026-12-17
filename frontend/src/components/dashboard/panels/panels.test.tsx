@@ -150,6 +150,76 @@ describe('MachineStatusPanel', () => {
     renderWithDashboardContext(<MachineStatusPanel data={heartbeat({ work_centers: [], active_assignments: [] })} />);
     expect(screen.getByText('No machines set up')).toBeInTheDocument();
   });
+
+  it('lists running work, then queued or other non-idle machines, then idle machines with nothing queued', () => {
+    const running = heartbeat().active_assignments[0];
+    renderWithDashboardContext(
+      <MachineStatusPanel
+        data={heartbeat({
+          work_centers: [
+            center(1, 'Idle Alpha', { queued_operations: 0, active_operations: 0 }),
+            center(2, 'Queued Zebra', { queued_operations: 4, active_operations: 0 }),
+            center(3, 'Running Zebra', { queued_operations: 0, active_operations: 0, active_people_count: 1 }),
+            center(4, 'Running Alpha', { queued_operations: 9, active_operations: 1, active_people_count: 1 }),
+            center(5, 'Idle Zebra', { queued_operations: 0, active_operations: 0 }),
+            center(6, 'Queued Alpha', { queued_operations: 1, active_operations: 0 }),
+            center(7, 'Down Press', { queued_operations: 0, active_operations: 1, active_people_count: 1 }),
+            center(8, 'Setup Bay', { queued_operations: 0, active_operations: 0, status: 'setup' }),
+            center(9, 'Hold Bay', { queued_operations: 0, active_operations: 0, status: 'on hold' }),
+            center(10, 'Active Job', { queued_operations: 0, active_operations: 2 }),
+            center(11, 'Blocked Mill', { queued_operations: 0, active_operations: 0 }),
+          ],
+          active_assignments: [
+            {
+              ...running,
+              work_center: { id: 4, code: 'WC-4', name: 'Running Alpha', status: 'in_use', type: 'lathe' },
+            },
+          ],
+        })}
+      />,
+      {
+        sources: {
+          downtime: readySource([downtimeEvent(7)]),
+          wallboard: readySource(
+            wallboard({
+              work_centers: [
+                {
+                  id: 11,
+                  code: 'WC-11',
+                  name: 'Blocked Mill',
+                  status: null,
+                  active_jobs: [],
+                  queued_count: 0,
+                  blocked_count: 2,
+                  down: null,
+                },
+              ],
+            })
+          ),
+        },
+      }
+    );
+
+    const machines = screen.getByRole('list', { name: 'Machines' });
+    const names = within(machines)
+      .getAllByRole('listitem')
+      .map(item => within(item).getAllByRole('link')[0].textContent);
+    // Alphabetical would lead with Active Job, Blocked Mill, Down Press, Hold Bay, Idle Alpha.
+    // Running stays above every queued tile, and every queued tile stays above idle-with-zero.
+    expect(names).toEqual([
+      'Active Job',
+      'Running Alpha',
+      'Running Zebra',
+      'Blocked Mill',
+      'Down Press',
+      'Hold Bay',
+      'Queued Alpha',
+      'Queued Zebra',
+      'Setup Bay',
+      'Idle Alpha',
+      'Idle Zebra',
+    ]);
+  });
 });
 
 const row = (overrides: Partial<WorkOrderDueDateRow>): WorkOrderDueDateRow => ({
