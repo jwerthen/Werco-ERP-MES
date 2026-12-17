@@ -2247,8 +2247,8 @@ export default function OperatorKiosk() {
           {view.name === 'confirm' && (
             <section aria-label="Confirm clock in" className="mx-auto w-full max-w-2xl px-4 py-5">
               <h2 className="text-3xl font-bold text-fd-ink">Clock in?</h2>
-              <div className="mt-4 rounded-[4px] border border-fd-line bg-fd-panel p-6">
-                <p className="font-mono text-4xl font-bold text-fd-ink">{view.item.work_order_number}</p>
+              <div className="mt-2 rounded-[4px] border border-fd-line bg-fd-panel p-3">
+                <p className="font-mono text-3xl font-bold text-fd-ink">{view.item.work_order_number}</p>
                 <UnitBadge unitNumber={view.item.unit_number} size="lg" className="mt-3" />
                 <p className="mt-3 text-2xl text-fd-body">
                   <span className="font-mono font-semibold text-fd-ink">{view.item.part_number || '—'}</span>
@@ -2267,10 +2267,10 @@ export default function OperatorKiosk() {
                 </p>
                 {/* Read it BEFORE clocking in — and it stays on the running-job
                     hero afterwards, so nothing is lost at the transition. */}
-                <KioskChangeList changes={view.item.engineering_changes} className="mt-4" />
-                <KioskJobNotes job={view.item} className="mt-4" />
+                <KioskChangeList changes={view.item.engineering_changes} className="mt-2" />
+                <KioskJobNotes job={view.item} className="mt-2" />
                 {view.item.laser_nest && (
-                  <div className="mt-4">
+                  <div className="mt-2">
                     <LaserNestOperatorPanel
                       nest={view.item.laser_nest}
                       size="kiosk"

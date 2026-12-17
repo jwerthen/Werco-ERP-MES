@@ -174,6 +174,50 @@ describe('CrewStationKiosk doc viewer (badge-gated)', () => {
     await waitFor(() => expect(screen.getByLabelText('Document PDF')).toHaveAttribute('data', 'blob:crew-22'));
   });
 
+  it('keeps a replaced nest revision and the sheet size outside the truncated name', async () => {
+    unlockedStation();
+    mocked.getQueue.mockResolvedValue({
+      ...QUEUE_RES,
+      queue: [
+        {
+          ...ITEM,
+          laser_nest: {
+            ...NEST,
+            revision: 'C',
+            nest_name: 'A very long nest name that would otherwise eat the sheet',
+            sheet_size: '144 x 60',
+          },
+        },
+      ],
+    } as never);
+    renderKiosk();
+
+    await openJobDetail();
+    expect(screen.getByTestId('nest-revision-chip')).toHaveTextContent('Rev C');
+    const sheet = screen.getByTestId('crew-nest-sheet');
+    expect(sheet).toHaveTextContent('Sheet 144 x 60');
+    expect(sheet).toHaveAttribute('title', 'Sheet 144 x 60');
+    // Ordinary sheet sizes stay fully visible: the title truncates first.
+    // A sheet that is itself too long still ellipsizes (max-w) so View nest stays.
+    expect(sheet.className).toMatch(/w-max/);
+    expect(sheet.className).toMatch(/shrink-0/);
+    expect(sheet.className).toMatch(/max-w-\[40%\]/);
+    expect(sheet.className).toMatch(/truncate/);
+    expect(screen.getByTestId('crew-nest-details').textContent).not.toMatch(/144 x 60/);
+    const title = screen.getByTestId('crew-nest-title');
+    expect(title.className).toMatch(/min-w-0/);
+    expect(title.className).toMatch(/truncate/);
+    expect(title.className).not.toMatch(/shrink-0/);
+    const viewNest = screen.getByTestId('crew-view-nest');
+    expect(viewNest.className).toMatch(/shrink-0/);
+    expect(viewNest.className).toMatch(/min-h-12/);
+    expect(screen.getByRole('button', { name: /lock station/i }).className).toMatch(/min-h-12/);
+    const scroll = screen.getByTestId('crew-job-scroll');
+    expect(scroll.className).toMatch(/overflow-y-auto/);
+    expect(scroll.contains(screen.getByTestId('crew-job-actions'))).toBe(false);
+    expect(scroll.contains(screen.getByTestId('crew-nest-sheet'))).toBe(true);
+  });
+
   it('hides the VIEW NEST entry when the nest has no attached PDF', async () => {
     unlockedStation();
     mocked.getQueue.mockResolvedValue({

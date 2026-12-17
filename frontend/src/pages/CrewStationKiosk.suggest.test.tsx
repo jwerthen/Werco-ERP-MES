@@ -127,7 +127,17 @@ beforeEach(() => {
 describe('CrewStationKiosk — Suggest', () => {
   it('sits beside HOLD on the job detail screen', async () => {
     renderKiosk();
-    await userEvent.click(await screen.findByRole('button', { name: /WO-TEST-0001/i }));
+    // The work-order card is not on screen while "Loading queue…" is up.
+    // Wait for that line to leave and the card to render before clicking.
+    // The default one-second role query gives up during a slow first load.
+    const card = await waitFor(
+      () => {
+        expect(screen.queryByText(/loading queue/i)).not.toBeInTheDocument();
+        return screen.getByRole('button', { name: /WO-TEST-0001/i });
+      },
+      { timeout: 8000 }
+    );
+    await userEvent.click(card);
     const detail = await screen.findByRole('region', { name: /job detail/i });
     const hold = within(detail).getByRole('button', { name: /^hold$/i });
     expect(hold.nextElementSibling).toBe(within(detail).getByRole('button', { name: /^suggest$/i }));

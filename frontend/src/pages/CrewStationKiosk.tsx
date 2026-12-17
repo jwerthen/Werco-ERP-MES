@@ -28,6 +28,7 @@ import {
   ArrowLeftCircleIcon,
   CheckCircleIcon,
   ExclamationTriangleIcon,
+  FireIcon,
   IdentificationIcon,
   LockClosedIcon,
   SignalIcon,
@@ -71,6 +72,7 @@ import type { OneTapBinding } from '../components/kiosk/useOneTapPieces';
 import { addStranded, clearStranded, clearStrandedByKey, readStranded } from '../components/kiosk/oneTapStrandedStore';
 import type { StrandedOneTapRecord } from '../components/kiosk/oneTapStrandedStore';
 import KioskJobNotes from '../components/kiosk/KioskJobNotes';
+import NestRevisionChip from '../components/laser/NestRevisionChip';
 import { KioskChangeList } from '../components/kiosk/KioskChangedChip';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
 import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
@@ -79,8 +81,7 @@ import { useClockPrompts } from '../hooks/useClockPrompts';
 import type { ClockPrompt } from '../types/laborAi';
 import { findSingleJobConflict, singleJobConflictDialog } from '../utils/singleJobConflict';
 import { useDispatchNotice } from '../hooks/useDispatchNotice';
-import type { DispatchNoticeSource } from '../hooks/useDispatchNotice';
-import LaserNestOperatorPanel from '../components/laser/LaserNestOperatorPanel';
+import type { ActiveDispatchNotice, DispatchNoticeSource } from '../hooks/useDispatchNotice';
 import {
   HOLD_REASONS,
   KIOSK_SOURCE,
@@ -107,11 +108,93 @@ import {
   goodCeiling as resolveGoodCeiling,
   operationUnaccounted,
 } from '../utils/shortCount';
-import type { ResumeOpenBlocker } from '../types';
+import type { DispatchNotice, ResumeOpenBlocker } from '../types';
 import type { KioskStationSummary } from '../types/kioskStation';
 import type { ScrapReasonCodeOption } from '../types/scrapReason';
 import type { MissingStepInfo, QualityHoldResult } from '../types/processSheet';
 import type { FloorSuggestionPayload, MySuggestionItem } from '../types/partChange';
+
+function CrewAlertStrips({
+  online,
+  stranded,
+  unbankedPieces,
+  showUnbanked,
+  pendingLabel,
+  onWriteOff,
+  onDismiss,
+  dispatchNotices,
+  onAcknowledgeDispatch,
+}: {
+  online: boolean;
+  stranded: StrandedOneTapRecord[];
+  unbankedPieces: number;
+  showUnbanked: boolean;
+  pendingLabel: string | null;
+  onWriteOff: () => void;
+  onDismiss: (record: StrandedOneTapRecord) => void;
+  /** Null hides the dispatch strip (the full-bleed document viewer). */
+  dispatchNotices: ReadonlyArray<ActiveDispatchNotice> | null;
+  onAcknowledgeDispatch: (notice: DispatchNotice) => void;
+}) {
+  return (
+    <>
+      {!online && (
+        <div
+          role="alert"
+          id={OFFLINE_HINT_ID}
+          className="border-b border-fd-red bg-fd-red/15 px-5 py-4 text-center text-xl font-bold text-fd-red"
+        >
+          OFFLINE — actions are disabled until the connection is restored. Reconnecting…
+        </div>
+      )}
+      {(stranded.length > 0 || showUnbanked) && (
+        <div className="border-b border-fd-amber bg-fd-amber/10 px-5 py-4" role="alert">
+          <div className="mx-auto max-w-5xl space-y-3">
+            {showUnbanked && (
+              <div className="flex flex-wrap items-center justify-between gap-3" data-testid="crew-held-delta">
+                <p className="min-w-0 font-mono text-lg font-bold text-fd-amber">
+                  {unbankedPieces} pc{unbankedPieces === 1 ? '' : 's'} tapped but not saved
+                  <span className="ml-2 font-semibold text-fd-body">
+                    — {pendingLabel || 'an operator'}. Only that operator, on that job, can save them.
+                  </span>
+                </p>
+                <button
+                  type="button"
+                  data-testid="crew-held-writeoff"
+                  onClick={onWriteOff}
+                  className="min-h-12 shrink-0 rounded border border-fd-line bg-fd-sunken px-4 font-mono text-sm font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright"
+                >
+                  Write off
+                </button>
+              </div>
+            )}
+            {stranded.map((record) => (
+              <div key={record.key} className="flex flex-wrap items-center justify-between gap-3">
+                <p className="min-w-0 font-mono text-lg font-bold text-fd-amber">
+                  {record.pieces} pc{record.pieces === 1 ? '' : 's'} were never saved
+                  <span className="ml-2 font-semibold text-fd-body">
+                    — tapped by {record.label || 'an operator'} at {formatCentralTime(record.at)}. Record them in the
+                    office; they are not on the job.
+                  </span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onDismiss(record)}
+                  className="min-h-12 shrink-0 rounded border border-fd-line bg-fd-sunken px-4 font-mono text-sm font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright"
+                >
+                  Dismiss
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {dispatchNotices && (
+        <DispatchNoticeBanner variant="kiosk" notices={dispatchNotices} onAcknowledge={onAcknowledgeDispatch} />
+      )}
+    </>
+  );
+}
 
 const POLL_INTERVAL_MS = 10_000;
 /** The crew station's acknowledgement is per DEVICE per work center (one shared terminal). */
@@ -1697,8 +1780,99 @@ export default function CrewStationKiosk() {
   }
 
   // --- Unlocked crew station ------------------------------------------------------
+  const confirmRecoveryBadge = async (badgeId: string) => {
+    if (busy) return;
+    setBusy(true);
+    setBadgeError(null);
+    try {
+      const minted = await mintBadge(badgeId);
+      if (recoveryBadge === 'keyed') {
+        await reportRequest.retry(minted.user.id, (operationId, body) =>
+          kioskClient.reportProduction(minted.access_token, operationId, body)
+        );
+      } else {
+        await oneTap.recover?.(minted.user.id, (operationId, pieces, requestId) =>
+          kioskClient.reportProduction(minted.access_token, operationId, {
+            request_id: requestId,
+            quantity_complete_delta: pieces,
+            quantity_scrapped_delta: 0,
+            source: KIOSK_SOURCE,
+          })
+        );
+      }
+      setRecoveryBadge(null);
+      showToast('success', 'Original production report confirmed. Refreshing crew counts.');
+      await bumpAndRefresh();
+    } catch (err) {
+      if (isBadgeSignOnCancelled(err)) return;
+      setBadgeError(kioskErrorMessage(err, 'Could not confirm the original report. Try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const recoveryNotices = (
+    <>
+      <ProductionRecoveryNotice
+        report={reportRequest.unconfirmed}
+        busy={mutationsBlocked}
+        onRetry={() => {
+          setBadgeError(null);
+          setRecoveryBadge('keyed');
+        }}
+      />
+      {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && (
+        <div role="alert" className="rounded border border-fd-amber p-4">
+          <p>
+            {oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.
+          </p>
+          <button
+            type="button"
+            className="btn-secondary mt-2"
+            disabled={mutationsBlocked}
+            onClick={() => {
+              setBadgeError(null);
+              setRecoveryBadge('one-tap');
+            }}
+          >
+            Check original pieces
+          </button>
+        </div>
+      )}
+      {recoveryBadge && (
+        <section aria-label="Confirm original production report" className="rounded border border-fd-line p-4">
+          <BadgeScanPanel
+            busy={busy}
+            blocked={mutationsBlocked}
+            error={badgeError}
+            idPrefix="crew-production-recovery"
+            prompt="Original operator: scan badge to check report"
+            onCancel={() => setRecoveryBadge(null)}
+            onBadge={(badgeId) => void confirmRecoveryBadge(badgeId)}
+          />
+        </section>
+      )}
+    </>
+  );
+  const alertStrips = (
+    <CrewAlertStrips
+      online={online}
+      stranded={stranded}
+      unbankedPieces={oneTapUnbanked}
+      showUnbanked={oneTapUnbanked > 0 && !onReportScreen}
+      pendingLabel={oneTap.pendingLabel}
+      onWriteOff={() => setWriteOff({ pieces: oneTap.pending, label: oneTap.pendingLabel })}
+      onDismiss={setDismissing}
+      dispatchNotices={view.name === 'docs' ? null : dispatchNotice.active}
+      onAcknowledgeDispatch={dispatchNotice.acknowledge}
+    />
+  );
+
   return (
-    <div className="fd-scope-kiosk flex min-h-screen flex-col bg-fd-canvas">
+    <div
+      className={`fd-scope-kiosk flex flex-col bg-fd-canvas ${
+        view.name === 'job' ? 'h-dvh overflow-hidden' : 'min-h-screen'
+      }`}
+    >
       {/* Floor-PIN pad for the scan that drew the challenge (portals over everything). */}
       <KioskFloorPinOverlay
         prompt={floorPinPrompt}
@@ -1742,11 +1916,19 @@ export default function CrewStationKiosk() {
         />
       )}
       {/* Station header — always visible */}
-      <header className="sticky top-0 z-30 border-b border-fd-line bg-fd-panel px-5 py-3">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4">
+      <header
+        className={`sticky top-0 z-30 shrink-0 border-b border-fd-line bg-fd-panel ${
+          view.name === 'job' ? 'px-3 py-1.5' : 'px-5 py-3'
+        }`}
+      >
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="truncate font-mono text-xl font-bold tracking-tight text-fd-ink">{stationLabel}</p>
-            <p className="truncate text-sm text-fd-mute">Crew station — scan your badge to join or leave a job</p>
+            <p className={`truncate font-mono font-bold tracking-tight text-fd-ink ${view.name === 'job' ? 'text-base' : 'text-xl'}`}>
+              {stationLabel}
+            </p>
+            {view.name !== 'job' && (
+              <p className="truncate text-sm text-fd-mute">Crew station — scan your badge to join or leave a job</p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             {view.name === 'board' && (
@@ -1781,7 +1963,9 @@ export default function CrewStationKiosk() {
               // Disabled mid-mutation: locking while a clock-in/out is in flight
               // 401s the retry path and strands the record.
               disabled={busy}
-              className="flex min-h-16 items-center gap-2 rounded border border-fd-line bg-fd-sunken px-4 text-lg font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:cursor-not-allowed disabled:opacity-40"
+              className={`flex items-center gap-2 rounded border border-fd-line bg-fd-sunken font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:cursor-not-allowed disabled:opacity-40 ${
+                view.name === 'job' ? 'min-h-12 px-3 text-base' : 'min-h-16 px-4 text-lg'
+              }`}
             >
               <LockClosedIcon className="h-6 w-6" aria-hidden="true" />
               Lock station
@@ -1790,83 +1974,12 @@ export default function CrewStationKiosk() {
         </div>
       </header>
 
-      {/* Offline banner — also the accessible explanation for the disabled
-          mutation buttons (referenced via aria-describedby). */}
-      {!online && (
-        <div
-          role="alert"
-          id={OFFLINE_HINT_ID}
-          className="border-b border-fd-red bg-fd-red/15 px-5 py-4 text-center text-xl font-bold text-fd-red"
-        >
-          OFFLINE — actions are disabled until the connection is restored. Reconnecting…
-        </div>
-      )}
-
-      {/* Pieces a previous session could never save. Persistent and on the BOARD,
-          not tucked inside the report flow: the parked-count banner only ever
-          rendered on the scan screen, so the 90-second idle reset used to hide
-          the very thing someone needed to act on. Nothing here posts — it names
-          the operator and the job so the pieces can be recorded properly, and
-          dismissing is an explicit decision about production that is being
-          written off. */}
-      {(stranded.length > 0 || (oneTapUnbanked > 0 && !onReportScreen)) && (
-        <div className="border-b border-fd-amber bg-fd-amber/10 px-5 py-4" role="alert">
-          <div className="mx-auto max-w-5xl space-y-3">
-            {/* A delta still HELD IN MEMORY — parked by a dead badge token or a
-                dropped connection — is surfaced here too, not only on the report
-                screen it was tapped on. Leaving it visible solely inside that
-                flow is what let the 90-second idle reset hide the one thing
-                somebody needed to act on. */}
-            {oneTapUnbanked > 0 && !onReportScreen && (
-              <div className="flex flex-wrap items-center justify-between gap-3" data-testid="crew-held-delta">
-                <p className="min-w-0 font-mono text-lg font-bold text-fd-amber">
-                  {oneTapUnbanked} pc{oneTapUnbanked === 1 ? '' : 's'} tapped but not saved
-                  <span className="ml-2 font-semibold text-fd-body">
-                    — {oneTap.pendingLabel || 'an operator'}. Only that operator, on that job, can save them.
-                  </span>
-                </p>
-                <button
-                  type="button"
-                  data-testid="crew-held-writeoff"
-                  onClick={() => setWriteOff({ pieces: oneTap.pending, label: oneTap.pendingLabel })}
-                  className="min-h-12 shrink-0 rounded border border-fd-line bg-fd-sunken px-4 font-mono text-sm font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright"
-                >
-                  Write off
-                </button>
-              </div>
-            )}
-            {stranded.map((record) => (
-              <div key={record.key} className="flex flex-wrap items-center justify-between gap-3">
-                <p className="min-w-0 font-mono text-lg font-bold text-fd-amber">
-                  {record.pieces} pc{record.pieces === 1 ? '' : 's'} were never saved
-                  <span className="ml-2 font-semibold text-fd-body">
-                    — tapped by {record.label || 'an operator'} at {formatCentralTime(record.at)}. Record them in the
-                    office; they are not on the job.
-                  </span>
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setDismissing(record)}
-                  className="min-h-12 shrink-0 rounded border border-fd-line bg-fd-sunken px-4 font-mono text-sm font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright"
-                >
-                  Dismiss
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Dispatch notice — BELOW the offline and unsaved-pieces strips, never in
-          place of them. Up on every view (the board the idle reset returns to
-          included) except the full-bleed doc viewer. */}
-      {view.name !== 'docs' && (
-        <DispatchNoticeBanner
-          variant="kiosk"
-          notices={dispatchNotice.active}
-          onAcknowledge={dispatchNotice.acknowledge}
-        />
-      )}
+      {/* Offline, unsaved-piece, and dispatch strips. On an open job they move
+          into the job scroller so they cannot push the pinned verbs off a
+          locked portrait screen. The doc viewer stays full-bleed and skips the
+          dispatch strip only. The offline strip is also the accessible
+          explanation for disabled mutation buttons (aria-describedby). */}
+      {view.name !== 'job' && alertStrips}
 
       {/* Writing pieces off is a decision about production that was actually
           made, so both routes to it restate exactly what is being lost first.
@@ -1981,22 +2094,14 @@ export default function CrewStationKiosk() {
           onBack={() => setView({ name: 'job', operationId: view.operationId })}
         />
       ) : (
-      <main className="mx-auto w-full max-w-5xl flex-1 space-y-5 px-4 py-5">
-        <ProductionRecoveryNotice report={reportRequest.unconfirmed} busy={mutationsBlocked} onRetry={() => { setBadgeError(null); setRecoveryBadge('keyed'); }} />
-        {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && <div role="alert" className="rounded border border-fd-amber p-4"><p>{oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.</p><button type="button" className="btn-secondary mt-2" disabled={mutationsBlocked} onClick={() => { setBadgeError(null); setRecoveryBadge('one-tap'); }}>Check original pieces</button></div>}
-        {recoveryBadge && <section aria-label="Confirm original production report" className="rounded border border-fd-line p-4">
-          <BadgeScanPanel busy={busy} blocked={mutationsBlocked} error={badgeError} idPrefix="crew-production-recovery" prompt="Original operator: scan badge to check report" onCancel={() => setRecoveryBadge(null)} onBadge={async badgeId => {
-            if (busy) return;
-            setBusy(true); setBadgeError(null);
-            try {
-              const minted = await mintBadge(badgeId);
-              if (recoveryBadge === 'keyed') await reportRequest.retry(minted.user.id, (operationId, body) => kioskClient.reportProduction(minted.access_token, operationId, body));
-              else await oneTap.recover?.(minted.user.id, (operationId, pieces, requestId) => kioskClient.reportProduction(minted.access_token, operationId, { request_id: requestId, quantity_complete_delta: pieces, quantity_scrapped_delta: 0, source: KIOSK_SOURCE }));
-              setRecoveryBadge(null); showToast('success', 'Original production report confirmed. Refreshing crew counts.'); await bumpAndRefresh();
-            } catch (err) { if (isBadgeSignOnCancelled(err)) return; setBadgeError(kioskErrorMessage(err, 'Could not confirm the original report. Try again.')); }
-            finally { setBusy(false); }
-          }} />
-        </section>}
+      <main
+        className={
+          view.name === 'job'
+            ? 'mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col overflow-hidden px-3 py-2'
+            : 'mx-auto w-full max-w-5xl flex-1 space-y-5 px-4 py-5'
+        }
+      >
+        {!(view.name === 'job' && viewItem) && recoveryNotices}
         {/* CREW BOARD — kept mounted behind the resume confirm so the operator
             can check the overlay against the held card they just tapped. */}
         {(view.name === 'board' || view.name === 'resumeConfirm') && (
@@ -2088,27 +2193,30 @@ export default function CrewStationKiosk() {
 
         {/* JOB DETAIL — giant tally + roster + verb grid */}
         {view.name === 'job' && viewItem && (
-          <section aria-label="Job detail" className="mx-auto w-full max-w-3xl">
-            <div className="rounded border border-fd-line bg-fd-panel p-6">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+          <section aria-label="Job detail" className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+            <div data-testid="crew-job-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {alertStrips}
+              {recoveryNotices}
+              <div className="min-h-full rounded border border-fd-line bg-fd-panel p-3">
+              <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="font-mono text-4xl font-bold text-fd-ink">{viewItem.work_order_number}</p>
+                  <p className="truncate font-mono text-2xl font-bold text-fd-ink">{viewItem.work_order_number}</p>
                   {/* The unit this job builds — above the part line and the notes
                       block, because it is the first thing the welder checks. */}
-                  <UnitBadge unitNumber={viewItem.unit_number} size="lg" className="mt-3" />
-                  <p className="mt-2 text-2xl text-fd-body">
+                  <UnitBadge unitNumber={viewItem.unit_number} size="md" className="mt-1" />
+                  <p className="mt-1 truncate text-lg text-fd-body">
                     <span className="font-mono font-semibold text-fd-ink">{viewItem.part_number || '—'}</span>
                     {viewItem.part_name ? <span className="text-fd-mute"> · {viewItem.part_name}</span> : null}
                   </p>
-                  <p className="mt-1 text-xl text-fd-mute">
+                  <p className="truncate text-base text-fd-mute">
                     {formatOperationLabel(viewItem.operation_number)} · {viewItem.operation_name || 'Operation'}
                   </p>
                 </div>
-                <div className="text-right">
-                  <p data-testid="kiosk-job-tally" className="font-mono text-5xl font-bold tabular-nums text-fd-ink">
+                <div className="shrink-0 text-right">
+                  <p data-testid="kiosk-job-tally" className="font-mono text-3xl font-bold tabular-nums text-fd-ink">
                     {formatCrewTally(viewItem)}
                   </p>
-                  <p className="mt-1 text-sm uppercase tracking-widest text-fd-faint">crew total</p>
+                  <p className="text-xs uppercase tracking-widest text-fd-faint">crew total</p>
                 </div>
               </div>
 
@@ -2121,27 +2229,28 @@ export default function CrewStationKiosk() {
               <KioskChangeList
                 changes={viewItem.engineering_changes}
                 hint="Ask a Supervisor or Quality to verify it on this unit, in the office or at the operator kiosk."
-                className="mt-5"
+                className="mt-2"
               />
-              <KioskJobNotes job={viewItem} className="mt-5" />
+              <KioskJobNotes job={viewItem} className="mt-2" />
 
               {/* Live roster with per-person timers */}
-              <div className="mt-5">
-                <p className="mb-2 font-mono text-xs font-bold uppercase tracking-[0.25em] text-fd-mute">
+              <div className="mt-2">
+                <p className="font-mono text-xs font-bold uppercase tracking-[0.18em] text-fd-mute">
                   Clocked in · {(viewItem.roster || []).length}
+                  {(viewItem.roster || []).length === 0 ? (
+                    <span className="ml-2 font-normal normal-case tracking-normal text-fd-body">
+                      No one yet — scan a badge to join.
+                    </span>
+                  ) : null}
                 </p>
-                {(viewItem.roster || []).length === 0 ? (
-                  <p className="rounded border border-fd-line bg-fd-sunken px-4 py-3 text-lg text-fd-mute">
-                    No one is clocked in yet — scan a badge to join.
-                  </p>
-                ) : (
-                  <ul aria-label="Crew clocked in" className="space-y-2">
+                {(viewItem.roster || []).length === 0 ? null : (
+                  <ul aria-label="Crew clocked in" className="mt-1 space-y-1">
                     {(viewItem.roster || []).map((entry) => (
                       <li
                         key={entry.time_entry_id}
-                        className="flex items-center justify-between gap-3 rounded border border-fd-green/50 bg-fd-green/10 px-4 py-3"
+                        className="flex min-h-11 items-center justify-between gap-3 rounded border border-fd-green/50 bg-fd-green/10 px-3"
                       >
-                        <span className="flex items-center gap-3 text-xl font-semibold text-fd-ink">
+                        <span className="flex items-center gap-2 text-base font-semibold text-fd-ink">
                           {entry.operator_name ?? UNKNOWN_OPERATOR_LABEL}
                           {entry.entry_type === 'setup' && (
                             <span className="rounded border border-fd-amber/60 px-1.5 py-0.5 font-mono text-xs font-bold uppercase tracking-widest text-fd-amber">
@@ -2149,7 +2258,7 @@ export default function CrewStationKiosk() {
                             </span>
                           )}
                         </span>
-                        <span className="font-mono text-2xl font-bold tabular-nums text-fd-green">
+                        <span className="font-mono text-lg font-bold tabular-nums text-fd-green">
                           {formatElapsed(entry.clock_in, skewedNowMs)}
                         </span>
                       </li>
@@ -2159,12 +2268,50 @@ export default function CrewStationKiosk() {
               </div>
 
               {viewItem.laser_nest && (
-                <div className="mt-4">
-                  {/* Info only — the inline preview would fetch with NO operator
-                      token here (pre-badge). The VIEW NEST button below routes
-                      through the badge gate into the doc viewer instead, so a
-                      nest preview can never 401 its way toward /login. */}
-                  <LaserNestOperatorPanel nest={viewItem.laser_nest} size="kiosk" allowPreview={false} />
+                <div className="mt-2 flex min-h-12 min-w-0 items-center gap-2 overflow-hidden rounded border border-fd-red bg-fd-sunken px-3">
+                  {/* One strip. The operation line already names the step, so a
+                      second CNC card would push the verbs below the fold. The
+                      view control stays on this row and still badge-gates the
+                      PDF — a preview here would fetch with no operator token.
+                      The CNC title truncates first. The sheet keeps its own
+                      width, so an ordinary size stays readable, and only a
+                      sheet wider than about 40% of the row ellipsizes. View
+                      nest stays full size on the row. A replaced nest keeps
+                      its revision chip here. */}
+                  <FireIcon className="h-5 w-5 shrink-0 text-fd-red" aria-hidden="true" />
+                  <span
+                    data-testid="crew-nest-title"
+                    title={viewItem.laser_nest.cnc_number ? `CNC# ${viewItem.laser_nest.cnc_number}` : viewItem.laser_nest.nest_name}
+                    className="min-w-0 truncate font-mono text-lg font-bold text-fd-ink"
+                  >
+                    {viewItem.laser_nest.cnc_number ? `CNC# ${viewItem.laser_nest.cnc_number}` : viewItem.laser_nest.nest_name}
+                  </span>
+                  <NestRevisionChip
+                    revision={viewItem.laser_nest.revision}
+                    size="kiosk"
+                    nestLabel={
+                      viewItem.laser_nest.cnc_number
+                        ? `CNC# ${viewItem.laser_nest.cnc_number}`
+                        : viewItem.laser_nest.nest_name
+                    }
+                  />
+                  <span data-testid="crew-nest-details" className="min-w-0 flex-1 truncate text-base text-fd-body">
+                    {[
+                      viewItem.laser_nest.nest_name !== viewItem.laser_nest.cnc_number ? viewItem.laser_nest.nest_name : null,
+                      [viewItem.laser_nest.material, viewItem.laser_nest.thickness].filter(Boolean).join(' · '),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                  {viewItem.laser_nest.sheet_size ? (
+                    <span
+                      data-testid="crew-nest-sheet"
+                      title={`Sheet ${viewItem.laser_nest.sheet_size}`}
+                      className="w-max min-w-0 max-w-[40%] shrink-0 truncate text-base text-fd-body"
+                    >
+                      Sheet {viewItem.laser_nest.sheet_size}
+                    </span>
+                  ) : null}
                   {viewItem.laser_nest.has_document && (
                     <button
                       type="button"
@@ -2175,17 +2322,18 @@ export default function CrewStationKiosk() {
                         setBadgeError(null);
                         setView({ name: 'docsSign', operationId: viewItem.operation_id });
                       }}
-                      className="mt-3 flex min-h-14 w-full items-center justify-center rounded border border-fd-blue/40 bg-fd-blue/10 px-4 font-mono text-base font-bold uppercase tracking-wide text-fd-blue transition-colors hover:bg-fd-blue/20 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="min-h-12 shrink-0 rounded border border-fd-blue bg-fd-blue/10 px-3 font-mono text-sm font-bold uppercase tracking-wide text-fd-blue disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      View nest / drawing
+                      View nest
                     </button>
                   )}
                 </div>
               )}
+              </div>
             </div>
 
             {/* Verb grid */}
-            <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div data-testid="crew-job-actions" className="mt-2 grid shrink-0 grid-cols-2 gap-2">
               <button
                 type="button"
                 disabled={mutationsBlocked}
@@ -2195,7 +2343,7 @@ export default function CrewStationKiosk() {
                   setJoinEntryType('run');
                   setView({ name: 'joinLeave', operationId: viewItem.operation_id });
                 }}
-                className="flex min-h-20 items-center justify-center gap-3 rounded border border-fd-green bg-fd-green/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex min-h-12 items-center justify-center gap-3 rounded border border-fd-green bg-fd-green/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <IdentificationIcon className="h-8 w-8 shrink-0" aria-hidden="true" />
                 Join / Leave
@@ -2208,7 +2356,7 @@ export default function CrewStationKiosk() {
                   setBadgeError(null);
                   setView({ name: 'productionSign', operationId: viewItem.operation_id });
                 }}
-                className="min-h-20 rounded border border-fd-blue bg-fd-blue/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-blue transition-colors hover:bg-fd-blue/25 disabled:cursor-not-allowed disabled:opacity-40"
+                className="min-h-12 rounded border border-fd-blue bg-fd-blue/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-blue transition-colors hover:bg-fd-blue/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Report production
               </button>
@@ -2221,7 +2369,7 @@ export default function CrewStationKiosk() {
                   setBadgeError(null);
                   setView({ name: 'correctQty', operationId: viewItem.operation_id });
                 }}
-                className="min-h-20 rounded border border-fd-line bg-fd-sunken px-4 text-xl font-bold uppercase tracking-wide text-fd-mute transition-colors hover:border-fd-line-bright hover:text-fd-body disabled:cursor-not-allowed disabled:opacity-40"
+                className="min-h-12 rounded border border-fd-line bg-fd-sunken px-4 text-xl font-bold uppercase tracking-wide text-fd-mute transition-colors hover:border-fd-line-bright hover:text-fd-body disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Correct over-count
               </button>
@@ -2235,7 +2383,7 @@ export default function CrewStationKiosk() {
                     setBadgeError(null);
                     setView({ name: 'stepsSign', operationId: viewItem.operation_id });
                   }}
-                  className="min-h-20 rounded border border-fd-cyan bg-fd-cyan/10 px-4 text-xl font-bold uppercase tracking-wide text-fd-cyan transition-colors hover:bg-fd-cyan/20 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="min-h-12 rounded border border-fd-cyan bg-fd-cyan/10 px-4 text-xl font-bold uppercase tracking-wide text-fd-cyan transition-colors hover:bg-fd-cyan/20 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {formatStepsChip(viewItem)}
                 </button>
@@ -2256,7 +2404,7 @@ export default function CrewStationKiosk() {
                         !online ? OFFLINE_HINT_ID : completeBlocked ? 'crew-complete-blocked' : undefined
                       }
                       onClick={() => setView({ name: 'completeQty', operationId: viewItem.operation_id })}
-                      className="min-h-20 rounded border border-fd-green bg-fd-green/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="min-h-12 rounded border border-fd-green bg-fd-green/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Complete
                     </button>
@@ -2277,7 +2425,7 @@ export default function CrewStationKiosk() {
                   setBadgeError(null);
                   setView({ name: 'hold', operationId: viewItem.operation_id });
                 }}
-                className="min-h-20 rounded border border-fd-amber bg-fd-amber/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-amber transition-colors hover:bg-fd-amber/25 disabled:cursor-not-allowed disabled:opacity-40"
+                className="min-h-12 rounded border border-fd-amber bg-fd-amber/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-amber transition-colors hover:bg-fd-amber/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Hold
               </button>
@@ -2290,7 +2438,7 @@ export default function CrewStationKiosk() {
                   setBadgeError(null);
                   setView({ name: 'suggest', operationId: viewItem.operation_id });
                 }}
-                className="min-h-20 rounded border border-fd-cyan bg-fd-cyan/10 px-4 text-xl font-bold uppercase tracking-wide text-fd-cyan transition-colors hover:bg-fd-cyan/20 disabled:cursor-not-allowed disabled:opacity-40"
+                className="min-h-12 rounded border border-fd-cyan bg-fd-cyan/10 px-4 text-xl font-bold uppercase tracking-wide text-fd-cyan transition-colors hover:bg-fd-cyan/20 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Suggest
               </button>
@@ -2300,7 +2448,7 @@ export default function CrewStationKiosk() {
               type="button"
               onClick={resetToBoard}
               disabled={busy}
-              className="mt-4 flex min-h-16 w-full items-center justify-center gap-2 rounded border border-fd-line bg-fd-sunken text-xl font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:opacity-40"
+              className="mt-2 flex min-h-12 w-full shrink-0 items-center justify-center gap-2 rounded border border-fd-line bg-fd-sunken text-lg font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:opacity-40"
             >
               <ArrowLeftCircleIcon className="h-7 w-7" aria-hidden="true" />
               Back to jobs

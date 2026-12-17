@@ -105,6 +105,10 @@ describe('KioskCrewJobCard', () => {
     expect(screen.getByText('CNC# CNC-1042')).toBeInTheDocument();
     expect(screen.getByText('1 / 4 runs')).toBeInTheDocument();
     expect(screen.getByText('PDF')).toBeInTheDocument();
+    const strip = screen.getByText('CNC# CNC-1042').closest('div');
+    expect(strip?.className).toContain('bg-fd-sunken');
+    expect(strip?.className).toContain('border-fd-red');
+    expect(strip?.className).not.toContain('bg-fd-red/');
   });
 
   it('is one giant tap target that reports the crew count to screen readers', () => {

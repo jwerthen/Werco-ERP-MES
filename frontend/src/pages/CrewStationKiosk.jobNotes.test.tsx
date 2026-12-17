@@ -118,7 +118,7 @@ describe('CrewStationKiosk — job instructions on the job detail screen', () =>
     });
   });
 
-  it('keeps the action verbs reachable — the notes block is what scrolls, not the screen', async () => {
+  it('keeps the action verbs on the job detail — a long note stays a two-line strip', async () => {
     mocked.getQueue.mockResolvedValue(
       queueRes({
         ...ITEM,
@@ -128,12 +128,13 @@ describe('CrewStationKiosk — job instructions on the job detail screen', () =>
     renderKiosk();
     const detail = await openJobDetail();
 
-    const body = within(detail).getByTestId('kiosk-job-notes-body');
-    expect(body.className).toMatch(/overflow-y-auto/);
-    expect(body.className).toMatch(/max-h-/);
-    // Every verb is still rendered alongside it.
-    ['Join / Leave', 'Report production', 'Complete', 'Hold'].forEach((verb) => {
-      expect(within(detail).getByRole('button', { name: new RegExp(`^${verb}$`, 'i') })).toBeInTheDocument();
+    const value = within(within(detail).getByTestId('kiosk-job-note-work_order_notes')).getByRole('definition');
+    expect(value).toHaveClass('line-clamp-2');
+    expect(within(detail).getByTestId('kiosk-job-notes-body').className).not.toMatch(/max-h-/);
+    // Every verb is still rendered alongside it, at a glove-sized target.
+    ['Join / Leave', 'Report production', 'Complete', 'Hold', 'Back to jobs'].forEach((verb) => {
+      const button = within(detail).getByRole('button', { name: new RegExp(`^${verb}$`, 'i') });
+      expect(button.className).toMatch(/min-h-12/);
     });
   });
 
