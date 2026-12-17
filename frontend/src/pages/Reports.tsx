@@ -230,6 +230,10 @@ export default function Reports() {
 
   const scrapRate = production?.scrap_rate_pct;
   const openNcrs = quality?.open_ncrs;
+  const totalNcrs = quality?.total_ncrs;
+  const ncrsKnown = !errors.quality && quality != null;
+  // Color the open-NCR exception. A closed history (total above zero, none open)
+  // stays neutral so that non-zero total is not painted green.
 
   return (
     <div className="space-y-4">
@@ -361,27 +365,33 @@ export default function Reports() {
                 wrapLabel
                 icon={ExclamationTriangleIcon}
                 iconBg={
-                  errors.quality || quality == null
+                  !ncrsKnown
                     ? 'bg-fd-raised'
                     : (openNcrs ?? 0) > 0
                       ? 'bg-fd-red/15'
-                      : 'bg-fd-green/15'
+                      : (totalNcrs ?? 0) === 0
+                        ? 'bg-fd-green/15'
+                        : 'bg-fd-raised'
                 }
                 iconColor={
-                  errors.quality || quality == null
+                  !ncrsKnown
                     ? 'text-fd-mute'
                     : (openNcrs ?? 0) > 0
                       ? 'text-fd-red'
-                      : 'text-fd-green'
+                      : (totalNcrs ?? 0) === 0
+                        ? 'text-fd-green'
+                        : 'text-fd-mute'
                 }
                 label="Total NCRs"
-                value={errors.quality || quality == null ? '—' : quality.total_ncrs}
+                value={!ncrsKnown ? '—' : quality.total_ncrs}
                 valueColor={
-                  errors.quality || quality == null
+                  !ncrsKnown
                     ? undefined
                     : (openNcrs ?? 0) > 0
                       ? 'text-fd-red'
-                      : 'text-fd-green'
+                      : (totalNcrs ?? 0) === 0
+                        ? 'text-fd-green'
+                        : undefined
                 }
                 subtitle={errors.quality ? 'Unavailable' : `${quality?.open_ncrs ?? 0} open`}
               />

@@ -106,6 +106,19 @@ describe('ActionInbox Top 3 hero', () => {
     expect(await screen.findByText('No actions in this view')).toBeInTheDocument();
   });
 
+  it('does not paint High Priority green when AI recommendations fail to load', async () => {
+    mockApi.getAIRecommendations.mockRejectedValue(new Error('unavailable'));
+
+    renderInbox();
+
+    await waitFor(() => {
+      const tile = screen.getByRole('button', { name: /High Priority/ });
+      expect(within(tile).getByText('—')).toBeInTheDocument();
+    });
+    const tile = screen.getByRole('button', { name: /High Priority/ });
+    expect(within(tile).getByText('—')).not.toHaveClass('text-fd-green');
+  });
+
   it('hides the hero and folds all recommendations into the queue when the AI filter is active', async () => {
     mockApi.getAIRecommendations.mockResolvedValue([
       makeRecommendation({ id: 31, title: 'First suggestion', score: 0.8 }),

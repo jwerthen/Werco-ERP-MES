@@ -850,12 +850,36 @@ export default function ActionInbox() {
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg={!hasLoaded || error ? 'bg-fd-raised' : highCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
-          iconColor={!hasLoaded || error ? 'text-fd-mute' : highCount > 0 ? 'text-fd-red' : 'text-fd-green'}
+          iconBg={
+            !hasLoaded || error || (!aiAvailable && highCount === 0)
+              ? 'bg-fd-raised'
+              : highCount > 0
+                ? 'bg-fd-red/15'
+                : 'bg-fd-green/15'
+          }
+          iconColor={
+            !hasLoaded || error || (!aiAvailable && highCount === 0)
+              ? 'text-fd-mute'
+              : highCount > 0
+                ? 'text-fd-red'
+                : 'text-fd-green'
+          }
           label="High Priority"
-          value={hasLoaded && !error ? highCount : hasLoaded ? '—' : 'Loading…'}
+          value={
+            !hasLoaded
+              ? 'Loading…'
+              : error || (!aiAvailable && highCount === 0)
+                ? '—'
+                : highCount
+          }
           onClick={() => setFilter('high')}
-          valueColor={!hasLoaded || error ? undefined : highCount > 0 ? 'text-fd-red' : 'text-fd-green'}
+          valueColor={
+            !hasLoaded || error || (!aiAvailable && highCount === 0)
+              ? undefined
+              : highCount > 0
+                ? 'text-fd-red'
+                : 'text-fd-green'
+          }
         />
         <MiniStat
           icon={SparklesIcon}
