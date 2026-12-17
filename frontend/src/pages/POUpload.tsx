@@ -2,6 +2,7 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { Breadcrumbs, FormField, LoadingButton } from '../components/ui';
+import { PageHeader } from '../components/ui/PageHeader';
 import { getBreadcrumbParent } from '../utils/routeMeta';
 import {
   CloudArrowUpIcon,
@@ -721,14 +722,14 @@ export default function POUpload() {
   // UPLOAD STEP
   if (step === 'upload') {
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
         {/* Breadcrumbs — Purchase Orders › Upload PO (the flow's entry screen;
             the processing/review/summary steps are transient full-frame states) */}
         {poUploadParent && <Breadcrumbs crumbs={[poUploadParent, { label: 'Upload PO' }]} />}
-        <div>
-          <h1 className="text-3xl font-bold text-white">Upload Purchasing Document(s)</h1>
-          <p className="text-slate-400 mt-1">Upload one or more POs or Quotes (PDF/DOCX) to extract line items</p>
-        </div>
+        <PageHeader
+          title="Upload Purchasing Document(s)"
+          description="Upload one or more POs or Quotes (PDF/DOCX) to extract line items"
+        />
 
         {error && (
           <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex items-center gap-3">
@@ -872,7 +873,7 @@ export default function POUpload() {
         ) : (
           <DocumentIcon className="h-20 w-20 text-slate-400 mb-6" />
         )}
-        <h2 className="text-2xl font-bold text-white">
+        <h2 className="text-2xl font-bold text-fd-ink">
           {created.length === 0
             ? 'No Purchase Orders Created'
             : created.length === 1
@@ -960,7 +961,7 @@ export default function POUpload() {
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px]">
         <ArrowPathIcon className="h-16 w-16 text-werco-primary animate-spin mb-6" />
-        <h2 className="text-xl font-semibold text-white">
+        <h2 className="text-xl font-semibold text-fd-ink">
           {documents.length > 1
             ? `Processing documents (${done}/${documents.length} complete)...`
             : 'Processing document...'}
@@ -991,12 +992,11 @@ export default function POUpload() {
   const poNumberDuplicateInBatch = isPoNumberCreatedInBatch(formData.po_number);
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-3xl font-bold text-white">Review Extracted Data</h1>
-          <p className="text-slate-400 mt-1">Verify and edit the extracted information before creating the PO</p>
-        </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Review Extracted Data"
+        description="Verify and edit the extracted information before creating the PO"
+        actions={
         <div className="flex items-center gap-3">
           {extractionResult?.pdf_was_ocr && (
             <span className="px-3 py-1 rounded-full text-sm bg-amber-500/20 text-amber-300">OCR Processed</span>
@@ -1007,7 +1007,8 @@ export default function POUpload() {
             {extractionResult?.extraction_confidence} confidence
           </span>
         </div>
-      </div>
+        }
+      />
 
       {/* Batch progress strip */}
       {documents.length > 1 && (

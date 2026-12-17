@@ -349,24 +349,24 @@ export default function ScheduleShipmentModal({
   const currentStepIndex = STEPS.findIndex((s) => s.key === step);
 
   return (
-    <Modal open onClose={onClose} size="3xl" scroll={false} padded={false} closeOnBackdrop={false} className="border border-slate-700">
+    <Modal open onClose={onClose} size="3xl" scroll={false} padded={false} closeOnBackdrop={false} className="border border-fd-line">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-700 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-fd-line px-5 py-4">
           <div>
-            <h3 className="text-lg font-semibold text-white">Schedule Shipment</h3>
-            <p className="text-xs text-slate-400">
+            <h3 className="text-lg font-semibold text-fd-ink">Schedule Shipment</h3>
+            <p className="text-xs text-fd-mute">
               {target.shipment_number ? `${target.shipment_number} · ` : ''}
               {target.work_order_number || ''}
               {target.part_number ? ` · ${target.part_number}` : ''}
             </p>
           </div>
-          <button onClick={onClose} className="p-2 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-2 text-fd-mute hover:text-fd-ink" aria-label="Close">
             <XMarkIcon className="h-5 w-5" />
           </button>
         </div>
 
         {/* Stepper */}
-        <div className="flex items-center gap-1 border-b border-slate-700 px-5 py-3">
+        <div className="flex items-center gap-1 border-b border-fd-line px-5 py-3">
           {STEPS.map((s, idx) => {
             const Icon = s.icon;
             const active = s.key === step;
@@ -392,7 +392,7 @@ export default function ScheduleShipmentModal({
                   <Icon className="h-4 w-4" />
                   {s.label}
                 </div>
-                {idx < STEPS.length - 1 && <div className="h-px flex-1 bg-slate-700" />}
+                {idx < STEPS.length - 1 && <div className="h-px flex-1 bg-fd-line" />}
               </React.Fragment>
             );
           })}
@@ -441,7 +441,7 @@ export default function ScheduleShipmentModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-slate-700 px-5 py-4">
+        <div className="flex items-center justify-between border-t border-fd-line px-5 py-4">
           <div>
             {step !== 'packages' && step !== 'buy' && (
               <button

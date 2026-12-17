@@ -29,8 +29,9 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import { FormField } from '../components/ui/FormField';
-import { useToast, DataTable, DataTableColumn, MobileDataCard } from '../components/ui';
+import { Button, Tabs, useToast, DataTable, DataTableColumn, MobileDataCard } from '../components/ui';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ApprovedSupplierListPanel, ASL_FILTERS, AslFilter } from '../components/suppliers/ApprovedSupplierListPanel';
 import { useAuth } from '../context/AuthContext';
@@ -164,6 +165,20 @@ const ScorecardCharts = ({ sc }: { sc: Scorecard }) => (
   </div>
 );
 
+type StatTone = { iconBg: string; iconColor: string; valueColor: string | undefined };
+
+const NEUTRAL_STAT: StatTone = { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute', valueColor: undefined };
+
+function exceptionStat(count: number | null | undefined, alarm: 'red' | 'amber'): StatTone {
+  if (typeof count !== 'number' || Number.isNaN(count)) return NEUTRAL_STAT;
+  if (count > 0) {
+    return alarm === 'red'
+      ? { iconBg: 'bg-fd-red/15', iconColor: 'text-fd-red', valueColor: 'text-fd-red' }
+      : { iconBg: 'bg-fd-amber/15', iconColor: 'text-fd-amber', valueColor: 'text-fd-amber' };
+  }
+  return { iconBg: 'bg-fd-green/15', iconColor: 'text-fd-green', valueColor: 'text-fd-green' };
+}
+
 const SupplierScorecards = () => {
   const { showToast } = useToast();
   const [actionBusy, setActionBusy] = useState(false);
@@ -192,6 +207,8 @@ const SupplierScorecards = () => {
     at_risk_count: 0,
     audits_due_soon: 0,
   });
+  // Placeholder zeros are not a result. Exception color waits for a successful dashboard read.
+  const [statsKnown, setStatsKnown] = useState(false);
   const [scorecards, setScorecards] = useState<Scorecard[]>([]);
   const [audits, setAudits] = useState<Audit[]>([]);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
@@ -233,6 +250,7 @@ const SupplierScorecards = () => {
         api.getSupplierAudits({}),
       ]);
       setStats(dashRes.data ?? dashRes);
+      setStatsKnown(true);
       setScorecards(scRes.data?.results ?? scRes.data ?? scRes);
       setAudits(audRes.data?.results ?? audRes.data ?? audRes);
     } catch (e) {
@@ -343,41 +361,37 @@ const SupplierScorecards = () => {
     setExpandedRow(prev => (prev === id ? null : id));
   }, []);
 
-  const statCards = useMemo(
-    () => [
+  const statCards = useMemo(() => {
+    const unknownTone = { ...NEUTRAL_STAT };
+    const atRiskTone = statsKnown ? exceptionStat(stats.at_risk_count, 'red') : unknownTone;
+    const auditsDueTone = statsKnown ? exceptionStat(stats.audits_due_soon, 'amber') : unknownTone;
+    return [
       {
         label: 'Suppliers Rated',
         value: stats.total_rated,
         icon: ChartBarIcon,
-        iconBg: 'bg-fd-blue/15',
-        iconColor: 'text-fd-blue',
+        ...NEUTRAL_STAT,
       },
       {
         label: 'Average Score',
         value: stats.average_score?.toFixed(1),
         icon: ShieldCheckIcon,
-        iconBg: 'bg-fd-green/15',
-        iconColor: 'text-fd-green',
+        ...NEUTRAL_STAT,
       },
       {
         label: 'At-Risk Suppliers',
-        value: stats.at_risk_count,
+        value: statsKnown ? stats.at_risk_count : '—',
         icon: ExclamationTriangleIcon,
-        iconBg: 'bg-fd-red/15',
-        iconColor: 'text-fd-red',
-        valueColor: stats.at_risk_count > 0 ? 'text-fd-red' : undefined,
+        ...atRiskTone,
       },
       {
         label: 'Audits Due Soon',
-        value: stats.audits_due_soon,
+        value: statsKnown ? stats.audits_due_soon : '—',
         icon: CalendarDaysIcon,
-        iconBg: 'bg-fd-amber/15',
-        iconColor: 'text-fd-amber',
-        valueColor: stats.audits_due_soon > 0 ? 'text-fd-amber' : undefined,
+        ...auditsDueTone,
       },
-    ],
-    [stats]
-  );
+    ];
+  }, [stats, statsKnown]);
 
   // ---- Scorecards table columns ----
   const scorecardColumns = useMemo<Array<DataTableColumn<Scorecard>>>(
@@ -548,37 +562,39 @@ const SupplierScorecards = () => {
     [filteredScorecards, expandedRow]
   );
 
+  const supplierTabs = TABS.map(tab => ({
+    id: tab,
+    label: tab,
+    panelId: `supplier-panel-${TAB_PARAM[tab]}`,
+  }));
+
   return (
-    <div className="p-4 space-y-4">
+    <div className="space-y-4">
       <Modal open={!!auditDetail} onClose={() => setAuditDetail(null)} size="lg">
-        <h2 className="text-lg font-semibold">Supplier audit · {auditDetail?.vendor_name}</h2>
+        <h2 className="text-lg font-semibold text-fd-ink">Supplier audit · {auditDetail?.vendor_name}</h2>
         <p>
           {auditDetail?.audit_date} · {auditDetail?.audit_type} · Score {auditDetail?.score}
         </p>
         <h3 className="font-semibold mt-4">Full findings</h3>
         <p className="whitespace-pre-wrap break-words">{auditDetail?.findings || 'No findings recorded'}</p>
       </Modal>
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-white">Supplier Scorecards</h1>
-        <div className="flex gap-2">
-          {activeTab === 'Scorecards' && canManage && (
-            <button
-              onClick={() => setShowScorecardModal(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
-            >
-              <PlusIcon className="w-4 h-4" /> New Scorecard
-            </button>
-          )}
-          {activeTab === 'Audits' && canManage && (
-            <button
-              onClick={() => setShowAuditModal(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
-            >
-              <PlusIcon className="w-4 h-4" /> New Audit
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHeader
+        title="Supplier Scorecards"
+        actions={
+          <>
+            {activeTab === 'Scorecards' && canManage && (
+              <Button onClick={() => setShowScorecardModal(true)} className="inline-flex items-center">
+                <PlusIcon className="h-4 w-4" /> New Scorecard
+              </Button>
+            )}
+            {activeTab === 'Audits' && canManage && (
+              <Button onClick={() => setShowAuditModal(true)} className="inline-flex items-center">
+                <PlusIcon className="h-4 w-4" /> New Audit
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {/* Stat Cards */}
       <MiniStatStrip className="grid grid-cols-2 lg:grid-cols-4 gap-2">
@@ -596,34 +612,27 @@ const SupplierScorecards = () => {
       </MiniStatStrip>
 
       {/* Search & Tabs */}
-      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-        <div className="relative flex-1 max-w-md">
-          <MagnifyingGlassIcon className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            aria-label="Search by vendor name"
-            placeholder="Search by vendor name..."
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
-          />
-        </div>
-        <div className="flex border border-slate-600 rounded-lg overflow-hidden">
-          {TABS.map(tab => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-4 py-2 text-sm font-medium ${activeTab === tab ? 'bg-blue-600 text-white' : 'bg-fd-panel text-slate-300 hover:bg-slate-800'}`}
-            >
-              {tab}
-            </button>
-          ))}
-        </div>
+      <div className="relative max-w-md">
+        <MagnifyingGlassIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fd-mute" />
+        <input
+          type="text"
+          aria-label="Search by vendor name"
+          placeholder="Search by vendor name..."
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          className="input !pl-10"
+        />
       </div>
+      <Tabs tabs={supplierTabs} activeTab={activeTab} onChange={tabId => setActiveTab(tabId as Tab)} />
 
       {/* Scorecards Tab */}
       {activeTab === 'Scorecards' && (
-        <div className="space-y-4">
+        <div
+          className="space-y-4"
+          role="tabpanel"
+          id="supplier-panel-scorecards"
+          aria-labelledby="supplier-panel-scorecards-tab"
+        >
           <DataTable<Scorecard>
             columns={scorecardColumns}
             data={filteredScorecards}
@@ -650,14 +659,14 @@ const SupplierScorecards = () => {
           />
           {/* Expanded score breakdown (desktop) — preserves the click-to-expand charts. */}
           {expandedScorecard && (
-            <div className="hidden md:block bg-fd-panel rounded-xl border border-slate-700 px-6 py-4">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-semibold text-white">
+            <div className="hidden md:block rounded-lg border border-fd-line bg-fd-panel px-4 py-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-fd-ink">
                   {expandedScorecard.vendor_name} — {expandedScorecard.period}
                 </h3>
                 <button
                   onClick={() => setExpandedRow(null)}
-                  className="text-slate-400 hover:text-slate-200"
+                  className="text-fd-mute hover:text-fd-ink"
                   aria-label="Close breakdown"
                 >
                   <XMarkIcon className="w-5 h-5" />
@@ -671,11 +680,14 @@ const SupplierScorecards = () => {
 
       {/* Approved Supplier List Tab — on the vendor record (AS9100D 8.4, QL 7.4) */}
       {activeTab === 'Approved Supplier List' && (
-        <ApprovedSupplierListPanel search={search} filter={aslFilter} onFilterChange={setAslFilter} />
+        <div role="tabpanel" id="supplier-panel-asl" aria-labelledby="supplier-panel-asl-tab">
+          <ApprovedSupplierListPanel search={search} filter={aslFilter} onFilterChange={setAslFilter} />
+        </div>
       )}
 
       {/* Audits Tab */}
       {activeTab === 'Audits' && (
+        <div role="tabpanel" id="supplier-panel-audits" aria-labelledby="supplier-panel-audits-tab">
         <DataTable<Audit>
           columns={auditColumns}
           data={filteredAudits}
@@ -695,6 +707,7 @@ const SupplierScorecards = () => {
             action: search || !canManage ? undefined : { label: 'New Audit', onClick: () => setShowAuditModal(true) },
           }}
         />
+        </div>
       )}
 
       {/* Create Scorecard Modal */}
@@ -705,9 +718,14 @@ const SupplierScorecards = () => {
         closeOnBackdrop={false}
         padded={false}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700">
-          <h3 className="text-lg font-semibold text-white">New Supplier Scorecard</h3>
-          <button onClick={() => setShowScorecardModal(false)} className="text-slate-400 hover:text-slate-400">
+        <div className="flex items-center justify-between border-b border-fd-line px-6 py-4">
+          <h3 className="text-lg font-semibold text-fd-ink">New Supplier Scorecard</h3>
+          <button
+            type="button"
+            onClick={() => setShowScorecardModal(false)}
+            className="text-fd-mute hover:text-fd-ink"
+            aria-label="Close"
+          >
             <XMarkIcon className="w-5 h-5" />
           </button>
         </div>
@@ -737,7 +755,7 @@ const SupplierScorecards = () => {
                 placeholder="e.g., 2026-Q1"
                 value={scorecardForm.period}
                 onChange={e => setScorecardForm(f => ({ ...f, period: e.target.value }))}
-                className="w-full px-3 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                className="input"
               />
             )}
           </FormField>
@@ -758,7 +776,7 @@ const SupplierScorecards = () => {
                     required
                     value={scorecardForm[field]}
                     onChange={e => setScorecardForm(f => ({ ...f, [field]: e.target.value }))}
-                    className="w-full px-3 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                    className="input"
                   />
                 )}
               </FormField>
@@ -768,14 +786,14 @@ const SupplierScorecards = () => {
             <button
               type="button"
               onClick={() => setShowScorecardModal(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-300 bg-fd-panel border border-slate-600 rounded-lg hover:bg-slate-800"
+              className="btn-secondary"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={actionBusy}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+              className="btn-primary"
             >
               Create Scorecard
             </button>
@@ -791,9 +809,14 @@ const SupplierScorecards = () => {
         closeOnBackdrop={false}
         padded={false}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700">
-          <h3 className="text-lg font-semibold text-white">New Supplier Audit</h3>
-          <button onClick={() => setShowAuditModal(false)} className="text-slate-400 hover:text-slate-400">
+        <div className="flex items-center justify-between border-b border-fd-line px-6 py-4">
+          <h3 className="text-lg font-semibold text-fd-ink">New Supplier Audit</h3>
+          <button
+            type="button"
+            onClick={() => setShowAuditModal(false)}
+            className="text-fd-mute hover:text-fd-ink"
+            aria-label="Close"
+          >
             <XMarkIcon className="w-5 h-5" />
           </button>
         </div>
@@ -823,7 +846,7 @@ const SupplierScorecards = () => {
                   required
                   value={auditForm.audit_date}
                   onChange={e => setAuditForm(f => ({ ...f, audit_date: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                  className="input"
                 />
               )}
             </FormField>
@@ -833,7 +856,7 @@ const SupplierScorecards = () => {
                   {...field}
                   value={auditForm.audit_type}
                   onChange={e => setAuditForm(f => ({ ...f, audit_type: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                  className="input"
                 >
                   <option value="on-site">On-Site</option>
                   <option value="remote">Remote</option>
@@ -853,7 +876,7 @@ const SupplierScorecards = () => {
                 required
                 value={auditForm.score}
                 onChange={e => setAuditForm(f => ({ ...f, score: e.target.value }))}
-                className="w-full px-3 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                className="input"
               />
             )}
           </FormField>
@@ -864,7 +887,7 @@ const SupplierScorecards = () => {
                 rows={3}
                 value={auditForm.findings}
                 onChange={e => setAuditForm(f => ({ ...f, findings: e.target.value }))}
-                className="w-full px-3 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                className="input"
               />
             )}
           </FormField>
@@ -875,7 +898,7 @@ const SupplierScorecards = () => {
                 type="date"
                 value={auditForm.next_audit_due}
                 onChange={e => setAuditForm(f => ({ ...f, next_audit_due: e.target.value }))}
-                className="w-full px-3 py-2 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                className="input"
               />
             )}
           </FormField>
@@ -883,14 +906,14 @@ const SupplierScorecards = () => {
             <button
               type="button"
               onClick={() => setShowAuditModal(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-300 bg-fd-panel border border-slate-600 rounded-lg hover:bg-slate-800"
+              className="btn-secondary"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={actionBusy}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+              className="btn-primary"
             >
               Create Audit
             </button>

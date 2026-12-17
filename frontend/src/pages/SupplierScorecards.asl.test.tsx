@@ -68,9 +68,9 @@ test('deep-links to the ASL tab with the overdue filter and never reads the lega
 
 test('the ASL filter and tab are written to the URL', async () => {
   renderAt('/supplier-scorecards');
-  fireEvent.click(await screen.findByRole('button', { name: 'Approved Supplier List' }));
+  fireEvent.click(await screen.findByRole('tab', { name: 'Approved Supplier List' }));
   fireEvent.click(await screen.findByRole('button', { name: /On the ASL/ }));
   await waitFor(() => expect(currentSearch).toBe('?tab=asl&asl=on'));
-  fireEvent.click(screen.getByRole('button', { name: 'Audits' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Audits' }));
   await waitFor(() => expect(currentSearch).toBe('?tab=audits'));
 });

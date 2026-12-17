@@ -227,8 +227,8 @@ export function UpdateApprovalDialog({ vendor, onClose, onSaved }: Props) {
     >
       <form onSubmit={submit} className="space-y-4">
         <div>
-          <h2 className="text-lg font-semibold text-white">Update approval</h2>
-          <p className="text-sm text-slate-400">
+          <h2 className="text-lg font-semibold text-fd-ink">Update approval</h2>
+          <p className="text-sm text-fd-mute">
             <span className="font-mono">{vendor.code}</span> · {vendor.name} · now{' '}
             <span className="text-slate-200">{aslStatusLabel(vendor.approval_status)}</span>
           </p>
@@ -271,8 +271,8 @@ export function UpdateApprovalDialog({ vendor, onClose, onSaved }: Props) {
           </div>
         </div>
 
-        <fieldset className="border border-slate-700 rounded-sm p-3">
-          <legend className="px-1 text-sm font-medium text-slate-300">Approved scope of supply</legend>
+        <fieldset className="rounded-sm border border-fd-line p-3">
+          <legend className="px-1 text-sm font-medium text-fd-body">Approved scope of supply</legend>
           <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
             {ASL_SCOPES.map(slug => (
               <label key={slug} className="flex items-center gap-2 text-sm">
@@ -288,8 +288,8 @@ export function UpdateApprovalDialog({ vendor, onClose, onSaved }: Props) {
           </div>
         </fieldset>
 
-        <fieldset className="border border-slate-700 rounded-sm p-3">
-          <legend className="px-1 text-sm font-medium text-slate-300">Approval basis</legend>
+        <fieldset className="rounded-sm border border-fd-line p-3">
+          <legend className="px-1 text-sm font-medium text-fd-body">Approval basis</legend>
           <div className="grid gap-x-4 gap-y-1 sm:grid-cols-3">
             {ASL_BASES.map(slug => (
               <label key={slug} className="flex items-center gap-2 text-sm">
@@ -350,7 +350,7 @@ export function UpdateApprovalDialog({ vendor, onClose, onSaved }: Props) {
           )}
         </FormField>
 
-        <div className="flex justify-end gap-2 border-t border-slate-700 pt-3">
+        <div className="flex justify-end gap-2 border-t border-fd-line pt-3">
           <Button variant="secondary" onClick={close} disabled={pending}>
             Cancel
           </Button>

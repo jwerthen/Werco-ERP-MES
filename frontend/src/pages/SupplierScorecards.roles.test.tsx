@@ -6,7 +6,7 @@
  * guaranteed 403.
  */
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import api from '../services/api';
 import SupplierScorecards from './SupplierScorecards';
@@ -53,7 +53,7 @@ test('quality reads the page and gets no scorecard or audit write button', async
   renderAs('quality');
   expect(await screen.findAllByText('No scorecards found')).not.toHaveLength(0);
   expect(screen.queryByRole('button', { name: /New Scorecard/ })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Audits' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Audits' }));
   expect(await screen.findAllByText('No audits found')).not.toHaveLength(0);
   expect(screen.queryByRole('button', { name: /New Audit/ })).not.toBeInTheDocument();
   expect(mockedApi.getSupplierScorecardsDashboard).toHaveBeenCalled();
@@ -66,9 +66,54 @@ test('quality keeps the ASL tab and its Update approval control', async () => {
   expect(mockedApi.getVendors).toHaveBeenCalled();
 });
 
+test('exception tiles stay neutral until the dashboard load succeeds', async () => {
+  let resolveDash: (value: unknown) => void = () => undefined;
+  mockedApi.getSupplierScorecardsDashboard.mockReturnValue(
+    new Promise(resolve => {
+      resolveDash = resolve;
+    })
+  );
+  renderAs('admin');
+
+  const atRisk = screen.getByText('At-Risk Suppliers').closest('.card') as HTMLElement;
+  const due = screen.getByText('Audits Due Soon').closest('.card') as HTMLElement;
+  expect(atRisk.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(atRisk.querySelector('.stat-value')).toHaveTextContent('—');
+  expect(atRisk.querySelector('.stat-value')).not.toHaveClass('text-fd-green');
+  expect(due.querySelector('.stat-value')).not.toHaveClass('text-fd-amber');
+
+  resolveDash({ total_rated: 1, average_score: 90, at_risk_count: 0, audits_due_soon: 2 });
+
+  await waitFor(() => {
+    expect(screen.getByText('Audits Due Soon').closest('.card')?.querySelector('.stat-value')).toHaveClass(
+      'text-fd-amber'
+    );
+  });
+  expect(screen.getByText('At-Risk Suppliers').closest('.card')?.querySelector('.stat-value')).toHaveClass(
+    'text-fd-green'
+  );
+});
+
+test('a failed dashboard load does not paint exception tiles green', async () => {
+  mockedApi.getSupplierScorecardsDashboard.mockRejectedValue(new Error('down'));
+  mockedApi.getSupplierScorecards.mockRejectedValue(new Error('down'));
+  mockedApi.getSupplierAudits.mockRejectedValue(new Error('down'));
+  renderAs('admin');
+
+  expect(await screen.findByText("Couldn't load this data.")).toBeInTheDocument();
+  const atRisk = screen.getByText('At-Risk Suppliers').closest('.card') as HTMLElement;
+  const due = screen.getByText('Audits Due Soon').closest('.card') as HTMLElement;
+  expect(atRisk.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(due.querySelector('svg')).toHaveClass('text-fd-mute');
+  expect(atRisk.querySelector('.stat-value')).toHaveTextContent('—');
+  expect(due.querySelector('.stat-value')).toHaveTextContent('—');
+  expect(atRisk.querySelector('.stat-value')).not.toHaveClass('text-fd-green');
+  expect(due.querySelector('.stat-value')).not.toHaveClass('text-fd-green');
+});
+
 test.each(['admin', 'manager'])('%s still gets the scorecard and audit write buttons', async role => {
   renderAs(role);
   expect(await screen.findAllByRole('button', { name: /New Scorecard/ })).not.toHaveLength(0);
-  fireEvent.click(screen.getByRole('button', { name: 'Audits' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Audits' }));
   expect(await screen.findAllByRole('button', { name: /New Audit/ })).not.toHaveLength(0);
 });

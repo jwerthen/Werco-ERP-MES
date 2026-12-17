@@ -155,9 +155,9 @@ export function AslImportWizard({ onClose, onCommitted }: Props) {
   const summary = preview?.summary;
   const blocked = !summary || summary.error_count > 0 || summary.update_count === 0;
 
-  const chip = (label: string, value: number, tone = 'text-white') => (
-    <div className="border border-slate-700 bg-slate-800/50 rounded-sm px-3 py-2">
-      <div className="text-xs text-slate-400">{label}</div>
+  const chip = (label: string, value: number, tone = 'text-fd-ink') => (
+    <div className="rounded-sm border border-fd-line bg-fd-sunken px-3 py-2">
+      <div className="text-xs text-fd-mute">{label}</div>
       <div className={`text-lg font-semibold ${tone}`}>{value}</div>
     </div>
   );
@@ -189,7 +189,7 @@ export function AslImportWizard({ onClose, onCommitted }: Props) {
     >
       <div className="space-y-4">
         <div>
-          <h2 className="text-lg font-semibold text-white">
+          <h2 className="text-lg font-semibold text-fd-ink">
             {step === 'upload'
               ? 'Import Approved Supplier List'
               : step === 'preview'
@@ -197,7 +197,7 @@ export function AslImportWizard({ onClose, onCommitted }: Props) {
                 : 'Approved Supplier List imported'}
           </h2>
           {step === 'preview' && (
-            <p className="text-sm text-slate-400">
+            <p className="text-sm text-fd-mute">
               Dry run — nothing has been saved. Review every change, then commit.
             </p>
           )}
@@ -275,11 +275,11 @@ export function AslImportWizard({ onClose, onCommitted }: Props) {
             )}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
               {chip('Rows', summary.total_rows)}
-              {chip('Vendors to update', summary.update_count, 'text-blue-300')}
-              {chip('Unchanged', summary.unchanged_count, 'text-slate-300')}
-              {chip('Not on the ASL', summary.not_on_asl_count, 'text-slate-300')}
-              {chip('Warnings', summary.warning_count, summary.warning_count ? 'text-amber-300' : 'text-slate-300')}
-              {chip('Errors', summary.error_count, summary.error_count ? 'text-red-300' : 'text-slate-300')}
+              {chip('Vendors to update', summary.update_count)}
+              {chip('Unchanged', summary.unchanged_count, 'text-fd-mute')}
+              {chip('Not on the ASL', summary.not_on_asl_count, 'text-fd-mute')}
+              {chip('Warnings', summary.warning_count, summary.warning_count > 0 ? 'text-fd-amber' : 'text-fd-green')}
+              {chip('Errors', summary.error_count, summary.error_count > 0 ? 'text-fd-red' : 'text-fd-green')}
             </div>
             {summary.error_count > 0 ? (
               <p className="flex items-center gap-2 rounded-sm border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
@@ -297,9 +297,9 @@ export function AslImportWizard({ onClose, onCommitted }: Props) {
               <input type="checkbox" checked={showUnchanged} onChange={e => setShowUnchanged(e.target.checked)} />
               Show unchanged rows ({summary.unchanged_count})
             </label>
-            <div className="max-h-[50vh] overflow-auto border border-slate-700">
+            <div className="max-h-[50vh] overflow-auto border border-fd-line">
               <table className="min-w-full text-sm">
-                <thead className="sticky top-0 bg-slate-800 text-left text-xs uppercase text-slate-400">
+                <thead className="sticky top-0 bg-fd-raised text-left text-xs uppercase text-fd-mute">
                   <tr>
                     <th className="px-3 py-2">Row</th>
                     <th className="px-3 py-2">Supplier (sheet)</th>
@@ -370,7 +370,7 @@ export function AslImportWizard({ onClose, onCommitted }: Props) {
           </div>
         )}
 
-        <div className="flex justify-end gap-2 border-t border-slate-700 pt-3">
+        <div className="flex justify-end gap-2 border-t border-fd-line pt-3">
           {step === 'upload' && (
             <>
               <Button variant="secondary" onClick={onClose}>

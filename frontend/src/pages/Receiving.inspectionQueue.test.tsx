@@ -159,6 +159,24 @@ beforeEach(() => {
   mockApi.getPOForReceiving.mockResolvedValue(OPEN_PO);
 });
 
+describe('Receiving — exception colors', () => {
+  it('alarms pending inspection and rejections only when the count is above zero', async () => {
+    renderTab('receive');
+    const pending = (await screen.findByText('Pending Inspection')).closest('.card') as HTMLElement;
+    const rejected = screen.getByText('Rejections (30d)').closest('.card') as HTMLElement;
+    const received = screen.getByText('Received (30d)').closest('.card') as HTMLElement;
+    const rate = screen.getByText('Acceptance Rate').closest('.card') as HTMLElement;
+    expect(within(pending).getByText('1')).toHaveClass('text-fd-amber');
+    expect(pending.querySelector('svg')).toHaveClass('text-fd-amber');
+    expect(within(rejected).getByText('0')).toHaveClass('text-fd-green');
+    expect(rejected.querySelector('svg')).toHaveClass('text-fd-green');
+    expect(received.querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(within(received).getByText('1')).not.toHaveClass('text-fd-blue');
+    expect(rate.querySelector('svg')).toHaveClass('text-fd-mute');
+    expect(screen.getByText('expected today').previousElementSibling).toHaveClass('text-fd-green');
+  });
+});
+
 describe('Receiving — inspection queue', () => {
   it('fetches the queue without a date cutoff so old pending receipts surface', async () => {
     renderTab('queue');
