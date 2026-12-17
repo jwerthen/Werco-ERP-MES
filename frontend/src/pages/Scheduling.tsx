@@ -36,6 +36,7 @@ import type { StatusVariant } from '../components/ui';
 import WorkingCalendarEditor from '../components/scheduling/WorkingCalendarEditor';
 import type { SchedulingImpactRequest, SchedulingImpactResponse } from '../types/schedulingImpact';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
+import { PageHeader } from '../components/ui/PageHeader';
 
 interface WorkCenter {
   id: number;
@@ -189,6 +190,9 @@ export default function Scheduling() {
   const [capacityHeatmap, setCapacityHeatmap] = useState<CapacityHeatmapResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  // Stays false until a fetch succeeds, so an empty initial list is unknown
+  // rather than a clear zero. A later failed refresh keeps the last good counts.
+  const [scheduleLoaded, setScheduleLoaded] = useState(false);
   const [weekStart, setWeekStart] = useState(getCurrentWeekStart);
   const [daysToShow, setDaysToShow] = useState(7);
   const [selectedJob, setSelectedJob] = useState<ScheduledJob | null>(null);
@@ -207,6 +211,10 @@ export default function Scheduling() {
   const pendingJobsRef = useRef(new Set<number>());
   const [pendingJobIds, setPendingJobIds] = useState(new Set<number>());
   const capacityRequestRef = useRef(0);
+  const loadRequestRef = useRef(0);
+  const publishedLoadRef = useRef(new Map<string, number>());
+  const loadDataRef = useRef<() => void>(() => undefined);
+  const visibleRangeRef = useRef('');
   const beginJob = (id: number) => {
     if (pendingJobsRef.current.has(id) || bulkPendingRef.current) return false;
     pendingJobsRef.current.add(id);
@@ -287,6 +295,7 @@ export default function Scheduling() {
   const visibleStart = days[0] || weekStart;
   const visibleEnd = days[days.length - 1] || addCalendarDays(weekStart, daysToShow - 1);
   const todayStamp = getCentralTodayISODate();
+  visibleRangeRef.current = `${getCentralDateStamp(visibleStart)}|${getCentralDateStamp(visibleEnd)}`;
 
   const openJobs = useMemo(() => jobs.filter((job) => job.status !== 'complete'), [jobs]);
 
@@ -365,10 +374,20 @@ export default function Scheduling() {
   }, [capacityHeatmap]);
 
   const loadData = useCallback(async () => {
-    setLoadError(false);
+    // Overlapping loads are kept or dropped by the week they fetched. A success
+    // for the week still on screen is published when no newer success for that
+    // same week has already landed, including after a later call failed. A
+    // success for another week does not block this one. A success for a week
+    // the user left, or an older success after a newer one for the same week,
+    // is dropped. A failure is shown only when that call is still the latest
+    // one for the week on screen.
+    const requestId = ++loadRequestRef.current;
+    const startDate = getCentralDateStamp(visibleStart);
+    const endDate = getCentralDateStamp(visibleEnd);
+    const rangeKey = `${startDate}|${endDate}`;
+    const current = () => requestId === loadRequestRef.current;
+    const rangeStillVisible = () => visibleRangeRef.current === rangeKey;
     try {
-      const startDate = getCentralDateStamp(visibleStart);
-      const endDate = getCentralDateStamp(visibleEnd);
       const [wcRes, jobsRes, heatmapRes] = await Promise.all([
         api.getWorkCenters(),
         api.getSchedulableWorkOrders({
@@ -377,6 +396,9 @@ export default function Scheduling() {
         }),
         api.getCapacityHeatmap(startDate, endDate),
       ]);
+      const publishedForWeek = publishedLoadRef.current.get(rangeKey) ?? 0;
+      if (!rangeStillVisible() || requestId < publishedForWeek) return;
+      publishedLoadRef.current.set(rangeKey, requestId);
       setWorkCenters(wcRes);
       // Scheduling stores date-level values in legacy DateTime columns. Keep
       // their calendar date; interpreting midnight as a UTC instant shifts the
@@ -387,6 +409,8 @@ export default function Scheduling() {
         scheduled_end: job.scheduled_end?.split('T')[0],
       })));
       setCapacityHeatmap(heatmapRes);
+      setScheduleLoaded(true);
+      setLoadError(false);
       if (!initialCapacityReviewedRef.current) {
         initialCapacityReviewedRef.current = true;
         setShowMachineCapacity(Boolean(
@@ -395,20 +419,24 @@ export default function Scheduling() {
         ));
       }
     } catch (err) {
+      if (!rangeStillVisible() || !current()) return;
       console.error('Failed to load scheduling data:', err);
       setLoadError(true);
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [visibleEnd, visibleStart]);
+  loadDataRef.current = () => {
+    void loadData();
+  };
 
   const scheduleRealtimeRefresh = useCallback(() => {
     if (realtimeRefreshRef.current) return;
     realtimeRefreshRef.current = setTimeout(() => {
       realtimeRefreshRef.current = null;
-      loadData();
+      loadDataRef.current();
     }, 800);
-  }, [loadData]);
+  }, []);
 
   useWebSocket({
     url: realtimeUrl,
@@ -422,17 +450,16 @@ export default function Scheduling() {
   });
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  useEffect(() => {
+    void loadData();
     return () => {
+      // A refresh scheduled on the previous week must not fire after the
+      // visible week changes. Its closure would fetch the old range.
       if (realtimeRefreshRef.current) {
         clearTimeout(realtimeRefreshRef.current);
         realtimeRefreshRef.current = null;
       }
     };
-  }, []);
+  }, [loadData]);
 
   // Get jobs that START on a specific day OR are continuing from a previous week
   const getJobsStartingOnDay = (wcId: number, day: Date, dayIdx: number): ScheduledJob[] => {
@@ -969,55 +996,85 @@ export default function Scheduling() {
   if (loading) {
     return (
       <div className="space-y-4">
-        <div className="page-header">
-          <div className="skeleton-title w-48" />
-          <div className="flex gap-2"><div className="skeleton w-24 h-9" /><div className="skeleton w-32 h-9" /></div>
+        <p className="sr-only" role="status">
+          Loading production schedule
+        </p>
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="h-8 w-56 rounded-sm bg-fd-sunken" />
+            <div className="mt-2 h-4 w-40 rounded-sm bg-fd-sunken" />
+          </div>
+          <div className="flex gap-2">
+            <div className="h-8 w-40 rounded-sm bg-fd-raised" />
+            <div className="h-8 w-28 rounded-sm bg-fd-raised" />
+          </div>
         </div>
-        <div className="grid grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
           {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="stat-card"><div className="skeleton-text w-20" /><div className="skeleton-title w-12 mt-2" /></div>
+            <div
+              key={i}
+              data-testid="schedule-stat-skeleton"
+              className="animate-pulse rounded-sm border border-fd-line bg-fd-panel p-2.5"
+            >
+              <div className="h-3 w-20 rounded-sm bg-fd-sunken" />
+              <div className="mt-2 h-6 w-12 rounded-sm bg-fd-raised" />
+            </div>
           ))}
         </div>
-        <div className="card p-0"><div className="skeleton w-full h-96" /></div>
+        <div className="card p-0">
+          <div className="skeleton h-96 w-full" />
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-3">
-      {/* Page Header */}
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Production Schedule</h1>
-          <p className="text-sm text-slate-400 mt-0.5">
-            {formatCentralDate(visibleStart, { month: 'short', day: 'numeric', year: undefined })} &ndash; {formatCentralDate(visibleEnd)}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            onClick={handleAutoScheduleAll}
-            disabled={!!impactRequest || !!bulkActionRunning || pendingJobIds.size > 0}
-            size="sm"
-            className="flex items-center disabled:opacity-50"
-            title="Auto-schedule all unscheduled work orders to their earliest available capacity"
-          >
-            <BoltIcon className="h-4 w-4 mr-1" />
-            Preview Visible Unscheduled
-          </Button>
-          <div className="flex items-center gap-0.5 border-l border-slate-700 pl-2 ml-1">
-            <button onClick={() => navigateWeek(-1)} className="p-1.5 hover:bg-slate-800 rounded-md transition-colors">
-              <ChevronLeftIcon className="h-4 w-4 text-slate-400" />
-            </button>
-            <Button variant="secondary" size="sm" onClick={goToToday} className="flex items-center">
-              <CalendarIcon className="h-3.5 w-3.5 mr-1" />
-              Today
+      <PageHeader
+        title="Production Schedule"
+        description={
+          <>
+            {formatCentralDate(visibleStart, { month: 'short', day: 'numeric', year: undefined })} &ndash;{' '}
+            {formatCentralDate(visibleEnd)}
+          </>
+        }
+        actions={
+          <>
+            <Button
+              onClick={handleAutoScheduleAll}
+              disabled={!!impactRequest || !!bulkActionRunning || pendingJobIds.size > 0}
+              size="sm"
+              className="flex items-center disabled:opacity-50"
+              title="Auto-schedule all unscheduled work orders to their earliest available capacity"
+            >
+              <BoltIcon className="h-4 w-4 mr-1" />
+              Preview Visible Unscheduled
             </Button>
-            <button onClick={() => navigateWeek(1)} className="p-1.5 hover:bg-slate-800 rounded-md transition-colors">
-              <ChevronRightIcon className="h-4 w-4 text-slate-400" />
-            </button>
-          </div>
-        </div>
-      </div>
+            <div className="flex items-center gap-0.5 border-l border-fd-line pl-2 ml-1">
+              <button
+                type="button"
+                onClick={() => navigateWeek(-1)}
+                aria-label="Previous week"
+                className="rounded-sm p-1.5 text-fd-mute hover:bg-white/5 hover:text-fd-ink"
+              >
+                <ChevronLeftIcon className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <Button variant="secondary" size="sm" onClick={goToToday} className="flex items-center">
+                <CalendarIcon className="h-3.5 w-3.5 mr-1" />
+                Today
+              </Button>
+              <button
+                type="button"
+                onClick={() => navigateWeek(1)}
+                aria-label="Next week"
+                className="rounded-sm p-1.5 text-fd-mute hover:bg-white/5 hover:text-fd-ink"
+              >
+                <ChevronRightIcon className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        }
+      />
 
       {calendarCenter && <WorkingCalendarEditor center={calendarCenter} onClose={() => setCalendarCenter(null)} onSaved={() => { setImpactStale(true); void loadData(); }} />}
 
@@ -1029,46 +1086,46 @@ export default function Scheduling() {
         />
       )}
 
-      {/* Stats Strip */}
+      {/* Unscheduled and overdue follow the dashboard exception rule once a
+          load has succeeded. Until then the counts are unknown, not a clear
+          zero. Scheduled and the machine totals stay neutral. */}
       <MiniStatStrip>
         <MiniStat
           icon={CalendarIcon}
-          iconBg="bg-fd-amber/15"
-          iconColor="text-fd-amber"
+          iconBg={!scheduleLoaded ? 'bg-fd-raised' : stats.unscheduledCount > 0 ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+          iconColor={!scheduleLoaded ? 'text-fd-mute' : stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
           label="Unscheduled"
-          value={stats.unscheduledCount}
-          valueColor={stats.unscheduledCount > 0 ? 'text-fd-amber' : undefined}
+          value={scheduleLoaded ? stats.unscheduledCount : '—'}
+          valueColor={!scheduleLoaded ? undefined : stats.unscheduledCount > 0 ? 'text-fd-amber' : 'text-fd-green'}
         />
         <MiniStat
           icon={CheckCircleIcon}
-          iconBg="bg-fd-green/15"
-          iconColor="text-fd-green"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Scheduled"
-          value={stats.scheduledCount}
-          valueColor="text-fd-green"
+          value={scheduleLoaded ? stats.scheduledCount : '—'}
         />
         <MiniStat
           icon={ExclamationTriangleIcon}
-          iconBg="bg-fd-red/15"
-          iconColor="text-fd-red"
+          iconBg={!scheduleLoaded ? 'bg-fd-raised' : stats.overdueCount > 0 ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+          iconColor={!scheduleLoaded ? 'text-fd-mute' : stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
           label="Overdue"
-          value={stats.overdueCount}
-          valueColor={stats.overdueCount > 0 ? 'text-fd-red' : undefined}
+          value={scheduleLoaded ? stats.overdueCount : '—'}
+          valueColor={!scheduleLoaded ? undefined : stats.overdueCount > 0 ? 'text-fd-red' : 'text-fd-green'}
         />
         <MiniStat
           icon={Squares2X2Icon}
-          iconBg="bg-fd-red/15"
-          iconColor="text-fd-red"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Overloaded WCs"
-          value={stats.overloadedWcCount}
-          valueColor={stats.overloadedWcCount > 0 ? 'text-fd-red' : undefined}
+          value={scheduleLoaded ? stats.overloadedWcCount : '—'}
         />
         <MiniStat
           icon={ClockIcon}
-          iconBg="bg-fd-blue/15"
-          iconColor="text-fd-blue"
+          iconBg="bg-fd-raised"
+          iconColor="text-fd-mute"
           label="Hours Remaining"
-          value={`${stats.totalHoursRemaining.toFixed(0)}h`}
+          value={scheduleLoaded ? `${stats.totalHoursRemaining.toFixed(0)}h` : '—'}
         />
       </MiniStatStrip>
 

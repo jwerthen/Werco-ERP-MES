@@ -33,6 +33,7 @@ import DispatchFilterBar, {
   type DispatchMachineOption,
 } from '../components/dispatch/DispatchFilterBar';
 import type { DispatchFilters } from '../utils/dispatchPlan';
+import { PageHeader } from '../components/ui/PageHeader';
 
 // The machine view's pure helpers keep their historical import path.
 export {
@@ -95,27 +96,29 @@ export default function DispatchBoard() {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold text-white">Dispatch Board</h1>
-        <div role="group" aria-label="Board view" className="inline-flex rounded-sm border border-fd-line">
-          {VIEWS.map(option => {
-            const active = view === option.id;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setParam('view', option.id === 'work-orders' ? null : option.id)}
-                className={`px-3 py-1.5 font-mono text-xs font-semibold uppercase tracking-wider transition-colors first:border-r first:border-fd-line ${
-                  active ? 'bg-blue-500/15 text-blue-200' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <PageHeader
+        title="Dispatch Board"
+        actions={
+          <div role="group" aria-label="Board view" className="inline-flex rounded-sm border border-fd-line">
+            {VIEWS.map(option => {
+              const active = view === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setParam('view', option.id === 'work-orders' ? null : option.id)}
+                  className={`px-3 py-1.5 font-mono text-xs font-semibold uppercase tracking-wider transition-colors first:border-r first:border-fd-line ${
+                    active ? 'bg-fd-blue/20 text-fd-ink' : 'text-fd-mute hover:text-fd-ink'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        }
+      />
 
       <DispatchFilterBar
         query={query}

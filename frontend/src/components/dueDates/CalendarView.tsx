@@ -244,37 +244,40 @@ export function calendarKpis(data: WorkOrderDueDatesResponse): CalendarKpiValues
 
 function CalendarKpis({ data }: { data: WorkOrderDueDatesResponse }) {
   const kpis = calendarKpis(data);
+  const overdueHot = kpis.overdue > 0;
+  const atRiskHot = kpis.atRisk > 0;
   return (
     <div className="grid grid-cols-2 gap-2" data-testid="due-dates-kpis">
       <MiniStat
         icon={ExclamationTriangleIcon}
-        iconBg="bg-fd-red/15"
-        iconColor="text-fd-red"
+        iconBg={overdueHot ? 'bg-fd-red/15' : 'bg-fd-green/15'}
+        iconColor={overdueHot ? 'text-fd-red' : 'text-fd-green'}
         label="Overdue"
         value={kpis.overdue}
-        valueColor={kpis.overdue > 0 ? 'text-fd-red' : undefined}
+        valueColor={overdueHot ? 'text-fd-red' : 'text-fd-green'}
         subtitle="Past promise date"
       />
       <MiniStat
         icon={ClockIcon}
-        iconBg="bg-fd-amber/15"
-        iconColor="text-fd-amber"
+        iconBg={atRiskHot ? 'bg-fd-amber/15' : 'bg-fd-green/15'}
+        iconColor={atRiskHot ? 'text-fd-amber' : 'text-fd-green'}
         label="At risk"
         value={kpis.atRisk}
+        valueColor={atRiskHot ? 'text-fd-amber' : 'text-fd-green'}
         subtitle="In view"
       />
       <MiniStat
         icon={CalendarDaysIcon}
-        iconBg="bg-fd-blue/15"
-        iconColor="text-fd-blue"
+        iconBg="bg-fd-raised"
+        iconColor="text-fd-mute"
         label="Due this week"
         value={kpis.week ? kpis.week.due : '—'}
         subtitle={kpis.week ? formatRange(kpis.week.start, kpis.week.end) : 'Current week not in view'}
       />
       <MiniStat
         icon={DocumentTextIcon}
-        iconBg="bg-slate-500/15"
-        iconColor="text-slate-400"
+        iconBg="bg-fd-raised"
+        iconColor="text-fd-mute"
         label="Not released"
         value={kpis.notReleased}
         subtitle="In view"

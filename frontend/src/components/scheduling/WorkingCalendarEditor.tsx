@@ -97,11 +97,11 @@ export default function WorkingCalendarEditor({ center, onClose, onSaved }: Prop
     >
       <form onSubmit={save} className="space-y-4">
         <div>
-          <h2 className="text-xl font-semibold text-white">Working calendar — {center.code}</h2>
-          <p className="text-sm text-fd-muted">{center.name}. Dates use the plant calendar (America/Chicago).</p>
+          <h2 className="text-xl font-semibold text-fd-ink">Working calendar — {center.code}</h2>
+          <p className="text-sm text-fd-mute">{center.name}. Dates use the plant calendar (America/Chicago).</p>
         </div>
         {error && (
-          <div role="alert" className="rounded border border-amber-500/40 p-3 text-amber-200">
+          <div role="alert" className="rounded-lg border border-fd-amber/40 bg-fd-amber/10 p-3 text-sm text-fd-amber">
             {error}
           </div>
         )}
@@ -120,12 +120,12 @@ export default function WorkingCalendarEditor({ center, onClose, onSaved }: Prop
         ) : (
           calendar && (
             <>
-              <p className="text-sm text-fd-muted">
+              <p className="text-sm text-fd-mute">
                 Enter the combined available hours across all shifts each day. Zero closes that day. Saved calendars
                 affect new scheduling and capacity checks; existing jobs keep their dates and may show overload.
               </p>
               {calendar.version === 0 && (
-                <p className="text-sm text-amber-200">
+                <p className="text-sm text-fd-amber">
                   No working calendar is configured. These hours reflect the existing daily capacity. Saving enables
                   calendar rules for this center.
                 </p>
@@ -164,7 +164,7 @@ export default function WorkingCalendarEditor({ center, onClose, onSaved }: Prop
                 ))}
               </div>
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-semibold">Holidays and date overrides</h3>
+                <h3 className="font-semibold text-fd-ink">Holidays and date overrides</h3>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -177,12 +177,12 @@ export default function WorkingCalendarEditor({ center, onClose, onSaved }: Prop
                 </Button>
               </div>
               {calendar.overrides.length === 0 && (
-                <p className="text-sm text-fd-muted">
+                <p className="text-sm text-fd-mute">
                   No date overrides. Add a holiday, shutdown, overtime day, or shortened shift.
                 </p>
               )}
               {calendar.overrides.map((row, index) => (
-                <div key={index} className="grid grid-cols-2 gap-2 rounded border border-fd-border p-3 sm:grid-cols-4">
+                <div key={index} className="grid grid-cols-2 gap-2 rounded-lg border border-fd-line p-3 sm:grid-cols-4">
                   <label className="text-sm">
                     Date
                     <input
