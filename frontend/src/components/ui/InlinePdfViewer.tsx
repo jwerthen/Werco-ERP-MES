@@ -41,9 +41,10 @@ export interface PageScrollBox {
 }
 
 /**
- * 1-based page the scroller is showing. A page counts once its top has reached
- * the top of the viewport. The last page counts when the scroller is at the
- * end, even if that page is shorter than the leftover viewport. Null when
+ * 1-based page the scroller is showing. A page lined up with the top of the
+ * viewport wins, including when short pages leave the scroller at the end.
+ * Otherwise a page counts once its top has passed that line, and the last
+ * page counts at the end when its top cannot reach the line. Null when
  * layout has not been measured, so a zero-size test document does not jump.
  */
 export function pageInView(
@@ -54,13 +55,16 @@ export function pageInView(
   if (pages.every(page => page.height === 0 && page.top === 0)) return null;
   const overflows = scroll.scrollHeight > scroll.clientHeight + 1;
   const atEnd = overflows && scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1;
-  if (atEnd) return pages.length;
-  let visible = 1;
+  let passed = 1;
+  let pinned = 0;
   for (let index = 0; index < pages.length; index += 1) {
     const top = pages[index].top - scroll.top;
-    if (top <= 8) visible = index + 1;
+    if (top <= 8) passed = index + 1;
+    if (top >= -8 && top <= 8) pinned = index + 1;
   }
-  return visible;
+  if (pinned > 0) return pinned;
+  if (atEnd) return pages.length;
+  return passed;
 }
 
 /**
@@ -204,13 +208,15 @@ function InlinePdfDocument({
   useLayoutEffect(() => {
     if (!pageChangeFromControl.current) return;
     pageChangeFromControl.current = false;
+    const scroll = scrollRef.current;
     const canvas = canvasRefs.current[page - 1];
-    if (!canvas) return;
-    // Ignore the scroll event this alignment fires. Measuring it would undo
-    // the page the operator just picked when the page cannot sit on the
-    // viewport's top line.
+    if (!scroll || !canvas) return;
+    // Move only this scroller. scrollIntoView would also scroll overflow-hidden
+    // ancestors in the kiosk and clip the toolbar. Ignore the scroll event this
+    // assignment fires so the indicator stays on the page just chosen.
     suppressScrollSync.current = true;
-    canvas.scrollIntoView?.({ block: 'start' });
+    const top = canvas.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+    scroll.scrollTop = Math.max(0, top);
     requestAnimationFrame(() => {
       suppressScrollSync.current = false;
     });

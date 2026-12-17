@@ -172,30 +172,51 @@ describe('pageInView', () => {
     ).toBe(2);
   });
 
+  it('keeps a page lined up at the top when the scroller is also at the end', () => {
+    expect(
+      pageInView(
+        { scrollTop: 400, clientHeight: 800, scrollHeight: 1200, top: 0 },
+        [
+          { top: -400, height: 500 },
+          { top: 0, height: 400 },
+          { top: 416, height: 400 },
+        ],
+      ),
+    ).toBe(2);
+  });
+
   it('returns null until the pages have been laid out', () => {
     expect(pageInView({ scrollTop: 0, clientHeight: 0, scrollHeight: 0, top: 0 }, [{ top: 0, height: 0 }])).toBeNull();
     expect(pageInView(scroll, [{ top: 0, height: 0 }])).toBeNull();
   });
 });
 
-it('keeps the page Next selected when that scroll would otherwise measure an earlier page', async () => {
+it('pages inside the PDF scroller and leaves ancestor scrollers alone', async () => {
   const data = makePdf();
   mockGetDocument.mockReturnValue(data.task);
-  HTMLElement.prototype.scrollIntoView = function scrollIntoView() {
-    this.parentElement?.parentElement?.dispatchEvent(new Event('scroll'));
-  };
-  render(<InlinePdfViewer url="blob:nest" title="Nest 06843" />);
+  const previousScrollIntoView = HTMLElement.prototype.scrollIntoView;
+  const scrollIntoView = jest.fn();
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  render(
+    <div data-testid="ancestor" style={{ overflow: 'auto' }}>
+      <InlinePdfViewer url="blob:nest" title="Nest 06843" />
+    </div>
+  );
   await ready();
+  const ancestor = screen.getByTestId('ancestor');
   const scroller = screen.getByTestId('inline-pdf-scroll');
-  Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 800 });
-  Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2400 });
-  Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 0 });
-  scroller.getBoundingClientRect = () => ({ top: 0, height: 800 }) as DOMRect;
-  Array.from(scroller.querySelectorAll('canvas')).forEach(canvas => {
-    canvas.getBoundingClientRect = () => ({ top: 0, height: 900 }) as DOMRect;
-  });
+  Object.defineProperty(ancestor, 'scrollTop', { configurable: true, writable: true, value: 0 });
+  Object.defineProperty(scroller, 'scrollTop', { configurable: true, writable: true, value: 0 });
+  scroller.getBoundingClientRect = () => ({ top: 40, height: 800 }) as DOMRect;
+  const canvases = scroller.querySelectorAll('canvas');
+  canvases[0].getBoundingClientRect = () => ({ top: 40, height: 900 }) as DOMRect;
+  canvases[1].getBoundingClientRect = () => ({ top: 960, height: 900 }) as DOMRect;
   fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  expect(scroller.scrollTop).toBe(920);
+  expect(ancestor.scrollTop).toBe(0);
   expect(screen.getByText(/page/i)).toHaveTextContent('Page 2 of 2');
+  HTMLElement.prototype.scrollIntoView = previousScrollIntoView;
 });
 
 it('follows the page on screen after a redraw without waiting for another scroll', async () => {
