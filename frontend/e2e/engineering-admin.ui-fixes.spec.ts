@@ -46,19 +46,23 @@ for (const width of [1280, 1440]) {
   test(`admin sections and editing are reachable at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/admin/settings');
-    await expect(page.getByRole('heading', { level: 1, name: 'Work Center Rates' })).toBeVisible();
-    const nav = page.getByRole('navigation', { name: 'Settings sections' });
-    expect(await nav.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-    const roles = nav.getByRole('button', { name: 'Roles & Permissions' });
+    await expect(page.getByRole('heading', { level: 1, name: 'Admin Settings' })).toBeVisible();
+    const tabs = page.getByRole('tablist', { name: 'Tabs' });
+    const roles = tabs.getByRole('tab', { name: 'Roles & Permissions' });
+    await roles.scrollIntoViewIfNeeded();
     const box = await roles.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     await expect(page.getByRole('button', { name: 'Edit rate for LAS-01' })).toBeVisible();
     if (width === 1440) { mkdirSync(screenshots, { recursive: true }); await page.screenshot({ path: resolve(screenshots, 'admin-settings.png') }); }
     await page.getByRole('button', { name: 'Edit rate for LAS-01' }).click();
     await expect(page.getByLabel('Hourly Rate ($)')).toHaveValue('120');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     await roles.click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Roles & Permissions' })).toBeVisible();
+    await expect(roles).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { level: 1, name: 'Admin Settings' })).toBeVisible();
+    await expect(page.getByLabel('Select Role')).toBeVisible();
   });
 
   test(`quote inputs show readable defaults at ${width}px`, async ({ page }) => {
