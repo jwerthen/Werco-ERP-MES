@@ -165,10 +165,12 @@ const ScorecardCharts = ({ sc }: { sc: Scorecard }) => (
   </div>
 );
 
-const NEUTRAL_STAT = { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute' };
+type StatTone = { iconBg: string; iconColor: string; valueColor: string | undefined };
 
-function exceptionStat(count: number | null | undefined, alarm: 'red' | 'amber') {
-  if (typeof count !== 'number' || Number.isNaN(count)) return { ...NEUTRAL_STAT, valueColor: undefined };
+const NEUTRAL_STAT: StatTone = { iconBg: 'bg-fd-raised', iconColor: 'text-fd-mute', valueColor: undefined };
+
+function exceptionStat(count: number | null | undefined, alarm: 'red' | 'amber'): StatTone {
+  if (typeof count !== 'number' || Number.isNaN(count)) return NEUTRAL_STAT;
   if (count > 0) {
     return alarm === 'red'
       ? { iconBg: 'bg-fd-red/15', iconColor: 'text-fd-red', valueColor: 'text-fd-red' }
@@ -604,7 +606,7 @@ const SupplierScorecards = () => {
             iconColor={card.iconColor}
             label={card.label}
             value={card.value}
-            valueColor={'valueColor' in card ? card.valueColor : undefined}
+            valueColor={card.valueColor}
           />
         ))}
       </MiniStatStrip>
