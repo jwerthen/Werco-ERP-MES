@@ -919,7 +919,9 @@ export default function Layout({ children }: LayoutProps) {
               {isShopFloorKiosk && (
                 <button
                   onClick={() => setLogoutModalOpen(true)}
-                  className="lg:hidden inline-flex items-center gap-1.5 min-h-11 px-3 rounded-[3px] text-sm font-semibold text-white bg-fd-red transition-colors"
+                  className="lg:hidden inline-flex items-center gap-1.5 min-h-11 px-3 rounded-[3px] text-sm font-semibold text-white transition-colors"
+                  // #ce3a30 is --fd-red (#f04438) at 86% over black. White on the token is 3.8:1; this pair is 4.9:1.
+                  style={{ backgroundColor: '#ce3a30' }}
                   aria-label="Sign out"
                 >
                   <ArrowRightOnRectangleIcon className="h-5 w-5" />

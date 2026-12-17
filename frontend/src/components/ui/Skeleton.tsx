@@ -138,7 +138,10 @@ export const SkeletonStatCard: React.FC = () => (
 
 function SkeletonPanel({ className = '' }: { className?: string }) {
   return (
-    <div className={`min-h-40 rounded-sm border border-fd-line bg-fd-panel p-3 ${className}`}>
+    <div
+      className={`animate-pulse min-h-40 rounded-sm border border-fd-line bg-fd-panel p-3 ${className}`}
+      data-testid="skeleton-panel"
+    >
       <div className="h-4 w-40 rounded-sm bg-fd-sunken" />
       <div className="mt-3 space-y-2">
         <div className="h-8 rounded-sm bg-fd-sunken" />

@@ -161,6 +161,9 @@ describe('Skeleton Components', () => {
       const dashboard = screen.getByTestId('skeleton-dashboard');
       expect(dashboard).toHaveClass('space-y-4');
       expect(screen.getAllByTestId('skeleton-stat-card')).toHaveLength(8);
+      const panels = screen.getAllByTestId('skeleton-panel');
+      expect(panels).toHaveLength(4);
+      panels.forEach((panel) => expect(panel).toHaveClass('animate-pulse'));
       expect(screen.queryByTestId('skeleton-card')).not.toBeInTheDocument();
     });
   });
