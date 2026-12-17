@@ -89,8 +89,11 @@ module.exports = {
         // surfaces override them via `.fd-scope-kiosk`. Outside that scope the
         // `:root` values are byte-identical to the old literals, so every
         // existing `bg-fd-*` / `text-fd-*` utility renders exactly as before.
-        // Tailwind v4 emits color-mix() for opacity modifiers (bg-fd-red/10),
-        // which composes with var()-based colors at runtime.
+        // Tailwind v4's opacity modifier on a var() color falls back to the
+        // SOLID token unless color-mix(in lab) applies. That fallback is what
+        // paints Crew Station buttons opaque on older Android WebViews.
+        // postcss (`src/styles/foundryOpacity.js`) rewrites it to
+        // rgba(var(--fd-*-rgb), alpha) after Tailwind runs.
         fd: {
           canvas: 'var(--fd-canvas)',
           panel: 'var(--fd-panel)',

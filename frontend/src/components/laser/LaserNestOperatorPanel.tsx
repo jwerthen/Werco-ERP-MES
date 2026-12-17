@@ -39,7 +39,7 @@ export default function LaserNestOperatorPanel({
   return (
     <div
       data-testid="laser-nest-operator-panel"
-      className="rounded border border-fd-red/40 bg-fd-red/5 p-3 text-left"
+      className="rounded border border-fd-red bg-fd-sunken p-3 text-left"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -52,7 +52,7 @@ export default function LaserNestOperatorPanel({
               <NestRevisionChip revision={nest.revision} size={kiosk ? 'kiosk' : 'sm'} />
             </div>
             {nest.cnc_number && nest.nest_name && nest.nest_name !== nest.cnc_number && (
-              <div className={`truncate text-fd-mute ${kiosk ? 'text-base' : 'text-sm'}`}>{nest.nest_name}</div>
+              <div className={`truncate text-fd-body ${kiosk ? 'text-base' : 'text-sm'}`}>{nest.nest_name}</div>
             )}
           </div>
         </div>
@@ -65,7 +65,7 @@ export default function LaserNestOperatorPanel({
       </div>
 
       {(nest.material || nest.thickness || nest.sheet_size) && (
-        <div className={`mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-fd-mute ${kiosk ? 'text-base' : 'text-xs'}`}>
+        <div className={`mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-fd-body ${kiosk ? 'text-base' : 'text-xs'}`}>
           {(nest.material || nest.thickness) && (
             <span>{[nest.material, nest.thickness].filter(Boolean).join(' • ')}</span>
           )}
@@ -90,7 +90,7 @@ export default function LaserNestOperatorPanel({
                 <span className="font-mono text-fd-faint">#{line.find_number}</span>
               )}
               <span className="font-mono font-semibold text-fd-ink">{line.part_number}</span>
-              {line.part_name && <span className="min-w-0 truncate text-fd-mute">{line.part_name}</span>}
+              {line.part_name && <span className="min-w-0 truncate text-fd-body">{line.part_name}</span>}
               <span className="ml-auto font-mono tabular-nums text-fd-body">
                 {line.qty_per_run != null ? `×${line.qty_per_run}/sheet` : line.sheet_qty != null ? `×${line.sheet_qty}` : ''}
                 {line.total_qty != null && <span className="text-fd-faint"> · {line.total_qty} job total</span>}

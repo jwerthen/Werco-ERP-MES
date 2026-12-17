@@ -46,26 +46,51 @@
 /* ============================================
    FOUNDRY DESIGN TOKENS
    Source of truth for the ERP/MES "instrument panel" surface.
+
+   Each hex token has a comma-separated `--fd-*-rgb` twin. Tailwind v4 emits
+   `color-mix()` for opacity utilities and, for a CSS-variable color, falls
+   back to the solid token when `color-mix(in lab, …)` is unavailable. Older
+   Android WebViews then paint `bg-fd-blue/15` as opaque `#2f81f7` and the
+   same-hue label disappears. `styles/foundryOpacity.js` rewrites those
+   utilities to `rgba(var(--fd-*-rgb), alpha)`, which those browsers have
+   supported for years. Keep each channel list identical to its hex.
    ============================================ */
 :root {
   --fd-canvas: #0d1117;
+  --fd-canvas-rgb: 13, 17, 23;
   --fd-panel: #141b26;
+  --fd-panel-rgb: 20, 27, 38;
   --fd-raised: #1b2330;
+  --fd-raised-rgb: 27, 35, 48;
   --fd-sunken: #0a0e15;
+  --fd-sunken-rgb: 10, 14, 21;
   --fd-line: #243042;
+  --fd-line-rgb: 36, 48, 66;
   --fd-line-bright: #32415a;
+  --fd-line-bright-rgb: 50, 65, 90;
   --fd-ink: #f0f4f9;
+  --fd-ink-rgb: 240, 244, 249;
   --fd-body: #b7c3d4;
+  --fd-body-rgb: 183, 195, 212;
   --fd-body-2: #cbd5e1;
+  --fd-body-2-rgb: 203, 213, 225;
   --fd-mute: #8a98ab;
+  --fd-mute-rgb: 138, 152, 171;
   --fd-faint: #616f82;
+  --fd-faint-rgb: 97, 111, 130;
   --fd-blue: #2f81f7;
+  --fd-blue-rgb: 47, 129, 247;
   --fd-link: #93c5fd; /* Readable identifiers on dark canvas and panel surfaces. */
+  --fd-link-rgb: 147, 197, 253;
   --fd-blue-glow: rgba(47, 129, 247, 0.5);
   --fd-red: #f04438;
+  --fd-red-rgb: 240, 68, 56;
   --fd-amber: #d29922;
+  --fd-amber-rgb: 210, 153, 34;
   --fd-green: #3fb950;
+  --fd-green-rgb: 63, 185, 80;
   --fd-cyan: #39c5cf;
+  --fd-cyan-rgb: 57, 197, 207;
   --fd-radius: 3px;
   --fd-radius-lg: 4px;
 }
@@ -78,18 +103,30 @@
    values. Everywhere else `:root` wins → zero visual change off-kiosk.
    Accents (--fd-blue/red/amber/green/cyan) and --fd-body-2 are deliberately
    NOT overridden — they are identical in both scopes and inherit from :root.
+   Channel twins of overridden tokens are overridden too, so a tint inside
+   this scope mixes the kiosk hex, not the office one.
    ============================================ */
 .fd-scope-kiosk {
   --fd-canvas: #080a0f;
+  --fd-canvas-rgb: 8, 10, 15;
   --fd-panel: #0c1017;
+  --fd-panel-rgb: 12, 16, 23;
   --fd-raised: #10151e;
+  --fd-raised-rgb: 16, 21, 30;
   --fd-sunken: #070910;
+  --fd-sunken-rgb: 7, 9, 16;
   --fd-line: #1a212c;
+  --fd-line-rgb: 26, 33, 44;
   --fd-line-bright: #243044;
+  --fd-line-bright-rgb: 36, 48, 68;
   --fd-ink: #e6edf3;
+  --fd-ink-rgb: 230, 237, 243;
   --fd-body: #9aa7b8;
+  --fd-body-rgb: 154, 167, 184;
   --fd-mute: #5b6677;
+  --fd-mute-rgb: 91, 102, 119;
   --fd-faint: #3f4856;
+  --fd-faint-rgb: 63, 72, 86;
 }
 
 /* ============================================
