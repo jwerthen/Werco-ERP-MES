@@ -252,6 +252,48 @@ it('applies a successful load of the week still on screen after a newer refresh 
   expect(screen.queryByText('Could not load scheduling data.')).not.toBeInTheDocument();
 });
 
+it('publishes an in-flight week after a later week succeeded and the return load failed', async () => {
+  renderPage();
+  await screen.findByRole('heading', { name: 'Production Schedule' });
+
+  const homeCenters = deferred<unknown>();
+  const homeJobs = deferred<unknown>();
+  const homeHeatmap = deferred<unknown>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(homeCenters.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(homeJobs.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(homeHeatmap.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+
+  mockedApi.getWorkCenters.mockResolvedValueOnce([
+    { id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 },
+  ] as never);
+  mockedApi.getSchedulableWorkOrders.mockResolvedValueOnce([
+    { ...jobs[0], work_order_number: 'WO-OTHER', status: 'released', scheduled_start: null },
+  ] as never);
+  mockedApi.getCapacityHeatmap.mockResolvedValueOnce({ work_centers: [], overloaded_work_centers: [] } as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+  expect(await screen.findByText('WO-OTHER')).toBeInTheDocument();
+
+  const failed = deferred<unknown>();
+  mockedApi.getWorkCenters.mockReturnValueOnce(failed.promise as never);
+  mockedApi.getSchedulableWorkOrders.mockReturnValueOnce(failed.promise as never);
+  mockedApi.getCapacityHeatmap.mockReturnValueOnce(failed.promise as never);
+  fireEvent.click(screen.getByRole('button', { name: 'Previous week' }));
+  failed.reject(new Error('down'));
+  expect(await screen.findByText('Could not load scheduling data.')).toBeInTheDocument();
+
+  homeCenters.resolve([{ id: 7, code: 'LAS-1', name: 'Laser', capacity_hours_per_day: 8 }]);
+  homeJobs.resolve([{ ...jobs[0], work_order_number: 'WO-HOME', status: 'released', scheduled_start: null }]);
+  homeHeatmap.resolve({ work_centers: [], overloaded_work_centers: [] });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(screen.getByText('WO-HOME')).toBeInTheDocument();
+  expect(screen.queryByText('WO-OTHER')).not.toBeInTheDocument();
+  expect(screen.queryByText('Could not load scheduling data.')).not.toBeInTheDocument();
+});
+
 it('does not let an older success replace a newer load of the same week', async () => {
   renderPage();
   await screen.findByRole('heading', { name: 'Production Schedule' });

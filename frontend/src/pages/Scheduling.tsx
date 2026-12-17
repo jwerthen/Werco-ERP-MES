@@ -212,7 +212,7 @@ export default function Scheduling() {
   const [pendingJobIds, setPendingJobIds] = useState(new Set<number>());
   const capacityRequestRef = useRef(0);
   const loadRequestRef = useRef(0);
-  const publishedLoadRef = useRef(0);
+  const publishedLoadRef = useRef(new Map<string, number>());
   const loadDataRef = useRef<() => void>(() => undefined);
   const visibleRangeRef = useRef('');
   const beginJob = (id: number) => {
@@ -376,10 +376,11 @@ export default function Scheduling() {
   const loadData = useCallback(async () => {
     // Overlapping loads are kept or dropped by the week they fetched. A success
     // for the week still on screen is published when no newer success for that
-    // week has already landed, including after a later call failed. A success
-    // for a week the user left, or an older success after a newer one, is
-    // dropped. A failure is shown only when that call is still the latest one
-    // for the week on screen.
+    // same week has already landed, including after a later call failed. A
+    // success for another week does not block this one. A success for a week
+    // the user left, or an older success after a newer one for the same week,
+    // is dropped. A failure is shown only when that call is still the latest
+    // one for the week on screen.
     const requestId = ++loadRequestRef.current;
     const startDate = getCentralDateStamp(visibleStart);
     const endDate = getCentralDateStamp(visibleEnd);
@@ -395,8 +396,9 @@ export default function Scheduling() {
         }),
         api.getCapacityHeatmap(startDate, endDate),
       ]);
-      if (!rangeStillVisible() || requestId < publishedLoadRef.current) return;
-      publishedLoadRef.current = requestId;
+      const publishedForWeek = publishedLoadRef.current.get(rangeKey) ?? 0;
+      if (!rangeStillVisible() || requestId < publishedForWeek) return;
+      publishedLoadRef.current.set(rangeKey, requestId);
       setWorkCenters(wcRes);
       // Scheduling stores date-level values in legacy DateTime columns. Keep
       // their calendar date; interpreting midnight as a UTC instant shifts the
