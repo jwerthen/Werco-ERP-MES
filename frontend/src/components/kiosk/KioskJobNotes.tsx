@@ -92,8 +92,16 @@ function NoteStrip({ entry }: { entry: KioskJobNoteEntry }) {
 
   useLayoutEffect(() => {
     const el = textRef.current;
-    if (!el || open) return;
-    setOverflows(el.scrollHeight > el.clientHeight + 1);
+    if (!el) return;
+    const measure = () => {
+      if (open) return;
+      setOverflows(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [entry.value, open]);
 
   return (

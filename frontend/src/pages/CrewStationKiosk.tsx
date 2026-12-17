@@ -2109,7 +2109,7 @@ export default function CrewStationKiosk() {
         {/* JOB DETAIL — giant tally + roster + verb grid */}
         {view.name === 'job' && viewItem && (
           <section aria-label="Job detail" className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
-            <div className="rounded border border-fd-line bg-fd-panel p-3">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded border border-fd-line bg-fd-panel p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="truncate font-mono text-2xl font-bold text-fd-ink">{viewItem.work_order_number}</p>

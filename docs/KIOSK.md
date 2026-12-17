@@ -723,7 +723,9 @@ cannot drift into showing different subsets:
   that field. The station bar compacts while a job is open, and the CNC number is one strip (number,
   nest, material, thickness, sheet, and **View nest**) rather than a second card, so Join / Leave,
   Report production, Complete, Hold, Suggest, and Back to jobs stay on a portrait tablet
-  (800×1280 and 768×1024) without scrolling the page. Action targets stay at least 48px.
+  (800×1280 and 768×1024) without scrolling the page. The job card itself scrolls if a
+  roster, an expanded note, or a change list no longer fits, and the action grid stays put.
+  Action targets stay at least 48px.
 - **Single-operator kiosk → the CLOCK IN? confirm card.** Under the quantity line, above the
   laser-nest panel, so the guidance is readable *before* work starts. Same one- or two-line strips.
 - **Single-operator kiosk → the running-job hero** (still clocked in). Compact size, above the
