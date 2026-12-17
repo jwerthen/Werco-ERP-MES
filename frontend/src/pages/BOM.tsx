@@ -1465,7 +1465,7 @@ export default function BOMPage() {
                           options={pickerParts.map(part => ({
                             value: String(part.id),
                             label: `${part.part_number} — ${part.name}`,
-                            hint: partTypeLabel(part.part_type),
+                            hint: [partTypeLabel(part.part_type), part.description].filter(Boolean).join(' · '),
                           }))}
                           value={newItem.component_part_id ? String(newItem.component_part_id) : ''}
                           onChange={value => handleSelectPart(value ? parseInt(value, 10) : 0)}

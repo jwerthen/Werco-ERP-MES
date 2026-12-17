@@ -10,12 +10,12 @@
  */
 
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import BOMPage from './BOM';
 import api from '../services/api';
 import { Part } from '../types';
-import { selectComboBoxOption } from '../test-utils/comboBox';
+import { selectComboBoxOption, typeInComboBox } from '../test-utils/comboBox';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -110,6 +110,37 @@ describe('BOM Create double-submit guard', () => {
     expect(mockedApi.createBOM).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(mockedApi.getBOM).toHaveBeenCalledWith(99));
   });
+});
+
+it('finds an add-item component by description', async () => {
+  const described: Part = {
+    ...ASSEMBLY_PART,
+    id: 8,
+    part_number: 'PN-DESC-1',
+    name: 'Plain washer',
+    description: 'zinc-plated fender',
+    part_type: 'purchased',
+  };
+  const bom = {
+    id: 19,
+    part_id: ASSEMBLY_PART.id,
+    revision: 'A',
+    bom_type: 'standard',
+    description: '',
+    status: 'draft',
+    items: [],
+    part: ASSEMBLY_PART,
+  };
+  mockedApi.getBOMs.mockResolvedValue([bom]);
+  mockedApi.getParts.mockResolvedValue([ASSEMBLY_PART, described]);
+  mockedApi.getBOM.mockResolvedValue(bom);
+  renderBOM();
+
+  const [addItem] = await screen.findAllByRole('button', { name: 'Add Item' });
+  fireEvent.click(addItem);
+  const picker = await screen.findByRole('combobox', { name: /component/i });
+  const list = typeInComboBox(picker, 'zinc-plated');
+  expect(within(list).getByRole('option', { name: /PN-DESC-1/ })).toBeInTheDocument();
 });
 
 it('opens the first BOM on a fresh visit without a selection click', async () => {
