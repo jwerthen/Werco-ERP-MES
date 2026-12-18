@@ -1,8 +1,9 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { Part, PartType } from '../../types';
 import { isMaterialSupplyPartType } from '../../utils/catalogGroups';
+import { releasePayload, stampNewLineRelease, suggestedReleaseMode } from '../../utils/bomRelease';
 import {
   BOM, BOMItem, BOM_SOURCING_LABELS, LineType, lineTypeColors, lineTypeLabels,
 } from '../../types/engineering';
@@ -12,6 +13,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { FormField } from '../ui/FormField';
 import { Modal } from '../ui/Modal';
 import { BOMItemEditor } from './BOMItemEditor';
+import { BOMReleaseFields } from './BOMReleaseFields';
 import { BOMImportWizard } from './BOMImportWizard';
 import { BOMAttachFilesModal } from './BOMAttachFilesModal';
 import { DeadComponentBanner, DeadComponentChip } from './DeadComponentChip';
@@ -96,8 +98,10 @@ export function PartBOMTab({
     component_part_id: 0,
     item_number: 10,
     quantity: 1,
-    item_type: 'make' as const,
+    item_type: 'make' as 'make' | 'buy',
     line_type: 'component' as LineType,
+    release_mode: '' as '' | 'batch' | 'skip',
+    release_group: '',
     find_number: '',
     scrap_factor: 0,
     is_optional: false,
@@ -126,8 +130,11 @@ export function PartBOMTab({
   // Create BOM state
   const [creating, setCreating] = useState(false);
 
-  // 7 columns at most (multi-level view), plus the change-log column when it is offered.
-  const placeholderColSpan = onRecordChange ? 8 : 7;
+  // True once the planner changes Release on the add form, so the suggestion does not overwrite it.
+  const releaseTouched = useRef(false);
+
+  // 9 columns at most (multi-level view, including Release and Group), plus the change-log column.
+  const placeholderColSpan = onRecordChange ? 10 : 9;
 
   useEffect(() => {
     if (viewMode !== 'exploded' || !bom) return;
@@ -236,17 +243,27 @@ export function PartBOMTab({
       showToast('error', 'Select a component part');
       return;
     }
+    const release = releasePayload(newItem.release_mode, newItem.release_group);
+    if (newItem.release_mode === 'batch' && !release.release_group) {
+      showToast('error', 'A batch line needs a release group, such as BRAKE, ROLL, or WELD-SUB.');
+      return;
+    }
     try {
-      await api.addBOMItem(bom.id, newItem);
+      await api.addBOMItem(bom.id, { ...newItem, ...release });
       await onBOMChanged();
       showToast('success', 'Item added');
       setShowAddItem(false);
       setPartSearch('');
+      releaseTouched.current = false;
       setNewItem(prev => ({
         ...prev,
         component_part_id: 0,
         item_number: prev.item_number + 10,
         quantity: 1,
+        item_type: 'make',
+        line_type: 'component',
+        release_mode: '',
+        release_group: '',
         notes: '',
         torque_spec: '',
         installation_notes: '',
@@ -263,7 +280,7 @@ export function PartBOMTab({
         ? await api.createMaterial(newPart)
         : await api.createPart(newPart);
       setAllParts(prev => [...prev, createdPart]);
-      setNewItem(prev => ({ ...prev, component_part_id: createdPart.id }));
+      setNewItem(prev => stampNewLineRelease({ ...prev, component_part_id: createdPart.id }, createdPart, releaseTouched.current));
       setPartSearch(`${createdPart.part_number} - ${createdPart.name}`);
       setShowNewPart(false);
       setNewPart({
@@ -338,13 +355,16 @@ export function PartBOMTab({
 
         createdParts.push(createdPart);
 
+        const itemType = isMaterialSupplyPartType(row.part_type) ? 'buy' : 'make';
+        const suggested = suggestedReleaseMode({ itemType, lineType: row.line_type });
         await api.addBOMItem(bom.id, {
           component_part_id: createdPart.id,
           item_number: row.item_number,
           quantity: row.quantity,
-          item_type: isMaterialSupplyPartType(row.part_type) ? 'buy' : 'make',
+          item_type: itemType,
           line_type: row.line_type,
           notes: row.notes || undefined,
+          ...releasePayload(suggested ?? '', ''),
         });
       }
 
@@ -537,6 +557,8 @@ export function PartBOMTab({
                 <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Item #</th>
                 <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
                 <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Category</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Release</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Group</th>
                 <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
                 {viewMode === 'exploded' && <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Ext Qty</th>}
                 <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">UOM</th>
@@ -631,7 +653,7 @@ export function PartBOMTab({
                             key={p.id}
                             type="button"
                             onClick={() => {
-                              setNewItem(prev => ({ ...prev, component_part_id: p.id }));
+                              setNewItem(prev => stampNewLineRelease({ ...prev, component_part_id: p.id }, p, releaseTouched.current));
                               setPartSearch(`${p.part_number} - ${p.name}`);
                             }}
                             className={`w-full text-left px-3 py-2 text-sm hover:bg-slate-700/50 ${
@@ -689,7 +711,14 @@ export function PartBOMTab({
                     <select
                       {...field}
                       value={newItem.line_type}
-                      onChange={e => setNewItem(prev => ({ ...prev, line_type: e.target.value as LineType }))}
+                      onChange={e => {
+                        const line_type = e.target.value as LineType;
+                        setNewItem(prev => stampNewLineRelease(
+                          { ...prev, line_type },
+                          allParts.find(part => part.id === prev.component_part_id),
+                          releaseTouched.current,
+                        ));
+                      }}
                       className="input"
                     >
                       <option value="component">Component</option>
@@ -699,6 +728,25 @@ export function PartBOMTab({
                     </select>
                   )}
                 </FormField>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <BOMReleaseFields
+                  mode={newItem.release_mode}
+                  group={newItem.release_group}
+                  onModeChange={mode => {
+                    releaseTouched.current = true;
+                    setNewItem(prev => ({
+                      ...prev,
+                      release_mode: mode as '' | 'batch' | 'skip',
+                      release_group: mode === 'batch' ? prev.release_group : '',
+                    }));
+                  }}
+                  onGroupChange={group => {
+                    releaseTouched.current = true;
+                    setNewItem(prev => ({ ...prev, release_group: group }));
+                  }}
+                />
               </div>
 
               {newItem.line_type === 'hardware' && (
@@ -1099,6 +1147,16 @@ function RecordChangeCell({ item, onRecordChange }: { item: BOMItem; onRecordCha
   );
 }
 
+function ReleaseCells({ item }: { item: BOMItem }) {
+  const mode = item.release_mode === 'batch' ? 'Batch' : item.release_mode === 'skip' ? 'Skip' : '—';
+  return (
+    <>
+      <td className="px-3 py-2 text-sm">{mode}</td>
+      <td className="px-3 py-2 text-sm text-slate-300">{item.release_group || '—'}</td>
+    </>
+  );
+}
+
 function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordChange }: {
   item: BOMItem;
   isDraft: boolean;
@@ -1135,6 +1193,7 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordC
         </span>
         <SourcingTags item={item} />
       </td>
+      <ReleaseCells item={item} />
       <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
       <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
       {isDraft && (
@@ -1190,6 +1249,7 @@ function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordC
           </span>
           <SourcingTags item={item} />
         </td>
+        <ReleaseCells item={item} />
         <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
         <td className="px-3 py-2 text-right text-sm">{item.extended_quantity?.toFixed(3) || item.quantity}</td>
         <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>

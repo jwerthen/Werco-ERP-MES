@@ -80,6 +80,7 @@ from app.services.bom_import_service import (
     commit_bom_import,
 )
 from app.services.bom_import_service import ensure_import_part as _ensure_part
+from app.services.bom_line_release import apply_release_update, resolve_release_pair
 from app.services.bom_line_sourcing import (
     assert_customer_supplied_consistent,
     assert_outsourced_is_buy,
@@ -428,6 +429,8 @@ def build_bom_item_response(
         alternate_group=item.alternate_group,
         sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
         splice_group=item.splice_group,
+        release_mode=item.release_mode,
+        release_group=item.release_group,
         component_part=component_info,
         backflush_armed_warning=backflush_armed_warning,
         created_at=item.created_at,
@@ -1294,6 +1297,8 @@ def list_boms(
                             alternate_group=item.alternate_group,
                             sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
                             splice_group=item.splice_group,
+                            release_mode=item.release_mode,
+                            release_group=item.release_group,
                             component_part=component_info,
                             created_at=item.created_at,
                             updated_at=item.updated_at,
@@ -1436,6 +1441,10 @@ def create_bom(
                 splice_group=line_values["splice_group"],
                 find_number=line_values.get("find_number"),
                 component=component,
+            )
+            # Release marks (migration 149). Omitted stays unset. Never inferred.
+            line_values["release_mode"], line_values["release_group"] = resolve_release_pair(
+                line_values.get("release_mode"), line_values.get("release_group")
             )
 
         item = BOMItem(bom_id=bom.id, company_id=company_id, **line_values)
@@ -2451,6 +2460,11 @@ def add_bom_item(
             find_number=item_data.get('find_number'),
             component=component,
         )
+        # Release marks (migration 149). An omitted pair stores NULL. The server
+        # does not turn a buy or hardware line into skip.
+        item_data['release_mode'], item_data['release_group'] = resolve_release_pair(
+            item_data.get('release_mode'), item_data.get('release_group')
+        )
 
         item = BOMItem(bom_id=bom_id, company_id=company_id, **item_data)
         db.add(item)
@@ -2506,6 +2520,8 @@ def add_bom_item(
             alternate_group=item.alternate_group,
             sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
             splice_group=item.splice_group,
+            release_mode=item.release_mode,
+            release_group=item.release_group,
             component_part=component_info,
             backflush_armed_warning=warning,
             created_at=item.created_at,
@@ -2627,6 +2643,9 @@ def update_bom_item(
             update_data["unit_of_measure"] = _resolve_line_uom(stated, component)
 
     _apply_sourcing_update(item, update_data, component)
+    # Release marks (migration 149). A request that does not mention them leaves the
+    # stored pair alone, so saving an old unset line does not invent a mode.
+    apply_release_update(item, update_data)
 
     # Full-row snapshot BEFORE the setattr loop, so the diff is column-true rather than
     # whatever the request happened to name (mirrors ``update_work_center``).
