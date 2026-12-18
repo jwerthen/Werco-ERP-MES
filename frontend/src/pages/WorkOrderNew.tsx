@@ -24,6 +24,7 @@ import {
 import { getBreadcrumbParent } from '../utils/routeMeta';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import CustomerPOAutocomplete from '../components/workorders/CustomerPOAutocomplete';
+import BatchReleasePreview from '../components/workorders/BatchReleasePreview';
 
 // Breadcrumb parent from the shared routeMeta source — no literal fallback:
 // if the entry is ever removed there, the crumb visibly disappears rather
@@ -1951,6 +1952,13 @@ export default function WorkOrderNew() {
           </button>
         </div>
       </form>
+
+      <BatchReleasePreview
+        partId={form.part_id}
+        customerName={form.customer_name}
+        customerPo={form.customer_po}
+        dueDate={form.due_date}
+      />
     </div>
   );
 }

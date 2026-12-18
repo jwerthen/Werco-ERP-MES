@@ -1,0 +1,361 @@
+"""Batch-release preview writes nothing. Batch size is the request's own N."""
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy.orm import Session
+
+from app.core.security import create_access_token
+from app.models.audit_log import AuditLog
+from app.models.bom import BOM, BOMItem
+from app.models.company import Company
+from app.models.part import Part
+from app.models.routing import Routing, RoutingOperation
+from app.models.user import User, UserRole
+from app.models.work_center import WorkCenter
+from app.models.work_order import WorkOrder
+from app.schemas.batch_release import BatchReleasePreviewRequest
+from app.services import batch_release_preview
+
+pytestmark = [pytest.mark.api, pytest.mark.requires_db]
+
+_seq = {"n": 0}
+
+
+def _next() -> int:
+    _seq["n"] += 1
+    return _seq["n"]
+
+
+def _company(db: Session) -> Company:
+    company = db.query(Company).filter(Company.id == 1).first()
+    if company:
+        return company
+    company = Company(id=1, name="Preview Co", slug="preview-co", is_active=True)
+    db.add(company)
+    db.commit()
+    return company
+
+
+def _user(db: Session, role: UserRole = UserRole.ADMIN) -> User:
+    _company(db)
+    n = _next()
+    user = User(
+        email=f"preview-{n}@co.test",
+        employee_id=f"PRV-{n:05d}",
+        first_name="Pre",
+        last_name="View",
+        hashed_password="$2b$12$abcdefghijklmnopqrstuv",
+        role=role,
+        is_active=True,
+        is_superuser=False,
+        company_id=1,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _headers(user: User) -> dict:
+    token = create_access_token(subject=user.id, company_id=user.company_id)
+    return {"Authorization": f"Bearer {token}", "X-Requested-With": "XMLHttpRequest"}
+
+
+def _part(db: Session, *, part_type: str = "manufactured", name: str | None = None) -> Part:
+    _company(db)
+    n = _next()
+    part = Part(
+        part_number=f"PRV-{n}",
+        name=name or f"Part {n}",
+        part_type=part_type,
+        unit_of_measure="each",
+        standard_cost=1,
+        is_active=True,
+        is_deleted=False,
+        company_id=1,
+    )
+    db.add(part)
+    db.commit()
+    db.refresh(part)
+    return part
+
+
+def _center(db: Session) -> WorkCenter:
+    n = _next()
+    center = WorkCenter(
+        code=f"WC{n}",
+        name=f"Center {n}",
+        work_center_type="brake",
+        is_active=True,
+        company_id=1,
+    )
+    db.add(center)
+    db.commit()
+    db.refresh(center)
+    return center
+
+
+def _routing(db: Session, part: Part, center: WorkCenter, steps: list[str]) -> None:
+    routing = Routing(
+        part_id=part.id,
+        revision="A",
+        status="released",
+        is_active=True,
+        is_deleted=False,
+        company_id=1,
+    )
+    db.add(routing)
+    db.flush()
+    for index, name in enumerate(steps, start=1):
+        db.add(
+            RoutingOperation(
+                routing_id=routing.id,
+                sequence=index * 10,
+                operation_number=str(index * 10),
+                name=name,
+                work_center_id=center.id,
+                is_active=True,
+                company_id=1,
+            )
+        )
+    db.commit()
+
+
+def _bom(db: Session, part: Part) -> BOM:
+    bom = BOM(part_id=part.id, revision="A", status="released", is_active=True, is_deleted=False, company_id=1)
+    db.add(bom)
+    db.commit()
+    db.refresh(bom)
+    return bom
+
+
+def _line(db: Session, bom: BOM, component: Part, **extra) -> BOMItem:
+    item = BOMItem(
+        bom_id=bom.id,
+        component_part_id=component.id,
+        item_number=extra.pop("item_number", 10),
+        quantity=extra.pop("quantity", 1),
+        item_type=extra.pop("item_type", "make"),
+        line_type=extra.pop("line_type", "component"),
+        sourcing=extra.pop("sourcing", "in_house"),
+        scrap_factor=extra.pop("scrap_factor", 0),
+        release_mode=extra.pop("release_mode", None),
+        release_group=extra.pop("release_group", None),
+        company_id=1,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+def _housing(db: Session):
+    center = _center(db)
+    housing = _part(db, part_type="assembly", name="Housing")
+    brake = _part(db, name="Bracket")
+    roll = _part(db, name="Shell")
+    weld_set = _part(db, part_type="assembly", name="Weld set")
+    weld_piece = _part(db, name="Weldment")
+    laser = _part(db, name="Blank")
+    _routing(db, housing, center, ["Skid Fit", "Fit Up", "Weld Out"])
+    _routing(db, brake, center, ["Brake"])
+    _routing(db, roll, center, ["Roll"])
+    _routing(db, weld_piece, center, ["Weld"])
+    housing_bom = _bom(db, housing)
+    _line(db, housing_bom, brake, item_number=10, quantity=2, release_mode="batch", release_group="BRAKE")
+    _line(
+        db, housing_bom, roll, item_number=20, quantity=1, scrap_factor=0.5, release_mode="batch", release_group="ROLL"
+    )
+    _line(db, housing_bom, weld_set, item_number=30, quantity=1, release_mode="batch", release_group="WELD-SUB")
+    _line(db, housing_bom, laser, item_number=40, release_mode="skip")
+    set_bom = _bom(db, weld_set)
+    _line(db, set_bom, weld_piece, item_number=10, quantity=3, item_type="make")
+    return housing, brake, roll, weld_set, weld_piece
+
+
+def _preview(client: TestClient, user: User, housing: Part, n: int, **extra):
+    body = {
+        "part_id": housing.id,
+        "batch_quantity": n,
+        "unit_numbers": [f"U-{i}" for i in range(1, n + 1)],
+        "customer_po": "PO-9",
+        "customer_name": "Miratech",
+    }
+    body.update(extra)
+    return client.post("/api/v1/work-orders/batch-release/preview", headers=_headers(user), json=body)
+
+
+@pytest.mark.parametrize("n", [2, 4, 20])
+def test_preview_scales_grouped_quantities_and_lists_n_unit_jobs(client: TestClient, db_session: Session, n: int):
+    user = _user(db_session)
+    housing, brake, roll, weld_set, weld_piece = _housing(db_session)
+    before_orders = db_session.query(WorkOrder).count()
+    before_audit = db_session.query(AuditLog).count()
+
+    response = _preview(client, user, housing, n)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["batch_quantity"] == n
+    children = [row for row in body["work_orders"] if row["role"] == "batch_child"]
+    units = [row for row in body["work_orders"] if row["role"] == "unit"]
+    assert [row["release_group"] for row in children] == ["BRAKE", "ROLL", "WELD-SUB"]
+    assert len(units) == n
+    assert [row["unit_number"] for row in units] == [f"U-{i}" for i in range(1, n + 1)]
+
+    by_group = {row["release_group"]: row for row in children}
+    assert by_group["BRAKE"]["quantity_ordered"] == n
+    assert by_group["BRAKE"]["sequential_operations"] is False
+    assert by_group["BRAKE"]["operations"][0]["component_quantity"] == 2 * n
+    assert by_group["BRAKE"]["operations"][0]["sequence"] == 10
+    assert by_group["BRAKE"]["operations"][0]["part_number"] == brake.part_number
+    # Roll quantity is 1 per unit with 50% scrap, times N.
+    assert by_group["ROLL"]["operations"][0]["component_quantity"] == 1.5 * n
+    assert by_group["ROLL"]["operations"][0]["part_number"] == roll.part_number
+    assert by_group["WELD-SUB"]["part_number"] == weld_set.part_number
+    assert by_group["WELD-SUB"]["operations"][0]["part_number"] == weld_piece.part_number
+    assert by_group["WELD-SUB"]["operations"][0]["component_quantity"] == 3 * n
+
+    for unit in units:
+        assert unit["quantity_ordered"] == 1
+        assert unit["sequential_operations"] is True
+        assert unit["part_number"] == housing.part_number
+        assert [step["name"] for step in unit["operations"]] == ["Skid Fit", "Fit Up", "Weld Out"]
+
+    db_session.rollback()
+    assert db_session.query(WorkOrder).count() == before_orders
+    assert db_session.query(AuditLog).count() == before_audit
+
+
+def test_unit_count_must_match_batch_quantity(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    response = _preview(client, user, housing, 4, unit_numbers=["U-1", "U-2"])
+    assert response.status_code == 422
+    db_session.rollback()
+    assert db_session.query(WorkOrder).filter(WorkOrder.part_id == housing.id).count() == 0
+
+
+def test_operator_cannot_preview(client: TestClient, db_session: Session):
+    user = _user(db_session, UserRole.OPERATOR)
+    housing, *_ = _housing(db_session)
+    response = _preview(client, user, housing, 2)
+    assert response.status_code == 403
+
+
+def test_unset_make_line_is_a_warning_not_a_job(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly")
+    loose = _part(db_session)
+    _routing(db_session, housing, center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(db_session, bom, loose, release_mode=None)
+    response = _preview(client, user, housing, 2)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [row["role"] for row in body["work_orders"]] == ["unit", "unit"]
+    assert any(warning["code"] == "unset_make_line" for warning in body["warnings"])
+
+
+def test_unit_labels_must_be_unique_short_text(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    for labels in (["", "U-2"], ["U-1", "U-1"], ["x" * 51, "U-2"]):
+        response = _preview(client, user, housing, 2, unit_numbers=labels)
+        assert response.status_code == 422, response.text
+    with pytest.raises(ValidationError):
+        BatchReleasePreviewRequest(part_id=housing.id, batch_quantity=1, unit_numbers=[1])
+    with pytest.raises(ValueError, match="text"):
+        BatchReleasePreviewRequest._unit_numbers_are_labels([1])
+
+
+def test_missing_part_and_missing_bom_are_refused(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    missing = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json={"part_id": 9_999_999, "batch_quantity": 1, "unit_numbers": ["U-1"]},
+    )
+    assert missing.status_code == 404
+    bare = _part(db_session, part_type="assembly")
+    no_bom = _preview(client, user, bare, 1)
+    assert no_bom.status_code == 409
+
+
+def test_warning_paths_still_write_nothing(client: TestClient, db_session: Session, monkeypatch):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Bare housing")
+    bom = _bom(db_session, housing)
+
+    dead = _part(db_session, name="Dead blank")
+    dead.is_active = False
+    db_session.commit()
+    _line(db_session, bom, dead, item_number=10, release_mode="batch", release_group="DEAD")
+
+    stray = _part(db_session, name="Stray")
+    _routing(db_session, stray, center, ["Cut"])
+    _line(db_session, bom, stray, item_number=20, release_mode="batch", release_group="STRAY")
+
+    twin = _part(db_session, name="Twin")
+    _routing(db_session, twin, center, ["Brake", "Deburr"])
+    _line(db_session, bom, twin, item_number=30, quantity=1, release_mode="batch", release_group="TWIN")
+    _line(db_session, bom, twin, item_number=40, quantity=2, release_mode="batch", release_group="TWIN")
+
+    bare_set = _part(db_session, part_type="assembly", name="Bare set")
+    _line(db_session, bom, bare_set, item_number=50, release_mode="batch", release_group="BARE-SET")
+
+    empty_set = _part(db_session, part_type="assembly", name="Empty set")
+    _line(db_session, bom, empty_set, item_number=60, release_mode="batch", release_group="EMPTY-SET")
+    empty_bom = _bom(db_session, empty_set)
+    bought = _part(db_session, part_type="purchased", name="Bolt")
+    _line(db_session, empty_bom, bought, item_number=10, item_type="buy", sourcing="outsourced")
+
+    dead_set = _part(db_session, part_type="assembly", name="Dead set")
+    _line(db_session, bom, dead_set, item_number=70, release_mode="batch", release_group="DEAD-SET")
+    dead_set_bom = _bom(db_session, dead_set)
+    retired = _part(db_session, name="Retired piece")
+    retired.is_deleted = True
+    retired.is_active = False
+    db_session.commit()
+    _line(db_session, dead_set_bom, retired, item_number=10, item_type="make")
+
+    unrouted = _part(db_session, name="Unrouted")
+    _line(db_session, bom, unrouted, item_number=80, release_mode="batch", release_group="UNROUTED")
+
+    # The CHECK refuses a batch line with no group. The preview still skips one if a
+    # read ever returns it, so the branch is exercised on the loaded row.
+    real_lines = batch_release_preview._lines
+
+    def lines_with_a_blank_group(db, loaded_bom, company_id):
+        rows = real_lines(db, loaded_bom, company_id)
+        if loaded_bom.id == bom.id:
+            for row in rows:
+                if row.component_part_id == stray.id:
+                    row.release_group = None
+        return rows
+
+    monkeypatch.setattr(batch_release_preview, "_lines", lines_with_a_blank_group)
+
+    before_orders = db_session.query(WorkOrder).count()
+    response = _preview(client, user, housing, 2)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    codes = {warning["code"] for warning in body["warnings"]}
+    assert {
+        "dead_component",
+        "set_line_without_child_bom",
+        "no_released_routing",
+        "extra_routing_steps",
+        "empty_group",
+    } <= codes
+    assert all(row["release_group"] != "STRAY" for row in body["work_orders"])
+    twin_job = next(row for row in body["work_orders"] if row["release_group"] == "TWIN")
+    assert twin_job["operations"][0]["component_quantity"] == 6
+    assert twin_job["operations"][0]["name"].endswith("Brake")
+    units = [row for row in body["work_orders"] if row["role"] == "unit"]
+    assert len(units) == 2
+    assert units[0]["operations"] == []
+    db_session.rollback()
+    assert db_session.query(WorkOrder).count() == before_orders

@@ -1,0 +1,294 @@
+"""Dry-run of a batch release. Reads the active BOM and released routings. Writes nothing.
+
+Grouped child quantities are the line's quantity per unit, including scrap, times the
+batch size. The batch size is the request's ``batch_quantity``. Nothing here assumes 4.
+
+A batch line whose component has no active BOM is one parallel operation. A batch line
+whose component has an active BOM is a set: the preview takes one level of that set's
+make lines and does not walk further. Every child operation sits on sequence 10.
+A member routing with more than one active step keeps the first step and names the rest.
+
+Unit jobs copy the housing's own released routing, one job per supplied unit label,
+quantity 1, sequenced. Laser nests and ``parent_work_order_id`` are not read or written.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from typing import Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from app.models.bom import BOM, BOMItem
+from app.models.part import Part, PartType
+from app.models.routing import RoutingOperation
+from app.schemas.batch_release import (
+    BatchReleasePreviewOperation,
+    BatchReleasePreviewRequest,
+    BatchReleasePreviewResponse,
+    BatchReleasePreviewWarning,
+    BatchReleasePreviewWorkOrder,
+)
+from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
+from app.services.work_order_process_sheet_service import released_routings_by_part
+
+_CHILD_SEQUENCE = 10
+
+
+def _active_bom(db: Session, part_id: int, company_id: int) -> Optional[BOM]:
+    """Same predicate as work-order creation: active, not deleted, this company."""
+    return (
+        db.query(BOM)
+        .filter(
+            BOM.part_id == part_id,
+            BOM.company_id == company_id,
+            BOM.is_active == True,  # noqa: E712
+            BOM.is_deleted == False,  # noqa: E712
+        )
+        .first()
+    )
+
+
+def _lines(db: Session, bom: BOM, company_id: int) -> List[BOMItem]:
+    return (
+        db.query(BOMItem)
+        .filter(BOMItem.bom_id == bom.id, BOMItem.company_id == company_id)
+        .order_by(BOMItem.item_number.asc(), BOMItem.id.asc())
+        .all()
+    )
+
+
+def _per_unit(quantity: Optional[float], scrap_factor: Optional[float]) -> float:
+    return float(quantity or 0) * (1 + float(scrap_factor or 0))
+
+
+def _active_steps(routing) -> List[RoutingOperation]:
+    if routing is None:
+        return []
+    return [step for step in sorted(routing.operations, key=lambda row: row.sequence) if step.is_active]
+
+
+def _warn(warnings: List[BatchReleasePreviewWarning], code: str, message: str) -> None:
+    warnings.append(BatchReleasePreviewWarning(code=code, message=message))
+
+
+def preview_batch_release(
+    db: Session, company_id: int, body: BatchReleasePreviewRequest
+) -> BatchReleasePreviewResponse:
+    if len(body.unit_numbers) != body.batch_quantity:
+        raise HTTPException(
+            status_code=422,
+            detail="unit_numbers must contain exactly one label per unit in batch_quantity.",
+        )
+
+    part = (
+        db.query(Part)
+        .filter(Part.id == body.part_id, Part.company_id == company_id, Part.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if part is None:
+        raise HTTPException(status_code=404, detail="Part not found")
+
+    bom = _active_bom(db, part.id, company_id)
+    if bom is None:
+        raise HTTPException(status_code=409, detail="This part has no active BOM to preview a batch release from.")
+
+    warnings: List[BatchReleasePreviewWarning] = []
+    housing_lines = _lines(db, bom, company_id)
+    parts = tenant_component_parts(db, [line.component_part_id for line in housing_lines], company_id)
+
+    groups: "OrderedDict[str, List[Tuple[BOMItem, Part]]]" = OrderedDict()
+    for line in housing_lines:
+        component = parts.get(line.component_part_id)
+        reason = dead_component_reason(component)
+        if reason is not None:
+            if line.release_mode == "batch":
+                _warn(
+                    warnings,
+                    "dead_component",
+                    f"Batch line {line.item_number} names a component that is {reason.replace('_', ' ')}.",
+                )
+            continue
+        if line.release_mode == "skip":
+            continue
+        if line.release_mode is None:
+            item_type = (line.item_type or "").lower()
+            sourcing = (line.sourcing or "").lower()
+            if item_type == "make" or sourcing == "in_house":
+                _warn(
+                    warnings,
+                    "unset_make_line",
+                    f"Line {line.item_number} ({component.part_number}) is unset. "
+                    "An unset line is not a batch child and not a skip.",
+                )
+            continue
+        if line.release_mode != "batch" or not line.release_group:
+            continue
+        groups.setdefault(line.release_group, []).append((line, component))
+
+    member_ids = {component.id for members in groups.values() for _, component in members}
+    set_boms: Dict[int, BOM] = {}
+    for component_id in member_ids:
+        child_bom = _active_bom(db, component_id, company_id)
+        if child_bom is not None:
+            set_boms[component_id] = child_bom
+
+    set_lines_by_bom: Dict[int, List[BOMItem]] = {}
+    set_part_ids: List[int] = []
+    for child_bom in set_boms.values():
+        child_lines = _lines(db, child_bom, company_id)
+        set_lines_by_bom[child_bom.id] = child_lines
+        set_part_ids.extend(line.component_part_id for line in child_lines)
+    set_parts = tenant_component_parts(db, set_part_ids, company_id)
+
+    operation_part_ids = set(member_ids)
+    for child_lines in set_lines_by_bom.values():
+        for line in child_lines:
+            if (line.item_type or "").lower() == "make":
+                operation_part_ids.add(line.component_part_id)
+    routings = released_routings_by_part(db, company_id, list(operation_part_ids) + [part.id])
+
+    children: List[BatchReleasePreviewWorkOrder] = []
+    for group, members in groups.items():
+        # part id -> (part, quantity per unit, source label)
+        demand: "OrderedDict[int, Tuple[Part, float]]" = OrderedDict()
+        set_part: Optional[Part] = None
+        if len(members) == 1 and members[0][1].id in set_boms:
+            set_part = members[0][1]
+
+        for line, component in members:
+            child_bom = set_boms.get(component.id)
+            housing_per_unit = _per_unit(line.quantity, line.scrap_factor)
+            if child_bom is None:
+                if component.part_type == PartType.ASSEMBLY:
+                    _warn(
+                        warnings,
+                        "set_line_without_child_bom",
+                        f"{component.part_number} is a set line with no active child BOM.",
+                    )
+                _add_demand(demand, component, housing_per_unit)
+                continue
+            make_lines = [
+                child for child in set_lines_by_bom.get(child_bom.id, []) if (child.item_type or "").lower() == "make"
+            ]
+            if not make_lines:
+                _warn(
+                    warnings,
+                    "set_line_without_child_bom",
+                    f"{component.part_number} has an active BOM with no make lines to place on {group}.",
+                )
+                continue
+            for child_line in make_lines:
+                child_part = set_parts.get(child_line.component_part_id)
+                if dead_component_reason(child_part) is not None:
+                    _warn(
+                        warnings,
+                        "dead_component",
+                        f"Set line {child_line.item_number} on {component.part_number} names a component that cannot be used.",
+                    )
+                    continue
+                child_per_unit = housing_per_unit * _per_unit(child_line.quantity, child_line.scrap_factor)
+                _add_demand(demand, child_part, child_per_unit)
+
+        operations: List[BatchReleasePreviewOperation] = []
+        for component, per_unit in demand.values():
+            steps = _active_steps(routings.get(component.id))
+            if not steps:
+                _warn(
+                    warnings,
+                    "no_released_routing",
+                    f"{component.part_number} has no released routing.",
+                )
+                step = None
+            else:
+                step = steps[0]
+                if len(steps) > 1:
+                    extra = ", ".join(extra_step.name for extra_step in steps[1:])
+                    _warn(
+                        warnings,
+                        "extra_routing_steps",
+                        f"{component.part_number} has more than one routing step. "
+                        f"The preview keeps {step.name} and leaves {extra}.",
+                    )
+            work_center = step.work_center if step is not None else None
+            quantity = per_unit * body.batch_quantity
+            operations.append(
+                BatchReleasePreviewOperation(
+                    name=f"{component.part_number} - {step.name}" if step is not None else component.part_number,
+                    part_number=component.part_number,
+                    component_part_id=component.id,
+                    component_quantity=quantity,
+                    work_center_id=step.work_center_id if step is not None else None,
+                    work_center_name=work_center.name if work_center is not None else None,
+                    sequence=_CHILD_SEQUENCE,
+                )
+            )
+
+        if not operations:
+            _warn(warnings, "empty_group", f"Release group {group} has no lines that can become an operation.")
+
+        children.append(
+            BatchReleasePreviewWorkOrder(
+                role="batch_child",
+                release_group=group,
+                part_id=set_part.id if set_part is not None else None,
+                part_number=set_part.part_number if set_part is not None else None,
+                quantity_ordered=float(body.batch_quantity),
+                sequential_operations=False,
+                unit_number=None,
+                operations=operations,
+            )
+        )
+
+    housing_steps = _active_steps(routings.get(part.id))
+    if not housing_steps:
+        _warn(
+            warnings,
+            "no_released_routing",
+            f"{part.part_number} has no released routing, so each unit job has no operations.",
+        )
+    unit_operations = [
+        BatchReleasePreviewOperation(
+            name=step.name,
+            part_number=part.part_number,
+            component_part_id=None,
+            component_quantity=None,
+            work_center_id=step.work_center_id,
+            work_center_name=step.work_center.name if step.work_center is not None else None,
+            sequence=step.sequence,
+        )
+        for step in housing_steps
+    ]
+    units = [
+        BatchReleasePreviewWorkOrder(
+            role="unit",
+            release_group=None,
+            part_id=part.id,
+            part_number=part.part_number,
+            quantity_ordered=1,
+            sequential_operations=True,
+            unit_number=label,
+            operations=unit_operations,
+        )
+        for label in body.unit_numbers
+    ]
+
+    return BatchReleasePreviewResponse(
+        part_id=part.id,
+        part_number=part.part_number,
+        batch_quantity=body.batch_quantity,
+        customer_po=body.customer_po,
+        due_date=body.due_date,
+        customer_name=body.customer_name,
+        work_orders=children + units,
+        warnings=warnings,
+    )
+
+
+def _add_demand(demand: "OrderedDict[int, Tuple[Part, float]]", part: Part, per_unit: float) -> None:
+    if part.id in demand:
+        existing_part, existing_qty = demand[part.id]
+        demand[part.id] = (existing_part, existing_qty + per_unit)
+    else:
+        demand[part.id] = (part, per_unit)
