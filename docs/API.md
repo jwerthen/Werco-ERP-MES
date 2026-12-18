@@ -8384,7 +8384,7 @@ Each unit job is a production draft of the housing, quantity 1, sequenced, with 
 
 The batch group is `work_order_batches` plus `work_order_batch_members` (`member_role` `batch_child` or `unit`). Laser nests are not created.
 
-On `/work-orders/new`, **Create batch release** is enabled after a successful preview. Changing the batch size, unit numbers, customer, PO, or due date clears that preview and drops any in-flight preview for the previous inputs, so create cannot land drafts the planner did not just review. It does not submit the single-job form. Duplicate and save-as-template refuse a `batch_pool` child **409**. Hard delete of a batch member is refused **409**; soft delete stays available.
+On `/work-orders/new`, **Create batch release** is enabled after a successful preview. Changing the batch size, unit numbers, customer, PO, or due date clears that preview and drops any in-flight preview for the previous inputs, so create cannot land drafts the planner did not just review. An in-flight create is not dropped: the committed drafts still appear, and the batch-size and unit-number fields stay disabled until that create finishes. It does not submit the single-job form. Duplicate and save-as-template refuse a `batch_pool` child **409**. Hard delete of a batch member is refused **409**; soft delete stays available.
 
 #### Component part `drawing_number`
 

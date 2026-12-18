@@ -239,4 +239,50 @@ describe('batch release create', () => {
     expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create batch release' })).toBeDisabled();
   });
+
+  it('still shows a committed create after the inputs change', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+    let resolveCreate: (value: unknown) => void = () => undefined;
+    mockedApi.createBatchRelease.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        })
+    );
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('BRAKE')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create batch release' }));
+    await waitFor(() => expect(mockedApi.createBatchRelease).toHaveBeenCalled());
+    expect(screen.getByLabelText('Batch size')).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '4' } });
+    await act(async () => {
+      resolveCreate({
+        ...resultFor(2),
+        batch_id: 9,
+        work_orders: resultFor(2).work_orders.map((row, index) => ({
+          ...row,
+          id: 100 + index,
+          work_order_number: `WO-BATCH-${index + 1}`,
+          status: 'draft',
+          work_order_type: row.role === 'batch_child' ? 'batch_pool' : 'production',
+          part_number: row.part_number ?? 'BRK',
+        })),
+      });
+    });
+    expect(
+      await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
+    expect(mockedApi.createBatchRelease).toHaveBeenCalledTimes(1);
+  });
 });

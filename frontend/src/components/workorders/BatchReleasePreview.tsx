@@ -77,17 +77,17 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
-  const requestId = useRef(0);
+  const previewRequestId = useRef(0);
+  const createRequestId = useRef(0);
   const previewedKey = useRef<string | null>(null);
 
   useEffect(() => {
-    requestId.current += 1;
+    previewRequestId.current += 1;
     previewedKey.current = null;
     setPreview(null);
     setCreated(null);
     setError(null);
     setLoading(false);
-    setCreating(false);
   }, [partId, customerName, customerPo, dueDate]);
 
   const quantity = Number(batchQuantity);
@@ -118,13 +118,12 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   }
 
   function clearPreview() {
-    requestId.current += 1;
+    previewRequestId.current += 1;
     previewedKey.current = null;
     setPreview(null);
     setCreated(null);
     setError(null);
     setLoading(false);
-    setCreating(false);
   }
 
   function validateInputs(): string | null {
@@ -144,23 +143,23 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       return;
     }
     const requestedPart = partId;
-    const id = requestId.current + 1;
-    requestId.current = id;
+    const id = previewRequestId.current + 1;
+    previewRequestId.current = id;
     setLoading(true);
     try {
       const result = await api.previewBatchRelease({
         ...requestBody(),
         part_id: requestedPart,
       });
-      if (id !== requestId.current) return;
+      if (id !== previewRequestId.current) return;
       setPreview(result);
       previewedKey.current = payloadKey();
     } catch (err: unknown) {
-      if (id !== requestId.current) return;
+      if (id !== previewRequestId.current) return;
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
       setError(typeof detail === 'string' ? detail : 'Could not preview the batch release.');
     } finally {
-      if (id === requestId.current) setLoading(false);
+      if (id === previewRequestId.current) setLoading(false);
     }
   }
 
@@ -176,22 +175,22 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       return;
     }
     const requestedPart = partId;
-    const id = requestId.current + 1;
-    requestId.current = id;
+    const id = createRequestId.current + 1;
+    createRequestId.current = id;
     setCreating(true);
     try {
       const result = await api.createBatchRelease({
         ...requestBody(),
         part_id: requestedPart,
       });
-      if (id !== requestId.current) return;
+      if (id !== createRequestId.current) return;
       setCreated(result);
     } catch (err: unknown) {
-      if (id !== requestId.current) return;
+      if (id !== createRequestId.current) return;
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
       setError(typeof detail === 'string' ? detail : 'Could not create the batch release.');
     } finally {
-      if (id === requestId.current) setCreating(false);
+      if (id === createRequestId.current) setCreating(false);
     }
   }
 
@@ -214,6 +213,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
               min={1}
               step={1}
               value={batchQuantity}
+              disabled={creating}
               onChange={(event) => {
                 setBatchQuantity(event.target.value);
                 clearPreview();
@@ -242,6 +242,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
             <textarea
               {...field}
               value={unitText}
+              disabled={creating}
               onChange={(event) => {
                 setUnitText(event.target.value);
                 clearPreview();
@@ -253,7 +254,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       </div>
 
       <div className="mt-4 flex flex-wrap gap-3">
-        <button type="button" className="btn-secondary" onClick={fillLabels}>
+        <button type="button" className="btn-secondary" onClick={fillLabels} disabled={creating}>
           Fill unit numbers
         </button>
         <button type="button" className="btn-primary" onClick={() => void runPreview()} disabled={loading || creating}>
