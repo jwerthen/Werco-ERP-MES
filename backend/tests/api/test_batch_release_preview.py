@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token
@@ -13,6 +14,8 @@ from app.models.routing import Routing, RoutingOperation
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import WorkOrder
+from app.schemas.batch_release import BatchReleasePreviewRequest
+from app.services import batch_release_preview
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
@@ -253,3 +256,106 @@ def test_unset_make_line_is_a_warning_not_a_job(client: TestClient, db_session: 
     body = response.json()
     assert [row["role"] for row in body["work_orders"]] == ["unit", "unit"]
     assert any(warning["code"] == "unset_make_line" for warning in body["warnings"])
+
+
+def test_unit_labels_must_be_unique_short_text(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    for labels in (["", "U-2"], ["U-1", "U-1"], ["x" * 51, "U-2"]):
+        response = _preview(client, user, housing, 2, unit_numbers=labels)
+        assert response.status_code == 422, response.text
+    with pytest.raises(ValidationError):
+        BatchReleasePreviewRequest(part_id=housing.id, batch_quantity=1, unit_numbers=[1])
+    with pytest.raises(ValueError, match="text"):
+        BatchReleasePreviewRequest._unit_numbers_are_labels([1])
+
+
+def test_missing_part_and_missing_bom_are_refused(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    missing = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json={"part_id": 9_999_999, "batch_quantity": 1, "unit_numbers": ["U-1"]},
+    )
+    assert missing.status_code == 404
+    bare = _part(db_session, part_type="assembly")
+    no_bom = _preview(client, user, bare, 1)
+    assert no_bom.status_code == 409
+
+
+def test_warning_paths_still_write_nothing(client: TestClient, db_session: Session, monkeypatch):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Bare housing")
+    bom = _bom(db_session, housing)
+
+    dead = _part(db_session, name="Dead blank")
+    dead.is_active = False
+    db_session.commit()
+    _line(db_session, bom, dead, item_number=10, release_mode="batch", release_group="DEAD")
+
+    stray = _part(db_session, name="Stray")
+    _routing(db_session, stray, center, ["Cut"])
+    _line(db_session, bom, stray, item_number=20, release_mode="batch", release_group="STRAY")
+
+    twin = _part(db_session, name="Twin")
+    _routing(db_session, twin, center, ["Brake", "Deburr"])
+    _line(db_session, bom, twin, item_number=30, quantity=1, release_mode="batch", release_group="TWIN")
+    _line(db_session, bom, twin, item_number=40, quantity=2, release_mode="batch", release_group="TWIN")
+
+    bare_set = _part(db_session, part_type="assembly", name="Bare set")
+    _line(db_session, bom, bare_set, item_number=50, release_mode="batch", release_group="BARE-SET")
+
+    empty_set = _part(db_session, part_type="assembly", name="Empty set")
+    _line(db_session, bom, empty_set, item_number=60, release_mode="batch", release_group="EMPTY-SET")
+    empty_bom = _bom(db_session, empty_set)
+    bought = _part(db_session, part_type="purchased", name="Bolt")
+    _line(db_session, empty_bom, bought, item_number=10, item_type="buy", sourcing="outsourced")
+
+    dead_set = _part(db_session, part_type="assembly", name="Dead set")
+    _line(db_session, bom, dead_set, item_number=70, release_mode="batch", release_group="DEAD-SET")
+    dead_set_bom = _bom(db_session, dead_set)
+    retired = _part(db_session, name="Retired piece")
+    retired.is_deleted = True
+    retired.is_active = False
+    db_session.commit()
+    _line(db_session, dead_set_bom, retired, item_number=10, item_type="make")
+
+    unrouted = _part(db_session, name="Unrouted")
+    _line(db_session, bom, unrouted, item_number=80, release_mode="batch", release_group="UNROUTED")
+
+    # The CHECK refuses a batch line with no group. The preview still skips one if a
+    # read ever returns it, so the branch is exercised on the loaded row.
+    real_lines = batch_release_preview._lines
+
+    def lines_with_a_blank_group(db, loaded_bom, company_id):
+        rows = real_lines(db, loaded_bom, company_id)
+        if loaded_bom.id == bom.id:
+            for row in rows:
+                if row.component_part_id == stray.id:
+                    row.release_group = None
+        return rows
+
+    monkeypatch.setattr(batch_release_preview, "_lines", lines_with_a_blank_group)
+
+    before_orders = db_session.query(WorkOrder).count()
+    response = _preview(client, user, housing, 2)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    codes = {warning["code"] for warning in body["warnings"]}
+    assert {
+        "dead_component",
+        "set_line_without_child_bom",
+        "no_released_routing",
+        "extra_routing_steps",
+        "empty_group",
+    } <= codes
+    assert all(row["release_group"] != "STRAY" for row in body["work_orders"])
+    twin_job = next(row for row in body["work_orders"] if row["release_group"] == "TWIN")
+    assert twin_job["operations"][0]["component_quantity"] == 6
+    assert twin_job["operations"][0]["name"].endswith("Brake")
+    units = [row for row in body["work_orders"] if row["role"] == "unit"]
+    assert len(units) == 2
+    assert units[0]["operations"] == []
+    db_session.rollback()
+    assert db_session.query(WorkOrder).count() == before_orders
