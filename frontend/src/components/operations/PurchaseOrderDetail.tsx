@@ -59,6 +59,7 @@ export default function PurchaseOrderDetail({
   const [clauses, setClauses] = useState<POQualityClause[] | null>(null);
   const [clausesError, setClausesError] = useState(false);
   const [receivingLines, setReceivingLines] = useState<ReceivingLine[] | null>(null);
+  const [receivingError, setReceivingError] = useState(false);
   // `null` = untouched: show what the PO stores, or the catalog defaults when it stores none.
   const [clauseSelection, setClauseSelection] = useState<string[] | null>(null);
   const storedClauseCodes: string[] | null = Array.isArray(record?.quality_clause_codes)
@@ -135,17 +136,24 @@ export default function PurchaseOrderDetail({
   useEffect(() => {
     if (layout !== 'page') {
       setReceivingLines(null);
+      setReceivingError(false);
       return;
     }
     let active = true;
     setReceivingLines(null);
+    setReceivingError(false);
     api
       .getPOForReceiving(id)
       .then(data => {
-        if (active) setReceivingLines(Array.isArray(data?.lines) ? data.lines : []);
+        if (!active) return;
+        if (!Array.isArray(data?.lines)) {
+          setReceivingError(true);
+          return;
+        }
+        setReceivingLines(data.lines);
       })
       .catch(() => {
-        if (active) setReceivingLines([]);
+        if (active) setReceivingError(true);
       });
     return () => {
       active = false;
@@ -206,12 +214,20 @@ export default function PurchaseOrderDetail({
   const receiptsByLine = new Map<number, ReceiptRow[]>(
     (receivingLines || []).map(line => [line.line_id, line.receipts || []])
   );
+  const receiptHistoryReady = receivingLines !== null && !receivingError;
   const receivedLinesTable =
     layout === 'page' && record ? (
       <section aria-labelledby="po-received-lines" className="space-y-3">
         <h2 id="po-received-lines" className="text-lg font-semibold">
           Received lines
         </h2>
+        {receivingError ? (
+          <ErrorState
+            title="Couldn't load receipt history"
+            message="Receipt numbers, lots, and times are unavailable until this load succeeds."
+            onRetry={() => setAttempt(n => n + 1)}
+          />
+        ) : null}
         <div className="overflow-x-auto rounded border border-fd-line">
           <table className="min-w-full text-sm">
             <thead className="bg-fd-sunken text-left text-slate-400">
@@ -239,7 +255,11 @@ export default function PurchaseOrderDetail({
                     <td className="px-3 py-2 text-right tabular-nums">{received}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{Math.max(0, ordered - received)}</td>
                     <td className="px-3 py-2">
-                      {receipts.length === 0 ? (
+                      {!receiptHistoryReady ? (
+                        <span className="text-slate-500">
+                          {receivingError ? 'Unavailable' : 'Loading receipts…'}
+                        </span>
+                      ) : receipts.length === 0 ? (
                         <span className="text-slate-500">{received > 0 ? 'Received' : 'None yet'}</span>
                       ) : (
                         <ul className="space-y-1">

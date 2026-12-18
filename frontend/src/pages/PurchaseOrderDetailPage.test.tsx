@@ -128,3 +128,51 @@ test('a non-numeric id returns to the purchase-order list', async () => {
   expect(await screen.findByText('Purchase order list')).toBeInTheDocument();
   expect(mockedApi.getPurchaseOrder).not.toHaveBeenCalled();
 });
+
+test('a failed receipt-history load is shown as an error, not as an empty history', async () => {
+  mockedApi.getPOForReceiving.mockRejectedValue(new Error('receiving unavailable'));
+  renderAt('/purchasing/12');
+
+  expect(await screen.findByRole('heading', { name: 'PO-20261218-002' })).toBeInTheDocument();
+  expect(await screen.findByText("Couldn't load receipt history")).toBeInTheDocument();
+  expect(screen.getAllByText('Unavailable')).toHaveLength(2);
+  expect(screen.queryByText('None yet')).not.toBeInTheDocument();
+  expect(screen.queryByText(/RCV-20261218-003/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+});
+
+test('receipt history stays in a loading state until the receiving read returns', async () => {
+  let resolveReceiving: (value: unknown) => void = () => undefined;
+  mockedApi.getPOForReceiving.mockReturnValue(
+    new Promise(resolve => {
+      resolveReceiving = resolve;
+    }) as any,
+  );
+  renderAt('/purchasing/12');
+
+  expect(await screen.findByRole('heading', { name: 'PO-20261218-002' })).toBeInTheDocument();
+  expect(screen.getAllByText('Loading receipts…')).toHaveLength(2);
+  expect(screen.queryByText('None yet')).not.toBeInTheDocument();
+
+  resolveReceiving({
+    lines: [
+      {
+        line_id: 21,
+        receipts: [
+          {
+            receipt_id: 3,
+            receipt_number: 'RCV-20261218-003',
+            quantity_received: 12,
+            lot_number: 'LOT-C',
+            status: 'accepted',
+            received_at: '2026-12-18T18:10:00Z',
+          },
+        ],
+      },
+      { line_id: 22, receipts: [] },
+    ],
+  });
+
+  expect(await screen.findByText(/RCV-20261218-003/)).toBeInTheDocument();
+  expect(screen.queryByText('Loading receipts…')).not.toBeInTheDocument();
+});
