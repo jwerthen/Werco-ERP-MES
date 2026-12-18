@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import PurchaseOrderDetailPage from './PurchaseOrderDetailPage';
 import api from '../services/api';
@@ -139,6 +139,25 @@ test('a failed receipt-history load is shown as an error, not as an empty histor
   expect(screen.queryByText('None yet')).not.toBeInTheDocument();
   expect(screen.queryByText(/RCV-20261218-003/)).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+});
+
+test('receipt-history retry reloads receipts without resetting the purchase order', async () => {
+  mockedApi.getPurchaseOrder.mockResolvedValue({ ...receivedPO, status: 'draft' } as any);
+  mockedApi.getPOForReceiving.mockRejectedValueOnce(new Error('receiving unavailable'));
+  renderAt('/purchasing/12');
+
+  expect(await screen.findByText("Couldn't load receipt history")).toBeInTheDocument();
+  const notes = await screen.findByLabelText('Notes');
+  fireEvent.change(notes, { target: { value: 'Keep this unsaved note.' } });
+  expect(notes).toHaveValue('Keep this unsaved note.');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+  expect(await screen.findByText(/RCV-20261218-003/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Notes')).toHaveValue('Keep this unsaved note.');
+  expect(screen.getByRole('heading', { name: 'PO-20261218-002' })).toBeInTheDocument();
+  expect(mockedApi.getPurchaseOrder).toHaveBeenCalledTimes(1);
+  expect(mockedApi.getPOForReceiving).toHaveBeenCalledTimes(2);
 });
 
 test('receipt history stays in a loading state until the receiving read returns', async () => {

@@ -60,6 +60,7 @@ export default function PurchaseOrderDetail({
   const [clausesError, setClausesError] = useState(false);
   const [receivingLines, setReceivingLines] = useState<ReceivingLine[] | null>(null);
   const [receivingError, setReceivingError] = useState(false);
+  const [receivingAttempt, setReceivingAttempt] = useState(0);
   // `null` = untouched: show what the PO stores, or the catalog defaults when it stores none.
   const [clauseSelection, setClauseSelection] = useState<string[] | null>(null);
   const storedClauseCodes: string[] | null = Array.isArray(record?.quality_clause_codes)
@@ -158,7 +159,7 @@ export default function PurchaseOrderDetail({
     return () => {
       active = false;
     };
-  }, [id, attempt, layout]);
+  }, [id, attempt, layout, receivingAttempt]);
   const close = () => {
     if (!saving && !supplierSaving && confirmDiscard()) onClose();
   };
@@ -225,7 +226,7 @@ export default function PurchaseOrderDetail({
           <ErrorState
             title="Couldn't load receipt history"
             message="Receipt numbers, lots, and times are unavailable until this load succeeds."
-            onRetry={() => setAttempt(n => n + 1)}
+            onRetry={() => setReceivingAttempt(n => n + 1)}
           />
         ) : null}
         <div className="overflow-x-auto rounded border border-fd-line">
