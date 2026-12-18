@@ -24,7 +24,6 @@ import { MemoryRouter, Routes, Route, useLocation, useNavigationType } from 'rea
 import {
   LegacyDeepLinkRedirect,
   legacyId,
-  resolveLegacyPurchasing,
   resolveLegacyQuality,
   resolveLegacyQuote,
   resolveLegacyCalibration,
@@ -59,7 +58,6 @@ function LocationProbe() {
  * cannot be imported; the backend guard test is what pins those to App.tsx.
  */
 const resolvers = {
-  purchasing: resolveLegacyPurchasing,
   quality: resolveLegacyQuality,
   calibration: resolveLegacyCalibration,
   quotes: resolveLegacyQuote,
@@ -71,7 +69,7 @@ const renderAt = (initialPath: string) =>
     <MemoryRouter initialEntries={['/starting-point', initialPath]} initialIndex={1}>
       <LocationProbe />
       <Routes>
-        <Route path="/purchasing/:poId" element={<LegacyDeepLinkRedirect resolve={resolvers.purchasing} />} />
+        <Route path="/purchasing/:poId" element={<div data-testid="po-detail">PO detail</div>} />
         <Route path="/quality/:legacyTab/:legacyId" element={<LegacyDeepLinkRedirect resolve={resolvers.quality} />} />
         <Route path="/calibration/:equipmentId" element={<LegacyDeepLinkRedirect resolve={resolvers.calibration} />} />
         <Route path="/quotes/:quoteId" element={<LegacyDeepLinkRedirect resolve={resolvers.quotes} />} />
@@ -92,7 +90,6 @@ const landedAt = () => screen.getByTestId('location').textContent;
 describe('legacy deep-link redirects', () => {
   // One row per LEGACY_LINK_SHAPES entry in notification_links.py.
   test.each([
-    ['/purchasing/123', '/purchasing?po=123'],
     ['/quality/ncr/42', '/quality?tab=ncr'],
     ['/quality/car/42', '/quality?tab=car'],
     ['/quality/fai/8', '/quality?tab=fai&fai=8'],
@@ -121,9 +118,6 @@ describe('legacy deep-link redirects', () => {
 
 describe('legacy id sanitization', () => {
   test.each([
-    ['/purchasing/abc', '/purchasing'],
-    ['/purchasing/1&x=2', '/purchasing'],
-    ['/purchasing/..', '/purchasing'],
     ['/quotes/abc', '/quotes'],
     ['/quotes/9&admin=1', '/quotes'],
   ])('%s degrades to %s rather than interpolating the raw segment', (from, to) => {
@@ -143,11 +137,10 @@ describe('legacy id sanitization', () => {
     expect(legacyId(undefined)).toBeNull();
   });
 
-  test('a sanitized id never survives into the redirect target', () => {
-    // The failure this guards: `/purchasing?po=1&x=2` would smuggle an extra
-    // query param into the app from a crafted URL.
-    renderAt('/purchasing/1&x=2');
-    expect(landedAt()).not.toContain('x=2');
+  test('/purchasing/{id} is the purchase-order detail page, not a query redirect', () => {
+    renderAt('/purchasing/123');
+    expect(landedAt()).toBe('/purchasing/123');
+    expect(screen.getByTestId('po-detail')).toBeInTheDocument();
   });
 });
 
@@ -155,7 +148,7 @@ describe('history behavior', () => {
   // Without `replace`, Back from the target would return to the legacy URL,
   // which immediately redirects forward again — an inescapable loop that costs
   // the user two Back presses per notification click.
-  test.each(['/purchasing/123', '/quality/fai/8', '/calibration/7', '/quotes/9', '/shipping/4'])(
+  test.each(['/quality/fai/8', '/calibration/7', '/quotes/9', '/shipping/4'])(
     '%s redirects with replace, not push',
     from => {
       renderAt(from);
@@ -184,10 +177,12 @@ describe('the harness mirrors the real App.tsx route table', () => {
 
   test('every legacy route is wrapped in PrivateRoute and uses LegacyDeepLinkRedirect', () => {
     const matches = source.match(/<LegacyDeepLinkRedirect[\s\S]*?\/>/g) || [];
-    expect(matches).toHaveLength(5);
-    // No legacy redirect may be reachable unauthenticated.
-    const block = source.slice(source.indexOf('path="/purchasing/:poId"'), source.indexOf('path="/mrp"'));
-    expect((block.match(/<PrivateRoute>/g) || []).length).toBe(5);
+    expect(matches).toHaveLength(4);
+    // No remaining legacy redirect may be reachable unauthenticated.
+    const block = source.slice(source.indexOf('path="/quality/:legacyTab/:legacyId"'), source.indexOf('path="/mrp"'));
+    expect((block.match(/<PrivateRoute>/g) || []).length).toBe(4);
+    expect(source).toContain('path="/purchasing/:poId"');
+    expect(source).toContain('<PurchaseOrderDetailPage />');
   });
 });
 

@@ -6,8 +6,7 @@ import { useTableWorkspace } from '../hooks/useTableWorkspace';
 import { TableWorkspaceControls } from '../components/ui/TableWorkspaceControls';
 import React, { useEffect, useRef, useState } from 'react';
 import api from '../services/api';
-import PurchaseOrderDetail from '../components/operations/PurchaseOrderDetail';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { canPublishDocuments, canDeleteDocuments } from '../utils/recordWriteAccess';
 import { hasPermission } from '../utils/permissions';
@@ -255,16 +254,10 @@ export default function Purchasing() {
   const canManageFlowdown =
     user?.role === 'admin' || user?.role === 'manager' || user?.role === 'quality' || !!user?.is_superuser;
   const [searchParams, setSearchParams] = useSearchParams();
-  const detailPOId = Number(searchParams.get('po') || 0);
+  const navigate = useNavigate();
+  const deepLinkedPoId = searchParams.get('po');
   const openPODetail = (id: number) => {
-    const next = new URLSearchParams(searchParams);
-    next.set('po', String(id));
-    setSearchParams(next);
-  };
-  const closePODetail = () => {
-    const next = new URLSearchParams(searchParams);
-    next.delete('po');
-    setSearchParams(next);
+    navigate(`/purchasing/${id}`);
   };
   const [activeTab, setActiveTab] = useState<TabType>('orders');
   // The Quality flow-down panel mounts on first entry (its reads stay off the default page
@@ -496,8 +489,6 @@ export default function Purchasing() {
     file: null as File | null,
   });
 
-  // Once-per-id latch for the `?po=` deep-link fallback fetch below.
-  const deepLinkedPoIdRef = useRef<number | null>(null);
   // Monotonic request id for the deleted-PO reads — see loadDeletedPOs.
   const deletedPOsRequestRef = useRef(0);
   // Monotonic request id for the deleted-vendor reads — see loadDeletedVendors.
@@ -513,7 +504,6 @@ export default function Purchasing() {
 
   useEffect(() => {
     const vendorId = Number(searchParams.get('vendor') || 0);
-    const poId = Number(searchParams.get('po') || 0);
 
     if (!vendorId) {
       // Allow a later click on the same deep link to re-attempt the fallback fetch.
@@ -534,33 +524,7 @@ export default function Purchasing() {
         void openDeepLinkedInactiveVendor(vendorId);
       }
     }
-
-    if (!poId) {
-      // Allow a later click on the same deep link to re-attempt the fetch.
-      deepLinkedPoIdRef.current = null;
-    } else if (!loading && !loadError) {
-      const po = purchaseOrders.find(order => order.id === poId);
-      if (po) {
-        // Land on the ACTIVE book: the term below names a live PO, and against the
-        // Deleted view it would render an empty table reading as "the PO is gone".
-        setActiveTab('orders');
-        setPoView('active');
-        setPoSearch(po.po_number);
-      } else if (deepLinkedPoIdRef.current !== poId) {
-        // The PO is not in the loaded list — list_purchase_orders excludes
-        // CLOSED/CANCELLED — so re-fetch it by id and merge the row in rather
-        // than silently doing nothing (a silent miss looks like success, which
-        // is worse than a 404).
-        //
-        // The ref guard is NOT optional: `purchaseOrders` is in this effect's
-        // dependency array and the fetch WRITES it, so without a once-per-id
-        // latch the miss path is an infinite fetch loop.
-        deepLinkedPoIdRef.current = poId;
-        setActiveTab('orders');
-        setPoView('active');
-      }
-    }
-  }, [searchParams, vendors, purchaseOrders, selectedVendor?.id, loading, loadError]);
+  }, [searchParams, vendors, selectedVendor?.id]);
 
   /**
    * Reload the page's live data.
@@ -609,7 +573,7 @@ export default function Purchasing() {
     // Request-sequence latch. Entering the view fires a read, so Deleted → Active →
     // Deleted can leave two in flight; without this the SLOWER (older) response wins and
     // paints a stale archive — the exact condition the re-fetch-on-every-entry rule above
-    // exists to prevent. Same shape as `deepLinkedPoIdRef` below.
+    // exists to prevent. Same shape as `deepLinkedVendorIdRef` below.
     const requestId = deletedPOsRequestRef.current + 1;
     deletedPOsRequestRef.current = requestId;
     setDeletedPOsLoading(true);
@@ -867,30 +831,6 @@ export default function Purchasing() {
     } finally {
       setRestoreVendorPendingId(null);
     }
-  };
-
-  /**
-   * `?po=<id>` deep-link fallback: fetch the PO by id and fold it into the
-   * list so the search filter can actually match it. `GET /purchasing/purchase-orders/{id}`
-   * returns POResponse (nested `vendor`, full `lines`) rather than the list's
-   * flat summary shape, hence the explicit mapping.
-   */
-  const onPODetailLoaded = (detail: any) => {
-    const summary: PurchaseOrder = {
-      id: detail.id,
-      po_number: detail.po_number,
-      vendor_id: detail.vendor_id,
-      vendor_name: detail.vendor?.name,
-      status: detail.status,
-      order_date: detail.order_date,
-      required_date: detail.required_date,
-      total: detail.total,
-      line_count: Array.isArray(detail.lines) ? detail.lines.length : 0,
-    };
-    setPurchaseOrders(prev => (prev.some(p => p.id === summary.id) ? prev : [summary, ...prev]));
-    setActiveTab('orders');
-    setPoView('active');
-    setPoSearch(summary.po_number);
   };
 
   const loadVendorDocuments = async (vendorId: number) => {
@@ -1783,6 +1723,10 @@ export default function Purchasing() {
     />
   );
 
+  if (deepLinkedPoId && /^[1-9]\d*$/.test(deepLinkedPoId)) {
+    return <Navigate to={`/purchasing/${deepLinkedPoId}`} replace />;
+  }
+
   if (loading) {
     return (
       <div className="flex h-64 items-center justify-center" role="status" aria-label="Loading purchasing">
@@ -1802,9 +1746,6 @@ export default function Purchasing() {
 
   return (
     <div className="space-y-4">
-      {detailPOId > 0 && (
-        <PurchaseOrderDetail id={detailPOId} onClose={closePODetail} onSaved={loadData} onLoaded={onPODetailLoaded} />
-      )}
       <PageHeader title="Purchasing" description="Review supplier orders, deliveries and vendor records." actions={<>
           {(hasPermission(user?.role, 'purchasing:view') || user?.is_superuser) && (
             <Link to="/purchasing/price-history" className="btn-secondary flex items-center gap-2">
