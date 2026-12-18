@@ -20,7 +20,7 @@ import CrewStationKiosk from './CrewStationKiosk';
 import * as kioskClient from '../services/kioskStationClient';
 import { KioskApiError } from '../services/kioskStationClient';
 
-jest.mock('pdfjs-dist', () => ({
+jest.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   GlobalWorkerOptions: {},
   getDocument: jest.fn(() => ({ promise: Promise.reject(new Error('no pdf.js in jest')) })),
 }));

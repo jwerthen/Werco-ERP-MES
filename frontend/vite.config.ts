@@ -30,6 +30,10 @@ const PDFJS_RESOURCE_DIRS = ['wasm', 'standard_fonts', 'iccs', 'cmaps'] as const
  */
 function pdfjsWorkerExport(): Plugin {
   const marker = 'export const WorkerMessageHandler = globalThis.pdfjsWorker.WorkerMessageHandler;';
+  const alreadyExported = (code: string) =>
+    code.includes(marker) ||
+    /export\s*\{[^}]*\bWorkerMessageHandler\b/.test(code) ||
+    /export\s+(?:const|let|var|function|class)\s+WorkerMessageHandler\b/.test(code);
   return {
     name: 'werco-pdfjs-worker-export',
     enforce: 'post',
@@ -38,8 +42,8 @@ function pdfjsWorkerExport(): Plugin {
         const name = item.fileName || '';
         if (!name.includes('pdfjsWorker-')) continue;
         if (item.type === 'chunk') {
-          if (!item.code.includes(marker)) item.code += `\n${marker}\n`;
-        } else if (typeof item.source === 'string' && !item.source.includes(marker)) {
+          if (!alreadyExported(item.code)) item.code += `\n${marker}\n`;
+        } else if (typeof item.source === 'string' && !alreadyExported(item.source)) {
           item.source += `\n${marker}\n`;
         }
       }

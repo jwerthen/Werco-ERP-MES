@@ -137,6 +137,69 @@ describe('pdfjs polyfills', () => {
     expect(Array.from(bytes.fromHex('000fff'))).toEqual([0, 15, 255]);
   });
 
+  it('older Android Chrome throws on Map.getOrInsertComputed until the polyfill is installed', () => {
+    const proto = Map.prototype as Map<string, number> & {
+      getOrInsert?: (key: string, value: number) => number;
+      getOrInsertComputed?: (key: string, callback: (key: string) => number) => number;
+    };
+    const previousInsert = proto.getOrInsert;
+    const previousComputed = proto.getOrInsertComputed;
+    delete proto.getOrInsert;
+    delete proto.getOrInsertComputed;
+    const bare = new Map<string, number>() as typeof proto;
+    expect(() => bare.getOrInsertComputed!('page', () => 1)).toThrow(TypeError);
+
+    installPdfjsPolyfills();
+    expect(bare.getOrInsertComputed!('page', () => 1)).toBe(1);
+    expect(bare.getOrInsertComputed!('page', () => 9)).toBe(1);
+    expect(bare.getOrInsert!('other', 2)).toBe(2);
+    const key = {};
+    const weak = new WeakMap<object, string>();
+    const weakProto = WeakMap.prototype as WeakMap<object, string> & {
+      getOrInsertComputed: (key: object, callback: (key: object) => string) => string;
+    };
+    expect(weakProto.getOrInsertComputed.call(weak, key, () => 'drawn')).toBe('drawn');
+    expect(weakProto.getOrInsertComputed.call(weak, key, () => 'again')).toBe('drawn');
+
+    if (previousInsert) proto.getOrInsert = previousInsert;
+    if (previousComputed) proto.getOrInsertComputed = previousComputed;
+  });
+
+  it('fills Map and WeakMap upsert on a prototype that never had them', () => {
+    const mapProto: {
+      getOrInsert?: (this: Map<string, number>, key: string, value: number) => number;
+      getOrInsertComputed?: (this: Map<string, number>, key: string, callback: (key: string) => number) => number;
+    } = {};
+    function MapCtor() {
+      return new Map();
+    }
+    MapCtor.prototype = mapProto;
+    const weakProto: {
+      getOrInsertComputed?: (this: WeakMap<object, string>, key: object, callback: (key: object) => string) => string;
+    } = {};
+    function WeakMapCtor() {
+      return new WeakMap();
+    }
+    WeakMapCtor.prototype = weakProto;
+    const scope = { Map: MapCtor, WeakMap: WeakMapCtor } as unknown as typeof globalThis;
+    installPdfjsPolyfills(scope);
+
+    const map = new Map<string, number>();
+    expect(mapProto.getOrInsertComputed?.call(map, 'page', () => 4)).toBe(4);
+    let calls = 0;
+    expect(
+      mapProto.getOrInsertComputed?.call(map, 'page', () => {
+        calls += 1;
+        throw new Error('must not run');
+      })
+    ).toBe(4);
+    expect(calls).toBe(0);
+    expect(mapProto.getOrInsert?.call(map, 'fresh', 8)).toBe(8);
+    const key = {};
+    const weak = new WeakMap<object, string>();
+    expect(weakProto.getOrInsertComputed?.call(weak, key, () => 'nest')).toBe('nest');
+  });
+
   it('leaves a method that already exists untouched', () => {
     const parse = jest.fn(() => null);
     const scope = { URL: { parse } } as unknown as typeof globalThis;
