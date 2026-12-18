@@ -29,7 +29,7 @@ Three rules, enforced by ``backend/tests/test_notification_link_routes.py``:
    cross-check the entry's audience in ``notification_catalog.py`` against the route's
    permission in ``App.tsx`` and the role's grants in ``frontend/src/utils/permissions.ts``.
    This is why ``inspection.failed`` (roles QUALITY, MANAGER) deliberately carries NO link:
-   the QUALITY role has no ``purchasing:view``, so ``/purchasing?po=…`` would send half its
+   the QUALITY role has no ``purchasing:view``, so ``/purchasing/{id}`` would send half its
    audience to Access Denied — strictly worse than the non-navigating row it has today.
 
    KNOWN LIMITATION, not solved here: ``link`` is computed per EVENT while access is per
@@ -41,15 +41,18 @@ Three rules, enforced by ``backend/tests/test_notification_link_routes.py``:
    right means a per-recipient link, which needs a backend mirror of the frontend
    permission map — a second source of truth, and a separate decision.
 
-Query params are the mechanism for record selection: this app has few detail routes, so
-the landing pattern is an existing list page plus a param it already reads (the
-``frontend/src/pages/Purchasing.tsx`` ``?po=`` handling is the reference).
+A purchase order has a genuine by-id route, ``/purchasing/{po_id}``
+(``pages/PurchaseOrderDetailPage.tsx``), which fetches the PO and puts received lines
+on the page. Older rows still carry ``/purchasing?po={id}``; ``Purchasing.tsx``
+redirects that query onto the detail route. Other records still land on a list page
+plus a param that page already reads.
 
 ``LEGACY_LINK_SHAPES`` records the shapes written to ``notifications.link`` — and mailed as
 ABSOLUTE urls — before this module existed. Those emails are in mailboxes forever, and
 ``frontend/vercel.json`` rewrites every path to ``index.html``, so a cold click from a mail
 client is resolved client-side by React Router. ``App.tsx`` therefore keeps a permanent
-redirect route for each shape; the guard test asserts they still exist.
+route for each shape (a redirect, or the live purchase-order detail page for
+``/purchasing/{id}``); the guard test asserts they still resolve.
 """
 
 from __future__ import annotations
@@ -66,7 +69,7 @@ PART_DETAIL = "/parts/{part_id}"
 # fetches the entry itself (``GET /part-change-log/{id}``), so rule 2 holds; ``/parts`` needs
 # ``parts:view``, which every role holds, so rule 4 holds for every change-log audience.
 PART_CHANGE_ENTRY = "/parts/{part_id}?tab=changes&entry={entry_id}"
-PURCHASE_ORDER = "/purchasing?po={po_id}"
+PURCHASE_ORDER = "/purchasing/{po_id}"
 QUOTE = "/quotes?id={quote_id}"
 QUALITY_FAI_DETAIL = "/quality?tab=fai&fai={fai_id}"
 QUALITY_NCR_LIST = "/quality?tab=ncr"
@@ -183,8 +186,7 @@ def part_change_entry(part_id: int, entry_id: int) -> str:
 
 
 def purchase_order(po_id: int) -> str:
-    """Land on Purchasing with the PO selected. There is no PO detail route; the page
-    reads ``?po=`` and falls back to a by-id fetch when the PO is outside its list window."""
+    """Deep link to the purchase-order detail page (a genuine by-id route)."""
     return PURCHASE_ORDER.format(po_id=po_id)
 
 

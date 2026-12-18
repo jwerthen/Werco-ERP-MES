@@ -4,6 +4,7 @@ it.each([
   ['/work-orders/7', '', { workOrderId: 7 }],
   ['/parts/8', '', { partId: 8 }],
   ['/purchasing', '?po=11', { purchaseOrderId: 11 }],
+  ['/purchasing/11', '', { purchaseOrderId: 11 }],
   ['/receiving', '?po=12', { purchaseOrderId: 12 }],
   ['/warehouse', '?tab=receiving&po=13', { purchaseOrderId: 13 }],
 ] as const)('uses exact readable record context on %s %s', (path, search, expected) => {

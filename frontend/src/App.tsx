@@ -59,6 +59,7 @@ const MRP = lazyWithRetry(() => import('./pages/MRP'));
 const Quality = lazyWithRetry(() => import('./pages/Quality'));
 const CustomFields = lazyWithRetry(() => import('./pages/CustomFields'));
 const Purchasing = lazyWithRetry(() => import('./pages/Purchasing'));
+const PurchaseOrderDetailPage = lazyWithRetry(() => import('./pages/PurchaseOrderDetailPage'));
 const MaterialPriceHistory = lazyWithRetry(() => import('./pages/MaterialPriceHistory'));
 const Scheduling = lazyWithRetry(() => import('./pages/Scheduling'));
 const DueDates = lazyWithRetry(() => import('./pages/DueDates'));
@@ -142,11 +143,6 @@ type LegacyRouteParams = Readonly<Record<string, string | undefined>>;
  * Anything that isn't a bare integer degrades to the plain list page.
  */
 export const legacyId = (value?: string): string | null => (value && /^\d+$/.test(value) ? value : null);
-
-export const resolveLegacyPurchasing = (params: LegacyRouteParams): string => {
-  const id = legacyId(params.poId);
-  return id ? `/purchasing?po=${id}` : '/purchasing';
-};
 
 export const resolveLegacyQuality = (params: LegacyRouteParams): string => {
   const id = legacyId(params.legacyId);
@@ -760,14 +756,6 @@ function AppRoutes() {
           (purchasing:view / quality:view / quality:calibration / shipping:view)
           and every redirect target is equal-or-looser. */}
         <Route
-          path="/purchasing/:poId"
-          element={
-            <PrivateRoute>
-              <LegacyDeepLinkRedirect resolve={resolveLegacyPurchasing} />
-            </PrivateRoute>
-          }
-        />
-        <Route
           path="/quality/:legacyTab/:legacyId"
           element={
             <PrivateRoute>
@@ -861,6 +849,18 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <Purchasing />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path="/purchasing/:poId"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <PurchaseOrderDetailPage />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>

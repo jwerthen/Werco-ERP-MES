@@ -117,7 +117,7 @@ def test_purchase_order_receipt_stays_draft(client, db_session, auth_headers, ve
     po = db_session.query(PurchaseOrder).one()
     assert po.status == POStatus.DRAFT and po.total == 49
     assert po.created_by is not None and len(po.lines) == 1
-    assert result.json()['result']['references'][0]['url'] == f'/purchasing?po={po.id}'
+    assert result.json()['result']['references'][0]['url'] == f'/purchasing/{po.id}'
     assert execute(client, auth_headers, response.json()).json() == result.json()
     assert db_session.query(PurchaseOrder).count() == 1
 

@@ -48,7 +48,7 @@ const makeItem = (overrides: Partial<NotificationItem>): NotificationItem => ({
   severity: 'info',
   title: 'Material received: RCV-20260807-008',
   body: 'RCV-20260807-008',
-  link: '/purchasing?po=12',
+  link: '/purchasing/12',
   related_type: 'po_receipt',
   related_id: 8,
   is_read: false,
@@ -83,6 +83,7 @@ const REAL_ROUTES = [
   '/work-orders/:id',
   '/parts/:id',
   '/purchasing',
+  '/purchasing/:poId',
   '/quotes',
   '/quality',
   '/calibration',
@@ -125,7 +126,7 @@ beforeEach(() => {
 const EMITTABLE_LINKS = [
   '/work-orders/1042',
   '/parts/55',
-  '/purchasing?po=12',
+  '/purchasing/12',
   '/quotes?id=9',
   '/quality?tab=fai&fai=8',
   '/quality?tab=ncr',
@@ -184,15 +185,18 @@ describe('NotificationBell', () => {
     expect(landedAt()).toBe('/');
   });
 
-  test('the legacy shape still in production rows resolves through the redirect, not the 404', async () => {
-    // Rows written BEFORE the fix carry /purchasing/12. App.tsx's legacy
-    // redirect is what saves them; here we only assert the bell hands the value
-    // to the router verbatim rather than mangling or dropping it.
-    mockApi.getNotifications.mockResolvedValue(page([makeItem({ link: '/purchasing/12' })]) as any);
+  test('an older /purchasing?po= row still hands the stored link to the router', async () => {
+    // Rows written while the list-page query was the destination still carry
+    // /purchasing?po=12. Purchasing redirects that query onto the detail page;
+    // here we only assert the bell hands the stored value to the router.
+    mockApi.getNotifications.mockResolvedValue(page([makeItem({ link: '/purchasing?po=12' })]) as any);
     renderInRouter(<NotificationBell />);
     await openPopover();
 
-    expect(await screen.findByRole('link', { name: /Material received/ })).toHaveAttribute('href', '/purchasing/12');
+    expect(await screen.findByRole('link', { name: /Material received/ })).toHaveAttribute(
+      'href',
+      '/purchasing?po=12'
+    );
   });
 });
 
@@ -207,7 +211,7 @@ describe('Notifications inbox page', () => {
     return within(table).findByText('Material received: RCV-20260807-008');
   };
 
-  test.each(['/purchasing?po=12', '/quality?tab=ncr', '/calibration', '/work-orders/1042'])(
+  test.each(['/purchasing/12', '/quality?tab=ncr', '/calibration', '/work-orders/1042'])(
     'a row click navigates to %s',
     async link => {
       mockApi.getNotifications.mockResolvedValue(page([makeItem({ link })]) as any);

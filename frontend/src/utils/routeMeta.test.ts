@@ -37,6 +37,14 @@ describe('getRouteTitle', () => {
     });
   });
 
+  it('titles a purchase-order detail page and crumbs back to the list', () => {
+    expect(getRouteTitle(loc('/purchasing/12'))).toBe('Purchase Order');
+    expect(getBreadcrumbParent('/purchasing/12')).toEqual({
+      label: 'Purchase Orders',
+      href: '/purchasing',
+    });
+  });
+
   it('titles the Fabrication Quoting route consistently with navigation', () => {
     expect(getRouteTitle(loc('/fabrication-quotes'))).toBe('Fabrication Quoting');
     expect(getRouteTitle(loc('/fabrication-quotes', '?source=quotes'))).toBe('Fabrication Quoting');

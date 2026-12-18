@@ -801,17 +801,19 @@ TS/Python constant would be a second source that drifts, which is exactly the fa
 3. When there is no honest destination, emit **`None`**. A non-navigating inbox row is correct; a
    link into a page that cannot honour it is not.
 
-**Query params are the record-selection mechanism.** This app has few detail routes, so the landing
-pattern is an existing list page plus a param that page already reads (`pages/Purchasing.tsx`'s
-`?po=` handling is the reference).
+**Purchase orders have a by-id detail route.** `receipt.created` and the other PO / receiving
+events land on `/purchasing/{po_id}` (`pages/PurchaseOrderDetailPage.tsx`), which fetches the
+PO and puts received lines on the page. Older inbox rows that still carry `/purchasing?po={id}`
+are redirected there by `Purchasing.tsx`. Other records still land on a list page plus a param
+that page already reads.
 
 #### What each event links to
 
 | Trigger | Emitted link | Honoured by |
 |---|---|---|
 | any outbox event with `event.work_order_id` set — checked first (after only the part change-log row below), wins over every other `entity_type` | `/work-orders/{id}` | `WorkOrderDetail` — a genuine by-id route. The model the others imitate. |
-| `entity_type="po_receipt"` with `po_id` in the payload — `receipt.created` (**the reported bug**), `receipt.voided`, `receipt.corrected`, `receipt.inspection_cleared`, and now `inspection.failed` | `/purchasing?po={po_id}` | `Purchasing.tsx` selects the PO and **falls back to `GET /purchasing/purchase-orders/{id}`** when it's outside the list window. |
-| `entity_type="purchase_order"` — `po.sent` | `/purchasing?po={entity_id}` | Same. Previously emitted nothing at all. |
+| `entity_type="po_receipt"` with `po_id` in the payload — `receipt.created` (**the reported bug**), `receipt.voided`, `receipt.corrected`, `receipt.inspection_cleared`, and now `inspection.failed` | `/purchasing/{po_id}` | `PurchaseOrderDetailPage` fetches `GET /purchasing/purchase-orders/{id}` and shows received lines. Older `/purchasing?po=` rows redirect here. |
+| `entity_type="purchase_order"` — `po.sent` | `/purchasing/{entity_id}` | Same. Previously emitted nothing at all. |
 | `entity_type="fai"`, no work order | `/quality?tab=fai&fai={id}` | `Quality.tsx` opens the report via `GET /quality/fai/{id}` — a real by-id fetch — then clears the `fai` param so closing the modal doesn't re-open it. |
 | `entity_type="part_change_event"` — every `change_log.*` event — and `entity_type="comment"` whose payload `record_type` is `part_change_entry`; checked **before** the work-order row (Unit Change Log PR 5c) | `/parts/{part_id}?tab=changes&entry={entry_id}` (`links.part_change_entry`); `None` when either id is missing — never the work order | `PartDetail.tsx` opens the entry **by id** from `?entry=` on any tab (it fetches `GET /part-change-log/{id}`). `/parts` needs `parts:view`, which every role holds (rule 4). |
 | `entity_type="ncr"`, no work order | `/quality?tab=ncr` — **record-less on purpose** | There is **no NCR detail view** in the app, so an id in the URL would be a promise the page can't keep. The tab is newest-first. |
@@ -866,7 +868,7 @@ prefix, so each inherits its parent's permission and every redirect target is eq
 
 | Legacy shape (in prod rows and delivered mail) | Redirects to |
 |---|---|
-| `/purchasing/{id}` | `/purchasing?po={id}` |
+| `/purchasing/{id}` | the purchase-order detail page (this shape is now the live destination) |
 | `/quality/ncr/{id}` | `/quality?tab=ncr` |
 | `/quality/car/{id}` | `/quality?tab=car` |
 | `/quality/fai/{id}` | `/quality?tab=fai&fai={id}` |
