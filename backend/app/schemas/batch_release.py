@@ -1,0 +1,75 @@
+"""Batch-release preview contracts. The preview writes nothing."""
+
+from datetime import date
+from typing import List, Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.schemas.base import UTCModel
+
+# A preview lists one unit job per label. The cap stops an unbounded request; it is
+# not a batch size. 2, 4 and 20 are ordinary values under it.
+MAX_BATCH_QUANTITY = 500
+
+
+class BatchReleasePreviewRequest(BaseModel):
+    part_id: int = Field(gt=0)
+    batch_quantity: int = Field(ge=1, le=MAX_BATCH_QUANTITY)
+    unit_numbers: List[str]
+    customer_po: Optional[str] = Field(default=None, max_length=100)
+    due_date: Optional[date] = None
+    customer_name: Optional[str] = Field(default=None, max_length=255)
+
+    @field_validator("unit_numbers")
+    @classmethod
+    def _unit_numbers_are_labels(cls, value: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for raw in value:
+            if not isinstance(raw, str):
+                raise ValueError("Each unit number must be text.")
+            label = raw.strip()
+            if not label:
+                raise ValueError("Each unit number must be a non-empty label.")
+            if len(label) > 50:
+                raise ValueError("A unit number must be 50 characters or fewer.")
+            cleaned.append(label)
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("Unit numbers must be unique within the request.")
+        return cleaned
+
+
+class BatchReleasePreviewOperation(UTCModel):
+    name: str
+    part_number: Optional[str] = None
+    component_part_id: Optional[int] = None
+    component_quantity: Optional[float] = None
+    work_center_id: Optional[int] = None
+    work_center_name: Optional[str] = None
+    sequence: int
+
+
+class BatchReleasePreviewWorkOrder(UTCModel):
+    role: Literal["batch_child", "unit"]
+    release_group: Optional[str] = None
+    part_id: Optional[int] = None
+    part_number: Optional[str] = None
+    quantity_ordered: float
+    sequential_operations: bool
+    unit_number: Optional[str] = None
+    operations: List[BatchReleasePreviewOperation]
+
+
+class BatchReleasePreviewWarning(UTCModel):
+    code: str
+    message: str
+
+
+class BatchReleasePreviewResponse(UTCModel):
+    part_id: int
+    part_number: str
+    batch_quantity: int
+    customer_po: Optional[str] = None
+    due_date: Optional[date] = None
+    customer_name: Optional[str] = None
+    work_orders: List[BatchReleasePreviewWorkOrder]
+    warnings: List[BatchReleasePreviewWarning]

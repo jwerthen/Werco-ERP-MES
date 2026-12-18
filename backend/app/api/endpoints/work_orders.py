@@ -64,6 +64,7 @@ from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
 from app.models.work_order_template import WorkOrderTemplate
+from app.schemas.batch_release import BatchReleasePreviewRequest, BatchReleasePreviewResponse
 from app.schemas.dispatch import DispatchChangeKind
 from app.schemas.import_kit import WorkOrderImportResponse
 from app.schemas.time_entry import ProductionReductionRequest
@@ -116,6 +117,7 @@ from app.services import (
     work_order_release_service,
 )
 from app.services.audit_service import AuditService, AuditWriteError
+from app.services.batch_release_preview import preview_batch_release
 from app.services.comment_service import comment_counts_for_record
 from app.services.completion_cost_service import (
     apply_completion_cost_rollup,
@@ -2951,6 +2953,23 @@ def preview_work_order_operations(
         )
 
     return result
+
+
+@router.post("/batch-release/preview", response_model=BatchReleasePreviewResponse)
+def preview_batch_release_route(
+    body: BatchReleasePreviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Preview the work orders a batch release would plan. Writes nothing.
+
+    Grouped children come from BOM lines marked ``batch``, and one unit job is listed
+    for each supplied unit label. ``batch_quantity`` is the request's own count.
+    No work order, batch row, or audit row is inserted.
+    """
+    del current_user
+    return preview_batch_release(db, company_id, body)
 
 
 @router.get(
