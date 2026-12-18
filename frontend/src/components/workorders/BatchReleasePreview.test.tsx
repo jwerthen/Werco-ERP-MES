@@ -331,5 +331,14 @@ describe('batch release create', () => {
       await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
+
+    view.rerender(
+      <MemoryRouter>
+        <BatchReleasePreview partId={9} customerName="Later" customerPo="PO-3" dueDate="2026-12-21" />
+      </MemoryRouter>
+    );
+    expect(
+      screen.getByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+    ).toBeInTheDocument();
   });
 });
