@@ -1,7 +1,9 @@
 // Polyfills first. This file is the Vite worker entry (and the fake-worker
-// import). pdf.js reads Iterator / URL.parse / Promise.withResolvers while the
-// module is still evaluating, in the worker's own global, so they have to
-// exist before the worker build runs.
+// import). The legacy worker is an ES module, same as the modern one: pdf.js 6
+// does not ship a classic worker. Older Android WebViews that cannot construct
+// `new Worker(url, { type: 'module' })` dynamic-import this URL instead, so
+// WorkerMessageHandler has to stay exported. Map.getOrInsertComputed and the
+// other Chrome 145 gaps are filled before that module evaluates.
 import './pdfjsPolyfills';
 
-export { WorkerMessageHandler } from 'pdfjs-dist/build/pdf.worker.min.mjs';
+export { WorkerMessageHandler } from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs';

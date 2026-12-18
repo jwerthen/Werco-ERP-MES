@@ -20,7 +20,7 @@ import { KioskApiError } from '../services/kioskStationClient';
 
 // pdf.js stays out of jest: the mocked loader rejects, forcing the viewer's
 // open/download fallback (same boundary mock as KioskDocViewer.test.tsx).
-jest.mock('pdfjs-dist', () => ({
+jest.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   GlobalWorkerOptions: {},
   getDocument: jest.fn(() => ({ promise: Promise.reject(new Error('no pdf.js in jest')) })),
 }));
