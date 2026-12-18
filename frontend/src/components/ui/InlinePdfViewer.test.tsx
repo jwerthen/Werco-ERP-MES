@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getDocument } from 'pdfjs-dist';
-import InlinePdfViewer, { pageInView } from './InlinePdfViewer';
+import InlinePdfViewer, { nextZoomPercent, pageInView } from './InlinePdfViewer';
 
 jest.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument: jest.fn(), version: '6.2.108' }));
 jest.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ __esModule: true, default: 'pdf-worker-url' }), {
@@ -97,7 +97,10 @@ it('pages, zooms, and fits width from 48px controls', async () => {
 });
 
 it('offers open and download when rendering fails, and retries the same URL', async () => {
-  const failed = { promise: Promise.reject(new Error('PDF request failed')), destroy: jest.fn().mockResolvedValue(undefined) };
+  const failed = {
+    promise: Promise.reject(new Error('PDF request failed')),
+    destroy: jest.fn().mockResolvedValue(undefined),
+  };
   const good = makePdf(1);
   mockGetDocument.mockReturnValueOnce(failed).mockReturnValueOnce(good.task);
   render(<InlinePdfViewer url="blob:nest" title="Nest 06843" fileName="nest-06843.pdf" />);
@@ -142,6 +145,83 @@ it('finishes a zoom after cancelling the in-flight render instead of showing the
   expect(screen.queryByText(/cannot display the PDF inline/i)).not.toBeInTheDocument();
 });
 
+function makePdfPages(widths: number[]) {
+  const pages = widths.map(width => ({
+    getViewport: jest.fn(({ scale }: { scale: number }) => ({ width: width * scale, height: 800 * scale })),
+    render: jest.fn(() => ({ cancel: jest.fn(), promise: Promise.resolve() })),
+  }));
+  const pdf = {
+    numPages: pages.length,
+    getPage: jest.fn((number: number) => Promise.resolve(pages[number - 1])),
+  };
+  return {
+    pdf,
+    pages,
+    task: { promise: Promise.resolve(pdf), destroy: jest.fn().mockResolvedValue(undefined) },
+  };
+}
+
+describe('nextZoomPercent', () => {
+  it('steps one grid mark inside 50–300 and refuses a step that would reverse', () => {
+    expect(nextZoomPercent(100, 1)).toBe(125);
+    expect(nextZoomPercent(100, -1)).toBe(75);
+    expect(nextZoomPercent(112, 1)).toBe(125);
+    expect(nextZoomPercent(112, -1)).toBe(100);
+    expect(nextZoomPercent(30, 1)).toBe(50);
+    expect(nextZoomPercent(30, -1)).toBeNull();
+    expect(nextZoomPercent(400, -1)).toBe(300);
+    expect(nextZoomPercent(400, 1)).toBeNull();
+    expect(nextZoomPercent(50, -1)).toBeNull();
+    expect(nextZoomPercent(300, 1)).toBeNull();
+  });
+});
+
+it('shows the fit percentage of the page on screen and zooms from that page', async () => {
+  const data = makePdfPages([600, 1200]);
+  mockGetDocument.mockReturnValue(data.task);
+  render(<InlinePdfViewer url="blob:nest" title="Nest 06843" />);
+  await ready();
+  expect(screen.getByText('100%')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  expect(screen.getByText('50%')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+  await waitFor(() =>
+    expect((screen.getByRole('img', { name: 'Nest 06843 page 2 of 2' }) as HTMLCanvasElement).style.width).toBe('900px')
+  );
+  expect(screen.getByText('75%')).toBeInTheDocument();
+});
+
+it('does not raise a too-small fit when zooming out, or shrink a too-large fit when zooming in', async () => {
+  const narrow = makePdfPages([2000]);
+  mockGetDocument.mockReturnValueOnce(narrow.task);
+  const { unmount } = render(<InlinePdfViewer url="blob:narrow" title="Narrow sheet" />);
+  await waitFor(() => expect(screen.getByText('30%')).toBeInTheDocument());
+  const narrowCanvas = screen.getByRole('img', { name: 'Narrow sheet page 1 of 1' }) as HTMLCanvasElement;
+  expect(narrowCanvas.style.width).toBe('600px');
+  expect(screen.getByText('30%')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+  expect(screen.getByText('30%')).toBeInTheDocument();
+  expect(narrowCanvas.style.width).toBe('600px');
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+  await waitFor(() => expect(narrowCanvas.style.width).toBe('1000px'));
+  expect(screen.getByText('50%')).toBeInTheDocument();
+  unmount();
+
+  const wide = makePdfPages([150]);
+  mockGetDocument.mockReturnValueOnce(wide.task);
+  render(<InlinePdfViewer url="blob:wide" title="Wide sheet" />);
+  await waitFor(() => expect(screen.getByText('400%')).toBeInTheDocument());
+  const wideCanvas = screen.getByRole('img', { name: 'Wide sheet page 1 of 1' }) as HTMLCanvasElement;
+  expect(wideCanvas.style.width).toBe('600px');
+  expect(screen.getByText('400%')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+  expect(screen.getByText('400%')).toBeInTheDocument();
+  expect(wideCanvas.style.width).toBe('600px');
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+  await waitFor(() => expect(wideCanvas.style.width).toBe('450px'));
+  expect(screen.getByText('300%')).toBeInTheDocument();
+});
+
 describe('pageInView', () => {
   const scroll = { scrollTop: 0, clientHeight: 800, scrollHeight: 2400, top: 0 };
 
@@ -150,38 +230,32 @@ describe('pageInView', () => {
       pageInView(scroll, [
         { top: 0, height: 900 },
         { top: 916, height: 900 },
-      ]),
+      ])
     ).toBe(1);
     expect(
       pageInView(scroll, [
         { top: -900, height: 900 },
         { top: 0, height: 900 },
-      ]),
+      ])
     ).toBe(2);
   });
 
   it('selects the last page when the scroller is at the end', () => {
     expect(
-      pageInView(
-        { scrollTop: 500, clientHeight: 800, scrollHeight: 1300, top: 0 },
-        [
-          { top: -500, height: 900 },
-          { top: 416, height: 400 },
-        ],
-      ),
+      pageInView({ scrollTop: 500, clientHeight: 800, scrollHeight: 1300, top: 0 }, [
+        { top: -500, height: 900 },
+        { top: 416, height: 400 },
+      ])
     ).toBe(2);
   });
 
   it('keeps a page lined up at the top when the scroller is also at the end', () => {
     expect(
-      pageInView(
-        { scrollTop: 400, clientHeight: 800, scrollHeight: 1200, top: 0 },
-        [
-          { top: -400, height: 500 },
-          { top: 0, height: 400 },
-          { top: 416, height: 400 },
-        ],
-      ),
+      pageInView({ scrollTop: 400, clientHeight: 800, scrollHeight: 1200, top: 0 }, [
+        { top: -400, height: 500 },
+        { top: 0, height: 400 },
+        { top: 416, height: 400 },
+      ])
     ).toBe(2);
   });
 

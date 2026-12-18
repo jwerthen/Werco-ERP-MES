@@ -26,6 +26,23 @@ const ZOOM_MIN = 50;
 const ZOOM_MAX = 300;
 const ZOOM_STEP = 25;
 
+/**
+ * One 25% grid step from the page on screen, clamped to 50–300. A fit width
+ * already outside that range stays put when the step would move the other way:
+ * zooming out of 40% must not jump up to 50%, and zooming in past 300% must
+ * not jump down.
+ */
+export function nextZoomPercent(currentPct: number, direction: 1 | -1): number | null {
+  const target =
+    direction > 0
+      ? Math.floor(currentPct / ZOOM_STEP) * ZOOM_STEP + ZOOM_STEP
+      : Math.ceil(currentPct / ZOOM_STEP) * ZOOM_STEP - ZOOM_STEP;
+  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, target));
+  if (direction > 0 && clamped <= currentPct) return null;
+  if (direction < 0 && clamped >= currentPct) return null;
+  return clamped;
+}
+
 const controlClass =
   'inline-flex h-12 min-w-12 shrink-0 items-center justify-center rounded-[3px] border border-fd-line bg-fd-raised px-3 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:opacity-40';
 
@@ -49,7 +66,7 @@ export interface PageScrollBox {
  */
 export function pageInView(
   scroll: { scrollTop: number; clientHeight: number; scrollHeight: number; top: number },
-  pages: PageScrollBox[],
+  pages: PageScrollBox[]
 ): number | null {
   if (scroll.clientHeight <= 0 || pages.length === 0) return null;
   if (pages.every(page => page.height === 0 && page.top === 0)) return null;
@@ -73,7 +90,12 @@ export function pageInView(
  * Scroll the stack, or use previous / next. Fit width and zoom sit on 48px targets.
  * A failed render offers open and download of the same authorized URL.
  */
-export default function InlinePdfViewer({ url, title, fileName = 'document.pdf', className = '' }: InlinePdfViewerProps) {
+export default function InlinePdfViewer({
+  url,
+  title,
+  fileName = 'document.pdf',
+  className = '',
+}: InlinePdfViewerProps) {
   const [attempt, setAttempt] = useState(0);
   return (
     <InlinePdfDocument
@@ -98,7 +120,7 @@ function InlinePdfDocument({
   const [status, setStatus] = useState<'loading' | 'rendering' | 'ready' | 'error'>('loading');
   const [page, setPage] = useState(1);
   const [zoom, setZoom] = useState<number | 'fit'>('fit');
-  const [displayPct, setDisplayPct] = useState<number | null>(null);
+  const [pagePcts, setPagePcts] = useState<number[]>([]);
   const [width, setWidth] = useState(0);
   const [layoutEpoch, setLayoutEpoch] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -158,46 +180,48 @@ function InlinePdfDocument({
     // pdf.js keeps a canvas busy until a cancelled render rejects. Wait for
     // that rejection before drawing the same canvas again, or the next render
     // throws and a zoom looks like a failed PDF.
-    const job = renderQueue.current.catch(() => undefined).then(async () => {
-      if (cancelled) return;
-      setStatus('rendering');
-      try {
-        let shown = 0;
-        for (let number = 1; number <= pdf.numPages; number += 1) {
-          const pdfPage = await pdf.getPage(number);
-          if (cancelled) return;
-          const canvas = canvasRefs.current[number - 1];
-          if (!canvas) throw new Error('Canvas is unavailable');
-          const natural = pdfPage.getViewport({ scale: 1 });
-          const scale = zoom === 'fit' ? Math.max(0.1, (width - 32) / natural.width) : zoom / 100;
-          const density = Math.min(window.devicePixelRatio || 1, 2);
-          const viewport = pdfPage.getViewport({ scale });
-          canvas.width = Math.ceil(viewport.width * density);
-          canvas.height = Math.ceil(viewport.height * density);
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
-          const context = canvas.getContext('2d');
-          if (!context) throw new Error('Canvas is unavailable');
-          const task = pdfPage.render({
-            canvas,
-            canvasContext: context,
-            viewport,
-            transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0],
-          });
-          tasks.push(task);
-          await task.promise;
-          if (cancelled) return;
-          shown = Math.round(scale * 100);
+    const job = renderQueue.current
+      .catch(() => undefined)
+      .then(async () => {
+        if (cancelled) return;
+        setStatus('rendering');
+        try {
+          const scales: number[] = [];
+          for (let number = 1; number <= pdf.numPages; number += 1) {
+            const pdfPage = await pdf.getPage(number);
+            if (cancelled) return;
+            const canvas = canvasRefs.current[number - 1];
+            if (!canvas) throw new Error('Canvas is unavailable');
+            const natural = pdfPage.getViewport({ scale: 1 });
+            const scale = zoom === 'fit' ? Math.max(0.1, (width - 32) / natural.width) : zoom / 100;
+            const density = Math.min(window.devicePixelRatio || 1, 2);
+            const viewport = pdfPage.getViewport({ scale });
+            canvas.width = Math.ceil(viewport.width * density);
+            canvas.height = Math.ceil(viewport.height * density);
+            canvas.style.width = `${Math.floor(viewport.width)}px`;
+            canvas.style.height = `${Math.floor(viewport.height)}px`;
+            const context = canvas.getContext('2d');
+            if (!context) throw new Error('Canvas is unavailable');
+            const task = pdfPage.render({
+              canvas,
+              canvasContext: context,
+              viewport,
+              transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0],
+            });
+            tasks.push(task);
+            await task.promise;
+            if (cancelled) return;
+            scales.push(Math.round(scale * 100));
+          }
+          if (!cancelled) {
+            setPagePcts(scales);
+            setStatus('ready');
+            setLayoutEpoch(value => value + 1);
+          }
+        } catch (err) {
+          if (!cancelled && !isBenignRenderError(err)) setStatus('error');
         }
-        if (!cancelled) {
-          setDisplayPct(shown);
-          setStatus('ready');
-          setLayoutEpoch(value => value + 1);
-        }
-      } catch (err) {
-        if (!cancelled && !isBenignRenderError(err)) setStatus('error');
-      }
-    });
+      });
     renderQueue.current = job;
     return () => {
       cancelled = true;
@@ -227,10 +251,12 @@ function InlinePdfDocument({
     if (!scroll || status !== 'ready') return undefined;
     const syncVisiblePage = () => {
       if (suppressScrollSync.current) return;
-      const pages = canvasRefs.current.filter((canvas): canvas is HTMLCanvasElement => canvas != null).map(canvas => {
-        const box = canvas.getBoundingClientRect();
-        return { top: box.top, height: box.height };
-      });
+      const pages = canvasRefs.current
+        .filter((canvas): canvas is HTMLCanvasElement => canvas != null)
+        .map(canvas => {
+          const box = canvas.getBoundingClientRect();
+          return { top: box.top, height: box.height };
+        });
       const visible = pageInView(
         {
           scrollTop: scroll.scrollTop,
@@ -238,7 +264,7 @@ function InlinePdfDocument({
           scrollHeight: scroll.scrollHeight,
           top: scroll.getBoundingClientRect().top,
         },
-        pages,
+        pages
       );
       if (visible == null) return;
       setPage(current => (current === visible ? current : visible));
@@ -255,10 +281,16 @@ function InlinePdfDocument({
   };
 
   const stepZoom = (direction: 1 | -1) => {
-    const current = zoom === 'fit' ? (displayPct ?? 100) : zoom;
-    const snapped = Math.round(current / ZOOM_STEP) * ZOOM_STEP;
-    setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, snapped + direction * ZOOM_STEP)));
+    // 100 only before the first page has been measured, so a zoom during that
+    // paint still cancels the in-flight render. After that the step starts
+    // from the page on screen.
+    const current = zoom === 'fit' ? (pagePcts[page - 1] ?? 100) : zoom;
+    const next = nextZoomPercent(current, direction);
+    if (next == null) return;
+    setZoom(next);
   };
+
+  const displayPct = zoom === 'fit' ? (pagePcts[page - 1] ?? null) : zoom;
 
   const numPages = document?.numPages ?? 0;
   const failed = status === 'error';

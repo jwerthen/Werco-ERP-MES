@@ -1397,7 +1397,9 @@ The Foundry redesign adds a **full-screen document viewer** (`KioskDocViewer`) s
 kiosk modes: segmented **DRAWING | NEST** tabs (a tab hides when that document doesn't exist),
 pdf.js canvas rendering (lazy-loaded so the kiosk bundle stays lean). Every page is drawn
 in-app — the panel PCs have no PDF plugin — with zoom 50–300% in 25% steps, **Fit width**, a
-page pager, and scroll. The worker and its decoders are served from the Vite build (never a
+page pager, and scroll. The percentage is the page on screen. A manual step moves one
+25% mark from that page and stays inside 50–300%, so Fit width already outside that
+range does not jump the other way. The worker and its decoders are served from the Vite build (never a
 CDN), with the small set of polyfills pdf.js 6 needs on older Android WebViews. If rendering
 fails, the same authorized blob offers **Open PDF** and **Download PDF** — there is no
 `<object>` / `<embed>` / `<iframe>` fallback. A right rail and a permanent
