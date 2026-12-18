@@ -253,6 +253,17 @@ def test_create_lands_grouped_children_and_n_unit_drafts(client: TestClient, db_
     assert detail.json()["operations"][0]["component_quantity"] == 3 * n
 
 
+def test_create_refuses_a_batch_quantity_above_the_cap(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    before = db_session.query(WorkOrder).count()
+    response = _create(client, user, housing, 21)
+    assert response.status_code == 422
+    db_session.rollback()
+    assert db_session.query(WorkOrder).count() == before
+    assert db_session.query(WorkOrderBatch).count() == 0
+
+
 def test_create_refuses_a_unit_count_mismatch_and_writes_nothing(client: TestClient, db_session: Session):
     user = _user(db_session)
     housing, *_ = _housing(db_session)

@@ -83,7 +83,7 @@ def create_batch_release(
     db.add(batch)
     db.flush()
 
-    created: List[BatchReleaseCreatedWorkOrder] = []
+    created_pairs: List[tuple[WorkOrder, BatchReleaseCreatedWorkOrder]] = []
     for child, part in resolved_children:
         work_order = _insert_header(
             db,
@@ -99,7 +99,7 @@ def create_batch_release(
         )
         _insert_child_operations(db, company_id, work_order, child.operations)
         _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_BATCH_CHILD, child.release_group)
-        created.append(_created_row(work_order, child, part))
+        created_pairs.append((work_order, _created_row(work_order, child, part)))
 
     housing_routing = released_routings_by_part(db, company_id, [housing.id]).get(housing.id)
     for unit in units:
@@ -117,11 +117,14 @@ def create_batch_release(
         )
         _insert_housing_operations(db, company_id, work_order, housing_routing)
         _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_UNIT, None)
-        created.append(_created_row(work_order, unit, housing))
+        created_pairs.append((work_order, _created_row(work_order, unit, housing)))
 
     db.flush()
-    for row in created:
-        work_order = db.query(WorkOrder).filter(WorkOrder.id == row.id, WorkOrder.company_id == company_id).one()
+    created = [row for _, row in created_pairs]
+    # Every insert is flushed before the first audit row. The first log_create
+    # takes the global audit-chain lock, held until commit, so nothing here
+    # re-reads a work order after that lock is taken.
+    for work_order, row in created_pairs:
         audit.log_create(
             resource_type="work_order",
             resource_id=work_order.id,

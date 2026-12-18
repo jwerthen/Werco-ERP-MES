@@ -61,6 +61,8 @@ interface Props {
   dueDate: string;
 }
 
+const MAX_BATCH_QUANTITY = 20;
+
 function labelsFromText(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -100,7 +102,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const units = preview?.work_orders.filter((row) => row.role === 'unit') ?? [];
 
   function fillLabels() {
-    if (!Number.isInteger(quantity) || quantity < 1) return;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_BATCH_QUANTITY) return;
     const stem = prefix.trim() || 'UNIT';
     setUnitText(Array.from({ length: quantity }, (_, index) => `${stem}-${index + 1}`).join('\n'));
     clearPreview();
@@ -133,7 +135,9 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
 
   function validateInputs(): string | null {
     if (!partId) return 'Choose a part before previewing a batch release.';
-    if (!Number.isInteger(quantity) || quantity < 1) return 'Batch size must be a whole number of at least 1.';
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_BATCH_QUANTITY) {
+      return `Batch size must be a whole number from 1 through ${MAX_BATCH_QUANTITY}.`;
+    }
     if (unitNumbers.length !== quantity) return `Enter exactly ${quantity} unit numbers, one per line.`;
     return null;
   }
@@ -214,7 +218,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       </h2>
       <p className="text-sm text-slate-300 mb-4">
         Shows the grouped child jobs and one serialized unit job per label. Preview writes nothing.
-        Create batch release lands those jobs as drafts. Batch size is whatever you enter.
+        Create batch release lands those jobs as drafts. Batch size is a whole number from 1 through 20.
       </p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -224,6 +228,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
               {...field}
               type="number"
               min={1}
+              max={MAX_BATCH_QUANTITY}
               step={1}
               value={batchQuantity}
               disabled={creating}

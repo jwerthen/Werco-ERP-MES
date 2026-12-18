@@ -7,9 +7,11 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.base import UTCModel
 
-# A preview lists one unit job per label. The cap stops an unbounded request; it is
-# not a batch size. 2, 4 and 20 are ordinary values under it.
-MAX_BATCH_QUANTITY = 500
+# Preview and create share this body. Create writes one draft per unit plus the
+# grouped children, and one audit row per work order. Those audit rows take the
+# global audit-chain lock, held until commit, so the cap matches template use
+# (20) rather than an unbounded request. 2, 4 and 20 are ordinary values.
+MAX_BATCH_QUANTITY = 20
 
 
 class BatchReleasePreviewRequest(BaseModel):

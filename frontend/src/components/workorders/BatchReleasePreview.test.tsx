@@ -193,6 +193,20 @@ describe('batch release create', () => {
     expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
   });
 
+  it('refuses a batch size above 20 before preview or fill', async () => {
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '21' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    expect(screen.getByLabelText('Unit numbers')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Batch size must be a whole number from 1 through 20.');
+    expect(mockedApi.previewBatchRelease).not.toHaveBeenCalled();
+  });
+
   it('clears the preview when the batch size changes before create', async () => {
     mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
     render(

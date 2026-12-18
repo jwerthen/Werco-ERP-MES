@@ -227,6 +227,15 @@ def test_preview_scales_grouped_quantities_and_lists_n_unit_jobs(client: TestCli
     assert db_session.query(AuditLog).count() == before_audit
 
 
+def test_batch_quantity_above_the_cap_is_refused(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    response = _preview(client, user, housing, 21)
+    assert response.status_code == 422
+    db_session.rollback()
+    assert db_session.query(WorkOrder).filter(WorkOrder.part_id == housing.id).count() == 0
+
+
 def test_unit_count_must_match_batch_quantity(client: TestClient, db_session: Session):
     user = _user(db_session)
     housing, *_ = _housing(db_session)
