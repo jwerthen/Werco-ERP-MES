@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import BatchReleasePreview from './BatchReleasePreview';
 import api from '../../services/api';
 
@@ -82,5 +82,51 @@ describe.each([2, 4, 20])('batch release preview for N=%s', (n) => {
     expect(screen.getByText(`1 grouped child and ${n} unit jobs for HSG.`)).toBeInTheDocument();
     expect(screen.getByText(`U-${n}`)).toBeInTheDocument();
     expect(screen.getByText(`U-${n}`).closest('div')).toHaveClass('max-h-80');
+  });
+});
+
+describe('batch release preview follows the selected part', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  async function previewPart(partId: number) {
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    await waitFor(() =>
+      expect(mockedApi.previewBatchRelease).toHaveBeenCalledWith(expect.objectContaining({ part_id: partId }))
+    );
+  }
+
+  it('clears the last result when the part changes', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+    const view = render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    await previewPart(7);
+    expect(await screen.findByText('1 grouped child and 2 unit jobs for HSG.')).toBeInTheDocument();
+
+    view.rerender(<BatchReleasePreview partId={8} customerName="" customerPo="" dueDate="" />);
+    expect(screen.queryByText('1 grouped child and 2 unit jobs for HSG.')).not.toBeInTheDocument();
+    expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
+  });
+
+  it('ignores a response that arrives after the part changed', async () => {
+    let resolvePreview: (value: ReturnType<typeof resultFor>) => void = () => undefined;
+    mockedApi.previewBatchRelease.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve;
+        })
+    );
+    const view = render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    await previewPart(7);
+    view.rerender(<BatchReleasePreview partId={8} customerName="" customerPo="" dueDate="" />);
+
+    await act(async () => {
+      resolvePreview(resultFor(2));
+    });
+    expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
+    expect(screen.queryByText('HSG')).not.toBeInTheDocument();
   });
 });

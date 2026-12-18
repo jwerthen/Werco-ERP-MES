@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../../services/api';
 import { FormField } from '../ui';
 
@@ -55,6 +55,14 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [preview, setPreview] = useState<BatchReleasePreviewResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const requestId = useRef(0);
+
+  useEffect(() => {
+    requestId.current += 1;
+    setPreview(null);
+    setError(null);
+    setLoading(false);
+  }, [partId]);
 
   const quantity = Number(batchQuantity);
   const unitNumbers = useMemo(() => labelsFromText(unitText), [unitText]);
@@ -82,22 +90,27 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       setError(`Enter exactly ${quantity} unit numbers, one per line.`);
       return;
     }
+    const requestedPart = partId;
+    const id = requestId.current + 1;
+    requestId.current = id;
     setLoading(true);
     try {
       const result = await api.previewBatchRelease({
-        part_id: partId,
+        part_id: requestedPart,
         batch_quantity: quantity,
         unit_numbers: unitNumbers,
         customer_name: customerName || null,
         customer_po: customerPo || null,
         due_date: dueDate || null,
       });
+      if (id !== requestId.current) return;
       setPreview(result);
     } catch (err: unknown) {
+      if (id !== requestId.current) return;
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
       setError(typeof detail === 'string' ? detail : 'Could not preview the batch release.');
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }
 
