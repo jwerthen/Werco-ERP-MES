@@ -144,24 +144,27 @@ function leadNestLabel(nest: AssignmentNest): string | null {
 /**
  * The second line for a running tile, and how many extra people stay "+N".
  * No line unless the lead clock-in is a nest. Each other nest id is named once
- * by its CNC token. Same-nest and non-nest extras stay in the count.
+ * by its CNC token, and every person on that named nest is covered by the name.
+ * A coworker on the lead's own nest, and anyone not on a nest, stays in "+N".
  */
 function runningNestSummary(assignments: ActiveAssignment[]): { nestLine: string | null; extraCount: number } {
   const leadNest = assignments[0]?.operation.laser_nest ?? null;
   if (!leadNest) return { nestLine: null, extraCount: Math.max(assignments.length - 1, 0) };
 
-  const named = new Set<number>();
-  if (leadNest.id != null) named.add(leadNest.id);
+  const namedOthers = new Set<number>();
   const extras: string[] = [];
   let extraCount = 0;
   for (const assignment of assignments.slice(1)) {
     const nest = assignment.operation.laser_nest;
-    if (nest && nest.id != null && !named.has(nest.id)) {
-      named.add(nest.id);
+    const otherNest = Boolean(nest && nest.id != null && nest.id !== leadNest.id);
+    if (otherNest && nest) {
+      if (namedOthers.has(nest.id)) continue;
       const token = nestCncToken(nest) || nest.nest_name?.trim() || null;
-      if (token) extras.push(token);
-      else extraCount += 1;
-      continue;
+      if (token) {
+        namedOthers.add(nest.id);
+        extras.push(token);
+        continue;
+      }
     }
     extraCount += 1;
   }

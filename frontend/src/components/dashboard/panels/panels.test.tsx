@@ -145,7 +145,7 @@ describe('MachineStatusPanel', () => {
       <MachineStatusPanel
         data={heartbeat({
           work_centers: [
-            center(1, 'Laser 1', { type: 'laser', active_operations: 2, active_people_count: 3, queued_operations: 1 }),
+            center(1, 'Laser 1', { type: 'laser', active_operations: 2, active_people_count: 5, queued_operations: 1 }),
             center(2, 'Brake 1', { type: 'press_brake', active_operations: 1, active_people_count: 1, queued_operations: 0 }),
           ],
           active_assignments: [
@@ -195,6 +195,48 @@ describe('MachineStatusPanel', () => {
             },
             {
               ...base,
+              time_entry_id: 14,
+              user: { ...base.user, id: 9, display_name: 'Max R.', name: 'Max Reed' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
+              work_center: laserCenter,
+              operation: {
+                id: 904,
+                name: 'Laser Cut - 4102',
+                status: 'in_progress',
+                quantity_ordered: 4,
+                quantity_complete: 1,
+                laser_nest: {
+                  id: 42,
+                  nest_name: '4102',
+                  cnc_number: '4102',
+                  cnc_file_name: '4102.nc',
+                  revision: 'A',
+                },
+              },
+            },
+            {
+              ...base,
+              time_entry_id: 15,
+              user: { ...base.user, id: 10, display_name: 'Ada K.', name: 'Ada Kim' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
+              work_center: laserCenter,
+              operation: {
+                id: 905,
+                name: 'Laser Cut - Bracket sheet',
+                status: 'in_progress',
+                quantity_ordered: 2,
+                quantity_complete: 0,
+                laser_nest: {
+                  id: 41,
+                  nest_name: 'Bracket sheet',
+                  cnc_number: '4101',
+                  cnc_file_name: '4101.nc',
+                  revision: 'B',
+                },
+              },
+            },
+            {
+              ...base,
               time_entry_id: 13,
               user: { ...base.user, id: 8, display_name: 'Jo P.', name: 'Jo Park' },
               work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
@@ -235,7 +277,7 @@ describe('MachineStatusPanel', () => {
     const brake = tileFor('Brake 1');
     const nestLine = 'CNC# 4101 · Rev B · Bracket sheet · CNC# 4102';
 
-    expect(laser).toHaveTextContent('WO-501 · Pat A. +1');
+    expect(laser).toHaveTextContent('WO-501 · Pat A. +2');
     expect(within(laser).getByText(nestLine)).toBeInTheDocument();
     expect(within(laser).getByText(nestLine)).not.toHaveClass('truncate');
     expect(within(laser).getByText(/WO-501/).closest('p')).toHaveClass('truncate');
