@@ -3,8 +3,8 @@
 import pytest
 from fastapi import HTTPException
 
-from app.models.bom import BOM_RELEASE_CHECK, BOMItem
-from app.services.bom_line_release import apply_release_update, resolve_release_pair
+from app.models.bom import BOM_RELEASE_CHECK, RELEASE_GROUP_MAX_LENGTH, BOMItem, BOMReleaseMode
+from app.services.bom_line_release import apply_release_update, normalize_release_mode, resolve_release_pair
 
 pytestmark = pytest.mark.unit
 
@@ -19,6 +19,23 @@ def test_group_is_planner_typed_and_normalized():
     assert resolve_release_pair("batch", "  weld sub ") == ("batch", "WELD-SUB")
     assert resolve_release_pair("batch", "brake") == ("batch", "BRAKE")
     assert resolve_release_pair("Batch", "ROLL") == ("batch", "ROLL")
+    assert normalize_release_mode(BOMReleaseMode.BATCH) == "batch"
+
+
+def test_a_non_string_mode_or_group_is_422():
+    with pytest.raises(HTTPException) as mode:
+        resolve_release_pair(1, None)
+    assert mode.value.status_code == 422
+    with pytest.raises(HTTPException) as group:
+        resolve_release_pair("batch", 1)
+    assert group.value.status_code == 422
+
+
+def test_a_group_longer_than_the_column_is_422():
+    with pytest.raises(HTTPException) as caught:
+        resolve_release_pair("batch", "A" * (RELEASE_GROUP_MAX_LENGTH + 1))
+    assert caught.value.status_code == 422
+    assert str(RELEASE_GROUP_MAX_LENGTH) in caught.value.detail
 
 
 @pytest.mark.parametrize(
