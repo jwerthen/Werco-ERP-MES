@@ -8303,8 +8303,9 @@ outsourced, customer-supplied and splice-group lines.
 
 Two line fields from migration `149`: `release_mode` and `release_group` on `bom_items`. They are
 on the line create, update and response schemas, and on `GET /bom/`, `GET /bom/{id}`,
-`GET /bom/{id}/explode` and `GET /bom/{id}/flatten`. They do not create work orders. Roles are
-unchanged: add and update stay Admin / Manager / Supervisor.
+`GET /bom/{id}/explode` and `GET /bom/{id}/flatten`. A nested explode line keeps its own pair,
+and each flattened row carries the same two fields, including null when the line is unset.
+They do not create work orders. Roles are unchanged: add and update stay Admin / Manager / Supervisor.
 
 **Unset is not a mode.** Both columns are nullable, with no server default and no backfill, so
 every line that existed before `149` stays `release_mode: null` and `release_group: null`. An

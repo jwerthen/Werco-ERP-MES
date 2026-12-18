@@ -211,3 +211,29 @@ def test_inline_create_omits_the_mark(client: TestClient, db_session: Session):
     assert response.status_code == 200, response.text
     line = response.json()["items"][0]
     assert line["release_mode"] is None and line["release_group"] is None
+
+
+def test_explode_and_flatten_keep_each_lines_mark(client: TestClient, db_session: Session):
+    """A nested line keeps its own mark. Unset stays null on both reads."""
+    user = _user(db_session)
+    parent, sub, leaf, unset_part = _part(db_session), _part(db_session), _part(db_session), _part(db_session)
+    bom = _bom(db_session, parent)
+    sub_bom = _bom(db_session, sub)
+    assert _add(client, user, sub_bom, leaf, release_mode="skip").status_code == 200
+    assert _add(client, user, bom, sub, release_mode="batch", release_group="BRAKE", item_number=10).status_code == 200
+    assert _add(client, user, bom, unset_part, item_number=20).status_code == 200
+
+    exploded = client.get(f"/api/v1/bom/{bom.id}/explode", headers=_headers(user))
+    assert exploded.status_code == 200, exploded.text
+    rows = {row["component_part_id"]: row for row in exploded.json()["items"]}
+    assert (rows[sub.id]["release_mode"], rows[sub.id]["release_group"]) == ("batch", "BRAKE")
+    child = rows[sub.id]["children"][0]
+    assert (child["release_mode"], child["release_group"]) == ("skip", None)
+    assert (rows[unset_part.id]["release_mode"], rows[unset_part.id]["release_group"]) == (None, None)
+
+    flat = client.get(f"/api/v1/bom/{bom.id}/flatten", headers=_headers(user))
+    assert flat.status_code == 200, flat.text
+    flat_rows = {row["part_id"]: row for row in flat.json()["items"]}
+    assert (flat_rows[sub.id]["release_mode"], flat_rows[sub.id]["release_group"]) == ("batch", "BRAKE")
+    assert (flat_rows[leaf.id]["release_mode"], flat_rows[leaf.id]["release_group"]) == ("skip", None)
+    assert (flat_rows[unset_part.id]["release_mode"], flat_rows[unset_part.id]["release_group"]) == (None, None)

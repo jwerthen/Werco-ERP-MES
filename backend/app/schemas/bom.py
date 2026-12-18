@@ -290,6 +290,9 @@ class BOMFlatItem(BaseModel):
     installation_notes: Optional[str] = None
     sourcing: str = BOMSourcing.IN_HOUSE.value
     splice_group: Optional[str] = None
+    # Migration 149. The stored pair, including null/null for a line that is not set.
+    release_mode: Optional[str] = None
+    release_group: Optional[str] = None
 
 
 class BOMFlattened(BaseModel):

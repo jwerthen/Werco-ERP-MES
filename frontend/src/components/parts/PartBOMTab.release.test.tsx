@@ -148,6 +148,47 @@ describe('PartBOMTab release columns', () => {
     expect(bolt).not.toHaveTextContent('Skip');
   });
 
+  it('shows each line’s mark on the multi-level view', async () => {
+    mockApi.explodeBOM.mockResolvedValue({
+      bom_id: 4,
+      part_id: 1,
+      part_number: 'M3-HSG',
+      part_name: 'Housing',
+      revision: 'A',
+      total_levels: 2,
+      items: [
+        line({
+          release_mode: 'batch',
+          release_group: 'BRAKE',
+          children: [
+            line({
+              id: 12,
+              bom_id: 8,
+              level: 1,
+              release_mode: 'skip',
+              component_part: {
+                id: 22,
+                part_number: 'M3-BLANK',
+                name: 'Laser blank',
+                revision: 'A',
+                part_type: 'manufactured',
+              },
+            }),
+          ],
+        }),
+      ],
+    });
+    renderTab();
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-Level' }));
+    const plate = await screen.findByText('M3-PLATE');
+    const plateRow = plate.closest('tr') as HTMLElement;
+    expect(plateRow).toHaveTextContent('Batch');
+    expect(plateRow).toHaveTextContent('BRAKE');
+    fireEvent.click(plateRow.querySelector('button') as HTMLButtonElement);
+    const blank = await screen.findByText('M3-BLANK');
+    expect(blank.closest('tr')).toHaveTextContent('Skip');
+  });
+
   it('suggests skip for hardware and a purchased part, and leaves a laser blank unset', async () => {
     renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Add Item' }));

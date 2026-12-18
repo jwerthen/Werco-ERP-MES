@@ -2880,6 +2880,8 @@ def explode_bom_recursive(
             alternate_group=item.alternate_group,
             sourcing=item.sourcing or BOMSourcing.IN_HOUSE.value,
             splice_group=item.splice_group,
+            release_mode=item.release_mode,
+            release_group=item.release_group,
             component_part=(
                 component_part_info(components_by_id[item.component_part_id], has_bom=component_bom is not None)
                 if item.component_part_id in components_by_id
@@ -2971,6 +2973,8 @@ def flatten_bom_items(items: List[BOMItemWithChildren], flat_list: List[BOMFlatI
             installation_notes=item.installation_notes,
             sourcing=item.sourcing,
             splice_group=item.splice_group,
+            release_mode=item.release_mode,
+            release_group=item.release_group,
         )
         flat_list.append(flat_item)
 
