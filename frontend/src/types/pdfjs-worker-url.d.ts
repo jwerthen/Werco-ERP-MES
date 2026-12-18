@@ -8,6 +8,11 @@ declare module 'pdfjs-dist/build/pdf.worker.min.mjs?url' {
   export default src;
 }
 
+/** Older-browser pdf.js build. Re-exports the same API as `pdfjs-dist`. */
+declare module 'pdfjs-dist/legacy/build/pdf.mjs' {
+  export * from 'pdfjs-dist';
+}
+
 /** Vite bundles this module as an ES worker and gives us its emitted URL. */
 declare module '*?worker&url' {
   const src: string;
@@ -15,6 +20,12 @@ declare module '*?worker&url' {
 }
 
 declare module 'pdfjs-dist/build/pdf.worker.min.mjs' {
+  export const WorkerMessageHandler: {
+    setup(handler: unknown, port: unknown): void;
+  };
+}
+
+declare module 'pdfjs-dist/legacy/build/pdf.worker.min.mjs' {
   export const WorkerMessageHandler: {
     setup(handler: unknown, port: unknown): void;
   };

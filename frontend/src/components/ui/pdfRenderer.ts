@@ -1,11 +1,18 @@
 // This entire module is imported only when a preview opens. Polyfills run
-// before pdfjs-dist evaluates (Iterator / URL.parse / Promise.withResolvers
-// throw on older Android WebViews during that evaluation). The worker URL is
-// our Vite bundle — pdfjsWorker.ts, which installs the same polyfills in the
+// before pdf.js evaluates. The modern pdfjs-dist build calls
+// Map.getOrInsertComputed (Chrome 145) while opening a document; older Android
+// Chrome / WebView throw, and the viewer then offers download. The legacy
+// build ships those polyfills (and the rest of the set pdf.js 6 needs) and is
+// still an ES module — pdf.js 6 has no classic worker. The worker URL is our
+// Vite bundle — pdfjsWorker.ts, which installs the same polyfills in the
 // worker global — never a CDN. `?worker&url` emits that module next to the app
 // so production and `vite` dev both serve it same-origin.
 import './pdfjsPolyfills';
-import { getDocument as pdfjsGetDocument, GlobalWorkerOptions, version } from 'pdfjs-dist';
+import {
+  getDocument as pdfjsGetDocument,
+  GlobalWorkerOptions,
+  version,
+} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from './pdfjsWorker?worker&url';
 
 GlobalWorkerOptions.workerSrc = workerUrl;

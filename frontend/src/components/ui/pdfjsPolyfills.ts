@@ -18,6 +18,10 @@
  *   Math.sumPrecise     not in Chrome 145 either; pdf.js calls it for text
  *   Uint8Array base64   Chrome 140  (embedded-font data URLs)
  *   Uint8Array toHex    Chrome 140  (document fingerprints in the worker)
+ *   Map / WeakMap       Chrome 145  (getOrInsert / getOrInsertComputed).
+ *     The modern pdf.js 6 build calls these while opening a document. Missing
+ *     them throws, and the viewer then offers Open / Download. The legacy
+ *     build polyfills them too; this copy runs first, including in the worker.
  *
  * Installed on the main thread before pdfjs-dist is imported, and again at the
  * top of the bundled worker (a worker has its own global).
@@ -36,6 +40,26 @@ function relativeAt(this: { length: number; [index: number]: unknown }, index: n
 function defineMethod(target: object, name: string, value: unknown) {
   if (typeof (target as Record<string, unknown>)[name] === 'function') return;
   Object.defineProperty(target, name, { value, configurable: true, writable: true });
+}
+
+type UpsertMap = {
+  has: (key: unknown) => boolean;
+  get: (key: unknown) => unknown;
+  set: (key: unknown, value: unknown) => unknown;
+};
+
+/** Map / WeakMap upsert (Chrome 145). A thrown callback leaves the map unchanged. */
+function upsertGetOrInsert(this: UpsertMap, key: unknown, value: unknown) {
+  if (this.has(key)) return this.get(key);
+  this.set(key, value);
+  return value;
+}
+
+function upsertGetOrInsertComputed(this: UpsertMap, key: unknown, callback: (key: unknown) => unknown) {
+  if (this.has(key)) return this.get(key);
+  const value = callback(key);
+  this.set(key, value);
+  return value;
 }
 
 function cloneStructured(value: unknown, seen: WeakMap<object, unknown>): unknown {
@@ -196,6 +220,15 @@ export function installPdfjsPolyfills(scope: PolyfillScope = globalThis): void {
       for (let index = 0; index < list.length; index += 1) sum += Number(list[index]);
       return sum;
     };
+  }
+
+  if (scope.Map?.prototype) {
+    defineMethod(scope.Map.prototype, 'getOrInsert', upsertGetOrInsert);
+    defineMethod(scope.Map.prototype, 'getOrInsertComputed', upsertGetOrInsertComputed);
+  }
+  if (scope.WeakMap?.prototype) {
+    defineMethod(scope.WeakMap.prototype, 'getOrInsert', upsertGetOrInsert);
+    defineMethod(scope.WeakMap.prototype, 'getOrInsertComputed', upsertGetOrInsertComputed);
   }
 
   if (scope.Set?.prototype) {

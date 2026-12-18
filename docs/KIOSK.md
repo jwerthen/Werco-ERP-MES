@@ -1399,9 +1399,12 @@ pdf.js canvas rendering (lazy-loaded so the kiosk bundle stays lean). Every page
 in-app — the panel PCs have no PDF plugin — with zoom 50–300% in 25% steps, **Fit width**, a
 page pager, and scroll. The percentage is the page on screen. A manual step moves one
 25% mark from that page and stays inside 50–300%, so Fit width already outside that
-range does not jump the other way. The worker and its decoders are served from the Vite build (never a
-CDN), with the small set of polyfills pdf.js 6 needs on older Android WebViews. If rendering
-fails, the same authorized blob offers **Open PDF** and **Download PDF** — there is no
+range does not jump the other way. The loader is `pdfjs-dist/legacy/build/pdf.mjs` (and its
+legacy worker). The modern build calls `Map.getOrInsertComputed`, which Chrome added in 145,
+so an older Android panel throws and the viewer offers download.
+pdf.js 6 ships no classic worker; the legacy file is still an ES module, bundled by Vite and
+served same-origin (never a CDN), with the same polyfills installed before it evaluates. If
+rendering fails, the same authorized blob offers **Open PDF** and **Download PDF** — there is no
 `<object>` / `<embed>` / `<iframe>` fallback. A right rail and a permanent
 **CONTROLLED COPY · UNCONTROLLED IF PRINTED · ITAR** watermark strip. The right rail shows the
 DOCUMENT key-values (part, revision, released date, nest material where applicable) and a

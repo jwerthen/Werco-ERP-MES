@@ -26,7 +26,7 @@ import type { OperationDocumentsResponse } from '../../types';
 // pdf.js stays OUT of jest: the worker bundle cannot resolve here, and the
 // library itself is mocked with a rejecting loader so the viewer takes its
 // open/download fallback (a real branch — not a test-only hack).
-jest.mock('pdfjs-dist', () => ({
+jest.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   GlobalWorkerOptions: {},
   getDocument: jest.fn(() => ({ promise: Promise.reject(new Error('no pdf.js in jest')) })),
 }));
