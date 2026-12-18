@@ -79,15 +79,19 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [creating, setCreating] = useState(false);
   const previewRequestId = useRef(0);
   const createRequestId = useRef(0);
+  const creatingRef = useRef(false);
+  const createOutcomeRef = useRef(false);
   const previewedKey = useRef<string | null>(null);
 
   useEffect(() => {
     previewRequestId.current += 1;
     previewedKey.current = null;
     setPreview(null);
-    setCreated(null);
-    setError(null);
     setLoading(false);
+    if (!creatingRef.current && !createOutcomeRef.current) {
+      setCreated(null);
+      setError(null);
+    }
   }, [partId, customerName, customerPo, dueDate]);
 
   const quantity = Number(batchQuantity);
@@ -120,6 +124,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   function clearPreview() {
     previewRequestId.current += 1;
     previewedKey.current = null;
+    createOutcomeRef.current = false;
     setPreview(null);
     setCreated(null);
     setError(null);
@@ -134,6 +139,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   }
 
   async function runPreview() {
+    createOutcomeRef.current = false;
     setError(null);
     setPreview(null);
     setCreated(null);
@@ -177,6 +183,8 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     const requestedPart = partId;
     const id = createRequestId.current + 1;
     createRequestId.current = id;
+    creatingRef.current = true;
+    createOutcomeRef.current = false;
     setCreating(true);
     try {
       const result = await api.createBatchRelease({
@@ -184,13 +192,18 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
         part_id: requestedPart,
       });
       if (id !== createRequestId.current) return;
+      createOutcomeRef.current = true;
       setCreated(result);
     } catch (err: unknown) {
       if (id !== createRequestId.current) return;
+      createOutcomeRef.current = true;
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
       setError(typeof detail === 'string' ? detail : 'Could not create the batch release.');
     } finally {
-      if (id === createRequestId.current) setCreating(false);
+      if (id === createRequestId.current) {
+        creatingRef.current = false;
+        setCreating(false);
+      }
     }
   }
 
