@@ -53,6 +53,11 @@ class BOMItemBase(UTCModel):
     # Display grouping for splice pieces on a flat BOM: the parent find # (``'27'`` for
     # ``27-1``). When set it must equal ``find_number`` up to its first ``-`` (422).
     splice_group: Optional[str] = Field(default=None, max_length=20)
+    # Migration 149. Omitted or blank is unset (NULL), never a mode the server invents.
+    # ``batch`` needs ``release_group``; ``skip`` must not carry one. Validated in
+    # ``services/bom_line_release``, not inferred from item type or sourcing.
+    release_mode: Optional[str] = None
+    release_group: Optional[str] = None
 
     class Config:
         use_enum_values = True
@@ -84,6 +89,9 @@ class BOMItemUpdate(BaseModel):
     # an explicit ``null`` / blank ``splice_group`` clears it.
     sourcing: Optional[BOMSourcing] = None
     splice_group: Optional[str] = Field(default=None, max_length=20)
+    # Explicit ``null`` / blank clears. Omitted leaves the stored mark alone.
+    release_mode: Optional[str] = None
+    release_group: Optional[str] = None
 
 
 class ComponentPartInfo(BaseModel):
@@ -282,6 +290,9 @@ class BOMFlatItem(BaseModel):
     installation_notes: Optional[str] = None
     sourcing: str = BOMSourcing.IN_HOUSE.value
     splice_group: Optional[str] = None
+    # Migration 149. The stored pair, including null/null for a line that is not set.
+    release_mode: Optional[str] = None
+    release_group: Optional[str] = None
 
 
 class BOMFlattened(BaseModel):

@@ -47,6 +47,35 @@ class BOMSourcing(str, enum.Enum):
 BOM_SOURCING_CHECK = "sourcing IN (" + ", ".join(f"'{value.value}'" for value in BOMSourcing) + ")"
 
 
+class BOMReleaseMode(str, enum.Enum):
+    """How a later batch release treats this BOM line (migration 149).
+
+    Stored as a plain ``String(20)`` with ``ck_bom_items_release``. There is no third mode:
+    ``NULL`` is unset, not a choice. ``batch`` lines that share a ``release_group`` on one BOM
+    are the lines a later release would put on one child work order. ``skip`` stays off those
+    children. This slice stores the mark only; it does not create work orders.
+    """
+
+    BATCH = "batch"
+    SKIP = "skip"
+
+
+# Frozen with migration 149. Unset is both columns NULL. Skip carries no group. Batch requires
+# a group of 1–50 characters. No server default, so an existing line stays unset.
+# A CHECK passes when its expression is NULL, so a boolean OR is not enough: a NULL mode
+# compared with ``=`` makes the whole OR unknown and the row would be accepted. The CASE
+# is 1 or 0, never unknown.
+BOM_RELEASE_CHECK = (
+    "CASE "
+    "WHEN release_mode IS NULL AND release_group IS NULL THEN 1 "
+    "WHEN release_mode = 'skip' AND release_group IS NULL THEN 1 "
+    "WHEN release_mode = 'batch' AND release_group IS NOT NULL "
+    "AND length(trim(release_group)) >= 1 AND length(trim(release_group)) <= 50 THEN 1 "
+    "ELSE 0 END = 1"
+)
+RELEASE_GROUP_MAX_LENGTH = 50
+
+
 class BOMLineType(str, enum.Enum):
     """Line type for BOM items - determines how item is treated in production"""
 
@@ -199,6 +228,7 @@ class BOMItem(Base, TenantMixin):
         CheckConstraint("scrap_factor >= 0 AND scrap_factor <= 1", name="chk_bom_items_scrap_factor_range"),
         # Lock-step with migration 139.
         CheckConstraint(BOM_SOURCING_CHECK, name="ck_bom_items_sourcing"),
+        CheckConstraint(BOM_RELEASE_CHECK, name="ck_bom_items_release"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -237,6 +267,11 @@ class BOMItem(Base, TenantMixin):
     # a piece belongs to (``'27'`` for find #s ``27-1``..``27-4``). Each piece is its own Part.
     # NOT a second hierarchy -- a real sub-assembly uses the existing multi-level BOM.
     splice_group = Column(String(20), nullable=True)
+    # Migration 149. Nullable on purpose: NULL is unset, not a mode, and there is no server
+    # default and no backfill. ``batch`` requires ``release_group``; ``skip`` forbids one
+    # (``ck_bom_items_release``). The group is a planner-typed key (BRAKE, ROLL, WELD-SUB).
+    release_mode = Column(String(20), nullable=True)
+    release_group = Column(String(RELEASE_GROUP_MAX_LENGTH), nullable=True)
 
     # For operations - which work center processes this
     work_center_id = Column(Integer, ForeignKey("work_centers.id"), nullable=True)
