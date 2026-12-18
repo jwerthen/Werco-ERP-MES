@@ -10,6 +10,11 @@
  *
  * A running tile names the job (linked to `/work-orders/:id`), the operator and the
  * operation's own progress (the same operation-scoped figure Live Shop Activity used).
+ * When that clock-in is a laser nest, a second line — not the truncated work-order
+ * line — names it: `CNC#` and the program number, or the CNC file name, `Rev` only
+ * after a replacement, and the nest name when it differs from the CNC number. A
+ * different nest checked in on the same machine is named there too. Extra people who
+ * are not on a different nest stay "+N".
  * The machine name is a stretched link over the whole tile to the screen where its queue
  * is worked: the Dispatch Board's machine view filtered to it, or — for a viewer who cannot
  * dispatch — the Scheduling queue filtered to it.
@@ -34,6 +39,7 @@ import type { ActiveAssignment, DashboardData, WorkCenterStatus } from '../../..
 import type { ActiveDowntimeEvent } from '../../../types/dashboardWidgetData';
 import type { WallboardResponse, WallboardWorkCenter } from '../../../types/wallboard';
 import { toDate } from '../../../utils/centralTime';
+import { isRevisedNest, nestRevisionLabel } from '../../../utils/nestRevision';
 import { operationTargetQuantity } from '../../../utils/operationQuantity';
 import { sourceData, useDashboardWidgetEnv, useSectionSource } from '../DashboardWidgetContext';
 import { PanelAction, WidgetLink, WO_LINK_CLASS, WO_TEXT_CLASS, formatDuration, humanize, isStale } from '../shared';
@@ -113,6 +119,59 @@ function operatorName(user: ActiveAssignment['user']): string {
   return tokens[0] || user.employee_id || 'Unknown';
 }
 
+type AssignmentNest = NonNullable<ActiveAssignment['operation']['laser_nest']>;
+
+/** `CNC# 4101` when the program number is set, otherwise the CNC file name. */
+function nestCncToken(nest: AssignmentNest): string | null {
+  const cnc = nest.cnc_number?.trim();
+  if (cnc) return `CNC# ${cnc}`;
+  const file = nest.cnc_file_name?.trim();
+  return file || null;
+}
+
+/** Lead nest only. Revision stays off until the nest has been replaced. */
+function leadNestLabel(nest: AssignmentNest): string | null {
+  const cnc = nest.cnc_number?.trim() ?? '';
+  const name = nest.nest_name?.trim() ?? '';
+  const parts = [
+    nestCncToken(nest),
+    isRevisedNest(nest.revision) ? `Rev ${nestRevisionLabel(nest.revision)}` : null,
+    name && name !== cnc ? name : null,
+  ].filter((part): part is string => Boolean(part));
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/**
+ * The second line for a running tile, and how many extra people stay "+N".
+ * No line unless the lead clock-in is a nest. Each other nest id is named once
+ * by its CNC token, and every person on that named nest is covered by the name.
+ * A coworker on the lead's own nest, and anyone not on a nest, stays in "+N".
+ */
+function runningNestSummary(assignments: ActiveAssignment[]): { nestLine: string | null; extraCount: number } {
+  const leadNest = assignments[0]?.operation.laser_nest ?? null;
+  if (!leadNest) return { nestLine: null, extraCount: Math.max(assignments.length - 1, 0) };
+
+  const namedOthers = new Set<number>();
+  const extras: string[] = [];
+  let extraCount = 0;
+  for (const assignment of assignments.slice(1)) {
+    const nest = assignment.operation.laser_nest;
+    const otherNest = Boolean(nest && nest.id != null && nest.id !== leadNest.id);
+    if (otherNest && nest) {
+      if (namedOthers.has(nest.id)) continue;
+      const token = nestCncToken(nest) || nest.nest_name?.trim() || null;
+      if (token) {
+        namedOthers.add(nest.id);
+        extras.push(token);
+        continue;
+      }
+    }
+    extraCount += 1;
+  }
+  const nestLine = [leadNestLabel(leadNest), ...extras].filter(Boolean).join(' · ') || null;
+  return { nestLine, extraCount };
+}
+
 function MachineTile({ model, nowMs }: { model: MachineTileModel; nowMs: number }) {
   const { canOpen } = useDashboardWidgetEnv();
   const { center, state, assignments, downtime, wallboard } = model;
@@ -120,6 +179,7 @@ function MachineTile({ model, nowMs }: { model: MachineTileModel; nowMs: number 
   const href = firstOpenable(canOpen, machineHrefs(center.id));
   const lead = assignments[0];
   const queued = center.queued_operations ?? wallboard?.queued_count ?? 0;
+  const nestSummary = state === 'running' && lead ? runningNestSummary(assignments) : null;
 
   let detail: React.ReactNode;
   if (state === 'down') {
@@ -134,7 +194,7 @@ function MachineTile({ model, nowMs }: { model: MachineTileModel; nowMs: number 
       .filter(Boolean)
       .join(' · ');
   } else if (state === 'running' && lead) {
-    const others = assignments.length - 1;
+    const others = nestSummary?.extraCount ?? 0;
     detail = (
       <>
         <WidgetLink
@@ -183,6 +243,9 @@ function MachineTile({ model, nowMs }: { model: MachineTileModel; nowMs: number 
         </span>
       </div>
       <p className="truncate text-xs text-slate-400">{detail}</p>
+      {nestSummary?.nestLine && (
+        <p className="break-words font-mono text-xs text-slate-300">{nestSummary.nestLine}</p>
+      )}
       {progress && (
         <div className="flex items-center gap-2">
           <div className="h-1 flex-1 rounded-sm bg-slate-800">

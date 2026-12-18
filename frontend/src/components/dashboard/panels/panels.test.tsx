@@ -137,6 +137,158 @@ describe('MachineStatusPanel', () => {
     expect(legend).toHaveTextContent('Idle 1');
   });
 
+  it('names a checked-in laser nest, including a second nest, and leaves a Turn tile unlabeled', () => {
+    const base = heartbeat().active_assignments[0];
+    const laserCenter = { id: 1, code: 'LSR-1', name: 'Laser 1', status: 'in_use', type: 'laser' };
+    const brakeCenter = { id: 2, code: 'BRK-1', name: 'Brake 1', status: 'in_use', type: 'press_brake' };
+    renderWithDashboardContext(
+      <MachineStatusPanel
+        data={heartbeat({
+          work_centers: [
+            center(1, 'Laser 1', { type: 'laser', active_operations: 2, active_people_count: 5, queued_operations: 1 }),
+            center(2, 'Brake 1', { type: 'press_brake', active_operations: 1, active_people_count: 1, queued_operations: 0 }),
+          ],
+          active_assignments: [
+            {
+              ...base,
+              time_entry_id: 11,
+              user: { ...base.user, display_name: 'Pat A.', name: 'Pat Alvarez' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501', quantity_ordered: 18 },
+              work_center: laserCenter,
+              operation: {
+                id: 901,
+                operation_number: 'Nest 1',
+                name: 'Laser Cut - Bracket sheet',
+                status: 'in_progress',
+                sequence: 10,
+                quantity_ordered: 2,
+                quantity_complete: 0,
+                laser_nest: {
+                  id: 41,
+                  nest_name: 'Bracket sheet',
+                  cnc_number: '4101',
+                  cnc_file_name: '4101.nc',
+                  revision: 'B',
+                },
+              },
+            },
+            {
+              ...base,
+              time_entry_id: 12,
+              user: { ...base.user, id: 6, display_name: 'Sam O.', name: 'Sam Ortiz' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
+              work_center: laserCenter,
+              operation: {
+                id: 902,
+                name: 'Laser Cut - 4102',
+                status: 'in_progress',
+                quantity_ordered: 4,
+                quantity_complete: 1,
+                laser_nest: {
+                  id: 42,
+                  nest_name: '4102',
+                  cnc_number: '4102',
+                  cnc_file_name: '4102.nc',
+                  revision: 'A',
+                },
+              },
+            },
+            {
+              ...base,
+              time_entry_id: 14,
+              user: { ...base.user, id: 9, display_name: 'Max R.', name: 'Max Reed' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
+              work_center: laserCenter,
+              operation: {
+                id: 904,
+                name: 'Laser Cut - 4102',
+                status: 'in_progress',
+                quantity_ordered: 4,
+                quantity_complete: 1,
+                laser_nest: {
+                  id: 42,
+                  nest_name: '4102',
+                  cnc_number: '4102',
+                  cnc_file_name: '4102.nc',
+                  revision: 'A',
+                },
+              },
+            },
+            {
+              ...base,
+              time_entry_id: 15,
+              user: { ...base.user, id: 10, display_name: 'Ada K.', name: 'Ada Kim' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
+              work_center: laserCenter,
+              operation: {
+                id: 905,
+                name: 'Laser Cut - Bracket sheet',
+                status: 'in_progress',
+                quantity_ordered: 2,
+                quantity_complete: 0,
+                laser_nest: {
+                  id: 41,
+                  nest_name: 'Bracket sheet',
+                  cnc_number: '4101',
+                  cnc_file_name: '4101.nc',
+                  revision: 'B',
+                },
+              },
+            },
+            {
+              ...base,
+              time_entry_id: 13,
+              user: { ...base.user, id: 8, display_name: 'Jo P.', name: 'Jo Park' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
+              work_center: laserCenter,
+              operation: {
+                id: 903,
+                name: 'Deburr',
+                status: 'in_progress',
+                quantity_ordered: 2,
+                quantity_complete: 0,
+                laser_nest: null,
+              },
+            },
+            {
+              ...base,
+              time_entry_id: 21,
+              user: { ...base.user, id: 7, display_name: 'Riley C.', name: 'Riley Chen' },
+              work_order: { ...base.work_order, id: 220, work_order_number: 'WO-220', quantity_ordered: 10 },
+              work_center: brakeCenter,
+              operation: {
+                id: 330,
+                operation_number: '20',
+                name: 'Turn',
+                status: 'in_progress',
+                quantity_ordered: 10,
+                quantity_complete: 4,
+                laser_nest: null,
+              },
+            },
+          ],
+        })}
+      />
+    );
+
+    const machines = screen.getByRole('list', { name: 'Machines' });
+    const tileFor = (name: string) => within(machines).getByRole('link', { name }).closest('li') as HTMLElement;
+    const laser = tileFor('Laser 1');
+    const brake = tileFor('Brake 1');
+    const nestLine = 'CNC# 4101 · Rev B · Bracket sheet · CNC# 4102';
+
+    expect(laser).toHaveTextContent('WO-501 · Pat A. +2');
+    expect(within(laser).getByText(nestLine)).toBeInTheDocument();
+    expect(within(laser).getByText(nestLine)).not.toHaveClass('truncate');
+    expect(within(laser).getByText(/WO-501/).closest('p')).toHaveClass('truncate');
+    expect(within(laser).getByText(/WO-501/).closest('p')).not.toHaveTextContent('CNC#');
+    expect(laser).toHaveTextContent('0/2');
+    expect(brake).toHaveTextContent('WO-220 · Riley C.');
+    expect(brake).toHaveTextContent('4/10');
+    expect(brake).not.toHaveTextContent('CNC#');
+    expect(brake).not.toHaveTextContent('Turn');
+  });
+
   it('renders machine names as plain text when neither Dispatch nor Scheduling can be opened', () => {
     renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />, {
       env: { canOpen: href => href.startsWith('/work-orders') },
