@@ -19,7 +19,7 @@ import * as kioskClient from '../services/kioskStationClient';
 import { KioskApiError } from '../services/kioskStationClient';
 
 // pdf.js stays out of jest: the mocked loader rejects, forcing the viewer's
-// <object> fallback (same boundary mock as KioskDocViewer.test.tsx).
+// open/download fallback (same boundary mock as KioskDocViewer.test.tsx).
 jest.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: {},
   getDocument: jest.fn(() => ({ promise: Promise.reject(new Error('no pdf.js in jest')) })),
@@ -171,7 +171,8 @@ describe('CrewStationKiosk doc viewer (badge-gated)', () => {
     await waitFor(() => expect(mocked.fetchDocumentBlob).toHaveBeenCalledWith('op-token-alice', 22));
     // Nest-only discovery → the NEST tab, with the blob rendered inline.
     expect(screen.getByTestId('kiosk-viewer-tab-nest')).toHaveAttribute('aria-selected', 'true');
-    await waitFor(() => expect(screen.getByLabelText('Document PDF')).toHaveAttribute('data', 'blob:crew-22'));
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Download PDF' })).toHaveAttribute('href', 'blob:crew-22'));
+    expect(screen.queryByText(/cannot display the PDF inline/i)).not.toBeInTheDocument();
   });
 
   it('keeps a replaced nest revision and the sheet size outside the truncated name', async () => {

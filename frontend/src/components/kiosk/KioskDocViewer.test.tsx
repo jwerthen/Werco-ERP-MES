@@ -6,9 +6,8 @@
  * both kiosks share one viewer and neither ever drives the /login-redirecting
  * axios client. pdf.js is mocked at the dynamic-import boundary (never pull
  * the real pdfjs-dist into jest) with a rejecting `getDocument`, which forces
- * the component down its `<object>` embed fallback — the fallback IS a
- * supported render path, and it exposes the blob URL as an attribute we can
- * assert on.
+ * the in-app renderer down its open/download fallback. That fallback exposes
+ * the authorized blob URL on the download link.
  *
  * Locked here:
  *  - tabs derive from discovery (drawing-only → no NEST tab; nest-only →
@@ -24,9 +23,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import KioskDocViewer, { KioskDocTransport } from './KioskDocViewer';
 import type { OperationDocumentsResponse } from '../../types';
 
-// pdf.js stays OUT of jest: the worker ?url specifier cannot resolve here, and
-// the library itself is mocked with a rejecting loader so the viewer takes its
-// <object> fallback path (a real, supported branch — not a test-only hack).
+// pdf.js stays OUT of jest: the worker bundle cannot resolve here, and the
+// library itself is mocked with a rejecting loader so the viewer takes its
+// open/download fallback (a real branch — not a test-only hack).
 jest.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: {},
   getDocument: jest.fn(() => ({ promise: Promise.reject(new Error('no pdf.js in jest')) })),
@@ -66,9 +65,9 @@ function makeTransport(docs: OperationDocumentsResponse): {
   return { transport: { fetchOperationDocuments, fetchDocumentBlob }, fetchOperationDocuments, fetchDocumentBlob };
 }
 
-/** The <object> embed rendered once the blob lands and pdf.js has bowed out. */
+/** The download link rendered once the blob lands and pdf.js has bowed out. */
 async function findEmbed(): Promise<HTMLElement> {
-  return await screen.findByLabelText('Document PDF');
+  return await screen.findByRole('link', { name: 'Download PDF' });
 }
 
 describe('KioskDocViewer', () => {
@@ -87,7 +86,9 @@ describe('KioskDocViewer', () => {
     expect(fetchOperationDocuments).toHaveBeenCalledWith(31);
 
     const embed = await findEmbed();
-    expect(embed).toHaveAttribute('data', `blob:doc-${DRAWING_DOC_ID}`);
+    expect(embed).toHaveAttribute('href', `blob:doc-${DRAWING_DOC_ID}`);
+    expect(screen.queryByText(/cannot display the PDF inline/i)).not.toBeInTheDocument();
+    expect(document.querySelector('object, embed, iframe')).not.toBeInTheDocument();
     expect(fetchDocumentBlob).toHaveBeenCalledWith(DRAWING_DOC_ID);
     expect(fetchDocumentBlob).not.toHaveBeenCalledWith(NEST_DOC_ID);
   });
@@ -101,7 +102,7 @@ describe('KioskDocViewer', () => {
     expect(nestTab).toHaveTextContent(/CNC0042/);
     expect(screen.queryByTestId('kiosk-viewer-tab-drawing')).not.toBeInTheDocument();
 
-    expect(await findEmbed()).toHaveAttribute('data', `blob:doc-${NEST_DOC_ID}`);
+    expect(await findEmbed()).toHaveAttribute('href', `blob:doc-${NEST_DOC_ID}`);
     expect(fetchDocumentBlob).toHaveBeenCalledWith(NEST_DOC_ID);
   });
 
@@ -109,10 +110,10 @@ describe('KioskDocViewer', () => {
     const { transport, fetchDocumentBlob } = makeTransport(BASE_DOCS);
     render(<KioskDocViewer operationId={31} initialTab="drawing" transport={transport} onBack={jest.fn()} />);
 
-    expect(await findEmbed()).toHaveAttribute('data', `blob:doc-${DRAWING_DOC_ID}`);
+    expect(await findEmbed()).toHaveAttribute('href', `blob:doc-${DRAWING_DOC_ID}`);
 
     fireEvent.click(screen.getByTestId('kiosk-viewer-tab-nest'));
-    await waitFor(() => expect(screen.getByLabelText('Document PDF')).toHaveAttribute('data', `blob:doc-${NEST_DOC_ID}`));
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Download PDF' })).toHaveAttribute('href', `blob:doc-${NEST_DOC_ID}`));
     expect(fetchDocumentBlob).toHaveBeenCalledTimes(2);
     expect(fetchDocumentBlob).toHaveBeenLastCalledWith(NEST_DOC_ID);
   });
@@ -229,7 +230,7 @@ describe('KioskDocViewer', () => {
     await findEmbed();
     fireEvent.click(screen.getByTestId('kiosk-viewer-tab-nest'));
     await waitFor(() =>
-      expect(screen.getByLabelText('Document PDF')).toHaveAttribute('data', `blob:doc-${NEST_DOC_ID}`)
+      expect(screen.getByRole('link', { name: 'Download PDF' })).toHaveAttribute('href', `blob:doc-${NEST_DOC_ID}`)
     );
 
     unmount();

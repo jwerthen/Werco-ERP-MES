@@ -4,6 +4,7 @@ import api from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
 import { canManageDocumentAccess, canUploadDocuments } from '../../utils/recordWriteAccess';
 import useUnsavedChanges from '../../hooks/useUnsavedChanges';
+import InlinePdfViewer from '../ui/InlinePdfViewer';
 import { RecordHeader } from '../ui/PageHeader';
 import { Modal } from '../ui/Modal';
 import { Button, EmptyState, ErrorState, FormField, useToast } from '../ui';
@@ -261,11 +262,18 @@ export default function DocumentDetail({
           )}
           {preview ? (
             record.mime_type === 'application/pdf' ? (
-              <iframe
+              <div
                 title={`Preview ${record.title} revision ${record.revision}`}
-                src={preview}
-                className="w-full h-[50vh] bg-white"
-              />
+                data-pdf-url={preview}
+                className="h-[50vh] w-full bg-white"
+              >
+                <InlinePdfViewer
+                  url={preview}
+                  title={`Preview ${record.title} revision ${record.revision}`}
+                  fileName={record.file_name || 'document.pdf'}
+                  className="h-full"
+                />
+              </div>
             ) : (
               <img
                 src={preview}

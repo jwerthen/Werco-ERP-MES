@@ -21,6 +21,32 @@ const artifactRelease = existsSync(releaseFile) ? readFileSync(releaseFile, 'utf
  */
 const PDFJS_RESOURCE_DIRS = ['wasm', 'standard_fonts', 'iccs', 'cmaps'] as const;
 
+/**
+ * Vite bundles the worker with `preserveEntrySignatures: false`, which drops
+ * the `WorkerMessageHandler` export. A real module worker does not need it.
+ * The fake-worker fallback (older WebViews where `new Worker({type:'module'})`
+ * fails) dynamic-imports that URL and reads the export. Append it after the
+ * worker's own `globalThis.pdfjsWorker` assignment.
+ */
+function pdfjsWorkerExport(): Plugin {
+  const marker = 'export const WorkerMessageHandler = globalThis.pdfjsWorker.WorkerMessageHandler;';
+  return {
+    name: 'werco-pdfjs-worker-export',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      for (const item of Object.values(bundle)) {
+        const name = item.fileName || '';
+        if (!name.includes('pdfjsWorker-')) continue;
+        if (item.type === 'chunk') {
+          if (!item.code.includes(marker)) item.code += `\n${marker}\n`;
+        } else if (typeof item.source === 'string' && !item.source.includes(marker)) {
+          item.source += `\n${marker}\n`;
+        }
+      }
+    },
+  };
+}
+
 function pdfjsResources(): Plugin {
   const require = createRequire(import.meta.url);
   const packageDir = path.dirname(require.resolve('pdfjs-dist/package.json'));
@@ -69,7 +95,12 @@ function pdfjsResources(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), pdfjsResources()],
+  plugins: [react(), pdfjsResources(), pdfjsWorkerExport()],
+  // pdf.js constructs `new Worker(url, { type: 'module' })` and, if that fails,
+  // dynamically imports the same URL. The default Vite worker format is an
+  // IIFE, which a module worker cannot load. One ES module, same origin.
+  worker: { format: 'es' },
+  optimizeDeps: { exclude: ['pdfjs-dist'] },
   build: {
     outDir: 'build',
     rollupOptions: {

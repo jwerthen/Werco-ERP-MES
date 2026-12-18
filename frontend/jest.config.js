@@ -7,6 +7,8 @@ module.exports = {
     '^@/(.*)$': '<rootDir>/src/$1',
     '\\.(css|less|scss|sass)$': 'identity-obj-proxy',
     '\\.(jpg|jpeg|png|gif|svg)$': '<rootDir>/__mocks__/fileMock.js',
+    // Vite emits this as the pdf.js worker URL. Jest cannot bundle ?worker.
+    'pdfjsWorker\\?worker&url$': '<rootDir>/__mocks__/pdfWorkerUrl.js',
   },
   transform: {
     '^.+\\.(ts|tsx)$': ['ts-jest', {

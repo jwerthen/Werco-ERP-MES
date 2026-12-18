@@ -1,8 +1,12 @@
-// This entire module is imported only when a preview opens. A static asset
-// import inside that lazy boundary lets Vite resolve the worker URL in both
-// development (including symlinked dependencies) and production builds.
+// This entire module is imported only when a preview opens. Polyfills run
+// before pdfjs-dist evaluates (Iterator / URL.parse / Promise.withResolvers
+// throw on older Android WebViews during that evaluation). The worker URL is
+// our Vite bundle — pdfjsWorker.ts, which installs the same polyfills in the
+// worker global — never a CDN. `?worker&url` emits that module next to the app
+// so production and `vite` dev both serve it same-origin.
+import './pdfjsPolyfills';
 import { getDocument as pdfjsGetDocument, GlobalWorkerOptions, version } from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import workerUrl from './pdfjsWorker?worker&url';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
