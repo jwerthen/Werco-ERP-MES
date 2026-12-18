@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import BatchReleasePreview from './BatchReleasePreview';
+import BatchReleasePreview, { MAX_BATCH_QUANTITY } from './BatchReleasePreview';
 import api from '../../services/api';
 
 jest.mock('../../services/api', () => ({
@@ -128,5 +128,37 @@ describe('batch release preview follows the selected part', () => {
     });
     expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
     expect(screen.queryByText('HSG')).not.toBeInTheDocument();
+  });
+});
+
+describe('batch release preview caps the batch size', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each(['501', '1e10'])('refuses %s before filling labels or calling the preview', (value) => {
+    render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Batch size must be a whole number from 1 through 500.');
+    expect(screen.getByLabelText('Unit numbers')).toHaveValue('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Batch size must be a whole number from 1 through 500.');
+    expect(mockedApi.previewBatchRelease).not.toHaveBeenCalled();
+  });
+
+  it('still fills labels at the cap', () => {
+    render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: String(MAX_BATCH_QUANTITY) } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+
+    const labels = (screen.getByLabelText('Unit numbers') as HTMLTextAreaElement).value.split('\n');
+    expect(labels).toHaveLength(MAX_BATCH_QUANTITY);
+    expect(labels[0]).toBe('U-1');
+    expect(labels[MAX_BATCH_QUANTITY - 1]).toBe(`U-${MAX_BATCH_QUANTITY}`);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

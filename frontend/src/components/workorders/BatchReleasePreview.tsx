@@ -41,6 +41,15 @@ interface Props {
   dueDate: string;
 }
 
+/** Same cap as the preview API. Stops Fill unit numbers from allocating an unbounded list. */
+export const MAX_BATCH_QUANTITY = 500;
+
+const BATCH_SIZE_ERROR = 'Batch size must be a whole number from 1 through 500.';
+
+function batchSizeIsAllowed(quantity: number): boolean {
+  return Number.isInteger(quantity) && quantity >= 1 && quantity <= MAX_BATCH_QUANTITY;
+}
+
 function labelsFromText(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -70,7 +79,11 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const units = preview?.work_orders.filter((row) => row.role === 'unit') ?? [];
 
   function fillLabels() {
-    if (!Number.isInteger(quantity) || quantity < 1) return;
+    if (!batchSizeIsAllowed(quantity)) {
+      setError(BATCH_SIZE_ERROR);
+      return;
+    }
+    setError(null);
     const stem = prefix.trim() || 'UNIT';
     setUnitText(Array.from({ length: quantity }, (_, index) => `${stem}-${index + 1}`).join('\n'));
   }
@@ -82,8 +95,8 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       setError('Choose a part before previewing a batch release.');
       return;
     }
-    if (!Number.isInteger(quantity) || quantity < 1) {
-      setError('Batch size must be a whole number of at least 1.');
+    if (!batchSizeIsAllowed(quantity)) {
+      setError(BATCH_SIZE_ERROR);
       return;
     }
     if (unitNumbers.length !== quantity) {
@@ -131,6 +144,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
               {...field}
               type="number"
               min={1}
+              max={MAX_BATCH_QUANTITY}
               step={1}
               value={batchQuantity}
               onChange={(event) => setBatchQuantity(event.target.value)}

@@ -8363,7 +8363,7 @@ The response lists each planned job: `role` (`batch_child` or `unit`), `release_
 
 A member routing with more than one active step keeps the first step and warns with the names of the others. A batch part with no released routing, a set line with no child BOM, and a group with no usable lines are warnings.
 
-In the app, `/work-orders/new` has a **Batch release preview** panel under the single-job form. It uses the selected part and does not submit Create Work Order. The unit list scrolls when the batch is large.
+In the app, `/work-orders/new` has a **Batch release preview** panel under the single-job form. It uses the selected part and does not submit Create Work Order. The unit list scrolls when the batch is large. The panel refuses a batch size outside 1 through 500 before **Fill unit numbers** builds labels and before it calls the preview.
 
 #### Component part `drawing_number`
 
