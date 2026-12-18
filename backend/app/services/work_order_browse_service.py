@@ -12,7 +12,6 @@ from app.models.work_order import (
     WorkOrder,
     WorkOrderOperation,
     WorkOrderStatus,
-    WorkOrderType,
 )
 from app.models.work_order_blocker import UNRESOLVED_BLOCKER_STATUSES, WorkOrderBlocker
 from app.schemas.work_order import WorkOrderSummary
@@ -143,7 +142,14 @@ def browse_work_orders(
     # quick-filter chips can say how many of each type the OTHER filters leave --
     # "Nest packages (12)" must not read 0 just because "Production" is selected.
     work_order_type = getattr(work_order_type, 'value', work_order_type)
-    type_predicate = WorkOrder.work_order_type == work_order_type if work_order_type else None
+    # ``production`` is every non-laser job, including a batch-pool child. An exact
+    # match on ``production`` would hide those drafts from the Production chip.
+    if work_order_type == 'production':
+        type_predicate = WorkOrder.work_order_type != 'laser_cutting'
+    elif work_order_type:
+        type_predicate = WorkOrder.work_order_type == work_order_type
+    else:
+        type_predicate = None
     customer_query = query.filter(type_predicate) if type_predicate is not None else query
     customer_rows = (
         customer_query.with_entities(WorkOrder.customer_name)
@@ -155,12 +161,16 @@ def browse_work_orders(
     )
     if customer:
         query = query.filter(WorkOrder.customer_name == customer)
-    type_counts = {member.value: 0 for member in WorkOrderType}
-    type_counts.update(
+    type_counts = {'production': 0, 'laser_cutting': 0}
+    for wo_type, count in (
         query.with_entities(WorkOrder.work_order_type, func.count(WorkOrder.id))
         .group_by(WorkOrder.work_order_type)
         .all()
-    )
+    ):
+        if wo_type == 'laser_cutting':
+            type_counts['laser_cutting'] += count
+        else:
+            type_counts['production'] += count
     if type_predicate is not None:
         query = query.filter(type_predicate)
     total, overdue_count, in_progress_count, today_count, on_hold_count = query.with_entities(

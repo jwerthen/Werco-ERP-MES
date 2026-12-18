@@ -1886,6 +1886,19 @@ class ApiService {
     return response.data;
   }
 
+  /** Create the draft work orders a batch release plans. */
+  async createBatchRelease(data: {
+    part_id: number;
+    batch_quantity: number;
+    unit_numbers: string[];
+    customer_po?: string | null;
+    due_date?: string | null;
+    customer_name?: string | null;
+  }) {
+    const response = await this.api.post('/work-orders/batch-release', data);
+    return response.data;
+  }
+
   async updateWorkOrder(id: number, data: any) {
     const response = await this.api.put(`/work-orders/${id}`, data);
     return response.data;

@@ -28,6 +28,9 @@ TERMINAL_WORK_ORDER_STATUSES = (WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED
 class WorkOrderType(str, enum.Enum):
     PRODUCTION = "production"
     LASER_CUTTING = "laser_cutting"
+    # A grouped child of a batch release (migration 150). Not a finished good: receipt,
+    # backflush and MRP skip this type. Minted only by POST /work-orders/batch-release.
+    BATCH_POOL = "batch_pool"
 
 
 class OperationStatus(str, enum.Enum):

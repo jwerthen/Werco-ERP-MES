@@ -22,6 +22,7 @@ from app.models.purchasing import POStatus, PurchaseOrder, PurchaseOrderLine
 from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.owned_property_service import COMPANY_OWNED_ITEM_CLAUSES
+from app.services.work_order_state_service import is_batch_pool_work_order
 
 
 def is_customer_supplied(part) -> bool:
@@ -239,6 +240,13 @@ class MRPService:
         wo_parts = tenant_component_parts(self.db, (wo.part_id for wo in work_orders), self.company_id)
 
         for wo in work_orders:
+            # A batch-pool child is not a finished good. Its part is the set (or a flat
+            # group's member), and a null ``bom_id`` would still follow that part's active
+            # BOM. The unit jobs plan the housing; exploding the child as well would count
+            # the same demand twice.
+            if is_batch_pool_work_order(wo):
+                continue
+
             # The BOM this work order was BUILT from (migration 144; NULL pin = the part's
             # active BOM), scoped to this tenant. Invariant 3 -- MRP must not plan demand off a
             # BOM the shop deleted: the resolver's default excludes soft-deleted rows.

@@ -1,0 +1,327 @@
+"""Create the draft work orders a batch release preview planned.
+
+One transaction: one ``work_order_batches`` row, G ``batch_pool`` children, N unit
+jobs, one member row per work order, one audit row per work order. ``batch_quantity``
+is the request's own N. ``parent_work_order_id`` is left null on every row.
+
+A set group uses that set part. A flat group uses the first member part so the
+``part_id`` CHECK holds; receipt, backflush and MRP skip ``batch_pool`` either way.
+``bom_id`` stays null on a child and is never pinned: a pin would stamp the set
+part's active BOM, and a GET reconcile would then rewrite the planned piece counts.
+"""
+
+from __future__ import annotations
+
+from typing import List, Optional
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from app.models.part import Part
+from app.models.work_center import WorkCenter
+from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
+from app.models.work_order_batch import (
+    MEMBER_ROLE_BATCH_CHILD,
+    MEMBER_ROLE_UNIT,
+    WorkOrderBatch,
+    WorkOrderBatchMember,
+)
+from app.schemas.batch_release import (
+    BatchReleaseCreatedWorkOrder,
+    BatchReleaseCreateRequest,
+    BatchReleaseCreateResponse,
+    BatchReleasePreviewOperation,
+    BatchReleasePreviewWorkOrder,
+)
+from app.services.audit_service import AuditService
+from app.services.batch_release_preview import preview_batch_release
+from app.services.work_center_type_service import get_work_center_group
+from app.services.work_order_process_sheet_service import released_routings_by_part
+
+
+def create_batch_release(
+    db: Session,
+    company_id: int,
+    body: BatchReleaseCreateRequest,
+    *,
+    user_id: int,
+    audit: AuditService,
+) -> BatchReleaseCreateResponse:
+    planned = preview_batch_release(db, company_id, body)
+    children = [row for row in planned.work_orders if row.role == "batch_child"]
+    units = [row for row in planned.work_orders if row.role == "unit"]
+
+    resolved_children = []
+    for child in children:
+        part = _batch_pool_part(db, company_id, child)
+        _assert_child_operations_ready(child)
+        resolved_children.append((child, part))
+
+    housing = (
+        db.query(Part)
+        .filter(Part.id == planned.part_id, Part.company_id == company_id, Part.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if housing is None:
+        raise HTTPException(status_code=404, detail="Part not found")
+
+    batch = WorkOrderBatch(
+        company_id=company_id,
+        part_id=housing.id,
+        batch_quantity=body.batch_quantity,
+        customer_po=body.customer_po,
+        due_date=body.due_date,
+        customer_name=body.customer_name,
+        created_by=user_id,
+    )
+    db.add(batch)
+    db.flush()
+
+    created: List[BatchReleaseCreatedWorkOrder] = []
+    for child, part in resolved_children:
+        work_order = _insert_header(
+            db,
+            company_id,
+            user_id,
+            part_id=part.id,
+            work_order_type=WorkOrderType.BATCH_POOL.value,
+            quantity_ordered=float(body.batch_quantity),
+            sequential_operations=False,
+            unit_number=None,
+            body=body,
+            pin_bom=False,
+        )
+        _insert_child_operations(db, company_id, work_order, child.operations)
+        _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_BATCH_CHILD, child.release_group)
+        created.append(_created_row(work_order, child, part))
+
+    housing_routing = released_routings_by_part(db, company_id, [housing.id]).get(housing.id)
+    for unit in units:
+        work_order = _insert_header(
+            db,
+            company_id,
+            user_id,
+            part_id=housing.id,
+            work_order_type=WorkOrderType.PRODUCTION.value,
+            quantity_ordered=1,
+            sequential_operations=True,
+            unit_number=unit.unit_number,
+            body=body,
+            pin_bom=True,
+        )
+        _insert_housing_operations(db, company_id, work_order, housing_routing)
+        _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_UNIT, None)
+        created.append(_created_row(work_order, unit, housing))
+
+    db.flush()
+    for row in created:
+        work_order = db.query(WorkOrder).filter(WorkOrder.id == row.id, WorkOrder.company_id == company_id).one()
+        audit.log_create(
+            resource_type="work_order",
+            resource_id=work_order.id,
+            resource_identifier=work_order.work_order_number,
+            new_values=work_order,
+            extra_data={
+                "source": "batch_release",
+                "batch_id": batch.id,
+                "member_role": row.role,
+                "release_group": row.release_group,
+                "part_number": row.part_number,
+                "quantity": float(work_order.quantity_ordered),
+                "operation_count": len(row.operations),
+            },
+        )
+
+    return BatchReleaseCreateResponse(
+        batch_id=batch.id,
+        part_id=planned.part_id,
+        part_number=planned.part_number,
+        batch_quantity=planned.batch_quantity,
+        customer_po=planned.customer_po,
+        due_date=planned.due_date,
+        customer_name=planned.customer_name,
+        work_orders=created,
+        warnings=planned.warnings,
+    )
+
+
+def _batch_pool_part(db: Session, company_id: int, child: BatchReleasePreviewWorkOrder) -> Part:
+    part_id = child.part_id
+    if part_id is None:
+        for operation in child.operations:
+            if operation.component_part_id:
+                part_id = operation.component_part_id
+                break
+    if part_id is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Release group {child.release_group} has no set part to put on a batch-pool work order.",
+        )
+    part = (
+        db.query(Part)
+        .filter(Part.id == part_id, Part.company_id == company_id, Part.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if part is None:
+        raise HTTPException(status_code=404, detail="Part not found")
+    return part
+
+
+def _assert_child_operations_ready(child: BatchReleasePreviewWorkOrder) -> None:
+    if not child.operations:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Release group {child.release_group} has no operations to create.",
+        )
+    for operation in child.operations:
+        if operation.work_center_id is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{operation.part_number or operation.name} has no work center, so the batch child cannot be created.",
+            )
+
+
+def _insert_header(
+    db: Session,
+    company_id: int,
+    user_id: int,
+    *,
+    part_id: int,
+    work_order_type: str,
+    quantity_ordered: float,
+    sequential_operations: bool,
+    unit_number: Optional[str],
+    body: BatchReleaseCreateRequest,
+    pin_bom: bool,
+) -> WorkOrder:
+    from app.api.endpoints.work_orders import generate_work_order_number, pin_work_order_bom
+
+    work_order = WorkOrder(
+        work_order_number=generate_work_order_number(db, company_id),
+        part_id=part_id,
+        parent_work_order_id=None,
+        work_order_type=work_order_type,
+        quantity_ordered=quantity_ordered,
+        sequential_operations=sequential_operations,
+        unit_number=unit_number,
+        customer_po=body.customer_po,
+        due_date=body.due_date,
+        customer_name=body.customer_name,
+        status=WorkOrderStatus.DRAFT,
+        created_by=user_id,
+        company_id=company_id,
+        bom_id=None,
+    )
+    if pin_bom:
+        pin_work_order_bom(db, work_order, company_id)
+    db.add(work_order)
+    db.flush()
+    return work_order
+
+
+def _insert_child_operations(
+    db: Session,
+    company_id: int,
+    work_order: WorkOrder,
+    operations: List[BatchReleasePreviewOperation],
+) -> None:
+    center_ids = [operation.work_center_id for operation in operations if operation.work_center_id]
+    centers = {
+        center.id: center
+        for center in db.query(WorkCenter)
+        .filter(WorkCenter.id.in_(center_ids), WorkCenter.company_id == company_id)
+        .all()
+    }
+    for operation in operations:
+        center = centers.get(operation.work_center_id)
+        if center is None:
+            raise HTTPException(
+                status_code=409, detail="A batch child operation names a work center that is not in this company."
+            )
+        db.add(
+            WorkOrderOperation(
+                work_order_id=work_order.id,
+                company_id=company_id,
+                work_center_id=center.id,
+                sequence=operation.sequence,
+                operation_number=str(operation.sequence),
+                name=operation.name,
+                component_part_id=operation.component_part_id,
+                component_quantity=operation.component_quantity or 0,
+                status=OperationStatus.PENDING,
+                operation_group=get_work_center_group(center),
+            )
+        )
+
+
+def _insert_housing_operations(db: Session, company_id: int, work_order: WorkOrder, routing) -> None:
+    """Copy the housing routing only. Do not walk the housing BOM onto the unit job."""
+    if routing is None:
+        return
+    from app.api.endpoints.work_orders import _is_inspection_operation
+    from app.services import process_sheet_service
+
+    pairs = []
+    for step in sorted(routing.operations, key=lambda row: row.sequence):
+        if not step.is_active:
+            continue
+        work_center = step.work_center
+        operation = WorkOrderOperation(
+            work_order_id=work_order.id,
+            company_id=company_id,
+            sequence=step.sequence,
+            operation_number=step.operation_number or str(step.sequence),
+            name=step.name,
+            description=step.description,
+            work_center_id=step.work_center_id,
+            setup_time_hours=step.setup_hours,
+            run_time_hours=float(step.run_hours_per_unit or 0),
+            setup_instructions=step.setup_instructions,
+            run_instructions=step.work_instructions,
+            requires_inspection=step.is_inspection_point,
+            inspection_type="final" if _is_inspection_operation(step) else None,
+            status=OperationStatus.PENDING,
+            operation_group=get_work_center_group(work_center) if work_center else None,
+        )
+        db.add(operation)
+        pairs.append((operation, step.process_sheet_id))
+    db.flush()
+    process_sheet_service.snapshot_steps_for_work_order(db, company_id, pairs)
+
+
+def _add_member(
+    db: Session,
+    company_id: int,
+    batch_id: int,
+    work_order_id: int,
+    role: str,
+    release_group: Optional[str],
+) -> None:
+    db.add(
+        WorkOrderBatchMember(
+            company_id=company_id,
+            batch_id=batch_id,
+            work_order_id=work_order_id,
+            member_role=role,
+            release_group=release_group,
+        )
+    )
+
+
+def _created_row(
+    work_order: WorkOrder, planned: BatchReleasePreviewWorkOrder, part: Part
+) -> BatchReleaseCreatedWorkOrder:
+    return BatchReleaseCreatedWorkOrder(
+        id=work_order.id,
+        work_order_number=work_order.work_order_number,
+        status=work_order.status.value if hasattr(work_order.status, "value") else str(work_order.status),
+        work_order_type=work_order.work_order_type,
+        role=planned.role,
+        release_group=planned.release_group,
+        part_id=part.id,
+        part_number=part.part_number,
+        quantity_ordered=float(work_order.quantity_ordered),
+        sequential_operations=bool(work_order.sequential_operations),
+        unit_number=work_order.unit_number,
+        operations=planned.operations,
+    )

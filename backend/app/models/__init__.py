@@ -207,6 +207,7 @@ from .visitor_log import VisitorLog, VisitorPurpose, VisitorStatus
 from .webhook import Webhook, WebhookDelivery
 from .work_center import WorkCenter
 from .work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
+from .work_order_batch import WorkOrderBatch, WorkOrderBatchMember
 from .work_order_blocker import (
     WorkOrderBlocker,
     WorkOrderBlockerCategory,
@@ -316,6 +317,8 @@ __all__ = [
     "WorkOrderBlockerSeverity",
     "WorkOrderBlockerStatus",
     "WorkOrderMaterialAllocation",
+    "WorkOrderBatch",
+    "WorkOrderBatchMember",
     "WorkOrderTemplate",
     "AllocationSource",
     "AllocationStatus",

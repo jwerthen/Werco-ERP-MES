@@ -1,4 +1,4 @@
-"""Batch-release preview contracts. The preview writes nothing."""
+"""Batch-release preview and create contracts. The preview writes nothing."""
 
 from datetime import date
 from typing import List, Literal, Optional
@@ -72,4 +72,27 @@ class BatchReleasePreviewResponse(UTCModel):
     due_date: Optional[date] = None
     customer_name: Optional[str] = None
     work_orders: List[BatchReleasePreviewWorkOrder]
+    warnings: List[BatchReleasePreviewWarning]
+
+
+class BatchReleaseCreateRequest(BatchReleasePreviewRequest):
+    """Same body as the preview. Create writes the drafts the preview listed."""
+
+
+class BatchReleaseCreatedWorkOrder(BatchReleasePreviewWorkOrder):
+    id: int
+    work_order_number: str
+    status: str
+    work_order_type: str
+
+
+class BatchReleaseCreateResponse(UTCModel):
+    batch_id: int
+    part_id: int
+    part_number: str
+    batch_quantity: int
+    customer_po: Optional[str] = None
+    due_date: Optional[date] = None
+    customer_name: Optional[str] = None
+    work_orders: List[BatchReleaseCreatedWorkOrder]
     warnings: List[BatchReleasePreviewWarning]
