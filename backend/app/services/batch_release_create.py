@@ -4,10 +4,11 @@ One transaction: one ``work_order_batches`` row, G ``batch_pool`` children, N un
 jobs, one member row per work order, one audit row per work order. ``batch_quantity``
 is the request's own N. ``parent_work_order_id`` is left null on every row.
 
-A set group uses that set part. A flat group uses the first housing BOM member
-of that release group so the ``part_id`` CHECK holds, even when that member is
-itself a set whose make lines became the operations. Receipt, backflush and MRP
-skip ``batch_pool`` either way.
+A set group uses that set part. A flat group uses the first live housing BOM
+member of that release group so the ``part_id`` CHECK holds, even when that
+member is itself a set whose make lines became the operations. Deleted,
+inactive, and foreign first members are skipped, matching the preview.
+Receipt, backflush and MRP skip ``batch_pool`` either way.
 ``bom_id`` stays null on a child and is never pinned: a pin would stamp the set
 part's active BOM, and a GET reconcile would then rewrite the planned piece counts.
 """
@@ -39,6 +40,7 @@ from app.schemas.batch_release import (
 from app.services import process_sheet_service
 from app.services.audit_service import AuditService
 from app.services.batch_release_preview import preview_batch_release
+from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.work_center_type_service import get_work_center_group
 from app.services.work_order_process_sheet_service import released_routings_by_part
 
@@ -171,7 +173,11 @@ def _batch_pool_part(db: Session, company_id: int, housing_part_id: int, child: 
 def _flat_group_member_part_id(
     db: Session, company_id: int, housing_part_id: int, release_group: Optional[str]
 ) -> Optional[int]:
-    """First housing BOM member of a flat group. Not the first exploded operation part."""
+    """First live housing BOM member of a flat group. Not the first exploded operation part.
+
+    Preview skips deleted, inactive, and foreign components, so create must skip the same
+    lines. Taking a dead first member would 404 or stamp a retired part on the child.
+    """
     if not release_group:
         return None
     bom = (
@@ -186,7 +192,7 @@ def _flat_group_member_part_id(
     )
     if bom is None:
         return None
-    line = (
+    lines = (
         db.query(BOMItem)
         .filter(
             BOMItem.bom_id == bom.id,
@@ -195,9 +201,13 @@ def _flat_group_member_part_id(
             BOMItem.release_group == release_group,
         )
         .order_by(BOMItem.item_number.asc(), BOMItem.id.asc())
-        .first()
+        .all()
     )
-    return line.component_part_id if line is not None else None
+    parts = tenant_component_parts(db, [line.component_part_id for line in lines], company_id)
+    for line in lines:
+        if dead_component_reason(parts.get(line.component_part_id)) is None:
+            return line.component_part_id
+    return None
 
 
 def _assert_child_operations_ready(child: BatchReleasePreviewWorkOrder) -> None:

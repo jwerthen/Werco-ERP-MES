@@ -305,6 +305,43 @@ def test_flat_group_keeps_the_first_member_part_when_that_member_is_a_set(client
     assert stored.part_id != weld_piece.id
 
 
+def test_flat_group_skips_a_dead_first_member(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, *_ = _housing(db_session)
+    retired = _part(db_session, name="Retired bracket")
+    retired.is_active = False
+    db_session.commit()
+    housing_bom = db_session.query(BOM).filter(BOM.part_id == housing.id).one()
+    brake_line = (
+        db_session.query(BOMItem).filter(BOMItem.bom_id == housing_bom.id, BOMItem.component_part_id == brake.id).one()
+    )
+    brake_line.item_number = 20
+    db_session.add(
+        BOMItem(
+            bom_id=housing_bom.id,
+            component_part_id=retired.id,
+            item_number=10,
+            quantity=1,
+            item_type="make",
+            line_type="component",
+            sourcing="in_house",
+            scrap_factor=0,
+            release_mode="batch",
+            release_group="BRAKE",
+            company_id=1,
+        )
+    )
+    db_session.commit()
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 201, response.text
+    brake_child = next(row for row in response.json()["work_orders"] if row["release_group"] == "BRAKE")
+    assert brake_child["part_number"] == brake.part_number
+    stored = db_session.query(WorkOrder).filter(WorkOrder.id == brake_child["id"]).one()
+    assert stored.part_id == brake.id
+    assert stored.part_id != retired.id
+
+
 def test_child_operations_snapshot_the_first_routing_step_process_sheet(client: TestClient, db_session: Session):
     user = _user(db_session)
     housing, brake, *_ = _housing(db_session)

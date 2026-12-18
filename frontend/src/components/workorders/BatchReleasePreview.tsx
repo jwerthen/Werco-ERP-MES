@@ -118,9 +118,13 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   }
 
   function clearPreview() {
+    requestId.current += 1;
     previewedKey.current = null;
     setPreview(null);
     setCreated(null);
+    setError(null);
+    setLoading(false);
+    setCreating(false);
   }
 
   function validateInputs(): string | null {

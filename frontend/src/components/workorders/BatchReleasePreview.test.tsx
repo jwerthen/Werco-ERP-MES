@@ -212,4 +212,31 @@ describe('batch release create', () => {
     expect(screen.getByRole('button', { name: 'Create batch release' })).toBeDisabled();
     expect(mockedApi.createBatchRelease).not.toHaveBeenCalled();
   });
+
+  it('ignores a preview that returns after the inputs changed', async () => {
+    let resolvePreview: (value: ReturnType<typeof resultFor>) => void = () => undefined;
+    mockedApi.previewBatchRelease.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve;
+        })
+    );
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    await waitFor(() => expect(mockedApi.previewBatchRelease).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '4' } });
+    await act(async () => {
+      resolvePreview(resultFor(2));
+    });
+    expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create batch release' })).toBeDisabled();
+  });
 });
