@@ -78,8 +78,15 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const children = preview?.work_orders.filter((row) => row.role === 'batch_child') ?? [];
   const units = preview?.work_orders.filter((row) => row.role === 'unit') ?? [];
 
+  function abandonInFlightPreview() {
+    requestId.current += 1;
+    setPreview(null);
+    setLoading(false);
+  }
+
   function fillLabels() {
     if (!batchSizeIsAllowed(quantity)) {
+      abandonInFlightPreview();
       setError(BATCH_SIZE_ERROR);
       return;
     }
@@ -92,14 +99,17 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     setError(null);
     setPreview(null);
     if (!partId) {
+      abandonInFlightPreview();
       setError('Choose a part before previewing a batch release.');
       return;
     }
     if (!batchSizeIsAllowed(quantity)) {
+      abandonInFlightPreview();
       setError(BATCH_SIZE_ERROR);
       return;
     }
     if (unitNumbers.length !== quantity) {
+      abandonInFlightPreview();
       setError(`Enter exactly ${quantity} unit numbers, one per line.`);
       return;
     }
@@ -117,6 +127,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
         due_date: dueDate || null,
       });
       if (id !== requestId.current) return;
+      setError(null);
       setPreview(result);
     } catch (err: unknown) {
       if (id !== requestId.current) return;

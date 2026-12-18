@@ -149,6 +149,33 @@ describe('batch release preview caps the batch size', () => {
     expect(mockedApi.previewBatchRelease).not.toHaveBeenCalled();
   });
 
+  it('does not show a late preview beside a batch-size error', async () => {
+    let resolvePreview: (value: ReturnType<typeof resultFor>) => void = () => undefined;
+    mockedApi.previewBatchRelease.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve;
+        })
+    );
+    render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    await waitFor(() => expect(mockedApi.previewBatchRelease).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '501' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Batch size must be a whole number from 1 through 500.');
+
+    await act(async () => {
+      resolvePreview(resultFor(2));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Batch size must be a whole number from 1 through 500.');
+    expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
+    expect(screen.queryByText('1 grouped child and 2 unit jobs for HSG.')).not.toBeInTheDocument();
+  });
+
   it('still fills labels at the cap', () => {
     render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
     fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: String(MAX_BATCH_QUANTITY) } });
