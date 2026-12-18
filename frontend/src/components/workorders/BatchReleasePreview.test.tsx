@@ -192,4 +192,24 @@ describe('batch release create', () => {
     expect(await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
   });
+
+  it('clears the preview when the batch size changes before create', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('BRAKE')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create batch release' })).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '4' } });
+    expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create batch release' })).toBeDisabled();
+    expect(mockedApi.createBatchRelease).not.toHaveBeenCalled();
+  });
 });

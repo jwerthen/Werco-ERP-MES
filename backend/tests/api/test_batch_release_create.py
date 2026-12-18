@@ -9,10 +9,11 @@ from app.models.audit_log import AuditLog
 from app.models.bom import BOM, BOMItem
 from app.models.company import Company
 from app.models.part import Part
+from app.models.process_sheet import ProcessSheet, ProcessSheetStep, WOOperationStep
 from app.models.routing import Routing, RoutingOperation
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
-from app.models.work_order import WorkOrder, WorkOrderType
+from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderType
 from app.models.work_order_batch import WorkOrderBatch, WorkOrderBatchMember
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
@@ -268,6 +269,108 @@ def test_operator_cannot_create_a_batch_release(client: TestClient, db_session: 
     housing, *_ = _housing(db_session)
     response = _create(client, user, housing, 2)
     assert response.status_code == 403
+
+
+def test_flat_group_keeps_the_first_member_part_when_that_member_is_a_set(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, _roll, weld_set, weld_piece = _housing(db_session)
+    housing_bom = db_session.query(BOM).filter(BOM.part_id == housing.id).one()
+    brake_line = (
+        db_session.query(BOMItem).filter(BOMItem.bom_id == housing_bom.id, BOMItem.component_part_id == brake.id).one()
+    )
+    brake_line.item_number = 20
+    db_session.add(
+        BOMItem(
+            bom_id=housing_bom.id,
+            component_part_id=weld_set.id,
+            item_number=10,
+            quantity=1,
+            item_type="make",
+            line_type="component",
+            sourcing="in_house",
+            scrap_factor=0,
+            release_mode="batch",
+            release_group="BRAKE",
+            company_id=1,
+        )
+    )
+    db_session.commit()
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 201, response.text
+    brake_child = next(row for row in response.json()["work_orders"] if row["release_group"] == "BRAKE")
+    assert brake_child["part_number"] == weld_set.part_number
+    stored = db_session.query(WorkOrder).filter(WorkOrder.id == brake_child["id"]).one()
+    assert stored.part_id == weld_set.id
+    assert stored.part_id != weld_piece.id
+
+
+def test_child_operations_snapshot_the_first_routing_step_process_sheet(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, *_ = _housing(db_session)
+    sheet = ProcessSheet(
+        sheet_number="PS-BATCH-1",
+        title="Brake check",
+        revision="A",
+        status="released",
+        is_active=True,
+        company_id=1,
+    )
+    db_session.add(sheet)
+    db_session.flush()
+    db_session.add(
+        ProcessSheetStep(
+            process_sheet_id=sheet.id,
+            company_id=1,
+            sequence=10,
+            label="Angle",
+            step_type="measurement",
+            is_required=True,
+            config={"lsl": 0.98, "nominal": 1.0, "usl": 1.02, "unit": "in", "decimals": 3},
+        )
+    )
+    routing = db_session.query(Routing).filter(Routing.part_id == brake.id).one()
+    step = db_session.query(RoutingOperation).filter(RoutingOperation.routing_id == routing.id).one()
+    step.process_sheet_id = sheet.id
+    db_session.commit()
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 201, response.text
+    brake_child = next(row for row in response.json()["work_orders"] if row["release_group"] == "BRAKE")
+    operation = db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == brake_child["id"]).one()
+    snapshots = db_session.query(WOOperationStep).filter(WOOperationStep.work_order_operation_id == operation.id).all()
+    assert len(snapshots) == 1
+    assert snapshots[0].source_sheet_id == sheet.id
+
+
+def test_hard_delete_refuses_a_batch_member(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    created = _create(client, user, housing, 2)
+    assert created.status_code == 201, created.text
+    work_order_id = created.json()["work_orders"][0]["id"]
+    response = client.delete(
+        f"/api/v1/work-orders/{work_order_id}?hard_delete=true",
+        headers=_headers(user),
+    )
+    assert response.status_code == 409
+    assert "batch release" in response.json()["detail"]
+    assert db_session.query(WorkOrder).filter(WorkOrder.id == work_order_id).one()
+
+
+def test_duplicate_refuses_a_batch_pool_child(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    created = _create(client, user, housing, 2)
+    assert created.status_code == 201, created.text
+    child = next(row for row in created.json()["work_orders"] if row["role"] == "batch_child")
+    response = client.post(
+        f"/api/v1/work-orders/{child['id']}/duplicate",
+        headers=_headers(user),
+        json={"quantity_ordered": 2},
+    )
+    assert response.status_code == 409
+    assert "batch-pool" in response.json()["detail"]
 
 
 def test_generic_create_refuses_batch_pool(client: TestClient, db_session: Session):

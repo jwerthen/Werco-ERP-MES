@@ -78,15 +78,17 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const requestId = useRef(0);
+  const previewedKey = useRef<string | null>(null);
 
   useEffect(() => {
     requestId.current += 1;
+    previewedKey.current = null;
     setPreview(null);
     setCreated(null);
     setError(null);
     setLoading(false);
     setCreating(false);
-  }, [partId]);
+  }, [partId, customerName, customerPo, dueDate]);
 
   const quantity = Number(batchQuantity);
   const unitNumbers = useMemo(() => labelsFromText(unitText), [unitText]);
@@ -97,6 +99,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     if (!Number.isInteger(quantity) || quantity < 1) return;
     const stem = prefix.trim() || 'UNIT';
     setUnitText(Array.from({ length: quantity }, (_, index) => `${stem}-${index + 1}`).join('\n'));
+    clearPreview();
   }
 
   function requestBody() {
@@ -108,6 +111,16 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       customer_po: customerPo || null,
       due_date: dueDate || null,
     };
+  }
+
+  function payloadKey() {
+    return JSON.stringify(requestBody());
+  }
+
+  function clearPreview() {
+    previewedKey.current = null;
+    setPreview(null);
+    setCreated(null);
   }
 
   function validateInputs(): string | null {
@@ -137,6 +150,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       });
       if (id !== requestId.current) return;
       setPreview(result);
+      previewedKey.current = payloadKey();
     } catch (err: unknown) {
       if (id !== requestId.current) return;
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
@@ -153,7 +167,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       setError(invalid);
       return;
     }
-    if (!preview) {
+    if (!preview || previewedKey.current !== payloadKey()) {
       setError('Preview the batch release before creating the draft work orders.');
       return;
     }
@@ -196,7 +210,10 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
               min={1}
               step={1}
               value={batchQuantity}
-              onChange={(event) => setBatchQuantity(event.target.value)}
+              onChange={(event) => {
+                setBatchQuantity(event.target.value);
+                clearPreview();
+              }}
               className="input"
             />
           )}
@@ -221,7 +238,10 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
             <textarea
               {...field}
               value={unitText}
-              onChange={(event) => setUnitText(event.target.value)}
+              onChange={(event) => {
+                setUnitText(event.target.value);
+                clearPreview();
+              }}
               className="input min-h-28"
             />
           )}
@@ -239,7 +259,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
           type="button"
           className="btn-primary"
           onClick={() => void runCreate()}
-          disabled={!preview || loading || creating || Boolean(created)}
+          disabled={!preview || previewedKey.current !== payloadKey() || loading || creating || Boolean(created)}
         >
           {creating ? 'Creating...' : 'Create batch release'}
         </button>

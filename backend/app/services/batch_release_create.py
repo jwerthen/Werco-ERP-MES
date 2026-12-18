@@ -4,8 +4,10 @@ One transaction: one ``work_order_batches`` row, G ``batch_pool`` children, N un
 jobs, one member row per work order, one audit row per work order. ``batch_quantity``
 is the request's own N. ``parent_work_order_id`` is left null on every row.
 
-A set group uses that set part. A flat group uses the first member part so the
-``part_id`` CHECK holds; receipt, backflush and MRP skip ``batch_pool`` either way.
+A set group uses that set part. A flat group uses the first housing BOM member
+of that release group so the ``part_id`` CHECK holds, even when that member is
+itself a set whose make lines became the operations. Receipt, backflush and MRP
+skip ``batch_pool`` either way.
 ``bom_id`` stays null on a child and is never pinned: a pin would stamp the set
 part's active BOM, and a GET reconcile would then rewrite the planned piece counts.
 """
@@ -17,6 +19,7 @@ from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.models.bom import BOM, BOMItem
 from app.models.part import Part
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
@@ -33,6 +36,7 @@ from app.schemas.batch_release import (
     BatchReleasePreviewOperation,
     BatchReleasePreviewWorkOrder,
 )
+from app.services import process_sheet_service
 from app.services.audit_service import AuditService
 from app.services.batch_release_preview import preview_batch_release
 from app.services.work_center_type_service import get_work_center_group
@@ -53,7 +57,7 @@ def create_batch_release(
 
     resolved_children = []
     for child in children:
-        part = _batch_pool_part(db, company_id, child)
+        part = _batch_pool_part(db, company_id, planned.part_id, child)
         _assert_child_operations_ready(child)
         resolved_children.append((child, part))
 
@@ -145,13 +149,10 @@ def create_batch_release(
     )
 
 
-def _batch_pool_part(db: Session, company_id: int, child: BatchReleasePreviewWorkOrder) -> Part:
+def _batch_pool_part(db: Session, company_id: int, housing_part_id: int, child: BatchReleasePreviewWorkOrder) -> Part:
     part_id = child.part_id
     if part_id is None:
-        for operation in child.operations:
-            if operation.component_part_id:
-                part_id = operation.component_part_id
-                break
+        part_id = _flat_group_member_part_id(db, company_id, housing_part_id, child.release_group)
     if part_id is None:
         raise HTTPException(
             status_code=409,
@@ -165,6 +166,38 @@ def _batch_pool_part(db: Session, company_id: int, child: BatchReleasePreviewWor
     if part is None:
         raise HTTPException(status_code=404, detail="Part not found")
     return part
+
+
+def _flat_group_member_part_id(
+    db: Session, company_id: int, housing_part_id: int, release_group: Optional[str]
+) -> Optional[int]:
+    """First housing BOM member of a flat group. Not the first exploded operation part."""
+    if not release_group:
+        return None
+    bom = (
+        db.query(BOM)
+        .filter(
+            BOM.part_id == housing_part_id,
+            BOM.company_id == company_id,
+            BOM.is_active == True,  # noqa: E712
+            BOM.is_deleted == False,  # noqa: E712
+        )
+        .first()
+    )
+    if bom is None:
+        return None
+    line = (
+        db.query(BOMItem)
+        .filter(
+            BOMItem.bom_id == bom.id,
+            BOMItem.company_id == company_id,
+            BOMItem.release_mode == "batch",
+            BOMItem.release_group == release_group,
+        )
+        .order_by(BOMItem.item_number.asc(), BOMItem.id.asc())
+        .first()
+    )
+    return line.component_part_id if line is not None else None
 
 
 def _assert_child_operations_ready(child: BatchReleasePreviewWorkOrder) -> None:
@@ -232,26 +265,41 @@ def _insert_child_operations(
         .filter(WorkCenter.id.in_(center_ids), WorkCenter.company_id == company_id)
         .all()
     }
+    component_ids = [operation.component_part_id for operation in operations if operation.component_part_id]
+    routings = released_routings_by_part(db, company_id, component_ids)
+    pairs = []
     for operation in operations:
         center = centers.get(operation.work_center_id)
         if center is None:
             raise HTTPException(
                 status_code=409, detail="A batch child operation names a work center that is not in this company."
             )
-        db.add(
-            WorkOrderOperation(
-                work_order_id=work_order.id,
-                company_id=company_id,
-                work_center_id=center.id,
-                sequence=operation.sequence,
-                operation_number=str(operation.sequence),
-                name=operation.name,
-                component_part_id=operation.component_part_id,
-                component_quantity=operation.component_quantity or 0,
-                status=OperationStatus.PENDING,
-                operation_group=get_work_center_group(center),
-            )
+        sheet_id = _first_step_process_sheet_id(routings.get(operation.component_part_id))
+        row = WorkOrderOperation(
+            work_order_id=work_order.id,
+            company_id=company_id,
+            work_center_id=center.id,
+            sequence=operation.sequence,
+            operation_number=str(operation.sequence),
+            name=operation.name,
+            component_part_id=operation.component_part_id,
+            component_quantity=operation.component_quantity or 0,
+            status=OperationStatus.PENDING,
+            operation_group=get_work_center_group(center),
         )
+        db.add(row)
+        pairs.append((row, sheet_id))
+    db.flush()
+    process_sheet_service.snapshot_steps_for_work_order(db, company_id, pairs)
+
+
+def _first_step_process_sheet_id(routing) -> Optional[int]:
+    if routing is None:
+        return None
+    steps = [step for step in sorted(routing.operations, key=lambda row: row.sequence) if step.is_active]
+    if not steps:
+        return None
+    return steps[0].process_sheet_id
 
 
 def _insert_housing_operations(db: Session, company_id: int, work_order: WorkOrder, routing) -> None:
@@ -259,7 +307,6 @@ def _insert_housing_operations(db: Session, company_id: int, work_order: WorkOrd
     if routing is None:
         return
     from app.api.endpoints.work_orders import _is_inspection_operation
-    from app.services import process_sheet_service
 
     pairs = []
     for step in sorted(routing.operations, key=lambda row: row.sequence):
