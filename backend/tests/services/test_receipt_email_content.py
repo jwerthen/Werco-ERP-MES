@@ -81,7 +81,7 @@ async def test_outbox_passes_receipt_snapshot_to_email_template(monkeypatch, has
     kwargs = fan_out.call_args.kwargs
     assert kwargs['template'] == ('receipt_received' if has_snapshot else None)
     assert ('received_items' in kwargs['context']) == has_snapshot
-    assert kwargs['link'] == '/purchasing?po=123'
+    assert kwargs['link'] == '/purchasing/123'
     assert kwargs['sms_identifier'] == 'RCV-001'
     assert kwargs['sms_detail'] is None
 
@@ -94,7 +94,7 @@ def test_receipt_template_renders_materials_and_escapes_user_content():
             **context,
             'title': 'Material received: RCV-001',
             'year': 2026,
-            'notification_link': 'https://erp.test/purchasing?po=123',
+            'notification_link': 'https://erp.test/purchasing/123',
             'base_url': 'https://erp.test',
         },
     )
@@ -103,4 +103,4 @@ def test_receipt_template_renders_materials_and_escapes_user_content():
     assert '<script>bad</script>' not in html
     assert '&lt;script&gt;bad&lt;/script&gt; &amp; plate' in html
     assert 'scope="col"' in html
-    assert 'https://erp.test/purchasing?po=123' in html
+    assert 'https://erp.test/purchasing/123' in html

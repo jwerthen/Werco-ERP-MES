@@ -13,9 +13,10 @@ export function hankRecordContext(pathname: string, search = ''): HankRecordCont
   const workOrderId = positiveId(/^\/work-orders\/([1-9]\d*)$/.exec(pathname)?.[1]);
   const partId = positiveId(/^\/parts\/([1-9]\d*)$/.exec(pathname)?.[1]);
   const params = new URLSearchParams(search);
+  const poFromPath = positiveId(/^\/purchasing\/([1-9]\d*)$/.exec(pathname)?.[1]);
   const poWorkspace =
     ['/purchasing', '/receiving'].includes(pathname) ||
     (pathname === '/warehouse' && params.get('tab') === 'receiving');
-  const purchaseOrderId = poWorkspace ? positiveId(params.get('po')) : undefined;
+  const purchaseOrderId = poFromPath ?? (poWorkspace ? positiveId(params.get('po')) : undefined);
   return { workOrderId, purchaseOrderId, partId };
 }

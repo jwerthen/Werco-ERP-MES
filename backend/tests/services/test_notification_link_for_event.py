@@ -80,9 +80,10 @@ def test_work_order_link_uses_the_registry_template():
 def test_po_receipt_with_po_id_lands_on_purchasing():
     """THE REPORTED BUG, PINNED. receipt.created / receipt.voided / receipt.corrected all
     emit entity_type="po_receipt" and never set work_order_id, so this branch fires 100% of
-    the time. It used to emit /purchasing/{id}, which is not a route."""
+    the time. The destination is the full PO detail page, which fetches by id and shows
+    received lines — not the Purchasing list modal."""
     link = _link_for_event(_event(entity_type="po_receipt", entity_id=99, payload={"po_id": 12}))
-    assert link == "/purchasing?po=12"
+    assert link == "/purchasing/12"
     assert link == links.purchase_order(12)
     # entity_id is the RECEIPT id, not the PO id -- it must not leak into the link.
     assert "99" not in link
@@ -100,7 +101,7 @@ def test_inspection_failed_payload_deliberately_carries_no_po_id():
 
     ``inspection.failed`` is the one ``po_receipt`` emitter whose payload omits ``po_id``
     (api/endpoints/receiving.py, the ``purchase_receipt_inspected`` emit). Adding it would
-    make ``_link_for_event`` return ``/purchasing?po=...`` -- and that is a REGRESSION, not
+    make ``_link_for_event`` return ``/purchasing/{id}`` -- and that is a REGRESSION, not
     an improvement: the entry's audience is roles ``(QUALITY, MANAGER)``
     (notification_catalog.py), the ``quality`` role has no ``purchasing:view``
     (frontend/src/utils/permissions.ts), and ``/purchasing`` requires it
@@ -125,7 +126,7 @@ def test_inspection_failed_payload_deliberately_carries_no_po_id():
 
 def test_purchase_order_entity_lands_on_purchasing():
     """po.sent carries the PO id as entity_id and previously produced NO link at all."""
-    assert _link_for_event(_event(entity_type="purchase_order", entity_id=9)) == "/purchasing?po=9"
+    assert _link_for_event(_event(entity_type="purchase_order", entity_id=9)) == "/purchasing/9"
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +193,7 @@ def test_unmatched_entity_types_emit_none(entity_type):
 
 def test_entity_type_matching_is_case_insensitive():
     assert _link_for_event(_event(entity_type="NCR", entity_id=1)) == "/quality?tab=ncr"
-    assert _link_for_event(_event(entity_type="PO_Receipt", payload={"po_id": 5})) == "/purchasing?po=5"
+    assert _link_for_event(_event(entity_type="PO_Receipt", payload={"po_id": 5})) == "/purchasing/5"
 
 
 def test_every_emitted_link_is_a_registry_value():

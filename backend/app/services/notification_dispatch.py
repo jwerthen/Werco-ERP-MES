@@ -304,10 +304,10 @@ def _link_for_event(event) -> Optional[str]:
     CONTRACT: every path returned here MUST resolve to a real route declared in
     ``frontend/src/App.tsx``. An unresolvable path renders App.tsx's catch-all
     ``NotFound``, which is mounted with no ``Layout`` and no ``PrivateRoute`` — the whole
-    chrome vanishes and it reads to the user as "the app broke", not "bad link". This app
-    has few detail routes, so QUERY PARAMS are the mechanism for record selection: the
-    link lands on an existing list page plus a param that page already reads. When no
-    honest destination exists, return ``None`` — a non-navigating row is correct; a link
+    chrome vanishes and it reads to the user as "the app broke", not "bad link". Work
+    orders, parts, and purchase orders have by-id detail routes; other records land on
+    an existing list page plus a param that page already reads. When no honest
+    destination exists, return ``None`` — a non-navigating row is correct; a link
     into a page that cannot honour it is not.
 
     Every value comes from ``app/services/notification_links.py``; never build one inline.

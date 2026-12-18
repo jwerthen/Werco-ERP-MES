@@ -150,6 +150,11 @@ const detailRoutes: DetailRoute[] = [
     title: 'Material Price History',
     parent: { label: 'Purchase Orders', href: '/purchasing' },
   },
+  {
+    pattern: /^\/purchasing\/(?!price-history$)[^/]+$/,
+    title: 'Purchase Order',
+    parent: { label: 'Purchase Orders', href: '/purchasing' },
+  },
   // Static-mapped above (so the title comes from `routeTitles`); listed here
   // only so the breadcrumb resolves its parent from the same source.
   {
