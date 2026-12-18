@@ -59,7 +59,7 @@ Top to bottom:
      running machine stays above a queued one, and a queued one stays above an idle machine with
      nothing waiting. A running tile names the job,
      the operator ("+N" for more) and the operation's own progress (see
-     [Progress is operation-scoped](#progress-is-operation-scoped)). A legend counts each state.
+     [Progress is operation-scoped](#progress-is-operation-scoped)). When that clock-in is a laser nest, a second line (not the truncated work-order line) names it — `CNC#` and the program number, or the CNC file name, `Rev` only after a replacement, and the nest name when it differs from the CNC number — and names any other nest checked in on that machine; extra people who are not on a different nest stay `+N`. A legend counts each state.
 5. **Today's output** beside **Machine load · next 7 days** (half each).
    - *Today's output* — the wallboard's plant-wide `today` block for the current production day:
      operations done, pieces done, WOs completed, operators on the clock, hours logged, receipts and
