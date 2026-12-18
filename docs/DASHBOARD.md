@@ -10,10 +10,9 @@ who opens `/` is redirected to that station (`App.tsx`), so operators never see 
 
 **Nothing on it is customizable.** There is no Customize button, edit mode, widget gallery or saved
 layout. This replaced the per-user customizable dashboard on 2026-12-16 (commit `a60fc174`). The
-backend `GET`/`PUT /dashboard/layout` and `POST /dashboard/layout/reset` routes, their service and the
-`dashboard_layouts` table are deliberately **unchanged and no longer called by the SPA**; removing
-them is a later, separate PR because the SPA and the API deploy separately. See
-[API.md → Personal dashboard layout](API.md#personal-dashboard-layout).
+backend `GET`/`PUT /dashboard/layout` and `POST /dashboard/layout/reset` routes, their service and
+their MCP tools were removed afterwards; the `dashboard_layouts` table and its rows are kept, unused.
+See [API.md → Personal dashboard layout](API.md#personal-dashboard-layout).
 
 ## Layout
 

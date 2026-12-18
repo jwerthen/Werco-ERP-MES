@@ -1,11 +1,14 @@
 """A person's saved dashboard layout: presentation only, never authority.
 
-One row per (company, user). ``layout_json`` holds the ordered widget placements the
-SPA renders on ``/``: ``{}`` means "use the stock default" and is written only by the
-reset verb; ``{"format_version": 1, "widgets": [...]}`` is a customized layout. The
-widget catalog is a frontend concern -- a stored id names a component and grants
-nothing, because every data endpoint a widget reads enforces its own authorization.
-Writes go through ``DashboardLayoutService`` (CAS on ``version`` + required audit).
+RETIRED. The dashboard became one fixed page (PR #447) and its read/save/reset routes
+were removed afterwards; nothing reads or writes this table any more. The model and
+migration ``118`` stay on purpose: the rows are per-user data with audit history, so the
+table is kept (and still built on a fresh bootstrap) rather than dropped. Dropping it is
+an owner decision and would need its own guarded, reversible migration.
+
+One row per (company, user). ``layout_json`` held the ordered widget placements the
+SPA rendered on ``/``: ``{}`` meant "use the stock default" (written only by the old
+reset verb); ``{"format_version": 1, "widgets": [...]}`` was a customized layout.
 """
 
 from datetime import datetime, timezone
@@ -26,7 +29,7 @@ class DashboardLayout(Base, TenantMixin):
     )
     id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False, index=True)
-    # The service performs explicit CAS with required audit in its own transaction.
+    # The retired service performed explicit CAS on this column with required audit.
     version = Column(Integer, nullable=False, default=1, server_default='1')
     layout_json = Column(JSON(none_as_null=True), nullable=False, default=dict, server_default='{}')
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

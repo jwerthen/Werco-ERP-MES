@@ -389,11 +389,9 @@ predicate.
 
 Personal presentation writes are not judgment writes and are deliberately absent from the tables
 above: saving or resetting your own Hank preferences (`PUT /hank/preferences`,
-`POST /hank/preferences/reset`) or dashboard layout (`PUT /dashboard/layout`,
-`POST /dashboard/layout/reset`, no longer called by the SPA) requires an interactive person — `is_interactive_person` for the
-dashboard layout, the equivalent clauses inline in `HankPreferenceService.can_edit` — plus the
-read-only company fence, while any credential that reaches the route may read them (see
-[Dashboard](#dashboard) and [Hank](#hank-ai-chat-and-pdf-filing)).
+`POST /hank/preferences/reset`) requires an interactive person — the clauses inline in
+`HankPreferenceService.can_edit` — plus the read-only company fence, while any credential that
+reaches the route may read them (see [Hank](#hank-ai-chat-and-pdf-filing)).
 
 Judgment-shaped writes deliberately left open, so no predicate applies (the role gate and the
 route's own fences still do):
@@ -3590,21 +3588,10 @@ The landing page `/` is one fixed dashboard, the same for every role, with no cu
 ([`docs/DASHBOARD.md`](DASHBOARD.md)). It grants nothing: every endpoint it reads enforces its own
 authorization. Operators never see it; `/` redirects them to the kiosk.
 
-| Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
-|------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
-| Own dashboard layout — read / save / reset (`GET`/`PUT /dashboard/layout`, `POST /dashboard/layout/reset`) — **no longer used by the SPA** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-
-> **The saved-layout routes are unchanged but unused.** Since 2026-12-16 the SPA never calls them;
-> removing them is a later, separate PR because the SPA and the API deploy separately. Until then they
-> behave as before: **self-scoped by construction, like `/users/me/*`** — the three routes
-> (`app/api/endpoints/dashboard_layouts.py`) carry **no `require_role`**, read and write only the
-> caller's own row for the active company (`get_current_user` + `get_current_company_id`) and never
-> accept a user id. **Reads** are open to any credential that reaches the route, an API token included
-> (it gets `can_edit: false`); a kiosk badge token is refused **403** by its path fence, as everywhere
-> outside `/api/v1/shop-floor`. **Saves and resets** additionally need an interactive person
-> (`is_interactive_person`) in an active company they belong to (or a platform principal in a switched
-> context), outside a read-only company view — otherwise **403** — and write a required audit row
-> (resource type `dashboard_layout`; **503** and nothing saved when it cannot be written).
+> **No saved layouts.** The per-user layout routes (`GET`/`PUT /dashboard/layout`,
+> `POST /dashboard/layout/reset`) were removed after the fixed dashboard shipped; there is no
+> dashboard permission or role row to grant. The `dashboard_layouts` table and its audit history are
+> kept, read and written by nothing.
 
 **What each role sees on the dashboard.** Two client-side gates, both UX proxies
 ([`docs/DASHBOARD.md` → Role gating](DASHBOARD.md#role-gating)): a section whose data source the viewer
@@ -3623,8 +3610,7 @@ text. With the default role permissions:
 | Today's output → Hours logged | `/labor-review` needs `quality:inspect` | Admin, Manager, Supervisor, Quality |
 | Today's output → Receipts | `/receiving` needs `receiving:view` | All but Shipping |
 
-Superusers and platform admins pass every rule. See
-[API → Personal dashboard layout](API.md#personal-dashboard-layout).
+Superusers and platform admins pass every rule.
 
 ### Customers
 

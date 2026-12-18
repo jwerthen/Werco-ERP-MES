@@ -1084,37 +1084,20 @@ false`). An offline `--sql` downgrade cannot check: run that query by hand. A co
 
 ### Saved dashboard layouts
 
-> **No longer used by the SPA (2026-12-16).** The dashboard at `/` is now one fixed page with no
-> customization ([DASHBOARD.md](DASHBOARD.md)), so the current frontend never calls
-> `/dashboard/layout` and has no **Customize** button. The routes, service and table stay
-> **unchanged**; their removal is a later, separate PR because the SPA and the API deploy
-> separately. That frontend change needs no migration, no environment variable and no deploy
-> ordering. The verify steps below apply only to an older frontend. Don't downgrade 118 as part of
-> shipping the fixed dashboard.
+> **Retired.** The dashboard at `/` is one fixed page with no customization since PR #447
+> (2026-12-16; [DASHBOARD.md](DASHBOARD.md)), and the follow-up removed the backend routes
+> (`GET`/`PUT /dashboard/layout`, `POST /dashboard/layout/reset`), their service and their three MCP
+> tools. That removal needs **no migration, no environment variable and no deploy ordering**: an
+> older frontend that still asks for `GET /dashboard/layout` gets a 404, which it already treats as
+> "not deployed" (default dashboard, **Customize** hidden), and the current frontend never calls it.
 
-Apply additive **118_dashboard_layouts** after **117_operation_short_declared** through
-the normal API boot migration path. It creates an empty tenant/user `dashboard_layouts`
-table with a unique company/user key, a `version >= 1` check and indexes on `company_id`
-and `user_id`. No layout is seeded: until a person saves one, reads return
-`layout: null` without creating rows and every role keeps the default dashboard.
-PostgreSQL RLS and table/sequence revokes from `PUBLIC`, `anon`, and `authenticated`
-match model bootstrap. No environment variable, secret, cron or worker job is added.
-
-Deploy order is free. The frontend tolerates an API that does not have the routes yet:
-a 404 (or 405) from `GET /dashboard/layout` renders the default dashboard with
-**Customize** hidden. An older frontend never calls the new routes.
-
-Verify in a test company: open `/`, press **Customize**, add a panel from **Add widgets**
-and press **Done**, then reload in another browser and see the same layout; open edit mode
-in two tabs, press **Done** with a change in one and then in the other, and get the
-"changed in another tab" refusal (a tab that was merely left open is not stale enough:
-Customize re-reads the layout on entry); **Reset to default**. The Audit Log should show
-`dashboard_layout` CREATE and UPDATE rows. Confirm RLS with
-`SELECT relrowsecurity FROM pg_class WHERE relname = 'dashboard_layouts';` (true).
-
-Keep the table on ordinary application rollback: older code ignores it and renders
-the fixed dashboard. A deliberate 118 downgrade drops every saved layout, returning
-everyone to the default; the audit rows recording each change remain. See
+Migration **118_dashboard_layouts** still runs in the normal chain and still creates the
+tenant/user `dashboard_layouts` table (unique company/user key, `version >= 1` check, indexes on
+`company_id` and `user_id`, PostgreSQL RLS and table/sequence revokes from `PUBLIC`, `anon` and
+`authenticated`, matching model bootstrap). The table and its rows are **kept** on purpose — per-user
+data with `dashboard_layout` audit history — and nothing reads or writes them. Do **not** downgrade
+118 to remove them: that drops every saved row. Dropping the table is an owner decision and would ship
+as its own guarded, reversible migration. See
 [API.md → Personal dashboard layout](API.md#personal-dashboard-layout).
 
 ### Existing ERP frontend: Fabrication Quoting
