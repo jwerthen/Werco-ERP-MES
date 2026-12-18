@@ -8253,7 +8253,9 @@ same `unit_of_measure` change.
   "is_optional": false,
   "find_number": "27-1",
   "sourcing": "in_house",
-  "splice_group": "27"
+  "splice_group": "27",
+  "release_mode": "batch",
+  "release_group": "BRAKE"
 }
 ```
 
@@ -8296,6 +8298,59 @@ MRP does not read `sourcing`. It still decides demand from the part's own `custo
 (see [MRP → Customer-supplied parts](#customer-supplied-parts-mrp)). In the app, the BOM item editor
 has a **Sourcing** select and a **Splice group** field, and the part's BOM tab tags
 outsourced, customer-supplied and splice-group lines.
+
+#### BOM line release mark
+
+Two line fields from migration `149`: `release_mode` and `release_group` on `bom_items`. They are
+on the line create, update and response schemas, and on `GET /bom/`, `GET /bom/{id}`,
+`GET /bom/{id}/explode` and `GET /bom/{id}/flatten`. A nested explode line keeps its own pair,
+and each flattened row carries the same two fields, including null when the line is unset.
+They do not create work orders. Roles are unchanged: add and update stay Admin / Manager / Supervisor.
+
+**Unset is not a mode.** Both columns are nullable, with no server default and no backfill, so
+every line that existed before `149` stays `release_mode: null` and `release_group: null`. An
+omitted field on `POST /bom/` (inline lines) and `POST /bom/{bom_id}/items` stores null. The
+server does not turn a buy, hardware, consumable, reference, customer-supplied or outsourced
+line into `skip`. The spreadsheet importers do not write these columns; an imported line stays
+unset until someone sets it in the editor.
+
+**`release_mode`**: `batch`, `skip`, or null.
+
+* `batch` — a later release would put this line on one child work order with every other line
+  on this BOM that uses the same group. It requires `release_group`.
+* `skip` — the line stays off those children (a laser blank, hardware, a bought part). It must
+  not carry a group.
+* null — no decision yet.
+
+**`release_group`**: a name the planner types, stored stripped and upper-cased, with other
+characters collapsed to hyphens (`weld sub` and `weld-sub` both store `WELD-SUB`). Examples:
+`BRAKE`, `ROLL`, `WELD-SUB`. At most 50 characters. Required with `batch`, and only then. No
+batch size is stored on the line.
+
+The database CHECK is `ck_bom_items_release`: both null, or `skip` with a null group, or
+`batch` with a group of 1–50 characters.
+
+| Request | Result |
+|---|---|
+| `release_mode` omitted and `release_group` omitted | both stay null |
+| `release_mode: "batch"` and `release_group: "brake"` | `batch` / `BRAKE` |
+| `release_mode: "batch"` without a group | **422** `A batch line needs a release group, such as BRAKE, ROLL, or WELD-SUB.` |
+| `release_mode: "skip"` with a group | **422** `A skip line has no release group.` |
+| a group with no mode | **422** `A release group needs release_mode batch.` |
+| any other mode, including `per_unit` | **422** |
+
+`PUT /bom/items/{id}` leaves the stored pair alone when the request mentions neither field, so
+saving a quantity on an old unset line does not invent a mode. When either field is present,
+both are written as the pair above. An explicit null pair clears a mark. A copy of a BOM
+(customer revision or BOM revision copy) copies the stored pair; it does not fill one in.
+
+In the app, the part BOM tab shows **Release** and **Group** on each line (`—` when unset). The
+BOM item editor has the same two fields and does not suggest a mode for a line that already
+exists. The add-item form suggests `skip` only for a new line, and only as a starting value the
+planner can change: when the line's item type is `buy`, its category is hardware, consumable or
+reference, or the selected part is customer-supplied. A manufactured component, including a
+laser blank, starts unset so Skip is an explicit choice. Batch add applies that same suggestion
+when it creates the line. Choosing Batch requires a group before the form submits.
 
 #### Component part `drawing_number`
 

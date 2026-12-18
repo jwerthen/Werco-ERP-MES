@@ -136,6 +136,7 @@ def _unit_bom(db: Session, company_id: int = 1) -> Dict[str, object]:
         notes="ZZ note",
         sourcing="customer_supplied",
         splice_group="27",
+        release_mode="skip",
         work_center_id=center.id,
         operation_sequence=20,
         scrap_factor=0.05,
@@ -154,6 +155,8 @@ def _unit_bom(db: Session, company_id: int = 1) -> Dict[str, object]:
         item_type="buy",
         line_type="component",
         find_number="2",
+        release_mode="batch",
+        release_group="BRAKE",
         company_id=company_id,
     )
     db.add_all([line_b, line_c])
@@ -347,6 +350,8 @@ class TestRow5Copy:
             "notes": copy_b.notes,
             "sourcing": copy_b.sourcing,
             "splice_group": copy_b.splice_group,
+            "release_mode": copy_b.release_mode,
+            "release_group": copy_b.release_group,
             "work_center_id": copy_b.work_center_id,
             "operation_sequence": copy_b.operation_sequence,
             "scrap_factor": copy_b.scrap_factor,
@@ -368,6 +373,8 @@ class TestRow5Copy:
             "notes": "ZZ note",
             "sourcing": "customer_supplied",
             "splice_group": "27",
+            "release_mode": "skip",
+            "release_group": None,
             "work_center_id": world["center"].id,
             "operation_sequence": 20,
             "scrap_factor": 0.05,
@@ -384,6 +391,7 @@ class TestRow5Copy:
             "2",
             "component",
         )
+        assert (copy_c.release_mode, copy_c.release_group) == ("batch", "BRAKE")
 
     def test_the_source_bom_is_not_touched(self, client, db_session, people, world):
         before = sorted(

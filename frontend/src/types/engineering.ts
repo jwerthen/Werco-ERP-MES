@@ -65,6 +65,13 @@ export interface BOMItem {
   splice_group?: string | null;
   /** Absent on responses from an API that predates the field; read as `in_house`. */
   sourcing?: BOMSourcing;
+  /**
+   * Migration 149. `null` / absent is unset, not a mode. `batch` needs `release_group`.
+   * `skip` has no group. The server does not fill this in.
+   */
+  release_mode?: 'batch' | 'skip' | null;
+  /** Planner-typed key such as BRAKE, ROLL, or WELD-SUB. Only set when `release_mode` is `batch`. */
+  release_group?: string | null;
   reference_designator?: string;
   notes?: string;
   torque_spec?: string;
