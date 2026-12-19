@@ -660,3 +660,145 @@ def test_synthesized_operation_name_is_cut_to_the_column_length(client: TestClie
     assert len(name) == 255
     assert name.startswith(f"{plate.part_number} - ")
     assert name == f"{plate.part_number} - {plate.name}"[:255]
+
+
+def _rev_j_weld_housing(db: Session, *, route_components: bool = False):
+    """Nine weld subassemblies with child BOMs (34 leaves) plus two flat leaves.
+
+    Every housing Batch line is WELD-SUB and names the same work center. By default
+    the leaves have no routing and no work center, matching M3-80S-70S-30PF-J Rev J.
+    ``route_components`` gives the subassemblies, flats, and leaves a released
+    routing so an auto-routed unit job carries those component steps.
+    """
+    center = _center(db)
+    housing = _part(db, part_type="assembly", name="Housing Rev J")
+    _routing(db, housing, center, ["Fit Up"])
+    bom = _bom(db, housing)
+    subs = []
+    leaves = []
+    for index in range(9):
+        sub = _part(db, part_type="assembly", name=f"Weld sub {index}")
+        if route_components:
+            _routing(db, sub, center, ["Weld sub"])
+        _line(
+            db,
+            bom,
+            sub,
+            item_number=(index + 1) * 10,
+            release_mode="batch",
+            release_group="WELD-SUB",
+            work_center_id=center.id,
+        )
+        sub_bom = _bom(db, sub)
+        leaf_count = 4 if index < 7 else 3
+        for leaf_index in range(leaf_count):
+            leaf = _part(db, name=f"Leaf {index}-{leaf_index}")
+            if route_components:
+                _routing(db, leaf, center, ["Weld leaf"])
+            _line(db, sub_bom, leaf, item_number=(leaf_index + 1) * 10, item_type="make")
+            leaves.append(leaf)
+        subs.append(sub)
+    flats = []
+    for index in range(2):
+        flat = _part(db, name=f"Flat weld {index}")
+        if route_components:
+            _routing(db, flat, center, ["Weld flat"])
+        _line(
+            db,
+            bom,
+            flat,
+            item_number=100 + index * 10,
+            release_mode="batch",
+            release_group="WELD-SUB",
+            work_center_id=center.id,
+        )
+        flats.append(flat)
+    return housing, center, subs, flats, leaves
+
+
+def test_routed_or_work_centered_batch_subassembly_does_not_explode_its_child_bom(
+    client: TestClient, db_session: Session
+):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    by_routing = _part(db_session, part_type="assembly", name="Routed sub")
+    by_center = _part(db_session, part_type="assembly", name="Centered sub")
+    leaf = _part(db_session, name="Hidden leaf")
+    _routing(db_session, housing, center, ["Fit Up"])
+    _routing(db_session, by_routing, center, ["Weld sub"])
+    bom = _bom(db_session, housing)
+    _line(db_session, bom, by_routing, item_number=10, release_mode="batch", release_group="WELD-SUB")
+    _line(
+        db_session,
+        bom,
+        by_center,
+        item_number=20,
+        release_mode="batch",
+        release_group="WELD-SUB",
+        work_center_id=center.id,
+    )
+    _line(db_session, _bom(db_session, by_routing), leaf, item_number=10, item_type="make")
+    _line(db_session, _bom(db_session, by_center), leaf, item_number=10, item_type="make")
+
+    response = _preview(client, user, housing, 1)
+    assert response.status_code == 200, response.text
+    child = next(row for row in response.json()["work_orders"] if row["release_group"] == "WELD-SUB")
+    by_part = {row["part_number"]: row for row in child["operations"]}
+    assert set(by_part) == {by_routing.part_number, by_center.part_number}
+    assert leaf.part_number not in by_part
+    assert by_part[by_routing.part_number]["name"].endswith("Weld sub")
+    assert by_part[by_center.part_number]["name"] == f"{by_center.part_number} - Centered sub"
+    assert by_part[by_center.part_number]["work_center_id"] == center.id
+
+
+def test_rev_j_weld_sub_preview_emits_eleven_subassembly_ops(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, center, subs, flats, leaves = _rev_j_weld_housing(db_session)
+    assert len(leaves) == 34
+
+    response = _preview(client, user, housing, 6)
+    assert response.status_code == 200, response.text
+    child = next(row for row in response.json()["work_orders"] if row["release_group"] == "WELD-SUB")
+    part_numbers = [row["part_number"] for row in child["operations"]]
+    assert len(part_numbers) == 11
+    assert part_numbers == [sub.part_number for sub in subs] + [flat.part_number for flat in flats]
+    assert not any(leaf.part_number in part_numbers for leaf in leaves)
+    assert all(row["work_center_id"] == center.id for row in child["operations"])
+    assert all(row["component_quantity"] == 6 for row in child["operations"])
+    assert "no released routing and no work center" not in response.text
+
+
+def test_repeated_subassembly_lines_share_one_explosion_decision(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    weld_sub = _part(db_session, part_type="assembly", name="Weld sub")
+    leaf = _part(db_session, name="Unrouted leaf")
+    _routing(db_session, housing, center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        weld_sub,
+        item_number=10,
+        quantity=1,
+        release_mode="batch",
+        release_group="WELD-SUB",
+        work_center_id=center.id,
+    )
+    _line(db_session, bom, weld_sub, item_number=20, quantity=2, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, _bom(db_session, weld_sub), leaf, item_number=10, item_type="make")
+
+    refused = _preview(client, user, housing, 1)
+    assert refused.status_code == 409, refused.text
+    assert weld_sub.part_number in refused.json()["detail"]
+    assert leaf.part_number not in refused.json()["detail"]
+
+    response = _preview(client, user, housing, 1, group_work_centers={"WELD-SUB": center.id})
+    assert response.status_code == 200, response.text
+    child = next(row for row in response.json()["work_orders"] if row["release_group"] == "WELD-SUB")
+    assert [row["part_number"] for row in child["operations"]] == [weld_sub.part_number]
+    assert child["operations"][0]["component_quantity"] == 3
+    assert child["operations"][0]["work_center_id"] == center.id
+    assert leaf.part_number not in response.text
