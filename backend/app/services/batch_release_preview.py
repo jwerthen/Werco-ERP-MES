@@ -96,6 +96,38 @@ def _warn(warnings: List[BatchReleasePreviewWarning], code: str, message: str) -
     warnings.append(BatchReleasePreviewWarning(code=code, message=message))
 
 
+def exploded_batch_set_ids(db: Session, company_id: int, housing_part_id: int) -> set[int]:
+    """Set parts a batch child explodes, including a set inside a multi-line group.
+
+    A single-member set group names that set on the child header. A multi-line
+    group leaves ``part_id`` null and still places the set's make lines on the
+    child, so attach must treat the set's own routed steps as overlap too.
+    """
+    bom = _active_bom(db, housing_part_id, company_id)
+    if bom is None:
+        return set()
+    housing_lines = _lines(db, bom, company_id)
+    parts = tenant_component_parts(db, [line.component_part_id for line in housing_lines], company_id)
+    set_ids: set[int] = set()
+    for line in housing_lines:
+        if line.release_mode != "batch" or not line.release_group:
+            continue
+        component = parts.get(line.component_part_id)
+        if component is None or dead_component_reason(component) is not None:
+            continue
+        child_bom = _active_bom(db, component.id, company_id)
+        if child_bom is None:
+            continue
+        child_lines = _lines(db, child_bom, company_id)
+        make_lines = [child for child in child_lines if (child.item_type or "").lower() == "make"]
+        if not make_lines:
+            continue
+        make_parts = tenant_component_parts(db, [child.component_part_id for child in make_lines], company_id)
+        if any(dead_component_reason(make_parts.get(child.component_part_id)) is None for child in make_lines):
+            set_ids.add(component.id)
+    return set_ids
+
+
 def preview_batch_release(
     db: Session, company_id: int, body: BatchReleasePreviewRequest
 ) -> BatchReleasePreviewResponse:
@@ -297,7 +329,7 @@ def preview_batch_release(
 
     if attaching:
         attached = load_attachable_units(db, company_id, part.id, body.unit_work_order_ids or [], lock=False)
-        component_ids = grouped_component_ids(children)
+        component_ids = grouped_component_ids(children) | exploded_batch_set_ids(db, company_id, part.id)
         stripped = 0
         for work_order in attached:
             overlaps = overlapping_unit_operations(work_order, component_ids)

@@ -125,7 +125,12 @@ def load_attachable_units(
 
 
 def grouped_component_ids(children: Sequence[BatchReleasePreviewWorkOrder]) -> set[int]:
-    """Component parts the grouped children will manufacture for this batch."""
+    """Component parts named on the grouped children, plus a single-member set header.
+
+    A set inside a multi-line group is exploded onto the child and is not named
+    on ``part_id``. Callers union ``exploded_batch_set_ids`` so those set steps
+    are treated as overlap too.
+    """
     ids: set[int] = set()
     for child in children:
         if child.part_id is not None:

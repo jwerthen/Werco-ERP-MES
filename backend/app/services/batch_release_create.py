@@ -55,7 +55,7 @@ from app.services.batch_release_attach import (
     load_attachable_units,
     strip_overlapping_unit_operations,
 )
-from app.services.batch_release_preview import preview_batch_release
+from app.services.batch_release_preview import exploded_batch_set_ids, preview_batch_release
 from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.work_center_type_service import get_work_center_group
 from app.services.work_order_process_sheet_service import released_routings_by_part
@@ -124,7 +124,7 @@ def create_batch_release(
 
     if attaching:
         planned_by_id = {unit.work_order_id: unit for unit in units}
-        component_ids = grouped_component_ids(children)
+        component_ids = grouped_component_ids(children) | exploded_batch_set_ids(db, company_id, housing.id)
         for work_order in attached_units:
             planned_unit = planned_by_id.get(work_order.id)
             if planned_unit is None:

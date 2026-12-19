@@ -21,9 +21,18 @@ from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_batch import WorkOrderBatch, WorkOrderBatchMember
 from app.schemas.batch_release import BatchReleasePreviewRequest
 from app.services.batch_release_attach import load_attachable_units
-from app.services.batch_release_preview import preview_batch_release
+from app.services.batch_release_preview import exploded_batch_set_ids, preview_batch_release
 from tests.api.kiosk_test_helpers import user_headers
-from tests.api.test_batch_release_create import _headers, _housing, _routing, _user
+from tests.api.test_batch_release_create import (
+    _bom,
+    _center,
+    _headers,
+    _housing,
+    _line,
+    _part,
+    _routing,
+    _user,
+)
 from tests.lean_phase1_helpers import COMPANY_B, make_user
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
@@ -706,3 +715,104 @@ def test_attach_refuses_when_an_overlapping_step_has_a_shop_floor_event(client: 
     )
     assert preview.status_code == 409, preview.text
     assert "recorded work" in preview.json()["detail"]
+
+
+def test_attach_strips_routed_steps_of_a_set_inside_a_multi_line_group(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="Plate")
+    weld_set = _part(db_session, part_type="assembly", name="Weld set")
+    weld_piece = _part(db_session, name="Weldment")
+    _routing(db_session, housing, center, ["Fit Up"])
+    _routing(db_session, plate, center, ["Brake"])
+    _routing(db_session, weld_set, center, ["Weld set"])
+    _routing(db_session, weld_piece, center, ["Weld"])
+    housing_bom = _bom(db_session, housing)
+    _line(db_session, housing_bom, plate, item_number=10, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, housing_bom, weld_set, item_number=20, release_mode="batch", release_group="WELD-SUB")
+    set_bom = _bom(db_session, weld_set)
+    _line(db_session, set_bom, weld_piece, item_number=10, quantity=1, item_type="make")
+
+    unit = _auto_routed_unit(client, user, housing, "1")
+    stored_ids = {
+        row.component_part_id
+        for row in db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == unit["id"])
+        if row.component_part_id
+    }
+    assert {plate.id, weld_set.id, weld_piece.id} <= stored_ids
+
+    preview = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert preview.status_code == 200, preview.text
+    child = next(row for row in preview.json()["work_orders"] if row["role"] == "batch_child")
+    assert child["part_id"] is None
+    preview_unit = next(row for row in preview.json()["work_orders"] if row["role"] == "unit")
+    preview_ids = {row["component_part_id"] for row in preview_unit["operations"] if row["component_part_id"]}
+    assert weld_set.id not in preview_ids
+    assert plate.id not in preview_ids
+    assert weld_piece.id not in preview_ids
+
+    created = client.post(
+        "/api/v1/work-orders/batch-release",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    remaining_ids = {
+        row.component_part_id
+        for row in db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == unit["id"])
+        if row.component_part_id
+    }
+    assert weld_set.id not in remaining_ids
+    assert plate.id not in remaining_ids
+    assert weld_piece.id not in remaining_ids
+
+
+def test_exploded_batch_set_ids_skips_sets_the_child_does_not_explode(db_session: Session):
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    assert exploded_batch_set_ids(db_session, 1, housing.id) == set()
+
+    live_set = _part(db_session, part_type="assembly", name="Live set")
+    live_piece = _part(db_session, name="Live piece")
+    empty_set = _part(db_session, part_type="assembly", name="Empty set")
+    dead_set = _part(db_session, part_type="assembly", name="Dead set")
+    dead_make_set = _part(db_session, part_type="assembly", name="Dead make set")
+    dead_piece = _part(db_session, name="Dead piece")
+    flat = _part(db_session, name="Flat")
+    skipped = _part(db_session, part_type="assembly", name="Skipped set")
+    foreign = Part(
+        part_number="FOREIGN-SET",
+        name="Foreign set",
+        part_type="assembly",
+        unit_of_measure="each",
+        standard_cost=1,
+        is_active=True,
+        is_deleted=False,
+        company_id=COMPANY_B,
+    )
+    db_session.add(foreign)
+    db_session.commit()
+    db_session.refresh(foreign)
+    housing_bom = _bom(db_session, housing)
+    _line(db_session, housing_bom, live_set, item_number=10, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, housing_bom, flat, item_number=20, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, housing_bom, empty_set, item_number=30, release_mode="batch", release_group="EMPTY")
+    _line(db_session, housing_bom, dead_set, item_number=40, release_mode="batch", release_group="DEAD")
+    _line(db_session, housing_bom, dead_make_set, item_number=50, release_mode="batch", release_group="DEAD-MAKE")
+    _line(db_session, housing_bom, skipped, item_number=60, release_mode="skip")
+    _line(db_session, housing_bom, foreign, item_number=70, release_mode="batch", release_group="FOREIGN")
+    _line(db_session, _bom(db_session, live_set), live_piece, item_number=10, item_type="make")
+    _bom(db_session, empty_set)
+    _line(db_session, _bom(db_session, dead_set), live_piece, item_number=10, item_type="make")
+    _line(db_session, _bom(db_session, dead_make_set), dead_piece, item_number=10, item_type="make")
+    _line(db_session, _bom(db_session, skipped), live_piece, item_number=10, item_type="make")
+    dead_set.is_deleted = True
+    dead_piece.is_active = False
+    db_session.commit()
+
+    assert exploded_batch_set_ids(db_session, 1, housing.id) == {live_set.id}
