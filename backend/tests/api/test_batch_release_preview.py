@@ -510,3 +510,153 @@ def test_foreign_line_work_center_is_refused_when_there_is_no_routing(client: Te
     response = _preview(client, user, housing, 1)
     assert response.status_code == 409
     assert "not in this company" in response.json()["detail"]
+
+
+def test_repeated_unrouted_part_keeps_one_operation_when_the_work_center_matches(
+    client: TestClient, db_session: Session
+):
+    user = _user(db_session)
+    housing_center = _center(db_session)
+    brake = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="Plate")
+    _routing(db_session, housing, housing_center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        plate,
+        item_number=10,
+        quantity=2,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=brake.id,
+    )
+    _line(
+        db_session,
+        bom,
+        plate,
+        item_number=20,
+        quantity=3,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=brake.id,
+    )
+
+    response = _preview(client, user, housing, 1)
+    assert response.status_code == 200, response.text
+    child = next(row for row in response.json()["work_orders"] if row["release_group"] == "BRAKE")
+    assert len(child["operations"]) == 1
+    assert child["operations"][0]["component_quantity"] == 5
+    assert child["operations"][0]["work_center_id"] == brake.id
+
+
+def test_repeated_unrouted_part_with_different_work_centers_is_refused(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing_center = _center(db_session)
+    brake = _center(db_session)
+    roll = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="Plate")
+    _routing(db_session, housing, housing_center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        plate,
+        item_number=10,
+        quantity=2,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=brake.id,
+    )
+    _line(
+        db_session,
+        bom,
+        plate,
+        item_number=20,
+        quantity=3,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=roll.id,
+    )
+
+    response = _preview(client, user, housing, 1)
+    assert response.status_code == 409
+    assert "different work centers" in response.json()["detail"]
+    assert plate.part_number in response.json()["detail"]
+
+
+def test_line_work_center_that_disagrees_with_the_group_default_is_refused(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing_center = _center(db_session)
+    brake = _center(db_session)
+    roll = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="Plate")
+    _routing(db_session, housing, housing_center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        plate,
+        item_number=10,
+        quantity=2,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=brake.id,
+    )
+    _line(db_session, bom, plate, item_number=20, quantity=3, release_mode="batch", release_group="BRAKE")
+
+    response = _preview(client, user, housing, 1, group_work_centers={"BRAKE": roll.id})
+    assert response.status_code == 409
+    assert "different work centers" in response.json()["detail"]
+
+
+def test_exploded_sets_refuse_the_same_unrouted_part_on_different_work_centers(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing_center = _center(db_session)
+    brake = _center(db_session)
+    roll = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    left = _part(db_session, part_type="assembly", name="Left set")
+    right = _part(db_session, part_type="assembly", name="Right set")
+    plate = _part(db_session, name="Shared plate")
+    _routing(db_session, housing, housing_center, ["Fit Up"])
+    housing_bom = _bom(db_session, housing)
+    left_bom = _bom(db_session, left)
+    right_bom = _bom(db_session, right)
+    _line(db_session, housing_bom, left, item_number=10, release_mode="batch", release_group="BRAKE")
+    _line(db_session, housing_bom, right, item_number=20, release_mode="batch", release_group="BRAKE")
+    _line(db_session, left_bom, plate, item_number=10, quantity=2, work_center_id=brake.id)
+    _line(db_session, right_bom, plate, item_number=10, quantity=3, work_center_id=roll.id)
+
+    response = _preview(client, user, housing, 1)
+    assert response.status_code == 409
+    assert "different work centers" in response.json()["detail"]
+    assert plate.part_number in response.json()["detail"]
+
+
+def test_synthesized_operation_name_is_cut_to_the_column_length(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="N" * 255)
+    _routing(db_session, housing, center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        plate,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=center.id,
+    )
+
+    response = _preview(client, user, housing, 1)
+    assert response.status_code == 200, response.text
+    child = next(row for row in response.json()["work_orders"] if row["release_group"] == "BRAKE")
+    name = child["operations"][0]["name"]
+    assert len(name) == 255
+    assert name.startswith(f"{plate.part_number} - ")
+    assert name == f"{plate.part_number} - {plate.name}"[:255]

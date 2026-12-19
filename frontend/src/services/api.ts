@@ -1072,8 +1072,18 @@ class ApiService {
 
   // Work Centers
   async getWorkCenters(activeOnly = true): Promise<WorkCenter[]> {
-    const response = await this.api.get<WorkCenter[]>('/work-centers/', { params: { active_only: activeOnly } });
-    return response.data;
+    // The list route defaults to 100 rows. Page until a short page so a picker
+    // can offer every machine in the company.
+    const pageSize = 100;
+    const rows: WorkCenter[] = [];
+    for (let skip = 0; ; skip += pageSize) {
+      const response = await this.api.get<WorkCenter[]>('/work-centers/', {
+        params: { active_only: activeOnly, skip, limit: pageSize },
+      });
+      const page = Array.isArray(response.data) ? response.data : [];
+      rows.push(...page);
+      if (page.length < pageSize) return rows;
+    }
   }
 
   async getWorkCenterTypes(): Promise<{ types: string[] }> {

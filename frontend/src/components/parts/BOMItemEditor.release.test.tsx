@@ -70,8 +70,8 @@ describe('BOMItemEditor release mark', () => {
     expect(mockApi.updateBOMItem.mock.calls[0][1]).toMatchObject({
       release_mode: null,
       release_group: null,
-      work_center_id: null,
     });
+    expect(mockApi.updateBOMItem.mock.calls[0][1]).not.toHaveProperty('work_center_id');
   });
 
   it('sends the selected work center on a batch line', async () => {
@@ -85,6 +85,15 @@ describe('BOMItemEditor release mark', () => {
       release_group: 'BRAKE',
       work_center_id: 4,
     });
+  });
+
+  it('does not resend an unchanged work center on an unrelated edit', async () => {
+    renderEditor(item({ line_type: 'component', work_center_id: 99 }));
+    fireEvent.change(screen.getByLabelText(/^quantity/i), { target: { value: '2' } });
+    save();
+    await waitFor(() => expect(mockApi.updateBOMItem).toHaveBeenCalled());
+    expect(mockApi.updateBOMItem.mock.calls[0][1]).toMatchObject({ quantity: 2 });
+    expect(mockApi.updateBOMItem.mock.calls[0][1]).not.toHaveProperty('work_center_id');
   });
 
   it('keeps a loaded batch group on an unrelated edit', async () => {

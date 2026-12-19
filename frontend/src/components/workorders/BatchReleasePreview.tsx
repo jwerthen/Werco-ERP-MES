@@ -94,12 +94,15 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     previewedKey.current = null;
     setPreview(null);
     setLoading(false);
-    setGroupDefaults({});
     if (!creatingRef.current && !createOutcomeRef.current) {
       setCreated(null);
       setError(null);
     }
   }, [partId, customerName, customerPo, dueDate]);
+
+  useEffect(() => {
+    setGroupDefaults({});
+  }, [partId]);
 
   useEffect(() => {
     let cancelled = false;

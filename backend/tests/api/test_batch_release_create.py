@@ -750,3 +750,27 @@ def test_create_synthesizes_an_unrouted_child_from_the_line_then_the_group_defau
     assert (
         db_session.query(WOOperationStep).filter(WOOperationStep.work_order_operation_id == operation.id).count() == 0
     )
+
+
+def test_create_persists_a_synthesized_name_cut_to_the_column_length(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="N" * 255)
+    _routing(db_session, housing, center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        plate,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=center.id,
+    )
+
+    response = _create(client, user, housing, 1)
+    assert response.status_code == 201, response.text
+    stored = db_session.query(WorkOrder).filter(WorkOrder.part_id == plate.id).one()
+    operation = db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == stored.id).one()
+    assert len(operation.name) == 255
+    assert operation.name == f"{plate.part_number} - {plate.name}"[:255]

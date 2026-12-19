@@ -82,9 +82,15 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
         setError('A batch line needs a release group, such as BRAKE, ROLL, or WELD-SUB.');
         return;
       }
+      const { work_center_id, ...editable } = form;
+      const storedWorkCenter = item.work_center_id || '';
       const saved = await api.updateBOMItem(item.id, {
-        ...form, quantity, scrap_factor: scrap, splice_group: spliceGroup ? spliceGroup : null,
-        work_center_id: form.work_center_id === '' ? null : form.work_center_id,
+        ...editable, quantity, scrap_factor: scrap, splice_group: spliceGroup ? spliceGroup : null,
+        // Omit an unchanged center so an unrelated edit does not re-validate a
+        // stored id the update path would refuse.
+        ...(work_center_id === storedWorkCenter
+          ? {}
+          : { work_center_id: work_center_id === '' ? null : work_center_id }),
         ...release,
       });
       markSaved();

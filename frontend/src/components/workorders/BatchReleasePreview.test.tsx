@@ -412,4 +412,33 @@ describe('batch release group default work centers', () => {
       expect.objectContaining({ group_work_centers: { BRAKE: 4 } })
     );
   });
+
+  it('keeps the chosen group default when the parent customer fields change', async () => {
+    const view = render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    expect(await screen.findByLabelText('BRAKE default work center')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('BRAKE default work center'), { target: { value: '4' } });
+    view.rerender(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="Acme" customerPo="PO-9" dueDate="2026-12-20" />
+      </MemoryRouter>
+    );
+    expect(screen.getByLabelText('BRAKE default work center')).toHaveValue('4');
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    await waitFor(() => expect(mockedApi.previewBatchRelease).toHaveBeenCalled());
+    expect(mockedApi.previewBatchRelease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customer_name: 'Acme',
+        customer_po: 'PO-9',
+        due_date: '2026-12-20',
+        group_work_centers: { BRAKE: 4 },
+      })
+    );
+  });
 });

@@ -23,6 +23,9 @@ export function BOMWorkCenterField({ value, workCenters, onChange }: Props) {
           onChange={(event) => onChange(event.target.value ? Number(event.target.value) : '')}
         >
           <option value="">Not set</option>
+          {value !== '' && !workCenters.some((center) => center.id === value) && (
+            <option value={value}>{value}</option>
+          )}
           {workCenters.map((center) => (
             <option key={center.id} value={center.id}>
               {center.code} · {center.name}

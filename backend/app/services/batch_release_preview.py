@@ -10,9 +10,12 @@ A member routing with more than one active step keeps the first step and names t
 
 When a child part has a released routing, the first active step supplies the work
 center and the process-sheet source, as before. When it has none, the operation is
-synthesized as ``<PN> - <name>`` and the work center comes from the BOM line, then
-from ``group_work_centers`` for that release group. Neither a routing nor a work
-center is a 409.
+synthesized as ``<PN> - <name>``, truncated to the 255-character operation-name
+column, and the work center comes from the BOM line, then from
+``group_work_centers`` for that release group. Neither a routing nor a work
+center is a 409. The same unrouted part stays one operation: two lines that
+resolve to different work centers are a 409, because two operations for one
+``component_part_id`` would break the piece-total rule.
 
 Unit jobs copy the housing's own released routing, one job per supplied unit label,
 quantity 1, sequenced. Laser nests and ``parent_work_order_id`` are not read or written.
@@ -41,6 +44,7 @@ from app.services.bom_revision_service import dead_component_reason, tenant_comp
 from app.services.work_order_process_sheet_service import released_routings_by_part
 
 _CHILD_SEQUENCE = 10
+_OPERATION_NAME_MAX = 255
 
 
 def _active_bom(db: Session, part_id: int, company_id: int) -> Optional[BOM]:
@@ -160,8 +164,8 @@ def preview_batch_release(
 
     children: List[BatchReleasePreviewWorkOrder] = []
     for group, members in groups.items():
-        # part id -> (part, quantity per unit, BOM-line work center)
-        demand: "OrderedDict[int, Tuple[Part, float, Optional[int]]]" = OrderedDict()
+        # part id -> (part, quantity per unit, BOM-line work centers in line order)
+        demand: "OrderedDict[int, Tuple[Part, float, List[Optional[int]]]]" = OrderedDict()
         set_part: Optional[Part] = None
         if len(members) == 1 and members[0][1].id in set_boms:
             set_part = members[0][1]
@@ -200,13 +204,18 @@ def preview_batch_release(
                 child_per_unit = housing_per_unit * _per_unit(child_line.quantity, child_line.scrap_factor)
                 _add_demand(demand, child_part, child_per_unit, child_line.work_center_id)
 
-        fallback_ids = {work_center_id for _, _, work_center_id in demand.values() if work_center_id is not None}
+        fallback_ids = {
+            work_center_id
+            for _, _, line_work_center_ids in demand.values()
+            for work_center_id in line_work_center_ids
+            if work_center_id is not None
+        }
         if group in group_defaults:
             fallback_ids.add(group_defaults[group])
         fallback_centers = _centers_by_id(db, company_id, fallback_ids)
 
         operations: List[BatchReleasePreviewOperation] = []
-        for component, per_unit, line_work_center_id in demand.values():
+        for component, per_unit, line_work_center_ids in demand.values():
             steps = _active_steps(routings.get(component.id))
             quantity = per_unit * body.batch_quantity
             if steps:
@@ -236,7 +245,7 @@ def preview_batch_release(
             work_center = _fallback_work_center(
                 component,
                 group,
-                line_work_center_id,
+                line_work_center_ids,
                 group_defaults,
                 fallback_centers,
             )
@@ -247,7 +256,7 @@ def preview_batch_release(
             )
             operations.append(
                 BatchReleasePreviewOperation(
-                    name=f"{component.part_number} - {component.name}",
+                    name=_synthesized_operation_name(component),
                     part_number=component.part_number,
                     component_part_id=component.id,
                     component_quantity=quantity,
@@ -319,16 +328,21 @@ def preview_batch_release(
 
 
 def _add_demand(
-    demand: "OrderedDict[int, Tuple[Part, float, Optional[int]]]",
+    demand: "OrderedDict[int, Tuple[Part, float, List[Optional[int]]]]",
     part: Part,
     per_unit: float,
     work_center_id: Optional[int],
 ) -> None:
     if part.id in demand:
-        existing_part, existing_qty, existing_wc = demand[part.id]
-        demand[part.id] = (existing_part, existing_qty + per_unit, existing_wc or work_center_id)
+        existing_part, existing_qty, existing_wcs = demand[part.id]
+        demand[part.id] = (existing_part, existing_qty + per_unit, existing_wcs + [work_center_id])
     else:
-        demand[part.id] = (part, per_unit, work_center_id)
+        demand[part.id] = (part, per_unit, [work_center_id])
+
+
+def _synthesized_operation_name(part: Part) -> str:
+    """``<PN> - <name>``, cut to ``work_order_operations.name``."""
+    return f"{part.part_number} - {part.name}"[:_OPERATION_NAME_MAX]
 
 
 def _owned_group_work_centers(db: Session, company_id: int, raw: Optional[Dict[str, int]]) -> Dict[str, int]:
@@ -358,19 +372,31 @@ def _centers_by_id(db: Session, company_id: int, center_ids: set) -> Dict[int, W
 def _fallback_work_center(
     component: Part,
     group: str,
-    line_work_center_id: Optional[int],
+    line_work_center_ids: List[Optional[int]],
     group_defaults: Dict[str, int],
     centers: Dict[int, WorkCenter],
 ) -> WorkCenter:
-    chosen_id = line_work_center_id or group_defaults.get(group)
-    if chosen_id is None:
+    chosen_ids = []
+    for line_work_center_id in line_work_center_ids:
+        chosen_id = line_work_center_id or group_defaults.get(group)
+        if chosen_id is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{component.part_number} has no released routing and no work center. "
+                    f"Set a work center on the BOM line, or a default for release group {group}."
+                ),
+            )
+        chosen_ids.append(chosen_id)
+    if len(set(chosen_ids)) > 1:
         raise HTTPException(
             status_code=409,
             detail=(
-                f"{component.part_number} has no released routing and no work center. "
-                f"Set a work center on the BOM line, or a default for release group {group}."
+                f"{component.part_number} is on more than one line in release group {group} "
+                "with different work centers. Use one work center for that part in the group."
             ),
         )
+    chosen_id = chosen_ids[0]
     center = centers.get(chosen_id)
     if center is None:
         raise HTTPException(
