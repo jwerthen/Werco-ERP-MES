@@ -28,6 +28,7 @@ import {
   LaserNestInfo,
   OperationHold,
   OperationShortCountFields,
+  type WorkOrderBatchStatus,
 } from '../../types';
 import type { RosterPromptKind } from '../../types/laborAi';
 import type { FloorChangeFlag } from '../../types/partChange';
@@ -107,6 +108,8 @@ export interface KioskQueueItem extends KioskJobInstructions, OperationShortCoun
   work_order_number: string;
   /** Unit # this work order builds — null/absent on work orders that do not track one. */
   unit_number?: string | null;
+  /** Live sibling status for a batch-release member. Null when this job is not in a group. */
+  batch?: WorkOrderBatchStatus | null;
   part_number: string | null;
   part_name: string | null;
   operation_number: string | number | null;

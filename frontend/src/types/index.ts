@@ -205,6 +205,25 @@ export interface Part {
 
 export type PartType = 'manufactured' | 'purchased' | 'assembly' | 'raw_material' | 'hardware' | 'consumable';
 
+export interface WorkOrderBatchMemberStatus {
+  work_order_id: number;
+  work_order_number: string;
+  member_role: 'batch_child' | 'unit';
+  release_group?: string | null;
+  status: string;
+  unit_number?: string | null;
+  operation_count: number;
+  operations_complete: number;
+  operation_progress_percent: number;
+}
+
+export interface WorkOrderBatchStatus {
+  batch_id: number;
+  member_role: 'batch_child' | 'unit';
+  release_group?: string | null;
+  members: WorkOrderBatchMemberStatus[];
+}
+
 export interface WorkOrder {
   id: number;
   version: number; // For optimistic locking
@@ -283,6 +302,11 @@ export interface WorkOrder {
    */
   job_cost_actuals?: WorkOrderJobCostActuals | null;
   issued_material_cost?: number | null;
+  /**
+   * Live sibling status for a batch-release member (`GET /work-orders/{id}`).
+   * Null when this job is not in a batch group, or on routes that do not compute it.
+   */
+  batch?: WorkOrderBatchStatus | null;
   created_at: string;
   updated_at: string;
   operations: WorkOrderOperation[];

@@ -1226,6 +1226,29 @@ class WorkOrderJobCostActuals(UTCModel):
     updated_at: Optional[datetime] = None
 
 
+class WorkOrderBatchMemberStatus(UTCModel):
+    """One other member of this work order's batch group, as the floor reads it."""
+
+    work_order_id: int
+    work_order_number: str
+    member_role: Literal["batch_child", "unit"]
+    release_group: Optional[str] = None
+    status: str
+    unit_number: Optional[str] = None
+    operation_count: int = 0
+    operations_complete: int = 0
+    operation_progress_percent: float = 0.0
+
+
+class WorkOrderBatchStatus(UTCModel):
+    """Live sibling status for a batch-release member. ``members`` excludes this job."""
+
+    batch_id: int
+    member_role: Literal["batch_child", "unit"]
+    release_group: Optional[str] = None
+    members: List[WorkOrderBatchMemberStatus] = Field(default_factory=list)
+
+
 class WorkOrderResponse(WorkOrderBase):
     id: int
     # READ-side relaxation: standalone laser-cutting nest WOs carry no part, so
@@ -1269,6 +1292,11 @@ class WorkOrderResponse(WorkOrderBase):
     # unverified engineering changes that flag this job, once each (label + title, never the
     # description). Null on every other route -- null means "not computed", [] means "none".
     engineering_changes: Optional[List[PartChangeFloorFlag]] = None
+    # Slice 4: set ONLY by the single-work-order reads (by id, by number). Null on
+    # every other route and when this job is not a ``work_order_batch_members`` row.
+    # ``members`` are the OTHER jobs in the group, with progress from
+    # ``work_order_operation_progress``. ``parent_work_order_id`` is not consulted.
+    batch: Optional[WorkOrderBatchStatus] = None
     created_at: datetime
     updated_at: datetime
     operations: List[WorkOrderOperationResponse] = Field(default_factory=list)

@@ -47,6 +47,7 @@ import { UnitBadge } from '../components/ui';
 import KioskKeypad from '../components/kiosk/KioskKeypad';
 import KioskWorkstationPicker, { KioskWorkstationOption } from '../components/kiosk/KioskWorkstationPicker';
 import KioskCrewJobCard from '../components/kiosk/KioskCrewJobCard';
+import KioskBatchStatus from '../components/kiosk/KioskBatchStatus';
 import KioskHeldCard from '../components/kiosk/KioskHeldCard';
 import KioskResumeConfirmModal from '../components/kiosk/KioskResumeConfirmModal';
 import KioskBlockerStillOpenScreen from '../components/kiosk/KioskBlockerStillOpenScreen';
@@ -2204,6 +2205,7 @@ export default function CrewStationKiosk() {
                   {/* The unit this job builds — above the part line and the notes
                       block, because it is the first thing the welder checks. */}
                   <UnitBadge unitNumber={viewItem.unit_number} size="md" className="mt-1" />
+                  <KioskBatchStatus batch={viewItem.batch} />
                   <p className="mt-1 truncate text-lg text-fd-body">
                     <span className="font-mono font-semibold text-fd-ink">{viewItem.part_number || '—'}</span>
                     {viewItem.part_name ? <span className="text-fd-mute"> · {viewItem.part_name}</span> : null}

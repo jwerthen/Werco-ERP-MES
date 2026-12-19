@@ -228,6 +228,7 @@ from app.services.wallboard_service import (
     operation_counts_by_work_center,
     operator_display_name,
 )
+from app.services.work_order_batch_status import batch_status_for_work_order, batch_status_for_work_orders
 from app.services.work_order_blocker_service import blocker_default_title
 from app.services.work_order_state_service import (
     FINISHED_OPERATION_STATUSES,
@@ -958,6 +959,7 @@ def _kiosk_job_row(
     ties: Optional[Sequence[MaterialTieView]],
     acct: Optional[OperationAccounting] = None,
     changes: Optional[Sequence[FloorChangeFlag]] = None,
+    batch: Optional[dict] = None,
 ) -> dict:
     """ONE job card, as the kiosk knows it -- shared by the queue and the held list.
 
@@ -1061,6 +1063,9 @@ def _kiosk_job_row(
         # Costs no query: work_order is eager-loaded by the caller's load
         # options and all five are plain, non-deferred columns.
         **_job_guidance_fields(work_order, operation),
+        # Live sibling status from work_order_batch_members. Null when this job
+        # is not in a batch group. Pure read; never a start gate.
+        "batch": batch,
     }
 
 
@@ -1249,6 +1254,7 @@ def _held_job_row(
     include_hold_free_text: bool,
     acct: Optional[OperationAccounting] = None,
     changes: Optional[Sequence[FloorChangeFlag]] = None,
+    batch: Optional[dict] = None,
 ) -> dict:
     """A held operation, for the kiosk's ``held`` list. Job card + why/who/when.
 
@@ -1278,6 +1284,7 @@ def _held_job_row(
         ties=ties,
         acct=acct,
         changes=changes,
+        batch=batch,
     )
     row["startable"] = False
     row["hold"] = _hold_context_payload(hold, include_free_text=include_hold_free_text, operation=operation)
@@ -1499,6 +1506,11 @@ def get_my_active_job(
     change_flags = unverified_changes_for_operations(
         db, company_id=company_id, operations=[entry.operation for entry in active_entries]
     )
+    batch_status = batch_status_for_work_orders(
+        db,
+        company_id,
+        [entry.work_order_id for entry in active_entries if entry.work_order_id is not None],
+    )
 
     jobs = []
     for entry in active_entries:
@@ -1580,6 +1592,7 @@ def get_my_active_job(
                 # Costs no query: TimeEntry.operation and TimeEntry.work_order are
                 # both joinedload-ed above and every field is a plain column.
                 **_job_guidance_fields(work_order, operation),
+                "batch": batch_status.get(entry.work_order_id) if entry.work_order_id is not None else None,
                 # Labor AI 5.1: this job's work center runs one job at a time.
                 "single_job_work_center": clock_prompt_service.is_single_job_entry(entry, single_job_wcs),
             }
@@ -3318,6 +3331,11 @@ def get_work_center_queue(
     change_flags = unverified_changes_for_operations(
         db, company_id=company_id, operations=list(operations) + list(held_ops)
     )
+    batch_status = batch_status_for_work_orders(
+        db,
+        company_id,
+        [op.work_order_id for op in list(operations) + list(held_ops) if op.work_order_id is not None],
+    )
 
     def _step_counts_for(op: WorkOrderOperation) -> dict:
         return step_counts.get(op.id, {"steps_total": 0, "steps_recorded": 0})
@@ -3334,6 +3352,7 @@ def get_work_center_queue(
             ties=material_ties.get(op.id),
             acct=accounting.get(op.id),
             changes=change_flags.get(op.id),
+            batch=batch_status.get(op.work_order_id),
         )
         for op in operations
     ]
@@ -3354,6 +3373,7 @@ def get_work_center_queue(
             include_hold_free_text=include_hold_free_text,
             acct=accounting.get(op.id),
             changes=change_flags.get(op.id),
+            batch=batch_status.get(op.work_order_id),
         )
         for op in held_ops
     ]
@@ -5850,6 +5870,7 @@ def get_operation_details(
             "customer_name": wo.customer_name,
             "customer_po": wo.customer_po,
             "unit_number": wo.unit_number,
+            "batch": batch_status_for_work_order(db, company_id, wo.id),
             "notes": wo.notes,
             "special_instructions": wo.special_instructions,
             "part": {

@@ -286,6 +286,7 @@ from app.services.sheet_stock_matcher import STATUS_AMBIGUOUS, match_sheet_parts
 from app.services.storage_service import delete_ref
 from app.services.wallboard_service import operator_display_name
 from app.services.work_center_type_service import get_work_center_group
+from app.services.work_order_batch_status import batch_status_for_work_order
 from app.services.work_order_browse_service import browse_work_orders
 from app.services.work_order_cost_view import inject_cost_figures
 from app.services.work_order_due_date import assert_due_date_change_allowed
@@ -4940,6 +4941,7 @@ def get_work_order(
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
     work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, current_user)
+    work_order.batch = batch_status_for_work_order(db, company_id, work_order.id)
 
     return work_order
 
@@ -5014,6 +5016,7 @@ def get_work_order_by_number(
     _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
     work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, current_user)
+    work_order.batch = batch_status_for_work_order(db, company_id, work_order.id)
     return work_order
 
 
