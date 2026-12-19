@@ -2972,6 +2972,16 @@ def preview_work_order_operations(
     return result
 
 
+def _batch_member_unique_conflict(exc: IntegrityError) -> bool:
+    """True only for the unique member-row conflict that means a unit is already batched."""
+    text = " ".join(
+        str(part) for part in (exc, getattr(exc, "orig", None), getattr(exc, "statement", None)) if part is not None
+    ).lower()
+    if "uq_work_order_batch_members_work_order" in text:
+        return True
+    return "work_order_batch_members" in text and "work_order_id" in text and "unique" in text
+
+
 @router.get("/batch-release/eligible-units", response_model=BatchReleaseEligibleUnitsResponse)
 def list_batch_release_eligible_units(
     part_id: int = Query(..., gt=0),
@@ -3026,7 +3036,10 @@ def create_batch_release_route(
     One transaction writes the batch group and the grouped ``batch_pool`` children.
     Create-new mode also writes one sequenced unit job per supplied label. Attach
     mode locks the selected draft unit work orders and links them as members
-    without minting duplicate unit jobs. ``parent_work_order_id`` stays null.
+    without minting duplicate unit jobs. Unworked component steps that duplicate
+    a grouped child's work are removed from each attached unit. A unique conflict
+    on ``work_order_batch_members.work_order_id`` is **409**. Any other
+    ``IntegrityError`` is left to surface. ``parent_work_order_id`` stays null.
     Release stays the existing per-job release. ``batch_quantity`` is the request's
     own count. Optional ``group_work_centers`` is the same default the preview used.
     """
@@ -3034,11 +3047,13 @@ def create_batch_release_route(
     with atomic_transaction(db):
         try:
             return create_batch_release(db, company_id, body, user_id=current_user.id, audit=audit)
-        except IntegrityError:
-            raise HTTPException(
-                status_code=409,
-                detail="A selected unit work order is already in a batch.",
-            )
+        except IntegrityError as exc:
+            if _batch_member_unique_conflict(exc):
+                raise HTTPException(
+                    status_code=409,
+                    detail="A selected unit work order is already in a batch.",
+                )
+            raise
 
 
 @router.get(

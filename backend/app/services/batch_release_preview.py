@@ -19,8 +19,10 @@ resolve to different work centers are a 409, because two operations for one
 
 Unit jobs copy the housing's own released routing, one job per supplied unit label,
 quantity 1, sequenced. When ``unit_work_order_ids`` is set, those existing draft
-unit jobs are listed instead and no new unit work order is planned. Laser nests
-and ``parent_work_order_id`` are not read or written.
+unit jobs are listed instead and no new unit work order is planned. An attached
+draft that still carries auto-routed component steps for a grouped child is shown
+without those steps; create removes the unworked ones. Laser nests and
+``parent_work_order_id`` are not read or written.
 """
 
 from __future__ import annotations
@@ -43,8 +45,11 @@ from app.schemas.batch_release import (
     BatchReleasePreviewWorkOrder,
 )
 from app.services.batch_release_attach import (
+    assert_overlaps_removable,
     attaching_existing_units,
+    grouped_component_ids,
     load_attachable_units,
+    overlapping_unit_operations,
     preview_units_from_existing,
 )
 from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
@@ -292,7 +297,20 @@ def preview_batch_release(
 
     if attaching:
         attached = load_attachable_units(db, company_id, part.id, body.unit_work_order_ids or [], lock=False)
-        units = preview_units_from_existing(attached, part)
+        component_ids = grouped_component_ids(children)
+        stripped = 0
+        for work_order in attached:
+            overlaps = overlapping_unit_operations(work_order, component_ids)
+            assert_overlaps_removable(db, company_id, work_order, overlaps)
+            stripped += len(overlaps)
+        if stripped:
+            _warn(
+                warnings,
+                "attach_strips_overlapping_operations",
+                "Attached draft unit jobs still carry component steps the grouped children will perform. "
+                "Create removes those unworked steps from each unit route.",
+            )
+        units = preview_units_from_existing(attached, part, component_ids)
     else:
         housing_steps = _active_steps(routings.get(part.id))
         if not housing_steps:

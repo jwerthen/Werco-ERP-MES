@@ -6,6 +6,13 @@ row. ``batch_pool`` children, released jobs, and jobs of another part stay out.
 
 Create locks the selected rows in id order so two attaches cannot claim the same
 unit. Preview reads the same predicate and writes nothing.
+
+A draft created through ``POST /work-orders/`` with the default auto-routing
+already carries BOM-component operations, including the BRAKE / ROLL / WELD
+work the grouped children now own. Attach removes those unworked overlapping
+steps so the unit traveler is not a second copy of the batch children. A step
+that already has a production record refuses the attach instead of deleting
+that record.
 """
 
 from __future__ import annotations
@@ -16,7 +23,9 @@ from fastapi import HTTPException
 from sqlalchemy import exists
 from sqlalchemy.orm import Session, selectinload
 
+from app.db.tenant_filter import tenant_query
 from app.models.part import Part
+from app.models.process_sheet import WOOperationStep
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
 from app.models.work_order_batch import WorkOrderBatchMember
 from app.schemas.batch_release import (
@@ -26,6 +35,8 @@ from app.schemas.batch_release import (
     BatchReleasePreviewOperation,
     BatchReleasePreviewWorkOrder,
 )
+from app.services.operation_action_gates import operation_ids_with_recorded_work
+from app.services.work_order_part_change_service import rebuild_blockers
 
 _ELIGIBLE_LIMIT = 200
 
@@ -113,7 +124,79 @@ def load_attachable_units(
     return ordered
 
 
-def preview_units_from_existing(work_orders: Sequence[WorkOrder], part: Part) -> List[BatchReleasePreviewWorkOrder]:
+def grouped_component_ids(children: Sequence[BatchReleasePreviewWorkOrder]) -> set[int]:
+    """Component parts the grouped children will manufacture for this batch."""
+    ids: set[int] = set()
+    for child in children:
+        if child.part_id is not None:
+            ids.add(child.part_id)
+        for operation in child.operations:
+            if operation.component_part_id is not None:
+                ids.add(operation.component_part_id)
+    return ids
+
+
+def overlapping_unit_operations(work_order: WorkOrder, component_ids: set[int]) -> List[WorkOrderOperation]:
+    return [
+        operation
+        for operation in work_order.operations
+        if operation.component_part_id is not None and operation.component_part_id in component_ids
+    ]
+
+
+def assert_overlaps_removable(
+    db: Session,
+    company_id: int,
+    work_order: WorkOrder,
+    overlaps: Sequence[WorkOrderOperation],
+) -> None:
+    if not overlaps:
+        return
+    recorded = operation_ids_with_recorded_work(db, overlaps, company_id)
+    blockers = rebuild_blockers(db, company_id, [operation.id for operation in overlaps])
+    if recorded or blockers:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{work_order.work_order_number} already has recorded work on a step the batch children "
+                "will perform, so it cannot be attached without deleting that record."
+            ),
+        )
+
+
+def strip_overlapping_unit_operations(
+    db: Session,
+    company_id: int,
+    work_order: WorkOrder,
+    component_ids: set[int],
+) -> List[int]:
+    """Drop unworked unit steps the grouped children now own. Returns the removed ids."""
+    overlaps = overlapping_unit_operations(work_order, component_ids)
+    assert_overlaps_removable(db, company_id, work_order, overlaps)
+    if not overlaps:
+        return []
+    overlap_ids = [operation.id for operation in overlaps]
+    if work_order.current_operation_id in overlap_ids:
+        work_order.current_operation_id = None
+        db.flush()
+    for step in tenant_query(db, WOOperationStep, company_id).filter(
+        WOOperationStep.work_order_operation_id.in_(overlap_ids)
+    ):
+        db.delete(step)
+    db.flush()
+    for operation in overlaps:
+        db.delete(operation)
+    db.flush()
+    db.expire(work_order, ["operations"])
+    return overlap_ids
+
+
+def preview_units_from_existing(
+    work_orders: Sequence[WorkOrder],
+    part: Part,
+    component_ids: set[int],
+) -> List[BatchReleasePreviewWorkOrder]:
+    hidden = component_ids
     units: List[BatchReleasePreviewWorkOrder] = []
     for work_order in work_orders:
         operations = [
@@ -127,6 +210,7 @@ def preview_units_from_existing(work_orders: Sequence[WorkOrder], part: Part) ->
                 sequence=operation.sequence,
             )
             for operation in sorted(work_order.operations, key=lambda row: (row.sequence, row.id))
+            if operation.component_part_id is None or operation.component_part_id not in hidden
         ]
         units.append(
             BatchReleasePreviewWorkOrder(

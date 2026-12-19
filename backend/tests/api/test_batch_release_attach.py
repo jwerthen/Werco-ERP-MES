@@ -1,21 +1,29 @@
 """Batch release can attach existing draft unit work orders instead of minting them."""
 
+from datetime import datetime, timezone
+
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.endpoints.work_orders import _batch_member_unique_conflict
 from app.models.audit_log import AuditLog
+from app.models.bom import BOM, BOMItem
+from app.models.operational_event import OperationalEvent
 from app.models.part import Part
+from app.models.process_sheet import ProcessSheet, WOOperationStep
+from app.models.time_entry import TimeEntry
 from app.models.user import User, UserRole
-from app.models.work_order import WorkOrder, WorkOrderStatus, WorkOrderType
+from app.models.work_center import WorkCenter
+from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
 from app.models.work_order_batch import WorkOrderBatch, WorkOrderBatchMember
 from app.schemas.batch_release import BatchReleasePreviewRequest
 from app.services.batch_release_attach import load_attachable_units
 from app.services.batch_release_preview import preview_batch_release
 from tests.api.kiosk_test_helpers import user_headers
-from tests.api.test_batch_release_create import _headers, _housing, _user
+from tests.api.test_batch_release_create import _headers, _housing, _routing, _user
 from tests.lean_phase1_helpers import COMPANY_B, make_user
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
@@ -430,7 +438,11 @@ def test_create_maps_integrity_error_to_already_in_batch(
     unit = _draft_unit(client, user, housing, "1")
 
     def _boom(*_args, **_kwargs):
-        raise IntegrityError("INSERT", {}, Exception("unique"))
+        raise IntegrityError(
+            "INSERT",
+            {},
+            Exception("UNIQUE constraint failed: work_order_batch_members.work_order_id"),
+        )
 
     monkeypatch.setattr("app.api.endpoints.work_orders.create_batch_release", _boom)
     response = client.post(
@@ -440,3 +452,257 @@ def test_create_maps_integrity_error_to_already_in_batch(
     )
     assert response.status_code == 409, response.text
     assert "already in a batch" in response.json()["detail"]
+    assert _batch_member_unique_conflict(
+        IntegrityError(
+            "INSERT",
+            {},
+            Exception('duplicate key value violates unique constraint "uq_work_order_batch_members_work_order"'),
+        )
+    )
+
+
+def test_create_does_not_relabel_unrelated_integrity_errors(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    unit = _draft_unit(client, user, housing, "1")
+
+    def _boom(*_args, **_kwargs):
+        raise IntegrityError("INSERT", {}, Exception("FOREIGN KEY constraint failed"))
+
+    monkeypatch.setattr("app.api.endpoints.work_orders.create_batch_release", _boom)
+    with pytest.raises(IntegrityError):
+        client.post(
+            "/api/v1/work-orders/batch-release",
+            headers=_headers(user),
+            json=_attach_body(housing, [unit["id"]]),
+        )
+
+    with pytest.raises(IntegrityError):
+        client.post(
+            "/api/v1/work-orders/batch-release",
+            headers=_headers(user),
+            json={
+                "part_id": housing.id,
+                "batch_quantity": 1,
+                "unit_numbers": ["U-1"],
+                "customer_po": "A040499",
+                "customer_name": "Miratech",
+            },
+        )
+
+
+def _auto_routed_unit(client: TestClient, user: User, housing: Part, unit_number: str) -> dict:
+    response = client.post(
+        "/api/v1/work-orders/",
+        headers=_headers(user),
+        json={
+            "part_id": housing.id,
+            "quantity_ordered": 1,
+            "unit_number": unit_number,
+            "priority": 5,
+            "customer_po": "A040499",
+            "customer_name": "Miratech",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_attach_strips_unworked_auto_routed_component_steps(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, roll, _weld_set, weld_piece = _housing(db_session)
+    skip_line = (
+        db_session.query(BOMItem)
+        .join(BOM, BOM.id == BOMItem.bom_id)
+        .filter(BOM.part_id == housing.id, BOMItem.release_mode == "skip")
+        .one()
+    )
+    laser = db_session.query(Part).filter(Part.id == skip_line.component_part_id).one()
+    work_center = db_session.query(WorkCenter).filter(WorkCenter.company_id == 1).first()
+    assert work_center is not None
+    _routing(db_session, laser, work_center, ["Laser"])
+
+    unit = _auto_routed_unit(client, user, housing, "1")
+    stored_ops = (
+        db_session.query(WorkOrderOperation)
+        .filter(WorkOrderOperation.work_order_id == unit["id"])
+        .order_by(WorkOrderOperation.sequence.asc())
+        .all()
+    )
+    component_ids = {row.component_part_id for row in stored_ops if row.component_part_id}
+    assert {brake.id, roll.id, weld_piece.id, laser.id} <= component_ids
+    housing_names = [row.name for row in stored_ops if row.component_part_id is None]
+    assert housing_names == ["Skid Fit", "Fit Up", "Weld Out"]
+
+    brake_op = next(row for row in stored_ops if row.component_part_id == brake.id)
+    sheet = ProcessSheet(
+        sheet_number="PS-ATTACH-1",
+        title="Attach snapshot",
+        revision="A",
+        status="released",
+        is_active=True,
+        company_id=1,
+    )
+    db_session.add(sheet)
+    db_session.flush()
+    snapshot = WOOperationStep(
+        company_id=1,
+        work_order_operation_id=brake_op.id,
+        source_sheet_id=sheet.id,
+        source_sheet_revision=sheet.revision,
+        sequence=10,
+        label="Brake check",
+        step_type="checkbox",
+        is_required=True,
+    )
+    db_session.add(snapshot)
+    db_session.commit()
+    snapshot_id = snapshot.id
+
+    preview = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert preview.status_code == 200, preview.text
+    preview_unit = next(row for row in preview.json()["work_orders"] if row["role"] == "unit")
+    preview_component_ids = {row["component_part_id"] for row in preview_unit["operations"] if row["component_part_id"]}
+    preview_names = [row["name"] for row in preview_unit["operations"]]
+    assert brake.id not in preview_component_ids
+    assert roll.id not in preview_component_ids
+    assert weld_piece.id not in preview_component_ids
+    assert laser.id in preview_component_ids
+    assert preview_names[-3:] == ["Skid Fit", "Fit Up", "Weld Out"]
+    assert any(row["code"] == "attach_strips_overlapping_operations" for row in preview.json()["warnings"])
+
+    created = client.post(
+        "/api/v1/work-orders/batch-release",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    remaining = (
+        db_session.query(WorkOrderOperation)
+        .filter(WorkOrderOperation.work_order_id == unit["id"])
+        .order_by(WorkOrderOperation.sequence.asc())
+        .all()
+    )
+    remaining_components = {row.component_part_id for row in remaining if row.component_part_id}
+    assert brake.id not in remaining_components
+    assert roll.id not in remaining_components
+    assert weld_piece.id not in remaining_components
+    assert laser.id in remaining_components
+    assert [row.name for row in remaining if row.component_part_id is None] == ["Skid Fit", "Fit Up", "Weld Out"]
+    attached = db_session.query(WorkOrder).filter(WorkOrder.id == unit["id"]).one()
+    assert attached.current_operation_id is None
+    assert db_session.query(WOOperationStep).filter(WOOperationStep.id == snapshot_id).first() is None
+
+
+def test_attach_clears_current_operation_when_it_points_at_a_stripped_step(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, *_ = _housing(db_session)
+    unit = _auto_routed_unit(client, user, housing, "1")
+    brake_op = (
+        db_session.query(WorkOrderOperation)
+        .filter(
+            WorkOrderOperation.work_order_id == unit["id"],
+            WorkOrderOperation.component_part_id == brake.id,
+        )
+        .one()
+    )
+    stored = db_session.query(WorkOrder).filter(WorkOrder.id == unit["id"]).one()
+    stored.current_operation_id = brake_op.id
+    db_session.commit()
+
+    created = client.post(
+        "/api/v1/work-orders/batch-release",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    attached = db_session.query(WorkOrder).filter(WorkOrder.id == unit["id"]).one()
+    assert attached.current_operation_id is None
+
+
+def test_attach_refuses_when_an_overlapping_step_has_recorded_work(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, *_ = _housing(db_session)
+    unit = _auto_routed_unit(client, user, housing, "1")
+    brake_op = (
+        db_session.query(WorkOrderOperation)
+        .filter(
+            WorkOrderOperation.work_order_id == unit["id"],
+            WorkOrderOperation.component_part_id == brake.id,
+        )
+        .one()
+    )
+    db_session.add(
+        TimeEntry(
+            company_id=1,
+            user_id=user.id,
+            work_order_id=unit["id"],
+            operation_id=brake_op.id,
+            clock_in=datetime.now(timezone.utc),
+        )
+    )
+    db_session.commit()
+
+    preview = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert preview.status_code == 409, preview.text
+    assert "recorded work" in preview.json()["detail"]
+    created = client.post(
+        "/api/v1/work-orders/batch-release",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert created.status_code == 409, created.text
+    db_session.expire_all()
+    still = (
+        db_session.query(WorkOrderOperation)
+        .filter(
+            WorkOrderOperation.work_order_id == unit["id"],
+            WorkOrderOperation.component_part_id == brake.id,
+        )
+        .one()
+    )
+    assert still.id == brake_op.id
+
+
+def test_attach_refuses_when_an_overlapping_step_has_a_shop_floor_event(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, *_ = _housing(db_session)
+    unit = _auto_routed_unit(client, user, housing, "1")
+    brake_op = (
+        db_session.query(WorkOrderOperation)
+        .filter(
+            WorkOrderOperation.work_order_id == unit["id"],
+            WorkOrderOperation.component_part_id == brake.id,
+        )
+        .one()
+    )
+    db_session.add(
+        OperationalEvent(
+            company_id=1,
+            event_type="operation_ready",
+            source_module="shop_floor",
+            work_order_id=unit["id"],
+            operation_id=brake_op.id,
+        )
+    )
+    db_session.commit()
+
+    preview = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert preview.status_code == 409, preview.text
+    assert "recorded work" in preview.json()["detail"]

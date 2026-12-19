@@ -102,6 +102,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [eligibleError, setEligibleError] = useState<string | null>(null);
   const [unitFilter, setUnitFilter] = useState('');
   const [selectedUnitIds, setSelectedUnitIds] = useState<number[]>([]);
+  const [eligibleReload, setEligibleReload] = useState(0);
   const previewRequestId = useRef(0);
   const createRequestId = useRef(0);
   const creatingRef = useRef(false);
@@ -144,7 +145,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     return () => {
       cancelled = true;
     };
-  }, [partId, unitMode, unitFilter]);
+  }, [partId, unitMode, unitFilter, eligibleReload]);
 
   useEffect(() => {
     let cancelled = false;
@@ -300,6 +301,10 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       if (id !== createRequestId.current) return;
       createOutcomeRef.current = true;
       setCreated(result);
+      if (unitMode === 'attach') {
+        setSelectedUnitIds([]);
+        setEligibleReload((count) => count + 1);
+      }
     } catch (err: unknown) {
       if (id !== createRequestId.current) return;
       createOutcomeRef.current = true;

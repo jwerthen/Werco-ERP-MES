@@ -607,4 +607,50 @@ describe('batch release attach existing draft units', () => {
       )
     ).toBeInTheDocument();
   });
+
+  it('clears the attached selection and reloads eligible units after create', async () => {
+    mockedApi.listBatchReleaseEligibleUnits
+      .mockResolvedValueOnce({ work_orders: eligible })
+      .mockResolvedValue({ work_orders: [] });
+    mockedApi.createBatchRelease.mockResolvedValue({
+      ...resultFor(2),
+      batch_id: 9,
+      work_orders: [
+        {
+          ...resultFor(2).work_orders[0],
+          id: 100,
+          work_order_number: 'WO-BATCH-1',
+          status: 'draft',
+          work_order_type: 'batch_pool',
+          part_number: 'BRK',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByLabelText('Attach existing draft unit work orders'));
+    expect(await screen.findByText('WO-20261208-001')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-001'));
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-002'));
+    expect(screen.getByText('2 selected. Batch size is 2.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('1 grouped child and 2 unit jobs for HSG.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create batch release' }));
+    await waitFor(() => expect(mockedApi.createBatchRelease).toHaveBeenCalled());
+    expect(await screen.findByText('0 selected. Batch size is 0.')).toBeInTheDocument();
+    await waitFor(() => expect(mockedApi.listBatchReleaseEligibleUnits.mock.calls.length).toBeGreaterThan(1));
+    expect(screen.queryByLabelText('Select WO-20261208-001')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Select WO-20261208-002')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Create new unit work orders'));
+    fireEvent.click(screen.getByLabelText('Attach existing draft unit work orders'));
+    expect(await screen.findByText('0 selected. Batch size is 0.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('Select from 1 through 20 draft unit work orders.')).toBeInTheDocument();
+    expect(mockedApi.previewBatchRelease).toHaveBeenCalledTimes(1);
+  });
 });

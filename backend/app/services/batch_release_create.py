@@ -6,7 +6,10 @@ is the request's own N. ``parent_work_order_id`` is left null on every row.
 
 When ``unit_work_order_ids`` is set, the N unit jobs already exist. Create inserts
 only the grouped children and the batch, locks those unit rows, and links them as
-members. It does not mint duplicate unit work orders.
+members. It does not mint duplicate unit work orders. Unworked component steps
+that duplicate a grouped child's work are removed from each attached unit so the
+unit traveler stays the housing route. A step that already has a production
+record refuses the attach.
 
 A set group uses that set part. A flat group uses the first live housing BOM
 member of that release group so the ``part_id`` CHECK holds, even when that
@@ -46,7 +49,12 @@ from app.schemas.batch_release import (
 )
 from app.services import process_sheet_service
 from app.services.audit_service import AuditService
-from app.services.batch_release_attach import attaching_existing_units, load_attachable_units
+from app.services.batch_release_attach import (
+    attaching_existing_units,
+    grouped_component_ids,
+    load_attachable_units,
+    strip_overlapping_unit_operations,
+)
 from app.services.batch_release_preview import preview_batch_release
 from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.work_center_type_service import get_work_center_group
@@ -116,12 +124,14 @@ def create_batch_release(
 
     if attaching:
         planned_by_id = {unit.work_order_id: unit for unit in units}
+        component_ids = grouped_component_ids(children)
         for work_order in attached_units:
             planned_unit = planned_by_id.get(work_order.id)
             if planned_unit is None:
                 raise HTTPException(
                     status_code=409, detail="The preview no longer lists every selected unit work order."
                 )
+            strip_overlapping_unit_operations(db, company_id, work_order, component_ids)
             _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_UNIT, None)
             created_pairs.append((work_order, _created_row(work_order, planned_unit, housing)))
     else:
