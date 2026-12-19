@@ -471,10 +471,20 @@ def test_foreign_group_default_is_refused(client: TestClient, db_session: Sessio
 def test_group_work_center_keys_are_normalized(client: TestClient, db_session: Session):
     user = _user(db_session)
     housing, *_ = _housing(db_session)
+    omitted = BatchReleasePreviewRequest(
+        part_id=housing.id, batch_quantity=1, unit_numbers=["U-1"], group_work_centers=None
+    )
+    assert omitted.group_work_centers is None
     response = _preview(client, user, housing, 1, group_work_centers={" ": 1})
     assert response.status_code == 422
     bad_id = _preview(client, user, housing, 1, group_work_centers={"BRAKE": 0})
     assert bad_id.status_code == 422
+    unnamed = _preview(client, user, housing, 1, group_work_centers={"---": 1})
+    assert unnamed.status_code == 422
+    too_long = _preview(client, user, housing, 1, group_work_centers={"A" * 51: 1})
+    assert too_long.status_code == 422
+    with pytest.raises(ValueError, match="work center id"):
+        BatchReleasePreviewRequest._group_work_centers_are_ids({"BRAKE": True})
 
 
 def test_foreign_line_work_center_is_refused_when_there_is_no_routing(client: TestClient, db_session: Session):

@@ -680,6 +680,33 @@ def test_flat_group_lookup_without_a_release_group_refuses_the_child(db_session:
     assert "no set part" in raised.value.detail
 
 
+def test_create_still_refuses_a_preview_operation_with_no_work_center():
+    child = BatchReleasePreviewWorkOrder(
+        role="batch_child",
+        release_group="BRAKE",
+        part_id=None,
+        part_number=None,
+        quantity_ordered=2,
+        sequential_operations=False,
+        unit_number=None,
+        operations=[
+            BatchReleasePreviewOperation(
+                name="BRK - Bracket",
+                part_number="BRK",
+                component_part_id=1,
+                component_quantity=2,
+                work_center_id=None,
+                work_center_name=None,
+                sequence=10,
+            )
+        ],
+    )
+    with pytest.raises(HTTPException) as raised:
+        batch_release_create._assert_child_operations_ready(child)
+    assert raised.value.status_code == 409
+    assert "no work center" in raised.value.detail
+
+
 def test_create_synthesizes_an_unrouted_child_from_the_line_then_the_group_default(
     client: TestClient, db_session: Session
 ):
