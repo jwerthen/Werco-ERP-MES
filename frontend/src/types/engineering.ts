@@ -72,6 +72,8 @@ export interface BOMItem {
   release_mode?: 'batch' | 'skip' | null;
   /** Planner-typed key such as BRAKE, ROLL, or WELD-SUB. Only set when `release_mode` is `batch`. */
   release_group?: string | null;
+  /** Optional machine. Batch release uses it when the component has no released routing. */
+  work_center_id?: number | null;
   reference_designator?: string;
   notes?: string;
   torque_spec?: string;

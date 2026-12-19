@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { FormField } from '../ui';
+import { BOM, WorkCenter } from '../../types/engineering';
 
 export interface BatchReleasePreviewOperation {
   name: string;
@@ -79,6 +80,9 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
+  const [releaseGroups, setReleaseGroups] = useState<string[]>([]);
+  const [groupDefaults, setGroupDefaults] = useState<Record<string, string>>({});
   const previewRequestId = useRef(0);
   const createRequestId = useRef(0);
   const creatingRef = useRef(false);
@@ -96,6 +100,39 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     }
   }, [partId, customerName, customerPo, dueDate]);
 
+  useEffect(() => {
+    setGroupDefaults({});
+  }, [partId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.getWorkCenters?.()
+      .then((rows: WorkCenter[]) => {
+        if (!cancelled) setWorkCenters(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkCenters([]);
+      });
+    api.getBOMByPart?.(partId)
+      .then((bom: BOM) => {
+        if (cancelled) return;
+        const groups = Array.from(
+          new Set(
+            (bom.items || [])
+              .filter((item) => item.release_mode === 'batch' && item.release_group)
+              .map((item) => item.release_group as string)
+          )
+        );
+        setReleaseGroups(groups);
+      })
+      .catch(() => {
+        if (!cancelled) setReleaseGroups([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [partId]);
+
   const quantity = Number(batchQuantity);
   const unitNumbers = useMemo(() => labelsFromText(unitText), [unitText]);
   const children = preview?.work_orders.filter((row) => row.role === 'batch_child') ?? [];
@@ -109,6 +146,11 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   }
 
   function requestBody() {
+    const groupWorkCenters: Record<string, number> = {};
+    for (const [group, raw] of Object.entries(groupDefaults)) {
+      const id = Number(raw);
+      if (raw && Number.isInteger(id) && id > 0) groupWorkCenters[group] = id;
+    }
     return {
       part_id: partId,
       batch_quantity: quantity,
@@ -116,6 +158,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       customer_name: customerName || null,
       customer_po: customerPo || null,
       due_date: dueDate || null,
+      ...(Object.keys(groupWorkCenters).length > 0 ? { group_work_centers: groupWorkCenters } : {}),
     };
   }
 
@@ -270,6 +313,38 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
           )}
         </FormField>
       </div>
+
+      {releaseGroups.length > 0 && (
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+          {releaseGroups.map((group) => (
+            <FormField
+              key={group}
+              label={`${group} default work center`}
+              help="Used when a part in this group has no released routing and its BOM line has no work center."
+            >
+              {(field) => (
+                <select
+                  {...field}
+                  className="input"
+                  value={groupDefaults[group] || ''}
+                  disabled={creating}
+                  onChange={(event) => {
+                    setGroupDefaults((prev) => ({ ...prev, [group]: event.target.value }));
+                    clearPreview();
+                  }}
+                >
+                  <option value="">Not set</option>
+                  {workCenters.map((center) => (
+                    <option key={center.id} value={center.id}>
+                      {center.code} · {center.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          ))}
+        </div>
+      )}
 
       <div className="mt-4 flex flex-wrap gap-3">
         <button type="button" className="btn-secondary" onClick={fillLabels} disabled={creating}>

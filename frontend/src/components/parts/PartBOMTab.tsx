@@ -5,7 +5,7 @@ import { Part, PartType } from '../../types';
 import { isMaterialSupplyPartType } from '../../utils/catalogGroups';
 import { releasePayload, stampNewLineRelease, suggestedReleaseMode } from '../../utils/bomRelease';
 import {
-  BOM, BOMItem, BOM_SOURCING_LABELS, LineType, lineTypeColors, lineTypeLabels,
+  BOM, BOMItem, BOM_SOURCING_LABELS, LineType, WorkCenter, lineTypeColors, lineTypeLabels,
 } from '../../types/engineering';
 import { useToast } from '../ui/Toast';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -14,6 +14,7 @@ import { FormField } from '../ui/FormField';
 import { Modal } from '../ui/Modal';
 import { BOMItemEditor } from './BOMItemEditor';
 import { BOMReleaseFields } from './BOMReleaseFields';
+import { BOMWorkCenterField, workCenterLabel } from './BOMWorkCenterField';
 import { BOMImportWizard } from './BOMImportWizard';
 import { BOMAttachFilesModal } from './BOMAttachFilesModal';
 import { DeadComponentBanner, DeadComponentChip } from './DeadComponentChip';
@@ -93,6 +94,7 @@ export function PartBOMTab({
   const [batchRows, setBatchRows] = useState<BatchPartRow[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [allParts, setAllParts] = useState<Part[]>([]);
+  const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
   const [partSearch, setPartSearch] = useState('');
   const [newItem, setNewItem] = useState({
     component_part_id: 0,
@@ -102,6 +104,7 @@ export function PartBOMTab({
     line_type: 'component' as LineType,
     release_mode: '' as '' | 'batch' | 'skip',
     release_group: '',
+    work_center_id: '' as number | '',
     find_number: '',
     scrap_factor: 0,
     is_optional: false,
@@ -133,8 +136,17 @@ export function PartBOMTab({
   // True once the planner changes Release on the add form, so the suggestion does not overwrite it.
   const releaseTouched = useRef(false);
 
-  // 9 columns at most (multi-level view, including Release and Group), plus the change-log column.
-  const placeholderColSpan = onRecordChange ? 10 : 9;
+  // 10 columns at most (multi-level view, including Release, Group, and Work center), plus the change-log column.
+  const placeholderColSpan = onRecordChange ? 11 : 10;
+
+  useEffect(() => {
+    api.getWorkCenters?.()
+      .then((data: WorkCenter[] | { items?: WorkCenter[] }) => {
+        const rows = Array.isArray(data) ? data : data?.items || [];
+        setWorkCenters(rows);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (viewMode !== 'exploded' || !bom) return;
@@ -249,7 +261,11 @@ export function PartBOMTab({
       return;
     }
     try {
-      await api.addBOMItem(bom.id, { ...newItem, ...release });
+      await api.addBOMItem(bom.id, {
+        ...newItem,
+        ...release,
+        work_center_id: newItem.work_center_id === '' ? null : newItem.work_center_id,
+      });
       await onBOMChanged();
       showToast('success', 'Item added');
       setShowAddItem(false);
@@ -264,6 +280,7 @@ export function PartBOMTab({
         line_type: 'component',
         release_mode: '',
         release_group: '',
+        work_center_id: '',
         notes: '',
         torque_spec: '',
         installation_notes: '',
@@ -559,6 +576,7 @@ export function PartBOMTab({
                 <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Category</th>
                 <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Release</th>
                 <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Group</th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Work center</th>
                 <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
                 {viewMode === 'exploded' && <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Ext Qty</th>}
                 <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">UOM</th>
@@ -580,6 +598,7 @@ export function PartBOMTab({
                       onDelete={handleDeleteItem}
                       onEdit={setEditingItem}
                       onNavigate={(partId) => navigate(`/parts/${partId}?tab=bom`)}
+                      workCenters={workCenters}
                     />
                   ))
                 ) : (
@@ -600,6 +619,7 @@ export function PartBOMTab({
                       onToggle={toggleExpanded}
                       ownBomId={bom.id}
                       onRecordChange={onRecordChange}
+                      workCenters={workCenters}
                     />
                   ))
                 ) : (
@@ -746,6 +766,11 @@ export function PartBOMTab({
                     releaseTouched.current = true;
                     setNewItem(prev => ({ ...prev, release_group: group }));
                   }}
+                />
+                <BOMWorkCenterField
+                  value={newItem.work_center_id}
+                  workCenters={workCenters}
+                  onChange={work_center_id => setNewItem(prev => ({ ...prev, work_center_id }))}
                 />
               </div>
 
@@ -1147,23 +1172,25 @@ function RecordChangeCell({ item, onRecordChange }: { item: BOMItem; onRecordCha
   );
 }
 
-function ReleaseCells({ item }: { item: BOMItem }) {
+function ReleaseCells({ item, workCenters }: { item: BOMItem; workCenters: WorkCenter[] }) {
   const mode = item.release_mode === 'batch' ? 'Batch' : item.release_mode === 'skip' ? 'Skip' : '—';
   return (
     <>
       <td className="px-3 py-2 text-sm">{mode}</td>
       <td className="px-3 py-2 text-sm text-slate-300">{item.release_group || '—'}</td>
+      <td className="px-3 py-2 text-sm text-slate-300">{workCenterLabel(workCenters, item.work_center_id)}</td>
     </>
   );
 }
 
-function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordChange }: {
+function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordChange, workCenters }: {
   item: BOMItem;
   isDraft: boolean;
   onRecordChange?: (item: BOMItem) => void;
   onDelete: (id: number) => void;
   onEdit: (item: BOMItem) => void;
   onNavigate: (partId: number) => void;
+  workCenters: WorkCenter[];
 }) {
   return (
     <tr className={`hover:bg-slate-700/50 ${item.line_type === 'hardware' ? 'bg-amber-500/5' : ''}`}>
@@ -1193,7 +1220,7 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordC
         </span>
         <SourcingTags item={item} />
       </td>
-      <ReleaseCells item={item} />
+      <ReleaseCells item={item} workCenters={workCenters} />
       <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
       <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
       {isDraft && (
@@ -1209,7 +1236,7 @@ function SingleLevelRow({ item, isDraft, onDelete, onEdit, onNavigate, onRecordC
   );
 }
 
-function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordChange }: {
+function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordChange, workCenters }: {
   item: BOMItem;
   depth: number;
   expandedItems: Set<number>;
@@ -1217,6 +1244,7 @@ function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordC
   /** The BOM on screen: only its own lines get "Record change"; a sub-assembly's lines do not. */
   ownBomId: number;
   onRecordChange?: (item: BOMItem) => void;
+  workCenters: WorkCenter[];
 }) {
   const hasChildren = item.children && item.children.length > 0;
   const isExpanded = expandedItems.has(item.id);
@@ -1249,7 +1277,7 @@ function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordC
           </span>
           <SourcingTags item={item} />
         </td>
-        <ReleaseCells item={item} />
+        <ReleaseCells item={item} workCenters={workCenters} />
         <td className="px-3 py-2 text-right text-sm">{item.quantity}</td>
         <td className="px-3 py-2 text-right text-sm">{item.extended_quantity?.toFixed(3) || item.quantity}</td>
         <td className="px-3 py-2 text-center text-sm text-slate-400">{item.unit_of_measure}</td>
@@ -1271,6 +1299,7 @@ function ExplodedRow({ item, depth, expandedItems, onToggle, ownBomId, onRecordC
           onToggle={onToggle}
           ownBomId={ownBomId}
           onRecordChange={onRecordChange}
+          workCenters={workCenters}
         />
       ))}
     </>

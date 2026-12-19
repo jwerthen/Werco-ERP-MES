@@ -273,7 +273,10 @@ class BOMItem(Base, TenantMixin):
     release_mode = Column(String(20), nullable=True)
     release_group = Column(String(RELEASE_GROUP_MAX_LENGTH), nullable=True)
 
-    # For operations - which work center processes this
+    # Optional machine for this line. Batch release uses it when the component
+    # has no released routing: the child operation takes this work center, then
+    # the request's group default. Null is unset. The column already existed;
+    # Upgrade 1 exposes it on the BOM editor rather than adding a second name.
     work_center_id = Column(Integer, ForeignKey("work_centers.id"), nullable=True)
     operation_sequence = Column(Integer, default=10)  # 10, 20, 30...
 

@@ -130,13 +130,13 @@ describe('PartBOMTab — Record change', () => {
   it('spans the empty-state row over the extra column', () => {
     renderTab(makeBom('released', []), jest.fn());
     const cell = screen.getByText(/No items yet/).closest('td') as HTMLTableCellElement;
-    expect(cell.colSpan).toBe(10);
+    expect(cell.colSpan).toBe(11);
   });
 
   it('keeps the old span without the column', () => {
     renderTab(makeBom('released', []));
     const cell = screen.getByText(/No items yet/).closest('td') as HTMLTableCellElement;
-    expect(cell.colSpan).toBe(9);
+    expect(cell.colSpan).toBe(10);
   });
 
   it("offers it in the multi-level view only on this BOM's own lines", async () => {

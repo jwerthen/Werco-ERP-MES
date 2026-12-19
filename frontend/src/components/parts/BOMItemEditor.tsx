@@ -1,12 +1,13 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import api from '../../services/api';
 import useUnsavedChanges from '../../hooks/useUnsavedChanges';
 import { FormField, Modal } from '../ui';
 import { useToast } from '../ui/Toast';
-import { BOM_SOURCING_LABELS, BOMSourcing } from '../../types/engineering';
+import { BOM_SOURCING_LABELS, BOMSourcing, WorkCenter } from '../../types/engineering';
 import { releasePayload } from '../../utils/bomRelease';
 import { DeadComponentChip } from './DeadComponentChip';
 import { BOMReleaseFields } from './BOMReleaseFields';
+import { BOMWorkCenterField } from './BOMWorkCenterField';
 import { deadComponentReason } from '../../utils/deadComponent';
 
 export interface EditableBOMItem {
@@ -21,6 +22,7 @@ export interface EditableBOMItem {
   /** Absent or null is unset. The editor does not suggest a mode for a line that already exists. */
   release_mode?: 'batch' | 'skip' | null;
   release_group?: string | null;
+  work_center_id?: number | null;
   notes?: string;
   torque_spec?: string;
   installation_notes?: string;
@@ -42,8 +44,18 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
     sourcing: (item.sourcing || 'in_house') as BOMSourcing, splice_group: item.splice_group || '',
     release_mode: item.release_mode === 'batch' || item.release_mode === 'skip' ? item.release_mode : '',
     release_group: item.release_group || '',
+    work_center_id: (item.work_center_id || '') as number | '',
     torque_spec: item.torque_spec || '', installation_notes: item.installation_notes || '',
   });
+  const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
+  useEffect(() => {
+    api.getWorkCenters?.()
+      .then((data: WorkCenter[] | { items?: WorkCenter[] }) => {
+        const rows = Array.isArray(data) ? data : data?.items || [];
+        setWorkCenters(rows);
+      })
+      .catch(() => {});
+  }, []);
   const initialForm = useRef(JSON.stringify(form));
   const { confirmDiscard, markSaved } = useUnsavedChanges(JSON.stringify(form) !== initialForm.current);
   const requestClose = () => { if (!busy.current && confirmDiscard()) onClose(); };
@@ -70,8 +82,15 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
         setError('A batch line needs a release group, such as BRAKE, ROLL, or WELD-SUB.');
         return;
       }
+      const { work_center_id, ...editable } = form;
+      const storedWorkCenter = item.work_center_id || '';
       const saved = await api.updateBOMItem(item.id, {
-        ...form, quantity, scrap_factor: scrap, splice_group: spliceGroup ? spliceGroup : null,
+        ...editable, quantity, scrap_factor: scrap, splice_group: spliceGroup ? spliceGroup : null,
+        // Omit an unchanged center so an unrelated edit does not re-validate a
+        // stored id the update path would refuse.
+        ...(work_center_id === storedWorkCenter
+          ? {}
+          : { work_center_id: work_center_id === '' ? null : work_center_id }),
         ...release,
       });
       markSaved();
@@ -105,6 +124,11 @@ export function BOMItemEditor({ item, onClose, onSaved }: {
           group={form.release_group}
           onModeChange={mode => setForm({ ...form, release_mode: mode, release_group: mode === 'batch' ? form.release_group : '' })}
           onGroupChange={group => setForm({ ...form, release_group: group })}
+        />
+        <BOMWorkCenterField
+          value={form.work_center_id}
+          workCenters={workCenters}
+          onChange={work_center_id => setForm({ ...form, work_center_id })}
         />
       </div>
       <label className="flex gap-2"><input type="checkbox" checked={form.is_optional} onChange={e => setForm({ ...form, is_optional: e.target.checked })} />Optional component</label>

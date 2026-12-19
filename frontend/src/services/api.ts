@@ -1072,8 +1072,20 @@ class ApiService {
 
   // Work Centers
   async getWorkCenters(activeOnly = true): Promise<WorkCenter[]> {
-    const response = await this.api.get<WorkCenter[]>('/work-centers/', { params: { active_only: activeOnly } });
-    return response.data;
+    // The list route defaults to 100 rows, and that default page is cached.
+    // Ask for the route maximum so a picker does not stitch a cached first
+    // page to a later live page. The route orders by id, so a second page
+    // neither skips nor repeats a machine.
+    const pageSize = 5000;
+    const rows: WorkCenter[] = [];
+    for (let skip = 0; ; skip += pageSize) {
+      const response = await this.api.get<WorkCenter[]>('/work-centers/', {
+        params: { active_only: activeOnly, skip, limit: pageSize },
+      });
+      const page = Array.isArray(response.data) ? response.data : [];
+      rows.push(...page);
+      if (page.length < pageSize) return rows;
+    }
   }
 
   async getWorkCenterTypes(): Promise<{ types: string[] }> {
@@ -1881,6 +1893,7 @@ class ApiService {
     customer_po?: string | null;
     due_date?: string | null;
     customer_name?: string | null;
+    group_work_centers?: Record<string, number>;
   }) {
     const response = await this.api.post('/work-orders/batch-release/preview', data);
     return response.data;
@@ -1894,6 +1907,7 @@ class ApiService {
     customer_po?: string | null;
     due_date?: string | null;
     customer_name?: string | null;
+    group_work_centers?: Record<string, number>;
   }) {
     const response = await this.api.post('/work-orders/batch-release', data);
     return response.data;
