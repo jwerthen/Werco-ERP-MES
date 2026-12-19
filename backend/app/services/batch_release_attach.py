@@ -129,7 +129,9 @@ def grouped_component_ids(children: Sequence[BatchReleasePreviewWorkOrder]) -> s
 
     A set inside a multi-line group is exploded onto the child and is not named
     on ``part_id``. Callers union ``exploded_batch_set_ids`` so those set steps
-    are treated as overlap too.
+    are treated as overlap too. A Batch subassembly that stayed one operation is
+    already named on the child, so attach strips that subassembly and leaves
+    unrelated child-BOM leaf steps on the unit.
     """
     ids: set[int] = set()
     for child in children:

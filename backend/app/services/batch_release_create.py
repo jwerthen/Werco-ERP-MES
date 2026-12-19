@@ -13,7 +13,9 @@ record refuses the attach.
 
 A set group uses that set part. A flat group uses the first live housing BOM
 member of that release group so the ``part_id`` CHECK holds, even when that
-member is itself a set whose make lines became the operations. Deleted,
+member is itself an unrouted set whose make lines became the operations. A
+Batch line that already has a released routing or a line work center stays one
+operation for that subassembly. Deleted,
 inactive, and foreign first members are skipped, matching the preview.
 Receipt, backflush and MRP skip ``batch_pool`` either way.
 ``bom_id`` stays null on a child and is never pinned: a pin would stamp the set
