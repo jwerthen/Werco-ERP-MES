@@ -438,6 +438,7 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | **Due Dates page** (`/due-dates`) — Production nav entry + route, `work_orders:view` (the `/scheduling` tier) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Create | ✓ | ✓ | ✓ | | | | |
 | Preview a batch release (`POST /work-orders/batch-release/preview`; writes nothing) | ✓ | ✓ | ✓ | | | | |
+| Create a batch release (`POST /work-orders/batch-release`; draft work orders) | ✓ | ✓ | ✓ | | | | |
 | Edit | ✓ | ✓ | ✓ | | | | |
 | Delete | ✓ | ✓ | | | | | |
 | View deleted work orders (the restore view) | ✓ | ✓ | | | | | |

@@ -1,4 +1,4 @@
-"""Batch-release preview contracts. The preview writes nothing."""
+"""Batch-release preview and create contracts. The preview writes nothing."""
 
 from datetime import date
 from typing import List, Literal, Optional
@@ -7,9 +7,11 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.base import UTCModel
 
-# A preview lists one unit job per label. The cap stops an unbounded request; it is
-# not a batch size. 2, 4 and 20 are ordinary values under it.
-MAX_BATCH_QUANTITY = 500
+# Preview and create share this body. Create writes one draft per unit plus the
+# grouped children, and one audit row per work order. Those audit rows take the
+# global audit-chain lock, held until commit, so the cap matches template use
+# (20) rather than an unbounded request. 2, 4 and 20 are ordinary values.
+MAX_BATCH_QUANTITY = 20
 
 
 class BatchReleasePreviewRequest(BaseModel):
@@ -72,4 +74,27 @@ class BatchReleasePreviewResponse(UTCModel):
     due_date: Optional[date] = None
     customer_name: Optional[str] = None
     work_orders: List[BatchReleasePreviewWorkOrder]
+    warnings: List[BatchReleasePreviewWarning]
+
+
+class BatchReleaseCreateRequest(BatchReleasePreviewRequest):
+    """Same body as the preview. Create writes the drafts the preview listed."""
+
+
+class BatchReleaseCreatedWorkOrder(BatchReleasePreviewWorkOrder):
+    id: int
+    work_order_number: str
+    status: str
+    work_order_type: str
+
+
+class BatchReleaseCreateResponse(UTCModel):
+    batch_id: int
+    part_id: int
+    part_number: str
+    batch_quantity: int
+    customer_po: Optional[str] = None
+    due_date: Optional[date] = None
+    customer_name: Optional[str] = None
+    work_orders: List[BatchReleaseCreatedWorkOrder]
     warnings: List[BatchReleasePreviewWarning]

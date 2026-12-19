@@ -193,6 +193,7 @@ from app.services.laser_nest_service import _recompute_child_quantity_ordered, _
 from app.services.laser_nest_text import normalize_nest_descriptors
 from app.services.material_tie_part_gate import PART_NOT_TIEABLE_REASON, part_is_tieable_material
 from app.services.part_number_resolver import resolve_part_by_number
+from app.services.work_order_state_service import is_batch_pool_work_order
 
 # No module logger, deliberately. Every omission this service can produce has a channel
 # that reaches the planner (the two ``skipped_*`` lists) and the audit chain; anything
@@ -324,7 +325,18 @@ def capture_work_order_plan(db: Session, *, source: WorkOrder, company_id: int) 
     Laser nests ARE filtered (invariant 3): a soft-deleted nest is never captured, and
     an operation whose only nest is dead is captured flagged ``laser_nest_deleted`` so
     build can skip it with a reason.
+
+    A ``batch_pool`` child is refused. Duplicate would copy the type with no batch
+    membership, and a null ``bom_id`` would pin the set part's active BOM.
     """
+    if is_batch_pool_work_order(source):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A batch-pool work order cannot be duplicated or saved as a template. "
+                "Create another batch release instead."
+            ),
+        )
     nest_backing = _laser_nest_backing(db, source=source, company_id=company_id)
 
     source_operations = (

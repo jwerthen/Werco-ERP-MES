@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import BatchReleasePreview from './BatchReleasePreview';
 import api from '../../services/api';
 
@@ -7,6 +8,7 @@ jest.mock('../../services/api', () => ({
   __esModule: true,
   default: {
     previewBatchRelease: jest.fn(),
+    createBatchRelease: jest.fn(),
   },
 }));
 
@@ -63,7 +65,11 @@ describe.each([2, 4, 20])('batch release preview for N=%s', (n) => {
   });
 
   it('lists the grouped child and every unit job without overflowing the unit list', async () => {
-    render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
     fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: String(n) } });
     fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
     fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
@@ -102,11 +108,19 @@ describe('batch release preview follows the selected part', () => {
 
   it('clears the last result when the part changes', async () => {
     mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
-    const view = render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    const view = render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
     await previewPart(7);
     expect(await screen.findByText('1 grouped child and 2 unit jobs for HSG.')).toBeInTheDocument();
 
-    view.rerender(<BatchReleasePreview partId={8} customerName="" customerPo="" dueDate="" />);
+    view.rerender(
+      <MemoryRouter>
+        <BatchReleasePreview partId={8} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
     expect(screen.queryByText('1 grouped child and 2 unit jobs for HSG.')).not.toBeInTheDocument();
     expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
   });
@@ -119,14 +133,226 @@ describe('batch release preview follows the selected part', () => {
           resolvePreview = resolve;
         })
     );
-    const view = render(<BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />);
+    const view = render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
     await previewPart(7);
-    view.rerender(<BatchReleasePreview partId={8} customerName="" customerPo="" dueDate="" />);
+    view.rerender(
+      <MemoryRouter>
+        <BatchReleasePreview partId={8} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
 
     await act(async () => {
       resolvePreview(resultFor(2));
     });
     expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
     expect(screen.queryByText('HSG')).not.toBeInTheDocument();
+  });
+});
+
+describe('batch release create', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('creates the previewed drafts and lists the new work order numbers', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+    mockedApi.createBatchRelease.mockResolvedValue({
+      ...resultFor(2),
+      batch_id: 9,
+      work_orders: resultFor(2).work_orders.map((row, index) => ({
+        ...row,
+        id: 100 + index,
+        work_order_number: `WO-BATCH-${index + 1}`,
+        status: 'draft',
+        work_order_type: row.role === 'batch_child' ? 'batch_pool' : 'production',
+        part_number: row.part_number ?? 'BRK',
+      })),
+    });
+
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('BRAKE')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create batch release' }));
+    await waitFor(() => expect(mockedApi.createBatchRelease).toHaveBeenCalled());
+    expect(mockedApi.createBatchRelease).toHaveBeenCalledWith(
+      expect.objectContaining({ part_id: 7, batch_quantity: 2, unit_numbers: ['U-1', 'U-2'] })
+    );
+    expect(await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
+  });
+
+  it('refuses a batch size above 20 before preview or fill', async () => {
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '21' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    expect(screen.getByLabelText('Unit numbers')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Batch size must be a whole number from 1 through 20.');
+    expect(mockedApi.previewBatchRelease).not.toHaveBeenCalled();
+  });
+
+  it('clears the preview when the batch size changes before create', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('BRAKE')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create batch release' })).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '4' } });
+    expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create batch release' })).toBeDisabled();
+    expect(mockedApi.createBatchRelease).not.toHaveBeenCalled();
+  });
+
+  it('ignores a preview that returns after the inputs changed', async () => {
+    let resolvePreview: (value: ReturnType<typeof resultFor>) => void = () => undefined;
+    mockedApi.previewBatchRelease.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve;
+        })
+    );
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    await waitFor(() => expect(mockedApi.previewBatchRelease).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '4' } });
+    await act(async () => {
+      resolvePreview(resultFor(2));
+    });
+    expect(screen.queryByText('BRAKE')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create batch release' })).toBeDisabled();
+  });
+
+  it('still shows a committed create after the inputs change', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+    let resolveCreate: (value: unknown) => void = () => undefined;
+    mockedApi.createBatchRelease.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        })
+    );
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('BRAKE')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create batch release' }));
+    await waitFor(() => expect(mockedApi.createBatchRelease).toHaveBeenCalled());
+    expect(screen.getByLabelText('Batch size')).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '4' } });
+    await act(async () => {
+      resolveCreate({
+        ...resultFor(2),
+        batch_id: 9,
+        work_orders: resultFor(2).work_orders.map((row, index) => ({
+          ...row,
+          id: 100 + index,
+          work_order_number: `WO-BATCH-${index + 1}`,
+          status: 'draft',
+          work_order_type: row.role === 'batch_child' ? 'batch_pool' : 'production',
+          part_number: row.part_number ?? 'BRK',
+        })),
+      });
+    });
+    expect(
+      await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
+    expect(mockedApi.createBatchRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it('still shows a committed create after the parent fields change', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+    let resolveCreate: (value: unknown) => void = () => undefined;
+    mockedApi.createBatchRelease.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        })
+    );
+    const view = render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('BRAKE')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create batch release' }));
+    await waitFor(() => expect(mockedApi.createBatchRelease).toHaveBeenCalled());
+    view.rerender(
+      <MemoryRouter>
+        <BatchReleasePreview partId={8} customerName="Other" customerPo="PO-2" dueDate="2026-12-20" />
+      </MemoryRouter>
+    );
+    await act(async () => {
+      resolveCreate({
+        ...resultFor(2),
+        batch_id: 9,
+        work_orders: resultFor(2).work_orders.map((row, index) => ({
+          ...row,
+          id: 100 + index,
+          work_order_number: `WO-BATCH-${index + 1}`,
+          status: 'draft',
+          work_order_type: row.role === 'batch_child' ? 'batch_pool' : 'production',
+          part_number: row.part_number ?? 'BRK',
+        })),
+      });
+    });
+    expect(
+      await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
+
+    view.rerender(
+      <MemoryRouter>
+        <BatchReleasePreview partId={9} customerName="Later" customerPo="PO-3" dueDate="2026-12-21" />
+      </MemoryRouter>
+    );
+    expect(
+      screen.getByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+    ).toBeInTheDocument();
   });
 });

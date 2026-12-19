@@ -63,8 +63,14 @@ from app.models.time_entry import TimeEntry, TimeEntrySource
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
+from app.models.work_order_batch import WorkOrderBatchMember
 from app.models.work_order_template import WorkOrderTemplate
-from app.schemas.batch_release import BatchReleasePreviewRequest, BatchReleasePreviewResponse
+from app.schemas.batch_release import (
+    BatchReleaseCreateRequest,
+    BatchReleaseCreateResponse,
+    BatchReleasePreviewRequest,
+    BatchReleasePreviewResponse,
+)
 from app.schemas.dispatch import DispatchChangeKind
 from app.schemas.import_kit import WorkOrderImportResponse
 from app.schemas.time_entry import ProductionReductionRequest
@@ -117,6 +123,7 @@ from app.services import (
     work_order_release_service,
 )
 from app.services.audit_service import AuditService, AuditWriteError
+from app.services.batch_release_create import create_batch_release
 from app.services.batch_release_preview import preview_batch_release
 from app.services.comment_service import comment_counts_for_record
 from app.services.completion_cost_service import (
@@ -303,6 +310,7 @@ from app.services.work_order_state_service import (
     demote_ready_operations,
     finalize_operation_completion,
     find_parent_to_advance,
+    is_batch_pool_work_order,
     is_laser_dispatch_work_order,
     is_operation_finished,
     log_demotions_required,
@@ -1057,7 +1065,13 @@ def _reconcile_operation_component_quantities(
 
     The protected set is computed here, once per call: the in-memory checks plus ONE tenant-scoped
     labor query for the route's open steps (no N+1).
+
+    A ``batch_pool`` child is left whole. Its piece counts were planned as quantity-per-unit
+    times the batch size, which is not the set part's BOM times ``quantity_ordered``.
     """
+    if is_batch_pool_work_order(work_order):
+        return False
+
     quantity_by_part_id, part_id_by_number, part_by_id = _bom_required_quantities_by_component(
         db,
         work_order,
@@ -2970,6 +2984,26 @@ def preview_batch_release_route(
     """
     del current_user
     return preview_batch_release(db, company_id, body)
+
+
+@router.post("/batch-release", response_model=BatchReleaseCreateResponse, status_code=status.HTTP_201_CREATED)
+def create_batch_release_route(
+    body: BatchReleaseCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Create the draft work orders a batch release plans.
+
+    One transaction writes the batch group, the grouped ``batch_pool`` children, and
+    one sequenced unit job per supplied label. ``parent_work_order_id`` stays null.
+    Release stays the existing per-job release. ``batch_quantity`` is the request's
+    own count.
+    """
+    audit = AuditService(db, current_user, request)
+    with atomic_transaction(db):
+        return create_batch_release(db, company_id, body, user_id=current_user.id, audit=audit)
 
 
 @router.get(
@@ -5660,6 +5694,23 @@ def delete_work_order(
         change_log_refusal = work_order_reference_refusal(db, company_id, wo_id)
         if change_log_refusal is not None:
             raise HTTPException(status_code=409, detail=change_log_refusal)
+
+        # A batch-release member row names this work order with a plain FK and no
+        # ON DELETE. Without this refusal the physical delete is a ForeignKeyViolation
+        # 500 on Postgres. Soft delete stays available.
+        batch_member = (
+            db.query(WorkOrderBatchMember)
+            .filter(WorkOrderBatchMember.work_order_id == wo_id, WorkOrderBatchMember.company_id == company_id)
+            .first()
+        )
+        if batch_member is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This work order belongs to a batch release, so it cannot be permanently deleted. "
+                    "Soft delete instead — the batch group stays intact."
+                ),
+            )
 
         # A COMMENT THREAD is on this work order. Comments and watchers name it polymorphically
         # (no foreign key), so a physical delete would orphan them silently -- but every comment's

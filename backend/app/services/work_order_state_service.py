@@ -88,6 +88,21 @@ def is_laser_dispatch_work_order(work_order: Optional[WorkOrder]) -> bool:
     return wo_type_value == WorkOrderType.LASER_CUTTING.value
 
 
+def is_batch_pool_work_order(work_order: Optional[WorkOrder]) -> bool:
+    """True when ``work_order`` is a grouped child of a batch release.
+
+    A batch-pool job is not a finished good. Its ``part_id`` is the set part (or, for a
+    flat group, the first member part), and its ``quantity_ordered`` is the batch size.
+    Receipt, backflush and MRP skip this type so completing the child cannot mint that
+    part and planning cannot explode its BOM a second time beside the unit jobs.
+    """
+    if work_order is None:
+        return False
+    wo_type = work_order.work_order_type
+    wo_type_value = wo_type.value if hasattr(wo_type, "value") else wo_type
+    return wo_type_value == WorkOrderType.BATCH_POOL.value
+
+
 def work_order_runs_operations_in_parallel(work_order: Optional[WorkOrder]) -> bool:
     """Does this work order run its operations IN PARALLEL (True) or as a sequenced ROUTING (False)?
 

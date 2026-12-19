@@ -108,7 +108,7 @@ from app.services.audit_service import AuditService
 from app.services.material_tie_demand import live_demand_ties
 from app.services.operational_event_service import OperationalEventService
 from app.services.owned_property_service import COMPANY, COMPANY_OWNERSHIP_KEY, ownership_match_clauses
-from app.services.work_order_state_service import is_laser_dispatch_work_order
+from app.services.work_order_state_service import is_batch_pool_work_order, is_laser_dispatch_work_order
 
 logger = logging.getLogger(__name__)
 
@@ -410,6 +410,18 @@ def receive_finished_goods_for_work_order(
         # a warning.
         logger.debug(
             "FG receipt skipped for laser nest-dispatch WO %s (company %s): nest runs are not finished goods",
+            work_order.id,
+            company_id,
+        )
+        return None
+
+    if is_batch_pool_work_order(work_order):
+        # A batch-pool child is a shared forming / weld job, not a finished housing.
+        # Its ``part_id`` is the set part (or a flat group's member part). Receiving
+        # here would mint that part when the child finishes; the unit jobs book the
+        # housings. Expected behavior -> debug, not a warning.
+        logger.debug(
+            "FG receipt skipped for batch-pool WO %s (company %s): a batch child is not a finished good",
             work_order.id,
             company_id,
         )
@@ -3528,6 +3540,15 @@ def backflush_components_for_work_order(
         if a.work_order_operation_id is None and float(a.qty_planned or 0) > _EPSILON
     ]
     backflush_enabled = part is not None and bool(getattr(part, "backflush_components", False))
+    if backflush_enabled and is_batch_pool_work_order(work_order):
+        # Same skip as the FG receipt: exploding the set part's BOM against the batch
+        # size would consume components the unit jobs already plan. Ties stay untouched.
+        logger.debug(
+            "BOM backflush skipped for batch-pool WO %s (company %s): a batch child is not parent demand",
+            work_order.id,
+            company_id,
+        )
+        backflush_enabled = False
     if backflush_enabled and is_laser_dispatch_work_order(work_order):
         # Same predicate as the FG-receipt skip: a laser nest-dispatch WO is a dispatch
         # pool whose ``part_id`` is the PARENT part (on a parented child) and whose

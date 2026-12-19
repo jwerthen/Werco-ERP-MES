@@ -1065,6 +1065,11 @@ class WorkOrderCreate(WorkOrderBase):
                 "work_order_type 'laser_cutting' cannot be set on create: laser nest-dispatch work orders "
                 "are created only by the nest package import (POST /work-orders/laser-nest-packages/...)"
             )
+        if wo_type is WorkOrderType.BATCH_POOL:
+            raise ValueError(
+                "work_order_type 'batch_pool' cannot be set on create: batch-pool work orders "
+                "are created only by POST /work-orders/batch-release"
+            )
         return value
 
     @model_validator(mode="after")

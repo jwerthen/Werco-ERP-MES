@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { FormField } from '../ui';
 
@@ -34,12 +35,33 @@ export interface BatchReleasePreviewResult {
   warnings: { code: string; message: string }[];
 }
 
+export interface BatchReleaseCreatedWorkOrder extends BatchReleasePreviewWorkOrder {
+  id: number;
+  work_order_number: string;
+  status: string;
+  work_order_type: string;
+}
+
+export interface BatchReleaseCreateResult {
+  batch_id: number;
+  part_id: number;
+  part_number: string;
+  batch_quantity: number;
+  customer_po: string | null;
+  due_date: string | null;
+  customer_name: string | null;
+  work_orders: BatchReleaseCreatedWorkOrder[];
+  warnings: { code: string; message: string }[];
+}
+
 interface Props {
   partId: number;
   customerName: string;
   customerPo: string;
   dueDate: string;
 }
+
+const MAX_BATCH_QUANTITY = 20;
 
 function labelsFromText(text: string): string[] {
   return text
@@ -53,16 +75,26 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [unitText, setUnitText] = useState('');
   const [prefix, setPrefix] = useState('');
   const [preview, setPreview] = useState<BatchReleasePreviewResult | null>(null);
+  const [created, setCreated] = useState<BatchReleaseCreateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const requestId = useRef(0);
+  const [creating, setCreating] = useState(false);
+  const previewRequestId = useRef(0);
+  const createRequestId = useRef(0);
+  const creatingRef = useRef(false);
+  const createOutcomeRef = useRef(false);
+  const previewedKey = useRef<string | null>(null);
 
   useEffect(() => {
-    requestId.current += 1;
+    previewRequestId.current += 1;
+    previewedKey.current = null;
     setPreview(null);
-    setError(null);
     setLoading(false);
-  }, [partId]);
+    if (!creatingRef.current && !createOutcomeRef.current) {
+      setCreated(null);
+      setError(null);
+    }
+  }, [partId, customerName, customerPo, dueDate]);
 
   const quantity = Number(batchQuantity);
   const unitNumbers = useMemo(() => labelsFromText(unitText), [unitText]);
@@ -70,47 +102,112 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const units = preview?.work_orders.filter((row) => row.role === 'unit') ?? [];
 
   function fillLabels() {
-    if (!Number.isInteger(quantity) || quantity < 1) return;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_BATCH_QUANTITY) return;
     const stem = prefix.trim() || 'UNIT';
     setUnitText(Array.from({ length: quantity }, (_, index) => `${stem}-${index + 1}`).join('\n'));
+    clearPreview();
+  }
+
+  function requestBody() {
+    return {
+      part_id: partId,
+      batch_quantity: quantity,
+      unit_numbers: unitNumbers,
+      customer_name: customerName || null,
+      customer_po: customerPo || null,
+      due_date: dueDate || null,
+    };
+  }
+
+  function payloadKey() {
+    return JSON.stringify(requestBody());
+  }
+
+  function clearPreview() {
+    previewRequestId.current += 1;
+    previewedKey.current = null;
+    createOutcomeRef.current = false;
+    setPreview(null);
+    setCreated(null);
+    setError(null);
+    setLoading(false);
+  }
+
+  function validateInputs(): string | null {
+    if (!partId) return 'Choose a part before previewing a batch release.';
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_BATCH_QUANTITY) {
+      return `Batch size must be a whole number from 1 through ${MAX_BATCH_QUANTITY}.`;
+    }
+    if (unitNumbers.length !== quantity) return `Enter exactly ${quantity} unit numbers, one per line.`;
+    return null;
   }
 
   async function runPreview() {
+    createOutcomeRef.current = false;
     setError(null);
     setPreview(null);
-    if (!partId) {
-      setError('Choose a part before previewing a batch release.');
-      return;
-    }
-    if (!Number.isInteger(quantity) || quantity < 1) {
-      setError('Batch size must be a whole number of at least 1.');
-      return;
-    }
-    if (unitNumbers.length !== quantity) {
-      setError(`Enter exactly ${quantity} unit numbers, one per line.`);
+    setCreated(null);
+    const invalid = validateInputs();
+    if (invalid) {
+      setError(invalid);
       return;
     }
     const requestedPart = partId;
-    const id = requestId.current + 1;
-    requestId.current = id;
+    const id = previewRequestId.current + 1;
+    previewRequestId.current = id;
     setLoading(true);
     try {
       const result = await api.previewBatchRelease({
+        ...requestBody(),
         part_id: requestedPart,
-        batch_quantity: quantity,
-        unit_numbers: unitNumbers,
-        customer_name: customerName || null,
-        customer_po: customerPo || null,
-        due_date: dueDate || null,
       });
-      if (id !== requestId.current) return;
+      if (id !== previewRequestId.current) return;
       setPreview(result);
+      previewedKey.current = payloadKey();
     } catch (err: unknown) {
-      if (id !== requestId.current) return;
+      if (id !== previewRequestId.current) return;
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
       setError(typeof detail === 'string' ? detail : 'Could not preview the batch release.');
     } finally {
-      if (id === requestId.current) setLoading(false);
+      if (id === previewRequestId.current) setLoading(false);
+    }
+  }
+
+  async function runCreate() {
+    setError(null);
+    const invalid = validateInputs();
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+    if (!preview || previewedKey.current !== payloadKey()) {
+      setError('Preview the batch release before creating the draft work orders.');
+      return;
+    }
+    const requestedPart = partId;
+    const id = createRequestId.current + 1;
+    createRequestId.current = id;
+    creatingRef.current = true;
+    createOutcomeRef.current = false;
+    setCreating(true);
+    try {
+      const result = await api.createBatchRelease({
+        ...requestBody(),
+        part_id: requestedPart,
+      });
+      if (id !== createRequestId.current) return;
+      createOutcomeRef.current = true;
+      setCreated(result);
+    } catch (err: unknown) {
+      if (id !== createRequestId.current) return;
+      createOutcomeRef.current = true;
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      setError(typeof detail === 'string' ? detail : 'Could not create the batch release.');
+    } finally {
+      if (id === createRequestId.current) {
+        creatingRef.current = false;
+        setCreating(false);
+      }
     }
   }
 
@@ -120,8 +217,8 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
         Batch release preview
       </h2>
       <p className="text-sm text-slate-300 mb-4">
-        Shows the grouped child jobs and one serialized unit job per label. This does not create work orders.
-        Batch size is whatever you enter.
+        Shows the grouped child jobs and one serialized unit job per label. Preview writes nothing.
+        Create batch release lands those jobs as drafts. Batch size is a whole number from 1 through 20.
       </p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -131,9 +228,14 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
               {...field}
               type="number"
               min={1}
+              max={MAX_BATCH_QUANTITY}
               step={1}
               value={batchQuantity}
-              onChange={(event) => setBatchQuantity(event.target.value)}
+              disabled={creating}
+              onChange={(event) => {
+                setBatchQuantity(event.target.value);
+                clearPreview();
+              }}
               className="input"
             />
           )}
@@ -158,7 +260,11 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
             <textarea
               {...field}
               value={unitText}
-              onChange={(event) => setUnitText(event.target.value)}
+              disabled={creating}
+              onChange={(event) => {
+                setUnitText(event.target.value);
+                clearPreview();
+              }}
               className="input min-h-28"
             />
           )}
@@ -166,11 +272,19 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       </div>
 
       <div className="mt-4 flex flex-wrap gap-3">
-        <button type="button" className="btn-secondary" onClick={fillLabels}>
+        <button type="button" className="btn-secondary" onClick={fillLabels} disabled={creating}>
           Fill unit numbers
         </button>
-        <button type="button" className="btn-primary" onClick={() => void runPreview()} disabled={loading}>
+        <button type="button" className="btn-primary" onClick={() => void runPreview()} disabled={loading || creating}>
           {loading ? 'Previewing...' : 'Preview batch release'}
+        </button>
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => void runCreate()}
+          disabled={!preview || previewedKey.current !== payloadKey() || loading || creating || Boolean(created)}
+        >
+          {creating ? 'Creating...' : 'Create batch release'}
         </button>
       </div>
 
@@ -256,6 +370,28 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {created && (
+        <div className="mt-6 space-y-2" role="status">
+          <p className="text-sm text-emerald-200">
+            Created {created.work_orders.length} draft work orders for {created.part_number}. Release stays
+            the existing per-job release.
+          </p>
+          <ul className="text-sm text-slate-200 space-y-1">
+            {created.work_orders.map((row) => (
+              <li key={row.id}>
+                <Link to={`/work-orders/${row.id}`} className="text-sky-300 underline">
+                  {row.work_order_number}
+                </Link>
+                {' · '}
+                {row.role === 'batch_child' ? row.release_group : row.unit_number}
+                {' · '}
+                {row.part_number}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </section>
