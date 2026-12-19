@@ -33,6 +33,7 @@ from tests.api.test_batch_release_create import (
     _routing,
     _user,
 )
+from tests.api.test_batch_release_preview import _rev_j_weld_housing
 from tests.lean_phase1_helpers import COMPANY_B, make_user
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
@@ -750,6 +751,57 @@ def test_attach_strips_routed_steps_of_a_set_inside_a_multi_line_group(client: T
     assert preview.status_code == 200, preview.text
     child = next(row for row in preview.json()["work_orders"] if row["role"] == "batch_child")
     assert child["part_id"] is None
+    child_ids = {row["component_part_id"] for row in child["operations"]}
+    assert child_ids == {plate.id, weld_set.id}
+    preview_unit = next(row for row in preview.json()["work_orders"] if row["role"] == "unit")
+    preview_ids = {row["component_part_id"] for row in preview_unit["operations"] if row["component_part_id"]}
+    assert weld_set.id not in preview_ids
+    assert plate.id not in preview_ids
+    assert weld_piece.id in preview_ids
+
+    created = client.post(
+        "/api/v1/work-orders/batch-release",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    remaining_ids = {
+        row.component_part_id
+        for row in db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == unit["id"])
+        if row.component_part_id
+    }
+    assert weld_set.id not in remaining_ids
+    assert plate.id not in remaining_ids
+    assert weld_piece.id in remaining_ids
+
+
+def test_attach_strips_exploded_unrouted_set_and_its_make_leaves(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="Plate")
+    weld_set = _part(db_session, part_type="assembly", name="Weld set")
+    weld_piece = _part(db_session, name="Weldment")
+    _routing(db_session, housing, center, ["Fit Up"])
+    _routing(db_session, plate, center, ["Brake"])
+    _routing(db_session, weld_piece, center, ["Weld"])
+    housing_bom = _bom(db_session, housing)
+    _line(db_session, housing_bom, plate, item_number=10, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, housing_bom, weld_set, item_number=20, release_mode="batch", release_group="WELD-SUB")
+    set_bom = _bom(db_session, weld_set)
+    _line(db_session, set_bom, weld_piece, item_number=10, quantity=1, item_type="make")
+
+    unit = _auto_routed_unit(client, user, housing, "1")
+    preview = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json=_attach_body(housing, [unit["id"]]),
+    )
+    assert preview.status_code == 200, preview.text
+    child = next(row for row in preview.json()["work_orders"] if row["role"] == "batch_child")
+    child_ids = {row["component_part_id"] for row in child["operations"]}
+    assert child_ids == {plate.id, weld_piece.id}
     preview_unit = next(row for row in preview.json()["work_orders"] if row["role"] == "unit")
     preview_ids = {row["component_part_id"] for row in preview_unit["operations"] if row["component_part_id"]}
     assert weld_set.id not in preview_ids
@@ -799,8 +851,26 @@ def test_exploded_batch_set_ids_skips_sets_the_child_does_not_explode(db_session
     db_session.commit()
     db_session.refresh(foreign)
     housing_bom = _bom(db_session, housing)
+    routed_set = _part(db_session, part_type="assembly", name="Routed set")
+    routed_piece = _part(db_session, name="Routed piece")
+    lined_set = _part(db_session, part_type="assembly", name="Lined set")
+    lined_piece = _part(db_session, name="Lined piece")
+    center = _center(db_session)
+    _routing(db_session, routed_set, center, ["Weld set"])
     _line(db_session, housing_bom, live_set, item_number=10, release_mode="batch", release_group="WELD-SUB")
     _line(db_session, housing_bom, flat, item_number=20, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, housing_bom, routed_set, item_number=80, release_mode="batch", release_group="WELD-SUB")
+    _line(
+        db_session,
+        housing_bom,
+        lined_set,
+        item_number=90,
+        release_mode="batch",
+        release_group="WELD-SUB",
+        work_center_id=center.id,
+    )
+    _line(db_session, _bom(db_session, routed_set), routed_piece, item_number=10, item_type="make")
+    _line(db_session, _bom(db_session, lined_set), lined_piece, item_number=10, item_type="make")
     _line(db_session, housing_bom, empty_set, item_number=30, release_mode="batch", release_group="EMPTY")
     _line(db_session, housing_bom, dead_set, item_number=40, release_mode="batch", release_group="DEAD")
     _line(db_session, housing_bom, dead_make_set, item_number=50, release_mode="batch", release_group="DEAD-MAKE")
@@ -816,3 +886,52 @@ def test_exploded_batch_set_ids_skips_sets_the_child_does_not_explode(db_session
     db_session.commit()
 
     assert exploded_batch_set_ids(db_session, 1, housing.id) == {live_set.id}
+
+
+def test_rev_j_attach_links_draft_units_and_strips_subassemblies_not_leaves(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, _center_row, subs, flats, leaves = _rev_j_weld_housing(db_session, route_components=True)
+    units = [_auto_routed_unit(client, user, housing, str(index)) for index in range(1, 7)]
+    unit_ids = [row["id"] for row in units]
+    stored_ids = {
+        row.component_part_id
+        for row in db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == unit_ids[0])
+        if row.component_part_id
+    }
+    assert {sub.id for sub in subs} <= stored_ids
+    assert {flat.id for flat in flats} <= stored_ids
+    assert {leaf.id for leaf in leaves} <= stored_ids
+
+    preview = client.post(
+        "/api/v1/work-orders/batch-release/preview",
+        headers=_headers(user),
+        json=_attach_body(housing, unit_ids),
+    )
+    assert preview.status_code == 200, preview.text
+    child = next(row for row in preview.json()["work_orders"] if row["release_group"] == "WELD-SUB")
+    assert [row["part_number"] for row in child["operations"]] == [sub.part_number for sub in subs] + [
+        flat.part_number for flat in flats
+    ]
+    preview_unit = next(row for row in preview.json()["work_orders"] if row["work_order_id"] == unit_ids[0])
+    preview_ids = {row["component_part_id"] for row in preview_unit["operations"] if row["component_part_id"]}
+    assert not ({sub.id for sub in subs} & preview_ids)
+    assert not ({flat.id for flat in flats} & preview_ids)
+    assert {leaf.id for leaf in leaves} <= preview_ids
+
+    created = client.post(
+        "/api/v1/work-orders/batch-release",
+        headers=_headers(user),
+        json=_attach_body(housing, unit_ids),
+    )
+    assert created.status_code == 201, created.text
+    attached = [row for row in created.json()["work_orders"] if row["role"] == "unit"]
+    assert [row["id"] for row in attached] == unit_ids
+    db_session.expire_all()
+    remaining_ids = {
+        row.component_part_id
+        for row in db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == unit_ids[0])
+        if row.component_part_id
+    }
+    assert not ({sub.id for sub in subs} & remaining_ids)
+    assert not ({flat.id for flat in flats} & remaining_ids)
+    assert {leaf.id for leaf in leaves} <= remaining_ids

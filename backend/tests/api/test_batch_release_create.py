@@ -19,6 +19,7 @@ from app.models.work_order_batch import WorkOrderBatch, WorkOrderBatchMember
 from app.schemas.batch_release import BatchReleasePreviewOperation, BatchReleasePreviewWorkOrder
 from app.services import batch_release_create
 from app.services.work_order_state_service import is_batch_pool_work_order
+from tests.api.test_batch_release_preview import _rev_j_weld_housing
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
@@ -774,3 +775,28 @@ def test_create_persists_a_synthesized_name_cut_to_the_column_length(client: Tes
     operation = db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == stored.id).one()
     assert len(operation.name) == 255
     assert operation.name == f"{plate.part_number} - {plate.name}"[:255]
+
+
+def test_rev_j_weld_sub_create_emits_eleven_subassembly_ops(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, center, subs, flats, leaves = _rev_j_weld_housing(db_session)
+
+    response = _create(client, user, housing, 6)
+    assert response.status_code == 201, response.text
+    child = next(row for row in response.json()["work_orders"] if row["release_group"] == "WELD-SUB")
+    part_numbers = [row["part_number"] for row in child["operations"]]
+    assert part_numbers == [sub.part_number for sub in subs] + [flat.part_number for flat in flats]
+    assert len(part_numbers) == 11
+    assert not any(leaf.part_number in part_numbers for leaf in leaves)
+
+    db_session.expire_all()
+    stored = db_session.query(WorkOrder).filter(WorkOrder.id == child["id"]).one()
+    operations = (
+        db_session.query(WorkOrderOperation)
+        .filter(WorkOrderOperation.work_order_id == stored.id)
+        .order_by(WorkOrderOperation.id.asc())
+        .all()
+    )
+    assert [row.component_part_id for row in operations] == [sub.id for sub in subs] + [flat.id for flat in flats]
+    assert all(row.work_center_id == center.id for row in operations)
+    assert all(row.component_quantity == 6 for row in operations)

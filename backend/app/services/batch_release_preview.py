@@ -4,8 +4,11 @@ Grouped child quantities are the line's quantity per unit, including scrap, time
 batch size. The batch size is the request's ``batch_quantity``. Nothing here assumes 4.
 
 A batch line whose component has no active BOM is one parallel operation. A batch line
-whose component has an active BOM is a set: the preview takes one level of that set's
-make lines and does not walk further. Every child operation sits on sequence 10.
+whose component has a released routing, or whose BOM line names a work center, is one
+routable subassembly: the preview emits that component itself and does not walk its
+child BOM. An unrouted container with no line work center is a set: the preview takes
+one level of that set's make lines and does not walk further. Every child operation
+sits on sequence 10.
 A member routing with more than one active step keeps the first step and names the rest.
 
 When a child part has a released routing, the first active step supplies the work
@@ -96,24 +99,49 @@ def _warn(warnings: List[BatchReleasePreviewWarning], code: str, message: str) -
     warnings.append(BatchReleasePreviewWarning(code=code, message=message))
 
 
+def _has_released_routing(routings: Dict[int, object], part_id: int) -> bool:
+    routing = routings.get(part_id)
+    return bool(_active_steps(routing))
+
+
+def batch_line_is_routable_subassembly(line: BOMItem, component: Part, routings: Dict[int, object]) -> bool:
+    """True when the Batch line already names how to make the component itself.
+
+    A released routing or an explicit line work center means one operation for
+    that subassembly. Child-BOM explosion stays for an unrouted container with
+    no line work center, whose make children carry the routings or work centers.
+    """
+    return line.work_center_id is not None or _has_released_routing(routings, component.id)
+
+
 def exploded_batch_set_ids(db: Session, company_id: int, housing_part_id: int) -> set[int]:
     """Set parts a batch child explodes, including a set inside a multi-line group.
 
     A single-member set group names that set on the child header. A multi-line
     group leaves ``part_id`` null and still places the set's make lines on the
     child, so attach must treat the set's own routed steps as overlap too.
+    A Batch line that is already a routable subassembly is not exploded, so its
+    child leaves stay off this set.
     """
     bom = _active_bom(db, housing_part_id, company_id)
     if bom is None:
         return set()
     housing_lines = _lines(db, bom, company_id)
     parts = tenant_component_parts(db, [line.component_part_id for line in housing_lines], company_id)
+    member_ids = [
+        line.component_part_id
+        for line in housing_lines
+        if line.release_mode == "batch" and line.release_group and parts.get(line.component_part_id) is not None
+    ]
+    routings = released_routings_by_part(db, company_id, member_ids)
     set_ids: set[int] = set()
     for line in housing_lines:
         if line.release_mode != "batch" or not line.release_group:
             continue
         component = parts.get(line.component_part_id)
         if component is None or dead_component_reason(component) is not None:
+            continue
+        if batch_line_is_routable_subassembly(line, component, routings):
             continue
         child_bom = _active_bom(db, component.id, company_id)
         if child_bom is None:
@@ -186,15 +214,22 @@ def preview_batch_release(
         groups.setdefault(line.release_group, []).append((line, component))
 
     member_ids = {component.id for members in groups.values() for _, component in members}
+    member_routings = released_routings_by_part(db, company_id, list(member_ids))
     set_boms: Dict[int, BOM] = {}
-    for component_id in member_ids:
-        child_bom = _active_bom(db, component_id, company_id)
-        if child_bom is not None:
-            set_boms[component_id] = child_bom
+    exploded_set_ids: set[int] = set()
+    for members in groups.values():
+        for line, component in members:
+            child_bom = _active_bom(db, component.id, company_id)
+            if child_bom is None:
+                continue
+            set_boms[component.id] = child_bom
+            if not batch_line_is_routable_subassembly(line, component, member_routings):
+                exploded_set_ids.add(component.id)
 
     set_lines_by_bom: Dict[int, List[BOMItem]] = {}
     set_part_ids: List[int] = []
-    for child_bom in set_boms.values():
+    for component_id in exploded_set_ids:
+        child_bom = set_boms[component_id]
         child_lines = _lines(db, child_bom, company_id)
         set_lines_by_bom[child_bom.id] = child_lines
         set_part_ids.extend(line.component_part_id for line in child_lines)
@@ -218,8 +253,8 @@ def preview_batch_release(
         for line, component in members:
             child_bom = set_boms.get(component.id)
             housing_per_unit = _per_unit(line.quantity, line.scrap_factor)
-            if child_bom is None:
-                if component.part_type == PartType.ASSEMBLY:
+            if child_bom is None or batch_line_is_routable_subassembly(line, component, routings):
+                if child_bom is None and component.part_type == PartType.ASSEMBLY:
                     _warn(
                         warnings,
                         "set_line_without_child_bom",
