@@ -1,6 +1,7 @@
 """Batch-release create lands draft jobs for the request's own N. Never hardcodes 4."""
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,9 @@ from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderType
 from app.models.work_order_batch import WorkOrderBatch, WorkOrderBatchMember
+from app.schemas.batch_release import BatchReleasePreviewOperation, BatchReleasePreviewWorkOrder
+from app.services import batch_release_create
+from app.services.work_order_state_service import is_batch_pool_work_order
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
@@ -431,3 +435,245 @@ def test_generic_create_refuses_batch_pool(client: TestClient, db_session: Sessi
     )
     assert response.status_code == 422
     assert "batch_pool" in response.text
+
+
+def test_batch_pool_check_is_false_for_a_missing_work_order():
+    assert is_batch_pool_work_order(None) is False
+
+
+def _preview_then(monkeypatch, mutate):
+    real = batch_release_create.preview_batch_release
+
+    def wrapped(db, company_id, body):
+        planned = real(db, company_id, body)
+        mutate(db, planned)
+        return planned
+
+    monkeypatch.setattr(batch_release_create, "preview_batch_release", wrapped)
+
+
+def test_create_refuses_when_the_housing_disappears_after_preview(client: TestClient, db_session: Session, monkeypatch):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+
+    def hide_housing(db, planned):
+        part = db.query(Part).filter(Part.id == planned.part_id).one()
+        part.is_deleted = True
+        db.flush()
+
+    _preview_then(monkeypatch, hide_housing)
+    before = db_session.query(WorkOrder).count()
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Part not found"
+    db_session.rollback()
+    assert db_session.query(WorkOrder).count() == before
+    assert db_session.query(WorkOrderBatch).count() == 0
+
+
+def test_create_refuses_a_set_part_that_disappears_after_preview(client: TestClient, db_session: Session, monkeypatch):
+    user = _user(db_session)
+    housing, _brake, _roll, weld_set, _weld_piece = _housing(db_session)
+
+    def hide_set(db, planned):
+        part = db.query(Part).filter(Part.id == weld_set.id).one()
+        part.is_deleted = True
+        db.flush()
+
+    _preview_then(monkeypatch, hide_set)
+    before = db_session.query(WorkOrder).count()
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 404
+    db_session.rollback()
+    assert db_session.query(WorkOrder).count() == before
+
+
+def test_create_refuses_a_flat_group_whose_members_die_after_preview(
+    client: TestClient, db_session: Session, monkeypatch
+):
+    user = _user(db_session)
+    housing, brake, *_ = _housing(db_session)
+
+    def retire_brake(db, planned):
+        part = db.query(Part).filter(Part.id == brake.id).one()
+        part.is_active = False
+        db.flush()
+
+    _preview_then(monkeypatch, retire_brake)
+    before = db_session.query(WorkOrder).count()
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 409
+    assert "no set part" in response.json()["detail"]
+    db_session.rollback()
+    assert db_session.query(WorkOrder).count() == before
+
+
+def test_flat_group_lookup_returns_none_without_a_group_or_bom(db_session: Session):
+    housing, *_ = _housing(db_session)
+    assert batch_release_create._flat_group_member_part_id(db_session, 1, housing.id, None) is None
+    bom = db_session.query(BOM).filter(BOM.part_id == housing.id).one()
+    bom.is_active = False
+    db_session.commit()
+    assert batch_release_create._flat_group_member_part_id(db_session, 1, housing.id, "BRAKE") is None
+
+
+def test_create_refuses_a_child_with_no_operations(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    empty_set = _part(db_session, part_type="assembly", name="Empty set")
+    _routing(db_session, housing, center, ["Fit Up"])
+    housing_bom = _bom(db_session, housing)
+    _line(db_session, housing_bom, empty_set, release_mode="batch", release_group="EMPTY")
+    _bom(db_session, empty_set)
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 409
+    assert "no operations" in response.json()["detail"]
+    db_session.rollback()
+    assert db_session.query(WorkOrderBatch).count() == 0
+
+
+def test_create_refuses_a_child_operation_with_no_work_center(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    brake = _part(db_session, name="Bracket")
+    _routing(db_session, housing, center, ["Fit Up"])
+    housing_bom = _bom(db_session, housing)
+    _line(db_session, housing_bom, brake, release_mode="batch", release_group="BRAKE")
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 409
+    assert "no work center" in response.json()["detail"]
+    db_session.rollback()
+    assert db_session.query(WorkOrderBatch).count() == 0
+
+
+def test_create_refuses_a_child_work_center_from_another_company(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, brake, *_ = _housing(db_session)
+    db_session.add(Company(id=2, name="Other Shop", slug="batch-other", is_active=True))
+    foreign = WorkCenter(
+        code="OTH1",
+        name="Other brake",
+        work_center_type="brake",
+        is_active=True,
+        company_id=2,
+    )
+    db_session.add(foreign)
+    db_session.flush()
+    routing = db_session.query(Routing).filter(Routing.part_id == brake.id).one()
+    step = db_session.query(RoutingOperation).filter(RoutingOperation.routing_id == routing.id).one()
+    step.work_center_id = foreign.id
+    db_session.commit()
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 409
+    assert "not in this company" in response.json()["detail"]
+    db_session.rollback()
+    assert db_session.query(WorkOrderBatch).count() == 0
+
+
+def test_process_sheet_lookup_handles_a_missing_or_inactive_routing(db_session: Session):
+    assert batch_release_create._first_step_process_sheet_id(None) is None
+    center = _center(db_session)
+    part = _part(db_session, name="Idle")
+    routing = Routing(
+        part_id=part.id,
+        revision="A",
+        status="released",
+        is_active=True,
+        is_deleted=False,
+        company_id=1,
+    )
+    db_session.add(routing)
+    db_session.flush()
+    db_session.add(
+        RoutingOperation(
+            routing_id=routing.id,
+            sequence=10,
+            operation_number="10",
+            name="Idle",
+            work_center_id=center.id,
+            is_active=False,
+            company_id=1,
+        )
+    )
+    db_session.commit()
+    db_session.refresh(routing)
+    assert batch_release_create._first_step_process_sheet_id(routing) is None
+
+
+def test_unit_jobs_can_land_without_a_housing_routing(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    brake = _part(db_session, name="Bracket")
+    _routing(db_session, brake, center, ["Brake"])
+    housing_bom = _bom(db_session, housing)
+    _line(db_session, housing_bom, brake, release_mode="batch", release_group="BRAKE")
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 201, response.text
+    units = [row for row in response.json()["work_orders"] if row["role"] == "unit"]
+    assert len(units) == 2
+    for unit in units:
+        stored = db_session.query(WorkOrder).filter(WorkOrder.id == unit["id"]).one()
+        db_session.refresh(stored)
+        assert stored.operations == []
+
+
+def test_unit_jobs_skip_an_inactive_housing_step(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    housing, *_ = _housing(db_session)
+    routing = db_session.query(Routing).filter(Routing.part_id == housing.id).one()
+    db_session.add(
+        RoutingOperation(
+            routing_id=routing.id,
+            sequence=5,
+            operation_number="5",
+            name="Retired prep",
+            work_center_id=_center(db_session).id,
+            is_active=False,
+            company_id=1,
+        )
+    )
+    db_session.commit()
+
+    response = _create(client, user, housing, 2)
+    assert response.status_code == 201, response.text
+    unit = next(row for row in response.json()["work_orders"] if row["role"] == "unit")
+    stored = db_session.query(WorkOrder).filter(WorkOrder.id == unit["id"]).one()
+    db_session.refresh(stored)
+    names = [op.name for op in sorted(stored.operations, key=lambda row: row.sequence)]
+    assert names == ["Skid Fit", "Fit Up", "Weld Out"]
+    assert "Retired prep" not in names
+
+
+def test_flat_group_lookup_without_a_release_group_refuses_the_child(db_session: Session):
+    housing, *_ = _housing(db_session)
+    child = BatchReleasePreviewWorkOrder(
+        role="batch_child",
+        release_group=None,
+        part_id=None,
+        part_number=None,
+        quantity_ordered=2,
+        sequential_operations=False,
+        unit_number=None,
+        operations=[
+            BatchReleasePreviewOperation(
+                name="Brake",
+                part_number="BRK",
+                component_part_id=housing.id,
+                component_quantity=2,
+                work_center_id=1,
+                work_center_name="Brake",
+                sequence=10,
+            )
+        ],
+    )
+    with pytest.raises(HTTPException) as raised:
+        batch_release_create._batch_pool_part(db_session, 1, housing.id, child)
+    assert raised.value.status_code == 409
+    assert "no set part" in raised.value.detail
