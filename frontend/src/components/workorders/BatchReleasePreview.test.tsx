@@ -11,6 +11,7 @@ jest.mock('../../services/api', () => ({
     createBatchRelease: jest.fn(),
     getWorkCenters: jest.fn(),
     getBOMByPart: jest.fn(),
+    listBatchReleaseEligibleUnits: jest.fn(),
   },
 }));
 
@@ -19,6 +20,7 @@ const mockedApi = api as jest.Mocked<typeof api>;
 beforeEach(() => {
   mockedApi.getWorkCenters.mockResolvedValue([]);
   mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+  mockedApi.listBatchReleaseEligibleUnits.mockResolvedValue({ work_orders: [] });
 });
 
 function resultFor(n: number) {
@@ -440,5 +442,215 @@ describe('batch release group default work centers', () => {
         group_work_centers: { BRAKE: 4 },
       })
     );
+  });
+});
+
+describe('batch release attach existing draft units', () => {
+  const eligible = [
+    {
+      id: 11,
+      work_order_number: 'WO-20261208-001',
+      unit_number: '1',
+      customer_name: 'Miratech',
+      customer_po: 'A040499',
+      quantity_ordered: 1,
+      status: 'draft',
+      work_order_type: 'production',
+      part_id: 7,
+    },
+    {
+      id: 12,
+      work_order_number: 'WO-20261208-002',
+      unit_number: '2',
+      customer_name: 'Miratech',
+      customer_po: 'A040499',
+      quantity_ordered: 1,
+      status: 'draft',
+      work_order_type: 'production',
+      part_id: 7,
+    },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedApi.getWorkCenters.mockResolvedValue([]);
+    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+    mockedApi.listBatchReleaseEligibleUnits.mockResolvedValue({ work_orders: eligible });
+    mockedApi.previewBatchRelease.mockResolvedValue({
+      ...resultFor(2),
+      work_orders: [
+        resultFor(2).work_orders[0],
+        {
+          role: 'unit' as const,
+          release_group: null,
+          part_id: 7,
+          part_number: 'HSG',
+          quantity_ordered: 1,
+          sequential_operations: true,
+          unit_number: '1',
+          work_order_id: 11,
+          work_order_number: 'WO-20261208-001',
+          operations: [],
+        },
+        {
+          role: 'unit' as const,
+          release_group: null,
+          part_id: 7,
+          part_number: 'HSG',
+          quantity_ordered: 1,
+          sequential_operations: true,
+          unit_number: '2',
+          work_order_id: 12,
+          work_order_number: 'WO-20261208-002',
+          operations: [],
+        },
+      ],
+    });
+  });
+
+  it('filters and selects draft units, then previews with those ids', async () => {
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByLabelText('Attach existing draft unit work orders'));
+    expect(await screen.findByText('WO-20261208-001')).toBeInTheDocument();
+    expect(screen.getByText('WO-20261208-002')).toBeInTheDocument();
+    expect(screen.getAllByText('Miratech · A040499')).toHaveLength(2);
+    expect(screen.queryByLabelText('Batch size')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Find draft unit work orders'), { target: { value: 'A040499' } });
+    await waitFor(() =>
+      expect(mockedApi.listBatchReleaseEligibleUnits).toHaveBeenCalledWith({ part_id: 7, search: 'A040499' })
+    );
+
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-001'));
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-002'));
+    expect(screen.getByText('2 selected. Batch size is 2.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    await waitFor(() => expect(mockedApi.previewBatchRelease).toHaveBeenCalled());
+    expect(mockedApi.previewBatchRelease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        part_id: 7,
+        batch_quantity: 2,
+        unit_work_order_ids: [11, 12],
+      })
+    );
+    expect(await screen.findByText('1 grouped child and 2 unit jobs for HSG.')).toBeInTheDocument();
+    expect(screen.getAllByText('WO-20261208-001').length).toBeGreaterThan(1);
+  });
+
+  it('creates the grouped children and reports the attached units', async () => {
+    mockedApi.createBatchRelease.mockResolvedValue({
+      ...resultFor(2),
+      batch_id: 9,
+      work_orders: [
+        {
+          ...resultFor(2).work_orders[0],
+          id: 100,
+          work_order_number: 'WO-BATCH-1',
+          status: 'draft',
+          work_order_type: 'batch_pool',
+          part_number: 'BRK',
+        },
+        {
+          role: 'unit',
+          release_group: null,
+          part_id: 7,
+          part_number: 'HSG',
+          quantity_ordered: 1,
+          sequential_operations: true,
+          unit_number: '1',
+          operations: [],
+          id: 11,
+          work_order_number: 'WO-20261208-001',
+          status: 'draft',
+          work_order_type: 'production',
+        },
+        {
+          role: 'unit',
+          release_group: null,
+          part_id: 7,
+          part_number: 'HSG',
+          quantity_ordered: 1,
+          sequential_operations: true,
+          unit_number: '2',
+          operations: [],
+          id: 12,
+          work_order_number: 'WO-20261208-002',
+          status: 'draft',
+          work_order_type: 'production',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByLabelText('Attach existing draft unit work orders'));
+    expect(await screen.findByText('WO-20261208-001')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-001'));
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-002'));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('1 grouped child and 2 unit jobs for HSG.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create batch release' }));
+    await waitFor(() => expect(mockedApi.createBatchRelease).toHaveBeenCalled());
+    expect(mockedApi.createBatchRelease).toHaveBeenCalledWith(
+      expect.objectContaining({ unit_work_order_ids: [11, 12], batch_quantity: 2 })
+    );
+    expect(
+      await screen.findByText(
+        'Created 1 grouped child work order and attached 2 existing draft unit work orders for HSG. Release stays the existing per-job release.'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('clears the attached selection and reloads eligible units after create', async () => {
+    mockedApi.listBatchReleaseEligibleUnits
+      .mockResolvedValueOnce({ work_orders: eligible })
+      .mockResolvedValue({ work_orders: [] });
+    mockedApi.createBatchRelease.mockResolvedValue({
+      ...resultFor(2),
+      batch_id: 9,
+      work_orders: [
+        {
+          ...resultFor(2).work_orders[0],
+          id: 100,
+          work_order_number: 'WO-BATCH-1',
+          status: 'draft',
+          work_order_type: 'batch_pool',
+          part_number: 'BRK',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByLabelText('Attach existing draft unit work orders'));
+    expect(await screen.findByText('WO-20261208-001')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-001'));
+    fireEvent.click(screen.getByLabelText('Select WO-20261208-002'));
+    expect(screen.getByText('2 selected. Batch size is 2.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('1 grouped child and 2 unit jobs for HSG.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create batch release' }));
+    await waitFor(() => expect(mockedApi.createBatchRelease).toHaveBeenCalled());
+    expect(await screen.findByText('0 selected. Batch size is 0.')).toBeInTheDocument();
+    await waitFor(() => expect(mockedApi.listBatchReleaseEligibleUnits.mock.calls.length).toBeGreaterThan(1));
+    expect(screen.queryByLabelText('Select WO-20261208-001')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Select WO-20261208-002')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Create new unit work orders'));
+    fireEvent.click(screen.getByLabelText('Attach existing draft unit work orders'));
+    expect(await screen.findByText('0 selected. Batch size is 0.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('Select from 1 through 20 draft unit work orders.')).toBeInTheDocument();
+    expect(mockedApi.previewBatchRelease).toHaveBeenCalledTimes(1);
   });
 });

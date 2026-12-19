@@ -22,7 +22,21 @@ export interface BatchReleasePreviewWorkOrder {
   quantity_ordered: number;
   sequential_operations: boolean;
   unit_number: string | null;
+  work_order_id?: number | null;
+  work_order_number?: string | null;
   operations: BatchReleasePreviewOperation[];
+}
+
+export interface BatchReleaseEligibleUnit {
+  id: number;
+  work_order_number: string;
+  unit_number: string | null;
+  customer_name: string | null;
+  customer_po: string | null;
+  quantity_ordered: number;
+  status: string;
+  work_order_type: string;
+  part_id: number | null;
 }
 
 export interface BatchReleasePreviewResult {
@@ -72,6 +86,7 @@ function labelsFromText(text: string): string[] {
 }
 
 export default function BatchReleasePreview({ partId, customerName, customerPo, dueDate }: Props) {
+  const [unitMode, setUnitMode] = useState<'create' | 'attach'>('create');
   const [batchQuantity, setBatchQuantity] = useState('2');
   const [unitText, setUnitText] = useState('');
   const [prefix, setPrefix] = useState('');
@@ -83,6 +98,11 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
   const [releaseGroups, setReleaseGroups] = useState<string[]>([]);
   const [groupDefaults, setGroupDefaults] = useState<Record<string, string>>({});
+  const [eligibleUnits, setEligibleUnits] = useState<BatchReleaseEligibleUnit[]>([]);
+  const [eligibleError, setEligibleError] = useState<string | null>(null);
+  const [unitFilter, setUnitFilter] = useState('');
+  const [selectedUnitIds, setSelectedUnitIds] = useState<number[]>([]);
+  const [eligibleReload, setEligibleReload] = useState(0);
   const previewRequestId = useRef(0);
   const createRequestId = useRef(0);
   const creatingRef = useRef(false);
@@ -102,7 +122,30 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
 
   useEffect(() => {
     setGroupDefaults({});
+    setSelectedUnitIds([]);
+    setUnitFilter('');
+    setEligibleUnits([]);
+    setEligibleError(null);
   }, [partId]);
+
+  useEffect(() => {
+    if (!partId || unitMode !== 'attach') return;
+    let cancelled = false;
+    api.listBatchReleaseEligibleUnits?.({ part_id: partId, search: unitFilter.trim() || undefined })
+      .then((result: { work_orders?: BatchReleaseEligibleUnit[] }) => {
+        if (cancelled) return;
+        setEligibleUnits(Array.isArray(result?.work_orders) ? result.work_orders : []);
+        setEligibleError(null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEligibleUnits([]);
+        setEligibleError('Could not load draft unit work orders.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [partId, unitMode, unitFilter, eligibleReload]);
 
   useEffect(() => {
     let cancelled = false;
@@ -133,7 +176,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     };
   }, [partId]);
 
-  const quantity = Number(batchQuantity);
+  const quantity = unitMode === 'attach' ? selectedUnitIds.length : Number(batchQuantity);
   const unitNumbers = useMemo(() => labelsFromText(unitText), [unitText]);
   const children = preview?.work_orders.filter((row) => row.role === 'batch_child') ?? [];
   const units = preview?.work_orders.filter((row) => row.role === 'unit') ?? [];
@@ -154,7 +197,9 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     return {
       part_id: partId,
       batch_quantity: quantity,
-      unit_numbers: unitNumbers,
+      ...(unitMode === 'attach'
+        ? { unit_work_order_ids: selectedUnitIds }
+        : { unit_numbers: unitNumbers }),
       customer_name: customerName || null,
       customer_po: customerPo || null,
       due_date: dueDate || null,
@@ -178,11 +223,26 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
 
   function validateInputs(): string | null {
     if (!partId) return 'Choose a part before previewing a batch release.';
+    if (unitMode === 'attach') {
+      if (selectedUnitIds.length < 1 || selectedUnitIds.length > MAX_BATCH_QUANTITY) {
+        return `Select from 1 through ${MAX_BATCH_QUANTITY} draft unit work orders.`;
+      }
+      return null;
+    }
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_BATCH_QUANTITY) {
       return `Batch size must be a whole number from 1 through ${MAX_BATCH_QUANTITY}.`;
     }
     if (unitNumbers.length !== quantity) return `Enter exactly ${quantity} unit numbers, one per line.`;
     return null;
+  }
+
+  function toggleUnit(id: number) {
+    setSelectedUnitIds((current) => {
+      if (current.includes(id)) return current.filter((value) => value !== id);
+      if (current.length >= MAX_BATCH_QUANTITY) return current;
+      return [...current, id];
+    });
+    clearPreview();
   }
 
   async function runPreview() {
@@ -241,6 +301,10 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       if (id !== createRequestId.current) return;
       createOutcomeRef.current = true;
       setCreated(result);
+      if (unitMode === 'attach') {
+        setSelectedUnitIds([]);
+        setEligibleReload((count) => count + 1);
+      }
     } catch (err: unknown) {
       if (id !== createRequestId.current) return;
       createOutcomeRef.current = true;
@@ -260,59 +324,168 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
         Batch release preview
       </h2>
       <p className="text-sm text-slate-300 mb-4">
-        Shows the grouped child jobs and one serialized unit job per label. Preview writes nothing.
-        Create batch release lands those jobs as drafts. Batch size is a whole number from 1 through 20.
+        Shows the grouped child jobs and the unit jobs in this batch. Preview writes nothing.
+        Create batch release lands the grouped children as drafts. Batch size is a whole number from 1 through 20.
       </p>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <FormField label="Batch size">
-          {(field) => (
+      <fieldset className="mb-4">
+        <legend className="text-sm font-medium text-slate-200 mb-2">Unit work orders</legend>
+        <div className="flex flex-wrap gap-4">
+          <label className="inline-flex items-center gap-2 text-sm text-slate-200">
             <input
-              {...field}
-              type="number"
-              min={1}
-              max={MAX_BATCH_QUANTITY}
-              step={1}
-              value={batchQuantity}
+              type="radio"
+              name="batch-unit-mode"
+              checked={unitMode === 'create'}
               disabled={creating}
-              onChange={(event) => {
-                setBatchQuantity(event.target.value);
+              onChange={() => {
+                setUnitMode('create');
                 clearPreview();
               }}
-              className="input"
             />
-          )}
-        </FormField>
-        <FormField label="Unit number prefix">
-          {(field) => (
+            Create new unit work orders
+          </label>
+          <label className="inline-flex items-center gap-2 text-sm text-slate-200">
             <input
-              {...field}
-              type="text"
-              value={prefix}
-              onChange={(event) => setPrefix(event.target.value)}
-              className="input"
-              placeholder="Optional, used only to fill the list"
+              type="radio"
+              name="batch-unit-mode"
+              checked={unitMode === 'attach'}
+              disabled={creating}
+              onChange={() => {
+                setUnitMode('attach');
+                clearPreview();
+              }}
             />
-          )}
-        </FormField>
-      </div>
+            Attach existing draft unit work orders
+          </label>
+        </div>
+      </fieldset>
 
-      <div className="mt-4">
-        <FormField label="Unit numbers" help="One supplied label per line. The preview does not invent them.">
-          {(field) => (
-            <textarea
-              {...field}
-              value={unitText}
-              disabled={creating}
-              onChange={(event) => {
-                setUnitText(event.target.value);
-                clearPreview();
-              }}
-              className="input min-h-28"
-            />
+      {unitMode === 'create' ? (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <FormField label="Batch size">
+              {(field) => (
+                <input
+                  {...field}
+                  type="number"
+                  min={1}
+                  max={MAX_BATCH_QUANTITY}
+                  step={1}
+                  value={batchQuantity}
+                  disabled={creating}
+                  onChange={(event) => {
+                    setBatchQuantity(event.target.value);
+                    clearPreview();
+                  }}
+                  className="input"
+                />
+              )}
+            </FormField>
+            <FormField label="Unit number prefix">
+              {(field) => (
+                <input
+                  {...field}
+                  type="text"
+                  value={prefix}
+                  onChange={(event) => setPrefix(event.target.value)}
+                  className="input"
+                  placeholder="Optional, used only to fill the list"
+                />
+              )}
+            </FormField>
+          </div>
+
+          <div className="mt-4">
+            <FormField label="Unit numbers" help="One supplied label per line. The preview does not invent them.">
+              {(field) => (
+                <textarea
+                  {...field}
+                  value={unitText}
+                  disabled={creating}
+                  onChange={(event) => {
+                    setUnitText(event.target.value);
+                    clearPreview();
+                  }}
+                  className="input min-h-28"
+                />
+              )}
+            </FormField>
+          </div>
+        </>
+      ) : (
+        <div className="mt-2">
+          <FormField
+            label="Find draft unit work orders"
+            help="Draft production jobs for this part, quantity 1, not already in a batch. Select 1 through 20."
+          >
+            {(field) => (
+              <input
+                {...field}
+                type="search"
+                value={unitFilter}
+                disabled={creating}
+                onChange={(event) => setUnitFilter(event.target.value)}
+                className="input"
+                placeholder="WO number, unit, customer, or PO"
+              />
+            )}
+          </FormField>
+          <p className="mt-2 text-sm text-slate-300">
+            {selectedUnitIds.length} selected. Batch size is {selectedUnitIds.length || 0}.
+          </p>
+          {eligibleError && (
+            <p className="mt-2 text-sm text-amber-300" role="alert">
+              {eligibleError}
+            </p>
           )}
-        </FormField>
-      </div>
+          <div className="mt-2 max-h-80 overflow-auto rounded-xl border border-slate-700">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>
+                    <span className="sr-only">Select</span>
+                  </th>
+                  <th>Work order</th>
+                  <th>Unit</th>
+                  <th>Customer / PO</th>
+                  <th>Qty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {eligibleUnits.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="text-slate-400">
+                      No draft unit work orders match.
+                    </td>
+                  </tr>
+                ) : (
+                  eligibleUnits.map((row) => {
+                    const checked = selectedUnitIds.includes(row.id);
+                    const label = `Select ${row.work_order_number}`;
+                    return (
+                      <tr key={row.id}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={label}
+                            checked={checked}
+                            disabled={creating || (!checked && selectedUnitIds.length >= MAX_BATCH_QUANTITY)}
+                            onChange={() => toggleUnit(row.id)}
+                          />
+                        </td>
+                        <td>{row.work_order_number}</td>
+                        <td>{row.unit_number || '—'}</td>
+                        <td>{[row.customer_name, row.customer_po].filter(Boolean).join(' · ') || '—'}</td>
+                        <td>{row.quantity_ordered}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {releaseGroups.length > 0 && (
         <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -347,9 +520,11 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       )}
 
       <div className="mt-4 flex flex-wrap gap-3">
-        <button type="button" className="btn-secondary" onClick={fillLabels} disabled={creating}>
-          Fill unit numbers
-        </button>
+        {unitMode === 'create' && (
+          <button type="button" className="btn-secondary" onClick={fillLabels} disabled={creating}>
+            Fill unit numbers
+          </button>
+        )}
         <button type="button" className="btn-primary" onClick={() => void runPreview()} disabled={loading || creating}>
           {loading ? 'Previewing...' : 'Preview batch release'}
         </button>
@@ -427,6 +602,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
             <table className="table">
               <thead>
                 <tr>
+                  <th>Work order</th>
                   <th>Unit</th>
                   <th>Part</th>
                   <th>Qty</th>
@@ -435,7 +611,8 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
               </thead>
               <tbody>
                 {units.map((unit) => (
-                  <tr key={unit.unit_number}>
+                  <tr key={unit.work_order_id ?? unit.unit_number}>
+                    <td>{unit.work_order_number || 'New'}</td>
                     <td>{unit.unit_number}</td>
                     <td>{unit.part_number}</td>
                     <td>{unit.quantity_ordered}</td>
@@ -451,8 +628,14 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       {created && (
         <div className="mt-6 space-y-2" role="status">
           <p className="text-sm text-emerald-200">
-            Created {created.work_orders.length} draft work orders for {created.part_number}. Release stays
-            the existing per-job release.
+            {unitMode === 'attach'
+              ? (() => {
+                  const childCount = created.work_orders.filter((row) => row.role === 'batch_child').length;
+                  const unitCount = created.work_orders.filter((row) => row.role === 'unit').length;
+                  return `Created ${childCount} grouped child work ${childCount === 1 ? 'order' : 'orders'} and attached ${unitCount} existing draft unit work ${unitCount === 1 ? 'order' : 'orders'} for ${created.part_number}.`;
+                })()
+              : `Created ${created.work_orders.length} draft work orders for ${created.part_number}.`}{' '}
+            Release stays the existing per-job release.
           </p>
           <ul className="text-sm text-slate-200 space-y-1">
             {created.work_orders.map((row) => (

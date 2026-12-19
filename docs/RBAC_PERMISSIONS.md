@@ -437,8 +437,9 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | View due dates — calendar / timeline / due board read (`GET /work-orders/due-dates`, effective `work_orders:view`, the `GET /work-orders/browse` gate; read-only) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Due Dates page** (`/due-dates`) — Production nav entry + route, `work_orders:view` (the `/scheduling` tier) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Create | ✓ | ✓ | ✓ | | | | |
+| List draft unit work orders a batch release can attach (`GET /work-orders/batch-release/eligible-units`; writes nothing) | ✓ | ✓ | ✓ | | | | |
 | Preview a batch release (`POST /work-orders/batch-release/preview`; writes nothing) | ✓ | ✓ | ✓ | | | | |
-| Create a batch release (`POST /work-orders/batch-release`; draft work orders) | ✓ | ✓ | ✓ | | | | |
+| Create a batch release (`POST /work-orders/batch-release`; draft work orders, or attach existing draft units) | ✓ | ✓ | ✓ | | | | |
 | Edit | ✓ | ✓ | ✓ | | | | |
 | Delete | ✓ | ✓ | | | | | |
 | View deleted work orders (the restore view) | ✓ | ✓ | | | | | |

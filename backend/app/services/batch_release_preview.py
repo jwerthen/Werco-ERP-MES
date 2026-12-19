@@ -18,7 +18,11 @@ resolve to different work centers are a 409, because two operations for one
 ``component_part_id`` would break the piece-total rule.
 
 Unit jobs copy the housing's own released routing, one job per supplied unit label,
-quantity 1, sequenced. Laser nests and ``parent_work_order_id`` are not read or written.
+quantity 1, sequenced. When ``unit_work_order_ids`` is set, those existing draft
+unit jobs are listed instead and no new unit work order is planned. An attached
+draft that still carries auto-routed component steps for a grouped child is shown
+without those steps; create removes the unworked ones. Laser nests and
+``parent_work_order_id`` are not read or written.
 """
 
 from __future__ import annotations
@@ -39,6 +43,14 @@ from app.schemas.batch_release import (
     BatchReleasePreviewResponse,
     BatchReleasePreviewWarning,
     BatchReleasePreviewWorkOrder,
+)
+from app.services.batch_release_attach import (
+    assert_overlaps_removable,
+    attaching_existing_units,
+    grouped_component_ids,
+    load_attachable_units,
+    overlapping_unit_operations,
+    preview_units_from_existing,
 )
 from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.work_order_process_sheet_service import released_routings_by_part
@@ -84,10 +96,43 @@ def _warn(warnings: List[BatchReleasePreviewWarning], code: str, message: str) -
     warnings.append(BatchReleasePreviewWarning(code=code, message=message))
 
 
+def exploded_batch_set_ids(db: Session, company_id: int, housing_part_id: int) -> set[int]:
+    """Set parts a batch child explodes, including a set inside a multi-line group.
+
+    A single-member set group names that set on the child header. A multi-line
+    group leaves ``part_id`` null and still places the set's make lines on the
+    child, so attach must treat the set's own routed steps as overlap too.
+    """
+    bom = _active_bom(db, housing_part_id, company_id)
+    if bom is None:
+        return set()
+    housing_lines = _lines(db, bom, company_id)
+    parts = tenant_component_parts(db, [line.component_part_id for line in housing_lines], company_id)
+    set_ids: set[int] = set()
+    for line in housing_lines:
+        if line.release_mode != "batch" or not line.release_group:
+            continue
+        component = parts.get(line.component_part_id)
+        if component is None or dead_component_reason(component) is not None:
+            continue
+        child_bom = _active_bom(db, component.id, company_id)
+        if child_bom is None:
+            continue
+        child_lines = _lines(db, child_bom, company_id)
+        make_lines = [child for child in child_lines if (child.item_type or "").lower() == "make"]
+        if not make_lines:
+            continue
+        make_parts = tenant_component_parts(db, [child.component_part_id for child in make_lines], company_id)
+        if any(dead_component_reason(make_parts.get(child.component_part_id)) is None for child in make_lines):
+            set_ids.add(component.id)
+    return set_ids
+
+
 def preview_batch_release(
     db: Session, company_id: int, body: BatchReleasePreviewRequest
 ) -> BatchReleasePreviewResponse:
-    if len(body.unit_numbers) != body.batch_quantity:
+    attaching = attaching_existing_units(body.unit_work_order_ids)
+    if not attaching and len(body.unit_numbers) != body.batch_quantity:
         raise HTTPException(
             status_code=422,
             detail="unit_numbers must contain exactly one label per unit in batch_quantity.",
@@ -282,38 +327,55 @@ def preview_batch_release(
             )
         )
 
-    housing_steps = _active_steps(routings.get(part.id))
-    if not housing_steps:
-        _warn(
-            warnings,
-            "no_released_routing",
-            f"{part.part_number} has no released routing, so each unit job has no operations.",
-        )
-    unit_operations = [
-        BatchReleasePreviewOperation(
-            name=step.name,
-            part_number=part.part_number,
-            component_part_id=None,
-            component_quantity=None,
-            work_center_id=step.work_center_id,
-            work_center_name=step.work_center.name if step.work_center is not None else None,
-            sequence=step.sequence,
-        )
-        for step in housing_steps
-    ]
-    units = [
-        BatchReleasePreviewWorkOrder(
-            role="unit",
-            release_group=None,
-            part_id=part.id,
-            part_number=part.part_number,
-            quantity_ordered=1,
-            sequential_operations=True,
-            unit_number=label,
-            operations=unit_operations,
-        )
-        for label in body.unit_numbers
-    ]
+    if attaching:
+        attached = load_attachable_units(db, company_id, part.id, body.unit_work_order_ids or [], lock=False)
+        component_ids = grouped_component_ids(children) | exploded_batch_set_ids(db, company_id, part.id)
+        stripped = 0
+        for work_order in attached:
+            overlaps = overlapping_unit_operations(work_order, component_ids)
+            assert_overlaps_removable(db, company_id, work_order, overlaps)
+            stripped += len(overlaps)
+        if stripped:
+            _warn(
+                warnings,
+                "attach_strips_overlapping_operations",
+                "Attached draft unit jobs still carry component steps the grouped children will perform. "
+                "Create removes those unworked steps from each unit route.",
+            )
+        units = preview_units_from_existing(attached, part, component_ids)
+    else:
+        housing_steps = _active_steps(routings.get(part.id))
+        if not housing_steps:
+            _warn(
+                warnings,
+                "no_released_routing",
+                f"{part.part_number} has no released routing, so each unit job has no operations.",
+            )
+        unit_operations = [
+            BatchReleasePreviewOperation(
+                name=step.name,
+                part_number=part.part_number,
+                component_part_id=None,
+                component_quantity=None,
+                work_center_id=step.work_center_id,
+                work_center_name=step.work_center.name if step.work_center is not None else None,
+                sequence=step.sequence,
+            )
+            for step in housing_steps
+        ]
+        units = [
+            BatchReleasePreviewWorkOrder(
+                role="unit",
+                release_group=None,
+                part_id=part.id,
+                part_number=part.part_number,
+                quantity_ordered=1,
+                sequential_operations=True,
+                unit_number=label,
+                operations=unit_operations,
+            )
+            for label in body.unit_numbers
+        ]
 
     return BatchReleasePreviewResponse(
         part_id=part.id,
