@@ -2473,7 +2473,7 @@ def browse_orders(
     ),
     sort: Literal["work_order_number", "part", "customer", "due_date", "priority", "status"] = "priority",
     direction: Literal["asc", "desc"] = "asc",
-    group: Literal["none", "customer", "part", "status"] = "none",
+    group: Literal["none", "customer", "customer_po", "part", "status"] = "none",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -2488,6 +2488,10 @@ def browse_orders(
     ``scope=held_or_blocked`` narrows to unfinished work orders that are on hold or carry at
     least one open or acknowledged blocker, each work order listed once however many blockers
     it has; ``stats.on_hold`` then says how many of ``total`` are on hold.
+
+    ``group=customer_po`` orders rows by customer, then PO number, with blank customer /
+    PO values last, so a client that loads every matching window can render complete
+    Customer → PO groups. ``group_totals`` still counts by customer.
     """
     require_workspace_access(db, current_user, company_id, "work-orders")
     response.headers["Cache-Control"] = "no-store"

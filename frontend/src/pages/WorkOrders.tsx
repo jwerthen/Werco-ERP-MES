@@ -1,5 +1,5 @@
 import { useQueuedSearchParams } from '../hooks/useQueuedSearchParams';
-import { useWorkOrderBrowse } from '../hooks/useWorkOrderBrowse';
+import { GROUPED_LOAD_CAP, useWorkOrderBrowse } from '../hooks/useWorkOrderBrowse';
 import { WorkOrderBrowseParams, WorkOrderTypeFilter } from '../types/workOrderBrowse';
 import { useTableWorkspace } from '../hooks/useTableWorkspace';
 import { TableWorkspaceControls } from '../components/ui/TableWorkspaceControls';
@@ -30,6 +30,7 @@ import {
   Squares2X2Icon,
   ListBulletIcon,
   ChevronRightIcon,
+  ChevronDownIcon,
   ClockIcon,
   ExclamationTriangleIcon,
   TrashIcon,
@@ -76,6 +77,10 @@ import WorkOrderTemplatesPanel from '../components/workorders/WorkOrderTemplates
 import WorkOrderOperationsModal from '../components/workorders/WorkOrderOperationsModal';
 import { CompleteWorkModal, CompleteWorkSubmit } from '../components/workorders/CompleteWorkModal';
 import { extractStepsBypassed, stepsBypassedMessage } from '../utils/processSheetErrors';
+import {
+  formatStatusBreakdown,
+  groupWorkOrdersByCustomerPo,
+} from '../utils/workOrderCustomerPoGroups';
 
 
 
@@ -105,7 +110,7 @@ const BULK_RELEASE_LIST_LIMIT = 10;
 // Never mutated: the selection read when the stored one belongs to another view.
 const EMPTY_ID_SET: Set<number> = new Set();
 
-type GroupBy = 'none' | 'customer' | 'part' | 'status';
+type GroupBy = 'none' | 'customer_po' | 'part' | 'status';
 
 /**
  * The three views this page serves off `?tab=`.
@@ -144,11 +149,17 @@ const statusOptions: { value: string; label: string }[] = [
 ];
 
 const groupOptions: { value: GroupBy; label: string }[] = [
-  { value: 'none', label: 'No Grouping' },
-  { value: 'customer', label: 'By Customer' },
+  { value: 'customer_po', label: 'Customer / PO' },
+  { value: 'none', label: 'List' },
   { value: 'part', label: 'By Part' },
   { value: 'status', label: 'By Status' },
 ];
+
+const parseGroupBy = (value: string | null): GroupBy => {
+  if (value === 'none' || value === 'part' || value === 'status') return value;
+  // Default, plus the old `group=customer` bookmark: Customer → PO.
+  return 'customer_po';
+};
 
 /**
  * One-click quick filter over `work_order_type`, server-side (`work_order_type` on
@@ -440,7 +451,7 @@ function RowActionsCell({
 
 interface WorkOrderColumnOptions {
   onOpen: (wo: WorkOrderSummary) => void;
-  hideColumn?: 'customer' | 'part';
+  hideColumn?: 'customer' | 'part' | 'customer_po';
   onDelete?: (wo: WorkOrderSummary) => void;
   onDuplicate?: (wo: WorkOrderSummary) => void;
   /** Catalog this row's plan under a name. Same gate as Duplicate. */
@@ -550,8 +561,8 @@ function buildWorkOrderColumns({
       render: (wo) => {
         // Below xl the Customer / PO column is hidden (see below) and its fields
         // lead this cell's second line instead, so a laptop still shows them.
-        const customer = hideColumn === 'customer' ? '' : wo.customer_name || '';
-        const hasPo = Boolean(wo.customer_po?.trim());
+        const customer = hideColumn === 'customer' || hideColumn === 'customer_po' ? '' : wo.customer_name || '';
+        const hasPo = hideColumn === 'customer_po' ? false : Boolean(wo.customer_po?.trim());
         const description = partDescription(wo);
         const folded = [customer, hasPo ? `PO ${wo.customer_po}` : ''].filter(Boolean).join(' · ');
         return (
@@ -581,34 +592,51 @@ function buildWorkOrderColumns({
   }
 
   // Grouped by customer, the group header already names the customer: the column
-  // keeps only the PO, on its first line.
+  // keeps only the PO, on its first line. Customer → PO grouping names both.
   const groupedByCustomer = hideColumn === 'customer';
+  const groupedByCustomerPo = hideColumn === 'customer_po';
   // Below xl this column folds into the Part cell's second line — unless the Part
   // column is itself gone (grouped by part), when it stays put.
   const foldBelowXl = hideColumn !== 'part';
-  cols.push({
-    key: 'customer',
-    header: groupedByCustomer ? 'Customer PO' : 'Customer / PO',
-    sortable: !groupedByCustomer,
-    headerClassName: `w-[9rem] min-[1400px]:w-[12rem] 2xl:w-[13rem] ${foldBelowXl ? 'hidden xl:table-cell' : ''}`,
-    className: foldBelowXl ? 'hidden xl:table-cell' : undefined,
-    accessor: (wo) => (groupedByCustomer ? wo.customer_po ?? '' : wo.customer_name ?? ''),
-    csvColumns: groupedByCustomer
-      ? [{ header: 'Customer PO', value: (wo) => wo.customer_po ?? '' }]
-      : [
-          { header: 'Customer', value: (wo) => wo.customer_name ?? '' },
-          { header: 'Customer PO', value: (wo) => wo.customer_po ?? '' },
-        ],
-    render: (wo) =>
-      groupedByCustomer ? (
-        <StackedCell primary={wo.customer_po?.trim() ? <CustomerPoLink wo={wo} /> : '—'} />
-      ) : (
-        <StackedCell
-          primary={<span className="text-surface-700" title={wo.customer_name || undefined}>{wo.customer_name || '—'}</span>}
-          secondary={<CustomerPoLink wo={wo} />}
-        />
-      ),
-  });
+  if (!groupedByCustomerPo) {
+    cols.push({
+      key: 'customer',
+      header: groupedByCustomer ? 'Customer PO' : 'Customer / PO',
+      sortable: !groupedByCustomer,
+      headerClassName: `w-[9rem] min-[1400px]:w-[12rem] 2xl:w-[13rem] ${foldBelowXl ? 'hidden xl:table-cell' : ''}`,
+      className: foldBelowXl ? 'hidden xl:table-cell' : undefined,
+      accessor: (wo) => (groupedByCustomer ? wo.customer_po ?? '' : wo.customer_name ?? ''),
+      csvColumns: groupedByCustomer
+        ? [{ header: 'Customer PO', value: (wo) => wo.customer_po ?? '' }]
+        : [
+            { header: 'Customer', value: (wo) => wo.customer_name ?? '' },
+            { header: 'Customer PO', value: (wo) => wo.customer_po ?? '' },
+          ],
+      render: (wo) =>
+        groupedByCustomer ? (
+          <StackedCell primary={wo.customer_po?.trim() ? <CustomerPoLink wo={wo} /> : '—'} />
+        ) : (
+          <StackedCell
+            primary={<span className="text-surface-700" title={wo.customer_name || undefined}>{wo.customer_name || '—'}</span>}
+            secondary={<CustomerPoLink wo={wo} />}
+          />
+        ),
+    });
+  } else {
+    cols.push({
+      key: 'customer',
+      header: 'Customer / PO',
+      sortable: false,
+      headerClassName: 'hidden',
+      className: 'hidden',
+      accessor: (wo) => wo.customer_po ?? '',
+      csvColumns: [
+        { header: 'Customer', value: (wo) => wo.customer_name ?? '' },
+        { header: 'Customer PO', value: (wo) => wo.customer_po ?? '' },
+      ],
+      render: () => null,
+    });
+  }
 
   cols.push(
     {
@@ -762,9 +790,10 @@ export default function WorkOrders() {
   // Structured filters live in the URL (the ProcessSheets idiom) so a filtered
   // view survives reload and can be shared/bookmarked. An ABSENT param means the
   // default (hideCOTS defaults ON — `cots=1` appears only when showing COTS;
-  // groupBy defaults none — `group` appears only when grouping), so the default
-  // state keeps a clean URL and existing bookmarks are unaffected. Rapid param
-  // changes are handled by the loadRequestRef race guard below.
+  // groupBy defaults to Customer → PO — `group` appears only when leaving that
+  // default), so the default state keeps a clean URL. `group=customer` is the old
+  // bookmark and reads as the same two-level view. Rapid param changes are
+  // handled by the loadRequestRef race guard below.
   const statusFilter = searchParams.get('status') ?? '';
   const customerFilter = searchParams.get('customer') ?? '';
   // An unknown `?type=` (hand-edited URL, stale bookmark) reads as "all types"
@@ -773,8 +802,7 @@ export default function WorkOrders() {
   const dashboardScope = ['overdue', 'due_today', 'late', 'held_or_blocked'].includes(searchParams.get('scope') || '') ? searchParams.get('scope') : null;
   const hideCOTS = searchParams.get('cots') !== '1';
   const groupParam = searchParams.get('group');
-  const groupBy: GroupBy =
-    groupParam === 'customer' || groupParam === 'part' || groupParam === 'status' ? groupParam : 'none';
+  const groupBy: GroupBy = parseGroupBy(groupParam);
 
   // Copy-and-set setter: an empty value deletes the param (default = clean URL).
   const setFilterParam = (key: string, value: string) => setSearchParams(previous => {
@@ -793,7 +821,7 @@ export default function WorkOrders() {
   const setCustomerFilter = (value: string) => setFilterParam('customer', value);
   const setTypeFilter = (value: WorkOrderTypeFilter | '') => setFilterParam('type', value);
   const setHideCOTS = (hide: boolean) => setFilterParam('cots', hide ? '' : '1');
-  const setGroupBy = (value: GroupBy) => setFilterParam('group', value === 'none' ? '' : value);
+  const setGroupBy = (value: GroupBy) => setFilterParam('group', value === 'customer_po' ? '' : value);
 
   const browse = useWorkOrderBrowse({
     status: statusFilter || undefined, search: debouncedSearch || undefined,
@@ -801,8 +829,9 @@ export default function WorkOrders() {
     work_order_type: typeFilter || undefined,
     scope: dashboardScope as WorkOrderBrowseParams['scope'] || undefined,
     sort: (browseSort?.key || 'priority') as WorkOrderBrowseParams['sort'],
-    direction: browseSort?.dir || 'asc', group: groupBy,
-  });
+    direction: browseSort?.dir || 'asc',
+    group: groupBy === 'customer_po' ? 'customer_po' : groupBy,
+  }, { loadAll: groupBy !== 'none' });
   const { workOrders, setWorkOrders, loading, loadError, loadWorkOrders } = browse;
   const pageWindow = useRef(browse);
   pageWindow.current = browse;
@@ -1755,7 +1784,7 @@ export default function WorkOrders() {
   );
 
   const workspace = useTableWorkspace('work-orders', 'orders', workOrderColumns,
-    { search, status: statusFilter, customer: customerFilter, type: typeFilter, scope: dashboardScope || '', cots: hideCOTS ? '' : '1', group: groupBy === 'none' ? '' : groupBy },
+    { search, status: statusFilter, customer: customerFilter, type: typeFilter, scope: dashboardScope || '', cots: hideCOTS ? '' : '1', group: groupBy === 'customer_po' ? '' : groupBy },
     filters => {
       const next = new URLSearchParams(searchParams);
       if (filters.search) next.set('search', filters.search); else next.delete('search');
@@ -1790,15 +1819,12 @@ export default function WorkOrders() {
   }, [filteredWorkOrders, dueDateEdit, savingDueDate, showToast]);
 
   const groupedWorkOrders = useMemo(() => {
-    if (groupBy === 'none') return null;
+    if (groupBy === 'none' || groupBy === 'customer_po') return null;
     
     const groups: Record<string, WorkOrderSummary[]> = {};
     filteredWorkOrders.forEach(wo => {
       let key: string;
       switch (groupBy) {
-        case 'customer':
-          key = wo.customer_name || 'No Customer';
-          break;
         case 'part':
           key = wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest Packages' : 'No Part');
           break;
@@ -1814,6 +1840,46 @@ export default function WorkOrders() {
     
     return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
   }, [filteredWorkOrders, groupBy]);
+
+  const customerPoGroups = useMemo(() => {
+    if (groupBy !== 'customer_po') return null;
+    return groupWorkOrdersByCustomerPo(
+      filteredWorkOrders,
+      (browseSort?.key || 'priority') as WorkOrderBrowseParams['sort'],
+      browseSort?.dir || 'asc',
+      isWorkOrderOverdue
+    );
+  }, [filteredWorkOrders, groupBy, browseSort]);
+
+  const [collapsedCustomers, setCollapsedCustomers] = useState<Set<string>>(new Set());
+  const [collapsedPos, setCollapsedPos] = useState<Set<string>>(new Set());
+  const poCollapseKey = (customer: string, po: string) => `${customer}\t${po}`;
+  const toggleCustomer = (key: string) =>
+    setCollapsedCustomers(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const togglePo = (customer: string, po: string) =>
+    setCollapsedPos(previous => {
+      const key = poCollapseKey(customer, po);
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const expandAllGroups = () => {
+    setCollapsedCustomers(new Set());
+    setCollapsedPos(new Set());
+  };
+  const collapseAllGroups = () => {
+    if (!customerPoGroups) return;
+    setCollapsedCustomers(new Set(customerPoGroups.map(group => group.key)));
+    setCollapsedPos(
+      new Set(customerPoGroups.flatMap(group => group.poGroups.map(po => poCollapseKey(group.key, po.key))))
+    );
+  };
 
   const stats = { overdue: browse.stats.overdue, inProgress: browse.stats.in_progress, dueToday: browse.stats.due_today };
 
@@ -2303,6 +2369,139 @@ export default function WorkOrders() {
           message="Could not load work orders."
           onRetry={loadWorkOrders}
         />
+      ) : groupBy === 'customer_po' && customerPoGroups ? (
+        <div className="space-y-3" data-tour="wo-list">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-surface-500">
+              {customerPoGroups.length} customer{customerPoGroups.length === 1 ? '' : 's'}
+            </p>
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="secondary" onClick={expandAllGroups}>
+                Expand all
+              </Button>
+              <Button type="button" size="sm" variant="secondary" onClick={collapseAllGroups}>
+                Collapse all
+              </Button>
+            </div>
+          </div>
+          {browse.groupedTruncated && (
+            <p role="status" className="text-sm text-fd-amber">
+              Showing the first {filteredWorkOrders.length.toLocaleString()} of {browse.total.toLocaleString()} matching
+              work orders (cap {GROUPED_LOAD_CAP.toLocaleString()}). Narrow the filters to see the rest as complete groups.
+            </p>
+          )}
+          {customerPoGroups.map(customer => {
+            const customerOpen = !collapsedCustomers.has(customer.key);
+            return (
+              <section key={customer.key} className="card card-flush overflow-hidden" aria-label={customer.label}>
+                <div className="flex items-center gap-2 bg-surface-50 px-4 py-3 sm:px-6">
+                  <button
+                    type="button"
+                    className="rounded p-1 text-surface-500 hover:bg-surface-100"
+                    aria-expanded={customerOpen}
+                    aria-label={`${customerOpen ? 'Collapse' : 'Expand'} ${customer.label}`}
+                    onClick={() => toggleCustomer(customer.key)}
+                  >
+                    <ChevronDownIcon className={`h-4 w-4 transition-transform ${customerOpen ? '' : '-rotate-90'}`} aria-hidden="true" />
+                  </button>
+                  <div className="min-w-0">
+                    <h3 className="font-semibold text-surface-900">{customer.label}</h3>
+                    <p className="text-xs text-surface-500">
+                      {customer.poCount} PO{customer.poCount === 1 ? '' : 's'} · {customer.workOrderCount} work order{customer.workOrderCount === 1 ? '' : 's'}
+                      {customer.inProgressCount > 0 ? ` · ${customer.inProgressCount} in progress` : ''}
+                      {customer.overdueCount > 0 ? ` · ${customer.overdueCount} overdue` : ''}
+                    </p>
+                  </div>
+                </div>
+                {customerOpen && (
+                  <div className="space-y-2 border-t border-surface-200 p-2 sm:p-3">
+                    {customer.poGroups.map(po => {
+                      const poOpen = !collapsedPos.has(poCollapseKey(customer.key, po.key));
+                      return (
+                        <div key={po.key} className="overflow-hidden rounded-sm border border-fd-line">
+                          <div className="flex items-center justify-between gap-3 bg-fd-sunken px-3 py-2">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <button
+                                type="button"
+                                className="rounded p-1 text-surface-500 hover:bg-surface-100"
+                                aria-expanded={poOpen}
+                                aria-label={`${poOpen ? 'Collapse' : 'Expand'} ${customer.label} ${po.key === 'No PO' ? 'No PO' : `PO ${po.label}`}`}
+                                onClick={() => togglePo(customer.key, po.key)}
+                              >
+                                <ChevronDownIcon className={`h-4 w-4 transition-transform ${poOpen ? '' : '-rotate-90'}`} aria-hidden="true" />
+                              </button>
+                              <h4 className="font-mono text-sm font-semibold text-surface-900">
+                                {po.key === 'No PO' ? (
+                                  'No PO'
+                                ) : (
+                                  <CustomerPoLink wo={po.orders[0]} />
+                                )}
+                              </h4>
+                            </div>
+                            <span className="text-xs text-surface-500">
+                              {po.orders.length} WO{po.orders.length === 1 ? '' : 's'}
+                              {po.earliestDue ? ` · due ${formatCentralDate(po.earliestDue)}` : ''}
+                              {` · ${formatStatusBreakdown(po.statusCounts)}`}
+                            </span>
+                          </div>
+                          {poOpen && (
+                            <ResponsiveViews
+                              desktop={
+                                <div className="hidden lg:block">
+                                  <DataTable
+                                    columns={workspace.displayColumns(buildWorkOrderColumns({
+                                      onOpen: setOperationsTarget,
+                                      hideColumn: 'customer_po',
+                                      onDelete: canDeleteWorkOrders ? handleDelete : undefined,
+                                      onDuplicate: canDuplicateWorkOrders ? handleDuplicate : undefined,
+                                      onSaveTemplate: canEditWorkOrders ? handleSaveTemplate : undefined,
+                                      onRelease: canReleaseWorkOrders ? handleRelease : undefined,
+                                      onComplete: canCompleteWorkOrders ? handleQuickComplete : undefined,
+                                      releasingIds,
+                                      deletePending,
+                                      dueDateEdit: dueDateCellOptions,
+                                    }))}
+                                    {...workspace.tableProps}
+                                    fixedLayout
+                                    data={po.orders}
+                                    manualSorting
+                                    rowKey={(wo) => wo.id}
+                                    onRowClick={setOperationsTarget}
+                                    {...bulkSelectionPropsFor(
+                                      po.orders,
+                                      `Select all ${selectAllNoun} in ${customer.label} ${po.label}`
+                                    )}
+                                    className="border-0"
+                                    csvExport={{ filename: `work-orders-${groupCsvSlug(`${customer.label}-${po.label}`)}`, label: 'Export loaded rows' }}
+                                  />
+                                </div>
+                              }
+                              mobile={
+                                <WorkOrderMobileList
+                                  workOrders={po.orders}
+                                  onOpen={setOperationsTarget}
+                                  onDelete={canDeleteWorkOrders ? handleDelete : undefined}
+                                  onDuplicate={canDuplicateWorkOrders ? handleDuplicate : undefined}
+                                  onSaveTemplate={canEditWorkOrders ? handleSaveTemplate : undefined}
+                                  onRelease={canReleaseWorkOrders ? handleRelease : undefined}
+                                  onComplete={canCompleteWorkOrders ? handleQuickComplete : undefined}
+                                  releasingIds={releasingIds}
+                                  deletePending={deletePending}
+                                  className="lg:hidden p-3"
+                                />
+                              }
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+          {filteredWorkOrders.length === 0 && <WorkOrdersEmptyState />}
+        </div>
       ) : groupBy !== 'none' && groupedWorkOrders ? (
         // Grouped View
         <div className="space-y-4" data-tour="wo-list">
@@ -2324,7 +2523,7 @@ export default function WorkOrders() {
                 <DataTable
                   columns={workspace.displayColumns(buildWorkOrderColumns({
                     onOpen: setOperationsTarget,
-                    hideColumn: groupBy === 'customer' ? 'customer' : groupBy === 'part' ? 'part' : undefined,
+                    hideColumn: groupBy === 'part' ? 'part' : undefined,
                     onDelete: canDeleteWorkOrders ? handleDelete : undefined,
                     onDuplicate: canDuplicateWorkOrders ? handleDuplicate : undefined,
                     onSaveTemplate: canEditWorkOrders ? handleSaveTemplate : undefined,
@@ -2422,11 +2621,7 @@ export default function WorkOrders() {
 
       {!loading && workOrders.length > 0 && <div className="flex flex-wrap items-center justify-between gap-3" aria-label="Work order pagination">
         <p className="text-sm text-surface-500" aria-live="polite">{workOrders.length} loaded · {browse.total} matches{browse.refreshing ? ' · Updating…' : ''}</p>
-        <div className="hidden lg:flex gap-2">
-          {groupBy !== 'none' && <><button className="btn-secondary" disabled={browse.refreshing || browse.page <= 1} onClick={() => browse.setPage(browse.page - 1)}>Previous page</button>
-          <button className="btn-secondary" disabled={browse.refreshing || !browse.has_next} onClick={() => browse.setPage(browse.page + 1)}>Next page</button></>}
-        </div>
-        <button className="btn-secondary lg:hidden" disabled={browse.refreshing || !browse.has_next} onClick={browse.loadMore}>{browse.refreshing ? 'Loading…' : browse.has_next ? 'Load 50 more' : 'All matching orders loaded'}</button>
+        {groupBy === 'none' && <button className="btn-secondary lg:hidden" disabled={browse.refreshing || !browse.has_next} onClick={browse.loadMore}>{browse.refreshing ? 'Loading…' : browse.has_next ? 'Load 50 more' : 'All matching orders loaded'}</button>}
       </div>}
       {loadError && workOrders.length > 0 && <div role="alert" className="text-amber-300">The update failed. Displayed orders may be out of date. <button className="underline" onClick={() => void loadWorkOrders()}>Retry</button></div>}
 

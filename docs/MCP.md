@@ -1030,7 +1030,7 @@ three more rules:
    (★ = convenience tool; 5 convenience + 43 generated.) Adding a route needs a canary conformance
    test, and CI fails without one. **Filters are narrowed too:** each route accepts only the query
    parameters in `AI_EXTERNAL_QUERY_PARAMS` — free-text `search`, the `customer` filter and
-   `sort` / `group` by part or customer are refused **403** `"This query parameter is not
+   `sort` / `group` by part, customer, or customer+PO are refused **403** `"This query parameter is not
    available to an AI-external API token: free-text search, customer filters and text sort keys
    are refused."` (ledgered), because a filter over withheld text is an oracle on it. So
    `list_parts` works, `list_parts` with `search` does not.

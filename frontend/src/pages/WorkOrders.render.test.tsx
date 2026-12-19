@@ -98,7 +98,7 @@ const inProgressWorkOrder = {
 
 function renderWorkOrders() {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/work-orders?group=none']}>
       <WorkOrders />
     </MemoryRouter>
   );

@@ -206,7 +206,7 @@ AI_EXTERNAL_QUERY_PARAMS: Mapping[str, Mapping[str, Optional[FrozenSet[str]]]] =
         # Not "part" / "customer": ordering by withheld text places it among cleared text.
         "sort": frozenset({"work_order_number", "due_date", "priority", "status"}),
         "direction": _ANY,
-        # Not "customer" / "part": group keys ARE the withheld text.
+        # Not "customer" / "customer_po" / "part": group keys ARE the withheld text.
         "group": frozenset({"none", "status"}),
     },
     "/work-orders/{work_order_id}": {},

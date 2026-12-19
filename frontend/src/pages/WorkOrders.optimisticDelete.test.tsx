@@ -118,7 +118,7 @@ function tableRowOrder(table: HTMLElement): string[] {
 function renderWorkOrders() {
   return render(
     <ToastProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/work-orders?group=none']}>
         <WorkOrders />
       </MemoryRouter>
     </ToastProvider>

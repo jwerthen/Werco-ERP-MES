@@ -93,7 +93,7 @@ function resetRows() {
   ];
 }
 
-function renderAt(url = '/work-orders') {
+function renderAt(url = '/work-orders?group=none') {
   return render(
     <ToastProvider>
       <MemoryRouter initialEntries={[url]}>
@@ -428,7 +428,7 @@ describe('WorkOrders bulk release — grouped view', () => {
     await waitForTable();
     // Each group table has its own select-all scoped to its drafts.
     fireEvent.click(rowCheckbox('WO-2004')!);
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH}` }));
+    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` }));
     // The NORTH select-all did not drop the CONTOSO tick.
     expect(rowCheckbox('WO-2004')).toBeChecked();
     expect(rowCheckbox('WO-2001')).toBeChecked();
@@ -439,10 +439,10 @@ describe('WorkOrders bulk release — grouped view', () => {
     expect(within(bulkBar()).getByText('3 selected')).toBeInTheDocument();
 
     // Unticking via the NORTH select-all leaves the CONTOSO tick alone.
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH}` }));
+    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` }));
     expect(rowCheckbox('WO-2001')).not.toBeChecked();
     expect(rowCheckbox('WO-2004')).toBeChecked();
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH}` }));
+    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` }));
 
     const dialog = await openBulkDialog(3);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release 3' }));
