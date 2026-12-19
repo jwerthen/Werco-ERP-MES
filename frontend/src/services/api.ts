@@ -1881,6 +1881,7 @@ class ApiService {
     customer_po?: string | null;
     due_date?: string | null;
     customer_name?: string | null;
+    group_work_centers?: Record<string, number>;
   }) {
     const response = await this.api.post('/work-orders/batch-release/preview', data);
     return response.data;
@@ -1894,6 +1895,7 @@ class ApiService {
     customer_po?: string | null;
     due_date?: string | null;
     customer_name?: string | null;
+    group_work_centers?: Record<string, number>;
   }) {
     const response = await this.api.post('/work-orders/batch-release', data);
     return response.data;

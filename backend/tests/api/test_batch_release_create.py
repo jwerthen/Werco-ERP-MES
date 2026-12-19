@@ -145,6 +145,7 @@ def _line(db: Session, bom: BOM, component: Part, **extra) -> BOMItem:
         scrap_factor=extra.pop("scrap_factor", 0),
         release_mode=extra.pop("release_mode", None),
         release_group=extra.pop("release_group", None),
+        work_center_id=extra.pop("work_center_id", None),
         company_id=1,
     )
     db.add(item)
@@ -677,3 +678,48 @@ def test_flat_group_lookup_without_a_release_group_refuses_the_child(db_session:
         batch_release_create._batch_pool_part(db_session, 1, housing.id, child)
     assert raised.value.status_code == 409
     assert "no set part" in raised.value.detail
+
+
+def test_create_synthesizes_an_unrouted_child_from_the_line_then_the_group_default(
+    client: TestClient, db_session: Session
+):
+    user = _user(db_session)
+    housing_center = _center(db_session)
+    brake = _center(db_session)
+    roll = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    plate = _part(db_session, name="Brake plate")
+    shell = _part(db_session, name="Roll shell")
+    _routing(db_session, housing, housing_center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        plate,
+        item_number=10,
+        quantity=2,
+        release_mode="batch",
+        release_group="BRAKE",
+        work_center_id=brake.id,
+    )
+    _line(db_session, bom, shell, item_number=20, release_mode="batch", release_group="ROLL")
+
+    response = _create(client, user, housing, 2, group_work_centers={"ROLL": roll.id})
+    assert response.status_code == 201, response.text
+    children = {row["release_group"]: row for row in response.json()["work_orders"] if row["role"] == "batch_child"}
+    assert children["BRAKE"]["operations"][0]["work_center_id"] == brake.id
+    assert children["BRAKE"]["operations"][0]["name"] == f"{plate.part_number} - Brake plate"
+    assert children["BRAKE"]["operations"][0]["component_quantity"] == 4
+    assert children["ROLL"]["operations"][0]["work_center_id"] == roll.id
+    assert children["BRAKE"]["work_order_type"] == "batch_pool"
+
+    stored = db_session.query(WorkOrder).filter(WorkOrder.part_id == plate.id).one()
+    operation = db_session.query(WorkOrderOperation).filter(WorkOrderOperation.work_order_id == stored.id).one()
+    assert operation.work_center_id == brake.id
+    assert operation.component_quantity == 4
+    assert operation.sequence == 10
+    assert stored.parent_work_order_id is None
+    assert stored.work_order_type == WorkOrderType.BATCH_POOL.value
+    assert (
+        db_session.query(WOOperationStep).filter(WOOperationStep.work_order_operation_id == operation.id).count() == 0
+    )

@@ -11,6 +11,9 @@ inactive, and foreign first members are skipped, matching the preview.
 Receipt, backflush and MRP skip ``batch_pool`` either way.
 ``bom_id`` stays null on a child and is never pinned: a pin would stamp the set
 part's active BOM, and a GET reconcile would then rewrite the planned piece counts.
+A child part with no released routing still creates: the preview already resolved
+the BOM-line work center or the group default, and the synthesized operation has
+no process sheet.
 """
 
 from __future__ import annotations

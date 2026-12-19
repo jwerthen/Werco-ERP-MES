@@ -13,7 +13,7 @@ import { ToastProvider } from '../ui';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
-  default: { updateBOMItem: jest.fn() },
+  default: { updateBOMItem: jest.fn(), getWorkCenters: jest.fn() },
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
@@ -41,6 +41,22 @@ const save = () => fireEvent.click(screen.getByRole('button', { name: /save comp
 beforeEach(() => {
   jest.clearAllMocks();
   mockApi.updateBOMItem.mockResolvedValue({});
+  mockApi.getWorkCenters.mockResolvedValue([
+    {
+      id: 4,
+      version: 1,
+      code: 'BRK-01',
+      name: 'Press brake',
+      work_center_type: 'brake',
+      hourly_rate: 0,
+      capacity_hours_per_day: 8,
+      efficiency_factor: 1,
+      is_active: true,
+      current_status: 'available',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+  ]);
 });
 
 describe('BOMItemEditor release mark', () => {
@@ -51,7 +67,24 @@ describe('BOMItemEditor release mark', () => {
     expect(Array.from(release.options).map(option => option.text)).toEqual(['Not set', 'Batch', 'Skip']);
     save();
     await waitFor(() => expect(mockApi.updateBOMItem).toHaveBeenCalled());
-    expect(mockApi.updateBOMItem.mock.calls[0][1]).toMatchObject({ release_mode: null, release_group: null });
+    expect(mockApi.updateBOMItem.mock.calls[0][1]).toMatchObject({
+      release_mode: null,
+      release_group: null,
+      work_center_id: null,
+    });
+  });
+
+  it('sends the selected work center on a batch line', async () => {
+    renderEditor(item({ line_type: 'component', release_mode: 'batch', release_group: 'BRAKE' }));
+    await waitFor(() => expect(screen.getByLabelText(/^work center$/i)).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText(/^work center$/i), { target: { value: '4' } });
+    save();
+    await waitFor(() => expect(mockApi.updateBOMItem).toHaveBeenCalled());
+    expect(mockApi.updateBOMItem.mock.calls[0][1]).toMatchObject({
+      release_mode: 'batch',
+      release_group: 'BRAKE',
+      work_center_id: 4,
+    });
   });
 
   it('keeps a loaded batch group on an unrelated edit', async () => {

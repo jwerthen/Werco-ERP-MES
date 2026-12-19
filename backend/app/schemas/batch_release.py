@@ -1,11 +1,13 @@
 """Batch-release preview and create contracts. The preview writes nothing."""
 
 from datetime import date
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.base import UTCModel
+from app.services.bom_line_release import normalize_release_group
 
 # Preview and create share this body. Create writes one draft per unit plus the
 # grouped children, and one audit row per work order. Those audit rows take the
@@ -21,6 +23,9 @@ class BatchReleasePreviewRequest(BaseModel):
     customer_po: Optional[str] = Field(default=None, max_length=100)
     due_date: Optional[date] = None
     customer_name: Optional[str] = Field(default=None, max_length=255)
+    # Optional default machine per release group, used only when a child part has
+    # no released routing and the BOM line itself has no work_center_id.
+    group_work_centers: Optional[Dict[str, int]] = None
 
     @field_validator("unit_numbers")
     @classmethod
@@ -37,6 +42,24 @@ class BatchReleasePreviewRequest(BaseModel):
             cleaned.append(label)
         if len(set(cleaned)) != len(cleaned):
             raise ValueError("Unit numbers must be unique within the request.")
+        return cleaned
+
+    @field_validator("group_work_centers")
+    @classmethod
+    def _group_work_centers_are_ids(cls, value: Optional[Dict[str, int]]) -> Optional[Dict[str, int]]:
+        if value is None:
+            return None
+        cleaned: Dict[str, int] = {}
+        for raw_group, raw_id in value.items():
+            try:
+                group = normalize_release_group(raw_group)
+            except HTTPException as exc:
+                raise ValueError(str(exc.detail)) from exc
+            if group is None:
+                raise ValueError("Each group work center needs a release group, such as BRAKE, ROLL, or WELD-SUB.")
+            if not isinstance(raw_id, int) or isinstance(raw_id, bool) or raw_id <= 0:
+                raise ValueError("Each group work center must be a work center id.")
+            cleaned[group] = raw_id
         return cleaned
 
 

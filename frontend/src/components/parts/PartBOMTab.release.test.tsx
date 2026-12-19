@@ -27,6 +27,7 @@ jest.mock('../../services/api', () => ({
     getDocumentTypes: jest.fn(),
     uploadDocument: jest.fn(),
     getParts: jest.fn(),
+    getWorkCenters: jest.fn(),
     releaseBOM: jest.fn(),
     unreleaseBOM: jest.fn(),
     updateBOMItem: jest.fn(),
@@ -83,7 +84,7 @@ const bom: BOM = {
   status: 'draft',
   is_active: true,
   items: [
-    line({ release_mode: 'batch', release_group: 'BRAKE' }),
+    line({ release_mode: 'batch', release_group: 'BRAKE', work_center_id: 4 }),
     line({
       id: 11,
       item_number: 20,
@@ -134,15 +135,32 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockApi.getDocumentTypes.mockResolvedValue([]);
   mockApi.getParts.mockResolvedValue([manufactured, purchased]);
+  mockApi.getWorkCenters.mockResolvedValue([
+    {
+      id: 4,
+      version: 1,
+      code: 'BRK-01',
+      name: 'Press brake',
+      work_center_type: 'brake',
+      hourly_rate: 0,
+      capacity_hours_per_day: 8,
+      efficiency_factor: 1,
+      is_active: true,
+      current_status: 'available',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+  ]);
   mockApi.addBOMItem.mockResolvedValue({});
 });
 
 describe('PartBOMTab release columns', () => {
-  it('shows Batch and the group, and a dash when the line is unset', () => {
+  it('shows Batch and the group, and a dash when the line is unset', async () => {
     renderTab();
     const brake = screen.getByText('M3-PLATE').closest('tr') as HTMLElement;
     expect(brake).toHaveTextContent('Batch');
     expect(brake).toHaveTextContent('BRAKE');
+    await waitFor(() => expect(brake).toHaveTextContent('BRK-01'));
     const bolt = screen.getByText('M3-BOLT').closest('tr') as HTMLElement;
     expect(bolt).toHaveTextContent('—');
     expect(bolt).not.toHaveTextContent('Skip');

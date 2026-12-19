@@ -9,10 +9,17 @@ jest.mock('../../services/api', () => ({
   default: {
     previewBatchRelease: jest.fn(),
     createBatchRelease: jest.fn(),
+    getWorkCenters: jest.fn(),
+    getBOMByPart: jest.fn(),
   },
 }));
 
 const mockedApi = api as jest.Mocked<typeof api>;
+
+beforeEach(() => {
+  mockedApi.getWorkCenters.mockResolvedValue([]);
+  mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+});
 
 function resultFor(n: number) {
   return {
@@ -62,6 +69,8 @@ describe.each([2, 4, 20])('batch release preview for N=%s', (n) => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedApi.previewBatchRelease.mockResolvedValue(resultFor(n));
+    mockedApi.getWorkCenters.mockResolvedValue([]);
+    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
   });
 
   it('lists the grouped child and every unit job without overflowing the unit list', async () => {
@@ -94,6 +103,8 @@ describe.each([2, 4, 20])('batch release preview for N=%s', (n) => {
 describe('batch release preview follows the selected part', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedApi.getWorkCenters.mockResolvedValue([]);
+    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
   });
 
   async function previewPart(partId: number) {
@@ -156,6 +167,8 @@ describe('batch release preview follows the selected part', () => {
 describe('batch release create', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedApi.getWorkCenters.mockResolvedValue([]);
+    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
   });
 
   it('creates the previewed drafts and lists the new work order numbers', async () => {
@@ -354,5 +367,49 @@ describe('batch release create', () => {
     expect(
       screen.getByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
     ).toBeInTheDocument();
+  });
+});
+
+describe('batch release group default work centers', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedApi.getWorkCenters.mockResolvedValue([
+      {
+        id: 4,
+        version: 1,
+        code: 'BRK-01',
+        name: 'Press brake',
+        work_center_type: 'brake',
+        hourly_rate: 0,
+        capacity_hours_per_day: 8,
+        efficiency_factor: 1,
+        is_active: true,
+        current_status: 'available',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    mockedApi.getBOMByPart.mockResolvedValue({
+      items: [{ release_mode: 'batch', release_group: 'BRAKE' }],
+    });
+    mockedApi.previewBatchRelease.mockResolvedValue(resultFor(2));
+  });
+
+  it('sends the chosen group default with the preview', async () => {
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    expect(await screen.findByLabelText('BRAKE default work center')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('BRAKE default work center'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    await waitFor(() => expect(mockedApi.previewBatchRelease).toHaveBeenCalled());
+    expect(mockedApi.previewBatchRelease).toHaveBeenCalledWith(
+      expect.objectContaining({ group_work_centers: { BRAKE: 4 } })
+    );
   });
 });

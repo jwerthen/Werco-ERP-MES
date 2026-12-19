@@ -14,7 +14,7 @@ import { ToastProvider } from '../ui';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
-  default: { updateBOMItem: jest.fn() },
+  default: { updateBOMItem: jest.fn(), getWorkCenters: jest.fn() },
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
@@ -43,6 +43,7 @@ const save = () => fireEvent.click(screen.getByRole('button', { name: /save comp
 beforeEach(() => {
   jest.clearAllMocks();
   mockApi.updateBOMItem.mockResolvedValue({});
+  mockApi.getWorkCenters.mockResolvedValue([]);
 });
 
 describe('BOMItemEditor sourcing + splice group', () => {

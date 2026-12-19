@@ -2981,7 +2981,9 @@ def preview_batch_release_route(
 
     Grouped children come from BOM lines marked ``batch``, and one unit job is listed
     for each supplied unit label. ``batch_quantity`` is the request's own count.
-    No work order, batch row, or audit row is inserted.
+    Optional ``group_work_centers`` supplies a default machine per release group
+    when a child part has no released routing. No work order, batch row, or audit
+    row is inserted.
     """
     del current_user
     return preview_batch_release(db, company_id, body)
@@ -3000,7 +3002,7 @@ def create_batch_release_route(
     One transaction writes the batch group, the grouped ``batch_pool`` children, and
     one sequenced unit job per supplied label. ``parent_work_order_id`` stays null.
     Release stays the existing per-job release. ``batch_quantity`` is the request's
-    own count.
+    own count. Optional ``group_work_centers`` is the same default the preview used.
     """
     audit = AuditService(db, current_user, request)
     with atomic_transaction(db):
