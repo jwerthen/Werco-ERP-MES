@@ -8392,7 +8392,7 @@ On `/work-orders/new`, **Create batch release** is enabled after a successful pr
 
 `batch` is `null` when the job is not a member. Otherwise it carries `batch_id`, this job's `member_role` (`unit` or `batch_child`) and `release_group`, and `members`: the **other** live members. Each member row has `work_order_id`, `work_order_number`, `member_role`, `release_group`, `status`, `unit_number`, and `operation_count` / `operations_complete` / `operation_progress_percent` from `work_order_operation_progress`. A soft-deleted sibling is omitted. Another company's member is never named.
 
-The unit work-order page lists Brake / Roll / Weld-sub (the `release_group` labels) as complete, in progress, or not started, each a link. The child page lists the unit jobs the same way.
+The unit work-order page lists Brake / Roll / Weld-sub (the `release_group` labels) as complete, in progress, not started, or cancelled, each a link. The child page lists the unit jobs the same way. A cancelled sibling is labelled cancelled even when its operation counts would otherwise read complete.
 
 The same block rides `_kiosk_job_row`, so `GET /shop-floor/work-center-queue/{id}` (queue and held rows), `GET /shop-floor/operations/{id}` (`work_order.batch`), and `GET /shop-floor/my-active-job` carry it. `KioskCrewJobCard` renders the child statuses under the unit badge on a unit traveler. A brake card does not list the units in this slice.
 

@@ -32,9 +32,14 @@ describe('batch member floor status', () => {
     expect(batchMemberFloorStatus(member({ status: 'released', operation_count: 2, operations_complete: 2 }))).toBe(
       'complete'
     );
+    expect(batchMemberFloorStatus(member({ status: 'cancelled', operation_count: 2, operations_complete: 2 }))).toBe(
+      'cancelled'
+    );
+    expect(batchMemberFloorStatus(member({ status: 'cancelled', operations_complete: 1 }))).toBe('cancelled');
     expect(batchFloorStatusLabel('not_started')).toBe('Not started');
     expect(batchFloorStatusLabel('in_progress')).toBe('In progress');
     expect(batchFloorStatusLabel('complete')).toBe('Complete');
+    expect(batchFloorStatusLabel('cancelled')).toBe('Cancelled');
   });
 
   it('labels groups and units', () => {

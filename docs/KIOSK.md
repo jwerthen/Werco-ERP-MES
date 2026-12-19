@@ -837,7 +837,7 @@ reads" for the payload contract.
 
 **Batch child status.** When a unit job belongs to a batch release, the crew board card
 (`KioskCrewJobCard`) and the crew job detail show Brake / Roll / Weld-sub under the unit
-badge, each as complete, in progress, or not started. The figures come from `batch` on
+badge, each as complete, in progress, not started, or cancelled. The figures come from `batch` on
 the kiosk job row (`work_order_batch_members` plus `work_order_operation_progress`). A
 brake card does not list the unit jobs in this slice. The card does not block Weld Out:
 an open brake job is visible, and start still follows `work_order_start_blocker`. See

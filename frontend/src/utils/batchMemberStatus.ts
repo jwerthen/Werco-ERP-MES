@@ -1,6 +1,6 @@
 import type { WorkOrderBatchMemberStatus, WorkOrderBatchStatus } from '../types';
 
-export type BatchFloorStatus = 'complete' | 'in_progress' | 'not_started';
+export type BatchFloorStatus = 'complete' | 'in_progress' | 'not_started' | 'cancelled';
 
 const COMPLETE_STATUSES = new Set(['complete', 'closed']);
 const STARTED_STATUSES = new Set(['in_progress', 'on_hold']);
@@ -8,6 +8,7 @@ const STARTED_STATUSES = new Set(['in_progress', 'on_hold']);
 /** Floor label from the stored work-order status and the progress helper counts. */
 export function batchMemberFloorStatus(member: WorkOrderBatchMemberStatus): BatchFloorStatus {
   const status = String(member.status || '').toLowerCase();
+  if (status === 'cancelled') return 'cancelled';
   if (COMPLETE_STATUSES.has(status)) return 'complete';
   if (member.operation_count > 0 && member.operations_complete >= member.operation_count) {
     return 'complete';
@@ -22,6 +23,7 @@ export function batchMemberFloorStatus(member: WorkOrderBatchMemberStatus): Batc
 export function batchFloorStatusLabel(status: BatchFloorStatus): string {
   if (status === 'complete') return 'Complete';
   if (status === 'in_progress') return 'In progress';
+  if (status === 'cancelled') return 'Cancelled';
   return 'Not started';
 }
 

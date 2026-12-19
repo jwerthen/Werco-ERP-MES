@@ -89,6 +89,27 @@ describe('KioskCrewJobCard batch status', () => {
     expect(list).not.toHaveTextContent('Unit 2');
   });
 
+  it('labels a cancelled child Cancelled on the unit traveler', () => {
+    render(
+      <KioskCrewJobCard
+        item={{
+          ...ITEM,
+          batch: {
+            ...BATCH,
+            members: BATCH.members.map(member =>
+              member.release_group === 'BRAKE' ? { ...member, status: 'cancelled' } : member
+            ),
+          },
+        }}
+        nowMs={NOW_MS}
+        onSelect={jest.fn()}
+      />
+    );
+    const list = screen.getByRole('list', { name: 'Batch job status' });
+    expect(list).toHaveTextContent('Brake · Cancelled');
+    expect(list).not.toHaveTextContent('Brake · Complete');
+  });
+
   it('does not list units on a batch-child card', () => {
     render(
       <KioskCrewJobCard

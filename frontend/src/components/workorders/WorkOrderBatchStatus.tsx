@@ -17,6 +17,7 @@ const STATUS_CLASS: Record<string, string> = {
   complete: 'border-fd-green/50 text-fd-green',
   in_progress: 'border-fd-amber/50 text-fd-amber',
   not_started: 'border-fd-line text-fd-mute',
+  cancelled: 'border-fd-red/50 text-fd-red',
 };
 
 /**

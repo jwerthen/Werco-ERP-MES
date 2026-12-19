@@ -140,6 +140,20 @@ describe('WorkOrderDetail batch status', () => {
     expect(screen.getByText('Not started')).toBeInTheDocument();
   });
 
+  it('labels a cancelled sibling Cancelled even when its operations are complete', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue(
+      makeWorkOrder({
+        ...BATCH,
+        members: BATCH.members.map(member =>
+          member.release_group === 'BRAKE' ? { ...member, status: 'cancelled' } : member
+        ),
+      })
+    );
+    await renderDetail();
+    expect(screen.getByText('Cancelled')).toBeInTheDocument();
+    expect(screen.queryByText('Complete')).not.toBeInTheDocument();
+  });
+
   it('lists the unit jobs on a batch child', async () => {
     mockedApi.getWorkOrder.mockResolvedValue(
       makeWorkOrder({
