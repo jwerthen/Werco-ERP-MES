@@ -15,7 +15,7 @@ export interface WorkOrderBrowseParams {
   work_order_type?: WorkOrderTypeFilter;
   sort?: 'work_order_number' | 'part' | 'customer' | 'due_date' | 'priority' | 'status';
   direction?: 'asc' | 'desc';
-  group?: 'none' | 'customer' | 'part' | 'status';
+  group?: 'none' | 'customer' | 'customer_po' | 'part' | 'status';
 }
 export interface WorkOrderBrowseResponse {
   items: WorkOrderSummary[];

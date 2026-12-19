@@ -93,7 +93,7 @@ function resetRows() {
   ];
 }
 
-function renderAt(url = '/work-orders') {
+function renderAt(url = '/work-orders?group=none') {
   return render(
     <ToastProvider>
       <MemoryRouter initialEntries={[url]}>
@@ -428,7 +428,7 @@ describe('WorkOrders bulk release — grouped view', () => {
     await waitForTable();
     // Each group table has its own select-all scoped to its drafts.
     fireEvent.click(rowCheckbox('WO-2004')!);
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH}` }));
+    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` }));
     // The NORTH select-all did not drop the CONTOSO tick.
     expect(rowCheckbox('WO-2004')).toBeChecked();
     expect(rowCheckbox('WO-2001')).toBeChecked();
@@ -439,10 +439,10 @@ describe('WorkOrders bulk release — grouped view', () => {
     expect(within(bulkBar()).getByText('3 selected')).toBeInTheDocument();
 
     // Unticking via the NORTH select-all leaves the CONTOSO tick alone.
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH}` }));
+    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` }));
     expect(rowCheckbox('WO-2001')).not.toBeChecked();
     expect(rowCheckbox('WO-2004')).toBeChecked();
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH}` }));
+    fireEvent.click(screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` }));
 
     const dialog = await openBulkDialog(3);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release 3' }));
@@ -450,6 +450,46 @@ describe('WorkOrders bulk release — grouped view', () => {
     // Request order follows the loaded list; the set is what matters.
     expect(mockedApi.bulkReleaseWorkOrders).toHaveBeenCalledTimes(1);
     expect([...mockedApi.bulkReleaseWorkOrders.mock.calls[0][0]].sort()).toEqual([1, 2, 4]);
+  });
+
+  it('stops grouped select-all at the 50-draft release cap', async () => {
+    rows = Array.from({ length: 51 }, (_, i) => wo(i + 1, 'draft', NORTH, 1));
+    renderAt('/work-orders');
+    await waitForTable();
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` })
+    );
+    expect(within(bulkBar()).getByText('50 selected')).toBeInTheDocument();
+    expect(within(bulkBar()).getByRole('button', { name: 'Release 50' })).toBeEnabled();
+    expect(rowCheckbox('WO-2051')).not.toBeChecked();
+    expect(
+      await screen.findByText('Release accepts at most 50 drafts at a time. Extra drafts were left unselected.')
+    ).toBeInTheDocument();
+  });
+
+  it('clears a capped grouped select-all on the second header click', async () => {
+    rows = [
+      ...Array.from({ length: 51 }, (_, i) => wo(i + 1, 'draft', NORTH, 1)),
+      wo(52, 'draft', CONTOSO, 1),
+    ];
+    renderAt('/work-orders');
+    await waitForTable();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select WO-2052' }));
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` })
+    );
+    expect(within(bulkBar()).getByText('50 selected')).toBeInTheDocument();
+    expect(rowCheckbox('WO-2052')).toBeChecked();
+    expect(rowCheckbox('WO-2051')).not.toBeChecked();
+
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` })
+    );
+    expect(rowCheckbox('WO-2001')).not.toBeChecked();
+    expect(rowCheckbox('WO-2050')).not.toBeChecked();
+    expect(rowCheckbox('WO-2051')).not.toBeChecked();
+    expect(rowCheckbox('WO-2052')).toBeChecked();
+    expect(within(bulkBar()).getByText('1 selected')).toBeInTheDocument();
   });
 });
 

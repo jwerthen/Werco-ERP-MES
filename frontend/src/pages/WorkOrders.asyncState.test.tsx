@@ -79,7 +79,7 @@ const sampleWorkOrder = {
 
 function renderWorkOrders() {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/work-orders?group=none']}>
       <WorkOrders />
     </MemoryRouter>
   );
@@ -90,7 +90,7 @@ function renderWorkOrders() {
 function renderWorkOrdersWithToasts() {
   return render(
     <ToastProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/work-orders?group=none']}>
         <WorkOrders />
       </MemoryRouter>
     </ToastProvider>

@@ -182,8 +182,15 @@ def browse_work_orders(
     ).one()
     # Clamp an obsolete page after deletion/filter changes, so the UI can recover.
     skip = min(skip, max(0, ((total - 1) // limit) * limit))
+    # Trim only to detect a blank. A nonblank persisted customer / PO stays the
+    # group identity, matching the customer PO dashboard's exact-value filter.
+    customer_blank = or_(WorkOrder.customer_name.is_(None), func.trim(WorkOrder.customer_name) == '')
+    po_blank = or_(WorkOrder.customer_po.is_(None), func.trim(WorkOrder.customer_po) == '')
+    customer_group = case((customer_blank, 'No Customer'), else_=WorkOrder.customer_name)
+    po_group = case((po_blank, 'No PO'), else_=WorkOrder.customer_po)
     group_expr = {
-        'customer': func.coalesce(func.nullif(WorkOrder.customer_name, ''), 'No Customer'),
+        'customer': customer_group,
+        'customer_po': customer_group,
         'part': func.coalesce(
             Part.part_number, case((WorkOrder.work_order_type == 'laser_cutting', 'Nest Packages'), else_='No Part')
         ),
@@ -198,7 +205,21 @@ def browse_work_orders(
         'status': WorkOrder.status,
     }
     column = columns[sort]
-    ordering = [group_expr.asc()] if group_expr is not None else []
+    ordering = []
+    if group == 'customer_po':
+        # Named customers first, then "No Customer"; within a customer, named POs
+        # first, then "No PO". Customer/PO names stay A-Z so a group is a stable
+        # block; the caller's sort still orders rows inside each PO.
+        ordering.extend(
+            [
+                case((customer_group == 'No Customer', 1), else_=0).asc(),
+                customer_group.desc() if sort == 'customer' and direction == 'desc' else customer_group.asc(),
+                case((po_group == 'No PO', 1), else_=0).asc(),
+                po_group.asc(),
+            ]
+        )
+    elif group_expr is not None:
+        ordering.append(group_expr.asc())
     ordering.append((column.desc() if direction == 'desc' else column.asc()).nulls_last())
     if sort == 'priority':
         ordering.append(WorkOrder.due_date.asc().nulls_last())

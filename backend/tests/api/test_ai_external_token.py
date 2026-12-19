@@ -1784,6 +1784,7 @@ class TestFilterOracles:
             "/work-orders/browse?sort=part",
             "/work-orders/browse?sort=customer",
             "/work-orders/browse?group=customer",
+            "/work-orders/browse?group=customer_po",
             "/work-orders/browse?group=part",
             "/shop-floor/operations?search=brake",
             "/quotes/?customer=ITARCANARY Defense Systems",

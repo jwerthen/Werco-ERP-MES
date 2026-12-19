@@ -140,6 +140,19 @@ test('type counts survive a filter change until the new response lands, then tak
   expect(result.current.workOrders.map(row => row.id)).toEqual([2]);
 });
 
+test('grouped load walks every matching window so a group is not split by a page', async () => {
+  request.mockImplementation(({ skip, limit }) =>
+    Promise.resolve(response(ids(skip, Math.min(123, skip + (limit || 100))), 123, skip))
+  );
+  const { result } = renderHook(() => useWorkOrderBrowse({ group: 'customer_po' }, { loadAll: true }));
+  await act(async () => {
+    await result.current.loadWorkOrders();
+  });
+  expect(result.current.workOrders).toHaveLength(123);
+  expect(result.current.has_next).toBe(false);
+  expect(request.mock.calls.map(call => call[0].skip)).toEqual([0, 100]);
+});
+
 test('type counts from the previous account are not carried across an account change', async () => {
   request.mockResolvedValueOnce({ ...response([1]), type_counts: { production: 7, laser_cutting: 3 } });
   const { result, rerender } = renderHook(() => useWorkOrderBrowse({}));

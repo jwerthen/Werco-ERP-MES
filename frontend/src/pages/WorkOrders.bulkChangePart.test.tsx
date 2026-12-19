@@ -120,7 +120,7 @@ function response(results: WorkOrderBulkChangePartResult[], dryRun = true): Work
 function renderAt() {
   return render(
     <ToastProvider>
-      <MemoryRouter initialEntries={['/work-orders']}>
+      <MemoryRouter initialEntries={['/work-orders?group=none']}>
         <WorkOrders />
       </MemoryRouter>
     </ToastProvider>

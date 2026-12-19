@@ -171,6 +171,43 @@ describe('DataTable', () => {
     expect(row2.checked).toBe(false);
   });
 
+  it('clears a partial select-all when the parent reports the selection is saturated', () => {
+    function Harness() {
+      const [keys, setKeys] = React.useState<Set<string | number>>(new Set());
+      return (
+        <DataTable
+          columns={columns}
+          data={rows}
+          rowKey={(r) => r.id}
+          selection={{
+            selectedKeys: keys,
+            onChange: (next) => {
+              const capped = new Set<string | number>();
+              next.forEach((key) => {
+                if (capped.size < 2) capped.add(key);
+              });
+              setKeys(capped);
+            },
+            selectAllSaturated: (selectableKeys) =>
+              keys.size >= 2 && selectableKeys.some((k) => !keys.has(k)),
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+
+    const selectAll = screen.getByLabelText('Select all rows') as HTMLInputElement;
+    fireEvent.click(selectAll);
+    expect((screen.getByLabelText('Select row 1') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Select row 2') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Select row 3') as HTMLInputElement).checked).toBe(false);
+
+    fireEvent.click(selectAll);
+    expect((screen.getByLabelText('Select row 1') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('Select row 2') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('Select row 3') as HTMLInputElement).checked).toBe(false);
+  });
+
   it('shows the bulk-actions bar only when a selection exists', () => {
     function Harness({ initial }: { initial: Set<string | number> }) {
       const [keys, setKeys] = React.useState<Set<string | number>>(initial);

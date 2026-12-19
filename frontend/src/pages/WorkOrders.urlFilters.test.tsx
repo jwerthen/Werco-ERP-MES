@@ -8,7 +8,7 @@ import { workOrderBrowseFixture } from '../testUtils/workOrderBrowseFixture';
  *      read from and write to search params (the ProcessSheets idiom):
  *      arriving with `?status=in_progress` pre-selects the status filter,
  *      changing a select writes the param, and DEFAULT state keeps the URL
- *      clean (absent param = default — hideCOTS ON, no grouping), so existing
+ *      clean (absent param = default — hideCOTS ON, Customer / PO grouping), so existing
  *      bookmarks and the landing URL never grow params.
  *
  *   2. DEBOUNCED SEARCH. The free-text search stays LOCAL state, debounced via
@@ -199,7 +199,7 @@ describe('WorkOrders — filters round-trip through URL params', () => {
     renderAt('/work-orders?search=WO-1001&customer=Acme+Aero');
     expect(screen.getByLabelText('Search work orders')).toHaveValue('WO-1001');
     await waitForLoadedList();
-    expect(mockedApi.browseWorkOrders).toHaveBeenCalledWith(expect.objectContaining({ search: 'WO-1001', customer: 'Acme Aero', limit: 50, skip: 0 }));
+    expect(mockedApi.browseWorkOrders).toHaveBeenCalledWith(expect.objectContaining({ search: 'WO-1001', customer: 'Acme Aero', limit: 100, skip: 0 }));
   });
 
   it('reflects an incoming ?status=in_progress in the status select and the fetch', async () => {
@@ -247,10 +247,12 @@ describe('WorkOrders — filters round-trip through URL params', () => {
     fireEvent.click(cots);
     expect(locationSearch()).toBe('');
 
-    // groupBy defaults none → the param appears only when grouping.
-    fireEvent.change(screen.getByLabelText('Group work orders'), { target: { value: 'customer' } });
-    expect(locationSearch()).toBe('?group=customer');
+    // Customer / PO is the default → the param appears only when leaving it.
+    expect(screen.getByLabelText('Group work orders')).toHaveValue('customer_po');
+    expect(await screen.findByRole('heading', { name: 'Acme Aero' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Group work orders'), { target: { value: 'none' } });
+    expect(locationSearch()).toBe('?group=none');
+    fireEvent.change(screen.getByLabelText('Group work orders'), { target: { value: 'customer_po' } });
     expect(locationSearch()).toBe('');
   });
 
@@ -418,11 +420,11 @@ describe('WorkOrders — grouped view exports CSV per group', () => {
     const exportButtons = screen.getAllByRole('button', { name: /Export loaded rows/i });
     expect(exportButtons).toHaveLength(2);
 
-    // Each button downloads under the sanitized `work-orders-<group>` filename:
+    // Each button downloads under the sanitized `work-orders-<customer>-<po>` filename:
     // lowercase, runs of non-alphanumerics collapsed to single dashes.
     fireEvent.click(exportButtons[0]);
     fireEvent.click(exportButtons[1]);
-    expect(downloads).toEqual(['work-orders-acme-aero.csv', 'work-orders-beta-defense-inc.csv']);
+    expect(downloads).toEqual(['work-orders-acme-aero-no-po.csv', 'work-orders-beta-defense-inc-no-po.csv']);
 
     // And each file carries ONLY its own group's rows — matching filenames
     // alone would tolerate every group exporting the full flat list.

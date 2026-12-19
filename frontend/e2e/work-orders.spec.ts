@@ -17,8 +17,8 @@ test.describe('Work Orders', () => {
     // Should show work orders page
     await expect(page.locator('h1, h2').filter({ hasText: /work order/i })).toBeVisible();
     
-    // Should have table or list of work orders
-    await expect(page.locator('table, [role="list"]')).toBeVisible();
+    // Grouped Customer / PO renders one table per PO group.
+    await expect(page.locator('table, [role="list"]').first()).toBeVisible();
   });
 
   test('can search work orders', async ({ page }) => {
@@ -31,7 +31,7 @@ test.describe('Work Orders', () => {
       await page.waitForTimeout(500); // debounce
       
       // Results should update (either show matching or show empty state)
-      await expect(page.locator('table tbody tr, [data-testid="empty-state"]')).toBeVisible();
+      await expect(page.locator('table tbody tr, [data-testid="empty-state"]').first()).toBeVisible();
     }
   });
 
