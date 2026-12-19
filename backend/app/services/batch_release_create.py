@@ -4,6 +4,10 @@ One transaction: one ``work_order_batches`` row, G ``batch_pool`` children, N un
 jobs, one member row per work order, one audit row per work order. ``batch_quantity``
 is the request's own N. ``parent_work_order_id`` is left null on every row.
 
+When ``unit_work_order_ids`` is set, the N unit jobs already exist. Create inserts
+only the grouped children and the batch, locks those unit rows, and links them as
+members. It does not mint duplicate unit work orders.
+
 A set group uses that set part. A flat group uses the first live housing BOM
 member of that release group so the ``part_id`` CHECK holds, even when that
 member is itself a set whose make lines became the operations. Deleted,
@@ -42,6 +46,7 @@ from app.schemas.batch_release import (
 )
 from app.services import process_sheet_service
 from app.services.audit_service import AuditService
+from app.services.batch_release_attach import attaching_existing_units, load_attachable_units
 from app.services.batch_release_preview import preview_batch_release
 from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.work_center_type_service import get_work_center_group
@@ -56,6 +61,11 @@ def create_batch_release(
     user_id: int,
     audit: AuditService,
 ) -> BatchReleaseCreateResponse:
+    attaching = attaching_existing_units(body.unit_work_order_ids)
+    attached_units: List[WorkOrder] = []
+    if attaching:
+        attached_units = load_attachable_units(db, company_id, body.part_id, body.unit_work_order_ids or [], lock=True)
+
     planned = preview_batch_release(db, company_id, body)
     children = [row for row in planned.work_orders if row.role == "batch_child"]
     units = [row for row in planned.work_orders if row.role == "unit"]
@@ -104,44 +114,67 @@ def create_batch_release(
         _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_BATCH_CHILD, child.release_group)
         created_pairs.append((work_order, _created_row(work_order, child, part)))
 
-    housing_routing = released_routings_by_part(db, company_id, [housing.id]).get(housing.id)
-    for unit in units:
-        work_order = _insert_header(
-            db,
-            company_id,
-            user_id,
-            part_id=housing.id,
-            work_order_type=WorkOrderType.PRODUCTION.value,
-            quantity_ordered=1,
-            sequential_operations=True,
-            unit_number=unit.unit_number,
-            body=body,
-            pin_bom=True,
-        )
-        _insert_housing_operations(db, company_id, work_order, housing_routing)
-        _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_UNIT, None)
-        created_pairs.append((work_order, _created_row(work_order, unit, housing)))
+    if attaching:
+        planned_by_id = {unit.work_order_id: unit for unit in units}
+        for work_order in attached_units:
+            planned_unit = planned_by_id.get(work_order.id)
+            if planned_unit is None:
+                raise HTTPException(
+                    status_code=409, detail="The preview no longer lists every selected unit work order."
+                )
+            _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_UNIT, None)
+            created_pairs.append((work_order, _created_row(work_order, planned_unit, housing)))
+    else:
+        housing_routing = released_routings_by_part(db, company_id, [housing.id]).get(housing.id)
+        for unit in units:
+            work_order = _insert_header(
+                db,
+                company_id,
+                user_id,
+                part_id=housing.id,
+                work_order_type=WorkOrderType.PRODUCTION.value,
+                quantity_ordered=1,
+                sequential_operations=True,
+                unit_number=unit.unit_number,
+                body=body,
+                pin_bom=True,
+            )
+            _insert_housing_operations(db, company_id, work_order, housing_routing)
+            _add_member(db, company_id, batch.id, work_order.id, MEMBER_ROLE_UNIT, None)
+            created_pairs.append((work_order, _created_row(work_order, unit, housing)))
 
     db.flush()
     created = [row for _, row in created_pairs]
     # Every insert is flushed before the first audit row. The first log_create
     # takes the global audit-chain lock, held until commit, so nothing here
     # re-reads a work order after that lock is taken.
+    attached_ids = {work_order.id for work_order in attached_units}
     for work_order, row in created_pairs:
+        extra_data = {
+            "source": "batch_release_attach" if work_order.id in attached_ids else "batch_release",
+            "batch_id": batch.id,
+            "member_role": row.role,
+            "release_group": row.release_group,
+            "part_number": row.part_number,
+            "quantity": float(work_order.quantity_ordered),
+            "operation_count": len(row.operations),
+        }
+        if work_order.id in attached_ids:
+            audit.log(
+                action=audit.ACTIONS["UPDATE"],
+                resource_type="work_order",
+                resource_id=work_order.id,
+                resource_identifier=work_order.work_order_number,
+                description=f"Attached {work_order.work_order_number} to batch {batch.id}",
+                extra_data=extra_data,
+            )
+            continue
         audit.log_create(
             resource_type="work_order",
             resource_id=work_order.id,
             resource_identifier=work_order.work_order_number,
             new_values=work_order,
-            extra_data={
-                "source": "batch_release",
-                "batch_id": batch.id,
-                "member_role": row.role,
-                "release_group": row.release_group,
-                "part_number": row.part_number,
-                "quantity": float(work_order.quantity_ordered),
-                "operation_count": len(row.operations),
-            },
+            extra_data=extra_data,
         )
 
     return BatchReleaseCreateResponse(
@@ -386,5 +419,6 @@ def _created_row(
         quantity_ordered=float(work_order.quantity_ordered),
         sequential_operations=bool(work_order.sequential_operations),
         unit_number=work_order.unit_number,
+        work_order_id=work_order.id,
         operations=planned.operations,
     )

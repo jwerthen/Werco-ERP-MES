@@ -1885,11 +1885,18 @@ class ApiService {
     return response.data;
   }
 
+  /** Draft production unit work orders a batch release can attach. */
+  async listBatchReleaseEligibleUnits(params: { part_id: number; search?: string }) {
+    const response = await this.api.get('/work-orders/batch-release/eligible-units', { params });
+    return response.data;
+  }
+
   /** Dry-run of a batch release. Writes nothing. */
   async previewBatchRelease(data: {
     part_id: number;
     batch_quantity: number;
-    unit_numbers: string[];
+    unit_numbers?: string[];
+    unit_work_order_ids?: number[];
     customer_po?: string | null;
     due_date?: string | null;
     customer_name?: string | null;
@@ -1903,7 +1910,8 @@ class ApiService {
   async createBatchRelease(data: {
     part_id: number;
     batch_quantity: number;
-    unit_numbers: string[];
+    unit_numbers?: string[];
+    unit_work_order_ids?: number[];
     customer_po?: string | null;
     due_date?: string | null;
     customer_name?: string | null;

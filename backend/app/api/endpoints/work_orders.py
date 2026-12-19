@@ -68,6 +68,7 @@ from app.models.work_order_template import WorkOrderTemplate
 from app.schemas.batch_release import (
     BatchReleaseCreateRequest,
     BatchReleaseCreateResponse,
+    BatchReleaseEligibleUnitsResponse,
     BatchReleasePreviewRequest,
     BatchReleasePreviewResponse,
 )
@@ -123,6 +124,7 @@ from app.services import (
     work_order_release_service,
 )
 from app.services.audit_service import AuditService, AuditWriteError
+from app.services.batch_release_attach import list_eligible_unit_work_orders
 from app.services.batch_release_create import create_batch_release
 from app.services.batch_release_preview import preview_batch_release
 from app.services.comment_service import comment_counts_for_record
@@ -2970,6 +2972,26 @@ def preview_work_order_operations(
     return result
 
 
+@router.get("/batch-release/eligible-units", response_model=BatchReleaseEligibleUnitsResponse)
+def list_batch_release_eligible_units(
+    part_id: int = Query(..., gt=0),
+    search: Optional[str] = Query(None, max_length=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Draft production unit work orders a batch release can attach.
+
+    Lists this company's live DRAFT production jobs for ``part_id`` with quantity 1
+    that are not already in a batch. ``batch_pool`` children, released jobs, and
+    jobs of another part are omitted. Optional ``search`` matches work order
+    number, unit number, customer, or PO. Pure read: writes nothing and does not
+    reconcile.
+    """
+    del current_user
+    return list_eligible_unit_work_orders(db, company_id, part_id, search)
+
+
 @router.post("/batch-release/preview", response_model=BatchReleasePreviewResponse)
 def preview_batch_release_route(
     body: BatchReleasePreviewRequest,
@@ -2979,8 +3001,10 @@ def preview_batch_release_route(
 ):
     """Preview the work orders a batch release would plan. Writes nothing.
 
-    Grouped children come from BOM lines marked ``batch``, and one unit job is listed
-    for each supplied unit label. ``batch_quantity`` is the request's own count.
+    Grouped children come from BOM lines marked ``batch``. One unit job is listed
+    for each supplied unit label, or for each existing draft unit work order in
+    ``unit_work_order_ids``. ``batch_quantity`` is the request's own count, from 1
+    through 20, and in attach mode it is the number of selected unit jobs.
     Optional ``group_work_centers`` supplies a default machine per release group
     when a child part has no released routing. No work order, batch row, or audit
     row is inserted.
@@ -2999,14 +3023,22 @@ def create_batch_release_route(
 ):
     """Create the draft work orders a batch release plans.
 
-    One transaction writes the batch group, the grouped ``batch_pool`` children, and
-    one sequenced unit job per supplied label. ``parent_work_order_id`` stays null.
+    One transaction writes the batch group and the grouped ``batch_pool`` children.
+    Create-new mode also writes one sequenced unit job per supplied label. Attach
+    mode locks the selected draft unit work orders and links them as members
+    without minting duplicate unit jobs. ``parent_work_order_id`` stays null.
     Release stays the existing per-job release. ``batch_quantity`` is the request's
     own count. Optional ``group_work_centers`` is the same default the preview used.
     """
     audit = AuditService(db, current_user, request)
     with atomic_transaction(db):
-        return create_batch_release(db, company_id, body, user_id=current_user.id, audit=audit)
+        try:
+            return create_batch_release(db, company_id, body, user_id=current_user.id, audit=audit)
+        except IntegrityError:
+            raise HTTPException(
+                status_code=409,
+                detail="A selected unit work order is already in a batch.",
+            )
 
 
 @router.get(

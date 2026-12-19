@@ -18,7 +18,9 @@ resolve to different work centers are a 409, because two operations for one
 ``component_part_id`` would break the piece-total rule.
 
 Unit jobs copy the housing's own released routing, one job per supplied unit label,
-quantity 1, sequenced. Laser nests and ``parent_work_order_id`` are not read or written.
+quantity 1, sequenced. When ``unit_work_order_ids`` is set, those existing draft
+unit jobs are listed instead and no new unit work order is planned. Laser nests
+and ``parent_work_order_id`` are not read or written.
 """
 
 from __future__ import annotations
@@ -39,6 +41,11 @@ from app.schemas.batch_release import (
     BatchReleasePreviewResponse,
     BatchReleasePreviewWarning,
     BatchReleasePreviewWorkOrder,
+)
+from app.services.batch_release_attach import (
+    attaching_existing_units,
+    load_attachable_units,
+    preview_units_from_existing,
 )
 from app.services.bom_revision_service import dead_component_reason, tenant_component_parts
 from app.services.work_order_process_sheet_service import released_routings_by_part
@@ -87,7 +94,8 @@ def _warn(warnings: List[BatchReleasePreviewWarning], code: str, message: str) -
 def preview_batch_release(
     db: Session, company_id: int, body: BatchReleasePreviewRequest
 ) -> BatchReleasePreviewResponse:
-    if len(body.unit_numbers) != body.batch_quantity:
+    attaching = attaching_existing_units(body.unit_work_order_ids)
+    if not attaching and len(body.unit_numbers) != body.batch_quantity:
         raise HTTPException(
             status_code=422,
             detail="unit_numbers must contain exactly one label per unit in batch_quantity.",
@@ -282,38 +290,42 @@ def preview_batch_release(
             )
         )
 
-    housing_steps = _active_steps(routings.get(part.id))
-    if not housing_steps:
-        _warn(
-            warnings,
-            "no_released_routing",
-            f"{part.part_number} has no released routing, so each unit job has no operations.",
-        )
-    unit_operations = [
-        BatchReleasePreviewOperation(
-            name=step.name,
-            part_number=part.part_number,
-            component_part_id=None,
-            component_quantity=None,
-            work_center_id=step.work_center_id,
-            work_center_name=step.work_center.name if step.work_center is not None else None,
-            sequence=step.sequence,
-        )
-        for step in housing_steps
-    ]
-    units = [
-        BatchReleasePreviewWorkOrder(
-            role="unit",
-            release_group=None,
-            part_id=part.id,
-            part_number=part.part_number,
-            quantity_ordered=1,
-            sequential_operations=True,
-            unit_number=label,
-            operations=unit_operations,
-        )
-        for label in body.unit_numbers
-    ]
+    if attaching:
+        attached = load_attachable_units(db, company_id, part.id, body.unit_work_order_ids or [], lock=False)
+        units = preview_units_from_existing(attached, part)
+    else:
+        housing_steps = _active_steps(routings.get(part.id))
+        if not housing_steps:
+            _warn(
+                warnings,
+                "no_released_routing",
+                f"{part.part_number} has no released routing, so each unit job has no operations.",
+            )
+        unit_operations = [
+            BatchReleasePreviewOperation(
+                name=step.name,
+                part_number=part.part_number,
+                component_part_id=None,
+                component_quantity=None,
+                work_center_id=step.work_center_id,
+                work_center_name=step.work_center.name if step.work_center is not None else None,
+                sequence=step.sequence,
+            )
+            for step in housing_steps
+        ]
+        units = [
+            BatchReleasePreviewWorkOrder(
+                role="unit",
+                release_group=None,
+                part_id=part.id,
+                part_number=part.part_number,
+                quantity_ordered=1,
+                sequential_operations=True,
+                unit_number=label,
+                operations=unit_operations,
+            )
+            for label in body.unit_numbers
+        ]
 
     return BatchReleasePreviewResponse(
         part_id=part.id,
