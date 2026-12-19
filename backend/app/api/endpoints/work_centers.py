@@ -147,7 +147,8 @@ def list_work_centers(
     query = db.query(WorkCenter).filter(WorkCenter.company_id == company_id)
     if active_only:
         query = query.filter(WorkCenter.is_active == True)
-    result = query.offset(skip).limit(limit).all()
+    # Stable order so skip/limit pages neither skip nor repeat a machine.
+    result = query.order_by(WorkCenter.id).offset(skip).limit(limit).all()
 
     # Cache the result for default parameters
     if skip == 0 and limit == 100 and active_only:

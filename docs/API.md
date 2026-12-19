@@ -8864,7 +8864,7 @@ first. No import ever clears or sets the flag on an existing part.
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| GET | `/work-centers/` | List all work centers | Yes |
+| GET | `/work-centers/` | List work centers, ordered by id. `skip` and `limit` page the list (`limit` defaults to 100, maximum 5000). The default `skip=0&limit=100&active_only=true` page is cached for 15 minutes | Yes |
 | POST | `/work-centers/` | Create work center | Yes |
 | GET | `/work-centers/{id}` | Get work center by ID | Yes |
 | PUT | `/work-centers/{id}` | Update work center (an `is_active: false` flip is guarded — see note below) | Admin / Manager |
@@ -8887,7 +8887,8 @@ first. No import ever clears or sets the flag on an existing part.
 > `GET /shop-floor/dispatch-board`.
 >
 > ⚠️ **`GET /work-centers/` caches per company, and the key used to be install-wide.** The
-> default-parameter response is cached for 15 minutes. The query was always scoped to the
+> default-parameter response is cached for 15 minutes. The list is ordered by id so a
+> later page does not skip or repeat a machine. The query was always scoped to the
 > caller's company; the cache key was the bare `work_centers:list`, so the first tenant to
 > warm it had its machine roster served verbatim to **every other tenant** for the duration —
 > a cross-tenant disclosure with no query defect anywhere near it. The key now carries the

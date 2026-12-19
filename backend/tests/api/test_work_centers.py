@@ -307,3 +307,25 @@ class TestWorkCenterCreateAndStatusAudit:
         assert resp.status_code == status.HTTP_200_OK, resp.text
         db_session.expire_all()
         assert db_session.get(WorkCenter, wc.id).current_status == "offline"
+
+
+@pytest.mark.api
+@pytest.mark.requires_db
+def test_list_work_centers_pages_in_id_order(client: TestClient, auth_headers: dict, db_session: Session):
+    created = [make_work_center(db_session) for _ in range(3)]
+    ids = {center.id for center in created}
+
+    listed = []
+    skip = 0
+    while True:
+        page = client.get("/api/v1/work-centers/", headers=auth_headers, params={"skip": skip, "limit": 2})
+        assert page.status_code == status.HTTP_200_OK, page.text
+        rows = page.json()
+        listed.extend(row["id"] for row in rows)
+        if len(rows) < 2:
+            break
+        skip += 2
+
+    assert listed == sorted(listed)
+    assert len(listed) == len(set(listed))
+    assert ids <= set(listed)

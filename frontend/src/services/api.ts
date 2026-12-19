@@ -1072,9 +1072,11 @@ class ApiService {
 
   // Work Centers
   async getWorkCenters(activeOnly = true): Promise<WorkCenter[]> {
-    // The list route defaults to 100 rows. Page until a short page so a picker
-    // can offer every machine in the company.
-    const pageSize = 100;
+    // The list route defaults to 100 rows, and that default page is cached.
+    // Ask for the route maximum so a picker does not stitch a cached first
+    // page to a later live page. The route orders by id, so a second page
+    // neither skips nor repeats a machine.
+    const pageSize = 5000;
     const rows: WorkCenter[] = [];
     for (let skip = 0; ; skip += pageSize) {
       const response = await this.api.get<WorkCenter[]>('/work-centers/', {

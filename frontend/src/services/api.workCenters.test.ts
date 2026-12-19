@@ -35,21 +35,21 @@ beforeEach(() => {
 });
 
 describe('getWorkCenters', () => {
-  it('pages until a short page so every active machine is listed', async () => {
-    const first = Array.from({ length: 100 }, (_, index) => center(index + 1));
+  it('asks for the route maximum and pages until a short page', async () => {
+    const first = Array.from({ length: 5000 }, (_, index) => center(index + 1));
     mockGet
       .mockResolvedValueOnce({ status: 200, data: first, headers: {} })
-      .mockResolvedValueOnce({ status: 200, data: [center(101)], headers: {} });
+      .mockResolvedValueOnce({ status: 200, data: [center(5001)], headers: {} });
 
     const rows = await api.getWorkCenters();
 
-    expect(rows).toHaveLength(101);
-    expect(rows[100]).toMatchObject({ id: 101 });
+    expect(rows).toHaveLength(5001);
+    expect(rows[5000]).toMatchObject({ id: 5001 });
     expect(mockGet).toHaveBeenNthCalledWith(1, '/work-centers/', {
-      params: { active_only: true, skip: 0, limit: 100 },
+      params: { active_only: true, skip: 0, limit: 5000 },
     });
     expect(mockGet).toHaveBeenNthCalledWith(2, '/work-centers/', {
-      params: { active_only: true, skip: 100, limit: 100 },
+      params: { active_only: true, skip: 5000, limit: 5000 },
     });
   });
 });
