@@ -466,6 +466,31 @@ describe('WorkOrders bulk release — grouped view', () => {
       await screen.findByText('Release accepts at most 50 drafts at a time. Extra drafts were left unselected.')
     ).toBeInTheDocument();
   });
+
+  it('clears a capped grouped select-all on the second header click', async () => {
+    rows = [
+      ...Array.from({ length: 51 }, (_, i) => wo(i + 1, 'draft', NORTH, 1)),
+      wo(52, 'draft', CONTOSO, 1),
+    ];
+    renderAt('/work-orders');
+    await waitForTable();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select WO-2052' }));
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` })
+    );
+    expect(within(bulkBar()).getByText('50 selected')).toBeInTheDocument();
+    expect(rowCheckbox('WO-2052')).toBeChecked();
+    expect(rowCheckbox('WO-2051')).not.toBeChecked();
+
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` })
+    );
+    expect(rowCheckbox('WO-2001')).not.toBeChecked();
+    expect(rowCheckbox('WO-2050')).not.toBeChecked();
+    expect(rowCheckbox('WO-2051')).not.toBeChecked();
+    expect(rowCheckbox('WO-2052')).toBeChecked();
+    expect(within(bulkBar()).getByText('1 selected')).toBeInTheDocument();
+  });
 });
 
 describe('WorkOrders bulk release — permissions', () => {

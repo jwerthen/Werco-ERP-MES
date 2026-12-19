@@ -1200,6 +1200,31 @@ export default function WorkOrders() {
     },
     [selectionScope, bulkSelection, workOrders, canReleaseWorkOrders, showToast]
   );
+  // A capped select-all leaves extra drafts unselected, so the header never
+  // reaches fully checked. The next click must clear that table rather than
+  // request the same incomplete select-all again. Released rows a change-part
+  // role can still add are not saturated.
+  const selectAllSaturated = useCallback(
+    (keys: Array<string | number>) => {
+      if (!canReleaseWorkOrders) return false;
+      const byId = new Map(workOrders.map((wo) => [wo.id, wo]));
+      let selectedDraftCount = 0;
+      selectedIds.forEach((id) => {
+        const wo = byId.get(id);
+        if (wo && isDraftWorkOrder(wo)) selectedDraftCount += 1;
+      });
+      if (selectedDraftCount < BULK_RELEASE_MAX) return false;
+      let sawUnselected = false;
+      for (const key of keys) {
+        if (typeof key !== 'number' || selectedIds.has(key)) continue;
+        sawUnselected = true;
+        const wo = byId.get(key);
+        if (!wo || !isDraftWorkOrder(wo)) return false;
+      }
+      return sawUnselected;
+    },
+    [canReleaseWorkOrders, workOrders, selectedIds]
+  );
   const clearBulkSelection = useCallback(() => {
     setBulkSelection({ scope: selectionScope, ids: new Set() });
   }, [selectionScope]);
@@ -1333,7 +1358,11 @@ export default function WorkOrders() {
   const bulkSelectionPropsFor = (rows: WorkOrderSummary[], selectAllLabel: string) =>
     bulkSelectionEnabled && rows.some(isSelectableRow)
       ? {
-          selection: { selectedKeys: selectedIdSet, onChange: handleBulkSelectionChange },
+          selection: {
+            selectedKeys: selectedIdSet,
+            onChange: handleBulkSelectionChange,
+            selectAllSaturated,
+          },
           isRowSelectable: isSelectableRow,
           rowSelectionLabel: (wo: WorkOrderSummary) => `Select ${wo.work_order_number}`,
           selectAllLabel,

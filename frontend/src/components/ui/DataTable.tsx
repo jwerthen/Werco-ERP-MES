@@ -66,6 +66,12 @@ export interface DataTableEmpty {
 export interface DataTableSelection<K extends string | number = string | number> {
   selectedKeys: Set<K>;
   onChange: (keys: Set<K>) => void;
+  /**
+   * When select-all cannot add the remaining visible rows (for example a parent
+   * cap), a header click on a partial selection clears those rows instead of
+   * requesting the same incomplete select-all again.
+   */
+  selectAllSaturated?: (selectableKeys: K[]) => boolean;
 }
 
 export interface DataTableServerPagination {
@@ -382,13 +388,16 @@ export function DataTable<T>({
   const toggleAll = useCallback(() => {
     if (!selection) return;
     const next = new Set(selection.selectedKeys);
-    if (allVisibleSelected) {
+    const clearVisible =
+      allVisibleSelected ||
+      (someVisibleSelected && !!selection.selectAllSaturated?.(selectableKeys));
+    if (clearVisible) {
       selectableKeys.forEach((k) => next.delete(k));
     } else {
       selectableKeys.forEach((k) => next.add(k));
     }
     selection.onChange(next);
-  }, [selection, allVisibleSelected, selectableKeys]);
+  }, [selection, allVisibleSelected, someVisibleSelected, selectableKeys]);
 
   // ---- CSV export ----
   const handleExport = useCallback(() => {
