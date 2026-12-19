@@ -1155,13 +1155,50 @@ export default function WorkOrders() {
   // every group table can share this one selection.
   const handleBulkSelectionChange = useCallback(
     (keys: Set<string | number>) => {
-      const ids = new Set<number>();
+      const requested = new Set<number>();
       keys.forEach((key) => {
-        if (typeof key === 'number') ids.add(key);
+        if (typeof key === 'number') requested.add(key);
       });
-      setBulkSelection({ scope: selectionScope, ids });
+      const previous = bulkSelection.scope === selectionScope ? bulkSelection.ids : EMPTY_ID_SET;
+      const byId = new Map(workOrders.map((wo) => [wo.id, wo]));
+      const next = new Set<number>();
+      const requestedDrafts: number[] = [];
+      requested.forEach((id) => {
+        const wo = byId.get(id);
+        if (!wo) return;
+        if (canReleaseWorkOrders && isDraftWorkOrder(wo)) requestedDrafts.push(id);
+        else next.add(id);
+      });
+      // Keep drafts already selected, then add newly requested drafts in list
+      // order until the bulk-release cap. Grouped select-all can otherwise tick
+      // more than 50 drafts and disable Release.
+      const keptDrafts = requestedDrafts.filter((id) => previous.has(id));
+      const addedDrafts = workOrders
+        .filter((wo) => requestedDrafts.includes(wo.id) && !previous.has(wo.id))
+        .map((wo) => wo.id);
+      let draftCount = 0;
+      for (const id of keptDrafts) {
+        next.add(id);
+        draftCount += 1;
+      }
+      let dropped = 0;
+      for (const id of addedDrafts) {
+        if (draftCount >= BULK_RELEASE_MAX) {
+          dropped += 1;
+          continue;
+        }
+        next.add(id);
+        draftCount += 1;
+      }
+      if (dropped > 0) {
+        showToast(
+          'warning',
+          `Release accepts at most ${BULK_RELEASE_MAX} drafts at a time. Extra drafts were left unselected.`
+        );
+      }
+      setBulkSelection({ scope: selectionScope, ids: next });
     },
-    [selectionScope]
+    [selectionScope, bulkSelection, workOrders, canReleaseWorkOrders, showToast]
   );
   const clearBulkSelection = useCallback(() => {
     setBulkSelection({ scope: selectionScope, ids: new Set() });
@@ -1784,14 +1821,20 @@ export default function WorkOrders() {
   );
 
   const workspace = useTableWorkspace('work-orders', 'orders', workOrderColumns,
-    { search, status: statusFilter, customer: customerFilter, type: typeFilter, scope: dashboardScope || '', cots: hideCOTS ? '' : '1', group: groupBy === 'customer_po' ? '' : groupBy },
+    { search, status: statusFilter, customer: customerFilter, type: typeFilter, scope: dashboardScope || '', cots: hideCOTS ? '' : '1', group: groupBy },
     filters => {
       const next = new URLSearchParams(searchParams);
       if (filters.search) next.set('search', filters.search); else next.delete('search');
-      for (const key of ['status', 'customer', 'type', 'scope', 'cots', 'group']) {
+      for (const key of ['status', 'customer', 'type', 'scope', 'cots']) {
         const value = filters[key];
         if (typeof value === 'string' && value) next.set(key, value); else next.delete(key);
       }
+      // New views store the group explicitly. An empty or missing group is the
+      // previous flat default, so those saved views keep opening as List.
+      const savedGroup = filters.group;
+      if (savedGroup === 'customer_po' || savedGroup === 'customer') next.delete('group');
+      else if (typeof savedGroup === 'string' && savedGroup) next.set('group', savedGroup);
+      else next.set('group', 'none');
       setSearchParams(next);
     }, { key: 'priority', dir: 'asc' }, WORK_ORDER_SORT_ONLY_COLUMNS);
 
@@ -1817,6 +1860,13 @@ export default function WorkOrders() {
       showToast('warning', 'The work order you were rescheduling left the list — the date was not saved.');
     }
   }, [filteredWorkOrders, dueDateEdit, savingDueDate, showToast]);
+
+  const groupedTruncationNotice = browse.groupedTruncated ? (
+    <p role="status" className="text-sm text-fd-amber">
+      Showing the first {filteredWorkOrders.length.toLocaleString()} of {browse.total.toLocaleString()} matching
+      work orders (cap {GROUPED_LOAD_CAP.toLocaleString()}). Narrow the filters to see the rest as complete groups.
+    </p>
+  ) : null;
 
   const groupedWorkOrders = useMemo(() => {
     if (groupBy === 'none' || groupBy === 'customer_po') return null;
@@ -2384,12 +2434,7 @@ export default function WorkOrders() {
               </Button>
             </div>
           </div>
-          {browse.groupedTruncated && (
-            <p role="status" className="text-sm text-fd-amber">
-              Showing the first {filteredWorkOrders.length.toLocaleString()} of {browse.total.toLocaleString()} matching
-              work orders (cap {GROUPED_LOAD_CAP.toLocaleString()}). Narrow the filters to see the rest as complete groups.
-            </p>
-          )}
+          {groupedTruncationNotice}
           {customerPoGroups.map(customer => {
             const customerOpen = !collapsedCustomers.has(customer.key);
             return (
@@ -2505,6 +2550,7 @@ export default function WorkOrders() {
       ) : groupBy !== 'none' && groupedWorkOrders ? (
         // Grouped View
         <div className="space-y-4" data-tour="wo-list">
+          {groupedTruncationNotice}
           {groupedWorkOrders.map(([groupName, orders]) => (
             <div key={groupName} className="card card-flush overflow-hidden">
               <div className="bg-surface-50 px-4 py-3 sm:px-6 sm:py-4 border-b border-surface-200">

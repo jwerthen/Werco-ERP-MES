@@ -26,13 +26,15 @@ export interface WorkOrderCustomerGroup {
 }
 
 export function customerGroupKey(wo: Pick<WorkOrderSummary, 'customer_name'>): string {
-  const name = wo.customer_name?.trim();
-  return name ? name : NO_CUSTOMER_GROUP;
+  const name = wo.customer_name ?? '';
+  // Trim only to detect a blank. A nonblank persisted name stays the group
+  // identity, because the customer PO dashboard filters by the exact value.
+  return name.trim() ? name : NO_CUSTOMER_GROUP;
 }
 
 export function poGroupKey(wo: Pick<WorkOrderSummary, 'customer_po'>): string {
-  const po = wo.customer_po?.trim();
-  return po ? po : NO_PO_GROUP;
+  const po = wo.customer_po ?? '';
+  return po.trim() ? po : NO_PO_GROUP;
 }
 
 function compareText(a: string, b: string, direction: WorkOrderListDirection): number {
@@ -100,35 +102,15 @@ function statusCounts(orders: WorkOrderSummary[]): Record<string, number> {
   return counts;
 }
 
-function representative(
-  orders: WorkOrderSummary[],
-  sort: WorkOrderListSort,
-  direction: WorkOrderListDirection
-): WorkOrderSummary {
-  return orders.slice().sort((a, b) => compareOrders(a, b, sort, direction))[0];
-}
-
 function compareNamedGroups(
   aKey: string,
   bKey: string,
   fallback: string,
-  aOrders: WorkOrderSummary[],
-  bOrders: WorkOrderSummary[],
-  sort: WorkOrderListSort,
-  direction: WorkOrderListDirection,
-  nameSort: boolean
+  direction: WorkOrderListDirection
 ): number {
   if (aKey === fallback && bKey !== fallback) return 1;
   if (bKey === fallback && aKey !== fallback) return -1;
-  if (nameSort) return compareText(aKey, bKey, direction);
-  const bySort = compareOrders(
-    representative(aOrders, sort, direction),
-    representative(bOrders, sort, direction),
-    sort,
-    direction
-  );
-  if (bySort !== 0) return bySort;
-  return compareText(aKey, bKey, 'asc');
+  return compareText(aKey, bKey, direction);
 }
 
 /** Two-level Customer → PO grouping. Fallback groups stay last; rows keep the list sort. */
@@ -165,9 +147,7 @@ export function groupWorkOrdersByCustomerPo(
           statusCounts: statusCounts(sorted),
         };
       })
-      .sort((a, b) =>
-        compareNamedGroups(a.key, b.key, NO_PO_GROUP, a.orders, b.orders, sort, direction, true)
-      );
+      .sort((a, b) => compareNamedGroups(a.key, b.key, NO_PO_GROUP, 'asc'));
     return {
       key,
       label: key,
@@ -179,18 +159,11 @@ export function groupWorkOrdersByCustomerPo(
     };
   });
 
-  return customers.sort((a, b) =>
-    compareNamedGroups(
-      a.key,
-      b.key,
-      NO_CUSTOMER_GROUP,
-      a.poGroups.flatMap(group => group.orders),
-      b.poGroups.flatMap(group => group.orders),
-      sort,
-      direction,
-      sort === 'customer'
-    )
-  );
+  // Named customers stay A–Z, matching the server order. Only a customer-name
+  // descending sort reverses them; every other row sort leaves the groups put.
+  const customerDirection: WorkOrderListDirection =
+    sort === 'customer' && direction === 'desc' ? 'desc' : 'asc';
+  return customers.sort((a, b) => compareNamedGroups(a.key, b.key, NO_CUSTOMER_GROUP, customerDirection));
 }
 
 export function formatStatusBreakdown(counts: Record<string, number>): string {

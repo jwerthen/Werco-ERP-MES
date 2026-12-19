@@ -391,6 +391,7 @@ def test_customer_po_group_keeps_blank_keys_last_and_blocks_together(client, db_
         add(db_session, test_part, 'A-ACME-2', customer_name='Acme', customer_po='PO-2'),
         add(db_session, test_part, 'A-ACME-1', customer_name='Acme', customer_po='PO-1'),
         add(db_session, test_part, 'A-ACME-NONE', customer_name='Acme', customer_po='  '),
+        add(db_session, test_part, 'A-ACME-SPACE', customer_name='Acme', customer_po='PO-1 '),
         add(db_session, test_part, 'NO-CUST', customer_name=None, customer_po='PO-X'),
         add(db_session, test_part, 'BLANK-CUST', customer_name='', customer_po=None),
     ]
@@ -400,6 +401,7 @@ def test_customer_po_group_keeps_blank_keys_last_and_blocks_together(client, db_
     rows[3].priority = 1
     rows[4].priority = 1
     rows[5].priority = 1
+    rows[6].priority = 1
     db_session.commit()
 
     body = client.get(
@@ -408,12 +410,12 @@ def test_customer_po_group_keeps_blank_keys_last_and_blocks_together(client, db_
         params={'group': 'customer_po', 'sort': 'priority', 'direction': 'asc', 'limit': 50},
     ).json()
     numbers = [row['work_order_number'] for row in body['items']]
-    assert numbers == ['A-ACME-1', 'A-ACME-2', 'A-ACME-NONE', 'Z-BETA-2', 'NO-CUST', 'BLANK-CUST']
-    assert body['group_totals'] == {'Acme': 3, 'Beta': 1, 'No Customer': 2}
+    assert numbers == ['A-ACME-1', 'A-ACME-SPACE', 'A-ACME-2', 'A-ACME-NONE', 'Z-BETA-2', 'NO-CUST', 'BLANK-CUST']
+    assert body['group_totals'] == {'Acme': 4, 'Beta': 1, 'No Customer': 2}
 
     desc = client.get(
         URL,
         headers=admin_headers,
         params={'group': 'customer_po', 'sort': 'customer', 'direction': 'desc', 'limit': 50},
     ).json()
-    assert [row['customer_name'] or '' for row in desc['items']] == ['Beta', 'Acme', 'Acme', 'Acme', '', '']
+    assert [row['customer_name'] or '' for row in desc['items']] == ['Beta', 'Acme', 'Acme', 'Acme', 'Acme', '', '']

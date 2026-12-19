@@ -451,6 +451,21 @@ describe('WorkOrders bulk release — grouped view', () => {
     expect(mockedApi.bulkReleaseWorkOrders).toHaveBeenCalledTimes(1);
     expect([...mockedApi.bulkReleaseWorkOrders.mock.calls[0][0]].sort()).toEqual([1, 2, 4]);
   });
+
+  it('stops grouped select-all at the 50-draft release cap', async () => {
+    rows = Array.from({ length: 51 }, (_, i) => wo(i + 1, 'draft', NORTH, 1));
+    renderAt('/work-orders');
+    await waitForTable();
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: `Select all draft work orders in ${NORTH} No PO` })
+    );
+    expect(within(bulkBar()).getByText('50 selected')).toBeInTheDocument();
+    expect(within(bulkBar()).getByRole('button', { name: 'Release 50' })).toBeEnabled();
+    expect(rowCheckbox('WO-2051')).not.toBeChecked();
+    expect(
+      await screen.findByText('Release accepts at most 50 drafts at a time. Extra drafts were left unselected.')
+    ).toBeInTheDocument();
+  });
 });
 
 describe('WorkOrders bulk release — permissions', () => {

@@ -89,16 +89,20 @@ for (const width of [1440, 390]) {
     const requests = await installFixtures(page);
     await page.goto('/work-orders');
     await expect(page.getByRole('link', { name: 'Customer POs', exact: true })).toBeVisible();
-    const poLink = page.getByRole('link', { name: `Track customer PO ${poNumber}`, exact: true });
+    // Grouped Customer / PO puts the same PO link on the header and, at phone
+    // width, again on the card. Either one opens the dashboard.
+    const poLink = page.getByRole('link', { name: `Track customer PO ${poNumber}`, exact: true }).first();
     await expect(poLink).toBeVisible();
     await poLink.click();
     await expect(page).toHaveURL(/\/work-orders\/customer-pos\?/);
-    await expect(page.getByRole('heading', { name: poNumber, exact: false })).toBeVisible();
+    // The grouped list heading is "Track customer PO …", which contains the PO
+    // number. Wait for the dashboard title so this assertion cannot pass on the list.
+    await expect(page.getByRole('heading', { name: `PO ${poNumber}`, exact: true })).toBeVisible();
     const jobLink = page.getByRole('link', { name: order.work_order_number, exact: true }).first();
     await expect(jobLink).toHaveAttribute('href', '/work-orders/131');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(requests.detailRequests).toHaveLength(0);
-    expect(requests.dashboardRequests.length).toBeGreaterThan(0);
+    await expect.poll(() => requests.dashboardRequests.length).toBeGreaterThan(0);
     const query = requests.dashboardRequests.at(-1)!.searchParams;
     expect(query.get('customer_name')).toBe(customerName);
     expect(query.get('customer_po')).toBe(poNumber);
@@ -116,7 +120,7 @@ for (const width of [1440, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
     await page.screenshot({ path: testInfo.outputPath(`customer-po-overview-${width}.png`), fullPage: true, animations: 'disabled' });
     await matchingPo.click();
-    await expect(page.getByRole('heading', { name: poNumber, exact: false })).toBeVisible();
+    await expect(page.getByRole('heading', { name: `PO ${poNumber}`, exact: true })).toBeVisible();
     const openJob = page.getByRole('link', { name: order.work_order_number, exact: true }).first();
     await expect(openJob).toHaveAttribute('href', '/work-orders/131');
     await openJob.click();

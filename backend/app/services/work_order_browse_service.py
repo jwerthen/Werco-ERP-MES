@@ -182,8 +182,12 @@ def browse_work_orders(
     ).one()
     # Clamp an obsolete page after deletion/filter changes, so the UI can recover.
     skip = min(skip, max(0, ((total - 1) // limit) * limit))
-    customer_group = func.coalesce(func.nullif(func.trim(WorkOrder.customer_name), ''), 'No Customer')
-    po_group = func.coalesce(func.nullif(func.trim(WorkOrder.customer_po), ''), 'No PO')
+    # Trim only to detect a blank. A nonblank persisted customer / PO stays the
+    # group identity, matching the customer PO dashboard's exact-value filter.
+    customer_blank = or_(WorkOrder.customer_name.is_(None), func.trim(WorkOrder.customer_name) == '')
+    po_blank = or_(WorkOrder.customer_po.is_(None), func.trim(WorkOrder.customer_po) == '')
+    customer_group = case((customer_blank, 'No Customer'), else_=WorkOrder.customer_name)
+    po_group = case((po_blank, 'No PO'), else_=WorkOrder.customer_po)
     group_expr = {
         'customer': customer_group,
         'customer_po': customer_group,

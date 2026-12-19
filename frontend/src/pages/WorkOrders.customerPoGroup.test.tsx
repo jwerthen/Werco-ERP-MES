@@ -11,6 +11,12 @@ jest.mock('../services/api', () => ({
     browseWorkOrders: jest.fn(),
     deleteWorkOrder: jest.fn(),
     releaseWorkOrder: jest.fn(),
+    listWorkspaceRecords: jest.fn(),
+    saveWorkspaceRecord: jest.fn(),
+    deleteWorkspaceRecord: jest.fn(),
+    listTeamWorkspaceRecords: jest.fn(),
+    saveTeamWorkspaceRecord: jest.fn(),
+    deleteTeamWorkspaceRecord: jest.fn(),
   },
 }));
 
@@ -101,6 +107,12 @@ describe('WorkOrders Customer → PO grouping', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedApi.browseWorkOrders.mockImplementation(async params => workOrderBrowseFixture(rows, params));
+    mockedApi.listWorkspaceRecords.mockResolvedValue([]);
+    mockedApi.listTeamWorkspaceRecords.mockResolvedValue({ items: [], can_manage: false });
+  });
+
+  afterEach(() => {
+    sessionStorage.clear();
   });
 
   it('defaults to customer then PO groups, with fallback groups last', async () => {
@@ -113,8 +125,8 @@ describe('WorkOrders Customer → PO grouping', () => {
     expect(await screen.findByRole('heading', { name: 'Miratech' })).toBeInTheDocument();
     const headings = screen.getAllByRole('heading').map(node => node.textContent || '');
     const indexOf = (label: string) => headings.findIndex(text => text.includes(label));
-    expect(indexOf('Helios Dynamics')).toBeGreaterThan(indexOf('Miratech'));
-    expect(indexOf('No Customer')).toBeGreaterThan(indexOf('Helios Dynamics'));
+    expect(indexOf('Helios Dynamics')).toBeLessThan(indexOf('Miratech'));
+    expect(indexOf('No Customer')).toBeGreaterThan(indexOf('Miratech'));
     expect(screen.getByRole('heading', { name: /PO PO-4410/ })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /PO PO-4488/ })).toBeInTheDocument();
     expect(screen.getAllByRole('heading', { name: 'No PO' }).length).toBeGreaterThan(0);
@@ -140,6 +152,21 @@ describe('WorkOrders Customer → PO grouping', () => {
     expect((await screen.findAllByRole('link', { name: 'WO-1003' })).length).toBeGreaterThan(0);
   });
 
+  it('warns when By Part grouping hits the grouped load cap', async () => {
+    mockedApi.browseWorkOrders.mockImplementation(async params => ({
+      ...workOrderBrowseFixture(rows, params),
+      total: 2001,
+      has_next: false,
+    }));
+    render(
+      <MemoryRouter initialEntries={['/work-orders?group=part']}>
+        <WorkOrders />
+      </MemoryRouter>
+    );
+    expect(await screen.findByRole('status')).toHaveTextContent(/Showing the first 4 of 2,001 matching/);
+    expect(screen.getByLabelText('Group work orders')).toHaveValue('part');
+  });
+
   it('switches to the flat list without grouping headers', async () => {
     render(
       <MemoryRouter initialEntries={['/work-orders?group=none']}>
@@ -149,5 +176,74 @@ describe('WorkOrders Customer → PO grouping', () => {
     await screen.findAllByRole('link', { name: 'WO-1001' });
     expect(screen.queryByRole('heading', { name: 'Miratech' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Group work orders')).toHaveValue('none');
+  });
+
+  it('reopens a saved view that stored the previous flat default as List', async () => {
+    sessionStorage.setItem('user', JSON.stringify({ id: 1, company_id: 1 }));
+    mockedApi.listWorkspaceRecords.mockResolvedValue([
+      {
+        key: 'old-flat',
+        namespace: 'work-orders',
+        kind: 'view',
+        name: 'Old flat list',
+        data: {
+          table: 'orders',
+          layout: { order: [], hidden: [], dense: false, sort: { key: 'priority', dir: 'asc' } },
+          filters: { search: '', status: '', customer: '', type: '', scope: '', cots: '', group: '' },
+        },
+        version: 1,
+        updated_at: '2026-12-01T12:00:00Z',
+      },
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/work-orders']}>
+        <WorkOrders />
+      </MemoryRouter>
+    );
+    expect(await screen.findByRole('heading', { name: 'Miratech' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Saved views' })).not.toBeDisabled());
+    fireEvent.change(screen.getByRole('combobox', { name: 'Saved views' }), { target: { value: 'old-flat' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply view' }));
+    await waitFor(() => expect(screen.getByLabelText('Group work orders')).toHaveValue('none'));
+    expect(screen.queryByRole('heading', { name: 'Miratech' })).not.toBeInTheDocument();
+  });
+
+  it('reopens a saved Customer / PO view as grouped', async () => {
+    sessionStorage.setItem('user', JSON.stringify({ id: 1, company_id: 1 }));
+    mockedApi.listWorkspaceRecords.mockResolvedValue([
+      {
+        key: 'grouped',
+        namespace: 'work-orders',
+        kind: 'view',
+        name: 'Grouped',
+        data: {
+          table: 'orders',
+          layout: { order: [], hidden: [], dense: false, sort: { key: 'priority', dir: 'asc' } },
+          filters: {
+            search: '',
+            status: '',
+            customer: '',
+            type: '',
+            scope: '',
+            cots: '',
+            group: 'customer_po',
+          },
+        },
+        version: 1,
+        updated_at: '2026-12-19T12:00:00Z',
+      },
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/work-orders?group=none']}>
+        <WorkOrders />
+      </MemoryRouter>
+    );
+    await screen.findAllByRole('link', { name: 'WO-1001' });
+    expect(screen.getByLabelText('Group work orders')).toHaveValue('none');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Saved views' })).not.toBeDisabled());
+    fireEvent.change(screen.getByRole('combobox', { name: 'Saved views' }), { target: { value: 'grouped' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply view' }));
+    expect(await screen.findByRole('heading', { name: 'Miratech' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Group work orders')).toHaveValue('customer_po');
   });
 });
