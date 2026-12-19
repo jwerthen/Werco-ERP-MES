@@ -213,7 +213,14 @@ def test_past_shift_end_prompt_and_payload_shape(client: TestClient, h):
     assert set(body) == {"active_jobs", "active_job", "server_time", "dispatch_notices", "clock_prompts"}
     (job,) = body["active_jobs"]
     # PR 5b added the "changed -- verify" keys (part_id, engineering_changes) to every job.
-    assert set(job) == PRE_EXISTING_JOB_KEYS | {"single_job_work_center", "part_id", "engineering_changes"}
+    # Slice 4 added batch: live sibling status, null when the job is not a batch member.
+    assert set(job) == PRE_EXISTING_JOB_KEYS | {
+        "single_job_work_center",
+        "part_id",
+        "engineering_changes",
+        "batch",
+    }
+    assert job["batch"] is None
     assert job["single_job_work_center"] is False
     (prompt,) = body["clock_prompts"]
     assert set(prompt) == PROMPT_KEYS
