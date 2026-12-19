@@ -888,6 +888,29 @@ def test_exploded_batch_set_ids_skips_sets_the_child_does_not_explode(db_session
     assert exploded_batch_set_ids(db_session, 1, housing.id) == {live_set.id}
 
 
+def test_exploded_batch_set_ids_keeps_a_subassembly_when_one_repeat_line_has_a_work_center(
+    db_session: Session,
+):
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    weld_sub = _part(db_session, part_type="assembly", name="Weld sub")
+    leaf = _part(db_session, name="Leaf")
+    center = _center(db_session)
+    housing_bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        housing_bom,
+        weld_sub,
+        item_number=10,
+        release_mode="batch",
+        release_group="WELD-SUB",
+        work_center_id=center.id,
+    )
+    _line(db_session, housing_bom, weld_sub, item_number=20, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, _bom(db_session, weld_sub), leaf, item_number=10, item_type="make")
+
+    assert exploded_batch_set_ids(db_session, 1, housing.id) == set()
+
+
 def test_rev_j_attach_links_draft_units_and_strips_subassemblies_not_leaves(client: TestClient, db_session: Session):
     user = _user(db_session)
     housing, _center_row, subs, flats, leaves = _rev_j_weld_housing(db_session, route_components=True)

@@ -767,3 +767,38 @@ def test_rev_j_weld_sub_preview_emits_eleven_subassembly_ops(client: TestClient,
     assert all(row["work_center_id"] == center.id for row in child["operations"])
     assert all(row["component_quantity"] == 6 for row in child["operations"])
     assert "no released routing and no work center" not in response.text
+
+
+def test_repeated_subassembly_lines_share_one_explosion_decision(client: TestClient, db_session: Session):
+    user = _user(db_session)
+    center = _center(db_session)
+    housing = _part(db_session, part_type="assembly", name="Housing")
+    weld_sub = _part(db_session, part_type="assembly", name="Weld sub")
+    leaf = _part(db_session, name="Unrouted leaf")
+    _routing(db_session, housing, center, ["Fit Up"])
+    bom = _bom(db_session, housing)
+    _line(
+        db_session,
+        bom,
+        weld_sub,
+        item_number=10,
+        quantity=1,
+        release_mode="batch",
+        release_group="WELD-SUB",
+        work_center_id=center.id,
+    )
+    _line(db_session, bom, weld_sub, item_number=20, quantity=2, release_mode="batch", release_group="WELD-SUB")
+    _line(db_session, _bom(db_session, weld_sub), leaf, item_number=10, item_type="make")
+
+    refused = _preview(client, user, housing, 1)
+    assert refused.status_code == 409, refused.text
+    assert weld_sub.part_number in refused.json()["detail"]
+    assert leaf.part_number not in refused.json()["detail"]
+
+    response = _preview(client, user, housing, 1, group_work_centers={"WELD-SUB": center.id})
+    assert response.status_code == 200, response.text
+    child = next(row for row in response.json()["work_orders"] if row["release_group"] == "WELD-SUB")
+    assert [row["part_number"] for row in child["operations"]] == [weld_sub.part_number]
+    assert child["operations"][0]["component_quantity"] == 3
+    assert child["operations"][0]["work_center_id"] == center.id
+    assert leaf.part_number not in response.text

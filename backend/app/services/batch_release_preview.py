@@ -114,6 +114,16 @@ def batch_line_is_routable_subassembly(line: BOMItem, component: Part, routings:
     return line.work_center_id is not None or _has_released_routing(routings, component.id)
 
 
+def batch_component_is_routable_subassembly(lines: List[BOMItem], component: Part, routings: Dict[int, object]) -> bool:
+    """True when any Batch line for this component in the group is routable.
+
+    Repeated lines for the same unrouted subassembly share one explosion
+    decision. A blank sibling line does not explode a child BOM that another
+    line already kept by naming a work center.
+    """
+    return any(batch_line_is_routable_subassembly(line, component, routings) for line in lines)
+
+
 def exploded_batch_set_ids(db: Session, company_id: int, housing_part_id: int) -> set[int]:
     """Set parts a batch child explodes, including a set inside a multi-line group.
 
@@ -134,14 +144,20 @@ def exploded_batch_set_ids(db: Session, company_id: int, housing_part_id: int) -
         if line.release_mode == "batch" and line.release_group and parts.get(line.component_part_id) is not None
     ]
     routings = released_routings_by_part(db, company_id, member_ids)
-    set_ids: set[int] = set()
+    grouped: "OrderedDict[Tuple[str, int], List[BOMItem]]" = OrderedDict()
+    components_by_id: Dict[int, Part] = {}
     for line in housing_lines:
         if line.release_mode != "batch" or not line.release_group:
             continue
         component = parts.get(line.component_part_id)
         if component is None or dead_component_reason(component) is not None:
             continue
-        if batch_line_is_routable_subassembly(line, component, routings):
+        grouped.setdefault((line.release_group, component.id), []).append(line)
+        components_by_id[component.id] = component
+    set_ids: set[int] = set()
+    for (_group, component_id), lines in grouped.items():
+        component = components_by_id[component_id]
+        if batch_component_is_routable_subassembly(lines, component, routings):
             continue
         child_bom = _active_bom(db, component.id, company_id)
         if child_bom is None:
@@ -217,14 +233,25 @@ def preview_batch_release(
     member_routings = released_routings_by_part(db, company_id, list(member_ids))
     set_boms: Dict[int, BOM] = {}
     exploded_set_ids: set[int] = set()
-    for members in groups.values():
+    routable_by_group: Dict[str, set[int]] = {}
+    for group, members in groups.items():
+        lines_by_component: Dict[int, List[BOMItem]] = {}
+        components_in_group: Dict[int, Part] = {}
         for line, component in members:
+            lines_by_component.setdefault(component.id, []).append(line)
+            components_in_group[component.id] = component
             child_bom = _active_bom(db, component.id, company_id)
-            if child_bom is None:
-                continue
-            set_boms[component.id] = child_bom
-            if not batch_line_is_routable_subassembly(line, component, member_routings):
-                exploded_set_ids.add(component.id)
+            if child_bom is not None:
+                set_boms[component.id] = child_bom
+        routable_ids = {
+            component_id
+            for component_id, lines in lines_by_component.items()
+            if batch_component_is_routable_subassembly(lines, components_in_group[component_id], member_routings)
+        }
+        routable_by_group[group] = routable_ids
+        for component_id in lines_by_component:
+            if component_id in set_boms and component_id not in routable_ids:
+                exploded_set_ids.add(component_id)
 
     set_lines_by_bom: Dict[int, List[BOMItem]] = {}
     set_part_ids: List[int] = []
@@ -253,7 +280,7 @@ def preview_batch_release(
         for line, component in members:
             child_bom = set_boms.get(component.id)
             housing_per_unit = _per_unit(line.quantity, line.scrap_factor)
-            if child_bom is None or batch_line_is_routable_subassembly(line, component, routings):
+            if child_bom is None or component.id in routable_by_group[group]:
                 if child_bom is None and component.part_type == PartType.ASSEMBLY:
                     _warn(
                         warnings,
