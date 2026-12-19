@@ -376,7 +376,7 @@ def test_attach_request_rejects_bad_ids_and_empty_selection(client: TestClient, 
         {"part_id": housing.id, "batch_quantity": 1, "unit_work_order_ids": [0]},
         {"part_id": housing.id, "batch_quantity": 2, "unit_work_order_ids": [unit["id"], unit["id"]]},
         {"part_id": housing.id, "batch_quantity": 1, "unit_work_order_ids": []},
-            {"part_id": housing.id, "batch_quantity": 20, "unit_work_order_ids": list(range(1, 22))},
+        {"part_id": housing.id, "batch_quantity": 20, "unit_work_order_ids": list(range(1, 22))},
     ):
         response = client.post(
             "/api/v1/work-orders/batch-release/preview",
