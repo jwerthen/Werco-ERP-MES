@@ -835,6 +835,14 @@ Notes; nothing parses it out, and the open jobs are re-keyed by hand. See
 [docs/API.md](API.md) → Work Orders → "Unit #" and Shop Floor → "Unit # on operator and display
 reads" for the payload contract.
 
+**Batch child status.** When a unit job belongs to a batch release, the crew board card
+(`KioskCrewJobCard`) and the crew job detail show Brake / Roll / Weld-sub under the unit
+badge, each as complete, in progress, not started, or cancelled. The figures come from `batch` on
+the kiosk job row (`work_order_batch_members` plus `work_order_operation_progress`). A
+brake card does not list the unit jobs in this slice. The card does not block Weld Out:
+an open brake job is visible, and start still follows `work_order_start_blocker`. See
+[docs/API.md](API.md) → Work Orders → "Live batch status".
+
 ## My suggestions (Unit Change Log PR 8)
 
 An operator who sends a **SUGGEST** sees what became of it on the kiosk, without a desk. Both

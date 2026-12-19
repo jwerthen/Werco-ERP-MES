@@ -21,6 +21,7 @@ import { useWebSocket } from '../hooks/useWebSocket';
 import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
 import { WorkOrderChangeFlags } from '../components/workorders/WorkOrderChangeFlags';
+import WorkOrderBatchStatus from '../components/workorders/WorkOrderBatchStatus';
 import { canAttachDocumentsToWorkOrder, canPublishDocuments } from '../utils/recordWriteAccess';
 import {
   hasPermission,
@@ -3301,6 +3302,8 @@ export default function WorkOrderDetail() {
 
       {/* Unverified engineering changes on this unit (Unit Change Log PR 5b). */}
       <WorkOrderChangeFlags workOrder={workOrder} user={user} onChanged={() => void loadWorkOrder()} />
+
+      <WorkOrderBatchStatus batch={workOrder.batch} />
 
       <ContextualAIStrip
         entityType="work_order"

@@ -15,6 +15,7 @@ import { startBlockedLabel } from '../../utils/startBlock';
 import { KioskMovedUpChip, KioskRunOrderChip, KioskStartBlockedChip, KioskStepsChip } from './KioskQueueCard';
 import type { RosterPromptKind } from '../../types/laborAi';
 import { KioskChangedChip, changedAriaSuffix } from './KioskChangedChip';
+import KioskBatchStatus from './KioskBatchStatus';
 
 /**
  * Labor AI's read of a roster clock, as a label only (closed vocabulary from the server,
@@ -89,6 +90,7 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
           <KioskChangedChip changes={item.engineering_changes} size="crew" />
           <KioskStepsChip item={item} />
         </div>
+        <KioskBatchStatus batch={item.batch} />
         <div className="mt-2 truncate text-xl text-fd-body">
           <span className="font-mono font-semibold text-fd-ink">{item.part_number || '—'}</span>
           {item.part_name ? <span className="text-fd-mute"> · {item.part_name}</span> : null}
