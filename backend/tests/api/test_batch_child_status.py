@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.models.user import UserRole
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderStatus
 from app.services.operation_action_gates import work_order_start_blocker
+from app.services.work_order_batch_status import batch_status_for_work_orders
 from tests.api.kiosk_test_helpers import make_user, queue_url, user_headers
 from tests.api.test_batch_release_create import _create, _headers, _housing, _user
 from tests.lean_phase1_helpers import COMPANY_B
@@ -205,6 +206,27 @@ def test_kiosk_queue_operation_detail_and_active_job_carry_the_block(client: Tes
     assert {
         member["release_group"] for member in held_row["batch"]["members"] if member["member_role"] == "batch_child"
     } == {"BRAKE", "ROLL", "WELD-SUB"}
+
+
+def test_batched_lookup_skips_empty_ids_and_non_members(client: TestClient, db_session: Session):
+    """An empty id list writes nothing, and a mixed list leaves a non-member null."""
+    user, _body, _children, units = _batch(client, db_session, 2)
+    housing, *_ = _housing(db_session)
+    created = client.post(
+        "/api/v1/work-orders/?auto_routing=false",
+        headers=_headers(user),
+        json={"part_id": housing.id, "quantity_ordered": 1, "priority": 5},
+    )
+    assert created.status_code == 201, created.text
+    outsider_id = created.json()["id"]
+
+    assert batch_status_for_work_orders(db_session, user.company_id, []) == {}
+    assert batch_status_for_work_orders(db_session, user.company_id, [None]) == {}
+
+    mixed = batch_status_for_work_orders(db_session, user.company_id, [units[0]["id"], outsider_id, None])
+    assert mixed[outsider_id] is None
+    assert mixed[units[0]["id"]]["member_role"] == "unit"
+    assert units[0]["id"] not in {row["work_order_id"] for row in mixed[units[0]["id"]]["members"]}
 
 
 def test_a_job_outside_a_batch_still_queues_with_a_null_block(client: TestClient, db_session: Session):
