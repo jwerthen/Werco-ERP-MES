@@ -18,6 +18,9 @@ import {
 } from '../utils/kiosk';
 import { formatCentralDateTime, formatCentralTime } from '../utils/centralTime';
 import { startBlockKind, startBlockedLabel } from '../utils/startBlock';
+import { floorCheckInRefusal, floorCompleteRefusal, nextStepForReason } from '../utils/floorRefusal';
+import FloorRefusalReason from '../components/shopfloor/FloorRefusalReason';
+import { QualificationJobChip } from '../components/shopfloor/QualificationAlertBanner';
 import { useKioskIdleLogout } from '../hooks/useKioskIdleLogout';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { useWakeLock } from '../hooks/useWakeLock';
@@ -2076,11 +2079,26 @@ export default function OperatorKiosk() {
                           <PlusIcon className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
                           Report production
                         </button>
+                        {activeQueueItem && floorCompleteRefusal(activeQueueItem) && (
+                          <div id="kiosk-complete-blocked">
+                            <FloorRefusalReason
+                              copy={floorCompleteRefusal(activeQueueItem)}
+                              tone="kiosk"
+                              testId="kiosk-complete-reason"
+                            />
+                          </div>
+                        )}
                         <div className="flex gap-2.5">
                           <button
                             type="button"
-                            disabled={mutationsBlocked}
-                            aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                            disabled={mutationsBlocked || Boolean(activeQueueItem && floorCompleteRefusal(activeQueueItem))}
+                            aria-describedby={
+                              !online
+                                ? OFFLINE_HINT_ID
+                                : activeQueueItem && floorCompleteRefusal(activeQueueItem)
+                                  ? 'kiosk-complete-blocked'
+                                  : undefined
+                            }
                             onClick={() => {
                               setCompleteError(null);
                               setView({ name: 'complete', job: activeJob, mode: 'finish' });
@@ -2311,7 +2329,17 @@ export default function OperatorKiosk() {
                   {/* The server's text, verbatim — the same string the clock-in
                       would refuse with. Never reworded here. */}
                   <p className="mt-1 text-lg text-fd-body">{confirmStartBlock.reason}</p>
+                  <p className="mt-1 text-base text-fd-mute">
+                    {nextStepForReason(confirmStartBlock.reason, confirmStartBlock.status)}
+                  </p>
                 </div>
+              )}
+              {!confirmStartBlock && floorCheckInRefusal(view.item) && (
+                <FloorRefusalReason
+                  copy={floorCheckInRefusal(view.item)}
+                  tone="kiosk"
+                  testId="kiosk-confirm-check-in-reason"
+                />
               )}
               <div className="mt-5 grid grid-cols-2 gap-3">
                 <button
@@ -2325,7 +2353,7 @@ export default function OperatorKiosk() {
                 </button>
                 <button
                   type="button"
-                  disabled={mutationsBlocked || confirmStartBlock !== null}
+                  disabled={mutationsBlocked || confirmStartBlock !== null || floorCheckInRefusal(view.item) !== null}
                   aria-describedby={
                     !online ? OFFLINE_HINT_ID : confirmStartBlock ? CONFIRM_START_BLOCKED_ID : undefined
                   }

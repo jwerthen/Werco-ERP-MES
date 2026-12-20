@@ -153,6 +153,11 @@ from app.services.document_access import (
     visible_document_or_404,
     visible_documents_clause,
 )
+from app.services.floor_refusal_view import (
+    floor_refusal_fields_for_operations,
+    qualification_alerts_for_viewer,
+    viewer_sees_qualification_details,
+)
 from app.services.labor_cost_service import is_labor_cost_rollup_enabled
 from app.services.labor_review_service import (
     LABOR_JUDGMENT_API_TOKEN_DETAIL,
@@ -960,6 +965,7 @@ def _kiosk_job_row(
     acct: Optional[OperationAccounting] = None,
     changes: Optional[Sequence[FloorChangeFlag]] = None,
     batch: Optional[dict] = None,
+    refusal: Optional[dict] = None,
 ) -> dict:
     """ONE job card, as the kiosk knows it -- shared by the queue and the held list.
 
@@ -1066,6 +1072,10 @@ def _kiosk_job_row(
         # Live sibling status from work_order_batch_members. Null when this job
         # is not in a batch group. Pure read; never a start gate.
         "batch": batch,
+        # Existing start/complete gate texts, for inline "why can't I..." copy.
+        # Display only: the write verbs still decide. Absent on a caller that
+        # did not compute them, so an older row builder stays valid.
+        **(refusal or {}),
     }
 
 
@@ -1255,6 +1265,7 @@ def _held_job_row(
     acct: Optional[OperationAccounting] = None,
     changes: Optional[Sequence[FloorChangeFlag]] = None,
     batch: Optional[dict] = None,
+    refusal: Optional[dict] = None,
 ) -> dict:
     """A held operation, for the kiosk's ``held`` list. Job card + why/who/when.
 
@@ -1285,6 +1296,7 @@ def _held_job_row(
         acct=acct,
         changes=changes,
         batch=batch,
+        refusal=refusal,
     )
     row["startable"] = False
     row["hold"] = _hold_context_payload(hold, include_free_text=include_hold_free_text, operation=operation)
@@ -3342,6 +3354,14 @@ def get_work_center_queue(
 
     # The person reading, for the nest-PDF access rule; a station tablet has none (standard only).
     viewer = principal.user if principal.kind == "user" else None
+    refusal_by_op = floor_refusal_fields_for_operations(
+        db,
+        list(operations) + list(held_ops),
+        company_id=company_id,
+        user=viewer,
+        work_center_id=work_center_id,
+        step_counts=step_counts,
+    )
     queue = [
         _kiosk_job_row(
             op,
@@ -3353,6 +3373,7 @@ def get_work_center_queue(
             acct=accounting.get(op.id),
             changes=change_flags.get(op.id),
             batch=batch_status.get(op.work_order_id),
+            refusal=refusal_by_op.get(op.id),
         )
         for op in operations
     ]
@@ -3374,6 +3395,7 @@ def get_work_center_queue(
             acct=accounting.get(op.id),
             changes=change_flags.get(op.id),
             batch=batch_status.get(op.work_order_id),
+            refusal=refusal_by_op.get(op.id),
         )
         for op in held_ops
     ]
@@ -3446,6 +3468,13 @@ def get_work_center_queue(
         # The newest dispatch notice for this machine (12 h window) or null -- see
         # the DISPATCH NOTICE / DISCLOSURE paragraphs in the docstring.
         "dispatch_notice": dispatch_notice,
+        # Supervisor / manager / quality: unqualified clock-ins on this machine.
+        # Operators and station principals get [] — they still see the job chip.
+        "qualification_alerts": qualification_alerts_for_viewer(
+            refusal_by_op,
+            list(operations) + list(held_ops),
+            include_details=viewer_sees_qualification_details(viewer),
+        ),
     }
 
 
@@ -4501,6 +4530,13 @@ def get_all_operations(
     )
     # Short-count accounting (owner ruling 1) for the page in ONE tenant-scoped read.
     accounting = upstream_figures_by_operation(db, company_id, operations)
+    refusal_by_op = floor_refusal_fields_for_operations(
+        db,
+        operations,
+        company_id=company_id,
+        user=current_user,
+        work_center_id=work_center_id,
+    )
 
     result = []
     for op in operations:
@@ -4583,11 +4619,17 @@ def get_all_operations(
                 # everywhere else rather than sent as null.
                 **({"hold": hold_payload} if hold_payload is not None else {}),
                 **check_in_state,
+                **(refusal_by_op.get(op.id) or {}),
             }
         )
 
     response = {
         "operations": result,
+        "qualification_alerts": qualification_alerts_for_viewer(
+            refusal_by_op,
+            operations,
+            include_details=viewer_sees_qualification_details(current_user),
+        ),
         "total": pagination_meta.total_count,  # Backward compatibility
         "pagination": {
             "page": pagination_meta.page,
@@ -5801,6 +5843,7 @@ def get_operation_details(
     all_ops = (
         db.query(WorkOrderOperation)
         .options(
+            joinedload(WorkOrderOperation.work_order),
             selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.document),
             selectinload(WorkOrderOperation.laser_nest).selectinload(LaserNest.parts).joinedload(LaserNestPart.part),
         )
@@ -5834,6 +5877,14 @@ def get_operation_details(
         .all()
     )
 
+    refusal_by_op = floor_refusal_fields_for_operations(
+        db,
+        all_ops,
+        company_id=company_id,
+        user=current_user,
+        work_center_id=operation.work_center_id,
+    )
+
     return {
         "operation": {
             "id": operation.id,
@@ -5859,6 +5910,7 @@ def get_operation_details(
             "inspection_type": operation.inspection_type,
             "inspection_complete": operation.inspection_complete,
             **_operation_check_in_state(db, operation),
+            **(refusal_by_op.get(operation.id) or {}),
         },
         "work_order": {
             "id": wo.id,
@@ -5905,6 +5957,7 @@ def get_operation_details(
                 "completed_by": op.completed_by,
                 "is_current": op.id == operation_id,
                 **_operation_check_in_state(db, op),
+                **(refusal_by_op.get(op.id) or {}),
             }
             for op in all_ops
         ],

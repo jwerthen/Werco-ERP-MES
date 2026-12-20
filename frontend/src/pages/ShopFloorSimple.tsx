@@ -42,6 +42,14 @@ import { HOLD_REASONS } from '../components/kiosk/kioskConstants';
 import { KioskRunOrderChip } from '../components/kiosk/KioskQueueCard';
 import { clearHoldToast } from '../components/kiosk/heldOperations';
 import OperationHoldReason from '../components/shopfloor/OperationHoldReason';
+import FloorRefusalReason from '../components/shopfloor/FloorRefusalReason';
+import QualificationAlertBanner, { QualificationJobChip } from '../components/shopfloor/QualificationAlertBanner';
+import {
+  floorCheckInRefusal,
+  floorCompleteRefusal,
+  viewerSeesQualificationAlerts,
+} from '../utils/floorRefusal';
+import type { QualificationAlert } from '../components/shopfloor/QualificationAlertBanner';
 import {
   EMPTY_SCRAP_SELECTION,
   ScrapReasonFields,
@@ -136,6 +144,12 @@ interface Operation extends OperationShortCountFields {
    */
   start_blocked_reason?: string | null;
   work_order_status?: string | null;
+  clock_in_blockers?: string[] | null;
+  complete_blockers?: string[] | null;
+  gauge_blocked_reason?: string | null;
+  steps_incomplete_reason?: string | null;
+  has_qualification_exception?: boolean;
+  qualification_exceptions?: Array<{ code?: string; message?: string; severity?: string }> | null;
   laser_nest?: LaserNestInfo | null;
   /**
    * WHY this operation is held, WHO placed it and WHEN — sent by
@@ -254,6 +268,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [operations, setOperations] = useState<Operation[]>([]);
+  const [qualificationAlerts, setQualificationAlerts] = useState<QualificationAlert[]>([]);
   const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
   const [activeJobs, setActiveJobs] = useState<ActiveJob[]>([]);
   const [loading, setLoading] = useState(true);
@@ -432,6 +447,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       
       const response = await api.getShopFloorOperations(params);
       let nextOperations = response.operations || [];
+      let nextQualificationAlerts: QualificationAlert[] = Array.isArray(response.qualification_alerts)
+        ? response.qualification_alerts
+        : [];
       // Present only when filtered to one work center (older backend: absent).
       const dispatchFields: ShopFloorOperationsDispatchFields = response || {};
       let nextStationNotices: DispatchNoticeSource = workCenterId
@@ -444,6 +462,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
           notices: [...(nextStationNotices.notices || []), queueResponse.dispatch_notice],
           serverTime: queueResponse.server_time ?? nextStationNotices.serverTime ?? null,
         };
+        if (Array.isArray((queueResponse as { qualification_alerts?: QualificationAlert[] }).qualification_alerts)) {
+          nextQualificationAlerts = (queueResponse as { qualification_alerts?: QualificationAlert[] }).qualification_alerts || [];
+        }
         nextOperations = (queueResponse.queue || []).map((item: any) => ({
           id: item.operation_id,
           work_order_id: item.work_order_id,
@@ -483,6 +504,12 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
           // draft or held job would render an ENABLED Check In on this path.
           start_blocked_reason: item.start_blocked_reason ?? null,
           work_order_status: item.work_order_status ?? null,
+          clock_in_blockers: item.clock_in_blockers ?? null,
+          complete_blockers: item.complete_blockers ?? null,
+          gauge_blocked_reason: item.gauge_blocked_reason ?? null,
+          steps_incomplete_reason: item.steps_incomplete_reason ?? null,
+          has_qualification_exception: item.has_qualification_exception ?? false,
+          qualification_exceptions: item.qualification_exceptions ?? null,
           laser_nest: item.laser_nest,
           run_order: item.run_order ?? null,
         }));
@@ -493,6 +520,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       if (requestId !== operationsRequestRef.current) return;
       loadedOperationsQueryRef.current = operationsQueryKey;
       setOperations(nextOperations);
+      setQualificationAlerts(nextQualificationAlerts);
       setStationNotices(nextStationNotices);
       setLastUpdated(Date.now());
       setOperationsError(false);
@@ -829,7 +857,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     }
   };
   const queueOperations = phone && mobileView === 'ready'
-    ? visibleOperations.filter(op => op.can_check_in !== false && ['ready', 'pending', 'in_progress'].includes(op.status) && !getActiveJobForOperation(op))
+    ? visibleOperations.filter(op => ['ready', 'pending', 'in_progress', 'on_hold'].includes(op.status) && !getActiveJobForOperation(op))
     : visibleOperations;
 
   const handleGoToActiveJob = (job: ActiveJob) => {
@@ -962,7 +990,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     }
 
     if (operation.can_check_in === false) {
-      showToast('info', 'Earlier operations on this work order must be completed first');
+      showToast('info', floorCheckInRefusal(operation)?.reason || 'Previous operations must be completed first');
       return;
     }
 
@@ -1664,6 +1692,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
 
       {phone && (
         <div className={`space-y-4 ${mobileView === 'my-work' && selectedActiveJob ? 'pb-28' : ''}`}>
+          {viewerSeesQualificationAlerts(user?.role, user?.is_superuser) && (
+            <QualificationAlertBanner alerts={qualificationAlerts} />
+          )}
           <PageHeader
             title="My shop floor"
             actions={
@@ -1863,6 +1894,10 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
           </div>
         )}
       </div>
+
+      {viewerSeesQualificationAlerts(user?.role, user?.is_superuser) && (
+        <QualificationAlertBanner alerts={qualificationAlerts} />
+      )}
 
       <PageHeader
         title="Shop Floor Operations"
@@ -2356,6 +2391,16 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                       <span className="block text-sm text-slate-300">{formatOperationLabel(op.operation_number)} — {op.operation_name}</span>
                       <span className="block text-xs text-slate-400">{op.part_number} · {op.quantity_complete}/{op.quantity_ordered} complete</span>
                       <span className="block text-xs capitalize text-slate-300">{op.status.replace('_', ' ')}</span>
+                      {(() => {
+                        const collapsed =
+                          floorCheckInRefusal(op) ||
+                          (op.status === 'on_hold' ? floorCompleteRefusal(op) : null);
+                        return collapsed ? (
+                          <span className="block text-xs text-amber-300" data-testid={`shop-floor-collapsed-reason-${op.id}`}>
+                            {collapsed.reason}
+                          </span>
+                        ) : null;
+                      })()}
                     </span>
                     <span className="shrink-0 text-sm font-semibold text-blue-300">{expandedOperationId === op.id ? 'Close' : 'Open'}</span>
                   </button>
@@ -2368,6 +2413,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                       <KioskRunOrderChip item={op} size="sm" />
                       <span className="font-bold text-werco-primary text-lg">{op.work_order_number}</span>
                       <UnitBadge unitNumber={op.unit_number} size="sm" />
+                      <QualificationJobChip show={op.has_qualification_exception} />
                       {overdue && (
                         <span className="px-2 py-0.5 bg-red-500/20 text-red-400 text-xs font-semibold rounded">
                           OVERDUE
@@ -2468,8 +2514,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                       <div className="flex gap-2">
                         <button
                           onClick={() => setCompleteConfirm(op)}
-                          disabled={actionLoading === op.id}
+                          disabled={actionLoading === op.id || Boolean(floorCompleteRefusal(op))}
                           className="btn-success btn-sm"
+                          title={floorCompleteRefusal(op)?.reason}
                         >
                           Complete Operation
                         </button>
@@ -2517,19 +2564,17 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                   </div>
                 </div>
                 
-                {showCheckIn && startBlockedReason && (
-                  <p
-                    id={startBlockedReasonId}
-                    data-testid={startBlockedReasonId}
-                    className="mb-3 text-sm text-amber-300"
-                  >
-                    {startBlockedReason}
-                  </p>
+                {showCheckIn && (floorCheckInRefusal(op) || (!canCheckIn && !startBlockedReason)) && (
+                  <FloorRefusalReason
+                    copy={floorCheckInRefusal(op)}
+                    testId={startBlockedReason ? startBlockedReasonId : `shop-floor-check-in-reason-${op.id}`}
+                  />
                 )}
-                {showCheckIn && !startBlockedReason && !canCheckIn && (
-                  <p className="mb-3 text-sm text-amber-300">
-                    Waiting for earlier operations on this work order to be completed. Open Details to review the routing.
-                  </p>
+                {floorCompleteRefusal(op) && (op.status === 'on_hold' || targetReached) && (
+                  <FloorRefusalReason
+                    copy={floorCompleteRefusal(op)}
+                    testId={`shop-floor-complete-reason-${op.id}`}
+                  />
                 )}
 
                 {/* Action Buttons */}
@@ -2574,7 +2619,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                           ? startBlockedReason
                           : canCheckIn
                             ? 'Check in'
-                            : 'Waiting for earlier operations on this work order'
+                            : floorCheckInRefusal(op)?.reason || 'Waiting for earlier operations on this work order'
                       }
                       aria-describedby={startBlockedReason ? startBlockedReasonId : undefined}
                     >
@@ -2637,6 +2682,17 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                       refresh — so the next tap answered "Operation is not on
                       hold". Splitting the verbs is what fixes that. */}
                   {op.status === 'on_hold' && (
+                    <button
+                      type="button"
+                      disabled
+                      data-testid={`shop-floor-complete-blocked-${op.id}`}
+                      className="btn-success text-sm py-2.5 px-3 w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
+                      title={floorCompleteRefusal(op)?.reason || 'Operation is on hold and cannot be completed'}
+                    >
+                      Complete
+                    </button>
+                  )}
+                {op.status === 'on_hold' && (
                     <button
                       onClick={() => handleClearHold(op)}
                       disabled={actionLoading !== null || productionSave.mutationsBlocked}

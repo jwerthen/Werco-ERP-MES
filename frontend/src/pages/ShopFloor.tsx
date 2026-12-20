@@ -22,6 +22,10 @@ import {
 import { KioskRunOrderChip } from '../components/kiosk/KioskQueueCard';
 import { clearHoldToast } from '../components/kiosk/heldOperations';
 import OperationHoldReason from '../components/shopfloor/OperationHoldReason';
+import FloorRefusalReason from '../components/shopfloor/FloorRefusalReason';
+import QualificationAlertBanner, { QualificationJobChip } from '../components/shopfloor/QualificationAlertBanner';
+import { floorCheckInRefusal, viewerSeesQualificationAlerts } from '../utils/floorRefusal';
+import type { QualificationAlert } from '../components/shopfloor/QualificationAlertBanner';
 import { useToast } from '../components/ui/Toast';
 import { Button, ConfirmDialog, EmptyState, ErrorState, FormField, InputDialog, SkeletonPage, StatusBadge, UnitBadge, statusColor, statusVariant } from '../components/ui';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -96,6 +100,7 @@ export default function ShopFloor() {
     }
   }, []);
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [qualificationAlerts, setQualificationAlerts] = useState<QualificationAlert[]>([]);
   // Held work lives on its OWN state, never merged into `queue` — the list
   // boundary is the safety property (heldOperations.ts, rule 1), so nothing that
   // iterates `queue` to render a Start button can reach a held operation.
@@ -249,6 +254,7 @@ export default function ShopFloor() {
       // vanished from it. Kept on its own state, never merged.
       setHeld(response.held || []);
       setHeldTruncated(Boolean(response.held_truncated));
+      setQualificationAlerts(response.qualification_alerts || []);
     } catch (err) {
       console.error('Failed to load queue:', err);
       setQueueError(true);
@@ -694,6 +700,10 @@ export default function ShopFloor() {
         </div>
       )}
 
+      {viewerSeesQualificationAlerts(user?.role, user?.is_superuser) && (
+        <QualificationAlertBanner alerts={qualificationAlerts} />
+      )}
+
       {/* Keep station selection compact so the queue remains the primary task. */}
       <div className="card p-3 flex flex-wrap items-center gap-3" data-tour="sf-clock">
         <label htmlFor="time-clock-station" className="text-sm font-medium">Work center</label>
@@ -976,7 +986,7 @@ export default function ShopFloor() {
                                 <CheckCircleIcon className="h-5 w-5" />
                                 Active
                               </span>
-                            ) : item.start_blocked_reason ? (
+                            ) : floorCheckInRefusal(item) ? (
                               // The WORK ORDER refuses every start (not released /
                               // on hold). Disabled for back-entry too: the server
                               // refuses a source=backfill clock-in exactly like a
@@ -987,17 +997,20 @@ export default function ShopFloor() {
                                   type="button"
                                   disabled
                                   className="btn-success btn-sm w-full"
-                                  title={item.start_blocked_reason}
+                                  title={floorCheckInRefusal(item)?.reason || item.start_blocked_reason || undefined}
                                   aria-describedby={`time-clock-start-blocked-${item.operation_id}`}
                                 >
                                   <PauseCircleIcon className="h-4 w-4 mr-1.5" />
-                                  {startBlockedLabel(item.work_order_status)}
+                                  {item.start_blocked_reason ? startBlockedLabel(item.work_order_status) : 'Waiting'}
                                 </button>
                                 <span
                                   id={`time-clock-start-blocked-${item.operation_id}`}
                                   className="block max-w-[14rem] text-xs text-amber-700"
                                 >
-                                  {item.start_blocked_reason}
+                                  {floorCheckInRefusal(item)?.reason}
+                                </span>
+                                <span className="block max-w-[14rem] text-xs text-slate-500">
+                                  {floorCheckInRefusal(item)?.nextStep}
                                 </span>
                               </>
                             ) : (

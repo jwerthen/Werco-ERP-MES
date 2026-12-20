@@ -2178,7 +2178,9 @@ company-scoped.
 > when it writes `status: in_progress` (a hand-set start) or raises a not-started operation's
 > `quantity_complete`, the scanner resolver (`clock_in_blockers` /
 > `complete_blockers`, so `POST /scanner/resolve-action` reports the same text), and the floor read
-> payloads' `start_blocked_reason`. Every refusal happens before any write (no TimeEntry, no status
+> payloads' `start_blocked_reason`, and the same floor reads also carry `clock_in_blockers` /
+> `complete_blockers` (verbatim from `operation_action_gates`) so the operator screens can show
+> why Check In or Complete is refused without inventing a second gate. Every refusal happens before any write (no TimeEntry, no status
 > flip, no audit row) and is a **409** with a plain-string `detail` — never a 400, because the crew
 > station reads a clock-in 400 as "already clocked in":
 >
@@ -11339,7 +11341,11 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > P0.4 (2026-11-13), a role gate, not a qualification one. Each unsatisfied gate writes a tamper-evident `audit_log` row (action
 > **`OPERATOR_QUALIFICATION_EXCEPTION`**) plus a warning operational event, and is surfaced on a
 > `qualification_exceptions` array on the response — on the clock-in `TimeEntryResponse` and on the
-> start-operation response body. The gates are:
+> start-operation response body. Floor reads (`GET /shop-floor/operations`,
+> `GET /shop-floor/work-center-queue/{id}`) then surface `has_qualification_exception` on the
+> job row; Admin / Manager / Supervisor / Quality also receive `qualification_exceptions` on
+> the row and a top-level `qualification_alerts` list. Operators and crew-station tokens get
+> the flag only. The gates are:
 > - `operator_not_skill_qualified` (severity `medium`): no active `SkillMatrix` entry at
 >   `skill_level >= 2` ("Basic", a module constant `MIN_SKILL_LEVEL`) for the operation's work center.
 > - `operator_certification_missing_or_expired` (severity `high`): where the work center declares a

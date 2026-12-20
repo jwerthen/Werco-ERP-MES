@@ -16,6 +16,9 @@ import { KioskMovedUpChip, KioskRunOrderChip, KioskStartBlockedChip, KioskStepsC
 import type { RosterPromptKind } from '../../types/laborAi';
 import { KioskChangedChip, changedAriaSuffix } from './KioskChangedChip';
 import KioskBatchStatus from './KioskBatchStatus';
+import FloorRefusalReason from '../shopfloor/FloorRefusalReason';
+import { QualificationJobChip } from '../shopfloor/QualificationAlertBanner';
+import { floorJobCardRefusal } from '../../utils/floorRefusal';
 
 /**
  * Labor AI's read of a roster clock, as a label only (closed vocabulary from the server,
@@ -87,6 +90,7 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
               stays tappable on purpose: a roster on a just-held job must still be
               able to LEAVE, and the job screen is where JOIN is refused. */}
           <KioskStartBlockedChip item={item} size="crew" />
+          <QualificationJobChip show={item.has_qualification_exception} tone="kiosk" />
           <KioskChangedChip changes={item.engineering_changes} size="crew" />
           <KioskStepsChip item={item} />
         </div>
@@ -117,6 +121,8 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
             ) : null}
           </div>
         ) : null}
+
+        <FloorRefusalReason copy={floorJobCardRefusal(item)} tone="kiosk" testId="crew-job-card-reason" />
 
         {/* Live crew roster — one chip per open TimeEntry, with a running timer. */}
         {roster.length > 0 && (

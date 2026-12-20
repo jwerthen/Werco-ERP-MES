@@ -180,6 +180,14 @@ export interface KioskQueueItem extends KioskJobInstructions, OperationShortCoun
   // refusal", never "startable". Optional so pre-feature payloads still typecheck.
   work_order_status?: string | null;
   start_blocked_reason?: string | null;
+  /** Server clock-in gate texts, verbatim. Display only. */
+  clock_in_blockers?: string[] | null;
+  /** Server floor-complete gate texts, verbatim. Display only. */
+  complete_blockers?: string[] | null;
+  gauge_blocked_reason?: string | null;
+  steps_incomplete_reason?: string | null;
+  has_qualification_exception?: boolean;
+  qualification_exceptions?: Array<{ code?: string; message?: string; severity?: string }> | null;
   // --- `held` rows only (never `queue`) -------------------------------------
   // Stated explicitly by the server on held rows, with no `true` twin on queue
   // rows on purpose: whether a QUEUED operation may actually start is decided by
