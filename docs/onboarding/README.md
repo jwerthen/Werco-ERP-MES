@@ -2,6 +2,8 @@
 
 Welcome to Werco ERP-MES, the system the shop uses to run jobs from quote to ship — work orders, the shop floor, the warehouse, purchasing, quality, and more. This library is your plain-language training set: short, friendly guides that walk you through the screens and buttons you'll actually use. Read the guide for your job, follow the click-by-click steps, and you'll be productive on day one.
 
+The same guides, the glossary, and the kiosk refusal poster are also in the app: tap **Help** in the top bar (including shop-floor tablets and kiosk screens) or open **Help Center** from **Help & Tours**.
+
 > Tip: You don't need to read everything. Read **Getting Started**, then the one guide for your role. Come back to the others only if your job changes.
 
 ## Start here
@@ -31,6 +33,7 @@ Find your job in the left column and read the guides listed next to it.
 | 04 | Planner, Supervisor & Manager | Creating and releasing work orders, scheduling, purchasing and MRP, quoting, and quality (NCR/CAR/FAI) | [Markdown](./04-planner-supervisor-manager.md) | [PDF](./pdf/04-planner-supervisor-manager.pdf) |
 | 05 | Administrator & IT | Creating users and roles, badge provisioning, admin settings, audit log, setup and import tools | [Markdown](./05-administrator-it.md) | [PDF](./pdf/05-administrator-it.pdf) |
 | — | Glossary | Plain-language definitions of the terms and acronyms used across the system | [Markdown](./glossary.md) | [PDF](./pdf/glossary.pdf) |
+| — | Refusal poster | Five things the system will refuse on the kiosk, and what to do | [Markdown](./refusal-poster.md) | [PDF](./quick-reference/10-poster-five-refusals.pdf) |
 
 ## Quick-reference pack (print these)
 

@@ -10,17 +10,17 @@
 
 Your account is created for you by your administrator. You don't sign yourself up. When you start, your administrator or IT will give you your sign-in details and tell you which way to sign in.
 
-![Werco ERP-MES sign-in screen with Badge ID and Email options](images/login.png)
+![Werco ERP-MES sign-in screen with Badge Only and Password options](images/login.png)
 *The sign-in screen. Pick how you want to sign in at the top, then enter your details.*
 
-There are two ways to sign in. At the top of the sign-in box you'll see two buttons: **Badge ID** and **Email**. Click the one that matches how you sign in.
+There are two ways to sign in. At the top of the sign-in box you'll see two buttons: **Badge Only** and **Password**. Click the one that matches how you sign in.
 
-### Sign in with email and password
+### Sign in with the Password tab
 
-Use this if you work at a desk or you've been given an email login.
+Use this if you work at a desk or you've been given a password. The **Password** tab accepts your work email **or** your employee / badge ID.
 
-1. Click the **Email** button at the top of the sign-in box.
-2. Type your work **Email** address.
+1. Click the **Password** button at the top of the sign-in box.
+2. Type your work **Email** address or your **Employee / Badge ID**.
 3. Type your **Password**. (Click the eye icon on the right of the password box if you want to see what you typed.)
 4. Click **Sign In**.
 
@@ -30,9 +30,9 @@ Use this if you work at a desk or you've been given an email login.
 
 Shop-floor stations (kiosks) let you sign in fast with just your employee or badge ID — no password needed. This is the usual way for operators.
 
-1. Click the **Badge ID** button at the top of the sign-in box.
+1. Click the **Badge Only** button at the top of the sign-in box.
 2. In the **Employee / Badge ID** box, type your badge number (for example `0339`) or your full employee ID (for example `EMP-1001`).
-3. Click **Sign In**.
+3. Click **Sign In**. If your company requires a floor PIN, enter it when asked.
 
 > Tip: Your 4-digit badge ID works even if you type it short or long. Typing `339`, `0339`, or your full employee ID will all sign you in to the same account.
 
@@ -42,10 +42,10 @@ Shop-floor stations (kiosks) let you sign in fast with just your employee or bad
 
 ## If you get locked out or forget your password
 
-For security, the system locks an account after **5 wrong password tries** on the **Email** sign-in. The account stays locked for **30 minutes**.
+For security, the system locks an account after **5 wrong password tries** on the **Password** tab. The account stays locked for **30 minutes**.
 
-- This lockout is for the **email-and-password** way of signing in. Badge sign-in at a station has no password, so mistyping a badge ID doesn't lock you out — but an account that's already locked (from email tries) or has been deactivated can't badge in either.
-- If you're locked out, you can wait 30 minutes and try again — or, faster, **contact your administrator** and they can unlock you right away.
+- This lockout is for the **Password** tab (email or employee ID plus password). The passwordless **Badge Only** tab and the kiosk badge screen cannot *cause* a lockout — but a lockout does *block* them, so someone locked out at a desk also can't badge in until it clears.
+- If you're locked out, you can wait 30 minutes and try again — or, faster, **ask your administrator to unlock you**. An Administrator can clear the lock immediately from the **Users** screen with the **Unlock** action on the locked row.
 - If you forgot your password, **ask your administrator to reset it** for you. That's the only way to get a new password today.
 
 > Heads up: Don't keep guessing your password once you've gotten it wrong a few times — you'll lock yourself out. Slow down and check your details, or ask for help.
@@ -153,9 +153,10 @@ You're not on your own. The system has built-in help:
 
 - The **Getting Started tour starts automatically the first time you sign in** — a short, role-aware walk-through of the navigation, Dashboard, and search. You can skip it at any point; once skipped or finished it won't pop up again on its own.
 - **Guided tours** walk you through a screen step by step, pointing out the important buttons. The tours adjust to your role, so you only see what's relevant to your job.
-- A **Help & Tours menu** near the top-right of the screen lets you re-start a tour or find help whenever you want.
+- A **Help** button near the top-right of the screen opens the **Help Center** drawer: the role guides, the glossary, and the kiosk refusal poster. The same Help button stays visible on shop-floor tablets and kiosk screens.
+- A **Help & Tours menu** next to Help lets you re-start a tour, open the Help Center, or find keyboard shortcuts whenever you want.
 
-> Tip: If you skipped the first-time tour or a screen looks unfamiliar, look for the help menu in the top bar and start the tour for that page.
+> Tip: If you skipped the first-time tour or a screen looks unfamiliar, tap **Help** and open the guide for your job, or start the tour for that page from Help & Tours.
 
 ---
 
@@ -178,8 +179,8 @@ For security, though, your session won't last forever:
 
 | Symptom | What to do |
 | --- | --- |
-| "Login failed" message | Double-check your email/badge ID and password. On a station, make sure **Badge ID** is selected; at a desk, make sure **Email** is selected. |
-| Account locked after several tries | You hit the 5-try limit on **Email** (password) sign-in. Wait 30 minutes, or ask your administrator to unlock you now. (Badge sign-in has no password and doesn't cause this.) |
+| "Login failed" message | Double-check your email/badge ID and password. On a station, make sure **Badge Only** is selected; at a desk, make sure **Password** is selected. |
+| Account locked after several tries | You hit the 5-try limit on the **Password** tab. Wait 30 minutes, or ask your administrator to **Unlock** you now from the Users screen. (Badge Only / kiosk badge sign-in cannot cause a lockout, but a lockout still blocks badge sign-in until it clears.) |
 | Forgot your password | Ask your administrator to reset it for you — that's the only way to get a new password today. |
 | Don't have an account yet | Your administrator creates accounts. Ask your supervisor or administrator to set you up. |
 | A screen you expected isn't in the menu | Your role may not include it. Check with your supervisor — this is usually normal. |
@@ -199,7 +200,7 @@ Ask your **supervisor** first for day-to-day questions. For account problems —
 
 A two-minute warm-up the first time you sign in:
 
-1. Sign in the way your administrator told you (**Email** at a desk, or **Badge ID** at a station).
+1. Sign in the way your administrator told you (**Password** at a desk, or **Badge Only** at a station).
 2. On the **Dashboard**, read the alert bars and KPI cards at the top. Click one card to see the detail behind it, then come back.
 3. Press **Ctrl + K** (or **/**) to open **search**, type a work order or part you know, and open a result.
 4. Press **Ctrl + /** to open the **Keyboard Shortcuts** window and skim the list. Press **Esc** to close it.

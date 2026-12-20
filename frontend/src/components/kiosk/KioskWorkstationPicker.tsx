@@ -1,5 +1,6 @@
 import React, { useId, useMemo, useState } from 'react';
 import { CheckCircleIcon, ComputerDesktopIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline';
+import HelpButton from '../help/HelpButton';
 
 export interface KioskWorkstationOption {
   id: number;
@@ -39,12 +40,15 @@ export default function KioskWorkstationPicker({
           <h1 id={headingId} className="text-3xl font-bold text-fd-ink sm:text-4xl">Choose workstation</h1>
           <p className="mt-3 text-lg text-fd-body">Tap where this kiosk will work. Your selection is remembered.</p>
         </div>
-        {onCancel && (
-          <button type="button" onClick={onCancel} disabled={saving}
-            className="min-h-14 rounded border border-fd-line bg-fd-panel px-6 text-lg font-semibold text-fd-body disabled:opacity-40">
-            Cancel
-          </button>
-        )}
+        <div className="flex items-center gap-3">
+          <HelpButton compact guideId="refusals" />
+          {onCancel && (
+            <button type="button" onClick={onCancel} disabled={saving}
+              className="min-h-14 rounded border border-fd-line bg-fd-panel px-6 text-lg font-semibold text-fd-body disabled:opacity-40">
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
 
       <label htmlFor={searchId} className="mb-2 block text-lg font-semibold text-fd-body">Find a workstation</label>

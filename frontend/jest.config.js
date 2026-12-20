@@ -18,6 +18,7 @@ module.exports = {
         allowSyntheticDefaultImports: true
       }
     }],
+    '^.+\\.md$': '<rootDir>/__mocks__/markdownMock.js',
   },
   collectCoverageFrom: [
     'src/**/*.{ts,tsx}',

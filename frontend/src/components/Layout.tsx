@@ -8,6 +8,7 @@ import { getTour, shouldAutoStartGettingStarted } from '../data/tours';
 import CompanySwitcher from './CompanySwitcher';
 import ReadOnlyBanner from './ReadOnlyBanner';
 import { TourMenu } from './Tour';
+import HelpButton from './help/HelpButton';
 import SessionWarningModal from './SessionWarningModal';
 import GlobalSearch, { useGlobalSearch } from './GlobalSearch';
 import BottomNav from './ui/BottomNav';
@@ -928,6 +929,10 @@ export default function Layout({ children }: LayoutProps) {
                   <span>Sign out</span>
                 </button>
               )}
+
+              {/* Help stays reachable on shop-floor kiosk tablets; the rest of the
+                  header cluster is still desktop-only in kiosk mode. */}
+              <HelpButton compact={isShopFloorKiosk} />
 
               <div className={`${isShopFloorKiosk ? 'hidden lg:flex' : 'flex'} items-center gap-2`}>
                 {/* Company switcher (platform admins) */}

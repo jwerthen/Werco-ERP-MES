@@ -8,6 +8,12 @@ production / complete / hold on the active job, and record process-sheet step da
 [Process steps](#process-steps-process-sheets-capture)). No supervisor verbs (inspection,
 labor approval, resume-from-hold, or any override) exist on this screen.
 
+A compact **Help** button stays on the kiosk header (badge login, workstation picker, and
+the signed-in station bar) and on the crew-station header. It opens the Help drawer with
+the role guides, glossary, and refusal poster, without leaving kiosk mode. Shop-floor
+tablet chrome (`/shop-floor/...?kiosk=1`) keeps that same Help button visible below the
+desktop breakpoint, where the rest of the office header cluster is hidden.
+
 `/kiosk` now serves **two coexisting modes**, dispatched by URL param:
 
 - `?work_center_id=N` — the **single-operator kiosk** documented in the sections below

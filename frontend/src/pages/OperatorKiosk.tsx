@@ -57,6 +57,7 @@ import { VerifyChangeOnWorkOrderDialog } from '../components/parts/changeLog/Ver
 import { canVerifyPartChange } from '../utils/recordWriteAccess';
 import type { FloorChangeFlag } from '../types/partChange';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
+import HelpButton from '../components/help/HelpButton';
 import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
 import KioskChoiceDialog from '../components/kiosk/KioskChoiceDialog';
 import { useClockPrompts } from '../hooks/useClockPrompts';
@@ -1489,6 +1490,7 @@ export default function OperatorKiosk() {
             {online ? 'Online' : 'Offline'}
           </span>
           <div className="flex-1" />
+          <HelpButton compact guideId="refusals" />
           <span className="font-mono text-[13px] tabular-nums text-fd-ink">
             {formatCentralTime(correctedNowMs, CLOCK_OPTIONS)}
           </span>
