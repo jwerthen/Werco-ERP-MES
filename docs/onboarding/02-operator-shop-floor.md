@@ -79,21 +79,15 @@ If the list is long, narrow it down. The filters are right at the top of the scr
 
 ### What if Check In won't work
 
-If the **Check In** button is greyed out or shows **Waiting**, the job isn't ready for you yet. Common reasons:
+If the **Check In** button is greyed out or shows **Waiting**, the job card itself shows the
+reason and who can clear it — you do not have to open Details or read a poster. Common reasons:
 
-- **An earlier step at another station isn't done.** Work flows station to station. If an earlier
-  operation at a *different* work center hasn't been completed, you can't check in. The button will
-  say **Waiting** with a note that a previous work center must finish first. Earlier steps at **your
-  own** station are different — see the next point.
-- **Something at your own station is on hold.** Several items of one job can sit on your machine at
-  the same time, and normally you may run them in **any order** — they don't wait for each other.
-  But if **any one of them is put on hold**, you cannot **start** any of the others until that hold
-  is cleared. (If you were already clocked into one when the hold landed, you can still finish and
-  clock out of that one — the hold stops the next item, not the one on your machine.) That is
-  deliberate: a hold means somebody found a problem, and the shop shouldn't keep building past it.
-  So "I could check into this five minutes ago and now I can't" usually means a teammate or your lead
-  just held one of the other items on your machine.
+- **Earlier operations are not finished.** On a sequenced work order the card says
+  **Previous operations must be completed first**. Finish those earlier steps, or ask a
+  supervisor. A parallel work order (sequential operations off) lets you run its steps in any
+  order.
 - **The job is on hold.** Someone paused this operation itself. See "Resuming held work" below.
+  A held operation stops only itself; to stop the whole job, a supervisor holds the work order.
 - **The button says "Not released".** The work order is still a draft — a supervisor hasn't released
   it to the floor yet. You can't start it, and nothing you do here will. Ask your supervisor to
   release it.
@@ -103,9 +97,10 @@ If the **Check In** button is greyed out or shows **Waiting**, the job isn't rea
   and names the work-order hold, and the job comes back to your list still marked **WO on hold**. If
   you were already clocked in when the hold landed, you can still clock out and record what you made.
 - **The job is blocked.** There may be a reported problem (missing material, machine down, quality hold) stopping it.
+- **Complete is greyed out.** The card shows why: nobody has clocked in yet, the operation is on
+  hold, required process steps are missing, or a recorded gauge is out of calibration.
 
-What to do: pick the next job in the list and let your supervisor know the top job is stuck — but if
-the whole group at your station went grey at once, that's a hold, and it's your lead who clears it.
+What to do: pick the next job in the list and let your supervisor know the top job is stuck.
 
 *Laser nests are the exception to the hold rule:* a laser package's nests never block each other, so
 holding one nest leaves the others startable.
@@ -248,7 +243,7 @@ Before you leave, leave the floor clean for the next shift:
 
 | Symptom | What to do |
 | --- | --- |
-| **Check In won't work / shows "Waiting"** | An earlier step at **another** station isn't done yet, or the job is on hold or blocked. Earlier steps at *your own* station don't block you — unless one of them is **on hold**, which stops every item of that job on your machine until it's cleared. Run the next job and tell your supervisor; if the whole group greyed out at once, that's a hold and your lead clears it. |
+| **Check In won't work / shows "Waiting"** | Read the reason on the job card. **Previous operations must be completed first** means an earlier step is not finished — finish it or ask a supervisor. A hold on this operation stops only this step. Run the next job and tell your supervisor which work order is stuck. |
 | **Check In shows "Not released" or "WO on hold"** | The work order hasn't been released yet, or a supervisor has put the whole work order on hold. Only a supervisor can fix it (**Release**, or **Resume Work Order**). Run the next job and tell your supervisor which work order it is. |
 | **My completion says "Clock in to this operation before completing it"** | Nobody has ever clocked in to that operation, so it can't be booked as finished. Check in first (even briefly), then complete. Your own session doesn't have to still be open — any recorded time on the operation satisfies it. |
 | **My completion was rejected** | Make sure the quantity is a whole, non-negative number and isn't more than what's ordered. Try again and add a note. If it keeps failing, get your supervisor. |
