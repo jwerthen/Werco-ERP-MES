@@ -101,12 +101,16 @@ def customer_identity_near_matches(
             # customer group. Unmatched typed names still search the company.
             scoped_names = {typed_customer, *customer_matches}
             query = query.filter(WorkOrder.customer_name.in_(scoped_names))
+        typed_po_key = normalize_identity(typed_po)
+        if not typed_po_key:
+            return {"customer_matches": customer_matches, "po_matches": []}
         seen: set[tuple[Optional[str], str]] = set()
         for name, po in query.distinct().all():
             persisted_po = (po or "").strip()
             if not persisted_po or persisted_po == typed_po:
                 continue
-            if normalize_identity(persisted_po) != normalize_identity(typed_po):
+            persisted_key = normalize_identity(persisted_po)
+            if not persisted_key or persisted_key != typed_po_key:
                 continue
             key = (name, persisted_po)
             if key in seen:

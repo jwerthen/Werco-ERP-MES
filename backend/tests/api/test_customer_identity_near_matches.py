@@ -75,3 +75,26 @@ def test_near_matches_are_tenant_scoped(client, db_session, admin_headers, test_
 
 def test_near_matches_require_auth(client):
     assert client.get(URL, params={"customer_name": "acme"}).status_code == 401
+
+
+def test_punctuation_only_po_is_not_a_near_match(client, db_session, admin_headers, test_part):
+    db_session.add(
+        WorkOrder(
+            company_id=test_part.company_id,
+            part_id=test_part.id,
+            work_order_number="NEAR-PUNCT",
+            customer_name="ACME Corp",
+            customer_po="---",
+            status=WorkOrderStatus.DRAFT,
+            quantity_ordered=1,
+        )
+    )
+    db_session.commit()
+
+    response = client.get(
+        URL,
+        headers=admin_headers,
+        params={"customer_name": "ACME Corp", "customer_po": "..."},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["po_matches"] == []

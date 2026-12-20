@@ -1833,6 +1833,22 @@ def _release_laser_work_order_for_nests(work_order: WorkOrder, *, released_by: i
     work_order.status = WorkOrderStatus.RELEASED
 
 
+def _refuse_terminal_laser_nest_write(work_order: WorkOrder) -> None:
+    """A complete, closed, or cancelled laser job cannot take a nest write.
+
+    ``PUT /work-orders/{id}`` refuses to leave a terminal status. A default nest
+    import or manual add must not reopen that job as DRAFT, and ``release=true``
+    must not reopen it as RELEASED.
+    """
+    if work_order.status not in TERMINAL_WO_STATUSES:
+        return
+    current = work_order.status.value if hasattr(work_order.status, "value") else work_order.status
+    raise HTTPException(
+        status_code=409,
+        detail=f"cannot add or replace nests on a work order in terminal status '{current}'",
+    )
+
+
 def _apply_laser_nest_write_status(work_order: WorkOrder, *, released_by: int, release: bool) -> None:
     """Default nest writes land DRAFT; ``release=true`` keeps the born-RELEASED path.
 
@@ -1840,7 +1856,10 @@ def _apply_laser_nest_write_status(work_order: WorkOrder, *, released_by: int, r
     nest add: taking it off the floor is Return to Draft, not a side effect of writing
     nests. ON_HOLD stays ON_HOLD either way. A new or previously DRAFT job stays DRAFT
     unless the caller asked to release it now -- Release remains the authorization step.
+    Terminal jobs are refused before this helper runs.
     """
+    if work_order.status in TERMINAL_WO_STATUSES:
+        _refuse_terminal_laser_nest_write(work_order)
     if work_order.status == WorkOrderStatus.ON_HOLD:
         return
     if release:
@@ -1852,6 +1871,8 @@ def _apply_laser_nest_write_status(work_order: WorkOrder, *, released_by: int, r
         if work_order.released_at is None:
             work_order.released_by = released_by
             work_order.released_at = datetime.utcnow()
+        return
+    if work_order.status == WorkOrderStatus.DRAFT:
         return
     work_order.status = WorkOrderStatus.DRAFT
 
@@ -4270,6 +4291,9 @@ async def _run_laser_nest_import(
                     parent_work_order, child_work_order = _resolve_laser_target(
                         db, work_order=target_work_order, company_id=company_id
                     )
+                    _refuse_terminal_laser_nest_write(child_work_order)
+                    if target_work_order.id != child_work_order.id:
+                        _refuse_terminal_laser_nest_write(target_work_order)
                     # SFI-1: row-lock every operation the wipe deletes FIRST, then the work
                     # order -- taken only when free, letting go of the operations to wait
                     # whenever another writer holds it -- and both before the audit-chain lock
@@ -4876,6 +4900,9 @@ def create_manual_laser_nest_endpoint(
         parent_work_order, child_work_order = _resolve_laser_target(
             db, work_order=target_work_order, company_id=company_id
         )
+        _refuse_terminal_laser_nest_write(child_work_order)
+        if target_work_order.id != child_work_order.id:
+            _refuse_terminal_laser_nest_write(target_work_order)
         # Snapshot BEFORE the mutations: the manual add force-sets RELEASED (stamped;
         # an on-hold job stays on hold) and re-derives quantity_ordered; that WO-level
         # change is audited below (invariant 2). log_update self-suppresses when

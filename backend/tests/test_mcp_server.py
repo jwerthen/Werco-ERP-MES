@@ -853,7 +853,7 @@ class TestLaserNestImport:
         assert executor.calls == [("GET", f"/api/v1/work-orders/{target.id}")]
         assert _row(db_session, target.id).status == WorkOrderStatus.RELEASED
 
-    async def test_target_with_only_imported_nests_proceeds_and_is_demoted(
+    async def test_target_with_only_imported_nests_proceeds_and_stays_on_the_floor(
         self, client, db_session, manager_headers, test_work_center, catalog, fake_nest_import
     ):
         target = _seed_laser_work_order_with_nest(db_session, test_work_center, cnc_file_name="nest_a.lst")
@@ -863,17 +863,30 @@ class TestLaserNestImport:
         )
         assert not result.is_error, result.content
         assert fake_nest_import.calls[0]["target_id"] == target.id
-        assert result.structured_content["demoted_to_draft"] is True
-        assert _row(db_session, target.id).status == WorkOrderStatus.DRAFT
-        [operation] = _operation_rows(db_session, target.id)
-        assert operation.status == OperationStatus.PENDING
+        payload = result.structured_content
+        assert payload["demoted_to_draft"] is False
+        assert "already 'released'" in payload["note"]
+        assert _row(db_session, target.id).status == WorkOrderStatus.RELEASED
         assert executor.calls == [
             ("GET", f"/api/v1/work-orders/{target.id}"),
             ("POST", f"/api/v1/work-orders/{target.id}/laser-nest-packages/import"),
-            ("PUT", f"/api/v1/work-orders/{target.id}"),
-            ("GET", f"/api/v1/work-orders/{target.id}"),
         ]
-        assert result.structured_content["operations_returned_to_pending"] == 1
+
+    async def test_a_started_reimport_is_not_returned_to_draft(
+        self, client, db_session, manager_headers, test_work_center, catalog, fake_nest_import
+    ):
+        """Re-import keeps a started job on the floor. The old demote PUT is now 409
+        once labor exists, and that refusal must not fire after the package landed."""
+        target = _seed_laser_work_order_with_nest(db_session, test_work_center, cnc_file_name="nest_a.lst")
+        fake_nest_import.worked = True
+        server, executor = make_server(catalog, headers=manager_headers)
+        result = await call(
+            server, "import_laser_nest_package", {"work_order_id": target.id, "source_path": "/staged/pkg.zip"}
+        )
+        assert not result.is_error, result.content
+        assert result.structured_content["demoted_to_draft"] is False
+        assert _row(db_session, target.id).status == WorkOrderStatus.RELEASED
+        assert ("PUT", f"/api/v1/work-orders/{target.id}") not in executor.calls
 
     async def test_parent_target_checks_the_laser_child_for_manual_nests(
         self, client, db_session, manager_headers, test_work_order, test_work_center, catalog, fake_nest_import

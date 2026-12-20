@@ -250,6 +250,38 @@ class TestStandaloneImport:
         ops = db_session.query(WorkOrderOperation).filter_by(work_order_id=wo.id).all()
         assert ops and all(op.status == OperationStatus.PENDING for op in ops)
 
+    @pytest.mark.parametrize(
+        "terminal",
+        [WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED, WorkOrderStatus.CANCELLED],
+    )
+    def test_reimport_refuses_a_terminal_laser_job(self, client, db_session, terminal):
+        admin = make_user(db_session, role=UserRole.ADMIN)
+        wc = make_laser_work_center(db_session)
+        child = _import_standalone_wo(client, db_session, admin, wc)
+        wo = db_session.query(WorkOrder).filter_by(id=child["id"]).one()
+        wo.status = terminal
+        db_session.commit()
+        nest_count = db_session.query(LaserNest).filter(LaserNest.operation.has(work_order_id=wo.id)).count()
+
+        resp = client.post(
+            f"/api/v1/work-orders/{wo.id}/laser-nest-packages/import",
+            headers=headers_for(admin),
+            data={"work_center_id": str(wc.id)},
+            files={
+                "file": (
+                    "nests.zip",
+                    io.BytesIO(_cnc_zip("NEST-C_A36_10ga_60x120_QTY1.nc")),
+                    "application/zip",
+                )
+            },
+        )
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "terminal status" in resp.json()["detail"]
+        db_session.expire_all()
+        wo = db_session.query(WorkOrder).filter_by(id=child["id"]).one()
+        assert wo.status == terminal
+        assert db_session.query(LaserNest).filter(LaserNest.operation.has(work_order_id=wo.id)).count() == nest_count
+
     def test_import_creates_partless_released_laser_wo(self, client, db_session):
         admin = make_user(db_session, role=UserRole.ADMIN)
         wc = make_laser_work_center(db_session)

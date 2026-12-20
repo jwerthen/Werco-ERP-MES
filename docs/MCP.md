@@ -1578,7 +1578,7 @@ with a 422 that names it, never accepted-and-ignored.
 | `duplicate_work_order` | `POST /work-orders/{id}/duplicate` | `work_order_id`, `quantity_ordered` (both required — the route requires the quantity; a laser job ignores it and derives its own from the copied nests), `due_date` | Copies the *plan* onto a new DRAFT (`WORK_ORDER_TEMPLATES.md` / duplicate service); post-checks DRAFT |
 | `release_work_order` | `POST /work-orders/{id}/release` | `work_order_id` | Explicit only; the route refuses anything not DRAFT. The **only** tool that releases work |
 | `import_laser_nest_package` | `POST /work-orders/laser-nest-packages/standalone/import` or `POST /work-orders/{id}/laser-nest-packages/import` | `work_order_id` (omit for standalone), `file` `{filename, content_base64, content_type?}` **or** `source_path`, `rows` (list → sent as the JSON string the route expects, or a string), `work_center_id`, `due_date` (standalone only), `sheet_match_provenance`, `release` (default `false`) | See [Nest import demotion](#10-nest-import-demotion). Returns `{import, work_order, demoted_to_draft, operations_returned_to_pending, note}`. An API token re-importing onto a laser job whose nest operations have recorded good, scrap, a start or any labor, or whose header already carries good or scrap, gets the route's **403** re-import text (`Re-importing a nest package replaces nests that already have recorded work …`) as an `is_error` result, nothing written (this PR's extension; a person's re-import is unchanged) |
-| `add_laser_nest` | `POST /work-orders/{id}/laser-nests/manual` | `work_order_id`, `cnc_number`, `planned_runs` (required; 1–9,999, the route's own bound, so a larger count is refused by the tool's schema before any call); `nest_name`, `material`, `thickness`, `sheet_size`, `work_center_id`, `material_part_id`, `qty_per_run` (the route's `LaserNestManualCreate`, pinned by a catalog test); `release` (default `false`) | Keys one nest by hand onto an assembly parent (its laser child is found-or-created by the route) or a laser WO. The route **force-sets the laser WO RELEASED** with the new nest READY (recording the release as the caller's when it was a draft or unstamped; an **on-hold** job stays on hold and the `note` says so, naming `work_orders_resume_work_order`); the tool applies §10 to it — a **new** laser WO, or one that was **DRAFT before the call**, comes back DRAFT with PENDING operations; a job already on the floor (released / in progress / on hold before the call) is **never taken off it** (`demoted_to_draft: false` + a `note`). Refuses **409** a job whose nests came from a package import (§10 rule 1, the other direction). Returns `{nest, work_order, demoted_to_draft, ...}` |
+| `add_laser_nest` | `POST /work-orders/{id}/laser-nests/manual` | `work_order_id`, `cnc_number`, `planned_runs` (required; 1–9,999, the route's own bound, so a larger count is refused by the tool's schema before any call); `nest_name`, `material`, `thickness`, `sheet_size`, `work_center_id`, `material_part_id`, `qty_per_run` (the route's `LaserNestManualCreate`, pinned by a catalog test); `release` (default `false`) | Keys one nest by hand onto an assembly parent (its laser child is found-or-created by the route) or a laser WO. The route lands a **new** or previously **DRAFT** laser WO as DRAFT with the new nest PENDING unless `release=true` (recording the release as the caller's when it was a draft or unstamped; an **on-hold** job stays on hold and the `note` says so, naming `work_orders_resume_work_order`); the tool applies §10 to it — a **new** laser WO, or one that was **DRAFT before the call**, comes back DRAFT with PENDING operations; a job already on the floor (released / in progress / on hold before the call) is **never taken off it** (`demoted_to_draft: false` + a `note`). A complete, closed, or cancelled laser WO is refused **409**. Refuses **409** a job whose nests came from a package import (§10 rule 1, the other direction). Returns `{nest, work_order, demoted_to_draft, ...}` |
 | `get_shop_floor_dashboard` | `GET /shop-floor/dashboard` (+ `GET /shop-floor/dispatch-board`) | `include_dispatch_board` (default `false`) | With the flag: `{"dashboard": …, "dispatch_board": …}` |
 | `list_inventory` | `GET /inventory/` or `GET /inventory/summary` | `summary` (default `false`), `part_id`, `warehouse`, `location_code`, `has_quantity` (default `true`), `ownership` (`company` / `customer` / `supplier`), `owner_customer_id`, `owner_vendor_id`, `limit` (default 200, max 10000), `offset` | `summary=true` → per-part totals, with `owned_by_others_on_hand`; with it, only `limit` / `offset` are sent, so the part, location and ownership filters apply to the row list only. Each row names its owner (`ownership`, the owner id, `owner_name`) |
 | `list_purchase_orders` | `GET /purchasing/purchase-orders` | `status`, `vendor_id`, `deleted_only`, `limit` (default 200), `offset` | |
@@ -1659,12 +1659,14 @@ List writes, the two legacy ASL-table writes, bulk release, the five comment / w
 
 ## 10. Nest import demotion
 
-The application's nest-package import creates the laser work order **RELEASED, with its nest
-operations READY** — that is what the planners' import button means — and the manual-nest route
-force-sets the laser work order it lands on the same way. Both routes record that release
+The application's nest-package import and the manual-nest route land a **new or previously
+DRAFT** laser work order as **DRAFT, with nest operations PENDING**, unless `release=true`.
+With `release=true` both routes set the laser work order RELEASED and record that release
 (`released_by` = the caller, `released_at` = now) when the laser work order was new, a draft or
-unstamped — an existing stamp is kept — and both **keep an on-hold laser work order on hold**. `import_laser_nest_package` and
-`add_laser_nest` keep those routes and add four rules:
+unstamped — an existing stamp is kept. Both **keep an on-hold laser work order on hold**, and
+both leave a job already RELEASED / IN_PROGRESS on the floor. A complete, closed, or cancelled
+laser job is refused **409**. `import_laser_nest_package` and `add_laser_nest` keep those
+routes and add four rules:
 
 1. **Manual nests and a package import are never mixed on one job — in either direction, and the
    check reads the LASER work order.** A production parent carries no nests of its own: they live
@@ -1677,16 +1679,20 @@ unstamped — an existing stamp is kept — and both **keep an on-hold laser wor
    a fresh standalone laser work order instead"); `add_laser_nest` refuses **409** when the job's
    nests came from a package import (`cnc_file_name` set), because the next import would replace
    the hand-keyed nest silently. Both refusals run before anything is uploaded or written.
-2. **Default DRAFT, unless `release=true` or the job is on hold —
+2. **Default DRAFT, unless `release=true`, the job is on hold, or it was already on the floor —
    header AND operations.** The route now lands a new or previously DRAFT laser job as DRAFT
    with nest operations PENDING. The tool still passes `release` through and, if the route
-   left the job RELEASED while `release` is false, demotes it. The route's response carries
+   left a new or previously DRAFT job RELEASED while `release` is false, demotes it. A job
+   that was released / in progress / on hold before the call is left as the route set it
+   (`demoted_to_draft: false` plus a `note` saying why), the same rule `add_laser_nest`
+   already applies: re-importing nests must not take a running job off the floor, and
+   return-to-draft is refused once work has started. The route's response carries
    `child_work_order` (a full `WorkOrderResponse`, `work_order_type='laser_cutting'`).
    An on-hold laser work order stays on hold. A held
    job is **left held** whatever `release` says (`demoted_to_draft: false`, and the `note` says the
    job is still ON HOLD and names `work_orders_resume_work_order`) — exactly as `add_laser_nest`
    leaves it (rule 3): demoting it would lift the hold with no Resume Work Order and no required
-   hold-cleared audit row. Otherwise the tool issues `PUT /work-orders/{child.id}`
+   hold-cleared audit row. Otherwise, for a new or previously DRAFT job the route left RELEASED, the tool issues `PUT /work-orders/{child.id}`
    `{"version": child.version, "status": "draft"}` — the ordinary, audited, version-gated update verb,
    which itself returns every **un-worked** READY operation to PENDING with one required audit row
    each (the route's own rule: a draft leaves no cards on the dispatch board or the kiosk) — and

@@ -11,20 +11,22 @@ rules for agent use (brief rules 5-8) need a place to live that is NOT a route c
   ``status: released`` with no ``released_at`` / ``released_by`` and no operation
   promotion, so the tool refuses ``released`` / ``in_progress`` and points at the
   real verbs.
-- ``import_laser_nest_package``: the app's import is born RELEASED (that is what the
-  planners' import button means) with its nest operations READY; the tool
-  immediately PUTs the child back to DRAFT -- the header (whose PUT now returns the
-  un-worked READY operations to PENDING itself) and then any operation still READY,
-  in that order, because a DRAFT that keeps READY nests leaves them on the dispatch
-  board -- unless ``release=true`` or the route kept the job ON HOLD (a held job is
-  left held, as ``add_laser_nest`` leaves it), and refuses to mix a
-  package import onto a job that already carries manually entered nests (import
-  REPLACES every nest on the job). The manual-nest check reads the LASER work order:
-  a production parent's nests live on its laser child, never on its own operations.
-- ``add_laser_nest`` fronts the manual-nest route, which force-sets the laser work
-  order RELEASED: a new or previously-DRAFT laser work order is put back to DRAFT the
-  same way, a job that was already on the floor is left there, and a manual nest is
-  refused on a job whose nests came from a package import (rule 6, the other way).
+- ``import_laser_nest_package``: the route lands a new or previously DRAFT laser
+  job as DRAFT unless ``release=true``. The tool still PUTs a job the route left
+  RELEASED back to DRAFT -- the header (whose PUT now returns the un-worked READY
+  operations to PENDING itself) and then any operation still READY, in that order,
+  because a DRAFT that keeps READY nests leaves them on the dispatch board --
+  unless ``release=true``, the route kept the job ON HOLD, or the laser job was
+  already on the floor before the call (released / in progress / on hold), as
+  ``add_laser_nest`` leaves it. It refuses to mix a package import onto a job that
+  already carries manually entered nests (import REPLACES every nest on the job).
+  The manual-nest check reads the LASER work order: a production parent's nests
+  live on its laser child, never on its own operations.
+- ``add_laser_nest`` fronts the manual-nest route, which lands a new or previously
+  DRAFT laser work order as DRAFT unless ``release=true``: the tool still puts a job
+  the route left RELEASED back to DRAFT the same way, a job that was already on the
+  floor is left there, and a manual nest is refused on a job whose nests came from a
+  package import (rule 6, the other way).
 - ``add_operation`` refuses operation names that are really file names or DXF export
   labels, resolves a work center by NAME so an agent need not know ids, and refuses (409)
   a work order that is not a DRAFT: a released job's routing is a person's change.
@@ -813,9 +815,10 @@ _IMPORT_NEST_SCHEMA: Dict[str, Any] = {
         "release": {
             "type": "boolean",
             "default": False,
-            "description": "The route creates the laser work order RELEASED (an on-hold job stays on hold). By default "
-            "this tool immediately sets it back to DRAFT; pass true to leave it RELEASED. A job that was on hold is "
-            "left on hold either way.",
+            "description": "The route lands a new or previously DRAFT laser work order as DRAFT unless this is true "
+            "(an on-hold job stays on hold). By default this tool still sets a job the route left RELEASED back to "
+            "DRAFT; pass true to leave it RELEASED. A job already on the floor before the call (released / in "
+            "progress / on hold) is never taken off it.",
         },
     },
 }
@@ -980,11 +983,13 @@ def _as_json_string(value: Any) -> Optional[str]:
 async def _import_laser_nest_package(ctx: ToolContext, args: Dict[str, Any]) -> types.CallToolResult:
     tool = "import_laser_nest_package"
     target_id = args.get("work_order_id")
+    status_before = None
     if target_id is not None:
         target_id = int(target_id)
         target = await ctx.call_json("GET", f"{API}/work-orders/{target_id}") or {}
         # Rule 6 reads the LASER work order: a production parent's nests are on its child.
         laser = await _resolve_laser_work_order(ctx, target)
+        status_before = laser.get("status") if laser else None
         manual = _manual_nests(laser) if laser else []
         if manual:
             raise ctx.fail(
@@ -1027,13 +1032,21 @@ async def _import_laser_nest_package(ctx: ToolContext, args: Dict[str, Any]) -> 
     # re-import is the fix), and demoting it to DRAFT would lift that hold without Resume
     # Work Order -- no required ``work_order_hold_cleared`` row -- while RELEASE_STAMP_NOTE
     # told the agent the route had put the job RELEASED, which it had not.
-    if args.get("release") or child.get("status") == WO_ON_HOLD:
+    # A job already on the floor stays there: return-to-draft is refused once work has
+    # started, and taking an unstarted released job off the floor is Return to Draft,
+    # not a side effect of re-importing nests.
+    if args.get("release") or child.get("status") == WO_ON_HOLD or status_before not in (None, WO_DRAFT):
         released: Dict[str, Any] = {"import": payload, "work_order": child, "demoted_to_draft": False}
         if child.get("status") == WO_ON_HOLD:
             released["note"] = ON_HOLD_KEPT_NOTE
+        elif status_before not in (None, WO_DRAFT) and not args.get("release"):
+            released["note"] = (
+                f"The laser work order was already {status_before!r} before the import; it was left as the "
+                f"route set it ({child.get('status')!r}) rather than taken off the floor."
+            )
         return ctx.synthesize(released, tool=tool, method="POST", path=path)
 
-    # Rule 6: the import is born RELEASED; hand it back as DRAFT unless told otherwise.
+    # A new or previously DRAFT job: if the route left it RELEASED, hand it back as DRAFT.
     outcome = await _demote_to_draft(ctx, child, headline="IMPORT SUCCEEDED", evidence={"import": payload})
     return ctx.synthesize({"import": payload, **outcome}, tool=tool, method="POST", path=path)
 
@@ -1077,10 +1090,10 @@ _ADD_LASER_NEST_SCHEMA: Dict[str, Any] = {
         "release": {
             "type": "boolean",
             "default": False,
-            "description": "The route force-sets the laser work order RELEASED with the new nest READY (an on-hold "
-            "job stays on hold). By default this tool puts a NEW laser work order, or one that was DRAFT before the "
-            "call, back to DRAFT with its operations PENDING; pass true to leave it RELEASED. A job already on the "
-            "floor before the call (released / in progress / on hold) is never taken off it.",
+            "description": "The route lands a new or previously DRAFT laser work order as DRAFT with the new nest "
+            "PENDING unless this is true (an on-hold job stays on hold). By default this tool still puts a job the "
+            "route left RELEASED back to DRAFT with its operations PENDING; pass true to leave it RELEASED. A job "
+            "already on the floor before the call (released / in progress / on hold) is never taken off it.",
         },
     },
     "required": ["work_order_id", "cnc_number", "planned_runs"],
@@ -1422,11 +1435,12 @@ CONVENIENCE_TOOLS: Tuple[ConvenienceTool, ...] = (
     ConvenienceTool(
         "import_laser_nest_package",
         "POST /api/v1/work-orders/laser-nest-packages/standalone/import or /{id}/laser-nest-packages/import — Import a "
-        "nest package (ZIP or nest PDF) into a laser work order. The route creates it RELEASED with its nest "
-        "operations READY (an on-hold job stays on hold, and this tool leaves it held); this tool sets it back to "
-        "DRAFT and the operations to PENDING unless release=true, and "
-        "refuses a target whose laser work order already carries manually entered nests. Returns {import, "
-        "work_order, demoted_to_draft, operations_returned_to_pending, note}. [Work Orders]",
+        "nest package (ZIP or nest PDF) into a laser work order. The route lands a new or previously DRAFT job "
+        "as DRAFT unless release=true (an on-hold job stays on hold, and this tool leaves it held); this tool "
+        "still sets a job the route left RELEASED back to DRAFT with PENDING operations unless release=true, "
+        "never takes a job already on the floor off it, and refuses a target whose laser work order already "
+        "carries manually entered nests. Returns {import, work_order, demoted_to_draft, "
+        "operations_returned_to_pending, note}. [Work Orders]",
         _strict(_IMPORT_NEST_SCHEMA),
         _CREATE,
         _import_laser_nest_package,
@@ -1434,11 +1448,11 @@ CONVENIENCE_TOOLS: Tuple[ConvenienceTool, ...] = (
     ConvenienceTool(
         "add_laser_nest",
         "POST /api/v1/work-orders/{id}/laser-nests/manual — Key one laser nest by hand onto an assembly parent (its "
-        "laser child is found-or-created) or a laser work order. The route force-sets the laser work order RELEASED "
-        "(an on-hold job stays on hold); "
-        "this tool puts a new or previously-DRAFT one back to DRAFT with its operations PENDING unless release=true, "
-        "never takes a job already on the floor off it, and refuses a job whose nests came from a package import. "
-        "Returns {nest, work_order, demoted_to_draft, ...}. [Work Orders]",
+        "laser child is found-or-created) or a laser work order. The route lands a new or previously DRAFT laser "
+        "work order as DRAFT unless release=true (an on-hold job stays on hold); "
+        "this tool puts a new or previously-DRAFT one the route left RELEASED back to DRAFT with its operations PENDING "
+        "unless release=true, never takes a job already on the floor off it, and refuses a job whose nests came from a "
+        "package import. Returns {nest, work_order, demoted_to_draft, ...}. [Work Orders]",
         _strict(_ADD_LASER_NEST_SCHEMA),
         _CREATE,
         _add_laser_nest,

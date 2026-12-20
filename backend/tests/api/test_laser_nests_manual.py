@@ -240,6 +240,33 @@ class TestManualCreate:
         assert child.status == WorkOrderStatus.DRAFT
         assert nest.operation.status == OperationStatus.PENDING
 
+    @pytest.mark.parametrize(
+        "terminal",
+        [WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED, WorkOrderStatus.CANCELLED],
+    )
+    def test_manual_add_refuses_a_terminal_laser_job(self, client, db_session, laser_setup, terminal):
+        headers = headers_for(laser_setup["admin"])
+        created = _create_manual_nest(
+            client, headers, laser_setup["parent"].id, {"cnc_number": "PRG-TERM", "planned_runs": 1}
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.text
+        nest = db_session.query(LaserNest).filter(LaserNest.id == created.json()["id"]).one()
+        child = db_session.query(WorkOrder).filter(WorkOrder.id == nest.operation.work_order_id).one()
+        child.status = terminal
+        db_session.commit()
+
+        resp = client.post(
+            f"/api/v1/work-orders/{laser_setup['parent'].id}/laser-nests/manual",
+            headers=headers,
+            json={"cnc_number": "PRG-TERM-2", "planned_runs": 1},
+        )
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "terminal status" in resp.json()["detail"]
+        db_session.expire_all()
+        child = db_session.query(WorkOrder).filter(WorkOrder.id == nest.operation.work_order_id).one()
+        assert child.status == terminal
+        assert db_session.query(LaserNest).filter(LaserNest.operation.has(work_order_id=child.id)).count() == 1
+
 
 # --------------------------------------------------------------------------- #
 # The run-count bound (MAX_PLANNED_RUNS = 9,999) on manual create and PATCH
