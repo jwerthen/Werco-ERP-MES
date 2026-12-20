@@ -6,13 +6,13 @@ test.describe('Help Center and kiosk Help', () => {
     await page.getByRole('button', { name: /help & tours/i }).click();
     await page.getByRole('button', { name: /open help center/i }).click();
     await expect(page.getByTestId('help-drawer')).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Getting Started' })).toBeVisible();
-    await expect(page.getByText('Badge Only')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Getting Started', exact: true })).toBeVisible();
+    await expect(page.getByText('Badge Only', { exact: true }).first()).toBeVisible();
     await page.getByRole('link', { name: /open help center/i }).click();
     await expect(page).toHaveURL(/\/help/);
     await expect(page.getByTestId('help-center')).toBeVisible();
     await page.getByRole('link', { name: 'Administrator & IT' }).click();
-    await expect(page.getByText(/Unlock/)).toBeVisible();
+    await expect(page.getByText(/Unlock/).first()).toBeVisible();
   });
 
   test('tablet shop-floor kiosk keeps a tappable Help button', async ({ page }) => {
@@ -22,7 +22,7 @@ test.describe('Help Center and kiosk Help', () => {
     await page.getByTestId('help-button').click();
     await expect(page.getByTestId('help-drawer')).toBeVisible();
     await page.getByRole('button', { name: 'Five things the system will refuse' }).click();
-    await expect(page.getByText(/Scrap needs a reason/)).toBeVisible();
+    await expect(page.getByText(/Scrap needs a reason/).first()).toBeVisible();
   });
 
   test('operator kiosk badge screen keeps Help reachable', async ({ page }) => {
@@ -31,6 +31,6 @@ test.describe('Help Center and kiosk Help', () => {
     await expect(page.getByTestId('help-button')).toBeVisible();
     await page.getByTestId('help-button').click();
     await expect(page.getByTestId('help-drawer')).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Five things the system will refuse' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Five things the system will refuse', exact: true })).toBeVisible();
   });
 });
