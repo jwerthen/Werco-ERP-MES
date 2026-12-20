@@ -8,10 +8,12 @@ from app.api.endpoints.user_workspaces import require_workspace_access
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.customer_po import (
+    CustomerIdentityNearMatchesResponse,
     CustomerPODashboardResponse,
     CustomerPOListResponse,
     CustomerPOSuggestionsResponse,
 )
+from app.services.customer_identity import customer_identity_near_matches
 from app.services.customer_po_service import (
     customer_po_dashboard,
     customer_po_suggestions,
@@ -34,6 +36,21 @@ def suggest_customer_purchase_orders(
     require_workspace_access(db, current_user, company_id, "work-orders")
     response.headers["Cache-Control"] = "no-store"
     return customer_po_suggestions(db, company_id, search=search, customer_name=customer_name, limit=limit)
+
+
+@router.get("/customer-identity-near-matches", response_model=CustomerIdentityNearMatchesResponse)
+def suggest_customer_identity_near_matches(
+    response: Response,
+    customer_name: str | None = Query(None, max_length=255),
+    customer_po: str | None = Query(None, max_length=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Warn-only near matches for a typed customer name or PO. Never rewrites stored values."""
+    require_workspace_access(db, current_user, company_id, "work-orders")
+    response.headers["Cache-Control"] = "no-store"
+    return customer_identity_near_matches(db, company_id, customer_name=customer_name, customer_po=customer_po)
 
 
 @router.get("/customer-pos", response_model=CustomerPOListResponse)

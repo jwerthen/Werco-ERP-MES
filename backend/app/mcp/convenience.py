@@ -1009,6 +1009,7 @@ async def _import_laser_nest_package(ctx: ToolContext, args: Dict[str, Any]) -> 
         "work_center_id": args.get("work_center_id"),
         "rows": _as_json_string(args.get("rows")),
         "sheet_match_provenance": _as_json_string(args.get("sheet_match_provenance")),
+        "release": "true" if args.get("release") else "false",
     }
     if target_id is None and args.get("due_date"):
         form["due_date"] = args["due_date"]
@@ -1095,6 +1096,7 @@ _ADD_LASER_NEST_BODY_FIELDS = (
     "work_center_id",
     "material_part_id",
     "qty_per_run",
+    "release",
 )
 
 

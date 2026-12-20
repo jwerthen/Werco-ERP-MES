@@ -864,7 +864,7 @@ describe('WorkOrders: the header actions work on every tab that shows them', () 
     await userEvent.click(screen.getByRole('button', { name: /import nest package/i }));
 
     expect(
-      await screen.findByText(/creates a new released laser cutting work order/i)
+      await screen.findByText(/creates a new draft laser cutting work order/i)
     ).toBeInTheDocument();
   });
 
@@ -876,7 +876,7 @@ describe('WorkOrders: the header actions work on every tab that shows them', () 
     await userEvent.click(screen.getByRole('button', { name: /import nest package/i }));
 
     expect(
-      await screen.findByText(/creates a new released laser cutting work order/i)
+      await screen.findByText(/creates a new draft laser cutting work order/i)
     ).toBeInTheDocument();
   });
 });

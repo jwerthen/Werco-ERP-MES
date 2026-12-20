@@ -4,7 +4,8 @@ Covers the new standalone endpoints and the ``{work_order_id}`` generalization:
   - ``POST /work-orders/laser-nest-packages/standalone/preview`` -- same package
     parsing as the parent-addressed preview, no WO id required.
   - ``POST /work-orders/laser-nest-packages/standalone/import`` -- creates a
-    FRESH RELEASED ``laser_cutting`` WO with ``part_id NULL`` and no parent;
+    FRESH DRAFT ``laser_cutting`` WO with ``part_id NULL`` and no parent
+    (``release=true`` keeps the born-RELEASED path);
     ``quantity_ordered`` = total planned sheet runs; the package carries
     ``parent_work_order_id NULL`` + ``child_work_order_id`` = the new WO; nest
     PDF Documents attach to the created WO itself; the WO creation and each
@@ -40,7 +41,13 @@ from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.part import Part
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
-from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
+from app.models.work_order import (
+    OperationStatus,
+    WorkOrder,
+    WorkOrderOperation,
+    WorkOrderStatus,
+    WorkOrderType,
+)
 from app.services.scheduling_service import SchedulingService
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
@@ -152,6 +159,7 @@ def _standalone_import(client, headers, zip_bytes, *, rows=None, work_center_id=
         data["rows"] = _json.dumps(rows)
     if work_center_id is not None:
         data["work_center_id"] = str(work_center_id)
+    data["release"] = "true"
     return client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=headers,
@@ -168,6 +176,7 @@ def _wo_import(client, headers, wo_id, zip_bytes, *, rows=None, work_center_id=N
         data["rows"] = _json.dumps(rows)
     if work_center_id is not None:
         data["work_center_id"] = str(work_center_id)
+    data["release"] = "true"
     return client.post(
         f"/api/v1/work-orders/{wo_id}/laser-nest-packages/import",
         headers=headers,
@@ -217,6 +226,30 @@ class TestStandalonePreview:
 # Standalone import
 # --------------------------------------------------------------------------- #
 class TestStandaloneImport:
+    def test_import_defaults_to_draft_with_pending_nests(self, client, db_session):
+        admin = make_user(db_session, role=UserRole.ADMIN)
+        wc = make_laser_work_center(db_session)
+        resp = client.post(
+            "/api/v1/work-orders/laser-nest-packages/standalone/import",
+            headers=headers_for(admin),
+            data={"work_center_id": str(wc.id)},
+            files={
+                "file": (
+                    "nests.zip",
+                    io.BytesIO(_cnc_zip("NEST-A_A36_10ga_60x120_QTY3.nc", "NEST-B_304SS_0.25in_48x96_x2.tap")),
+                    "application/zip",
+                )
+            },
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        child = resp.json()["child_work_order"]
+        assert child["status"] == "draft"
+        wo = db_session.query(WorkOrder).filter_by(id=child["id"]).one()
+        assert wo.status == WorkOrderStatus.DRAFT
+        assert wo.released_at is None
+        ops = db_session.query(WorkOrderOperation).filter_by(work_order_id=wo.id).all()
+        assert ops and all(op.status == OperationStatus.PENDING for op in ops)
+
     def test_import_creates_partless_released_laser_wo(self, client, db_session):
         admin = make_user(db_session, role=UserRole.ADMIN)
         wc = make_laser_work_center(db_session)

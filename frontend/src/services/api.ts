@@ -1872,6 +1872,13 @@ class ApiService {
     return (await this.api.get('/work-orders/customer-po-suggestions', { params, signal })).data;
   }
 
+  async getCustomerIdentityNearMatches(
+    params: { customer_name?: string; customer_po?: string },
+    signal?: AbortSignal
+  ): Promise<{ customer_matches: string[]; po_matches: { customer_name: string | null; customer_po: string }[] }> {
+    return (await this.api.get('/work-orders/customer-identity-near-matches', { params, signal })).data;
+  }
+
   async getWorkOrder(id: number, signal?: AbortSignal) {
     const response = await this.api.get(`/work-orders/${id}`, {
       params: { _ts: Date.now() },
@@ -2238,6 +2245,8 @@ class ApiService {
       rows?: LaserNestImportRow[];
       /** See `SheetMatchProvenance`. */
       sheet_match_provenance?: SheetMatchProvenance;
+      /** When true, put the laser job on the floor immediately. Default false = DRAFT. */
+      release?: boolean;
     }
   ): Promise<LaserNestPackageImportResult> {
     const formData = new FormData();
@@ -2248,6 +2257,7 @@ class ApiService {
     if (data.sheet_match_provenance) {
       formData.append('sheet_match_provenance', JSON.stringify(data.sheet_match_provenance));
     }
+    formData.append('release', data.release ? 'true' : 'false');
     const response = await this.api.post<LaserNestPackageImportResult>(
       `/work-orders/${workOrderId}/laser-nest-packages/import`,
       formData,
@@ -2286,6 +2296,8 @@ class ApiService {
     rows?: LaserNestImportRow[];
     /** See `SheetMatchProvenance`. */
     sheet_match_provenance?: SheetMatchProvenance;
+    /** When true, put the laser job on the floor immediately. Default false = DRAFT. */
+    release?: boolean;
   }): Promise<LaserNestPackageImportResult> {
     const formData = new FormData();
     if (data.file) formData.append('file', data.file);
@@ -2296,6 +2308,7 @@ class ApiService {
     if (data.sheet_match_provenance) {
       formData.append('sheet_match_provenance', JSON.stringify(data.sheet_match_provenance));
     }
+    formData.append('release', data.release ? 'true' : 'false');
     const response = await this.api.post<LaserNestPackageImportResult>(
       '/work-orders/laser-nest-packages/standalone/import',
       formData,

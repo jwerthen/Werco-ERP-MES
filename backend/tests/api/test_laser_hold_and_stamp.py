@@ -119,7 +119,7 @@ def _post_import(client, headers, url: str, zip_bytes: bytes, work_center_id: in
     return client.post(
         url,
         headers=headers,
-        data={"work_center_id": str(work_center_id)},
+        data={"work_center_id": str(work_center_id), "release": "true"},
         files={"file": ("nests.zip", io.BytesIO(zip_bytes), "application/zip")},
     )
 

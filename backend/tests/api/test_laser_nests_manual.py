@@ -22,7 +22,7 @@ from app.models.part import Part
 from app.models.time_entry import TimeEntry, TimeEntryType
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
-from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation
+from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_blocker import (
     WorkOrderBlocker,
     WorkOrderBlockerCategory,
@@ -147,10 +147,13 @@ def laser_setup(db_session: Session):
 
 
 def _create_manual_nest(client: TestClient, headers: dict, parent_id: int, body: dict) -> dict:
+    # Existing tests cover the born-RELEASED path; the default DRAFT landing is
+    # pinned separately. Callers that want the default omit nothing and pass release=False.
+    payload = {"release": True, **body}
     resp = client.post(
         f"/api/v1/work-orders/{parent_id}/laser-nests/manual",
         headers=headers,
-        json=body,
+        json=payload,
     )
     return resp
 
@@ -222,6 +225,20 @@ class TestManualCreate:
         nest = db_session.query(LaserNest).filter(LaserNest.id == second.json()["id"]).first()
         child = db_session.query(WorkOrder).filter(WorkOrder.id == nest.operation.work_order_id).first()
         assert float(child.quantity_ordered) == 7.0  # 3 + 4
+
+    def test_default_manual_add_lands_draft_with_a_pending_nest(self, client, db_session, laser_setup):
+        headers = headers_for(laser_setup["admin"])
+        resp = client.post(
+            f"/api/v1/work-orders/{laser_setup['parent'].id}/laser-nests/manual",
+            headers=headers,
+            json={"cnc_number": "PRG-DRAFT", "planned_runs": 2, "material": "A36"},
+        )
+        assert resp.status_code == status.HTTP_201_CREATED, resp.text
+        assert resp.json()["operation_status"] == "pending"
+        nest = db_session.query(LaserNest).filter(LaserNest.id == resp.json()["id"]).one()
+        child = db_session.query(WorkOrder).filter(WorkOrder.id == nest.operation.work_order_id).one()
+        assert child.status == WorkOrderStatus.DRAFT
+        assert nest.operation.status == OperationStatus.PENDING
 
 
 # --------------------------------------------------------------------------- #

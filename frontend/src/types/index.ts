@@ -643,6 +643,11 @@ export interface LaserNestManualInput {
   material?: string;
   thickness?: string;
   sheet_size?: string;
+  work_center_id?: number;
+  material_part_id?: number;
+  qty_per_run?: number;
+  /** When true, release the laser job immediately. Default false = leave DRAFT. */
+  release?: boolean;
 }
 
 export type LaserNestUpdateInput = Partial<LaserNestManualInput>;

@@ -221,6 +221,7 @@ from app.services.operation_action_gates import (
     MSG_OPERATION_SKIPPED,
     MSG_PREDECESSORS_INCOMPLETE,
     MSG_RETURN_TO_DRAFT_AUDIT_UNAVAILABLE,
+    MSG_RETURN_TO_DRAFT_WORK_STARTED,
     MSG_SCRAP_REASON_OR_CODE_REQUIRED,
     MSG_WORK_ORDER_NOT_RELEASED,
     MSG_WORK_ORDER_ON_HOLD,
@@ -250,6 +251,7 @@ from app.services.operation_action_gates import (
     sequencing_flip_blocked_message,
     serialized_short_message,
     stale_scrap_message,
+    work_order_has_recorded_work,
     work_order_start_blocker,
 )
 
@@ -1702,7 +1704,7 @@ def _ensure_laser_child_work_order(
         # claim on the screen that its own behavior contradicts.
         sequential_operations=False,
         quantity_ordered=1,
-        status=WorkOrderStatus.RELEASED,
+        status=WorkOrderStatus.DRAFT,
         priority=parent_work_order.priority,
         due_date=parent_work_order.due_date,
         customer_name=parent_work_order.customer_name,
@@ -1806,9 +1808,8 @@ def _laser_wo_audit_values(work_order: WorkOrder) -> dict:
 def _release_laser_work_order_for_nests(work_order: WorkOrder, *, released_by: int) -> None:
     """The nest routes' force-RELEASE of their laser work order, recorded as a release.
 
-    Import Nest Package and the manual nest add put the laser work order on the floor
-    RELEASED -- that is their contract (a nest package is born released). Two rules on
-    top of the plain status write:
+    Used only when the caller explicitly asked for immediate Release (``release=true``).
+    Two rules on top of the plain status write:
 
     * an **ON_HOLD** job stays ON_HOLD. The usual reason to hold a package is bad nests,
       and the fix is a re-import; silently lifting the hold here put the corrected (or
@@ -1830,6 +1831,51 @@ def _release_laser_work_order_for_nests(work_order: WorkOrder, *, released_by: i
         work_order.released_by = released_by
         work_order.released_at = datetime.utcnow()
     work_order.status = WorkOrderStatus.RELEASED
+
+
+def _apply_laser_nest_write_status(work_order: WorkOrder, *, released_by: int, release: bool) -> None:
+    """Default nest writes land DRAFT; ``release=true`` keeps the born-RELEASED path.
+
+    A job already on the floor (RELEASED / IN_PROGRESS) stays there on a re-import or
+    nest add: taking it off the floor is Return to Draft, not a side effect of writing
+    nests. ON_HOLD stays ON_HOLD either way. A new or previously DRAFT job stays DRAFT
+    unless the caller asked to release it now -- Release remains the authorization step.
+    """
+    if work_order.status == WorkOrderStatus.ON_HOLD:
+        return
+    if release:
+        _release_laser_work_order_for_nests(work_order, released_by=released_by)
+        return
+    if work_order.status in (WorkOrderStatus.RELEASED, WorkOrderStatus.IN_PROGRESS):
+        # A pre-deploy package can be on the floor with no stamp. Record the
+        # missing release without changing status; this is not a new release.
+        if work_order.released_at is None:
+            work_order.released_by = released_by
+            work_order.released_at = datetime.utcnow()
+        return
+    work_order.status = WorkOrderStatus.DRAFT
+
+
+def _park_draft_laser_nest_operations(db: Session, work_order: WorkOrder) -> None:
+    """A DRAFT laser job must not leave READY nests on the dispatch board.
+
+    Nest operations are born READY because a released laser WO is a dispatch pool.
+    The dispatch query does not exclude DRAFT work orders, so a draft import parks
+    those un-worked READY rows at PENDING. Release is what promotes them.
+    """
+    if work_order.status != WorkOrderStatus.DRAFT:
+        return
+    operations = (
+        db.query(WorkOrderOperation)
+        .filter(
+            WorkOrderOperation.work_order_id == work_order.id,
+            WorkOrderOperation.company_id == work_order.company_id,
+        )
+        .all()
+    )
+    for operation in operations:
+        if operation.status == OperationStatus.READY:
+            operation.status = OperationStatus.PENDING
 
 
 def _lock_laser_import_wipe_operations(
@@ -3928,13 +3974,15 @@ async def _run_laser_nest_import(
     rows: Optional[str],
     due_date: Optional[date] = None,
     sheet_match_provenance: Optional[str] = None,
+    release: bool = False,
 ) -> dict:
     """Shared import flow for the ``{work_order_id}`` and standalone endpoints.
 
     ``target_work_order`` is the WO addressed in the path -- an assembly parent
     (classic child-laser-WO flow) or a laser-cutting WO itself (operated on
     directly; see ``_resolve_laser_target``). ``None`` means STANDALONE: create
-    a fresh part-less RELEASED laser-cutting WO (no parent) and import into it;
+    a fresh part-less DRAFT laser-cutting WO (no parent) and import into it
+    (``release=true`` puts that job RELEASED immediately);
     ``due_date`` (standalone only) is stamped onto that fresh WO. Past dates are
     allowed -- an open WO can already be overdue at import, matching the WO
     import loader posture. On the ``{work_order_id}`` path the WO already exists
@@ -4206,7 +4254,7 @@ async def _run_laser_nest_import(
                         # Re-derived to the package's total planned runs by
                         # build_laser_nest_child_work_order below.
                         quantity_ordered=1,
-                        status=WorkOrderStatus.RELEASED,
+                        status=WorkOrderStatus.RELEASED if release else WorkOrderStatus.DRAFT,
                         priority=5,
                         # Planner-set at import (may be in the past -- open WOs
                         # can be overdue); editable later via PUT /work-orders/{id}.
@@ -4260,9 +4308,10 @@ async def _run_laser_nest_import(
                         laser_work_center = _laser_work_center_for_added_nest(
                             db, laser_work_order=child_work_order, company_id=company_id
                         )
-                # RELEASED (stamped as this importer's release) unless the job is on
-                # hold, which a corrective re-import keeps -- see the helper.
-                _release_laser_work_order_for_nests(child_work_order, released_by=current_user.id)
+                # Default DRAFT (Release stays the authorization step). ``release=true``
+                # keeps the born-RELEASED path, stamped as this importer's release,
+                # unless the job is on hold -- see the helper.
+                _apply_laser_nest_write_status(child_work_order, released_by=current_user.id, release=release)
                 child_work_order.quantity_complete = 0
                 child_work_order.quantity_scrapped = 0
                 # The one point that covers every pending change to the header: the standalone
@@ -4380,12 +4429,13 @@ async def _run_laser_nest_import(
                 # (invariant 4: flush before audit). The row lock is already held from the header
                 # check above.
                 db.flush()
+                _park_draft_laser_nest_operations(db, child_work_order)
 
                 if pre_import_wo_values is not None:
                     # Audit the WO-level effect of the (re)import on an EXISTING
-                    # laser WO: status forced to RELEASED (an on-hold job kept on
-                    # hold), the release stamp written when it had none or was a
-                    # DRAFT, quantity_complete / quantity_scrapped zeroed,
+                    # laser WO: default DRAFT unless release=true (an on-hold job
+                    # kept on hold), the release stamp written only when this
+                    # import released a DRAFT or unstamped job, quantity_complete / quantity_scrapped zeroed,
                     # quantity_ordered re-derived to the package's total planned
                     # runs. A classic child WO freshly created by this very request
                     # records its first release stamp here (it has no CREATE row of
@@ -4669,6 +4719,7 @@ async def import_standalone_laser_nest_package(
     rows: Optional[str] = Form(None),
     due_date: Optional[date] = Form(None),
     sheet_match_provenance: Optional[str] = Form(None),
+    release: bool = Form(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
     company_id: int = Depends(get_current_company_id),
@@ -4676,9 +4727,8 @@ async def import_standalone_laser_nest_package(
 ):
     """Import a nest package into a FRESH standalone laser-cutting work order.
 
-    No parent work order and no part: the import creates a RELEASED
-    ``work_order_type='laser_cutting'`` WO (its release recorded as the importer's:
-    ``released_by`` / ``released_at``) with ``part_id`` NULL and
+    No parent work order and no part: the import creates a DRAFT
+    ``work_order_type='laser_cutting'`` WO with ``part_id`` NULL and
     ``quantity_ordered`` = total planned sheet runs, sets the package's
     ``child_work_order_id`` to it (``parent_work_order_id`` NULL), and attaches
     nest-PDF Documents to the created WO itself. Same request shape and audit
@@ -4693,6 +4743,11 @@ async def import_standalone_laser_nest_package(
     ``planner`` | ``prefill``). OBSERVATIONAL ONLY: it is recorded on the WO-level
     audit row and never used to resolve anything or to create a tie. A malformed
     value is discarded, not rejected.
+
+    ``release`` defaults to false: the created job stays DRAFT with nest operations
+    PENDING until ``POST /work-orders/{id}/release``. Pass ``release=true`` to put
+    it on the floor immediately (RELEASED, nests READY, release stamped as the
+    importer's).
     """
     return await _run_laser_nest_import(
         db=db,
@@ -4706,6 +4761,7 @@ async def import_standalone_laser_nest_package(
         rows=rows,
         due_date=due_date,
         sheet_match_provenance=sheet_match_provenance,
+        release=release,
     )
 
 
@@ -4717,6 +4773,7 @@ async def import_laser_nest_package(
     work_center_id: Optional[int] = Form(None),
     rows: Optional[str] = Form(None),
     sheet_match_provenance: Optional[str] = Form(None),
+    release: bool = Form(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
     company_id: int = Depends(get_current_company_id),
@@ -4730,10 +4787,13 @@ async def import_laser_nest_package(
     directly, no child is nested under it. See ``_run_laser_nest_import`` for
     the PDF confirm-and-commit vs legacy CNC paths and the audit contract.
 
-    The laser work order is set RELEASED, with the release recorded as the
+    By default the laser work order lands DRAFT (a new or previously DRAFT job)
+    with nest operations PENDING; Release stays the authorization step. Pass
+    ``release=true`` to set it RELEASED, with the release recorded as the
     caller's when it was a draft or carried no release stamp (an existing stamp is
-    kept). A laser work order that is ON HOLD stays on hold: its rebuilt nests are
-    refused by clock-in and every start verb until the hold is lifted
+    kept). A job already RELEASED or IN_PROGRESS stays on the floor. A laser work
+    order that is ON HOLD stays on hold: its rebuilt nests are refused by clock-in
+    and every start verb until the hold is lifted
     (``POST /work-orders/{id}/resume``).
 
     ``sheet_match_provenance`` is the same observational, audit-only breadcrumb
@@ -4762,6 +4822,7 @@ async def import_laser_nest_package(
         work_center_id=work_center_id,
         rows=rows,
         sheet_match_provenance=sheet_match_provenance,
+        release=release,
     )
 
 
@@ -4787,9 +4848,12 @@ def create_manual_laser_nest_endpoint(
     directly. Delegates the state change to ``create_manual_laser_nest``.
     Untouched by, and does not touch, the import flow.
 
-    The laser work order is set RELEASED the same way the import does (release
-    recorded as the caller's when it was a draft or unstamped); one that is ON
-    HOLD stays on hold, so the new nest cannot be started until the hold is lifted.
+    By default a new or previously DRAFT laser work order stays DRAFT (the new
+    nest parked PENDING). Pass ``release=true`` on the body to set it RELEASED
+    the same way an immediate-release import does (release recorded as the
+    caller's when it was a draft or unstamped). A job already on the floor stays
+    there. One that is ON HOLD stays on hold, so the new nest cannot be started
+    until the hold is lifted.
 
     An optional ``material_part_id`` ties the created nest's operation to a stock
     material part (``qty_per_run`` defaults to 1.0), so that material is deducted when
@@ -4817,7 +4881,7 @@ def create_manual_laser_nest_endpoint(
         # change is audited below (invariant 2). log_update self-suppresses when
         # nothing changed.
         pre_add_wo_values = _laser_wo_audit_values(child_work_order)
-        _release_laser_work_order_for_nests(child_work_order, released_by=current_user.id)
+        _apply_laser_nest_write_status(child_work_order, released_by=current_user.id, release=bool(payload.release))
         # The machine the rest of this job's nests already run on; the shop-wide
         # auto-detect only when there are none. Raises 400 when neither yields a
         # laser work center, and 404 on an unknown/inactive explicit choice.
@@ -4837,6 +4901,7 @@ def create_manual_laser_nest_endpoint(
             company_id=company_id,
             user_id=current_user.id,
         )
+        _park_draft_laser_nest_operations(db, child_work_order)
         if material_part is not None:
             # Same operation-scoped tie the package import creates, through the same
             # seam, so both paths produce identical rows and identical hash-chain
@@ -5125,8 +5190,10 @@ def update_work_order(
     Moving a released / in-progress / on-hold work order to ``status: draft`` takes it off
     the floor: every un-worked READY operation (laser nests included) is returned to
     PENDING, one REQUIRED audited status change each (the resume-to-draft recipe), so a
-    draft leaves no cards on the dispatch board or the kiosk. Worked operations are left
-    as they are. **503** (nothing changed) when those audit rows cannot be written.
+    draft leaves no cards on the dispatch board or the kiosk. **409** when the job has
+    recorded work (good, scrap, a start, labor, or header counts) -- return to draft is
+    only for an unstarted job. **503** (nothing changed) when those audit rows cannot
+    be written.
 
     A soft-deleted work order is **404**, like one that does not exist.
     """
@@ -5346,6 +5413,8 @@ def update_work_order(
     # off the floor, so its un-worked READY operations are demoted below. Terminal -> DRAFT
     # was refused above; DRAFT -> DRAFT (a re-send) is not a move and demotes nothing.
     returning_to_draft = new_status == WorkOrderStatus.DRAFT and work_order.status != WorkOrderStatus.DRAFT
+    if returning_to_draft and work_order_has_recorded_work(db, work_order, company_id):
+        raise HTTPException(status_code=409, detail=MSG_RETURN_TO_DRAFT_WORK_STARTED)
 
     # Refuse BEFORE the first setattr, so a refused flip leaves the row untouched.
     # Every completion verb re-evaluates the predecessor gate at action time, so an

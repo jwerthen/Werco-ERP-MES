@@ -223,7 +223,7 @@ def _import(client, user, wc):
     return client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=_headers(user),
-        data={"work_center_id": str(wc.id)},
+        data={"work_center_id": str(wc.id), "release": "true"},
         files={"file": ("nests.zip", io.BytesIO(_zip("NEST-A_QTY3.nc", "NEST-B_QTY2.nc")), "application/zip")},
     )
 

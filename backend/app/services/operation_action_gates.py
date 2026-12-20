@@ -105,6 +105,12 @@ MSG_RETURN_TO_DRAFT_AUDIT_UNAVAILABLE = (
     "The audit record for taking this work order's operations off the floor could not be saved; nothing was "
     "changed. Retry."
 )
+# PUT /work-orders/{id} {status: draft} once any operation (or the header) has recorded work.
+# An unstarted job is one with no recorded work: no good, scrap, start, labor, or header counts.
+MSG_RETURN_TO_DRAFT_WORK_STARTED = (
+    "This work order has recorded work, so it cannot return to draft. "
+    "Return to draft is only for a job that has not been started."
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -743,6 +749,37 @@ def _recorded_without_labor_read(operation: WorkOrderOperation) -> bool:
     if operation.status in (OperationStatus.IN_PROGRESS, OperationStatus.COMPLETE):
         return True
     return operation.actual_start is not None
+
+
+def work_order_has_recorded_work(db: Session, work_order: WorkOrder, company_id: int) -> bool:
+    """True when anything has been recorded against ``work_order``: header good/scrap, a start, or any operation with recorded work.
+
+    THE one "this job has been started" test behind returning a work order to draft.
+    Header ``quantity_complete`` / ``quantity_scrapped`` and a stamped ``actual_start``
+    count even if every operation currently looks untouched; otherwise the same
+    per-operation rule as :func:`operation_has_recorded_work` (good, scrap, a start, or
+    any TimeEntry), read tenant-scoped. Add no inline twins.
+    """
+    if float(work_order.quantity_complete or 0) > QTY_EPSILON or float(work_order.quantity_scrapped or 0) > QTY_EPSILON:
+        return True
+    if work_order.actual_start is not None:
+        return True
+    operations = (
+        db.query(WorkOrderOperation)
+        .filter(
+            WorkOrderOperation.work_order_id == work_order.id,
+            WorkOrderOperation.company_id == company_id,
+        )
+        .all()
+    )
+    if operation_ids_with_recorded_work(db, operations, company_id):
+        return True
+    return (
+        db.query(TimeEntry.id)
+        .filter(TimeEntry.company_id == company_id, TimeEntry.work_order_id == work_order.id)
+        .first()
+        is not None
+    )
 
 
 def operation_ids_with_recorded_work(

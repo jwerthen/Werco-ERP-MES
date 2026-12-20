@@ -200,6 +200,7 @@ def _import_pdf(
         data["rows"] = json.dumps(rows)
     if work_center_id is not None:
         data["work_center_id"] = str(work_center_id)
+    data["release"] = "true"
     return client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=headers,
@@ -637,7 +638,7 @@ class TestZipPathUnchanged:
         resp = client.post(
             "/api/v1/work-orders/laser-nest-packages/standalone/import",
             headers=headers_for(admin),
-            data={"rows": json.dumps(rows), "work_center_id": str(wc.id)},
+            data={"rows": json.dumps(rows), "work_center_id": str(wc.id), "release": "true"},
             files={"file": ("nests.zip", io.BytesIO(_pdf_zip("05749.pdf")), "application/zip")},
         )
 
