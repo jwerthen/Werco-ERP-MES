@@ -5,10 +5,16 @@ export default function ProductionRecoveryNotice({
   report,
   busy,
   onRetry,
+  retryDisabled = false,
+  terminalStatus,
+  onClear,
 }: {
   report: PendingProductionReport | null;
   busy: boolean;
   onRetry: () => void;
+  retryDisabled?: boolean;
+  terminalStatus?: string | null;
+  onClear?: () => void;
 }) {
   if (!report) return null;
   return (
@@ -19,9 +25,22 @@ export default function ProductionRecoveryNotice({
         {report.operationId}. Check this original report before entering another. The same request cannot add quantities
         twice.
       </p>
-      <button type="button" className="btn-secondary mt-3" disabled={busy} onClick={onRetry}>
-        Check original report
-      </button>
+      {terminalStatus && (
+        <p className="mt-2 text-sm">
+          Operation {report.operationId} is {terminalStatus}. This original report was not saved. Clearing it does not
+          add quantities.
+        </p>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn-secondary" disabled={busy || retryDisabled} onClick={onRetry}>
+          Check original report
+        </button>
+        {terminalStatus && onClear && (
+          <button type="button" className="btn-secondary" disabled={busy} onClick={onClear}>
+            Clear unconfirmed report
+          </button>
+        )}
+      </div>
     </div>
   );
 }

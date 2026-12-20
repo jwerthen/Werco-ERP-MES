@@ -891,3 +891,20 @@ test('reload during an in-flight check retains the original quantity without dou
   await act(async () => { pending.resolve(); await response; });
   expect(sessionStorage.getItem(storageKey)).toBeNull();
 });
+
+test('dropUnconfirmed clears a held batch without posting or writing a stranded notice', async () => {
+  const storageKey = 'onetap-drop-unconfirmed';
+  const identity = { operatorId: 7, operationId: 31 };
+  sessionStorage.setItem(storageKey, JSON.stringify({ ...BINDING, identity, pieces: 1, requestId: 'held-key', lockedPieces: 1 }));
+  const onStranded = jest.fn();
+  const post = jest.fn();
+  const { result } = renderHook(() => useOneTapPieces({ binding: null, storageKey, post, toMessage, onStranded }));
+  expect(result.current.pending).toBe(1);
+  act(() => result.current.dropUnconfirmed?.());
+  expect(result.current.pending).toBe(0);
+  expect(result.current.recovery).toBeNull();
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+  expect(onStranded).not.toHaveBeenCalled();
+  sessionStorage.removeItem(storageKey);
+});

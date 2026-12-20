@@ -217,6 +217,11 @@ export interface OneTapPieces {
   uncertain?: boolean;
   recovery?: { operatorId: number; operationId: number; pieces: number } | null;
   recover?: (operatorId: number, post: (operationId: number, pieces: number, requestId: string) => Promise<unknown>) => Promise<void>;
+  /**
+   * Drop a held confirmation after a check proved the original request did not
+   * commit and the operation can no longer accept it. Never posts.
+   */
+  dropUnconfirmed?: () => void;
   /** Everything not yet accepted by the server — what the ceiling must clamp. */
   unbanked: number;
   /** +1. Re-arms the window. */
@@ -622,6 +627,17 @@ export function useOneTapPieces<T = unknown>({
     setPhase('idle');
   }, [clearTimer, setPendingBoth, persistSnapshot]);
 
+  const dropUnconfirmed = useCallback(() => {
+    if (inFlightRef.current > 0 || checkingRef.current) return;
+    clearTimer();
+    ambiguousRef.current = false;
+    retryBatchRef.current = null;
+    setPendingBoth(0);
+    persistSnapshot();
+    setError(null);
+    setPhase('idle');
+  }, [clearTimer, persistSnapshot, setPendingBoth]);
+
   /**
    * Bank the delta if it can go, and write it down if it cannot.
    *
@@ -779,6 +795,7 @@ export function useOneTapPieces<T = unknown>({
     uncertain: retryBatchRef.current != null,
     recovery: pendingBindingRef.current?.identity ? { ...pendingBindingRef.current.identity, pieces: retryBatchRef.current?.pieces ?? pending } : null,
     recover,
+    dropUnconfirmed,
     retry,
     discard,
   };

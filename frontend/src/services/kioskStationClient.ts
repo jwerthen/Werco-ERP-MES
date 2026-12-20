@@ -369,6 +369,14 @@ export async function clockOut(
   return operatorFetch(operatorToken, 'POST', `/shop-floor/clock-out/${timeEntryId}`, data);
 }
 
+/** GET /shop-floor/operations/{id} — current status for a queued confirmation. */
+export async function getOperation(
+  operatorToken: string,
+  operationId: number
+): Promise<{ operation?: { id?: number; status?: string; name?: string } }> {
+  return operatorFetch(operatorToken, 'GET', `/shop-floor/operations/${operationId}`);
+}
+
 /** POST /shop-floor/operations/{id}/production — additive quantity report. */
 export async function reportProduction(
   operatorToken: string,
