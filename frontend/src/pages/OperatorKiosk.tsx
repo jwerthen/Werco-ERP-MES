@@ -1789,8 +1789,11 @@ export default function OperatorKiosk() {
                     {/* Job row */}
                     <div className="flex items-start gap-4 px-4 pt-4 min-[1100px]:px-[18px]">
                       <div className="min-w-0 flex-1">
-                        <div className="font-mono text-[30px] font-bold leading-none tracking-[-0.01em] text-fd-ink min-[1100px]:text-[38px]">
-                          {activeJob.work_order_number || '—'}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="font-mono text-[30px] font-bold leading-none tracking-[-0.01em] text-fd-ink min-[1100px]:text-[38px]">
+                            {activeJob.work_order_number || '—'}
+                          </div>
+                          <QualificationJobChip show={activeQueueItem?.has_qualification_exception} tone="kiosk" />
                         </div>
                         {/* The unit on the bench — the operator stares at this hero for
                             hours, so it sits directly under the WO number rather than

@@ -46,6 +46,7 @@ test.describe('Shop floor refusal clarity', () => {
 
   test('kiosk held card shows Complete disabled with the hold reason', async ({ page }) => {
     await page.goto('/kiosk?kiosk=1&work_center_id=1&work_center_code=FAB-01');
+    await expect(page.getByRole('heading', { name: /scan badge or enter id/i })).toBeVisible({ timeout: 15000 });
     await page.keyboard.type('EMP004');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('kiosk-held-complete-reason')).toBeVisible({ timeout: 15000 });

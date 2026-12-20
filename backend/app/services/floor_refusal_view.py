@@ -22,11 +22,17 @@ from sqlalchemy.orm import Session
 from app.models.calibration import CalibrationStatus, Equipment
 from app.models.operational_event import OperationalEvent
 from app.models.process_sheet import OperationStepRecord, WOOperationStep
+from app.models.time_entry import TimeEntry
 from app.models.user import User, UserRole
-from app.models.work_order import WorkOrder, WorkOrderOperation
+from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation
 from app.services.operation_action_gates import (
     CLOCK_IN_ALLOWED_STATUSES,
+    COMPLETE_ALLOWED_STATUSES,
+    MSG_ALREADY_CLOCKED_IN,
+    MSG_ALREADY_COMPLETE,
+    MSG_NO_LABOR_RECORDED,
     MSG_NOT_READY_TO_START,
+    MSG_ON_HOLD_CANNOT_COMPLETE,
     MSG_PREDECESSORS_INCOMPLETE,
     MSG_WRONG_WORK_CENTER,
     clock_in_blockers,
@@ -36,6 +42,12 @@ from app.services.operation_action_gates import (
 )
 from app.services.operator_qualification_service import OPERATOR_QUALIFICATION_EVENT_TYPE
 from app.services.process_sheet_service import step_counts_for_operations
+from app.services.work_order_state_service import (
+    TERMINAL_WO_STATUSES,
+    is_laser_dispatch_work_order,
+    operation_blocked_by_incomplete_predecessors,
+    work_order_runs_operations_in_parallel,
+)
 
 # Same sentence the floor complete verb 409s with (STEPS_INCOMPLETE.detail).
 MSG_STEPS_INCOMPLETE = "Required process-sheet steps are missing conforming records for this operation"
@@ -101,6 +113,131 @@ def station_clock_in_blockers(
     if operation_blocked_by_predecessors(db, operation):
         reasons.append(MSG_PREDECESSORS_INCOMPLETE)
     return reasons
+
+
+def _status_value(status) -> str:
+    return status.value if hasattr(status, "value") else str(status)
+
+
+def _clock_in_list_from_facts(
+    operation: WorkOrderOperation,
+    *,
+    already_clocked_in: bool,
+    blocked_by_predecessors: bool,
+    work_center_id: Optional[int],
+    include_already_clocked_in: bool,
+) -> list[str]:
+    """Same order and texts as ``clock_in_blockers`` / ``station_clock_in_blockers``."""
+    reasons: list[str] = []
+    if include_already_clocked_in and already_clocked_in:
+        reasons.append(MSG_ALREADY_CLOCKED_IN)
+    if work_center_id is not None and operation.work_center_id != work_center_id:
+        reasons.append(MSG_WRONG_WORK_CENTER)
+    work_order_reason = work_order_start_blocker(operation.work_order)
+    if work_order_reason:
+        reasons.append(work_order_reason)
+    if operation.status not in CLOCK_IN_ALLOWED_STATUSES:
+        reasons.append(MSG_NOT_READY_TO_START)
+    if blocked_by_predecessors:
+        reasons.append(MSG_PREDECESSORS_INCOMPLETE)
+    return reasons
+
+
+def _complete_list_from_facts(
+    operation: WorkOrderOperation,
+    work_order: WorkOrder,
+    *,
+    blocked_by_predecessors: bool,
+    has_labor_evidence: bool,
+) -> list[str]:
+    """Same order and texts as ``complete_blockers``."""
+    reasons: list[str] = []
+    if work_order.status in TERMINAL_WO_STATUSES:
+        reasons.append(f"cannot complete operation: work order is {_status_value(work_order.status)}")
+    if operation.status == OperationStatus.COMPLETE:
+        reasons.append(MSG_ALREADY_COMPLETE)
+    elif operation.status not in COMPLETE_ALLOWED_STATUSES:
+        if operation.status == OperationStatus.ON_HOLD:
+            reasons.append(MSG_ON_HOLD_CANNOT_COMPLETE)
+        else:
+            reasons.append(f"Cannot complete operation with status: {_status_value(operation.status)}")
+    if operation.status == OperationStatus.READY and work_order.status not in TERMINAL_WO_STATUSES:
+        start_reason = work_order_start_blocker(work_order)
+        if start_reason:
+            reasons.append(start_reason)
+    if blocked_by_predecessors:
+        reasons.append(MSG_PREDECESSORS_INCOMPLETE)
+    if operation.id is not None and not has_labor_evidence:
+        reasons.append(MSG_NO_LABOR_RECORDED)
+    return reasons
+
+
+def _gate_facts_for_operations(
+    db: Session,
+    operations: Sequence[WorkOrderOperation],
+    *,
+    company_id: int,
+    user_id: Optional[int],
+) -> tuple[set[int], set[int], set[int]]:
+    """Open-entry, labor, and predecessor facts for a page of operations.
+
+    Three queries total, independent of row count: the kiosk queue and held
+    list poll every 10-15s and must stay flat. The predicates match
+    ``get_open_time_entry``, ``operation_has_labor_evidence``, and
+    ``operation_blocked_by_predecessors``.
+    """
+    ids = [op.id for op in operations if op.id is not None]
+    if not ids:
+        return set(), set(), set()
+
+    open_ids: set[int] = set()
+    if user_id is not None:
+        open_ids = {
+            row[0]
+            for row in db.query(TimeEntry.operation_id)
+            .filter(
+                TimeEntry.user_id == user_id,
+                TimeEntry.operation_id.in_(ids),
+                TimeEntry.clock_out.is_(None),
+            )
+            .all()
+        }
+
+    labor_ids = {
+        row[0]
+        for row in db.query(TimeEntry.operation_id)
+        .filter(TimeEntry.company_id == company_id, TimeEntry.operation_id.in_(ids))
+        .distinct()
+        .all()
+    }
+
+    wo_ids = {op.work_order_id for op in operations if op.work_order_id is not None}
+    siblings_by_wo: dict[int, list[WorkOrderOperation]] = {wo_id: [] for wo_id in wo_ids}
+    if wo_ids:
+        siblings = (
+            db.query(WorkOrderOperation)
+            .filter(
+                WorkOrderOperation.company_id == company_id,
+                WorkOrderOperation.work_order_id.in_(list(wo_ids)),
+            )
+            .all()
+        )
+        for sibling in siblings:
+            siblings_by_wo.setdefault(sibling.work_order_id, []).append(sibling)
+
+    blocked_ids: set[int] = set()
+    for op in operations:
+        work_order = op.work_order
+        if is_laser_dispatch_work_order(work_order):
+            continue
+        incomplete = siblings_by_wo.get(op.work_order_id, [])
+        if operation_blocked_by_incomplete_predecessors(
+            op,
+            incomplete,
+            parallel=work_order_runs_operations_in_parallel(work_order),
+        ):
+            blocked_ids.add(op.id)
+    return open_ids, labor_ids, blocked_ids
 
 
 def qualification_exceptions_by_operation(
@@ -231,15 +368,19 @@ def floor_refusal_fields(
     gauge_blocked_reason: Optional[str] = None,
     steps_total: int = 0,
     steps_recorded: int = 0,
+    clock_in: Optional[list[str]] = None,
+    complete: Optional[list[str]] = None,
 ) -> dict:
     """Additive floor-row keys. Existing keys on the caller stay unchanged."""
-    if user_id is not None:
-        clock_in = clock_in_blockers(db, operation, user_id, work_center_id)
-    else:
-        clock_in = station_clock_in_blockers(db, operation, work_center_id)
-    complete: list[str] = []
-    if work_order is not None:
-        complete = complete_blockers(db, operation, work_order, company_id)
+    if clock_in is None:
+        if user_id is not None:
+            clock_in = clock_in_blockers(db, operation, user_id, work_center_id)
+        else:
+            clock_in = station_clock_in_blockers(db, operation, work_center_id)
+    if complete is None:
+        complete = []
+        if work_order is not None:
+            complete = complete_blockers(db, operation, work_order, company_id)
     steps_reason = None
     if steps_total > 0 and steps_recorded < steps_total:
         steps_reason = MSG_STEPS_INCOMPLETE
@@ -265,7 +406,7 @@ def floor_refusal_fields_for_operations(
     work_center_id: Optional[int] = None,
     step_counts: Optional[dict] = None,
 ) -> dict[int, dict]:
-    """Batched qualification + gauge reads, then per-row gate lists."""
+    """Batched qualification, gauge, and gate reads. Query count stays flat."""
     ops = [op for op in operations if op is not None and op.id is not None]
     ids = [op.id for op in ops]
     include_details = viewer_sees_qualification_details(user)
@@ -273,21 +414,40 @@ def floor_refusal_fields_for_operations(
     gauges = gauge_blocked_reason_by_operation(db, company_id, ids)
     counts = step_counts if step_counts is not None else step_counts_for_operations(db, company_id, ops)
     user_id = user.id if user is not None else None
+    open_ids, labor_ids, blocked_ids = _gate_facts_for_operations(db, ops, company_id=company_id, user_id=user_id)
     result: dict[int, dict] = {}
     for op in ops:
         bucket = counts.get(op.id, {"steps_total": 0, "steps_recorded": 0})
+        station_wc = work_center_id if work_center_id is not None else op.work_center_id
+        clock_in = _clock_in_list_from_facts(
+            op,
+            already_clocked_in=op.id in open_ids,
+            blocked_by_predecessors=op.id in blocked_ids,
+            work_center_id=station_wc,
+            include_already_clocked_in=user_id is not None,
+        )
+        complete: list[str] = []
+        if op.work_order is not None:
+            complete = _complete_list_from_facts(
+                op,
+                op.work_order,
+                blocked_by_predecessors=op.id in blocked_ids,
+                has_labor_evidence=op.id in labor_ids,
+            )
         result[op.id] = floor_refusal_fields(
             db,
             op,
             op.work_order,
             company_id=company_id,
             user_id=user_id,
-            work_center_id=work_center_id if work_center_id is not None else op.work_center_id,
+            work_center_id=station_wc,
             qualification_exceptions=qual.get(op.id, []),
             include_qualification_details=include_details,
             gauge_blocked_reason=gauges.get(op.id),
             steps_total=int(bucket.get("steps_total") or 0),
             steps_recorded=int(bucket.get("steps_recorded") or 0),
+            clock_in=clock_in,
+            complete=complete,
         )
     return result
 

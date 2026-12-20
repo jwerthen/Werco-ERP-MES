@@ -22,7 +22,6 @@ import {
 import { KioskRunOrderChip } from '../components/kiosk/KioskQueueCard';
 import { clearHoldToast } from '../components/kiosk/heldOperations';
 import OperationHoldReason from '../components/shopfloor/OperationHoldReason';
-import FloorRefusalReason from '../components/shopfloor/FloorRefusalReason';
 import QualificationAlertBanner, { QualificationJobChip } from '../components/shopfloor/QualificationAlertBanner';
 import { floorCheckInRefusal, viewerSeesQualificationAlerts } from '../utils/floorRefusal';
 import type { QualificationAlert } from '../components/shopfloor/QualificationAlertBanner';
@@ -934,6 +933,7 @@ export default function ShopFloor() {
                           <div className="flex items-center gap-2">
                             <KioskRunOrderChip item={item} size="sm" />
                             <span className="font-semibold text-fd-link">{item.work_order_number}</span>
+                            <QualificationJobChip show={item.has_qualification_exception} />
                             <UnitBadge unitNumber={item.unit_number} size="sm" />
                           </div>
                         </td>

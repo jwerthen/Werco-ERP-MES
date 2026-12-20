@@ -14,6 +14,8 @@ from app.services.operation_action_gates import (
     MSG_NO_LABOR_RECORDED,
     MSG_WORK_ORDER_NOT_RELEASED,
     MSG_WORK_ORDER_ON_HOLD,
+    clock_in_blockers,
+    complete_blockers,
 )
 from tests.api.kiosk_test_helpers import (
     bearer,
@@ -116,3 +118,23 @@ def test_supervisor_sees_qualification_alerts_after_unqualified_clock_in(client,
     assert supervisor_row["qualification_exceptions"]
     alerts = supervisor_list.json()["qualification_alerts"]
     assert any(alert["operation_id"] == op.id for alert in alerts)
+
+
+def test_operations_list_blocker_lists_match_the_write_gates(client, db_session, floor):
+    """Display lists stay byte-identical to the write-verb gate functions."""
+    wc, operator, _ = floor
+    wo, op = make_wo_with_operation(db_session, work_center=wc, wo_status=WorkOrderStatus.DRAFT)
+
+    resp = client.get(
+        "/api/v1/shop-floor/operations",
+        params={"work_center_id": wc.id},
+        headers=user_headers(operator),
+    )
+    assert resp.status_code == 200, resp.text
+    row = next(item for item in resp.json()["operations"] if item["id"] == op.id)
+
+    db_session.refresh(op)
+    db_session.refresh(wo)
+    op.work_order = wo
+    assert row["clock_in_blockers"] == clock_in_blockers(db_session, op, operator.id, wc.id)
+    assert row["complete_blockers"] == complete_blockers(db_session, op, wo, operator.company_id)

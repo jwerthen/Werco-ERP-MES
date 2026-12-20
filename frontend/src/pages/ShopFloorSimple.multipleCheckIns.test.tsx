@@ -152,7 +152,7 @@ it('explains that Waiting is caused by earlier operations even with twelve activ
   renderPage();
   const card = await screen.findByTestId('shop-floor-op-99');
   expect(within(card).getByRole('button', { name: 'Waiting' })).toBeDisabled();
-  expect(within(card).getByText(/Waiting for earlier operations on this work order to be completed/)).toBeInTheDocument();
+  expect(within(card).getByText(/Previous operations must be completed first/)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'You are checked into 12 operations' })).toBeInTheDocument();
   expect(mockedApi.startOperation).not.toHaveBeenCalled();
   expect(mockedApi.clockIn).not.toHaveBeenCalled();

@@ -18349,8 +18349,9 @@ writes to the `audit_log` hash chain. Both routes scope to the caller's active c
 >   `dispatch_order_changed` (the RUN NEXT banner, `dispatch_service.latest_dispatch_notices`),
 >   `operation_hold` (who / when held, `operation_hold_view`), `operation_ready` (the flow-metrics
 >   queue-time anchor), `operation_completed` (the adoption-metrics digital-completion share), and
->   `ncr_updated` / `fai_updated` (quality rows on the work-order timeline). Listed on their own so a
->   type dropped from the catalog stays refused while a reader still trusts it.
+>   `ncr_updated` / `fai_updated` (quality rows on the work-order timeline), and
+>   `operator_qualification_exception` (unqualified clock-in messages on the floor reads). Listed on
+>   their own so a type dropped from the catalog stays refused while a reader still trusts it.
 >
 > Matched after trimming, case-insensitively. Nothing is written and no notification is queued; the
 > attempt is logged at WARNING (`operational event post refused …` with company, user and type). Exact
