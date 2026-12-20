@@ -1874,7 +1874,8 @@ def _apply_laser_nest_write_status(work_order: WorkOrder, *, released_by: int, r
         return
     if work_order.status == WorkOrderStatus.DRAFT:
         return
-    work_order.status = WorkOrderStatus.DRAFT
+    # Every WorkOrderStatus is handled above. A new status must not silently
+    # land DRAFT the way the original fallthrough reopened terminal jobs.
 
 
 def _park_draft_laser_nest_operations(db: Session, work_order: WorkOrder) -> None:

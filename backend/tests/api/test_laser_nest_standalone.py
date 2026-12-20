@@ -28,7 +28,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-from fastapi import status
+from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -281,6 +281,65 @@ class TestStandaloneImport:
         wo = db_session.query(WorkOrder).filter_by(id=child["id"]).one()
         assert wo.status == terminal
         assert db_session.query(LaserNest).filter(LaserNest.operation.has(work_order_id=wo.id)).count() == nest_count
+
+    def test_reimport_refuses_a_terminal_assembly_parent(self, client, db_session):
+        admin = make_user(db_session, role=UserRole.ADMIN)
+        wc = make_laser_work_center(db_session)
+        part = Part(
+            part_number="ASM-TERM-PARENT",
+            name="Terminal parent assembly",
+            part_type="assembly",
+            unit_of_measure="each",
+            is_active=True,
+            company_id=COMPANY_A,
+        )
+        db_session.add(part)
+        db_session.flush()
+        parent = WorkOrder(
+            work_order_number="WO-TERM-PARENT",
+            part_id=part.id,
+            quantity_ordered=1,
+            status=WorkOrderStatus.RELEASED,
+            company_id=COMPANY_A,
+        )
+        db_session.add(parent)
+        db_session.commit()
+
+        imported = client.post(
+            f"/api/v1/work-orders/{parent.id}/laser-nest-packages/import",
+            headers=headers_for(admin),
+            data={"work_center_id": str(wc.id)},
+            files={
+                "file": (
+                    "nests.zip",
+                    io.BytesIO(_cnc_zip("NEST-P_A36_10ga_60x120_QTY1.nc")),
+                    "application/zip",
+                )
+            },
+        )
+        assert imported.status_code == status.HTTP_200_OK, imported.text
+        child_id = imported.json()["child_work_order"]["id"]
+        parent.status = WorkOrderStatus.COMPLETE
+        db_session.commit()
+        nest_count = db_session.query(LaserNest).filter(LaserNest.operation.has(work_order_id=child_id)).count()
+
+        resp = client.post(
+            f"/api/v1/work-orders/{parent.id}/laser-nest-packages/import",
+            headers=headers_for(admin),
+            data={"work_center_id": str(wc.id)},
+            files={
+                "file": (
+                    "nests.zip",
+                    io.BytesIO(_cnc_zip("NEST-P2_A36_10ga_60x120_QTY1.nc")),
+                    "application/zip",
+                )
+            },
+        )
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+        assert "terminal status" in resp.json()["detail"]
+        db_session.expire_all()
+        assert db_session.query(WorkOrder).filter_by(id=parent.id).one().status == WorkOrderStatus.COMPLETE
+        assert db_session.query(LaserNest).filter(LaserNest.operation.has(work_order_id=child_id)).count() == nest_count
 
     def test_import_creates_partless_released_laser_wo(self, client, db_session):
         admin = make_user(db_session, role=UserRole.ADMIN)
@@ -1019,3 +1078,37 @@ class TestNullPartSerialization:
         # Part-less WOs coalesce to 0 and group first; no TypeError.
         assert ordered[0] is laser_op
         assert ordered[1] is part_op
+
+
+def test_laser_nest_write_helpers_refuse_terminal_and_keep_floor_jobs():
+    """Call-site 409s run first; the helpers still refuse a terminal job if reached."""
+    complete = SimpleNamespace(status=WorkOrderStatus.COMPLETE)
+    with pytest.raises(HTTPException) as refused:
+        work_orders_endpoint._refuse_terminal_laser_nest_write(complete)
+    assert refused.value.status_code == 409
+    assert "complete" in refused.value.detail
+
+    raw_complete = SimpleNamespace(status="complete")
+    with pytest.raises(HTTPException) as raw_refused:
+        work_orders_endpoint._refuse_terminal_laser_nest_write(raw_complete)
+    assert raw_refused.value.status_code == 409
+    assert "complete" in raw_refused.value.detail
+
+    with pytest.raises(HTTPException):
+        work_orders_endpoint._apply_laser_nest_write_status(
+            SimpleNamespace(status=WorkOrderStatus.CANCELLED), released_by=1, release=False
+        )
+
+    held = SimpleNamespace(status=WorkOrderStatus.ON_HOLD)
+    work_orders_endpoint._apply_laser_nest_write_status(held, released_by=1, release=False)
+    assert held.status == WorkOrderStatus.ON_HOLD
+
+    unstamped = SimpleNamespace(status=WorkOrderStatus.RELEASED, released_at=None, released_by=None)
+    work_orders_endpoint._apply_laser_nest_write_status(unstamped, released_by=7, release=False)
+    assert unstamped.status == WorkOrderStatus.RELEASED
+    assert unstamped.released_by == 7
+    assert unstamped.released_at is not None
+
+    draft = SimpleNamespace(status=WorkOrderStatus.DRAFT)
+    work_orders_endpoint._apply_laser_nest_write_status(draft, released_by=1, release=False)
+    assert draft.status == WorkOrderStatus.DRAFT

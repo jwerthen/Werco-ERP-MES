@@ -186,6 +186,37 @@ def test_putting_released_work_back_to_draft_takes_its_unworked_cards_off_the_fl
     assert update.new_values["status"] == "draft"
 
 
+@pytest.mark.parametrize("header_field,value", [("quantity_complete", 1), ("quantity_scrapped", 1)])
+def test_returning_a_job_with_header_counts_to_draft_is_refused(client, db_session, supervisor, header_field, value):
+    wc = make_work_center(db_session)
+    wo, op = make_wo_with_operation(db_session, work_center=wc, wo_status=WorkOrderStatus.RELEASED)
+    setattr(wo, header_field, value)
+    db_session.commit()
+    wo = reread(db_session, wo.id)
+
+    resp = put_status(client, wo, supervisor, "draft")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == MSG_RETURN_TO_DRAFT_WORK_STARTED
+    assert reread(db_session, wo.id).status == WorkOrderStatus.RELEASED
+    assert op_row(db_session, op.id).status == OperationStatus.READY
+
+
+def test_returning_a_job_with_an_actual_start_to_draft_is_refused(client, db_session, supervisor):
+    wc = make_work_center(db_session)
+    wo, op = make_wo_with_operation(db_session, work_center=wc, wo_status=WorkOrderStatus.RELEASED)
+    wo.actual_start = datetime.utcnow()
+    db_session.commit()
+    wo = reread(db_session, wo.id)
+
+    resp = put_status(client, wo, supervisor, "draft")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == MSG_RETURN_TO_DRAFT_WORK_STARTED
+    assert reread(db_session, wo.id).status == WorkOrderStatus.RELEASED
+    assert op_row(db_session, op.id).status == OperationStatus.READY
+
+
 def test_returning_a_started_job_to_draft_is_refused(client, db_session, supervisor):
     wc = make_work_center(db_session)
     operator = make_user(db_session, role=UserRole.OPERATOR)
