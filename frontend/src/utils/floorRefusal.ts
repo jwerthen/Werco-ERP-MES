@@ -2,10 +2,12 @@
  * Inline "why can't I..." copy for floor Check In / Complete.
  *
  * The REASON is always a server string, verbatim: `start_blocked_reason`,
- * `clock_in_blockers`, `complete_blockers`, `gauge_blocked_reason`, or
- * `steps_incomplete_reason`. This helper only picks which server string to
- * show and the NEXT STEP / who can clear it. Rewording a gating refusal is a
- * compliance bug.
+ * `clock_in_blockers`, `complete_blockers`, or `steps_incomplete_reason`.
+ * Gauge currency is a recording-time refusal (`GAUGE_OUT_OF_CAL` on the steps
+ * panel), not a completion gate — a later expiry of a gauge that was current
+ * when the measurement was recorded does not stop Complete. This helper only
+ * picks which server string to show and the NEXT STEP / who can clear it.
+ * Rewording a gating refusal is a compliance bug.
  */
 
 import { startBlockKind } from './startBlock';
@@ -108,10 +110,6 @@ export function floorCompleteRefusal(row: FloorRefusalFields): FloorRefusalCopy 
   const fromGate = firstUsable(row.complete_blockers);
   if (fromGate) {
     return { reason: fromGate, nextStep: nextStepForReason(fromGate, row.work_order_status) };
-  }
-  const gauge = String(row.gauge_blocked_reason ?? '').trim();
-  if (gauge) {
-    return { reason: gauge, nextStep: nextStepForReason(gauge, row.work_order_status) };
   }
   const steps = String(row.steps_incomplete_reason ?? '').trim();
   if (steps) {

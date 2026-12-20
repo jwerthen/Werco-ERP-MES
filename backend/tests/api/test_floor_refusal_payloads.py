@@ -9,11 +9,12 @@ supervisor-class readers, the recorded exception messages).
 import pytest
 
 from app.models.user import UserRole
-from app.models.work_order import WorkOrderStatus
+from app.models.work_order import OperationStatus, WorkOrderOperation, WorkOrderStatus
 from app.services.operation_action_gates import (
     MSG_NO_LABOR_RECORDED,
     MSG_WORK_ORDER_NOT_RELEASED,
     MSG_WORK_ORDER_ON_HOLD,
+    MSG_WRONG_WORK_CENTER,
     clock_in_blockers,
     complete_blockers,
 )
@@ -138,3 +139,35 @@ def test_operations_list_blocker_lists_match_the_write_gates(client, db_session,
     op.work_order = wo
     assert row["clock_in_blockers"] == clock_in_blockers(db_session, op, operator.id, wc.id)
     assert row["complete_blockers"] == complete_blockers(db_session, op, wo, operator.company_id)
+
+
+def test_operation_details_judges_each_sibling_against_its_own_station(client, db_session, floor):
+    """A sibling on another work center must not inherit the focused station."""
+    wc, operator, _ = floor
+    other_wc = make_work_center(db_session)
+    wo, focused = make_wo_with_operation(db_session, work_center=wc, wo_status=WorkOrderStatus.RELEASED)
+    sibling = WorkOrderOperation(
+        work_order_id=wo.id,
+        work_center_id=other_wc.id,
+        sequence=20,
+        operation_number="OP20",
+        name="Machine features",
+        status=OperationStatus.READY,
+        company_id=wo.company_id,
+    )
+    db_session.add(sibling)
+    db_session.commit()
+    db_session.refresh(sibling)
+
+    resp = client.get(
+        f"/api/v1/shop-floor/operations/{focused.id}",
+        headers=user_headers(operator),
+    )
+    assert resp.status_code == 200, resp.text
+    rows = {row["id"]: row for row in resp.json()["all_operations"]}
+    assert MSG_WRONG_WORK_CENTER not in rows[focused.id]["clock_in_blockers"]
+    assert MSG_WRONG_WORK_CENTER not in rows[sibling.id]["clock_in_blockers"]
+
+    db_session.refresh(sibling)
+    sibling.work_order = wo
+    assert rows[sibling.id]["clock_in_blockers"] == clock_in_blockers(db_session, sibling, operator.id, other_wc.id)

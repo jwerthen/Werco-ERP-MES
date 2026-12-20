@@ -277,7 +277,9 @@ sheet.
    clears it — **Release** or **Resume Work Order** on the work order — never the operator;
    resuming an *operation's* hold does not lift a work-order hold. Queue and held rows also carry
    `clock_in_blockers` and `complete_blockers` (the same texts the write verbs refuse with), plus
-   `gauge_blocked_reason` / `steps_incomplete_reason` when those completion gates would fire.
+   `steps_incomplete_reason` when required process-sheet steps are missing. Gauge currency is
+   enforced when a measurement is recorded (`GAUGE_OUT_OF_CAL` on the steps panel); a gauge that
+   later expires does not disable Complete.
    A held card shows a disabled **Complete** with `Operation is on hold and cannot be completed`.
    An unqualified clock-in leaves a small **Qual. gap** chip on the job; supervisors and managers
    also see the recorded `qualification_exceptions` messages.

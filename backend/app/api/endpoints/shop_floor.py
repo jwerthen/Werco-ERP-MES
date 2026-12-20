@@ -5877,12 +5877,14 @@ def get_operation_details(
         .all()
     )
 
+    # Each sibling is judged against its own station. Passing the focused
+    # operation's work_center_id would stamp "does not belong to this work
+    # center" onto every sibling that lives on another machine.
     refusal_by_op = floor_refusal_fields_for_operations(
         db,
         all_ops,
         company_id=company_id,
         user=current_user,
-        work_center_id=operation.work_center_id,
     )
 
     return {

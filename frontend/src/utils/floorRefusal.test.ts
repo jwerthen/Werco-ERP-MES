@@ -64,4 +64,15 @@ describe('floorRefusal', () => {
       /calibration/i
     );
   });
+
+  it('does not treat a later gauge expiry as a Complete refusal', () => {
+    expect(
+      floorCompleteRefusal({
+        status: 'in_progress',
+        complete_blockers: [],
+        gauge_blocked_reason:
+          "Gauge 'Caliper' (CAL-1) is not calibration-current — use a current gauge or route this one to calibration",
+      })
+    ).toBeNull();
+  });
 });

@@ -2180,7 +2180,10 @@ company-scoped.
 > `complete_blockers`, so `POST /scanner/resolve-action` reports the same text), and the floor read
 > payloads' `start_blocked_reason`, and the same floor reads also carry `clock_in_blockers` /
 > `complete_blockers` (verbatim from `operation_action_gates`) so the operator screens can show
-> why Check In or Complete is refused without inventing a second gate. Every refusal happens before any write (no TimeEntry, no status
+> why Check In or Complete is refused without inventing a second gate. `GET /shop-floor/operations/{id}`
+> judges each sibling in `all_operations` against that sibling's own work center, so a later
+> operation on another machine does not pick up `Operation does not belong to this work center`
+> from the focused row's station. Every refusal happens before any write (no TimeEntry, no status
 > flip, no audit row) and is a **409** with a plain-string `detail` — never a 400, because the crew
 > station reads a clock-in 400 as "already clocked in":
 >

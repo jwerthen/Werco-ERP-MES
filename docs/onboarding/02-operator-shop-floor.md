@@ -98,7 +98,8 @@ reason and who can clear it — you do not have to open Details or read a poster
   you were already clocked in when the hold landed, you can still clock out and record what you made.
 - **The job is blocked.** There may be a reported problem (missing material, machine down, quality hold) stopping it.
 - **Complete is greyed out.** The card shows why: nobody has clocked in yet, the operation is on
-  hold, required process steps are missing, or a recorded gauge is out of calibration.
+  hold, or required process steps are missing. An out-of-cal gauge is refused when you record
+  the measurement — the steps screen says so — not later at Complete.
 
 What to do: pick the next job in the list and let your supervisor know the top job is stuck.
 

@@ -3,9 +3,10 @@
 This module is a DISPLAY view over the existing gates. It never decides who may
 start, clock in, or complete — those verbs still refuse on their own. The lists
 it returns are ``clock_in_blockers`` / ``complete_blockers`` /
-``work_order_start_blocker`` verbatim, plus two completion-adjacent texts the
-floor complete verb already raises (required process-sheet steps, and an
-out-of-cal gauge on a recorded measurement).
+``work_order_start_blocker`` verbatim, plus the required-process-sheet-steps
+text the floor complete verb already raises. ``gauge_blocked_reason`` is the
+recording-time ``_validate_gauge`` sentence for a last live gauge that is no
+longer current; Complete does not revalidate gauges on existing records.
 
 A station principal has no operator identity, so its clock-in list omits the
 already-clocked-in check (that gate needs a user) and its qualification
@@ -297,10 +298,12 @@ def gauge_blocked_reason_by_operation(
     company_id: int,
     operation_ids: Sequence[int],
 ) -> dict[int, str]:
-    """Out-of-cal gauge text for operations whose last live gauge record is stale.
+    """Recording-time gauge text when the last live gauge record is no longer current.
 
-    Uses the same currency rule as ``_validate_gauge``. An operation with no
-    gauge record yet is omitted — the write still refuses at record time.
+    Uses the same currency rule as ``_validate_gauge``. This is not a completion
+    gate: ``missing_required_steps`` does not revalidate gauges on existing
+    records. An operation with no gauge record yet is omitted — the write still
+    refuses at record time.
     """
     ids = [int(op_id) for op_id in operation_ids if op_id is not None]
     if not ids:
