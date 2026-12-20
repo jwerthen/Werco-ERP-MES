@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { HelpProvider, useHelp } from '../../context/HelpContext';
 import { useBadgeCapture } from './useBadgeCapture';
 
 /** Minimal consumer mirroring how the kiosk screens wire the hook. */
@@ -141,5 +142,48 @@ describe('useBadgeCapture', () => {
       fireEvent.keyDown(window, { key: 'Enter' });
       expect(onSubmit).toHaveBeenCalledWith('E1');
     });
+  });
+
+  it('leaves Enter on a focused button to that control', () => {
+    const onSubmit = jest.fn();
+    render(
+      <>
+        <Probe onSubmit={onSubmit} />
+        <button type="button">Help</button>
+      </>
+    );
+
+    fireEvent.keyDown(window, { key: '4' });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Help' }), { key: 'Enter' });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByTestId('buffer')).toHaveTextContent('4');
+  });
+
+  it('captures nothing while the Help drawer is open', () => {
+    const onSubmit = jest.fn();
+    function OpenHelpProbe() {
+      const { openHelp } = useHelp();
+      return (
+        <>
+          <button type="button" onClick={() => openHelp()}>
+            Open help
+          </button>
+          <Probe onSubmit={onSubmit} />
+        </>
+      );
+    }
+
+    render(
+      <HelpProvider>
+        <OpenHelpProbe />
+      </HelpProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open help' }));
+    fireEvent.keyDown(window, { key: '4' });
+    fireEvent.keyDown(window, { key: '2' });
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(screen.getByTestId('buffer')).toHaveTextContent('');
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });

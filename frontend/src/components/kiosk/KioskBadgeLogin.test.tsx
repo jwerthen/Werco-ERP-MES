@@ -1,6 +1,13 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { HelpProvider } from '../../context/HelpContext';
+import HelpDrawer from '../help/HelpDrawer';
 import KioskBadgeLogin from './KioskBadgeLogin';
+
+jest.mock('../../context/AuthContext', () => ({
+  useAuth: () => ({ isAuthenticated: false }),
+}));
 
 describe('KioskBadgeLogin', () => {
   it('captures wedge-scanner keystrokes at window level and submits on Enter', async () => {
@@ -69,5 +76,29 @@ describe('KioskBadgeLogin', () => {
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(onLogin).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /sign in/i })).toBeDisabled();
+  });
+
+  it('does not capture a badge scan while Help is open', async () => {
+    const onLogin = jest.fn().mockResolvedValue(undefined);
+    render(
+      <MemoryRouter>
+        <HelpProvider>
+          <KioskBadgeLogin stationLabel="LASER1" onLogin={onLogin} />
+          <HelpDrawer />
+        </HelpProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.keyDown(window, { key: '4' });
+    fireEvent.keyDown(window, { key: '2' });
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('42');
+
+    fireEvent.click(screen.getByTestId('help-button'));
+    expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: '1' });
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onLogin).not.toHaveBeenCalled();
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('42');
   });
 });

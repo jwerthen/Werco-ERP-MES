@@ -13,12 +13,17 @@ export type MdInline =
   | { type: 'link'; href: string; children: MdInline[] }
   | { type: 'image'; src: string; alt: string };
 
+export type MdListItem = {
+  children: MdInline[];
+  blocks: MdBlock[];
+};
+
 export type MdBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; children: MdInline[] }
   | { type: 'paragraph'; children: MdInline[] }
   | { type: 'blockquote'; children: MdInline[] }
-  | { type: 'ul'; items: MdInline[][] }
-  | { type: 'ol'; items: MdInline[][] }
+  | { type: 'ul'; items: MdListItem[] }
+  | { type: 'ol'; items: MdListItem[] }
   | { type: 'table'; headers: MdInline[][]; rows: MdInline[][][] }
   | { type: 'hr' }
   | { type: 'image'; src: string; alt: string };
@@ -97,22 +102,10 @@ export function parseMarkdown(source: string): MdBlock[] {
       blocks.push({ type: 'table', headers, rows });
       continue;
     }
-    if (UL.test(trimmed)) {
-      const items: MdInline[][] = [];
-      while (i < lines.length && UL.test(lines[i].trim())) {
-        items.push(parseInline(lines[i].trim().replace(UL, '$1')));
-        i += 1;
-      }
-      blocks.push({ type: 'ul', items });
-      continue;
-    }
-    if (OL.test(trimmed)) {
-      const items: MdInline[][] = [];
-      while (i < lines.length && OL.test(lines[i].trim())) {
-        items.push(parseInline(lines[i].trim().replace(OL, '$1')));
-        i += 1;
-      }
-      blocks.push({ type: 'ol', items });
+    if (UL.test(trimmed) || OL.test(trimmed)) {
+      const parsed = parseList(lines, i);
+      blocks.push(parsed.block);
+      i = parsed.next;
       continue;
     }
 
@@ -140,6 +133,154 @@ export function parseMarkdown(source: string): MdBlock[] {
   }
 
   return blocks;
+}
+
+function leadingIndent(raw: string): number {
+  const match = raw.match(/^[ \t]*/);
+  return match ? match[0].replace(/\t/g, '    ').length : 0;
+}
+
+function listKind(trimmed: string): 'ul' | 'ol' | null {
+  if (UL.test(trimmed)) return 'ul';
+  if (OL.test(trimmed)) return 'ol';
+  return null;
+}
+
+function isBlockStart(trimmed: string): boolean {
+  return (
+    !trimmed ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('>') ||
+    trimmed.startsWith('<!--') ||
+    HR.test(trimmed) ||
+    UL.test(trimmed) ||
+    OL.test(trimmed) ||
+    IMAGE_ONLY.test(trimmed) ||
+    TABLE_ROW.test(trimmed)
+  );
+}
+
+function skipComment(lines: string[], start: number): number {
+  let i = start;
+  while (i < lines.length && !lines[i].includes('-->')) i += 1;
+  return i + 1;
+}
+
+function nextNonBlank(lines: string[], start: number): number {
+  let i = start;
+  while (i < lines.length && !lines[i].trim()) i += 1;
+  return i;
+}
+
+function parseList(lines: string[], start: number): { block: MdBlock; next: number } {
+  const ordered = OL.test(lines[start].trim());
+  const baseIndent = leadingIndent(lines[start]);
+  const items: MdListItem[] = [];
+  let i = start;
+
+  const belongsToList = (index: number): boolean => {
+    if (index >= lines.length) return false;
+    const raw = lines[index];
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const indent = leadingIndent(raw);
+    const kind = listKind(trimmed);
+    if (kind && indent === baseIndent) return kind === (ordered ? 'ol' : 'ul');
+    return indent > baseIndent;
+  };
+
+  while (i < lines.length) {
+    if (!lines[i].trim()) {
+      const next = nextNonBlank(lines, i);
+      if (!belongsToList(next)) break;
+      i = next;
+      continue;
+    }
+
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    const indent = leadingIndent(raw);
+    const kind = listKind(trimmed);
+
+    if (!(kind && indent === baseIndent && kind === (ordered ? 'ol' : 'ul'))) break;
+
+    const item: MdListItem = {
+      children: parseInline(trimmed.replace(ordered ? OL : UL, '$1')),
+      blocks: [],
+    };
+    items.push(item);
+    i += 1;
+    i = consumeItemContinuation(lines, i, baseIndent, item);
+  }
+
+  return {
+    block: { type: ordered ? 'ol' : 'ul', items },
+    next: i,
+  };
+}
+
+function consumeItemContinuation(
+  lines: string[],
+  start: number,
+  baseIndent: number,
+  item: MdListItem
+): number {
+  let i = start;
+  while (i < lines.length) {
+    if (!lines[i].trim()) {
+      const next = nextNonBlank(lines, i);
+      if (next >= lines.length || leadingIndent(lines[next]) <= baseIndent) break;
+      i = next;
+      continue;
+    }
+    if (leadingIndent(lines[i]) <= baseIndent) {
+      // CommonMark lazy continuation: an unindented wrap stays in the item
+      // until a blank line or a new block starts.
+      if (!isBlockStart(lines[i].trim())) {
+        item.children = [...item.children, { type: 'text', value: ' ' }, ...parseInline(lines[i].trim())];
+        i += 1;
+        continue;
+      }
+      break;
+    }
+
+    const nestedTrim = lines[i].trim();
+    if (nestedTrim.startsWith('<!--')) {
+      i = skipComment(lines, i);
+      continue;
+    }
+    if (listKind(nestedTrim)) {
+      const nested = parseList(lines, i);
+      item.blocks.push(nested.block);
+      i = nested.next;
+      continue;
+    }
+    const imageOnly = nestedTrim.match(IMAGE_ONLY);
+    if (imageOnly) {
+      item.blocks.push({ type: 'image', src: imageOnly[2].trim(), alt: imageOnly[1] });
+      i += 1;
+      continue;
+    }
+
+    const para: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      leadingIndent(lines[i]) > baseIndent &&
+      !listKind(lines[i].trim()) &&
+      !IMAGE_ONLY.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith('<!--')
+    ) {
+      para.push(lines[i].trim());
+      i += 1;
+    }
+    if (para.length) {
+      item.blocks.push({ type: 'paragraph', children: parseInline(para.join(' ')) });
+    } else {
+      break;
+    }
+  }
+  return i;
 }
 
 function splitTableRow(line: string): string[] {
@@ -242,6 +383,42 @@ export function resolveHelpHref(href: string): { kind: 'guide'; id: string } | {
   const id = GUIDE_FILE_TO_ID[file];
   if (id) return { kind: 'guide', id };
   return { kind: 'unsafe' };
+}
+
+export function inlinePlainText(nodes: MdInline[]): string {
+  return nodes
+    .map(node => {
+      switch (node.type) {
+        case 'text':
+        case 'code':
+          return node.value;
+        case 'strong':
+        case 'em':
+        case 'link':
+          return inlinePlainText(node.children);
+        case 'image':
+          return node.alt;
+        default:
+          return '';
+      }
+    })
+    .join('');
+}
+
+/** GitHub-style heading anchors used by the bundled onboarding guides. */
+export function githubHeadingSlug(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^A-Za-z0-9\- ]/g, '')
+    .replace(/ /g, '-');
+}
+
+export function uniqueHeadingId(slug: string, used: Map<string, number>): string {
+  const count = used.get(slug) ?? 0;
+  used.set(slug, count + 1);
+  if (!slug) return count === 0 ? 'section' : `section-${count}`;
+  return count === 0 ? slug : `${slug}-${count}`;
 }
 
 export function resolveHelpImageSrc(src: string): string | null {

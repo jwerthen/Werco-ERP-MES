@@ -1,6 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { BookOpenIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { useAuth } from '../../context/AuthContext';
 import { useHelp } from '../../context/HelpContext';
 import { HELP_GUIDES, getHelpGuide } from '../../help/catalog';
 import MarkdownView from '../../help/MarkdownView';
@@ -8,9 +9,13 @@ import { isKioskMode } from '../../utils/kiosk';
 
 export default function HelpDrawer() {
   const { isOpen, guideId, closeHelp, setGuideId } = useHelp();
+  const { isAuthenticated } = useAuth();
   const location = useLocation();
   const kiosk = isKioskMode(location.pathname, location.search) || location.pathname.startsWith('/kiosk');
   const guide = getHelpGuide(guideId) ?? HELP_GUIDES[0];
+  const routeKey = `${location.pathname}${location.search}`;
+  const previousRoute = useRef(routeKey);
+  const wasAuthenticated = useRef(isAuthenticated);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -20,6 +25,21 @@ export default function HelpDrawer() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, closeHelp]);
+
+  // HelpProvider sits above the router, so a route change or sign-out would
+  // otherwise leave the overlay sitting on the next screen, including the
+  // kiosk badge login after idle logout.
+  useEffect(() => {
+    if (previousRoute.current !== routeKey) {
+      previousRoute.current = routeKey;
+      closeHelp();
+    }
+  }, [routeKey, closeHelp]);
+
+  useEffect(() => {
+    if (wasAuthenticated.current && !isAuthenticated) closeHelp();
+    wasAuthenticated.current = isAuthenticated;
+  }, [isAuthenticated, closeHelp]);
 
   if (!isOpen) return null;
 

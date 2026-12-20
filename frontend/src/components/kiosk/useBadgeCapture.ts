@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useHelp } from '../../context/HelpContext';
 
 /** Longest badge/employee id a wedge scanner can emit (e.g. "EMP-0042"). */
 export const MAX_BADGE_LENGTH = 32;
@@ -30,6 +31,10 @@ interface UseBadgeCaptureOptions {
  * never have to tap a field first). Keyboard shortcuts (Ctrl/Cmd/Alt chords)
  * and in-progress IME composition are not badge input and never pollute the
  * buffer; a modified Enter is a shortcut too and never submits.
+ *
+ * Capture pauses while the Help drawer is open so a scanner or Enter cannot
+ * sign in, open a crew sheet, or confirm a badge action under the overlay.
+ * Enter aimed at a button or link is left to that control.
  */
 export function useBadgeCapture({
   enabled,
@@ -38,8 +43,11 @@ export function useBadgeCapture({
   onSubmit,
   maxLength = MAX_BADGE_LENGTH,
 }: UseBadgeCaptureOptions): void {
+  const { isOpen: helpOpen } = useHelp();
+  const active = enabled && !helpOpen;
+
   useEffect(() => {
-    if (!enabled) return undefined;
+    if (!active) return undefined;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       // Keyboard shortcuts (Ctrl/Cmd/Alt chords) and in-progress IME composition
@@ -57,6 +65,7 @@ export function useBadgeCapture({
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
       }
       if (event.key === 'Enter') {
+        if (isInteractiveControl(event.target)) return;
         event.preventDefault();
         onSubmit(value);
         return;
@@ -72,5 +81,10 @@ export function useBadgeCapture({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [enabled, value, onValueChange, onSubmit, maxLength]);
+  }, [active, value, onValueChange, onSubmit, maxLength]);
+}
+
+function isInteractiveControl(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('button, a, [role="button"]'));
 }

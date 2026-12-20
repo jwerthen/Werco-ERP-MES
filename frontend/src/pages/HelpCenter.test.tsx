@@ -21,5 +21,6 @@ describe('Help Center', () => {
     expect(screen.getByRole('link', { name: 'Administrator & IT' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Administrator/i })).toBeInTheDocument();
     expect(screen.getAllByText(/Unlock/).length).toBeGreaterThan(0);
+    expect(screen.getByRole('heading', { name: 'Roles & permissions' })).toHaveAttribute('id', 'roles--permissions');
   });
 });

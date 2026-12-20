@@ -15,7 +15,7 @@ export default function HelpButton({ compact = false, guideId, className = '' }:
     <button
       type="button"
       onClick={() => openHelp(guideId)}
-      className={`inline-flex items-center justify-center rounded-[3px] text-fd-mute transition-colors hover:text-fd-body ${
+      className={`inline-flex items-center justify-center rounded-[3px] text-fd-body transition-colors hover:text-fd-ink ${
         compact ? 'h-11 min-w-11 px-2.5' : 'h-[34px] w-[34px]'
       } ${className}`}
       style={{ background: 'var(--fd-sunken)', border: '1px solid var(--fd-line)' }}

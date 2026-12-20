@@ -12,7 +12,9 @@ A compact **Help** button stays on the kiosk header (badge login, workstation pi
 the signed-in station bar) and on the crew-station header. It opens the Help drawer with
 the role guides, glossary, and refusal poster, without leaving kiosk mode. Shop-floor
 tablet chrome (`/shop-floor/...?kiosk=1`) keeps that same Help button visible below the
-desktop breakpoint, where the rest of the office header cluster is hidden.
+desktop breakpoint, where the rest of the office header cluster is hidden. While the
+drawer is open, window-level badge capture is paused so a scan or Enter cannot sign in
+or confirm a badge action under the overlay. The drawer closes on navigation and sign-out.
 
 `/kiosk` now serves **two coexisting modes**, dispatched by URL param:
 
