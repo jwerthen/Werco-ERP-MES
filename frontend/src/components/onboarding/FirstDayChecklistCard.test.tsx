@@ -59,8 +59,8 @@ function NavButtons() {
   );
 }
 
-function cardTree(path = '/action-inbox', withNav = false) {
-  return (
+function cardTree(path = '/action-inbox', withNav = false, strict = false) {
+  const tree = (
     <MemoryRouter initialEntries={[path]}>
       {withNav ? <NavButtons /> : null}
       <Routes>
@@ -68,6 +68,7 @@ function cardTree(path = '/action-inbox', withNav = false) {
       </Routes>
     </MemoryRouter>
   );
+  return strict ? <React.StrictMode>{tree}</React.StrictMode> : tree;
 }
 
 function renderCard(path = '/action-inbox', withNav = false) {
@@ -258,6 +259,38 @@ describe('FirstDayChecklistCard', () => {
         item.id === 'read-getting-started' ? { ...item, completed: true } : item
       ),
     });
+    await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
+  });
+
+  it('keeps a successful save when a stale reload finishes under StrictMode', async () => {
+    let resolveSave: (value: typeof managerState) => void = () => undefined;
+    let resolveReload: (value: typeof managerState) => void = () => undefined;
+    mockedApi.saveFirstDayChecklist.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSave = resolve;
+        })
+    );
+    mockedApi.getFirstDayChecklist.mockResolvedValue(managerState);
+    render(cardTree('/action-inbox', true, true));
+    await userEvent.click(await screen.findByLabelText('Read Getting Started'));
+    mockedApi.getFirstDayChecklist.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveReload = resolve;
+        })
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Leave home' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back home' }));
+    resolveSave({
+      ...managerState,
+      version: 1,
+      items: managerState.items.map(item =>
+        item.id === 'read-getting-started' ? { ...item, completed: true } : item
+      ),
+    });
+    await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
+    resolveReload(managerState);
     await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
   });
 

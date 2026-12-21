@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useCompany } from '../../context/CompanyContext';
@@ -23,22 +23,26 @@ export default function FirstDayChecklistCard() {
   const [saving, setSaving] = useState(false);
   const loadSeq = useRef(0);
   const companyIdRef = useRef(currentCompany?.id);
-  companyIdRef.current = currentCompany?.id;
   const visibleHomeRef = useRef(visibleHome);
-  visibleHomeRef.current = visibleHome;
   const stateRef = useRef(state);
-  stateRef.current = state;
   const seenCompanyId = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    companyIdRef.current = currentCompany?.id;
+    visibleHomeRef.current = visibleHome;
+    stateRef.current = state;
+  }, [currentCompany?.id, visibleHome, state]);
 
   const applyProgress = useCallback((next: FirstDayChecklistState) => {
     const activeCompanyId = companyIdRef.current;
     if (activeCompanyId != null && next.company_id !== activeCompanyId) return false;
-    const current = stateRef.current;
-    if (current && current.company_id === next.company_id && next.version < current.version) {
-      return false;
-    }
-    stateRef.current = next;
-    setState(next);
+    setState(current => {
+      if (current && current.company_id !== next.company_id) return current;
+      if (current && current.company_id === next.company_id && next.version < current.version) {
+        return current;
+      }
+      return next;
+    });
     return true;
   }, []);
 
