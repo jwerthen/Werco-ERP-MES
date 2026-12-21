@@ -302,7 +302,7 @@ class TestWorkOrdersAPI:
         response = client.post(
             f"/api/v1/work-orders/{parent.id}/laser-nest-packages/import",
             headers=auth_headers,
-            data={"source_path": str(package_dir), "work_center_id": str(laser_wc.id)},
+            data={"source_path": str(package_dir), "work_center_id": str(laser_wc.id), "release": "true"},
         )
 
         assert response.status_code == status.HTTP_200_OK
@@ -360,7 +360,7 @@ class TestWorkOrdersAPI:
         import_response = client.post(
             f"/api/v1/work-orders/{parent.id}/laser-nest-packages/import",
             headers=auth_headers,
-            data={"source_path": str(package_dir), "work_center_id": str(laser_wc.id)},
+            data={"source_path": str(package_dir), "work_center_id": str(laser_wc.id), "release": "true"},
         )
         assert import_response.status_code == status.HTTP_200_OK
         child = import_response.json()["child_work_order"]

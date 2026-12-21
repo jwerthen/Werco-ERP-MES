@@ -280,7 +280,8 @@ class TestFloorLine:
                         {**row(parts=decision, source_file=f"{cnc}.pdf"), "nest_name": cnc, "cnc_number": cnc}
                         for cnc in ("99001", "99002", "99003")
                     ]
-                )
+                ),
+                "release": "true",
             },
             files={
                 "file": (

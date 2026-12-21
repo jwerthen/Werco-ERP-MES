@@ -417,7 +417,7 @@ class TestImportReview:
         return client.post(
             f"/api/v1/work-orders/{parent_id}/laser-nest-packages/import",
             headers=headers,
-            data={"rows": json.dumps([row_body])},
+            data={"rows": json.dumps([row_body]), "release": "true"},
             files={"file": ("nests.zip", io.BytesIO(package), "application/zip")},
         )
 

@@ -284,6 +284,7 @@ def _pdf_zip(*names: str) -> bytes:
 
 def _import(client, headers, url: str, zip_bytes: bytes, *, rows=None):
     data = {"rows": json.dumps(rows)} if rows is not None else {}
+    data["release"] = "true"
     return client.post(
         url, headers=headers, data=data, files={"file": ("nests.zip", io.BytesIO(zip_bytes), "application/zip")}
     )

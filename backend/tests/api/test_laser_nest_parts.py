@@ -270,7 +270,7 @@ def import_package(client, headers, work_order_id, *, rows, pdf: bytes = None, n
     return client.post(
         f"/api/v1/work-orders/{work_order_id}/laser-nest-packages/import",
         headers=headers,
-        data={"rows": json.dumps(rows)},
+        data={"rows": json.dumps(rows), "release": "true"},
         files={"file": ("nests.zip", io.BytesIO(_zip(**{name: pdf or nest_pdf()})), "application/zip")},
     )
 

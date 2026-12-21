@@ -626,6 +626,7 @@ def fake_nest_import(monkeypatch, test_work_center):
         rows,
         due_date=None,
         sheet_match_provenance=None,
+        release=False,
     ):
         state.calls.append(
             {
@@ -635,6 +636,7 @@ def fake_nest_import(monkeypatch, test_work_center):
                 "work_center_id": work_center_id,
                 "rows": rows,
                 "due_date": due_date,
+                "release": release,
             }
         )
         if target_work_order is not None and target_work_order.work_order_type == "laser_cutting":
@@ -778,27 +780,21 @@ class TestLaserNestImport:
             ("GET", f"/api/v1/work-orders/{row.id}"),
         ], "header, then a re-read"
 
-    async def test_a_worked_nest_the_header_put_leaves_ready_is_demoted_by_the_tool(
+    async def test_a_worked_nest_cannot_be_returned_to_draft_by_the_tool(
         self, client, db_session, manager_headers, catalog, fake_nest_import
     ):
-        """The route never demotes worked work, so a nest with labor against it survives the
-        header PUT READY; the tool's contract (a DRAFT it hands back carries no READY
-        operation) is kept by its own per-operation demote."""
+        """Return to draft is refused once labor is recorded, so the safety-net PUT
+        cannot take a worked import off the floor. The tool reports that loudly."""
         fake_nest_import.worked = True
         server, executor = make_server(catalog, headers=manager_headers)
         result = await call(server, "import_laser_nest_package", {"source_path": "/staged/pkg.zip"})
-        assert not result.is_error, result.content
+        assert result.is_error, result.content
         payload = result.structured_content
+        assert payload["status"] == 409
+        assert "IMPORT SUCCEEDED" in payload["detail"]
+        assert "recorded work" in payload["detail"]
         row = _row(db_session, payload["work_order"]["id"])
-        [operation] = _operation_rows(db_session, row.id)
-        assert row.status == WorkOrderStatus.DRAFT and operation.status == OperationStatus.PENDING
-        assert payload["operations_returned_to_pending"] == 1
-        assert executor.calls == [
-            ("POST", "/api/v1/work-orders/laser-nest-packages/standalone/import"),
-            ("PUT", f"/api/v1/work-orders/{row.id}"),
-            ("PUT", f"/api/v1/work-orders/operations/{operation.id}"),
-            ("GET", f"/api/v1/work-orders/{row.id}"),
-        ], "header first, then the operation the route left READY, then a re-read"
+        assert row.status == WorkOrderStatus.RELEASED
 
     async def test_a_held_job_is_left_held_by_a_default_reimport_and_says_so(
         self, client, db_session, manager_headers, test_work_center, catalog, fake_nest_import
@@ -857,7 +853,7 @@ class TestLaserNestImport:
         assert executor.calls == [("GET", f"/api/v1/work-orders/{target.id}")]
         assert _row(db_session, target.id).status == WorkOrderStatus.RELEASED
 
-    async def test_target_with_only_imported_nests_proceeds_and_is_demoted(
+    async def test_target_with_only_imported_nests_proceeds_and_stays_on_the_floor(
         self, client, db_session, manager_headers, test_work_center, catalog, fake_nest_import
     ):
         target = _seed_laser_work_order_with_nest(db_session, test_work_center, cnc_file_name="nest_a.lst")
@@ -867,17 +863,30 @@ class TestLaserNestImport:
         )
         assert not result.is_error, result.content
         assert fake_nest_import.calls[0]["target_id"] == target.id
-        assert result.structured_content["demoted_to_draft"] is True
-        assert _row(db_session, target.id).status == WorkOrderStatus.DRAFT
-        [operation] = _operation_rows(db_session, target.id)
-        assert operation.status == OperationStatus.PENDING
+        payload = result.structured_content
+        assert payload["demoted_to_draft"] is False
+        assert "already 'released'" in payload["note"]
+        assert _row(db_session, target.id).status == WorkOrderStatus.RELEASED
         assert executor.calls == [
             ("GET", f"/api/v1/work-orders/{target.id}"),
             ("POST", f"/api/v1/work-orders/{target.id}/laser-nest-packages/import"),
-            ("PUT", f"/api/v1/work-orders/{target.id}"),
-            ("GET", f"/api/v1/work-orders/{target.id}"),
         ]
-        assert result.structured_content["operations_returned_to_pending"] == 1
+
+    async def test_a_started_reimport_is_not_returned_to_draft(
+        self, client, db_session, manager_headers, test_work_center, catalog, fake_nest_import
+    ):
+        """Re-import keeps a started job on the floor. The old demote PUT is now 409
+        once labor exists, and that refusal must not fire after the package landed."""
+        target = _seed_laser_work_order_with_nest(db_session, test_work_center, cnc_file_name="nest_a.lst")
+        fake_nest_import.worked = True
+        server, executor = make_server(catalog, headers=manager_headers)
+        result = await call(
+            server, "import_laser_nest_package", {"work_order_id": target.id, "source_path": "/staged/pkg.zip"}
+        )
+        assert not result.is_error, result.content
+        assert result.structured_content["demoted_to_draft"] is False
+        assert _row(db_session, target.id).status == WorkOrderStatus.RELEASED
+        assert ("PUT", f"/api/v1/work-orders/{target.id}") not in executor.calls
 
     async def test_parent_target_checks_the_laser_child_for_manual_nests(
         self, client, db_session, manager_headers, test_work_order, test_work_center, catalog, fake_nest_import
@@ -905,28 +914,18 @@ class TestLaserNestImport:
     async def test_failed_operation_demote_is_reported_loudly_with_the_draft_work_order(
         self, client, db_session, manager_headers, catalog, fake_nest_import
     ):
-        # A nest with labor already against it: the header PUT leaves it READY on purpose,
-        # so the tool's own per-operation demote runs -- and here it is refused.
+        # A nest with labor already against it: return to draft is refused, so the
+        # header PUT never lands and the job stays RELEASED.
         fake_nest_import.worked = True
         server, executor = make_server(catalog, headers=manager_headers)
-        executor.refuse = lambda method, path: (
-            ExecResult(
-                status=409,
-                content=b'{"detail": "Operation was modified by someone else. Refresh and try again."}',
-                content_type="application/json",
-            )
-            if method == "PUT" and "/operations/" in path
-            else None
-        )
         result = await call(server, "import_laser_nest_package", {"source_path": "/staged/pkg.zip"})
         assert result.is_error
         payload = result.structured_content
         assert payload["status"] == 409
-        assert "IMPORT SUCCEEDED" in payload["detail"] and "is DRAFT, BUT" in payload["detail"]
-        assert "still READY" in payload["detail"] and "modified by someone else" in payload["detail"]
-        assert payload["demoted_to_draft"] is True and payload["operations_returned_to_pending"] == 0
+        assert "IMPORT SUCCEEDED" in payload["detail"] and "still RELEASED" in payload["detail"]
+        assert "recorded work" in payload["detail"]
         row = _row(db_session, payload["work_order"]["id"])
-        assert row.status == WorkOrderStatus.DRAFT, "the header demote landed and is reported as such"
+        assert row.status == WorkOrderStatus.RELEASED
         assert [op.status for op in _operation_rows(db_session, row.id)] == [OperationStatus.READY]
 
     async def test_failed_demote_is_reported_loudly_with_the_released_work_order(
@@ -984,7 +983,7 @@ class TestAddLaserNest:
     async def test_nest_on_a_draft_parent_creates_the_child_and_hands_it_back_draft(
         self, client, db_session, manager_headers, test_work_order, catalog
     ):
-        """The route mints the laser child RELEASED with a READY nest; the tool hands back DRAFT + PENDING."""
+        """The route mints the laser child DRAFT with a PENDING nest; the tool hands that back."""
         laser = _seed_laser_work_center(db_session)
         server, executor = make_server(catalog, headers=manager_headers)
         result = await call(
@@ -994,8 +993,8 @@ class TestAddLaserNest:
         )
         assert not result.is_error, result.content
         payload = result.structured_content
-        assert payload["nest"]["cnc_number"] == "P1" and payload["nest"]["operation_status"] == "ready"
-        assert payload["demoted_to_draft"] is True and payload["operations_returned_to_pending"] == 1
+        assert payload["nest"]["cnc_number"] == "P1" and payload["nest"]["operation_status"] == "pending"
+        assert payload["work_order"]["status"] == "draft"
 
         child = _laser_child_of(db_session, test_work_order)
         assert payload["work_order"]["id"] == child.id
