@@ -2005,10 +2005,13 @@ measurement.
     button stays disabled, so two pending confirmations cannot share a modal target. The
     server looks up that request id first: if the original report already committed, the
     check returns the saved receipt (`replayed`) even after the operation has left
-    `IN_PROGRESS`, and the banner clears. If the check is refused because the operation is
-    no longer in progress and the request id never committed, the station shows the
-    operation's current status and a **Clear** action. Clear drops only the local
-    unconfirmed record. It does not post, and it does not add quantities.
+    `IN_PROGRESS`, and the banner clears. If the check is refused with
+    `Operation must be in progress to add completed quantity`, the receipt lookup already
+    ran and the request id never committed, so the station shows the operation's current
+    status and a **Clear** action. A 404, a lost response, or any other inconclusive check
+    does not offer Clear. A later check hides Clear until that check itself is refused the
+    same way. Clear drops only the locked unconfirmed request. Later unsent piece taps stay.
+    It does not post, and it does not add quantities.
 - **CORRECT OVER-COUNT.** The same `KioskCorrectionScreen` as the single-operator mode (quantity to
   remove + a **required** correction-reason tile, distinct from the scrap grid), then a
   **badge-signature scan** saves the walk-back as that operator

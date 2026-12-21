@@ -12,13 +12,13 @@ export function productionRefusalStatus(err: unknown): number | undefined {
 
 /**
  * A check that used the original request id and was refused because the
- * operation cannot accept a new quantity. The server looks up the receipt
- * first, so this refusal means the original report did not commit.
+ * operation cannot accept a new quantity. The server looks up that receipt
+ * first, then returns this 400 only when the id never committed. A 404 is not
+ * that proof: badge sign-on, a missing route, or a lookup that never ran can
+ * 404 while the earlier report's outcome is still unknown.
  */
 export function isTerminalProductionRefusal(err: unknown): boolean {
-  const status = productionRefusalStatus(err);
-  if (status === 404) return true;
-  return status === 400 && kioskErrorMessage(err, '').includes(MUST_BE_IN_PROGRESS);
+  return productionRefusalStatus(err) === 400 && kioskErrorMessage(err, '').includes(MUST_BE_IN_PROGRESS);
 }
 
 export function operationStatusLabel(status: string | null | undefined): string {

@@ -908,3 +908,29 @@ test('dropUnconfirmed clears a held batch without posting or writing a stranded 
   expect(onStranded).not.toHaveBeenCalled();
   sessionStorage.removeItem(storageKey);
 });
+
+test('dropUnconfirmed keeps later unsent taps that were not part of the locked request', async () => {
+  const storageKey = 'onetap-drop-unconfirmed-later-taps';
+  const identity = { operatorId: 7, operationId: 31 };
+  sessionStorage.setItem(storageKey, JSON.stringify({ ...BINDING, identity, pieces: 1, requestId: 'held-key', lockedPieces: 1 }));
+  const post = jest.fn().mockResolvedValue(undefined);
+  const hook = renderHook(() =>
+    useOneTapPieces({ binding: { ...BINDING, identity }, storageKey, post, toMessage })
+  );
+  expect(hook.result.current.pending).toBe(1);
+  act(() => {
+    hook.result.current.tap();
+    hook.result.current.tap();
+  });
+  expect(hook.result.current.pending).toBe(3);
+  expect(hook.result.current.lockedPending).toBe(1);
+  act(() => hook.result.current.dropUnconfirmed?.());
+  expect(hook.result.current.pending).toBe(2);
+  expect(hook.result.current.uncertain).toBe(false);
+  expect(hook.result.current.lockedPending).toBe(0);
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!)).toMatchObject({ pieces: 2, identity });
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!)).not.toHaveProperty('requestId');
+  expect(post).not.toHaveBeenCalled();
+  hook.unmount();
+  sessionStorage.removeItem(storageKey);
+});

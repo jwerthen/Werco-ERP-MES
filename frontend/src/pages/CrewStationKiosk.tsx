@@ -1820,6 +1820,9 @@ export default function CrewStationKiosk() {
     if (!target || busy) return;
     setBusy(true);
     setBadgeError(null);
+    // A new check makes the previous terminal refusal stale. Clear stays hidden
+    // unless THIS attempt is refused after the receipt lookup.
+    setTerminalClear(null);
     let operatorToken: string | null = null;
     try {
       const minted = await mintBadge(badgeId);

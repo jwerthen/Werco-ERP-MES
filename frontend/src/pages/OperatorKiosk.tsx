@@ -963,6 +963,7 @@ export default function OperatorKiosk() {
   const retryProductionReport = async () => {
     if (!user || mutationsBlocked) return;
     setBusy(true);
+    setTerminalClear(null);
     try {
       await reportRequest.retry(user.id, (operationId, body) => api.reportOperationProduction(operationId, body));
       setTerminalClear(null);
@@ -2438,7 +2439,8 @@ export default function OperatorKiosk() {
       {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && <div role="alert" className="rounded border border-fd-amber p-4"><p>{oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.</p>{terminalClear?.kind === 'one-tap' && <p className="mt-2 text-sm">Operation {oneTap.recovery.operationId} is {terminalClear.status}. These pieces were not saved. Clearing them does not add quantities.</p>}<div className="mt-2 flex flex-wrap gap-2"><button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={async () => {
         if (!user || busy) return;
         setBusy(true);
-        try { await oneTap.recover?.(user.id, (operationId, pieces, requestId) => api.reportOperationProduction(operationId, { request_id: requestId, quantity_complete_delta: pieces, quantity_scrapped_delta: 0, source: KIOSK_SOURCE })); setTerminalClear(null); showToast('success', 'Original pieces confirmed. Refreshing counts.'); await refresh(); }
+        setTerminalClear(null);
+        try { await oneTap.recover?.(user.id, (operationId, pieces, requestId) => api.reportOperationProduction(operationId, { request_id: requestId, quantity_complete_delta: pieces, quantity_scrapped_delta: 0, source: KIOSK_SOURCE })); showToast('success', 'Original pieces confirmed. Refreshing counts.'); await refresh(); }
         catch (err) { showToast('error', kioskErrorMessage(err, 'Could not confirm the original pieces. Try again.')); if (isTerminalProductionRefusal(err) && oneTap.recovery) setTerminalClear({ kind: 'one-tap', status: await readOperationStatus(oneTap.recovery.operationId) }); }
         finally { setBusy(false); }
       }}>Check original pieces</button>{terminalClear?.kind === 'one-tap' && <button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={clearTerminalConfirmation}>Clear unconfirmed pieces</button>}</div></div>}

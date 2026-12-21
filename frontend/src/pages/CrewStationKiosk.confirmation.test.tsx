@@ -136,6 +136,51 @@ test('an uncommitted report on a completed operation can be cleared without post
   expect(mocked.reportProduction).toHaveBeenCalledTimes(1);
 });
 
+test('a 404 does not offer Clear because it does not prove the original report failed', async () => {
+  sessionStorage.setItem('kiosk_production_unconfirmed_crew', JSON.stringify(REPORT));
+  mocked.reportProduction.mockRejectedValue(new KioskApiError(404, 'Operation not found', 'Operation not found'));
+  renderKiosk();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Check original report' }));
+  scanBadge('E011');
+  await waitFor(() => expect(mocked.reportProduction).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole('button', { name: 'Clear unconfirmed report' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Check original report' })).toBeInTheDocument();
+  expect(sessionStorage.getItem('kiosk_production_unconfirmed_crew')).not.toBeNull();
+});
+
+test('a badge-scan 404 does not offer Clear', async () => {
+  sessionStorage.setItem('kiosk_production_unconfirmed_crew', JSON.stringify(REPORT));
+  mocked.mintBadgeToken.mockRejectedValue(new KioskApiError(404, 'Badge not found', 'Badge not found'));
+  renderKiosk();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Check original report' }));
+  scanBadge('E011');
+  await waitFor(() => expect(mocked.mintBadgeToken).toHaveBeenCalled());
+  expect(mocked.reportProduction).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Clear unconfirmed report' })).not.toBeInTheDocument();
+  expect(sessionStorage.getItem('kiosk_production_unconfirmed_crew')).not.toBeNull();
+});
+
+test('Clear hides after a later inconclusive retry', async () => {
+  sessionStorage.setItem('kiosk_production_unconfirmed_crew', JSON.stringify(REPORT));
+  mocked.reportProduction.mockRejectedValueOnce(
+    new KioskApiError(400, 'Operation must be in progress to add completed quantity', 'Operation must be in progress to add completed quantity')
+  );
+  renderKiosk();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Check original report' }));
+  scanBadge('E011');
+  expect(await screen.findByRole('button', { name: 'Clear unconfirmed report' })).toBeInTheDocument();
+
+  mocked.reportProduction.mockRejectedValueOnce(new Error('network lost'));
+  scanBadge('E011');
+  await waitFor(() => expect(mocked.reportProduction).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: 'Clear unconfirmed report' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Check original report' })).toBeInTheDocument();
+  expect(sessionStorage.getItem('kiosk_production_unconfirmed_crew')).not.toBeNull();
+});
+
 test('uncommitted pieces on a completed operation can be cleared without adding quantity', async () => {
   sessionStorage.setItem('kiosk_onetap_pending_crew', JSON.stringify(PIECES));
   mocked.reportProduction.mockRejectedValue(
