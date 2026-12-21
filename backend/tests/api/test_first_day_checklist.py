@@ -2,13 +2,21 @@
 
 import pytest
 from fastapi import status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Query
 
 from app.core.security import create_access_token
 from app.models.audit_log import AuditLog
 from app.models.company import Company
 from app.models.first_day_checklist import FirstDayChecklist
 from app.models.user import User, UserRole
-from app.services.first_day_checklist_service import STALE_VERSION_DETAIL, UNKNOWN_ITEM_DETAIL
+from app.services.first_day_checklist_service import (
+    STALE_VERSION_DETAIL,
+    UNKNOWN_ITEM_DETAIL,
+    FirstDayChecklistService,
+    _normalize_completed,
+    catalog_for_role,
+)
 from tests.api.kiosk_test_helpers import COMPANY_A, bearer, make_user
 
 pytestmark = pytest.mark.api
@@ -160,4 +168,72 @@ def test_a_real_api_token_reads_but_cannot_save(client, admin_headers, auth_head
     assert response.json()['can_edit'] is False
     refused = save(client, headers, completed=['read-getting-started'])
     assert refused.status_code == 403
+    assert db_session.query(FirstDayChecklist).count() == 0
+
+
+def test_empty_role_has_no_catalog_and_non_list_progress_is_dropped():
+    assert catalog_for_role(None) is None
+    assert catalog_for_role('') is None
+    assert _normalize_completed('read-getting-started', ['read-getting-started']) == []
+    assert _normalize_completed({'read-getting-started': True}, ['read-getting-started']) == []
+
+
+def test_supervisor_save_is_404_and_writes_nothing(client, db_session):
+    supervisor = make_user(db_session, company_id=COMPANY_A, role=UserRole.SUPERVISOR)
+    token = create_access_token(subject=supervisor.id, company_id=COMPANY_A)
+    response = save(client, bearer(token), completed=['read-getting-started'])
+    assert response.status_code == 404
+    assert response.json()['detail'] == 'No first-day checklist for this role.'
+    assert db_session.query(FirstDayChecklist).count() == 0
+
+
+def test_identical_save_keeps_version_and_writes_no_second_audit(client, auth_headers, db_session):
+    first = save(client, auth_headers, completed=['read-getting-started'])
+    assert first.status_code == 200, first.text
+    again = save(client, auth_headers, version=1, completed=['read-getting-started'])
+    assert again.status_code == 200, again.text
+    assert again.json()['version'] == 1
+    assert db_session.query(FirstDayChecklist).one().version == 1
+    trail = db_session.query(AuditLog).filter_by(resource_type=RESOURCE).all()
+    assert [entry.action for entry in trail] == ['CREATE']
+
+
+def test_cas_update_that_matches_no_row_is_409(client, auth_headers, db_session, monkeypatch):
+    first = save(client, auth_headers, completed=['read-getting-started'])
+    assert first.status_code == 200, first.text
+    real_update = Query.update
+
+    def lost_race(self, *args, **kwargs):
+        descriptions = self.column_descriptions or []
+        entity = descriptions[0].get('entity') if descriptions else None
+        if entity is FirstDayChecklist:
+            return 0
+        return real_update(self, *args, **kwargs)
+
+    monkeypatch.setattr(Query, 'update', lost_race)
+    stale = save(client, auth_headers, version=1, completed=['open-action-inbox'])
+    assert stale.status_code == 409 and stale.json()['detail'] == STALE_VERSION_DETAIL
+    db_session.expire_all()
+    row = db_session.query(FirstDayChecklist).one()
+    assert row.version == 1
+    assert row.completed_item_ids == ['read-getting-started']
+
+
+def test_integrity_error_on_save_is_409_and_writes_nothing(client, auth_headers, db_session, monkeypatch):
+    def collide(self, command, audit):
+        raise IntegrityError('INSERT INTO first_day_checklists ...', {}, Exception('unique'))
+
+    monkeypatch.setattr(FirstDayChecklistService, 'save', collide)
+    response = save(client, auth_headers, completed=['read-getting-started'])
+    assert response.status_code == 409 and response.json()['detail'] == STALE_VERSION_DETAIL
+    assert db_session.query(FirstDayChecklist).count() == 0
+
+
+def test_unexpected_save_error_rolls_back_and_reraises(client, auth_headers, db_session, monkeypatch):
+    def boom(self, command, audit):
+        raise RuntimeError('checklist write failed')
+
+    monkeypatch.setattr(FirstDayChecklistService, 'save', boom)
+    with pytest.raises(RuntimeError, match='checklist write failed'):
+        save(client, auth_headers, completed=['read-getting-started'])
     assert db_session.query(FirstDayChecklist).count() == 0
