@@ -622,7 +622,7 @@ export default function CrewStationKiosk() {
   const clockPromptState = useClockPrompts({
     prompts: view.name === 'operatorSheet' ? view.clockPrompts : null,
     answer: (timeEntryId, answer) => {
-      if (!sheetOperatorToken) return Promise.reject(new Error('Scan your badge again to answer.'));
+      if (!sheetOperatorToken) return Promise.reject(new Error('Enter your Employee ID again to answer.'));
       return kioskClient.answerClockPrompt(sheetOperatorToken, timeEntryId, answer);
     },
     onError: (detail) => showToast('error', detail),
@@ -693,7 +693,7 @@ export default function CrewStationKiosk() {
       const { token, operationId } = sending.target;
       if (!token) {
         return Promise.reject(
-          new KioskApiError(401, null, 'Badge session ended — scan your badge to save these pieces.')
+          new KioskApiError(401, null, 'Employee ID session ended — enter your Employee ID to save these pieces.')
         );
       }
       return kioskClient
@@ -745,7 +745,7 @@ export default function CrewStationKiosk() {
           setBadgeError(null);
           setView({ name: 'productionSign', operationId: bound.target.operationId });
         }
-        showToast('error', `Badge session timed out — scan again to save ${pieces} pc${pieces === 1 ? '' : 's'}`);
+        showToast('error', `Employee ID session timed out — enter it again to save ${pieces} pc${pieces === 1 ? '' : 's'}`);
         return;
       }
       showToast('error', `${pieces} pc${pieces === 1 ? '' : 's'} NOT saved — ${message}`);
@@ -757,7 +757,7 @@ export default function CrewStationKiosk() {
       setStranded(readStranded('crew'));
     },
     blockedMessage: online
-      ? 'Scan your badge again to save these pieces.'
+      ? 'Enter your Employee ID again to save these pieces.'
       : 'Not saved yet — waiting for the connection.',
   });
 
@@ -1019,7 +1019,7 @@ export default function CrewStationKiosk() {
         // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
         if (isBadgeSignOnCancelled(err)) return;
         // Bad badge / gating rejection — verbatim, stay on the scan screen.
-        setBadgeError(kioskErrorMessage(err, 'Could not read that badge. Try again.'));
+        setBadgeError(kioskErrorMessage(err, 'Could not read that Employee ID. Try again.'));
       } finally {
         setBusy(false);
       }
@@ -1063,7 +1063,7 @@ export default function CrewStationKiosk() {
       } catch (err) {
         // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
         if (isBadgeSignOnCancelled(err)) return;
-        setBadgeError(kioskErrorMessage(err, 'Could not read that badge. Try again.'));
+        setBadgeError(kioskErrorMessage(err, 'Could not read that Employee ID. Try again.'));
         setView({ name: 'badgeFirst' });
       } finally {
         setBusy(false);
@@ -1244,7 +1244,7 @@ export default function CrewStationKiosk() {
           // re-scan rather than making the operator key it a second time.
           setBadgeError(null);
           setOperatorStale(true);
-          showToast('info', 'Badge session timed out — scan again to save this entry.');
+          showToast('info', 'Employee ID session timed out — enter it again to save this entry.');
           setView({
             name: 'productionSign',
             operationId,
@@ -1392,9 +1392,9 @@ export default function CrewStationKiosk() {
             const blockKind = startBlockKind(item.work_order_status, item.start_blocked_reason);
             setBadgeError(
               blockKind === null
-                ? `This badge is not clocked in to this job — scan a badge that is, or JOIN first, to record the ${qty}.`
+                ? `This Employee ID is not clocked in to this job — enter an Employee ID that is, or JOIN first, to record the ${qty}.`
                 : !nobodyClockedIn
-                  ? `This badge is not clocked in to this job — scan a badge that is clocked in to this job to record the ${qty}.`
+                  ? `This Employee ID is not clocked in to this job — enter an Employee ID that is clocked in to this job to record the ${qty}.`
                   : blockKind === 'on_hold'
                     ? `No one is clocked in to this job, and it can't be joined while it is on hold. Ask a supervisor to record the ${qty} from the work order page.${nothingSaved}`
                     : blockKind === 'draft'
@@ -1499,7 +1499,7 @@ export default function CrewStationKiosk() {
       } catch (err) {
         // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
         if (isBadgeSignOnCancelled(err)) return;
-        setBadgeError(kioskErrorMessage(err, 'Could not read that badge. Try again.'));
+        setBadgeError(kioskErrorMessage(err, 'Could not read that Employee ID. Try again.'));
       } finally {
         setBusy(false);
       }
@@ -1520,7 +1520,7 @@ export default function CrewStationKiosk() {
       } catch (err) {
         // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
         if (isBadgeSignOnCancelled(err)) return;
-        setBadgeError(kioskErrorMessage(err, 'Could not read that badge. Try again.'));
+        setBadgeError(kioskErrorMessage(err, 'Could not read that Employee ID. Try again.'));
       } finally {
         setBusy(false);
       }
@@ -1935,7 +1935,7 @@ export default function CrewStationKiosk() {
             blocked={mutationsBlocked}
             error={badgeError}
             idPrefix="crew-production-recovery"
-            prompt="Original operator: scan badge to check report"
+            prompt="Original operator: enter Employee ID to check report"
             onCancel={closeRecovery}
             onBadge={(badgeId) => void confirmRecoveryBadge(badgeId)}
           />
@@ -2017,7 +2017,7 @@ export default function CrewStationKiosk() {
               {stationLabel}
             </p>
             {view.name !== 'job' && (
-              <p className="truncate text-sm text-fd-mute">Crew station — scan your badge to join or leave a job</p>
+              <p className="truncate text-sm text-fd-mute">Crew station — enter your Employee ID to join or leave a job</p>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -2181,7 +2181,7 @@ export default function CrewStationKiosk() {
           operationId={view.operationId}
           initialTab="nest"
           transport={crewDocTransport(view.operator.token)}
-          sessionExpiredMessage="Badge session expired — rescan to view"
+          sessionExpiredMessage="Employee ID session expired — enter it again to view"
           onBack={() => setView({ name: 'job', operationId: view.operationId })}
         />
       ) : (
@@ -2277,7 +2277,7 @@ export default function CrewStationKiosk() {
             )}
 
             <p className="text-center text-sm text-fd-faint">
-              Tip: scan your badge from this screen at any time to see your jobs.
+              Tip: enter your Employee ID from this screen at any time to see your jobs.
             </p>
           </>
         )}
@@ -2331,7 +2331,7 @@ export default function CrewStationKiosk() {
                   Clocked in · {(viewItem.roster || []).length}
                   {(viewItem.roster || []).length === 0 ? (
                     <span className="ml-2 font-normal normal-case tracking-normal text-fd-body">
-                      No one yet — scan a badge to join.
+                      No one yet — enter an Employee ID to join.
                     </span>
                   ) : null}
                 </p>
@@ -2557,7 +2557,7 @@ export default function CrewStationKiosk() {
         {/* JOIN / LEAVE — badge scan (roster match decides) */}
         {view.name === 'joinLeave' && viewItem && (
           <section aria-label="Join or leave" className="mx-auto w-full max-w-2xl">
-            <h2 className="text-3xl font-bold text-fd-ink">Scan badge to join or leave</h2>
+            <h2 className="text-3xl font-bold text-fd-ink">Enter Employee ID to join or leave</h2>
             <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
 
             {/* Entry type applies only when JOINing. */}
@@ -2645,9 +2645,9 @@ export default function CrewStationKiosk() {
             Also the recovery point: a `resume` entry is one whose post found the
             5-minute token expired, and a parked one-tap delta un-parks here. */}
         {view.name === 'productionSign' && viewItem && (
-          <section aria-label="Scan badge to report production" className="mx-auto w-full max-w-2xl">
+          <section aria-label="Enter Employee ID to report production" className="mx-auto w-full max-w-2xl">
             <h2 className="text-3xl font-bold text-fd-ink">
-              {view.resume ? 'Scan badge to save' : 'Scan badge to report'}
+              {view.resume ? 'Enter Employee ID to save' : 'Enter Employee ID to report'}
             </h2>
             <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
             {view.resume && (
@@ -2657,7 +2657,7 @@ export default function CrewStationKiosk() {
               </p>
             )}
             {/* NAME the pair. An unlabelled "N pcs still waiting to be saved"
-                under a heading reading "Scan badge to save" invites whoever is
+                under a heading reading "Enter Employee ID to save" invites whoever is
                 standing there to absorb someone else's pieces — and only that
                 operator, on that job, can actually bank them. */}
             {oneTapUnbanked > 0 && (
@@ -2756,13 +2756,13 @@ export default function CrewStationKiosk() {
 
         {view.name === 'correctSign' && viewItem && (
           <section aria-label="Sign over-count correction" className="mx-auto w-full max-w-2xl">
-            <h2 className="text-3xl font-bold text-fd-ink">Scan badge to correct</h2>
+            <h2 className="text-3xl font-bold text-fd-ink">Enter Employee ID to correct</h2>
             <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
             <p className="mt-4 rounded border border-fd-amber/50 bg-fd-amber/10 px-4 py-3 font-mono text-xl font-bold text-fd-amber">
               Removing: {view.quantity} good ({view.reason})
             </p>
             <p className="mt-3 text-base text-fd-body">
-              Scan the badge of the operator whose count this corrects — you can only remove what you recorded.
+              Enter the Employee ID of the operator whose count this corrects — you can only remove what you recorded.
             </p>
             <BadgeScanPanel
               busy={busy}
@@ -2770,7 +2770,7 @@ export default function CrewStationKiosk() {
               offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
               error={badgeError}
               idPrefix="crew-correct"
-              prompt="Scan badge to correct — or type ID"
+              prompt="Enter Employee ID to correct"
               onBadge={(id) => void handleCorrectBadge(id)}
               onCancel={() => setView({ name: 'correctQty', operationId: viewItem.operation_id })}
             />
@@ -2824,7 +2824,7 @@ export default function CrewStationKiosk() {
                 offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
                 error={badgeError}
                 idPrefix="crew-hold"
-                prompt="Scan badge to hold — or type ID"
+                prompt="Enter Employee ID to hold"
                 onBadge={(id) => void handleHoldBadge(id)}
                 onCancel={() => {
                   setHoldReason(null);
@@ -2847,10 +2847,10 @@ export default function CrewStationKiosk() {
         {/* STEPS — badge scan gates entry (records carry the badge identity) */}
         {view.name === 'stepsSign' && viewItem && (
           <section aria-label="Open process steps" className="mx-auto w-full max-w-2xl">
-            <h2 className="text-3xl font-bold text-fd-ink">Scan badge to open steps</h2>
+            <h2 className="text-3xl font-bold text-fd-ink">Enter Employee ID to open steps</h2>
             <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
             <p className="mt-3 text-lg text-fd-body">
-              Step records are made in your name — scan your badge first.
+              Step records are made in your name — enter your Employee ID first.
             </p>
             <BadgeScanPanel
               busy={busy}
@@ -2867,10 +2867,10 @@ export default function CrewStationKiosk() {
         {/* DOCS — badge scan gates the drawing/nest viewer (operator-token reads) */}
         {view.name === 'docsSign' && viewItem && (
           <section aria-label="Open documents" className="mx-auto w-full max-w-2xl">
-            <h2 className="text-3xl font-bold text-fd-ink">Scan badge to view documents</h2>
+            <h2 className="text-3xl font-bold text-fd-ink">Enter Employee ID to view documents</h2>
             <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
             <p className="mt-3 text-lg text-fd-body">
-              Drawings and nests are controlled documents — scan your badge to open them.
+              Drawings and nests are controlled documents — enter your Employee ID to open them.
             </p>
             <BadgeScanPanel
               busy={busy}
@@ -2878,7 +2878,7 @@ export default function CrewStationKiosk() {
               offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
               error={badgeError}
               idPrefix="crew-docs"
-              prompt="Scan badge to view — or type ID"
+              prompt="Enter Employee ID to view"
               onBadge={(id) => void handleDocsBadge(id)}
               onCancel={() => setView({ name: 'job', operationId: view.operationId })}
             />
@@ -2926,7 +2926,7 @@ export default function CrewStationKiosk() {
               offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
               error={badgeError}
               idPrefix="crew-resume"
-              prompt="Scan badge to resume — or type ID"
+              prompt="Enter Employee ID to resume"
               onBadge={(id) => void handleResumeBadge(id)}
               onCancel={() => setView({ name: 'resumeConfirm', operationId: viewItem.operation_id })}
             />
@@ -2957,8 +2957,8 @@ export default function CrewStationKiosk() {
 
         {/* BADGE-FIRST — typed/scanned from the board */}
         {view.name === 'badgeFirst' && (
-          <section aria-label="Scan badge" className="mx-auto w-full max-w-2xl">
-            <h2 className="text-3xl font-bold text-fd-ink">Scan badge — or type ID</h2>
+          <section aria-label="Enter Employee ID" className="mx-auto w-full max-w-2xl">
+            <h2 className="text-3xl font-bold text-fd-ink">Enter Employee ID</h2>
             <p className="mt-1 text-lg text-fd-body">See your open jobs, then join or leave from here.</p>
             <BadgeScanPanel
               busy={busy}
@@ -2977,7 +2977,7 @@ export default function CrewStationKiosk() {
           <section aria-label="Your jobs" className="mx-auto w-full max-w-3xl">
             <h2 className="text-3xl font-bold text-fd-ink">{view.operator.user.full_name}</h2>
             <p className="mt-1 text-lg text-fd-mute">
-              Badge {view.operator.user.employee_id || '—'} · actions below are recorded in your name
+              Employee ID {view.operator.user.employee_id || '—'} · actions below are recorded in your name
             </p>
 
             {clockPromptState.prompts.length > 0 && (
@@ -3205,7 +3205,7 @@ export default function CrewStationKiosk() {
           busy={busy}
           online={online}
           offlineHintId={OFFLINE_HINT_ID}
-          confirmLabel="Continue — scan badge"
+          confirmLabel="Continue — enter Employee ID"
           onCancel={resetToBoard}
           onConfirm={() => {
             setBadgeError(null);
@@ -3242,7 +3242,7 @@ function BadgeScanPanel({
   offlineHintId,
   error,
   idPrefix,
-  prompt = 'Scan badge — or type ID',
+  prompt = 'Enter Employee ID',
   onBadge,
   onCancel,
 }: BadgeScanPanelProps) {
@@ -3278,7 +3278,7 @@ function BadgeScanPanel({
         ) : (
           <span className="flex items-center gap-3 text-fd-faint">
             <IdentificationIcon className="h-7 w-7" aria-hidden="true" />
-            <span className="text-lg">{busy ? 'Working…' : 'Waiting for badge…'}</span>
+            <span className="text-lg">{busy ? 'Working…' : 'Waiting for Employee ID…'}</span>
           </span>
         )}
       </div>

@@ -871,7 +871,7 @@ everyone out once. It is needed because a badge session signed in before this de
 `amr`: the policy cannot see it as a badge session and does not end it, a desk Employee-ID session
 that refreshes at least weekly could survive it indefinitely, and its writes carry no
 `auth_methods`, so they read like password sessions. API, wallboard and crew-station tokens are
-signed with `SECRET_KEY` and keep working. (3) Then turn on Admin Settings → **Badge Sign-in**
+signed with `SECRET_KEY` and keep working. (3) Then turn on Admin Settings → **Employee ID Sign-in**
 (Admin). Wrong PINs add up until a correct one, and every 5th starts a longer lock (15 minutes,
 2 hours, 24 hours, 48 hours, 96 hours, then 7 days); every lock expires on its own, a lock of 24
 hours or more alerts the Admins in-app (`floor_pin.lockout`), and Users lists the locked PINs.

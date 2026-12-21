@@ -149,8 +149,8 @@ describe('KioskResumeConfirmModal', () => {
   });
 
   it('lets the crew station relabel the CTA for its badge-signature hand-off', () => {
-    renderModal({ confirmLabel: 'Continue — scan badge' });
-    expect(screen.getByTestId('kiosk-resume-confirm')).toHaveTextContent('Continue — scan badge');
+    renderModal({ confirmLabel: 'Continue — enter Employee ID' });
+    expect(screen.getByTestId('kiosk-resume-confirm')).toHaveTextContent('Continue — enter Employee ID');
   });
 });
 

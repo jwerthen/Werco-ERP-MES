@@ -59,7 +59,7 @@ interface UserData {
   last_login?: string;
   locked_until?: string | null;
   is_superuser?: boolean;
-  // Floor PIN (badge sign-in second factor) — state only, never the PIN.
+  // Floor PIN (Employee ID sign-in second factor) — state only, never the PIN.
   has_floor_pin?: boolean;
   floor_pin_set_at?: string | null;
   floor_pin_locked_until?: string | null;

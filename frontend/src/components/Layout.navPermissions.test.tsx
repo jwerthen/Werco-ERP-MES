@@ -332,7 +332,7 @@ describe('Layout sidebar — Untied Laser Nests', () => {
   });
 
   it.each(['admin', 'manager', 'supervisor'])('shows the entry to %s, and the route lets them in', role => {
-    renderLayout(role, '/work-orders');
+    renderLayout(role, '/laser-nests/untied');
     expect(hasNavEntry(UNTIED)).toBe(true);
     const perms = getPermissionsForRole(role as any);
     expect(canAccessPath('/laser-nests/untied', p => perms.includes(p))).toBe(true);
@@ -341,6 +341,7 @@ describe('Layout sidebar — Untied Laser Nests', () => {
   it.each(['quality', 'viewer', 'shipping'])('hides the entry from %s, and the route refuses them', role => {
     renderLayout(role, '/work-orders');
     expect(hasNavEntry(UNTIED)).toBe(false);
+    expect(hasNavEntry('Laser Nests')).toBe(false);
     expect(hasNavEntry('Work Orders')).toBe(true);
     const perms = getPermissionsForRole(role as any);
     expect(canAccessPath('/laser-nests/untied?view=sheets', p => perms.includes(p))).toBe(false);

@@ -1532,7 +1532,7 @@ export default function OperatorKiosk() {
                 {user?.first_name} {user?.last_name}
               </span>
               <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-fd-mute">
-                Badge {user?.employee_id || '—'}
+                Employee ID {user?.employee_id || '—'}
               </span>
             </span>
             <span className="font-mono text-[11px] text-fd-body min-[1100px]:hidden">{user?.employee_id || '—'}</span>

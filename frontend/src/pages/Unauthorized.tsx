@@ -7,11 +7,18 @@
  */
 
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { usePermissions } from '../hooks/usePermissions';
 import { ROLE_LABELS, ROLE_DESCRIPTIONS } from '../utils/permissions';
+import { unauthorizedGuidance } from '../utils/unauthorizedGuidance';
 import { Button } from '../components/ui';
 import { usePageTitle } from '../hooks/usePageTitle';
+
+interface UnauthorizedLocationState {
+  from?: { pathname?: string };
+  adminOnly?: boolean;
+  platformOnly?: boolean;
+}
 
 export default function Unauthorized() {
   // Renders outside Layout, so the tab title is set here — otherwise the page
@@ -19,7 +26,11 @@ export default function Unauthorized() {
   usePageTitle('Access Denied · Werco ERP');
 
   const navigate = useNavigate();
+  const location = useLocation();
   const { role } = usePermissions();
+  const state = (location.state || {}) as UnauthorizedLocationState;
+  const fromPath = state.from?.pathname;
+  const guidance = unauthorizedGuidance(fromPath, state.adminOnly === true, state.platformOnly === true);
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-fd-canvas px-4">
@@ -40,7 +51,18 @@ export default function Unauthorized() {
         <h1 className="text-2xl font-bold text-fd-ink">Access Denied</h1>
 
         {/* Message */}
-        <p className="mt-1 text-sm text-fd-body">You don't have permission to access this page.</p>
+        <p className="mt-1 text-sm text-fd-body">
+          {guidance.pageLabel
+            ? `You don't have permission to open ${guidance.pageLabel}.`
+            : "You don't have permission to access this page."}
+        </p>
+
+        {guidance.requiredRoles.length > 0 && (
+          <div className="mt-4 rounded-sm border border-fd-line bg-fd-sunken p-3 text-left">
+            <span className="block font-mono text-xs uppercase tracking-[0.08em] text-fd-mute">Required role</span>
+            <span className="mt-0.5 block font-semibold text-fd-ink">{guidance.requiredRoles.join(', ')}</span>
+          </div>
+        )}
 
         {/* User Role Info */}
         {role && (
@@ -64,9 +86,7 @@ export default function Unauthorized() {
         </div>
 
         {/* Contact Admin */}
-        <p className="mt-4 text-sm text-fd-mute">
-          If you believe you should have access, please contact your administrator.
-        </p>
+        <p className="mt-4 text-sm text-fd-mute">{guidance.askWho}</p>
       </div>
     </div>
   );

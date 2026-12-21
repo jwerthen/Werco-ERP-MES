@@ -121,7 +121,7 @@ async function joinAsAlice() {
   fireEvent.click(await screen.findByRole('button', { name: /WO-2026-0142/i }));
   await screen.findByRole('region', { name: /job detail/i });
   fireEvent.click(screen.getByRole('button', { name: /join \/ leave/i }));
-  await screen.findByText(/scan badge to join or leave/i);
+  await screen.findByText(/enter Employee ID to join or leave/i);
   scanBadge('E013');
 }
 

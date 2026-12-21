@@ -159,11 +159,11 @@ describe('KioskSuggestModal — crew station (badge at submit)', () => {
     const { onBadge } = renderCrew();
     await userEvent.type(screen.getByLabelText(/your suggestion/i), 'Add a gusset');
     const next = screen.getByTestId('kiosk-suggest-send');
-    expect(next).toHaveTextContent(/next — scan badge/i);
+    expect(next).toHaveTextContent(/next — enter Employee ID/i);
     await userEvent.click(next);
 
     expect(onBadge).not.toHaveBeenCalled();
-    expect(screen.getByTestId('kiosk-suggest-badge-display')).toHaveTextContent(/waiting for badge/i);
+    expect(screen.getByTestId('kiosk-suggest-badge-display')).toHaveTextContent(/waiting for Employee ID/i);
     expect(screen.queryByLabelText(/your suggestion/i)).not.toBeInTheDocument();
 
     // A wedge scanner types the badge and sends Enter.
@@ -297,7 +297,7 @@ describe('KioskSuggestModal — optional photo (PR 5c)', () => {
     const picked = photo();
     await userEvent.upload(screen.getByLabelText(/take photo/i), picked);
     await userEvent.click(screen.getByTestId('kiosk-suggest-send'));
-    expect(screen.getByText(/with photo · signed by the badge you scan/i)).toBeInTheDocument();
+    expect(screen.getByText(/with photo · signed by the Employee ID you enter/i)).toBeInTheDocument();
     await userEvent.keyboard('9001{Enter}');
     expect(onBadge).toHaveBeenCalledWith('9001', expect.objectContaining({ description: 'Add a gusset' }), picked);
   });

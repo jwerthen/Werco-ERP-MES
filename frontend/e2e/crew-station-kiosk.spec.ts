@@ -83,7 +83,7 @@ test.describe('Crew-station kiosk', () => {
 
     // Badge A joins.
     await page.getByRole('button', { name: /join \/ leave/i }).click();
-    await expect(page.getByText(/scan badge to join or leave/i)).toBeVisible();
+    await expect(page.getByText(/enter Employee ID to join or leave/i)).toBeVisible();
     await scanBadge(page, BADGE_A!);
     await expect(page.getByRole('region', { name: /job detail/i })).toBeVisible({ timeout: 10_000 });
 
@@ -103,7 +103,7 @@ test.describe('Crew-station kiosk', () => {
     await expect(page.getByTestId('kiosk-tally-banner')).toContainText(/enter only NEW pieces/i);
     await page.getByTestId('kiosk-key-1').click();
     await page.getByTestId('kiosk-qty-confirm').click();
-    await expect(page.getByText(/scan badge to save/i)).toBeVisible();
+    await expect(page.getByText(/enter Employee ID to save/i)).toBeVisible();
     await scanBadge(page, BADGE_A!);
     await expect(page.getByText(/crew total now/i)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('kiosk-job-tally')).not.toHaveText(tallyBefore, { timeout: 10_000 });

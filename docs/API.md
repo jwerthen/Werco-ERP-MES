@@ -35,7 +35,7 @@ Response:
 
 `username` is the sign-in *name*, not necessarily an address: this route resolves either identifier
 and **verifies the password either way**. `POST /auth/employee-login` is **unchanged** — it remains
-the separate, passwordless badge route the kiosk badge screen and the login page's **Badge Only**
+the separate, passwordless badge route the kiosk badge screen and the login page's **Employee ID**
 tab use, with its own rate limit, its own audit actions, and no password field. Nothing moved off
 it; a badge-holder gained a second way in, and nobody lost one. (The badge route can ask for a
 **floor PIN**, see [Badge sign-on and the floor PIN](#badge-sign-on-and-the-floor-pin-as9100d-852).
@@ -280,7 +280,7 @@ block lengths do:
 ```json
 // POST /auth/login — the wait is DERIVED from Retry-After, so it tracks
 // PASSWORD_LOGIN_COOLDOWN_SECONDS and cannot drift from the constant.
-{ "detail": "Too many failed sign-in attempts from this network — try again in about 60 minutes. Badge sign-in at the kiosk is unaffected." }
+{ "detail": "Too many failed sign-in attempts from this network — try again in about 60 minutes. Employee ID sign-in at the kiosk is unaffected." }
 
 // POST /auth/employee-login — unchanged; its cooldown really is a few minutes.
 { "detail": "Too many failed sign-in attempts — wait a few minutes" }
@@ -288,7 +288,7 @@ block lengths do:
 
 The password route names the real wait on purpose: `frontend/src/pages/Login.tsx` renders `detail`
 verbatim, and telling an operator "a few minutes" for an hour-long block sends them back to the form
-every few minutes and reads as the app being broken. It also names the kiosk, because badge sign-in
+every few minutes and reads as the app being broken. It also names the kiosk, because Employee ID sign-in
 staying up is the thing someone locked out mid-shift most needs to know.
 
 **The two budgets are independent: neither route can starve the other.** That is the property the
@@ -353,7 +353,7 @@ that matters on a Monday-morning call. Precisely what it does and does not take 
   login page's **Password** tab, or a minted `emp-…@users.werco.com` / `@werco.local` address.
 - **Unaffected:** an ordinary address at a real mail domain on the same route (it never counts toward
   the budget and is never refused by it), and **`POST /auth/employee-login`** — the kiosk badge
-  screen and the crew station keep their own untouched 8-per-15-minutes budget, so badge sign-in at
+  screen and the crew station keep their own untouched 8-per-15-minutes budget, so Employee ID sign-in at
   the station keeps working. That isolation is exactly what the two-counter split buys.
 - **There is no admin reset.** Nothing in the application clears a throttle key; `reset()` on the
   throttle class is a test hook and is not wired to any endpoint or admin screen. The block is waited
@@ -671,7 +671,7 @@ tokens" below), never wider.
 >   badge, or signed in at a desk — declares scrap, because a scrap count is quality evidence someone
 >   has to have seen. An API-token request (`app.core.credentials.is_api_token_credential`) that would
 >   raise a recorded `quantity_scrapped` answers **403** `"Scrap must be reported by a person (at the
->   kiosk, with a crew badge, or signed in at a desk), not an API token: …"` — on clock-out,
+>   kiosk, with a crew Employee ID, or signed in at a desk), not an API token: …"` — on clock-out,
 >   `/production`, the Hank `report_production` task, both operation-complete verbs, force-complete
 >   and both generic `PUT`s — and a short close by either operation-complete verb, or a force-complete
 >   below the order, answers **403** `"Closing work short must be done by a person signed in to the
@@ -690,7 +690,7 @@ tokens" below), never wider.
 > - **Hank notes (owner decision 2026-11-16).** Hank's `add_note` task posts a work-order comment,
 >   so every API token is refused **403** at `POST /hank/tasks` and `POST /hank/tasks/{id}/execute`
 >   with the comment routes' text, whatever its role or scope. See Hank → "Reviewed task contract".
-> - **Floor PINs and the badge sign-in PIN policy (AS9100D 8.5.2, migration `130`).** Setting,
+> - **Floor PINs and the Employee ID sign-in PIN policy (AS9100D 8.5.2, migration `130`).** Setting,
 >   clearing or unlocking a user's floor PIN (`PUT` / `DELETE /users/{user_id}/floor-pin`,
 >   `POST /users/{user_id}/floor-pin/unlock`) and turning the company's PIN policy on or off
 >   (`PUT /companies/me/floor-pin-policy`) answer **403** to every API token, whatever its role or
@@ -934,7 +934,7 @@ see [docs/KIOSK.md](KIOSK.md) → Crew station mode):
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| POST | `/auth/kiosk-badge-token` | Exchange a badge scan for a 5-min kiosk-scoped operator token. Body `{"employee_id", "pin"?}` → `{"access_token", "token_type", "expires_in": 300, "user": {"id", "full_name", "employee_id"}}`. `pin` answers the floor-PIN challenge (**401** `floor_pin_required`, wrong / locked PIN **401** "Invalid badge or PIN", no PIN under the company policy **403** `floor_pin_not_set`; see [Badge sign-on and the floor PIN](#badge-sign-on-and-the-floor-pin-as9100d-852)), and the token carries `amr`. Unknown / inactive / locked / foreign-tenant badge → uniform **401** "Invalid badge"; ambiguous badge within the company → **409**, as is a candidate set past the 500-row scan cap (same two causes and same wording as `/auth/login`, company-scoped here). Issuance and failures are audited (`KIOSK_BADGE_TOKEN_ISSUED` / `KIOSK_BADGE_TOKEN_FAILED`) — **including both 409 causes**, which write a `KIOSK_BADGE_TOKEN_FAILED` row carrying the cause in `error_message`; rows are station-keyed (`resource_identifier` = station label) and the scanned badge is deliberately never logged. Rate-limited **30/minute** per IP | Kiosk station token |
+| POST | `/auth/kiosk-badge-token` | Exchange a badge scan for a 5-min kiosk-scoped operator token. Body `{"employee_id", "pin"?}` → `{"access_token", "token_type", "expires_in": 300, "user": {"id", "full_name", "employee_id"}}`. `pin` answers the floor-PIN challenge (**401** `floor_pin_required`, wrong / locked PIN **401** "Invalid Employee ID or PIN", no PIN under the company policy **403** `floor_pin_not_set`; see [Badge sign-on and the floor PIN](#badge-sign-on-and-the-floor-pin-as9100d-852)), and the token carries `amr`. Unknown / inactive / locked / foreign-tenant badge → uniform **401** "Invalid Employee ID"; ambiguous badge within the company → **409**, as is a candidate set past the 500-row scan cap (same two causes and same wording as `/auth/login`, company-scoped here). Issuance and failures are audited (`KIOSK_BADGE_TOKEN_ISSUED` / `KIOSK_BADGE_TOKEN_FAILED`) — **including both 409 causes**, which write a `KIOSK_BADGE_TOKEN_FAILED` row carrying the cause in `error_message`; rows are station-keyed (`resource_identifier` = station label) and the scanned badge is deliberately never logged. Rate-limited **30/minute** per IP | Kiosk station token |
 
 > **`POST /auth/employee-logout` requires authentication** and takes the actor from the **bearer
 > token**, never from the request body. The body (`{"employee_id"}`) is still accepted for wire
@@ -994,10 +994,10 @@ their own badge resolution and locked / inactive checks and before their success
 | Needs a new PIN after a promotion (`floor_pin_reset_required`) | anything | **403** `{"code": "floor_pin_reset_required", "message": "Your role changed. Ask an Admin to set a new floor PIN."}`, **whatever the company policy**, until an Admin sets a new PIN or clears it | FAILED, `PIN reset required` | — |
 | Has a PIN | no `pin` (or `""`) | **401** `{"code": "floor_pin_required", "message": "Enter your PIN."}` — a **challenge**: resubmit the same badge with `pin` | none | not counted |
 | Has a PIN; this IP's PIN budget is spent (`employee-login` only) | a `pin` | **429** `"Too many wrong PINs from this network. Try again in about N minutes."` with `Retry-After` | `EMPLOYEE_LOGIN_BLOCKED`, `Throttled: too many wrong PINs from this address` | not counted |
-| Has a PIN, locked | a `pin` | **401** `"Invalid badge or PIN"` (the PIN is never checked) | FAILED, `PIN locked` | not counted, lock not extended. On `employee-login` the IP's unit stays spent |
-| Has a PIN | wrong `pin` | **401** `"Invalid badge or PIN"` | FAILED, `Wrong PIN` (plus `extra_data.floor_pin_locked: true` on the attempt that reached a tier); a `floor_pin_lockout` event when that lock is 24 hours or more | counted; see the lock tiers below. On `employee-login` the IP's unit stays spent |
+| Has a PIN, locked | a `pin` | **401** `"Invalid Employee ID or PIN"` (the PIN is never checked) | FAILED, `PIN locked` | not counted, lock not extended. On `employee-login` the IP's unit stays spent |
+| Has a PIN | wrong `pin` | **401** `"Invalid Employee ID or PIN"` | FAILED, `Wrong PIN` (plus `extra_data.floor_pin_locked: true` on the attempt that reached a tier); a `floor_pin_lockout` event when that lock is 24 hours or more | counted; see the lock tiers below. On `employee-login` the IP's unit stays spent |
 | Has a PIN | right `pin` | Signed in. `amr` = `["badge", "pin"]`, `pst` = that PIN's set time | the route's success row | counted, then settled by a compare-and-set: if nobody else reserved meanwhile, the count and the lock (including one this attempt's own tier boundary set) are cleared; if a racing wrong guess locked the PIN meanwhile, refused as locked. On `employee-login` the IP's unit is refunded |
-| No PIN, company `require_floor_pin` on | anything | **403** `{"code": "floor_pin_not_set", "message": "No PIN is set for this badge. Ask a supervisor to set one."}` | FAILED, `No PIN set` | — |
+| No PIN, company `require_floor_pin` on | anything | **403** `{"code": "floor_pin_not_set", "message": "No PIN is set for this Employee ID. Ask a supervisor to set one."}` | FAILED, `No PIN set` | — |
 | No PIN, policy off | anything (a supplied `pin` is ignored) | Signed in as before. `amr` = `["badge"]` | the route's success row | — |
 
 **The lock tiers.** The wrong-PIN count is **cumulative**: a lock does not reset it; only a correct
@@ -1012,7 +1012,7 @@ does. Every 5th wrong PIN starts a longer lock (`app/core/floor_pin.py::floor_pi
 
 The attempt that **reaches** a tier sets that tier's lock in the same conditional `UPDATE` that
 counts it, so every concurrent attempt after it is refused: no burst can run past a tier or skip
-one. Every tier answers the same **401** "Invalid badge or PIN", so the response never says which
+one. Every tier answers the same **401** "Invalid Employee ID or PIN", so the response never says which
 tier, or how many tries are left. A lock of **24 hours or more** emits a `floor_pin_lockout`
 OperationalEvent (payload: the user id, the tier and the lock hours; never a PIN or badge number),
 delivered in-app to the company's Admins as `floor_pin.lockout`
@@ -1102,7 +1102,7 @@ new tokens exactly, so a renewed badge session neither loses nor gains `"pin"`. 
 `TOKEN_REFRESHED` row carries `extra_data.auth_methods`.
 
 **A badge session ends when the PIN rule no longer backs it.** The answer is **401**
-`{"code": "floor_pin_reauth_required", "message": "Sign in again with your badge and PIN."}` and
+`{"code": "floor_pin_reauth_required", "message": "Sign in again with your Employee ID and PIN."}` and
 nothing is minted:
 
 - **A `["badge", "pin"]` session is bound to the PIN it verified.** Once that PIN is reset (a new
@@ -1119,7 +1119,7 @@ nothing is minted:
 - A password session is never refused here.
 
 The SPA treats this 401 on **any** request as the end of the session: it signs out without trying a
-refresh and lands on the badge sign-in (the Login page opened on Badge Only, or the kiosk's badge
+refresh and lands on the Employee ID sign-in (the Login page opened on Employee ID, or the kiosk's badge
 screen) with the server's message. Deactivating a user is **not** a substitute for a new PIN: it
 only pauses a session, and once the account is reactivated its refresh tokens, still inside their
 7-day window, work again.
@@ -2601,7 +2601,7 @@ company-scoped.
 >   a person (kiosk, crew badge, desk) does, because a scrap count is quality evidence someone has to
 >   have seen. A request that would **raise** a recorded scrap quantity — an operation's, a time
 >   entry's or the work-order header's `quantity_scrapped` — is refused **403** `Scrap must be
->   reported by a person (at the kiosk, with a crew badge, or signed in at a desk), not an API token:
+>   reported by a person (at the kiosk, with a crew Employee ID, or signed in at a desk), not an API token:
 >   a scrap count is quality evidence someone has to have seen. Record good pieces only, or leave the
 >   work open for that person.` (`operation_action_gates.API_TOKEN_SCRAP`, one predicate
 >   `api_token_declares_scrap` for every route). Where it sits on each route:
@@ -2763,7 +2763,7 @@ company-scoped.
 > | Office verb | 409 | `Op N now records {recorded} good, more than the {entered} entered; the scrap was worked out against an older count. Refresh and re-enter.` |
 > | Both close verbs (short close) | 409 | `{A and B} {is/are} still clocked in to Op N — have them clock out with their count first, or leave the operation open.` — the office verb appends ` Resubmit with acknowledge_open_entries to clock them out; pieces they have not reported will not be counted.` |
 > | Both close verbs (short close) | 409 | `Op N is {n} short on a serialized work order and required step records are missing for {SN-1, SN-2 / this operation}. Scrapped serials can't be recorded yet — leave the operation open and ask a supervisor. Never record steps for a part that was scrapped.` |
-> | Clock-out, `/production`, Hank `report_production` task, both close verbs, force-complete, `PUT /work-orders/operations/{id}`, `PUT /work-orders/{id}` — an API token raising recorded scrap | 403 | `Scrap must be reported by a person (at the kiosk, with a crew badge, or signed in at a desk), not an API token: a scrap count is quality evidence someone has to have seen. Record good pieces only, or leave the work open for that person.` |
+> | Clock-out, `/production`, Hank `report_production` task, both close verbs, force-complete, `PUT /work-orders/operations/{id}`, `PUT /work-orders/{id}` — an API token raising recorded scrap | 403 | `Scrap must be reported by a person (at the kiosk, with a crew Employee ID, or signed in at a desk), not an API token: a scrap count is quality evidence someone has to have seen. Record good pieces only, or leave the work open for that person.` |
 > | Clock-out, force-complete, `PUT /work-orders/operations/{id}`, `PUT /work-orders/{id}` — an API token writing or changing a scrap reason or code | 403 | the same scrap text |
 > | Both close verbs, force-complete, office reduce-production (a re-stamp that would set a declared short) | 403 | `Closing work short must be done by a person signed in to the app, not an API token.` |
 > | Office verb, force-complete, `PUT /work-orders/operations/{id}`, `PUT /work-orders/{id}`, both reduce-production verbs, `PATCH /laser-nests/{id}` (lowering `planned_runs` on a worked nest) | 403 | `Recording more good than the floor counted, editing an operation's counts, or lowering the order after work was recorded must be done by a person signed in to the app, not an API token.` |
@@ -6991,7 +6991,7 @@ environment variable or deployment configuration change is needed.
 >   the answer itself is the change log's own verb. A read-only company context cannot triage.
 > - **Comments.** A change-log entry is the second commentable record (`entity_type=part_change_entry`,
 >   office only); see [Comments and watchers](#comments-and-watchers). A **badge-only** session (a
->   single-`/kiosk` badge sign-in with no PIN) may read the thread but may not post, edit, delete or
+>   single-`/kiosk` Employee ID sign-in with no PIN) may read the thread but may not post, edit, delete or
 >   watch on an entry: **403** "Sign in with your PIN or password to do this." (owner ruling Q1 — a
 >   badge alone may raise a floor suggestion, nothing more). Unwatch stays open. Work-order threads
 >   are unchanged.
@@ -18239,7 +18239,7 @@ The active company's own profile and self-managed settings. Mounted under `/comp
 | PUT | `/companies/me` | Update the active company's settings | Admin |
 | PUT | `/companies/me/ai-egress` | Toggle the company's **AI document-extraction egress kill switch** (`allow_ai_egress`), which also gates every AI-external API token | Admin, signed in (any API token **403**; not an MCP tool) |
 | PUT | `/companies/me/sms-egress` | Toggle the company's **notification-SMS egress kill switch** (`allow_sms_egress`) | Admin, signed in (any API token **403**; not an MCP tool) |
-| PUT | `/companies/me/floor-pin-policy` | Turn the company's **"require a PIN for badge sign-in"** policy (`require_floor_pin`) on or off | Admin, signed in (any API token **403**; not an MCP tool) |
+| PUT | `/companies/me/floor-pin-policy` | Turn the company's **"require a PIN for Employee ID sign-in"** policy (`require_floor_pin`) on or off | Admin, signed in (any API token **403**; not an MCP tool) |
 
 > **`allow_ai_egress` is the AI-egress CUI kill switch (default OFF).** It gates **all** outbound
 > AI document-extraction egress to the Anthropic API (the AI analogue of `allow_carrier_egress` /
@@ -18284,7 +18284,7 @@ The active company's own profile and self-managed settings. Mounted under `/comp
 > **Admin Settings → SMS Privacy** (`/admin/settings?tab=smsprivacy`). See
 > [docs/NOTIFICATIONS.md](NOTIFICATIONS.md#sms-channel-twilio).
 
-> **`require_floor_pin` is the badge sign-in PIN policy (default OFF; AS9100D 8.5.2, migration
+> **`require_floor_pin` is the Employee ID sign-in PIN policy (default OFF; AS9100D 8.5.2, migration
 > `130`).** On, a badge / employee-ID sign-on (`POST /auth/employee-login` and the crew-station
 > badge mint) by a user with **no** floor PIN is refused **403** `floor_pin_not_set`; a user who has a
 > PIN is challenged for it either way, and password sign-in is unaffected (see
@@ -18295,12 +18295,12 @@ The active company's own profile and self-managed settings. Mounted under `/comp
 > accounts (superuser / Platform Admin) excluded. Turning the policy on while that number is above
 > zero is allowed; set those people's PINs first (`PUT /users/{user_id}/floor-pin`). **Admin-only**
 > (`require_role([ADMIN])`), and it only ever changes the caller's **own active company**. Any API
-> token is refused **403** with `"A floor PIN, and the company's badge-sign-in PIN policy, are set by
+> token is refused **403** with `"A floor PIN, and the company's Employee ID sign-in PIN policy, are set by
 > a person signed in to the app, not an API token: credential administration is a person's act."`
 > before anything is read, and the route is not an MCP tool. A real flip writes two **required**
 > audit rows in its own transaction, an `UPDATE` of `require_floor_pin` (old / new) and a
 > `STATUS_CHANGE` `floor_pin_optional` ↔ `floor_pin_required`; if either cannot be written the flip
-> is rolled back and the answer is **503** `"The audit record for this badge sign-in PIN policy
+> is rolled back and the answer is **503** `"The audit record for this Employee ID sign-in PIN policy
 > change could not be saved; nothing was changed. Retry."`. Sending the value the company already
 > has writes nothing and still returns the count. Turning it on also ends badge-only sessions at
 > their next refresh (`floor_pin_reauth_required`), but not badge sessions signed in before
@@ -19695,7 +19695,7 @@ tenants, so the aggregate chain-verification endpoints are **platform-admin only
 >   asked when a session is opened (at every crew-station badge scan, but once for a solo-kiosk or
 >   desk session) and never again at an inspection sign-off, so it does not prove the person was at
 >   the terminal at the moment of that write: a crew-station operator token lasts 5 minutes, a solo
->   kiosk session until its idle logout (4 minutes by default), a desk Badge Only session longer. It
+>   kiosk session until its idle logout (4 minutes by default), a desk Employee ID session longer. It
 >   does not prove the PIN was kept private. `["badge"]` means no PIN was asked (the person had none
 >   and the company policy was off), not that one failed.
 > - **When it is absent.** No `auth_methods` means a password session, an API token or a system
@@ -20380,7 +20380,7 @@ on a shared kiosk): **8 FAILED attempts from one IP within 15 minutes → 429** 
 sign-in attempts — wait a few minutes") with a `Retry-After` header and a 15-minute cooldown.
 An unknown badge and a locked or disabled account count; successful logins and every floor-PIN
 outcome (the challenge, a wrong PIN, a locked PIN) never count toward the window, so one person's
-PIN typos never lock badge sign-in on a shared kiosk IP. Wrong PINs charge their **own** per-IP
+PIN typos never lock Employee ID sign-in on a shared kiosk IP. Wrong PINs charge their **own** per-IP
 budget instead (60 per 15 minutes, key prefix `auth:employee-login:wrong-pin`, spent at each PIN
 attempt and refunded by a correct one), which when spent pauses PIN sign-in from that address:
 **429** to PIN attempts only; see

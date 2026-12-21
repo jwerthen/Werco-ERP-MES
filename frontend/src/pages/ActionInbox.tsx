@@ -237,10 +237,11 @@ export function OperationalQueue({ scope }: { scope: string }) {
       <div className="flex flex-wrap justify-between gap-3">
         <div className="min-w-0">
           <h2 id="operational-inbox-heading" className="text-xl font-semibold text-white">
-            Operations needing attention
+            Standup exceptions
           </h2>
           <p className="mt-1 text-sm text-fd-body">
-            Assign the next action here. Resolve the underlying issue in its workflow.
+            Late jobs, blockers, quality holds, and shortages for today&apos;s standup. Assign the next action here;
+            resolve the underlying issue in its workflow.
           </p>
           {data && (
             <p className="text-xs text-fd-mute mt-1">
@@ -803,8 +804,8 @@ export default function ActionInbox() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Action Inbox"
-        description="Operational issues, shared next actions, AI recommendations and setup gaps."
+        title="Daily Floor Exceptions"
+        description="Standup view for managers: late work, blockers, quality, and material issues first. Recommendations and setup stay below."
         actions={
           <button onClick={loadInbox} className="btn-secondary" disabled={loading}>
             <ArrowPathIcon aria-hidden="true" className={`h-5 w-5 mr-2 ${loading ? 'animate-spin' : ''}`} />
@@ -814,7 +815,7 @@ export default function ActionInbox() {
       />
 
       <OperationalQueue scope={userScope} />
-      <h2 className="text-xl font-semibold text-white">Recommendations and setup</h2>
+      <h2 className="text-lg font-semibold text-fd-ink">Recommendations and setup</h2>
 
       {firstException && !loading && (
         <section

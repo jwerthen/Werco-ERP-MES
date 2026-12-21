@@ -99,14 +99,14 @@ describe('Login mode toggle', () => {
 
   it('distinguishes the modes by password, not by identifier shape', () => {
     renderLogin();
-    expect(screen.getByRole('button', { name: 'Badge Only' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Employee ID' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Password' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Email' })).not.toBeInTheDocument();
   });
 
   it('tells the operator the badge mode needs no password, via the field description', () => {
     renderLogin();
-    fireEvent.click(screen.getByRole('button', { name: 'Badge Only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Employee ID' }));
 
     const badge = screen.getByPlaceholderText('0000 or EMP-1001');
     const describedBy = (badge.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
@@ -114,12 +114,12 @@ describe('Login mode toggle', () => {
 
     const description = describedBy.map(id => document.getElementById(id)?.textContent || '').join(' ');
     expect(description).toMatch(/no password/i);
-    expect(description).toMatch(/badge/i);
+    expect(description).toMatch(/Employee ID/i);
   });
 
   it('renders no password field in badge mode', () => {
     renderLogin();
-    fireEvent.click(screen.getByRole('button', { name: 'Badge Only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Employee ID' }));
     expect(screen.queryByPlaceholderText('Enter your password')).not.toBeInTheDocument();
   });
 
@@ -131,7 +131,7 @@ describe('Login mode toggle', () => {
     mockLoginWithEmployeeId.mockResolvedValue(undefined);
     renderLogin();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Badge Only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Employee ID' }));
     fireEvent.change(screen.getByPlaceholderText('0000 or EMP-1001'), { target: { value: 'EMP-1001' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 

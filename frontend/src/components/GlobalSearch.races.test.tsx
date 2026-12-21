@@ -78,6 +78,13 @@ it('ignores a cleared request and retries an explicit failure', async () => {
 it('filters inaccessible quick actions and activates them by keyboard', async () => {
   const input = await mount();
   expect(screen.queryByText('Setup Wizard')).not.toBeInTheDocument();
+  expect(screen.queryByText('Import Center')).not.toBeInTheDocument();
+  expect(screen.getByText('Floor Exceptions')).toBeInTheDocument();
+  expect(screen.getByText('Customer POs')).toBeInTheDocument();
+  // Floor Exceptions, then Customer POs, then Traceability once Setup Wizard
+  // and Import Center are filtered. Two ArrowDowns must skip those hidden
+  // admin-only actions and land on Traceability.
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
   fireEvent.keyDown(input, { key: 'ArrowDown' });
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(navigate).toHaveBeenCalledWith('/traceability');

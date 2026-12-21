@@ -141,7 +141,7 @@ EMPLOYEE_LOGIN_COOLDOWN_SECONDS = 15 * 60
 # BLAST RADIUS OF A TRIP, which is what makes any block here tolerable: it
 # refuses only ENUMERABLE identifiers on this one route. An address at a real
 # domain still signs in normally, and the kiosk keeps its own untouched budget,
-# so badge sign-in at the station is unaffected.
+# so Employee ID sign-in at the station is unaffected.
 PASSWORD_LOGIN_MAX_FAILURES = 60
 PASSWORD_LOGIN_FAILURE_WINDOW_SECONDS = 6 * 60 * 60
 PASSWORD_LOGIN_COOLDOWN_SECONDS = 60 * 60

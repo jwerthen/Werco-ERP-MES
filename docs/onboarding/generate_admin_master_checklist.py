@@ -181,7 +181,7 @@ subhead(story, "What this covers")
 toc = [
     ("0", "What changed since the last plan (read first)"), ("1", "Platform &amp; environment readiness"),
     ("2", "Data cutover from Excel"), ("3", "Fail-closed master-data gates"),
-    ("4", "Accounts, roles &amp; badges"), ("5", "Station terminals"),
+    ("4", "Accounts, roles &amp; Employee IDs"), ("5", "Station terminals"),
     ("6", "CUI egress switches (3 decisions)"), ("7", "Per-role readiness check"),
     ("8", "Training schedule (Mon–Fri)"), ("9", "Support &amp; incident model"),
     ("10", "Go / no-go scoreboard"), ("11", "Known sharp edges"), ("12", "Week-2 punch list"),
@@ -284,21 +284,21 @@ story.append(checklist([
 ]))
 
 # ---- 4. Accounts / roles / badges -----------------------------------------
-section(story, "4", "Accounts, roles &amp; badges", "OWNER: ADMIN",
-        "User creation, role assignment, and badge printing are now ALL Admin-only (see Section 0). Do this before any "
+section(story, "4", "Accounts, roles &amp; Employee IDs", "OWNER: ADMIN",
+        "User creation, role assignment, and Employee ID printing are now ALL Admin-only (see Section 0). Do this before any "
         "training — role determines what each person sees.")
 story.append(checklist([
-    ("Create all user accounts (Users page or CSV import, dry-run first). Have a <b>12+ character password or passphrase</b> ready for every non-operator; operator rows auto-generate one (badge login).",
+    ("Create all user accounts (Users page or CSV import, dry-run first). Have a <b>12+ character password or passphrase</b> ready for every non-operator; operator rows auto-generate one (Employee ID sign-in).",
      "Weak passwords are refused (422) — e.g. “Password1234!” is rejected because it contains “password”."),
     ("Assign roles deliberately: estimators/planners = Supervisor+, purchasing approver = Manager+, receiving = Supervisor+, inspectors = Quality, shipping clerks = Shipping. Do NOT give office staff the Operator role.", None),
-    ("Audit employee IDs so the <b>last 4 digits are unique</b> across all users BEFORE printing badges.",
-     "Badge login normalizes to the trailing 4 digits — a collision hard-fails BOTH users (409), and employee_id isn't editable from the Users edit modal afterward."),
+    ("Audit employee IDs so the <b>last 4 digits are unique</b> across all users BEFORE printing Employee ID cards.",
+     "Employee ID sign-in normalizes to the trailing 4 digits — a collision hard-fails BOTH users (409), and employee_id isn't editable from the Users edit modal afterward."),
     ("Give Admins/Managers <b>non-numeric, non-guessable employee IDs</b>.",
-     "Badge login is passwordless for every role — a guessable privileged employee ID is a password-free door."),
+     "Employee ID sign-in is passwordless for every role — a guessable privileged employee ID is a password-free door."),
     ("Provision a <b>second trained Admin</b> account.",
      "User creation, imports, egress switches, and approvals are all Admin-only; an Admin also can't change their own role. One admin is a single point of failure and a role-change dead-end."),
-    ("Print badges (Users → multi-select → Print Badges — Admin-only now). Scanners must be 2D imagers in keyboard-wedge mode with an Enter suffix (1D lasers can't read QR).", None),
-    ("Reassign any manager who relied on creating users or printing badges to route those through an Admin.", None),
+    ("Print Employee ID cards (Users → multi-select → Print Badges — Admin-only now). Shop-floor sign-in is Employee ID only; there is no physical badge sign-in yet.", None),
+    ("Reassign any manager who relied on creating users or printing Employee ID cards to route those through an Admin.", None),
 ]))
 
 # ---- 5. Stations ----------------------------------------------------------
@@ -331,7 +331,7 @@ story.append(checklist([
 section(story, "7", "Per-role readiness check", "OWNER: ADMIN + FLOOR CHAMPION",
         "Before each group trains, confirm one real person in that role can do their day-1 tasks end to end.")
 table(story, ["Role", "Confirm they can…"], [
-    ["Operator (kiosk)", "Badge in, clock in a real queued job, report production with a scrap reason, record a process step, complete."],
+    ["Operator (kiosk)", "Sign in with Employee ID, clock in a real queued job, report production with a scrap reason, record a process step, complete."],
     ["Planner (Supervisor+)", "Create a WO from a released routing and RELEASE it. Print a traveler."],
     ["Purchasing (Manager)", "Create a PO against an approved vendor and SEND it (Manager/Admin only)."],
     ["Receiving (Supervisor+)", "Receive against an imported open PO with a lot number; print the 4×6 label (or see 409=egress off)."],
@@ -343,7 +343,7 @@ table(story, ["Role", "Confirm they can…"], [
 # ---- 8. Training schedule -------------------------------------------------
 section(story, "8", "Training schedule", "OWNER: ADMIN + CHAMPIONS",
         "45–60 min hands-on sessions doing real work, small groups (≤6). Stagger logins — email login is 5/min, "
-        "badge login 3/min, per building IP (crew stations allow 30/min).")
+        "Employee ID sign-in 3/min, per building IP (crew stations allow 30/min).")
 table(story, ["Day", "Wave"], [
     ["Mon 7/13", "Cutover execution (AM) → floor-walk verify → office session 1 (planners, purchasing, admins). Declare “Excel retired.”"],
     ["Tue 7/14", "Pilot work center (best crew) + receiving live on real POs. Name the floor champion. Quality session."],
@@ -357,7 +357,7 @@ section(story, "9", "Support &amp; incident model", "OWNER: ADMIN",
         "There is no frontend error telemetry — user reports are the alerting system. Active hourly check-ins Mon–Wed.")
 subhead(story, "Pre-load these help-desk answers")
 story.append(checklist([
-    ("<b>RBAC “broken page” wave:</b> Managers see a read-only Users list (write buttons gone by design); Supervisors get /unauthorized on /users; badge printing + account resets now route through an Admin. Not bugs.", None),
+    ("<b>RBAC “broken page” wave:</b> Managers see a read-only Users list (write buttons gone by design); Supervisors get /unauthorized on /users; Employee ID card printing + account resets now route through an Admin. Not bugs.", None),
     ("<b>Account lockout:</b> 5 failed passwords → 30-min lock, and there is NO admin unlock — wait it out. “Rate limit exceeded” = wait ~60s.", None),
     ("<b>Password rejected (422):</b> needs 12+ chars and no common word or pattern — the blocklist matches anywhere inside, which is what usually bites on an admin reset. There are no character-class rules; a passphrase passes.", None),
 ]))
@@ -394,7 +394,7 @@ table(story, ["What happens", "What it is", "What to do"], [
     ["BOM/Routing Release fires instantly", "QUIRK — no confirm dialog (unlike Delete/Unrelease)", "Treat Release as irreversible-on-click; it locks the process for revision control. Brief planners."],
     ["Can't deactivate a Customer or Inventory lot", "GAP — no UI control (Vendors got one in #104; Customers/lots didn't)", "Route to an admin (API/DB); customer soft-delete exists server-side, a lot can only be zeroed via /inventory/adjust."],
     ["Carrier / label buttons 409", "DESIGN — egress switch off", "Expected until enabled (Section 6). Manual shipping/receiving still works."],
-    ["Manager can't Add/Edit users or print badges", "DESIGN — #114 made user mgmt Admin-only", "Route through an Admin. Managers keep a read-only list."],
+    ["Manager can't Add/Edit users or print Employee ID cards", "DESIGN — #114 made user mgmt Admin-only", "Route through an Admin. Managers keep a read-only list."],
     ["Logged out after ~15 min (office) / ~4 min (kiosk)", "DESIGN — idle + 24h absolute session cap", "Compliance behavior; log back in."],
 ], [0.30, 0.37, 0.33])
 

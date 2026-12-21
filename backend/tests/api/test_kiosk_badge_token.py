@@ -8,7 +8,7 @@ revoked, ``cid`` matches) plus a badge scan, and receives a short-lived
 Headline invariants:
 1. **No refresh token, ever** — a shared terminal must never hold a long-lived
    personal credential; the operator token dies ≤ 5 minutes.
-2. **Uniform 401 "Invalid badge"** for unknown / inactive / locked /
+2. **Uniform 401 "Invalid Employee ID"** for unknown / inactive / locked /
    foreign-tenant badges — the response can't be used to probe accounts, and
    the badge lookup is fenced to the station's company.
 3. **Audit** — KIOSK_BADGE_TOKEN_ISSUED on success (actor = the operator),
@@ -111,7 +111,7 @@ def test_minted_token_works_on_shop_floor(client: TestClient, db_session: Sessio
 )
 def test_bad_badges_uniform_401_and_audited(client: TestClient, db_session: Session, case):
     """Unknown / inactive / locked / foreign-tenant badges are ALL the same
-    401 'Invalid badge' (no account probing), each leaving a
+    401 'Invalid Employee ID' (no account probing), each leaving a
     KIOSK_BADGE_TOKEN_FAILED audit row against the station's company."""
     station = make_kiosk_station(db_session, company_id=COMPANY_A)
 
@@ -128,7 +128,7 @@ def test_bad_badges_uniform_401_and_audited(client: TestClient, db_session: Sess
 
     resp = mint_badge_token(client, kiosk_token_for(station), badge)
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED, resp.text
-    assert resp.json()["detail"] == "Invalid badge"
+    assert resp.json()["detail"] == "Invalid Employee ID"
 
     db_session.expire_all()
     failures = _badge_audit_rows(db_session, action="KIOSK_BADGE_TOKEN_FAILED", company_id=COMPANY_A)

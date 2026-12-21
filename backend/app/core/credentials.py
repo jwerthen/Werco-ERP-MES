@@ -94,14 +94,14 @@ API_TOKEN_EGRESS_SWITCH = (
 
 # Badge sign-on credentials (AS9100D 8.5.2): setting, clearing or unlocking a user's floor PIN
 # (``PUT`` / ``DELETE /users/{user_id}/floor-pin``, ``POST .../floor-pin/unlock``) and turning the company's "require a PIN
-# for badge sign-in" policy on or off (``PUT /companies/me/floor-pin-policy``). Credential
+# for Employee ID sign-in" policy on or off (``PUT /companies/me/floor-pin-policy``). Credential
 # administration is a person's act, so each of those routes refuses ANY API token, whatever its
 # role or scope, with this text before it reads or writes anything. None of them is an MCP tool
 # (``app.mcp.catalog.FLOOR_PIN_OPERATIONS``): a person's own JWT would otherwise let an agent
 # handle a PIN. A crew-station badge token never reaches them (its path fence keeps it on the
 # shop floor).
 API_TOKEN_FLOOR_PIN_ADMIN = (
-    "A floor PIN, and the company's badge-sign-in PIN policy, are set by a person signed in to the app, "
+    "A floor PIN, and the company's Employee ID sign-in PIN policy, are set by a person signed in to the app, "
     "not an API token: credential administration is a person's act."
 )
 
@@ -114,7 +114,7 @@ API_TOKEN_FLOOR_PIN_ADMIN = (
 # tool (``app.mcp.catalog.PASSWORD_OPERATIONS``): a person's own JWT would otherwise let an agent
 # change that person's password.
 PASSWORD_CHANGE_PEOPLE_ONLY = (
-    "Your password is changed by you, signed in to the app: an API token or a shop-floor badge or station "
+    "Your password is changed by you, signed in to the app: an API token or a shop-floor Employee ID or station "
     "token cannot change a password."
 )
 

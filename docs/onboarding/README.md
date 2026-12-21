@@ -28,10 +28,10 @@ Find your job in the left column and read the guides listed next to it.
 | # | Guide | What it covers | Read | Print |
 |---|---|---|---|---|
 | 01 | Getting Started | Signing in, navigation, the Dashboard, search and shortcuts — the basics everyone needs | [Markdown](./01-getting-started.md) | [PDF](./pdf/01-getting-started.pdf) |
-| 02 | Operator / Shop-Floor | Badge sign-in, the kiosk, clocking time, starting/holding/completing work, recording quantities and scrap | [Markdown](./02-operator-shop-floor.md) | [PDF](./pdf/02-operator-shop-floor.pdf) |
+| 02 | Operator / Shop-Floor | Employee ID sign-in, the kiosk, clocking time, starting/holding/completing work, recording quantities and scrap | [Markdown](./02-operator-shop-floor.md) | [PDF](./pdf/02-operator-shop-floor.pdf) |
 | 03 | Warehouse | Receiving against POs, inspecting and lot capture, inventory and transfers, creating and shipping shipments | [Markdown](./03-warehouse.md) | [PDF](./pdf/03-warehouse.pdf) |
 | 04 | Planner, Supervisor & Manager | Creating and releasing work orders, scheduling, purchasing and MRP, quoting, and quality (NCR/CAR/FAI) | [Markdown](./04-planner-supervisor-manager.md) | [PDF](./pdf/04-planner-supervisor-manager.pdf) |
-| 05 | Administrator & IT | Creating users and roles, badge provisioning, admin settings, audit log, setup and import tools | [Markdown](./05-administrator-it.md) | [PDF](./pdf/05-administrator-it.pdf) |
+| 05 | Administrator & IT | Creating users and roles, Employee ID provisioning, admin settings, audit log, setup and import tools | [Markdown](./05-administrator-it.md) | [PDF](./pdf/05-administrator-it.pdf) |
 | — | Glossary | Plain-language definitions of the terms and acronyms used across the system | [Markdown](./glossary.md) | [PDF](./pdf/glossary.pdf) |
 | — | Refusal poster | Five things the system will refuse on the kiosk, and what to do | [Markdown](./refusal-poster.md) | [PDF](./quick-reference/10-poster-five-refusals.pdf) |
 
@@ -68,7 +68,7 @@ backend/.venv311/bin/python docs/onboarding/generate_admin_master_checklist.py  
 
 A good path through your first week:
 
-1. Get your account from your administrator or IT. They'll create it and give you your sign-in details. (For shop-floor roles you'll get a badge / employee ID instead of a password.)
+1. Get your account from your administrator or IT. They'll create it and give you your sign-in details. (For shop-floor roles you'll get an Employee ID instead of a password.)
 2. Read **[01 — Getting Started](./01-getting-started.md)** and sign in for the first time.
 3. Use the **Your First Day** (or **Your First Shift**) card on your home screen. Tick each item as you open the linked screen. Progress is saved to your account.
 4. Read the guide for your role (see the table above).
@@ -76,7 +76,7 @@ A good path through your first week:
 
 ### New-hire checklist
 
-- [ ] My account is created and I can sign in (or my badge works at the kiosk).
+- [ ] My account is created and I can sign in (or my Employee ID works at the kiosk).
 - [ ] I've read **01 — Getting Started**.
 - [ ] I've read the guide for my role.
 - [ ] I've completed the **Try it** drill with my supervisor.

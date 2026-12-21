@@ -1,7 +1,7 @@
 /**
- * Login — Badge Only mode with the floor PIN (AS9100D 8.5.2).
+ * Login — Employee ID mode with the floor PIN (AS9100D 8.5.2).
  *
- * The desk Login page runs every badge sign-in through `signOnWithBadge`: a badge with a PIN
+ * The desk Login page runs every Employee ID sign-in through `signOnWithBadge`: a badge with a PIN
  * answers 401 `floor_pin_required`, the PIN step (FloorPinPad, desk variant) replaces the
  * form, and the SAME normalized badge is resent with the PIN. Pinned here: the badge-only
  * call carries no PIN argument; a wrong PIN stays on the PIN step; Back returns to the form
@@ -31,8 +31,8 @@ jest.mock('../context/AuthContext', () => ({
 
 const httpError = (status: number, detail: unknown) => ({ response: { status, data: { detail } } });
 const CHALLENGE = httpError(401, { code: 'floor_pin_required', message: 'Enter your PIN.' });
-const WRONG = httpError(401, 'Invalid badge or PIN');
-const NOT_SET_MESSAGE = 'No PIN is set for this badge. Ask a supervisor to set one.';
+const WRONG = httpError(401, 'Invalid Employee ID or PIN');
+const NOT_SET_MESSAGE = 'No PIN is set for this Employee ID. Ask a supervisor to set one.';
 const NOT_SET = httpError(403, { code: 'floor_pin_not_set', message: NOT_SET_MESSAGE });
 
 const signedIn = async () => {
@@ -48,14 +48,14 @@ function renderLogin() {
 }
 
 function submitBadge(badge: string) {
-  fireEvent.click(screen.getByRole('button', { name: 'Badge Only' }));
-  fireEvent.change(screen.getByLabelText('Employee / Badge ID'), { target: { value: badge } });
-  fireEvent.submit(screen.getByLabelText('Employee / Badge ID').closest('form') as HTMLFormElement);
+  fireEvent.click(screen.getByRole('button', { name: 'Employee ID' }));
+  fireEvent.change(screen.getByLabelText('Employee ID'), { target: { value: badge } });
+  fireEvent.submit(screen.getByLabelText('Employee ID').closest('form') as HTMLFormElement);
 }
 
 const pinInput = () => screen.getByTestId('floor-pin-input') as HTMLInputElement;
 const pinForm = () => pinInput().closest('form') as HTMLFormElement;
-const badgeForm = () => screen.getByLabelText('Employee / Badge ID').closest('form') as HTMLFormElement;
+const badgeForm = () => screen.getByLabelText('Employee ID').closest('form') as HTMLFormElement;
 
 function enterPin(pin: string) {
   fireEvent.change(pinInput(), { target: { value: pin } });
@@ -67,7 +67,7 @@ beforeEach(() => {
   sessionStorage.clear();
 });
 
-describe('Login Badge Only with a floor PIN', () => {
+describe('Login Employee ID with a floor PIN', () => {
   it('a badge with no PIN signs in on the first call, with no PIN argument and no pad', async () => {
     mockLoginWithEmployeeId.mockImplementation(signedIn);
     renderLogin();
@@ -109,7 +109,7 @@ describe('Login Badge Only with a floor PIN', () => {
     await screen.findByTestId('floor-pin-input');
     enterPin('1357');
 
-    expect(await within(pinForm()).findByRole('alert')).toHaveTextContent('Invalid badge or PIN');
+    expect(await within(pinForm()).findByRole('alert')).toHaveTextContent('Invalid Employee ID or PIN');
     await waitFor(() => expect(pinInput().value).toBe(''));
     expect(mockNavigate).not.toHaveBeenCalled();
 
@@ -128,7 +128,7 @@ describe('Login Badge Only with a floor PIN', () => {
 
     await waitFor(() => expect(screen.queryByTestId('floor-pin-input')).not.toBeInTheDocument());
     expect(badgeForm()).not.toHaveClass('hidden');
-    expect(screen.getByLabelText('Employee / Badge ID')).toHaveValue('4217');
+    expect(screen.getByLabelText('Employee ID')).toHaveValue('4217');
     expect(screen.queryByText(/Login failed|cancelled/i)).not.toBeInTheDocument();
     expect(mockLoginWithEmployeeId).toHaveBeenCalledTimes(1);
     expect(mockNavigate).not.toHaveBeenCalled();

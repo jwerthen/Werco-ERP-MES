@@ -6,7 +6,7 @@
  * Pinned here:
  *  - the challenge loop: a 401 `floor_pin_required` asks for a PIN and resends badge +
  *    PIN; a 401 on a PIN-bearing attempt stays on the pad with the ONE uniform text
- *    "Invalid badge or PIN" whatever the server said (no lock tier is ever revealed);
+ *    "Invalid Employee ID or PIN" whatever the server said (no lock tier is ever revealed);
  *    success returns the attempt's own result;
  *  - cancel throws `BadgeSignOnCancelledError` (and always takes the pad down);
  *  - rethrow semantics: every error that is not the challenge -- 403 `floor_pin_not_set`
@@ -62,13 +62,13 @@ import {
 const CHALLENGE_DETAIL = { code: FLOOR_PIN_REQUIRED_CODE, message: 'Enter your PIN.' };
 const NOT_SET_DETAIL = {
   code: FLOOR_PIN_NOT_SET_CODE,
-  message: 'No PIN is set for this badge. Ask a supervisor to set one.',
+  message: 'No PIN is set for this Employee ID. Ask a supervisor to set one.',
 };
 const RESET_REQUIRED_DETAIL = {
   code: FLOOR_PIN_RESET_REQUIRED_CODE,
   message: 'Your role changed. Ask an Admin to set a new floor PIN.',
 };
-const REAUTH_DETAIL = { code: FLOOR_PIN_REAUTH_CODE, message: 'Sign in again with your badge and PIN.' };
+const REAUTH_DETAIL = { code: FLOOR_PIN_REAUTH_CODE, message: 'Sign in again with your Employee ID and PIN.' };
 const THROTTLED = 'Too many failed sign-in attempts — wait a few minutes';
 
 /** An Axios-shaped error (what api.loginWithEmployeeId rejects with). */
@@ -150,9 +150,9 @@ describe('error classification', () => {
   });
 
   it('turns a refusal into display text and never renders an object', () => {
-    expect(badgeSignOnErrorMessage(axiosError(401, 'Invalid badge or PIN'), 'fallback')).toBe('Invalid badge or PIN');
+    expect(badgeSignOnErrorMessage(axiosError(401, 'Invalid Employee ID or PIN'), 'fallback')).toBe('Invalid Employee ID or PIN');
     expect(badgeSignOnErrorMessage(axiosError(403, NOT_SET_DETAIL), 'fallback')).toBe(NOT_SET_DETAIL.message);
-    expect(badgeSignOnErrorMessage(kioskError(401, null, 'Invalid badge'), 'fallback')).toBe('Invalid badge');
+    expect(badgeSignOnErrorMessage(kioskError(401, null, 'Invalid Employee ID'), 'fallback')).toBe('Invalid Employee ID');
     expect(badgeSignOnErrorMessage(kioskError(500, { code: 'x' }, ''), 'fallback')).toBe('fallback');
     expect(badgeSignOnErrorMessage({}, 'fallback')).toBe('fallback');
     expect(badgeSignOnErrorMessage(new BadgeSignOnCancelledError(), 'fallback')).toBeNull();
@@ -268,7 +268,7 @@ describe('signOnWithBadge', () => {
     ['403 floor_pin_reset_required', () => axiosError(403, RESET_REQUIRED_DETAIL)],
     ['403 kiosk floor_pin_reset_required', () => kioskError(403, RESET_REQUIRED_DETAIL, RESET_REQUIRED_DETAIL.message)],
     ['401 unknown badge', () => axiosError(401, 'Invalid employee ID')],
-    ['401 kiosk invalid badge', () => kioskError(401, 'Invalid badge', 'Invalid badge')],
+    ['401 kiosk invalid badge', () => kioskError(401, 'Invalid Employee ID', 'Invalid Employee ID')],
     ['429 throttled', () => axiosError(429, 'Too many failed sign-in attempts')],
     ['network failure', () => new Error('Network Error')],
   ])('rethrows a first-try %s unwrapped without opening the pad', async (_label, makeError) => {

@@ -6,7 +6,7 @@ Folded into PR 4a before migration 142 was first applied:
   200 and nothing is written again (no row, event or audit row); another person's key, or the same
   person's key for another part, is 409 and writes nothing; keys match nothing across companies;
   the race past the lookup is caught by the partial unique index and answered the same way.
-* **Badge-only sessions** (owner ruling 2026-12-10) -- a badge sign-in with no PIN may raise a
+* **Badge-only sessions** (owner ruling 2026-12-10) -- a Employee ID sign-in with no PIN may raise a
   floor suggestion (201) and nothing else: record an engineering change, edit, respond, implemented,
   verify, withdraw and supersede are 403 and write nothing. A badge + PIN session passes.
 * **Verify reach** -- a nest entry verifies on the part-less laser work order that carries its

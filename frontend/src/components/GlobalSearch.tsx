@@ -85,7 +85,8 @@ const typeConfig: Record<string, { label: string; color: string }> = {
 
 // Navigation items for quick access
 const quickActions = [
-  { name: 'Action Inbox', url: '/action-inbox', icon: BellAlertIcon },
+  { name: 'Floor Exceptions', url: '/action-inbox', icon: BellAlertIcon },
+  { name: 'Customer POs', url: '/work-orders/customer-pos', icon: ClipboardDocumentListIcon },
   { name: 'Setup Wizard', url: '/setup', icon: RocketLaunchIcon },
   { name: 'Import Center', url: '/import-center', icon: ArrowUpTrayIcon },
   { name: 'Traceability', url: '/traceability', icon: DocumentDuplicateIcon },
@@ -117,8 +118,8 @@ const commandActions: SearchResult[] = [
   {
     id: -6,
     type: 'action',
-    title: 'Open Action Inbox',
-    subtitle: 'Review setup gaps, master-data issues, and notification activity',
+    title: 'Open Floor Exceptions',
+    subtitle: 'Daily standup: late jobs, blockers, quality holds, and shortages',
     url: '/action-inbox',
     icon: 'bell',
   },

@@ -75,7 +75,7 @@ EGRESS_SWITCH_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
 )
 
 # And the badge-sign-on credential writes (AS9100D 8.5.2): setting, clearing or unlocking a
-# user's floor PIN and turning the company's "require a PIN for badge sign-in" policy on or off. Credential
+# user's floor PIN and turning the company's "require a PIN for Employee ID sign-in" policy on or off. Credential
 # administration is a person's act: the routes refuse every API token
 # (``app.core.credentials.API_TOKEN_FLOOR_PIN_ADMIN``), and a person's own JWT would still reach
 # them through a tool call -- an agent handling a PIN, or switching the sign-on policy -- so none

@@ -399,7 +399,7 @@ describe('OperatorKiosk', () => {
   it('shows the badge login screen when unauthenticated', async () => {
     authAs(null);
     renderKiosk();
-    expect(await screen.findByText(/scan badge or enter id/i)).toBeInTheDocument();
+    expect(await screen.findByText(/enter Employee ID/i)).toBeInTheDocument();
     expect(mockedApi.getWorkCenterQueue).not.toHaveBeenCalled();
   });
 

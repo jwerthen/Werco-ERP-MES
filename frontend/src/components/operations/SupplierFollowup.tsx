@@ -172,7 +172,7 @@ export default function SupplierFollowup({
         </FormField>
       </fieldset>
       <p className="text-sm text-slate-400">
-        Unconfirmed orders and due follow-ups appear in Action Inbox. Clearing acknowledgment withdraws the confirmed
+        Unconfirmed orders and due follow-ups appear in Floor Exceptions. Clearing acknowledgment withdraws the confirmed
         date; no message is sent to the supplier.
       </p>
       {error && (

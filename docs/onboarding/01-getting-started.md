@@ -10,33 +10,33 @@
 
 Your account is created for you by your administrator. You don't sign yourself up. When you start, your administrator or IT will give you your sign-in details and tell you which way to sign in.
 
-![Werco ERP-MES sign-in screen with Badge Only and Password options](images/login.png)
+![Werco ERP-MES sign-in screen with Employee ID and Password options](images/login.png)
 *The sign-in screen. Pick how you want to sign in at the top, then enter your details.*
 
-There are two ways to sign in. At the top of the sign-in box you'll see two buttons: **Badge Only** and **Password**. Click the one that matches how you sign in.
+There are two ways to sign in. At the top of the sign-in box you'll see two buttons: **Employee ID** and **Password**. Click the one that matches how you sign in.
 
 ### Sign in with the Password tab
 
-Use this if you work at a desk or you've been given a password. The **Password** tab accepts your work email **or** your employee / badge ID.
+Use this if you work at a desk or you've been given a password. The **Password** tab accepts your work email **or** your Employee ID.
 
 1. Click the **Password** button at the top of the sign-in box.
-2. Type your work **Email** address or your **Employee / Badge ID**.
+2. Type your work **Email** address or your **Employee ID**.
 3. Type your **Password**. (Click the eye icon on the right of the password box if you want to see what you typed.)
 4. Click **Sign In**.
 
 > Tip: Forgot your password? Ask your administrator to reset it for you — that's the way to get a new password today.
 
-### Sign in with your badge at a shop-floor station
+### Sign in with your Employee ID at a shop-floor station
 
-Shop-floor stations (kiosks) let you sign in fast with just your employee or badge ID — no password needed. This is the usual way for operators.
+Shop-floor stations (kiosks) let you sign in fast with just your Employee ID — no password needed. This is the usual way for operators. Shop-floor sign-in is Employee ID only.
 
-1. Click the **Badge Only** button at the top of the sign-in box.
-2. In the **Employee / Badge ID** box, type your badge number (for example `0339`) or your full employee ID (for example `EMP-1001`).
+1. Click the **Employee ID** button at the top of the sign-in box.
+2. In the **Employee ID** box, type your Employee ID (for example `0339` or `EMP-1001`).
 3. Click **Sign In**. If your company requires a floor PIN, enter it when asked.
 
-> Tip: Your 4-digit badge ID works even if you type it short or long. Typing `339`, `0339`, or your full employee ID will all sign you in to the same account.
+> Tip: A short numeric Employee ID works even if you type it short or long. Typing `339`, `0339`, or your full Employee ID will all sign you in to the same account.
 
-> Heads up: Shop-floor stations are shared. When you're done, sign yourself out so the next person doesn't run work under your name. At a station you sign out by entering your badge ID again — the system asks for it to confirm it's really you.
+> Heads up: Shop-floor stations are shared. When you're done, sign yourself out so the next person doesn't run work under your name. At a station you sign out by entering your Employee ID again — the system asks for it to confirm it's really you.
 
 ---
 
@@ -44,7 +44,7 @@ Shop-floor stations (kiosks) let you sign in fast with just your employee or bad
 
 For security, the system locks an account after **5 wrong password tries** on the **Password** tab. The account stays locked for **30 minutes**.
 
-- This lockout is for the **Password** tab (email or employee ID plus password). The passwordless **Badge Only** tab and the kiosk badge screen cannot *cause* a lockout — but a lockout does *block* them, so someone locked out at a desk also can't badge in until it clears.
+- This lockout is for the **Password** tab (email or employee ID plus password). The passwordless **Employee ID** tab and the kiosk Employee ID screen cannot *cause* a lockout — but a lockout does *block* them, so someone locked out at a desk also can't sign in with Employee ID until it clears.
 - If you're locked out, you can wait 30 minutes and try again — or, faster, **ask your administrator to unlock you**. An Administrator can clear the lock immediately from the **Users** screen with the **Unlock** action on the locked row.
 - If you forgot your password, **ask your administrator to reset it** for you. That's the only way to get a new password today.
 
@@ -54,7 +54,7 @@ For security, the system locks an account after **5 wrong password tries** on th
 
 ## Your home screen: the Dashboard
 
-After you sign in, most people land on the **Dashboard** — your live picture of the shop. Operators are taken straight to their shop-floor station. Quality lands on Quality, and Shipping lands on Shipping. Managers and admins land on the Action Inbox. If your administrator gave you a temporary password, you must choose a new one before any other screen. The Dashboard refreshes itself automatically, so what you see is current.
+After you sign in, most people land on the **Dashboard** — your live picture of the shop. Operators are taken straight to their shop-floor station. Quality lands on Quality, and Shipping lands on Shipping. Managers and admins land on Floor Exceptions. If your administrator gave you a temporary password, you must choose a new one before any other screen. The Dashboard refreshes itself automatically, so what you see is current.
 
 On that home screen, Operator, Manager, Admin, Quality, and Shipping also see a **Your First Day** or **Your First Shift** card. Each line is a short task with a link to the screen where you do it. Tick the box when you have done it; the ticks stay with your account if you sign in somewhere else. Dismiss the card when you are finished.
 
@@ -82,7 +82,7 @@ Everything is reached from the menu on the left side of the screen — the sideb
 
 The sections are:
 
-- **Overview** — Dashboard and Action Inbox: your home view and your to-do items. Admins, managers, and supervisors land on the Action Inbox right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen; Quality lands on Quality; Shipping lands on Shipping.
+- **Overview** — Dashboard and Floor Exceptions: your home view and your standup items. Admins, managers, and supervisors land on Floor Exceptions right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen; Quality lands on Quality; Shipping lands on Shipping.
 - **Production** — Shop Floor (Time Clock, Operations, and Downtime), Scheduling, Due Dates, Work Orders, Maintenance, Tool Management, and OEE.
 - **Engineering** — Parts, Bill of Materials, Routing, and Engineering Changes.
 - **Inventory & Purchasing** — Warehouse (Inventory, Materials & Supplies, Receiving, and Shipping, all in one place) and Purchasing (Purchase Orders, Upload PO, and MRP).
@@ -182,12 +182,12 @@ For security, though, your session won't last forever:
 
 | Symptom | What to do |
 | --- | --- |
-| "Login failed" message | Double-check your email/badge ID and password. On a station, make sure **Badge Only** is selected; at a desk, make sure **Password** is selected. |
-| Account locked after several tries | You hit the 5-try limit on the **Password** tab. Wait 30 minutes, or ask your administrator to **Unlock** you now from the Users screen. (Badge Only / kiosk badge sign-in cannot cause a lockout, but a lockout still blocks badge sign-in until it clears.) |
+| "Login failed" message | Double-check your email/Employee ID and password. On a station, make sure **Employee ID** is selected; at a desk, make sure **Password** is selected. |
+| Account locked after several tries | You hit the 5-try limit on the **Password** tab. Wait 30 minutes, or ask your administrator to **Unlock** you now from the Users screen. (Employee ID / kiosk Employee ID sign-in cannot cause a lockout, but a lockout still blocks Employee ID sign-in until it clears.) |
 | Forgot your password | Ask your administrator to reset it for you — that's the only way to get a new password today. |
 | Don't have an account yet | Your administrator creates accounts. Ask your supervisor or administrator to set you up. |
 | A screen you expected isn't in the menu | Your role may not include it. Check with your supervisor — this is usually normal. |
-| Suddenly asked to sign in again | Your session timed out after inactivity: normally 15 minutes, or 30 minutes with the personal-phone option on Shop Floor. Sign in with your own badge/account to return to your work. |
+| Suddenly asked to sign in again | Your session timed out after inactivity: normally 15 minutes, or 30 minutes with the personal-phone option on Shop Floor. Sign in with your own Employee ID or account to return to your work. |
 | Dashboard numbers look stale | Click the refresh button at the top of the Dashboard, or press **Ctrl + Shift + R**. |
 | Someone else's name is on your work | The previous person didn't sign out of the shared station. Sign them out (or sign in fresh) and tell your supervisor. |
 
@@ -203,7 +203,7 @@ Ask your **supervisor** first for day-to-day questions. For account problems —
 
 A two-minute warm-up the first time you sign in:
 
-1. Sign in the way your administrator told you (**Password** at a desk, or **Badge Only** at a station).
+1. Sign in the way your administrator told you (**Password** at a desk, or **Employee ID** at a station).
 2. On the **Dashboard**, read the alert bars and KPI cards at the top. Click one card to see the detail behind it, then come back.
 3. Press **Ctrl + K** (or **/**) to open **search**, type a work order or part you know, and open a result.
 4. Press **Ctrl + /** to open the **Keyboard Shortcuts** window and skim the list. Press **Esc** to close it.

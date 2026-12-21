@@ -122,7 +122,7 @@ describe('HankBriefing', () => {
     expect(screen.getByText(fixture.coverage_notes[0])).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'WO-1007 needs a drawing' }));
     expect(onNavigate).toHaveBeenCalledTimes(1);
-    const inboxLink = screen.getByRole('link', { name: 'Open Action Inbox' });
+    const inboxLink = screen.getByRole('link', { name: 'Open Floor Exceptions' });
     expect(inboxLink).toHaveAttribute('href', '/action-inbox');
     fireEvent.click(inboxLink);
     expect(onNavigate).toHaveBeenCalledTimes(2);
@@ -143,7 +143,7 @@ describe('HankBriefing', () => {
     const bounded = screen.getByRole('region', { name: 'Open blockers' });
     expect(within(bounded).getByText('51+')).toBeInTheDocument();
     expect(within(bounded).getByText(/Showing the first 1\./)).toBeInTheDocument();
-    expect(within(bounded).getByRole('link', { name: 'Review Action Inbox' })).toHaveAttribute('href', '/action-inbox');
+    expect(within(bounded).getByRole('link', { name: 'Review Floor Exceptions' })).toHaveAttribute('href', '/action-inbox');
   });
 
   it.each([

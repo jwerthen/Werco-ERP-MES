@@ -24,7 +24,7 @@ describe('Help Center content stays in agreement with docs/onboarding', () => {
 
   it('getting-started names the current login tabs and Unlock action', () => {
     const text = fs.readFileSync(path.join(docsDir, '01-getting-started.md'), 'utf8');
-    expect(text).toContain('**Badge Only**');
+    expect(text).toContain('**Employee ID**');
     expect(text).toContain('**Password**');
     expect(text).toContain('**Unlock**');
     expect(text).not.toContain('**Badge ID** and **Email**');

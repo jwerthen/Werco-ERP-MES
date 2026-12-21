@@ -184,7 +184,7 @@ describe('CrewStationKiosk — held operations', () => {
     await userEvent.click(screen.getByTestId('kiosk-resume-confirm'));
 
     // Confirming opens the signature screen — it does not resume.
-    expect(await screen.findByText(/scan badge to resume/i)).toBeInTheDocument();
+    expect(await screen.findByText(/enter Employee ID to resume/i)).toBeInTheDocument();
     expect(mocked.resumeOperation).not.toHaveBeenCalled();
   });
 

@@ -164,7 +164,7 @@ export default function ExportAuthorizationDialog({
       <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-[4px] border border-slate-700 px-3 py-2.5 text-sm">
         {user.employee_id ? (
           <>
-            <dt className="text-slate-400">Badge / ID</dt>
+            <dt className="text-slate-400">Employee ID</dt>
             <dd className="font-mono text-slate-200">{user.employee_id}</dd>
           </>
         ) : null}
