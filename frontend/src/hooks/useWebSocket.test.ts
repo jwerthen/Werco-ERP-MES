@@ -4,10 +4,14 @@ import { resetWebSocketConnectionsForTests, useWebSocket } from './useWebSocket'
 
 jest.mock('../services/api', () => ({
   __esModule: true,
-  default: { ensureFreshAccessToken: jest.fn() },
+  default: {
+    ensureFreshAccessToken: jest.fn(),
+    endSessionIfRefreshRejected: jest.fn(),
+  },
 }));
 
 const ensureFreshAccessToken = api.ensureFreshAccessToken as jest.Mock;
+const endSessionIfRefreshRejected = api.endSessionIfRefreshRejected as jest.Mock;
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -50,7 +54,9 @@ describe('useWebSocket token refresh', () => {
     sessionStorage.setItem('token', 'fresh-token');
     FakeWebSocket.instances = [];
     ensureFreshAccessToken.mockReset();
+    endSessionIfRefreshRejected.mockReset();
     ensureFreshAccessToken.mockResolvedValue('fresh-token');
+    endSessionIfRefreshRejected.mockReturnValue(false);
     (global as any).WebSocket = FakeWebSocket;
     resetWebSocketConnectionsForTests();
   });
@@ -117,6 +123,46 @@ describe('useWebSocket token refresh', () => {
     await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1));
     expect(ensureFreshAccessToken.mock.calls.length).toBeGreaterThan(1);
     expect(FakeWebSocket.instances.at(-1)?.url).toContain('token=rotated-token');
+    unmount();
+  });
+
+  it('ends a PIN-reauth session instead of retrying refresh', async () => {
+    const pinError = { response: { status: 401, data: { detail: { code: 'floor_pin_reauth_required' } } } };
+    ensureFreshAccessToken.mockRejectedValue(pinError);
+    endSessionIfRefreshRejected.mockReturnValue(true);
+    const { unmount } = renderHook(() =>
+      useWebSocket({ url: 'ws://localhost/ws/updates?token=stale-token', reconnectMinDelayMs: 1000 })
+    );
+
+    await waitFor(() => expect(ensureFreshAccessToken).toHaveBeenCalledTimes(1));
+    expect(endSessionIfRefreshRejected).toHaveBeenCalledWith(pinError);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(ensureFreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    unmount();
+  });
+
+  it('logs out a dead refresh token instead of retrying refresh', async () => {
+    const deadRefresh = { response: { status: 401, data: { detail: 'Invalid or expired refresh token' } } };
+    ensureFreshAccessToken.mockRejectedValue(deadRefresh);
+    endSessionIfRefreshRejected.mockReturnValue(true);
+    const { unmount } = renderHook(() =>
+      useWebSocket({ url: 'ws://localhost/ws/updates?token=stale-token', reconnectMinDelayMs: 1000 })
+    );
+
+    await waitFor(() => expect(ensureFreshAccessToken).toHaveBeenCalledTimes(1));
+    expect(endSessionIfRefreshRejected).toHaveBeenCalledWith(deadRefresh);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(ensureFreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(0);
     unmount();
   });
 

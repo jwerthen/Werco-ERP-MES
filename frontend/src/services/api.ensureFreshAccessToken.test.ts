@@ -16,13 +16,16 @@ jest.mock('axios', () => {
   const create = jest.fn(() => mockAxiosInstance);
   return {
     __esModule: true,
-    default: { create, post: mockAxiosPost },
+    default: { create, post: mockAxiosPost, isAxiosError: (error: { isAxiosError?: boolean }) => Boolean(error?.isAxiosError) },
     create,
     post: mockAxiosPost,
+    isAxiosError: (error: { isAxiosError?: boolean }) => Boolean(error?.isAxiosError),
   };
 });
 
 import api from './api';
+import { FLOOR_PIN_REAUTH_CODE } from './badgeSignOn';
+import { consumeSignInNotice } from '../utils/signInNotice';
 
 describe('ensureFreshAccessToken', () => {
   beforeEach(() => {
@@ -64,5 +67,49 @@ describe('ensureFreshAccessToken', () => {
 
     await expect(Promise.all([first, second])).resolves.toEqual(['shared-access', 'shared-access']);
     expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('endSessionIfRefreshRejected', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    mockAxiosPost.mockReset();
+    api.logout();
+    window.history.replaceState(null, '', '/kiosk');
+  });
+
+  it('ends a floor-PIN reauth refusal and does not treat it as retryable', () => {
+    api.setTokens('badge-access', 'badge-refresh', 30);
+    const error = {
+      isAxiosError: true,
+      response: {
+        status: 401,
+        data: { detail: { code: FLOOR_PIN_REAUTH_CODE, message: 'Sign in again with your Employee ID and PIN.' } },
+      },
+    };
+
+    expect(api.endSessionIfRefreshRejected(error)).toBe(true);
+    expect(sessionStorage.getItem('token')).toBeNull();
+    expect(consumeSignInNotice()).toBe('Sign in again with your Employee ID and PIN.');
+  });
+
+  it('logs out an invalid or expired refresh token', () => {
+    api.setTokens('stale-access', 'dead-refresh', 30);
+    const error = {
+      isAxiosError: true,
+      response: { status: 401, data: { detail: 'Invalid or expired refresh token' } },
+    };
+
+    expect(api.endSessionIfRefreshRejected(error)).toBe(true);
+    expect(sessionStorage.getItem('token')).toBeNull();
+    expect(sessionStorage.getItem('refreshToken')).toBeNull();
+  });
+
+  it('leaves the session alone after a transient refresh failure', () => {
+    api.setTokens('stale-access', 'live-refresh', 30);
+    const error = { isAxiosError: true, message: 'Network Error' };
+
+    expect(api.endSessionIfRefreshRejected(error)).toBe(false);
+    expect(sessionStorage.getItem('token')).toBe('stale-access');
   });
 });

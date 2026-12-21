@@ -848,6 +848,25 @@ class ApiService {
   }
 
   /**
+   * End the session when `/auth/refresh` refused it. Returns true when the
+   * session was ended. A network error, 429, or 5xx returns false so a
+   * WebSocket reconnect can retry without logging the user out.
+   */
+  endSessionIfRefreshRejected(error: unknown): boolean {
+    if (isFloorPinReauthRequired(error)) {
+      this.endSessionForPinReauth(error);
+      return true;
+    }
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    if (status === 401 || status === 403) {
+      this.logout();
+      this.redirectToLoginUnlessKiosk();
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Return a live access token, refreshing first when the stored one is missing
    * or within 60 seconds of expiry. HTTP interceptors, Hank streams, and
    * WebSocket reconnect all share this door so a socket never retries a stale

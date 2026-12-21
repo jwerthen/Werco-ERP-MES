@@ -149,12 +149,15 @@ const connect = async (connection: SharedConnection) => {
     if (urlNeedsToken(connection.url)) {
       try {
         await api.ensureFreshAccessToken();
-      } catch {
-        // Keep the socket down and retry. Opening with the expired JWT is what
-        // produced the handshake 403 loop after the 15-minute access TTL.
+      } catch (refreshError) {
+        // Opening with the expired JWT is what produced the handshake 403 loop
+        // after the 15-minute access TTL. A refused refresh ends the session
+        // the same way HTTP 401 already does; only a transient failure retries.
         if (generation === connection.connectGeneration) {
           broadcastStatus(connection, 'closed');
-          scheduleReconnect(connection);
+          if (!api.endSessionIfRefreshRejected(refreshError)) {
+            scheduleReconnect(connection);
+          }
         }
         return;
       }
