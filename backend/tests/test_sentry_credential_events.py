@@ -393,6 +393,21 @@ def test_scrub_sentry_event_redacts_an_invite_url_on_a_transaction():
     assert scrubbed["contexts"]["trace"]["description"] == "GET /api/v1/auth/invites/[REDACTED]"
 
 
+def test_scrub_sentry_event_redacts_a_mixed_case_invite_url():
+    event = {
+        "request": {
+            "url": f"https://api.example/api/v1/Auth/Invites/{INVITE_TOKEN}",
+            "headers": {"Referer": f"https://app.example/Invite/{INVITE_TOKEN}"},
+        },
+        "transaction": f"GET /api/v1/Auth/Invites/{INVITE_TOKEN}",
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert scrubbed["request"]["url"].endswith("/Auth/Invites/[REDACTED]")
+    assert scrubbed["request"]["headers"]["Referer"] == "https://app.example/Invite/[REDACTED]"
+
+
 def test_scrub_sentry_event_redacts_invite_tokens_in_list_headers():
     """Sentry sometimes stores request headers as a list of pairs, not a dict."""
     event = {

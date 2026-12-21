@@ -116,8 +116,11 @@ _CREDENTIAL_ROUTE_PATTERNS = tuple(
 # (``request.url``, the transaction name, span descriptions, and
 # ``contexts.trace.description``). ``[REDACTED]`` matches the request-log redaction of
 # the same path.
-_INVITE_SECRET_IN_TEXT = re.compile(r"(/auth/invites/)[^/\s\"'?#]+")
-_FRONTEND_INVITE_SECRET_IN_TEXT = re.compile(r"(/invite/)[^/\s\"'?#]+")
+# React Router matches ``/invite/:token`` case-insensitively, and a client can
+# request a mixed-case API path, so the path prefix is matched without regard
+# to case. The replacement keeps the original prefix spelling.
+_INVITE_SECRET_IN_TEXT = re.compile(r"(/auth/invites/)[^/\s\"'?#]+", re.IGNORECASE)
+_FRONTEND_INVITE_SECRET_IN_TEXT = re.compile(r"(/invite/)[^/\s\"'?#]+", re.IGNORECASE)
 
 
 def describe_exception(exc: BaseException) -> str:
@@ -168,7 +171,11 @@ def _mask_value(match: "re.Match[str]") -> str:
 
 
 def redact_invite_secret(text: str) -> str:
-    """Replace a hire-invite token in an API path or the SPA accept URL."""
+    """Replace a hire-invite token in an API path or the SPA accept URL.
+
+    Matching is case-insensitive: ``/Invite/<token>`` still renders the invite
+    page, and ``/Auth/Invites/<token>`` can still be logged on a miss.
+    """
     text = _INVITE_SECRET_IN_TEXT.sub(r"\1[REDACTED]", text)
     return _FRONTEND_INVITE_SECRET_IN_TEXT.sub(r"\1[REDACTED]", text)
 

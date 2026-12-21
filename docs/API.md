@@ -17641,7 +17641,9 @@ There is no delete endpoint.
 > set the password. A password change, admin reset, or successful accept expires every still-open
 > invite for that person, so a leftover link cannot overwrite the password later. Request logs
 > and Sentry events redact the invite secret in the path (`/auth/invites/[REDACTED]`),
-> including `request.url`, span descriptions, and `contexts.trace.description`.
+> matched case-insensitively, including `request.url`, span descriptions, and
+> `contexts.trace.description`. The SPA accept path `/invite/<token>` is redacted
+> the same way, including mixed-case `/Invite/<token>`.
 > A password supplied on create, CSV import, `POST /auth/register`, or admin reset sets
 > `must_change_password`. A password session with that flag may only call `GET /users/me`,
 > `POST /users/change-password`, logout and refresh until the person chooses a new password.
@@ -20316,7 +20318,7 @@ standalone laser-nest routes carry their own **10/minute** caps — see Laser Ne
 `navigator.sendBeacon` cannot set headers. Its cap is deliberately generous — a whole shop shares
 one NAT IP and a single tab flushes at most every 5 s — since a tight cap silently drops error
 reports during exactly the mass-failure incident you want them for. The endpoint **writes nothing
-to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. Hire-invite secrets in the posted `url`, `message`, `stack`, and `componentStack` are redacted with the same `redact_invite_secret` rule as request logs and Sentry (`/invite/[REDACTED]` and `/auth/invites/[REDACTED]`) before any log line is written. The SPA beacon applies that same redaction before it posts. It
+to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. Hire-invite secrets in the posted `url`, `message`, `stack`, and `componentStack` are redacted with the same `redact_invite_secret` rule as request logs and Sentry (`/invite/[REDACTED]` and `/auth/invites/[REDACTED]`, matched case-insensitively so `/Invite/<token>` is covered) before any log line is written. The SPA beacon applies that same redaction before it posts. It
 used to resolve the client-supplied `userId` to a user row and write an audit row, which let anyone
 forge tamper-evident audit-chain entries attributed to a named employee in a named company. The
 body is additionally capped at **50 entries** with per-field length limits (**422** over either).

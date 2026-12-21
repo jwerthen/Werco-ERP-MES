@@ -131,6 +131,43 @@ def test_invite_url_posted_to_the_error_log_is_logged_redacted(client: TestClien
     assert "URL: https://wercomfg.app/invite/[REDACTED]" in logged
 
 
+def test_mixed_case_invite_url_posted_to_the_error_log_is_logged_redacted(
+    client: TestClient, db_session: Session, caplog
+):
+    """React Router matches ``/invite/:token`` case-insensitively.
+
+    A crash on ``/Invite/<token>`` still posts the live secret. The server
+    backstop must redact that path the same way it redacts the lowercase one.
+    """
+    secret = "live-hire-invite-secret-token"
+    invite_url = f"https://wercomfg.app/Invite/{secret}"
+    payload = {
+        "errors": [
+            _entry(
+                boundaryLevel="global",
+                boundaryName="window.onerror",
+                url=invite_url,
+                message=f"TypeError while opening {invite_url}",
+                stack=f"TypeError: boom\n    at {invite_url}",
+                componentStack=f"\n    in AcceptInvite\n    at {invite_url}",
+            )
+        ]
+    }
+
+    with caplog.at_level(logging.DEBUG, logger="app.api.endpoints.errors"):
+        response = client.post(ENDPOINT, json=payload)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"status": "queued", "count": 1}
+    assert db_session.query(AuditLog).count() == 0
+
+    logged = _logged_error_text(caplog)
+    assert secret not in logged
+    assert "https://wercomfg.app/Invite/[REDACTED]" in logged
+    assert "CRITICAL FRONTEND ERROR" in logged
+    assert "URL: https://wercomfg.app/Invite/[REDACTED]" in logged
+
+
 def test_full_client_batch_is_still_accepted(client: TestClient, db_session: Session):
     """The cap must not break the real client: 50 entries is exactly maxQueueSize."""
     payload = {"errors": [_entry(id=f"err_{i}") for i in range(errors_module.MAX_ERRORS_PER_REQUEST)]}

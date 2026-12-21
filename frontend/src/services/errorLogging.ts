@@ -62,9 +62,12 @@ const clamp = (value: string, max: number): string => (value.length > max ? valu
 const clampOptional = (value: string | undefined, max: number): string | undefined =>
   value === undefined ? undefined : clamp(value, max);
 
-/** Same hire-invite path redaction as ``redact_invite_secret`` on the API. */
-const INVITE_SECRET_IN_TEXT = /(\/auth\/invites\/)[^/\s"'?#]+/g;
-const FRONTEND_INVITE_SECRET_IN_TEXT = /(\/invite\/)[^/\s"'?#]+/g;
+/** Same hire-invite path redaction as ``redact_invite_secret`` on the API.
+ * Case-insensitive: React Router matches ``/invite/:token`` that way, so a crash
+ * on ``/Invite/<token>`` still carries the live secret in ``window.location.href``.
+ */
+const INVITE_SECRET_IN_TEXT = /(\/auth\/invites\/)[^/\s"'?#]+/gi;
+const FRONTEND_INVITE_SECRET_IN_TEXT = /(\/invite\/)[^/\s"'?#]+/gi;
 
 export const redactInviteSecret = (text: string): string =>
   text.replace(INVITE_SECRET_IN_TEXT, '$1[REDACTED]').replace(FRONTEND_INVITE_SECRET_IN_TEXT, '$1[REDACTED]');

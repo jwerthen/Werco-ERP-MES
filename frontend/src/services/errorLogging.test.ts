@@ -225,6 +225,30 @@ describe('errorLogging crash beacon', () => {
     }
   });
 
+  it('redacts a mixed-case hire-invite secret from the crash beacon', async () => {
+    const secret = 'live-hire-invite-secret-token';
+    const previousPath = `${window.location.pathname}${window.location.search}`;
+    window.history.pushState({}, '', `/Invite/${secret}`);
+
+    try {
+      logError({
+        error: new Error(`failed on https://wercomfg.app/Invite/${secret}`),
+        errorInfo: { componentStack: `\n    in AcceptInvite\n    at https://wercomfg.app/Invite/${secret}` },
+        boundaryName: 'window.onerror',
+        boundaryLevel: 'global',
+      });
+
+      const text = await readBlobText(sendBeacon.mock.calls[0][1] as Blob);
+      expect(text).not.toContain(secret);
+      const [entry] = JSON.parse(text).errors;
+      expect(entry.url).toContain('/Invite/[REDACTED]');
+      expect(entry.message).toContain('/Invite/[REDACTED]');
+      expect(entry.componentStack).toContain('/Invite/[REDACTED]');
+    } finally {
+      window.history.pushState({}, '', previousPath || '/');
+    }
+  });
+
   it('never sends the half-typed form contents a form boundary preserved', async () => {
     logError({
       error: new Error('form crash'),

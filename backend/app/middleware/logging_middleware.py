@@ -30,11 +30,15 @@ logger = get_logger(__name__)
 # Public hire-invite routes carry the raw secret in the path. Query keys named
 # ``token`` are already redacted; the path was not, so a 4xx (including a 422
 # weak-password accept, while the invite is still valid) logged the secret.
-_INVITE_SECRET_PATH = re.compile(r"^(.*?/auth/invites/)[^/]+(/accept)?/?$")
+_INVITE_SECRET_PATH = re.compile(r"^(.*?/auth/invites/)[^/]+(/accept)?/?$", re.IGNORECASE)
 
 
 def redact_logged_path(path: str) -> str:
-    """Replace the invite token in a request path with ``[REDACTED]``."""
+    """Replace the invite token in a request path with ``[REDACTED]``.
+
+    The match is case-insensitive so a mixed-case miss still cannot write the
+    live secret into the request log.
+    """
     return _INVITE_SECRET_PATH.sub(r"\1[REDACTED]\2", path)
 
 
