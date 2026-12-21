@@ -98,6 +98,14 @@ export default function HelpDrawer() {
       document.removeEventListener('keydown', handleFocusTrap);
       if (previouslyFocused && typeof previouslyFocused.focus === 'function' && document.contains(previouslyFocused)) {
         previouslyFocused.focus();
+        return;
+      }
+      // Opening Help from Help & Tours focuses a menu item that then unmounts.
+      // Restore the still-mounted Help & Tours trigger so keyboard focus does
+      // not fall through to the page body.
+      const helpToursTrigger = document.querySelector<HTMLElement>('[data-tour="help-menu"]');
+      if (helpToursTrigger && typeof helpToursTrigger.focus === 'function') {
+        helpToursTrigger.focus();
       }
     };
   }, [isOpen]);

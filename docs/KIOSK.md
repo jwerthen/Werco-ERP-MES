@@ -16,7 +16,9 @@ desktop breakpoint, where the rest of the office header cluster is hidden. While
 drawer is open, window-level badge capture is paused so a scan or Enter cannot sign in
 or confirm a badge action under the overlay. Opening Help also clears a partial badge,
 so the next scan cannot append to leftover characters. The drawer takes focus while it
-is open and keeps Tab inside it. The drawer closes on navigation and sign-out.
+is open and keeps Tab inside it. Closing restores the control that opened it; opening
+from **Help & Tours** restores that menu trigger after the menu item unmounts. The
+drawer closes on navigation and sign-out.
 
 `/kiosk` now serves **two coexisting modes**, dispatched by URL param:
 

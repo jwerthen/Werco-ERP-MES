@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTour } from '../../context/TourContext';
 import { getToursForRole, getHelpTipsForRole, getTour } from '../../data/tours';
@@ -60,6 +60,7 @@ export default function TourMenu() {
   const { showHelp } = useKeyboardShortcutsContext();
   const navigate = useNavigate();
   const { openHelp } = useHelp();
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   // Get role-filtered tours and tips
   const roleTours = useMemo(() => getToursForRole(role, isSuperuser), [role, isSuperuser]);
@@ -106,6 +107,8 @@ export default function TourMenu() {
   return (
     <div className="relative">
       <button
+        ref={triggerRef}
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
         className="flex h-[34px] w-[34px] items-center justify-center rounded-[3px] text-fd-mute transition-colors hover:text-fd-body"
         style={{ background: 'var(--fd-sunken)', border: '1px solid var(--fd-line)' }}
@@ -306,6 +309,9 @@ export default function TourMenu() {
               <button
                 type="button"
                 onClick={() => {
+                  // The menu item is about to unmount. Move focus to the
+                  // still-mounted trigger so the Help drawer can restore it.
+                  triggerRef.current?.focus();
                   setIsOpen(false);
                   openHelp();
                 }}
