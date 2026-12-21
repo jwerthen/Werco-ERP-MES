@@ -92,10 +92,10 @@ export default function TourMenu() {
       if (tour.startPath) {
         navigate(tour.startPath);
         setTimeout(() => {
-          startTour(tour);
+          startTour(tour, { explicit: true });
         }, 600);
       } else {
-        startTour(tour);
+        startTour(tour, { explicit: true });
       }
     }
   };

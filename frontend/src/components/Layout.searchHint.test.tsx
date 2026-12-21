@@ -64,7 +64,7 @@ jest.mock('../context/AuthContext', () => ({
 // Layout. Stub it so the sidebar renders without a TourProvider wrapper.
 jest.mock('../context/TourContext', () => ({
   __esModule: true,
-  useTour: () => ({ startTour: jest.fn(), isTourComplete: () => true }),
+  useTour: () => ({ startTour: jest.fn(), isTourComplete: () => true, completionsReady: true }),
 }));
 
 import Layout from './Layout';

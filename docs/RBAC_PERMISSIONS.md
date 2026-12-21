@@ -3307,15 +3307,17 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 | Floor PIN — set / reset / clear / unlock (`PUT` / `DELETE /users/{user_id}/floor-pin`, `POST …/floor-pin/unlock`; signed in — any API token 403). Manager: Operator / Supervisor / Shipping / Viewer accounts only | ✓ | ✓ | | | | | |
 | Grant / revoke export authorization (`PUT /users/{id}/export-authorization`; reason required; no API token) | ✓ | | | | | | |
 | Grant / revoke engineering (`PUT /users/{id}/engineering-authorization`; reason required; no API token) — see [Engineering authorization](#engineering-authorization) | ✓ | | | | | | |
-| Own profile + notification settings (`/users/me/*`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Own profile, tour completions, + notification settings (`/users/me/*`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Mention search (`GET /users/mention-search`, `{id, display_name}` only — see [Comments and watchers](#comments-and-watchers)) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 > **Self-scoped `/users/me/*` routes are open to every authenticated role — by construction, not by
-> grant.** `GET /users/me`, `PUT /users/me/phone`, `GET`/`PUT /users/me/notification-preferences`,
-> and `POST /users/me/test-sms` (`app/api/endpoints/users.py`) carry **no `require_role`**: they
+> grant.** `GET /users/me`, `GET`/`PUT`/`DELETE /users/me/tour-completions`, `PUT /users/me/phone`,
+> `GET`/`PUT /users/me/notification-preferences`, and `POST /users/me/test-sms`
+> (`app/api/endpoints/users.py`) carry **no `require_role`**: they
 > read and write only `current_user` and **never accept a user id**, so there is no id to authorize
 > and no path to another user's record. The backing UI is **My Settings** (`/settings`), routed for
-> all authenticated roles. Notes:
+> all authenticated roles, plus the guided tours that record completion. A crew-station badge token
+> may call the tour-completion routes; `GET /users/me` stays outside that path fence. Notes:
 > - **Phone changes are audited** on both the self-service path (`extra_data.source =
 >   "self_service"`) and the Admin `POST /users/` / `PUT /users/{id}` paths — the phone is the
 >   destination of every SMS alert. Numbers are normalized to E.164; an invalid number is **400**.
@@ -4359,7 +4361,8 @@ and writes an `EXPORT` audit row through `AuditService`:
 >   `POST /shop-floor/operations/{id}/complete` (Admin / Manager / Supervisor / Operator / Quality),
 >   while clock-in, production and clock-out still accept it — see
 >   [Work Orders](#work-orders).
->   Outside `/api/v1/shop-floor/*` (+ `POST /auth/employee-logout`) the token is **403**
+>   Outside `/api/v1/shop-floor/*` (+ `POST /auth/employee-logout` and the self-scoped
+>   `/api/v1/users/me/tour-completions` routes) the token is **403**
 >   (path-fenced in `get_current_user`). No refresh token is ever minted. The mint runs the floor-PIN
 >   step (migration `130`): a badge whose user has a PIN must be followed by it, and with the
 >   company's PIN policy on a badge with no PIN is refused — an authentication rule, not a role

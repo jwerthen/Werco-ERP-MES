@@ -28,6 +28,7 @@ jest.mock('../services/api', () => ({
     resolveScanAction: jest.fn(),
     scannerLookup: jest.fn(),
     getOperationDetails: jest.fn(),
+    getOperationSteps: jest.fn(),
   },
 }));
 
@@ -178,6 +179,18 @@ describe('ShopFloorSimple scan resolution', () => {
     mockedApi.getShopFloorOperations.mockResolvedValue({ operations: [OPERATION] });
     mockedApi.getWorkCenterQueue.mockResolvedValue({ queue: [] });
     mockedApi.getOperationDetails.mockResolvedValue(OPERATION_DETAILS);
+    mockedApi.getOperationSteps.mockResolvedValue({
+      operation_id: 101,
+      work_order_id: 42,
+      work_order_number: 'WO-2026-0042',
+      operation_status: 'ready',
+      is_serialized: false,
+      serial_numbers: [],
+      steps: [],
+      steps_total: 0,
+      steps_recorded: 0,
+      completeness: {},
+    });
   });
 
   it('resolves a scan-box operation hit: search, row highlight, and details modal', async () => {

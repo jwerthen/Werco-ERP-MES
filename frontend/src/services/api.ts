@@ -1070,6 +1070,27 @@ class ApiService {
     return response.data;
   }
 
+  async getTourCompletions(): Promise<{ completed: Array<{ tour_id: string; completed_at: string }> }> {
+    const response = await this.api.get<{ completed: Array<{ tour_id: string; completed_at: string }> }>(
+      '/users/me/tour-completions'
+    );
+    return response.data;
+  }
+
+  async completeTour(tourId: string): Promise<{ completed: Array<{ tour_id: string; completed_at: string }> }> {
+    const response = await this.api.put<{ completed: Array<{ tour_id: string; completed_at: string }> }>(
+      `/users/me/tour-completions/${encodeURIComponent(tourId)}`
+    );
+    return response.data;
+  }
+
+  async resetTourCompletions(): Promise<{ completed: Array<{ tour_id: string; completed_at: string }> }> {
+    const response = await this.api.delete<{ completed: Array<{ tour_id: string; completed_at: string }> }>(
+      '/users/me/tour-completions'
+    );
+    return response.data;
+  }
+
   // Work Centers
   async getWorkCenters(activeOnly = true): Promise<WorkCenter[]> {
     // The list route defaults to 100 rows, and that default page is cached.

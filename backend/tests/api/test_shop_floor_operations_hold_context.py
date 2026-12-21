@@ -245,6 +245,8 @@ def test_unheld_rows_are_byte_identical_to_before(client: TestClient, db_session
 
     assert "hold" not in rows[ready_op.id]
     assert "hold" not in rows[progress_op.id]
+    assert rows[ready_op.id]["steps_total"] == 0
+    assert rows[ready_op.id]["steps_recorded"] == 0
 
 
 def test_hold_context_is_tenant_scoped(client: TestClient, db_session: Session):

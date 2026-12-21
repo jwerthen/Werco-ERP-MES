@@ -8,7 +8,7 @@
 
 ## Clocking in at the kiosk
 
-When you sign in, the system takes you straight to the **Shop Floor Operations** screen — the kiosk. This is where you spend almost all of your time.
+When you sign in, the system takes you straight to the **Shop Floor Operations** screen — the kiosk. This is where you spend almost all of your time. The first time you land here, a **First Shift** tour walks the station picker, **+1 piece**, **Process steps**, and **Hold**. Finish or close it once; the next tablet you sign in on will remember.
 
 > Heads up: Your administrator or IT will create your account and give you your sign-in details. At many stations you sign in with your employee badge number instead of a password. Never share your sign-in.
 
@@ -133,7 +133,9 @@ Pause a job whenever you have to step away or hit a problem you can't fix at the
 Record what you make as you go. There are three ways, depending on how you like to work:
 
 **The fast way — one part at a time:**
-- Each time you finish a good part, tap **+1 Complete** on the job card. The progress bar ticks up. This is the simplest method for most stations.
+- Each time you finish a good part, tap **+1 piece** on the job card. The count records itself after a short pause, and **Undo** takes back a tap that has not been saved yet. This is the simplest method for most stations.
+- If a save's outcome is unknown, tap **Check original pieces**. That check uses the original report, even after the job has left **My work**. **Check Out** and **Hold** wait until tapped pieces have saved or that check is done.
+- If the card shows **Process steps**, tap it to record measurements and checks. A measurement that is truly out of tolerance offers **Hold + file NCR**, which puts the job on hold and files the report for quality.
 
 **The batch way — several at once:**
 1. Tap **More** to open the **Add Completed Quantity** window.
@@ -144,7 +146,7 @@ Record what you make as you go. There are three ways, depending on how you like 
 
 **At the end of a session — checking out:**
 1. Tap **Check Out** to open the **Check Out** window.
-2. Enter any **Additional good parts at checkout** — only parts you haven't already counted with **+1 Complete**.
+2. Enter any **Additional good parts at checkout** — only parts you haven't already counted with **+1 piece**.
 3. Enter **Scrap**.
 4. Add **Notes** about issues or observations from this session.
 5. Tap **End time and save**. This stops your timer and saves your counts.
@@ -269,7 +271,7 @@ Run these two short drills on a training or sandbox work order, with your traine
 1. Use **Search** to find a work order.
 2. Tap **Details** and read the setup and run instructions.
 3. Tap **Check In** to start the operation.
-4. Tap **+1 Complete** a couple of times to record a few good parts (this is a partial — the job stays in progress).
+4. Tap **+1 piece** a couple of times to record a few good parts (this is a partial — the job stays in progress).
 5. Tap **Check Out**, add any remaining parts and a note, then **End time and save**.
 
 **Drill B — Exception flow**
