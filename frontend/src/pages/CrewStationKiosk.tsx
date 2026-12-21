@@ -37,6 +37,7 @@ import {
 import * as kioskClient from '../services/kioskStationClient';
 import ProductionRecoveryNotice from '../components/kiosk/ProductionRecoveryNotice';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
+import { isTerminalProductionRefusal, operationStatusLabel } from '../components/kiosk/productionRecovery';
 import { KioskApiError } from '../services/kioskStationClient';
 import { getKioskStationId } from '../utils/kiosk';
 import { startBlockKind, startBlockedLabel } from '../utils/startBlock';
@@ -412,7 +413,15 @@ export default function CrewStationKiosk() {
   const [view, setView] = useState<CrewView>({ name: 'board' });
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_crew');
-  const [recoveryBadge, setRecoveryBadge] = useState<'keyed' | 'one-tap' | null>(null);
+  const [recoveryTarget, setRecoveryTarget] = useState<{
+    kind: 'keyed' | 'one-tap';
+    operationId: number;
+    operatorId: number;
+    label: string;
+  } | null>(null);
+  const recoveryTargetRef = useRef(recoveryTarget);
+  recoveryTargetRef.current = recoveryTarget;
+  const [terminalClear, setTerminalClear] = useState<{ kind: 'keyed' | 'one-tap'; status: string } | null>(null);
   const [holdReason, setHoldReason] = useState<string | null>(null);
   const [joinEntryType, setJoinEntryType] = useState<'run' | 'setup'>('run');
   const [badgeError, setBadgeError] = useState<string | null>(null);
@@ -779,7 +788,7 @@ export default function CrewStationKiosk() {
   }, []);
 
   const workstationChangeBlocked = busy ||
-    oneTapUnbanked > 0 || reportRequest.unconfirmed != null || recoveryBadge != null;
+    oneTapUnbanked > 0 || reportRequest.unconfirmed != null || recoveryTarget != null;
 
   const selectWorkstation = async (id: number) => {
     if (workstationSaving || workstationChangeBlocked) return;
@@ -1066,7 +1075,7 @@ export default function CrewStationKiosk() {
   // sheet directly. Exactly one enabled capture exists at a time — this one is
   // only live on the board (sub-views and the complete modal own it otherwise).
   useBadgeCapture({
-    enabled: hasToken && view.name === 'board' && !busy && !recoveryBadge && !choosingWorkstation,
+    enabled: hasToken && view.name === 'board' && !busy && !recoveryTarget && !choosingWorkstation,
     value: boardBadgeBuffer,
     onValueChange: setBoardBadgeBuffer,
     onSubmit: (raw) => {
@@ -1782,13 +1791,44 @@ export default function CrewStationKiosk() {
   }
 
   // --- Unlocked crew station ------------------------------------------------------
+  const openRecovery = (target: {
+    kind: 'keyed' | 'one-tap';
+    operationId: number;
+    operatorId: number;
+    label: string;
+  }) => {
+    if (busy || recoveryTargetRef.current) return;
+    recoveryTargetRef.current = target;
+    setRecoveryTarget(target);
+    setBadgeError(null);
+    setTerminalClear(null);
+  };
+  const closeRecovery = () => {
+    recoveryTargetRef.current = null;
+    setRecoveryTarget(null);
+    setBadgeError(null);
+  };
+  const readOperationStatus = async (token: string, operationId: number) => {
+    try {
+      const details = await kioskClient.getOperation(token, operationId);
+      return operationStatusLabel(details.operation?.status);
+    } catch {
+      return 'no longer in progress';
+    }
+  };
   const confirmRecoveryBadge = async (badgeId: string) => {
-    if (busy) return;
+    const target = recoveryTargetRef.current;
+    if (!target || busy) return;
     setBusy(true);
     setBadgeError(null);
+    // A new check makes the previous terminal refusal stale. Clear stays hidden
+    // unless THIS attempt is refused after the receipt lookup.
+    setTerminalClear(null);
+    let operatorToken: string | null = null;
     try {
       const minted = await mintBadge(badgeId);
-      if (recoveryBadge === 'keyed') {
+      operatorToken = minted.access_token;
+      if (target.kind === 'keyed') {
         await reportRequest.retry(minted.user.id, (operationId, body) =>
           kioskClient.reportProduction(minted.access_token, operationId, body)
         );
@@ -1802,24 +1842,48 @@ export default function CrewStationKiosk() {
           })
         );
       }
-      setRecoveryBadge(null);
+      closeRecovery();
+      setTerminalClear(null);
       showToast('success', 'Original production report confirmed. Refreshing crew counts.');
       await bumpAndRefresh();
     } catch (err) {
       if (isBadgeSignOnCancelled(err)) return;
       setBadgeError(kioskErrorMessage(err, 'Could not confirm the original report. Try again.'));
+      if (isTerminalProductionRefusal(err)) {
+        const status = operatorToken
+          ? await readOperationStatus(operatorToken, target.operationId)
+          : 'no longer in progress';
+        setTerminalClear({ kind: target.kind, status });
+      }
     } finally {
       setBusy(false);
     }
+  };
+  const clearTerminalConfirmation = () => {
+    if (!terminalClear || busy) return;
+    if (terminalClear.kind === 'keyed') reportRequest.clear();
+    else oneTap.dropUnconfirmed?.();
+    setTerminalClear(null);
+    closeRecovery();
+    showToast('success', 'Unconfirmed production cleared. No quantities were added.');
   };
   const recoveryNotices = (
     <>
       <ProductionRecoveryNotice
         report={reportRequest.unconfirmed}
         busy={mutationsBlocked}
+        retryDisabled={recoveryTarget != null}
+        terminalStatus={terminalClear?.kind === 'keyed' ? terminalClear.status : null}
+        onClear={clearTerminalConfirmation}
         onRetry={() => {
-          setBadgeError(null);
-          setRecoveryBadge('keyed');
+          const report = reportRequest.unconfirmed;
+          if (!report) return;
+          openRecovery({
+            kind: 'keyed',
+            operationId: report.operationId,
+            operatorId: report.operatorId,
+            label: `${report.body.quantity_complete_delta || 0} good · ${report.body.quantity_scrapped_delta || 0} scrap · operation ${report.operationId}`,
+          });
         }}
       />
       {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && (
@@ -1827,28 +1891,48 @@ export default function CrewStationKiosk() {
           <p>
             {oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.
           </p>
-          <button
-            type="button"
-            className="btn-secondary mt-2"
-            disabled={mutationsBlocked}
-            onClick={() => {
-              setBadgeError(null);
-              setRecoveryBadge('one-tap');
-            }}
-          >
-            Check original pieces
-          </button>
+          {terminalClear?.kind === 'one-tap' && (
+            <p className="mt-2 text-sm">
+              Operation {oneTap.recovery.operationId} is {terminalClear.status}. These pieces were not saved. Clearing
+              them does not add quantities.
+            </p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={mutationsBlocked || recoveryTarget != null}
+              onClick={() => {
+                const recovery = oneTap.recovery;
+                if (!recovery) return;
+                openRecovery({
+                  kind: 'one-tap',
+                  operationId: recovery.operationId,
+                  operatorId: recovery.operatorId,
+                  label: `${oneTap.pendingLabel || 'Original pieces'} · ${recovery.pieces} piece${recovery.pieces === 1 ? '' : 's'} · operation ${recovery.operationId}`,
+                });
+              }}
+            >
+              Check original pieces
+            </button>
+            {terminalClear?.kind === 'one-tap' && (
+              <button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={clearTerminalConfirmation}>
+                Clear unconfirmed pieces
+              </button>
+            )}
+          </div>
         </div>
       )}
-      {recoveryBadge && (
+      {recoveryTarget && (
         <section aria-label="Confirm original production report" className="rounded border border-fd-line p-4">
+          <p className="text-center text-sm text-fd-body">{recoveryTarget.label}</p>
           <BadgeScanPanel
             busy={busy}
             blocked={mutationsBlocked}
             error={badgeError}
             idPrefix="crew-production-recovery"
             prompt="Original operator: scan badge to check report"
-            onCancel={() => setRecoveryBadge(null)}
+            onCancel={closeRecovery}
             onBadge={(badgeId) => void confirmRecoveryBadge(badgeId)}
           />
         </section>

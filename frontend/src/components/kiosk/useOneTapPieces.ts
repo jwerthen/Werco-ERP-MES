@@ -217,6 +217,12 @@ export interface OneTapPieces {
   uncertain?: boolean;
   recovery?: { operatorId: number; operationId: number; pieces: number } | null;
   recover?: (operatorId: number, post: (operationId: number, pieces: number, requestId: string) => Promise<unknown>) => Promise<void>;
+  /**
+   * Drop only the locked unconfirmed batch after a check proved that request
+   * did not commit and the operation can no longer accept it. Later unsent
+   * taps stay. Never posts.
+   */
+  dropUnconfirmed?: () => void;
   /** Everything not yet accepted by the server — what the ceiling must clamp. */
   unbanked: number;
   /** +1. Re-arms the window. */
@@ -622,6 +628,27 @@ export function useOneTapPieces<T = unknown>({
     setPhase('idle');
   }, [clearTimer, setPendingBoth, persistSnapshot]);
 
+  const dropUnconfirmed = useCallback(() => {
+    if (inFlightRef.current > 0 || checkingRef.current) return;
+    const locked = retryBatchRef.current?.pieces ?? 0;
+    if (locked <= 0) return;
+    clearTimer();
+    // Later taps sit above the locked batch and were never part of that request.
+    const remaining = Math.max(0, pendingRef.current - locked);
+    ambiguousRef.current = false;
+    retryBatchRef.current = null;
+    setPendingBoth(remaining);
+    persistSnapshot();
+    setError(null);
+    if (remaining <= 0) {
+      setPhase('idle');
+      return;
+    }
+    // The operation just refused a quantity write, so leftover taps stay held
+    // and are not auto-posted onto it.
+    setPhase(bindingMatches() ? 'pending' : 'orphaned');
+  }, [bindingMatches, clearTimer, persistSnapshot, setPendingBoth]);
+
   /**
    * Bank the delta if it can go, and write it down if it cannot.
    *
@@ -779,6 +806,7 @@ export function useOneTapPieces<T = unknown>({
     uncertain: retryBatchRef.current != null,
     recovery: pendingBindingRef.current?.identity ? { ...pendingBindingRef.current.identity, pieces: retryBatchRef.current?.pieces ?? pending } : null,
     recover,
+    dropUnconfirmed,
     retry,
     discard,
   };

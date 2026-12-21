@@ -64,6 +64,19 @@ def test_historical_receipt_recovers_after_operator_checkout_and_job_completion(
     assert operation.quantity_complete == 3
 
 
+def test_uncommitted_retry_after_completion_is_refused_and_writes_nothing(client, db_session):
+    _, headers, _, operation = clocked_in_job(client, db_session)
+    operation.status = OperationStatus.COMPLETE
+    db_session.commit()
+    payload = {"request_id": "receipt-uncommitted-complete", "quantity_complete_delta": 2}
+    refused = client.post(production_url(operation.id), headers=headers, json=payload)
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"] == "Operation must be in progress to add completed quantity"
+    db_session.refresh(operation)
+    assert operation.quantity_complete == 0
+    assert db_session.query(ProductionReceipt).count() == 0
+
+
 def test_changed_payload_or_operator_cannot_reuse_committed_request(client, db_session):
     _, headers, _, operation = clocked_in_job(client, db_session)
     payload = {"request_id": "receipt-batch-0003", "quantity_complete_delta": 3}
