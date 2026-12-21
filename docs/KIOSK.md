@@ -18,7 +18,9 @@ or confirm a badge action under the overlay. Opening Help also clears a partial 
 so the next scan cannot append to leftover characters. The drawer takes focus while it
 is open and keeps Tab inside it. Closing restores the control that opened it; opening
 from **Help & Tours** restores that menu trigger after the menu item unmounts. The
-drawer closes on navigation and sign-out.
+drawer closes when the path changes or the session ends. A query-string rewrite on
+the same page leaves it open, so kiosk badge capture stays paused. Escape closes
+Help only when no higher overlay is open.
 
 `/kiosk` now serves **two coexisting modes**, dispatched by URL param:
 

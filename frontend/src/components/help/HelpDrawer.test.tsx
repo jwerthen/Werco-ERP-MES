@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { HelpProvider, useHelp } from '../../context/HelpContext';
 import HelpButton from './HelpButton';
 import HelpDrawer from './HelpDrawer';
@@ -14,6 +14,7 @@ jest.mock('../../context/AuthContext', () => ({
 function Harness() {
   const { openHelp } = useHelp();
   const navigate = useNavigate();
+  const location = useLocation();
   return (
     <>
       <HelpButton />
@@ -22,6 +23,12 @@ function Harness() {
       </button>
       <button type="button" onClick={() => navigate('/login')}>
         Go to login
+      </button>
+      <button
+        type="button"
+        onClick={() => navigate({ pathname: location.pathname, search: '?id=1' })}
+      >
+        Update query
       </button>
       <HelpDrawer />
     </>
@@ -69,6 +76,73 @@ describe('Help drawer', () => {
     expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Go to login' }));
+    expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
+  });
+
+  it('stays open when the same page rewrites its query string', () => {
+    renderDrawer('/bom');
+
+    fireEvent.click(screen.getByTestId('help-button'));
+    expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update query' }));
+    expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+  });
+
+  it('closes on Escape when no higher overlay is open', () => {
+    renderDrawer();
+
+    fireEvent.click(screen.getByTestId('help-button'));
+    expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
+  });
+
+  it('does not close on Escape after another handler already prevented it', () => {
+    renderDrawer();
+
+    fireEvent.click(screen.getByTestId('help-button'));
+    const swallow = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') event.preventDefault();
+    };
+    window.addEventListener('keydown', swallow, true);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    window.removeEventListener('keydown', swallow, true);
+
+    expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+  });
+
+  it('does not close on Escape while a higher overlay dialog is open', () => {
+    renderDrawer();
+
+    fireEvent.click(screen.getByTestId('help-button'));
+    const overlay = document.createElement('div');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Search');
+    document.body.appendChild(overlay);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+
+    overlay.remove();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
+  });
+
+  it('still closes on Escape when a closed dialog stays mounted but hidden', () => {
+    renderDrawer();
+
+    fireEvent.click(screen.getByTestId('help-button'));
+    const hidden = document.createElement('aside');
+    hidden.setAttribute('role', 'dialog');
+    hidden.setAttribute('aria-hidden', 'true');
+    hidden.hidden = true;
+    document.body.appendChild(hidden);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    hidden.remove();
     expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
   });
 

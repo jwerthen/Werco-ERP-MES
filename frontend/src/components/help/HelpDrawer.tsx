@@ -22,15 +22,30 @@ function getFocusable(container: HTMLElement): HTMLElement[] {
   );
 }
 
+function dialogIsShown(el: HTMLElement): boolean {
+  if (el.hidden || el.closest('[hidden]')) return false;
+  if (el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]')) return false;
+  const style = window.getComputedStyle(el);
+  return style.display !== 'none' && style.visibility !== 'hidden';
+}
+
+/** Search, shortcuts, and page dialogs sit above Help; Escape should close those first. */
+function overlayOpenAboveHelp(helpRoot: HTMLElement | null): boolean {
+  if (!helpRoot) return false;
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [aria-modal="true"]')).some(
+    el => !helpRoot.contains(el) && dialogIsShown(el)
+  );
+}
+
 export default function HelpDrawer() {
   const { isOpen, guideId, closeHelp, setGuideId, restoreHelpTours } = useHelp();
   const { isAuthenticated } = useAuth();
   const location = useLocation();
   const kiosk = isKioskMode(location.pathname, location.search) || location.pathname.startsWith('/kiosk');
   const guide = getHelpGuide(guideId) ?? HELP_GUIDES[0];
-  const routeKey = `${location.pathname}${location.search}`;
-  const previousRoute = useRef(routeKey);
+  const previousPath = useRef(location.pathname);
   const wasAuthenticated = useRef(isAuthenticated);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const restoreHelpToursRef = useRef(restoreHelpTours);
   restoreHelpToursRef.current = restoreHelpTours;
@@ -38,21 +53,29 @@ export default function HelpDrawer() {
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeHelp();
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      // Ctrl+K / Ctrl+/ can open search or shortcuts above Help. One Escape
+      // must close that overlay only, not Help underneath it.
+      if (overlayOpenAboveHelp(drawerRef.current)) return;
+      event.preventDefault();
+      closeHelp();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, closeHelp]);
 
-  // HelpProvider sits above the router, so a route change or sign-out would
+  // HelpProvider sits above the router, so a path change or sign-out would
   // otherwise leave the overlay sitting on the next screen, including the
-  // kiosk badge login after idle logout.
+  // kiosk badge login after idle logout. Query-string rewrites on the same
+  // page (BOM selecting its first record, Shop Floor stripping ?scan=) are
+  // not a navigation away, so Help stays open and kiosk badge capture stays
+  // paused.
   useEffect(() => {
-    if (previousRoute.current !== routeKey) {
-      previousRoute.current = routeKey;
+    if (previousPath.current !== location.pathname) {
+      previousPath.current = location.pathname;
       closeHelp();
     }
-  }, [routeKey, closeHelp]);
+  }, [location.pathname, closeHelp]);
 
   useEffect(() => {
     if (wasAuthenticated.current && !isAuthenticated) closeHelp();
@@ -116,7 +139,7 @@ export default function HelpDrawer() {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60]" data-testid="help-drawer">
+    <div ref={drawerRef} className="fixed inset-0 z-[60]" data-testid="help-drawer">
       <button
         type="button"
         tabIndex={-1}
