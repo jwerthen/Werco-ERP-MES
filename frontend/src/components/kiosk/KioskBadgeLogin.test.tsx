@@ -39,6 +39,22 @@ describe('KioskBadgeLogin', () => {
     await waitFor(() => expect(onLogin).toHaveBeenCalledWith('991'));
   });
 
+  it('submits a wedge scan whose Enter lands on the last tapped keypad key', async () => {
+    const onLogin = jest.fn().mockResolvedValue(undefined);
+    render(<KioskBadgeLogin stationLabel="LASER1" onLogin={onLogin} />);
+
+    const lastKey = screen.getByTestId('kiosk-badge-key-9');
+    fireEvent.click(lastKey);
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('9');
+
+    // Chromium keeps focus on that key. The scanner then types the rest of the
+    // badge and its terminating Enter against the focused button.
+    fireEvent.keyDown(lastKey, { key: '4' });
+    fireEvent.keyDown(lastKey, { key: '2' });
+    fireEvent.keyDown(lastKey, { key: 'Enter' });
+    await waitFor(() => expect(onLogin).toHaveBeenCalledWith('942'));
+  });
+
   it('shows the backend rejection verbatim and clears for a re-scan', async () => {
     const onLogin = jest.fn().mockRejectedValue({ response: { data: { detail: 'Invalid employee ID' } } });
     render(<KioskBadgeLogin stationLabel="LASER1" onLogin={onLogin} />);

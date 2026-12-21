@@ -28,4 +28,17 @@ See [Roles](#roles--permissions).
     fireEvent.click(screen.getByRole('link', { name: 'Roles' }));
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
+
+  it('does not scroll a matching id outside the help root', () => {
+    const outside = document.createElement('div');
+    outside.id = 'roles--permissions';
+    outside.scrollIntoView = jest.fn();
+    document.body.appendChild(outside);
+
+    render(<MarkdownView source={'See [Roles](#roles--permissions).\n'} />);
+    fireEvent.click(screen.getByRole('link', { name: 'Roles' }));
+
+    expect(outside.scrollIntoView).not.toHaveBeenCalled();
+    outside.remove();
+  });
 });

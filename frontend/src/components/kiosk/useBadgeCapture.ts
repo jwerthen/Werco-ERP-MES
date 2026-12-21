@@ -34,7 +34,8 @@ interface UseBadgeCaptureOptions {
  *
  * Capture pauses while the Help drawer is open so a scanner or Enter cannot
  * sign in, open a crew sheet, or confirm a badge action under the overlay.
- * Enter aimed at a button or link is left to that control.
+ * A focused button does not take the scanner's Enter: Chromium leaves focus
+ * on the last tapped keypad key, and the wedge terminator still has to submit.
  */
 export function useBadgeCapture({
   enabled,
@@ -65,7 +66,6 @@ export function useBadgeCapture({
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
       }
       if (event.key === 'Enter') {
-        if (isInteractiveControl(event.target)) return;
         event.preventDefault();
         onSubmit(value);
         return;
@@ -82,9 +82,4 @@ export function useBadgeCapture({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [active, value, onValueChange, onSubmit, maxLength]);
-}
-
-function isInteractiveControl(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return Boolean(target.closest('button, a, [role="button"]'));
 }

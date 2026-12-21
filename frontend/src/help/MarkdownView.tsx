@@ -58,11 +58,9 @@ function assignHeadingIds(blocks: MdBlock[]): Map<MdBlock, string> {
 }
 
 function scrollHelpHeading(root: HTMLElement | null, rawId: string) {
+  if (!root) return;
   const id = decodeURIComponent(rawId);
-  const scope = root ?? document;
-  const heading =
-    (scope instanceof Document ? scope.getElementById(id) : scope.querySelector(`#${cssEscape(id)}`)) ??
-    document.getElementById(id);
+  const heading = root.querySelector(`#${cssEscape(id)}`);
   heading?.scrollIntoView({ block: 'start' });
 }
 

@@ -144,19 +144,24 @@ describe('useBadgeCapture', () => {
     });
   });
 
-  it('leaves Enter on a focused button to that control', () => {
+  it('submits the scanner Enter even when a keypad or Help button still has focus', () => {
     const onSubmit = jest.fn();
     render(
       <>
         <Probe onSubmit={onSubmit} />
+        <button type="button">7</button>
         <button type="button">Help</button>
       </>
     );
 
     fireEvent.keyDown(window, { key: '4' });
+    fireEvent.keyDown(window, { key: '2' });
+    fireEvent.keyDown(screen.getByRole('button', { name: '7' }), { key: 'Enter' });
+    expect(onSubmit).toHaveBeenCalledWith('42');
+
+    onSubmit.mockClear();
     fireEvent.keyDown(screen.getByRole('button', { name: 'Help' }), { key: 'Enter' });
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByTestId('buffer')).toHaveTextContent('4');
+    expect(onSubmit).toHaveBeenCalledWith('42');
   });
 
   it('captures nothing while the Help drawer is open', () => {
