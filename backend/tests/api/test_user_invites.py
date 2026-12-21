@@ -60,6 +60,7 @@ def test_hire_accepts_invite_and_signs_in(client: TestClient, admin_headers):
     preview = client.get(f"/api/v1/auth/invites/{token}")
     assert preview.status_code == status.HTTP_200_OK, preview.text
     assert preview.json()["email"] == "accept.hire@werco.com"
+    assert preview.json()["expires_at"].endswith("Z")
 
     accept = client.post(f"/api/v1/auth/invites/{token}/accept", json={"password": STRONG})
     assert accept.status_code == status.HTTP_200_OK, accept.text

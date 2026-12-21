@@ -58,6 +58,7 @@ from app.models.audit_log import AuditLog
 from app.models.company import Company
 from app.models.kiosk_station import KioskStation
 from app.models.user import User, UserRole
+from app.schemas.base import UTCModel
 from app.schemas.display_token import (
     DisplayTokenClaimRequest,
     DisplayTokenClaimResponse,
@@ -1876,7 +1877,7 @@ def setup_status(db: Session = Depends(get_db)):
     return {"has_users": user_count > 0, "is_setup_required": user_count == 0}
 
 
-class InvitePreviewResponse(BaseModel):
+class InvitePreviewResponse(UTCModel):
     first_name: str
     last_name: str
     email: str

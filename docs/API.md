@@ -17683,7 +17683,7 @@ There is no delete endpoint.
 | GET | `/users/` | List all users | Admin / Manager |
 | POST | `/users/` | Create user. `email` optional; `password` optional for the Operator role only (see "Production employees without an email" below). `invite: true` requires a real email, mints a one-time invite link, and returns `invite_url`. A supplied password sets `must_change_password` | Admin |
 | POST | `/users/{id}/invite` | Reissue a hire invite. Previous unused invites expire. Returns `invite_url` once | Admin |
-| GET | `/auth/invites/{token}` | Public preview of an open invite (`first_name`, `last_name`, `email`, `expires_at`). Invalid, expired and used tokens share **404** | Public |
+| GET | `/auth/invites/{token}` | Public preview of an open invite (`first_name`, `last_name`, `email`, `expires_at` as UTC ISO-8601 with a trailing `Z`). Invalid, expired and used tokens share **404** | Public |
 | POST | `/auth/invites/{token}/accept` | Public: the hire sets their own password. Body `{"password"}`. Consumes the invite atomically and clears `must_change_password`. A second accept of the same link is **404** | Public |
 | POST | `/auth/register` | Alternate tenant-user creation path with the same role policy. `email` optional; `password` always required | Admin |
 | POST | `/users/import-csv` | Import CSV/XLSX users; existing dry-run and per-row error contracts apply. A `department` not on the pick list is that row's error | Admin |
