@@ -2,7 +2,13 @@
 
 from types import SimpleNamespace
 
-from app.services.sku_matcher import near_duplicates, normalize_sku, rank_sku_matches, sku_similarity
+from app.services.sku_matcher import (
+    name_similarity,
+    near_duplicates,
+    normalize_sku,
+    rank_sku_matches,
+    sku_similarity,
+)
 
 
 def test_normalize_sku_strips_punctuation_and_case():
@@ -26,3 +32,36 @@ def test_near_duplicates_warns_on_close_numbers_and_skips_the_edited_row():
     assert "HW-001" not in numbers
     ranked = rank_sku_matches(query_sku="HW-00", query_name="", candidates=candidates)
     assert ranked[0].part_number.startswith("HW-")
+
+
+def test_empty_keys_score_zero_and_name_reasons_rank():
+    assert normalize_sku(None) == ""
+    assert normalize_sku("") == ""
+    assert sku_similarity("", "HW-001") == 0.0
+    assert name_similarity("", "Rivet") == 0.0
+    assert name_similarity("Rivet", "rivet") == 1.0
+    assert name_similarity("Steel Plate", "Steel sheet") > 0.5
+
+    candidates = [
+        SimpleNamespace(id=1, part_number="HW-199", name="Rivet"),
+        SimpleNamespace(id=2, part_number="ZZ-000", name="Steel Plate 48"),
+        SimpleNamespace(id=3, part_number="QQ-111", name="Unrelated washer"),
+    ]
+    near_name = rank_sku_matches(
+        query_sku="HW-100",
+        query_name="Rivet",
+        candidates=candidates,
+        threshold=0.0,
+    )
+    reasons = {row.part_number: row.reason for row in near_name}
+    assert reasons["HW-199"] == "near_name"
+
+    fuzzy_name = rank_sku_matches(
+        query_sku="AAAA",
+        query_name="Steel Plate 48x96",
+        candidates=candidates,
+        threshold=0.0,
+    )
+    reasons = {row.part_number: row.reason for row in fuzzy_name}
+    assert reasons["ZZ-000"] == "fuzzy_name"
+    assert reasons["QQ-111"] == "weak"

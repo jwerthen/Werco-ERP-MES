@@ -2,7 +2,13 @@
 
 import pytest
 
-from app.services.bom_line_tags import MAX_TAGS_SERIALIZED, apply_tag_mode, normalize_tags, parse_tags
+from app.services.bom_line_tags import (
+    MAX_TAGS_SERIALIZED,
+    apply_tag_mode,
+    format_tags,
+    normalize_tags,
+    parse_tags,
+)
 
 
 def test_normalize_tags_uppercases_and_dedupes():
@@ -52,3 +58,17 @@ def test_bulk_add_refuses_when_the_combined_list_exceeds_eight_tags():
     current = ",".join(_tag(letter) for letter in "ABCDEFGH")
     with pytest.raises(ValueError, match="at most"):
         apply_tag_mode(current, "NINTHTAG", "add")
+
+
+def test_invalid_tag_characters_and_unknown_mode_are_refused():
+    with pytest.raises(ValueError, match="letters, digits"):
+        normalize_tags("KIT!")
+    with pytest.raises(ValueError, match="mode must be"):
+        apply_tag_mode("KIT", "PAINT", "swap")
+    assert format_tags(["kit", "paint"]) == "KIT,PAINT"
+
+
+def test_serialized_overflow_is_refused(monkeypatch):
+    monkeypatch.setattr("app.services.bom_line_tags.MAX_TAGS_SERIALIZED", 3)
+    with pytest.raises(ValueError, match="at most 3"):
+        normalize_tags("KIT,PAINT")

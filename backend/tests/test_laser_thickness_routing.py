@@ -11,6 +11,7 @@ from app.models.work_center import WorkCenter
 from app.services.laser_nest_service import ParsedLaserNest
 from app.services.laser_thickness_routing import (
     apply_thickness_row_overrides,
+    find_route_for_thickness,
     is_laser_work_center,
     work_center_for_thickness,
 )
@@ -115,6 +116,11 @@ def test_mixed_thickness_package_routes_only_the_matching_nest(db_session: Sessi
     assert routed[0].work_center_id == laser.id
     assert routed[1].work_center_id is None
     assert list(centers) == [laser.id]
+
+
+def test_unparseable_thickness_matches_no_route(db_session: Session):
+    assert find_route_for_thickness(db_session, 1, "not-a-thickness") is None
+    assert find_route_for_thickness(db_session, 1, None) is None
 
 
 def test_route_to_a_non_laser_is_ignored(db_session: Session):
