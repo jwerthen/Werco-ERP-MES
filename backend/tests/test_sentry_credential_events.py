@@ -333,6 +333,59 @@ def test_a_logged_db_error_is_scrubbed_in_its_event_and_its_breadcrumb(sentry_ev
     assert "Failing row contains ([Filtered])" in serialized
 
 
+INVITE_TOKEN = "live-invite-token-must-not-reach-sentry"
+
+
+def test_an_invite_error_event_does_not_carry_the_token(sentry_events):
+    """``/auth/invites/<token>`` is a credential route, so bodies and frames are dropped.
+    The concrete URL Sentry copies onto the event must lose the token too."""
+    probe = _build_app()
+
+    @probe.get("/api/v1/auth/invites/{token}")
+    def invite_preview_boom(token: str):
+        raise RuntimeError("invite preview failed")
+
+    client = TestClient(probe, raise_server_exceptions=False)
+    response = client.get(
+        f"/api/v1/auth/invites/{INVITE_TOKEN}",
+        headers={"Referer": f"https://app.example/invite/{INVITE_TOKEN}"},
+    )
+    assert response.status_code == 500
+    serialized = _serialized(sentry_events)
+    assert INVITE_TOKEN not in serialized
+    assert "/auth/invites/[REDACTED]" in serialized
+
+
+def test_control_without_before_send_the_invite_token_does_leak(sentry_events, monkeypatch):
+    sentry_sdk.get_client().close()
+    monkeypatch.setattr(observability, "scrub_sentry_event", lambda event, hint=None: event)
+    app_main.init_sentry()
+    probe = _build_app()
+
+    @probe.get("/api/v1/auth/invites/{token}")
+    def invite_preview_boom(token: str):
+        raise RuntimeError("invite preview failed")
+
+    TestClient(probe, raise_server_exceptions=False).get(f"/api/v1/auth/invites/{INVITE_TOKEN}")
+    assert INVITE_TOKEN in _serialized(sentry_events)
+
+
+def test_scrub_sentry_event_redacts_an_invite_url_on_a_transaction():
+    event = {
+        "type": "transaction",
+        "transaction": f"GET /api/v1/auth/invites/{INVITE_TOKEN}",
+        "request": {
+            "url": f"https://api.example/api/v1/auth/invites/{INVITE_TOKEN}/accept",
+            "headers": {"Referer": f"https://app.example/invite/{INVITE_TOKEN}"},
+        },
+        "spans": [{"description": f"GET https://api.example/api/v1/auth/invites/{INVITE_TOKEN}"}],
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert scrubbed["request"]["url"].endswith("/auth/invites/[REDACTED]/accept")
+
+
 def test_the_audit_writer_logs_a_db_error_by_class_and_sqlstate_only(db_session, monkeypatch, caplog):
     from sqlalchemy.exc import OperationalError
 

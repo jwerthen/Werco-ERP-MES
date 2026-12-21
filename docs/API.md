@@ -17640,7 +17640,7 @@ There is no delete endpoint.
 > Accept consumes the invite with a conditional update so two concurrent accepts cannot both
 > set the password. A password change, admin reset, or successful accept expires every still-open
 > invite for that person, so a leftover link cannot overwrite the password later. Request logs
-> redact the invite secret in the path (`/auth/invites/[REDACTED]`).
+> and Sentry events redact the invite secret in the path (`/auth/invites/[REDACTED]`).
 > A password supplied on create, CSV import, `POST /auth/register`, or admin reset sets
 > `must_change_password`. A password session with that flag may only call `GET /users/me`,
 > `POST /users/change-password`, logout and refresh until the person chooses a new password.

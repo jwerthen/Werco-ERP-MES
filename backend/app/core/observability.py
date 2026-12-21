@@ -111,6 +111,12 @@ _CREDENTIAL_ROUTE_PATTERNS = tuple(
         r"^/shop-floor/kiosk-stations(/[^/]+/reset-pin)?$",
     )
 )
+# Hire-invite secrets travel in the path, not as a ``token=`` assignment, so ``scrub_text``
+# never sees them. Sentry's ASGI integration copies the concrete URL onto the event
+# (``request.url``, and often the transaction name and span descriptions). ``[REDACTED]``
+# matches the request-log redaction of the same path.
+_INVITE_SECRET_IN_TEXT = re.compile(r"(/auth/invites/)[^/\s\"'?#]+")
+_FRONTEND_INVITE_SECRET_IN_TEXT = re.compile(r"(/invite/)[^/\s\"'?#]+")
 
 
 def describe_exception(exc: BaseException) -> str:
@@ -160,13 +166,20 @@ def _mask_value(match: "re.Match[str]") -> str:
     return f"{match.group('key')}{match.group('kq')}{match.group('sep')}{prefix}{quote}{SENTRY_FILTERED}{quote}"
 
 
+def redact_invite_secret(text: str) -> str:
+    """Replace a hire-invite token in an API path or the SPA accept URL."""
+    text = _INVITE_SECRET_IN_TEXT.sub(r"\1[REDACTED]", text)
+    return _FRONTEND_INVITE_SECRET_IN_TEXT.sub(r"\1[REDACTED]", text)
+
+
 def scrub_text(text: str) -> str:
     """One string with every credential VALUE cut out: SQL parameters, a ``Failing row contains``
-    row, bcrypt hashes, and ``key=value`` / ``"key": "value"`` for every credential key (the key
-    is kept, so the text still says what was there)."""
+    row, bcrypt hashes, invite tokens in a URL path, and ``key=value`` / ``"key": "value"`` for
+    every credential key (the key is kept, so the text still says what was there)."""
     text = _SQL_PARAMETERS.sub("[parameters: " + SENTRY_FILTERED + "]", text)
     text = _FAILING_ROW.sub(r"\1(" + SENTRY_FILTERED + ")", text)
     text = _BCRYPT_HASH.sub(SENTRY_FILTERED, text)
+    text = redact_invite_secret(text)
     return _CREDENTIAL_ASSIGNMENT.sub(_mask_value, text)
 
 
@@ -254,6 +267,31 @@ def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = N
             request.pop("data", None)
         elif "data" in request:
             request["data"] = _scrub_strings(request["data"])
+        # The credential-route check above needs the real path. After that, the URL
+        # itself must not leave with a live invite token.
+        if isinstance(request.get("url"), str):
+            request["url"] = redact_invite_secret(request["url"])
+        headers = request.get("headers")
+        if isinstance(headers, dict):
+            for key, value in list(headers.items()):
+                if isinstance(value, str):
+                    headers[key] = redact_invite_secret(value)
+        elif isinstance(headers, list):
+            request["headers"] = [
+                (
+                    [item[0], redact_invite_secret(item[1])]
+                    if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[1], str)
+                    else item
+                )
+                for item in headers
+            ]
+    if isinstance(event.get("transaction"), str):
+        event["transaction"] = redact_invite_secret(event["transaction"])
+    spans = event.get("spans")
+    if isinstance(spans, list):
+        for span in spans:
+            if isinstance(span, dict) and isinstance(span.get("description"), str):
+                span["description"] = redact_invite_secret(span["description"])
     if "extra" in event:
         event["extra"] = _scrub_strings(event["extra"])
     return event

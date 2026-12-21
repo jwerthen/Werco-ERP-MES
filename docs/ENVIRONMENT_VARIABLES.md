@@ -845,9 +845,11 @@ AWS_REGION=us-east-1
 >    `"key": "value"` whose key is a credential name (`password`, `pin`, `secret`, `token`,
 >    `api_key` and their variants, including any name ending in one, such as `access_token`,
 >    `admin_password` or `station_pin`, but not one that merely contains it, such as `token_type`),
->    keeping the key; removes bcrypt hashes; and cuts SQLAlchemy's `[parameters: ...]` and Postgres's
+>    keeping the key; removes bcrypt hashes; cuts SQLAlchemy's `[parameters: ...]` and Postgres's
 >    `Failing row contains (...)`, which prints the whole failing row, `hashed_password` and
->    `floor_pin_hash` included.
+>    `floor_pin_hash` included; and replaces a hire-invite token in `/auth/invites/<token>` or the
+>    SPA path `/invite/<token>` with `[REDACTED]`, including `request.url`, the transaction name,
+>    span descriptions, and a Referer header.
 > 4. **Credential routes** (every `/auth/` path, the floor-PIN routes, the password reset and change,
 >    and the visitor-tablet and crew-station PIN sign-ins and PIN writes): the event loses **every**
 >    frame variable and the request data entirely.
