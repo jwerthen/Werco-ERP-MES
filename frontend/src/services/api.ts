@@ -656,6 +656,7 @@ class ApiService {
   private refreshToken: string | null = null;
   private isRefreshing = false;
   private refreshSubscribers: RefreshSubscriber[] = [];
+  private refreshPromise: Promise<void> | null = null;
   private tokenExpiresAt: number | null = null;
 
   constructor() {
@@ -690,7 +691,7 @@ class ApiService {
         if (this.tokenExpiresAt && Date.now() >= this.tokenExpiresAt - 60000) {
           if (this.refreshToken) {
             try {
-              await this.refreshAccessToken();
+              await this.ensureFreshAccessToken();
               config.headers['Authorization'] = `Bearer ${this.token}`;
             } catch (refreshError) {
               // The server ended the session (floor_pin_reauth_required): end it here
@@ -846,41 +847,66 @@ class ApiService {
     this.redirectToLoginUnlessKiosk(`reason=${PIN_REAUTH_REASON}&mode=employee&`);
   }
 
+  /**
+   * Return a live access token, refreshing first when the stored one is missing
+   * or within 60 seconds of expiry. HTTP interceptors, Hank streams, and
+   * WebSocket reconnect all share this door so a socket never retries a stale
+   * JWT into a handshake 403.
+   */
+  async ensureFreshAccessToken(): Promise<string | null> {
+    const expiresSoon = this.tokenExpiresAt != null && Date.now() >= this.tokenExpiresAt - 60000;
+    if (this.token && !expiresSoon) {
+      return this.token;
+    }
+    if (!this.refreshToken) {
+      return this.token;
+    }
+    await this.refreshAccessToken();
+    return this.token;
+  }
+
   private async refreshAccessToken(): Promise<void> {
     if (!this.refreshToken) {
       throw new Error('No refresh token available');
     }
+    if (this.refreshPromise) {
+      return this.refreshPromise;
+    }
 
     this.isRefreshing = true;
-
-    try {
-      const response = await axios.post(
-        `${API_BASE_URL}/auth/refresh`,
-        {
-          refresh_token: this.refreshToken,
-        },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
+    this.refreshPromise = (async () => {
+      try {
+        const response = await axios.post(
+          `${API_BASE_URL}/auth/refresh`,
+          {
+            refresh_token: this.refreshToken,
           },
-        }
-      );
+          {
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+          }
+        );
 
-      const { access_token, refresh_token, expires_in } = response.data;
+        const { access_token, refresh_token, expires_in } = response.data;
 
-      this.setTokens(access_token, refresh_token, expires_in);
+        this.setTokens(access_token, refresh_token, expires_in);
 
-      // Notify all waiting requests
-      this.refreshSubscribers.forEach(subscriber => subscriber.resolve(access_token));
-      this.refreshSubscribers = [];
-    } catch (error) {
-      this.refreshSubscribers.forEach(subscriber => subscriber.reject(error));
-      this.refreshSubscribers = [];
-      throw error;
-    } finally {
-      this.isRefreshing = false;
-    }
+        // Notify all waiting requests
+        this.refreshSubscribers.forEach(subscriber => subscriber.resolve(access_token));
+        this.refreshSubscribers = [];
+      } catch (error) {
+        this.refreshSubscribers.forEach(subscriber => subscriber.reject(error));
+        this.refreshSubscribers = [];
+        throw error;
+      } finally {
+        this.isRefreshing = false;
+        this.refreshPromise = null;
+      }
+    })();
+
+    return this.refreshPromise;
   }
 
   /**
@@ -3884,7 +3910,7 @@ class ApiService {
     // expires within 60 seconds, so long streams don't start with a dying token.
     if (this.tokenExpiresAt && Date.now() >= this.tokenExpiresAt - 60000 && this.refreshToken) {
       try {
-        await this.refreshAccessToken();
+        await this.ensureFreshAccessToken();
       } catch {
         // Refresh failed — fall through; the request below will 401 and surface the error.
       }

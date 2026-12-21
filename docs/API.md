@@ -19886,6 +19886,12 @@ account may retain an authorized switched context. Admission requires an active 
 The two resource routes also require a work center in that company or an **undeleted** work order
 in that company; a foreign or missing resource is refused before connection.
 
+The SPA refreshes the access JWT before every socket connect and reconnect, including after the
+15-minute access TTL, a cell/Wi-Fi switch, or a background-tab wake. Reconnect does not retry an
+expired token into a handshake **403**. The header **UPDATES** pill reads **OFFLINE** only when
+the browser reports no network *and* the updates socket is not open; a brief socket drop while
+the session is live reads **RECONNECTING**.
+
 Connections retain their original user/company identity. Authorization is rechecked with a fresh
 database session **before each event delivery**, after incoming messages, and after **30 seconds
 of idle time**. Expiry, account disablement/reassignment, company deactivation, loss of platform
