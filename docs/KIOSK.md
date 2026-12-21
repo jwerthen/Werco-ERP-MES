@@ -8,6 +8,12 @@ production / complete / hold on the active job, and record process-sheet step da
 [Process steps](#process-steps-process-sheets-capture)). No supervisor verbs (inspection,
 labor approval, resume-from-hold, or any override) exist on this screen.
 
+On `/shop-floor/operations?kiosk=1` (the default operator landing, inside `Layout`), an
+operator also sees the **Your First Shift** checklist card until they dismiss it. Progress
+is saved through `GET`/`PUT /shop-floor/first-shift-checklist` so a badge-scoped token can
+reach it. The dedicated `/kiosk` station screen stays outside `Layout` and does not show
+that card.
+
 A compact **Help** button stays on the kiosk header (badge login, workstation picker, and
 the signed-in station bar) and on the crew-station header. It opens the Help drawer with
 the role guides, glossary, and refusal poster, without leaving kiosk mode. Shop-floor

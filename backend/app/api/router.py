@@ -29,6 +29,7 @@ from app.api.endpoints import (
     exports,
     fabrication_quote_profiles,
     fabrication_quotes,
+    first_day_checklist,
     hank,
     hank_intake,
     hank_operations,
@@ -109,6 +110,8 @@ api_router.include_router(hank_watches.router, prefix="/hank", tags=["Hank"])
 api_router.include_router(user_workspaces.router, prefix="/user-workspaces", tags=["User Workspaces"])
 # A person's own saved dashboard layout (presentation only; see dashboard_layout_service).
 api_router.include_router(dashboard_layouts.router, prefix="/dashboard", tags=["Dashboard"])
+# Personal first-day / first-shift checklist (see first_day_checklist_service).
+api_router.include_router(first_day_checklist.router, prefix="/first-day-checklist", tags=["First Day Checklist"])
 
 api_router.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(ai_learning.router, prefix="/ai", tags=["AI Learning"])
@@ -151,6 +154,8 @@ api_router.include_router(shop_floor.router, prefix="/shop-floor", tags=["Shop F
 # PR 5a: the kiosk's floor-suggestion door into the part change log. Under /shop-floor so the crew
 # station's badge token (path-fenced to /shop-floor) reaches it; the writer is part_change_service.
 api_router.include_router(shop_floor_change_suggestions.router, prefix="/shop-floor", tags=["Shop Floor"])
+# Kiosk alias: badge-scoped tokens are path-fenced to /shop-floor.
+api_router.include_router(first_day_checklist.shop_floor_router, prefix="/shop-floor", tags=["Shop Floor"])
 api_router.include_router(labor_ai.router, prefix="/labor-ai", tags=["Labor AI"])
 api_router.include_router(purchasing.router, prefix="/purchasing", tags=["Purchasing"])
 api_router.include_router(material_price_history.router, prefix="/purchasing", tags=["Purchasing"])

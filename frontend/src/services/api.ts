@@ -7838,6 +7838,32 @@ class ApiService {
     const response = await this.api.post(`/auth/switch-company/${companyId}`);
     return response.data;
   }
+
+  async getFirstDayChecklist(): Promise<import('../components/onboarding/firstDayChecklist').FirstDayChecklistState> {
+    return (await this.api.get('/first-day-checklist')).data;
+  }
+
+  async saveFirstDayChecklist(payload: {
+    expected_company_id: number;
+    expected_version: number;
+    completed_item_ids: string[];
+    dismissed: boolean;
+  }): Promise<import('../components/onboarding/firstDayChecklist').FirstDayChecklistState> {
+    return (await this.api.put('/first-day-checklist', payload)).data;
+  }
+
+  async getKioskFirstShiftChecklist(): Promise<import('../components/onboarding/firstDayChecklist').FirstDayChecklistState> {
+    return (await this.api.get('/shop-floor/first-shift-checklist')).data;
+  }
+
+  async saveKioskFirstShiftChecklist(payload: {
+    expected_company_id: number;
+    expected_version: number;
+    completed_item_ids: string[];
+    dismissed: boolean;
+  }): Promise<import('../components/onboarding/firstDayChecklist').FirstDayChecklistState> {
+    return (await this.api.put('/shop-floor/first-shift-checklist', payload)).data;
+  }
 }
 
 export const api = new ApiService();

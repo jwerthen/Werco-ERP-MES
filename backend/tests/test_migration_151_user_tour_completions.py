@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.unit]
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "151_user_tour_completions.py")
 REVISION = "151_user_tour_completions"
-DOWN_REVISION = "150_work_order_batches"
+DOWN_REVISION = "153_first_day_checklist"
 
 
 def _module():

@@ -9,6 +9,7 @@ import CompanySwitcher from './CompanySwitcher';
 import ReadOnlyBanner from './ReadOnlyBanner';
 import { TourMenu } from './Tour';
 import HelpButton from './help/HelpButton';
+import FirstDayChecklistCard from './onboarding/FirstDayChecklistCard';
 import SessionWarningModal from './SessionWarningModal';
 import GlobalSearch, { useGlobalSearch } from './GlobalSearch';
 import BottomNav from './ui/BottomNav';
@@ -1053,7 +1054,10 @@ export default function Layout({ children }: LayoutProps) {
 
         {/* Main content - extra bottom padding for mobile nav */}
         <main id="main-content" className="relative flex-1 p-4 sm:p-6 lg:p-8 pb-20 lg:pb-8" role="main" tabIndex={-1}>
-          <div className="relative max-w-[90rem] mx-auto">{children}</div>
+          <div className="relative max-w-[90rem] mx-auto">
+            <FirstDayChecklistCard />
+            {children}
+          </div>
         </main>
 
         {/* Footer - Hidden on mobile, visible on desktop */}

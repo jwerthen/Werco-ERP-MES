@@ -70,8 +70,9 @@ A good path through your first week:
 
 1. Get your account from your administrator or IT. They'll create it and give you your sign-in details. (For shop-floor roles you'll get a badge / employee ID instead of a password.)
 2. Read **[01 — Getting Started](./01-getting-started.md)** and sign in for the first time.
-3. Read the guide for your role (see the table above).
-4. Do the **Try it** drill at the end of your role guide — ideally with your supervisor watching the first time.
+3. Use the **Your First Day** (or **Your First Shift**) card on your home screen. Tick each item as you open the linked screen. Progress is saved to your account.
+4. Read the guide for your role (see the table above).
+5. Do the **Try it** drill at the end of your role guide — ideally with your supervisor watching the first time.
 
 ### New-hire checklist
 

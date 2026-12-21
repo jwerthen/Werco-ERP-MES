@@ -1,7 +1,7 @@
 """Per-user guided-tour completion.
 
 Revision ID: 151_user_tour_completions
-Revises: 150_work_order_batches
+Revises: 153_first_day_checklist
 Create Date: 2026-12-21
 
 Context
@@ -27,7 +27,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "151_user_tour_completions"
-down_revision = "150_work_order_batches"
+down_revision = "153_first_day_checklist"
 branch_labels = None
 depends_on = None
 

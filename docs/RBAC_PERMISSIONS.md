@@ -3598,6 +3598,7 @@ authorization. Operators never see it; `/` redirects them to the kiosk.
 | Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
 |------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
 | Own dashboard layout — read / save / reset (`GET`/`PUT /dashboard/layout`, `POST /dashboard/layout/reset`) — **no longer used by the SPA** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Own first-day checklist — read / save (`GET`/`PUT /first-day-checklist`; kiosk alias `/shop-floor/first-shift-checklist`) | ✓ | ✓ |  | ✓ | ✓ | ✓ |  |
 
 > **The saved-layout routes are unchanged but unused.** Since 2026-12-16 the SPA never calls them;
 > removing them is a later, separate PR because the SPA and the API deploy separately. Until then they
@@ -3628,8 +3629,11 @@ text. With the default role permissions:
 | Today's output → Hours logged | `/labor-review` needs `quality:inspect` | Admin, Manager, Supervisor, Quality |
 | Today's output → Receipts | `/receiving` needs `receiving:view` | All but Shipping |
 
+The first-day checklist routes are **self-scoped by construction**: no `require_role`, no user id in the path, tenant filter on `(company_id, user_id)`. The catalog is offered only to Operator, Manager, Admin, Quality, and Shipping. **Reads** are open to any credential that reaches the route, an API token included (`can_edit: false`). A kiosk badge token is refused **403** on `/first-day-checklist` and uses the `/shop-floor/first-shift-checklist` alias. **Saves** need a person in their own session or a kiosk-scoped operator token, in an active writable company — otherwise **403** — and write a required audit row.
+
 Superusers and platform admins pass every rule. See
-[API → Personal dashboard layout](API.md#personal-dashboard-layout).
+[API → Personal dashboard layout](API.md#personal-dashboard-layout) and
+[API → First-day checklist](API.md#first-day-checklist).
 
 ### Customers
 
