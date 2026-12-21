@@ -111,9 +111,25 @@ def test_uvicorn_access_log_redacts_invite_path_and_mixed_case_referer_atom():
     assert "/Auth/Invites/[REDACTED]/accept" in formatted
 
 
+def test_access_log_filter_redacts_list_args_and_leaves_status_codes():
+    secret = "live-list-invite-secret"
+    record = _access_record(
+        "%s %s",
+        ([f"/api/v1/auth/invites/{secret}", f"https://app.example/invite/{secret}"], 200),
+    )
+
+    assert InviteSecretAccessLogFilter().filter(record) is True
+    formatted = record.getMessage()
+    assert secret not in formatted
+    assert "/auth/invites/[REDACTED]" in formatted
+    assert "/invite/[REDACTED]" in formatted
+    assert "200" in formatted
+
+
 def test_configure_logging_installs_invite_access_log_redaction():
     configure_logging()
     install_invite_access_log_redaction()
     for name in ("gunicorn.access", "uvicorn.access"):
         logger = logging.getLogger(name)
         assert any(isinstance(item, InviteSecretAccessLogFilter) for item in logger.filters)
+
