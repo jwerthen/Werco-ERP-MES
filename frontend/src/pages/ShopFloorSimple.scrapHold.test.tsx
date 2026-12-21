@@ -10,8 +10,8 @@
  *     api.clockOut then carries scrap_reason. Scrap 0 hides the field and omits
  *     scrap_reason entirely.
  *  2. In-shift production scrap reason — quantity_scrapped_delta > 0 requires a
- *     SCRAP_REASONS choice and disables "Add to Completed"; the quick +1 Complete
- *     button and a zero-scrap report both omit scrap_reason.
+ *     SCRAP_REASONS choice and disables "Add to Completed"; the +1 piece lane
+ *     and a zero-scrap report both omit scrap_reason.
  *  3. Hold category + note — the Hold button opens "Place on Hold" with a
  *     REQUIRED HOLD_REASONS category and optional note; api.holdOperation carries
  *     the enum value. "Other" with an empty note sends a stub note so a blocker
@@ -63,7 +63,7 @@ jest.mock('../context/CompanyContext', () => ({
 const mockedApi = api as jest.Mocked<typeof api>;
 
 // An in-progress op with remaining quantity (complete < ordered) so the queue
-// card surfaces the +1 Complete / Report quantity / Check Out / Hold action row.
+// card surfaces the +1 piece / Report quantity / Check Out / Hold action row.
 const IN_PROGRESS_OP = {
   id: 101,
   work_order_id: 42,
@@ -293,19 +293,19 @@ describe('ShopFloorSimple production-report scrap reason', () => {
     });
   });
 
-  it('quick +1 Complete reports a good part with no scrap reason', async () => {
+  it('quick +1 piece reports a good part with no scrap reason', async () => {
     renderShopFloor();
     await screen.findByTestId('shop-floor-op-101');
     const row = screen.getByTestId('shop-floor-op-101');
 
-    fireEvent.click(within(row).getByRole('button', { name: /\+1 complete/i }));
+    fireEvent.click(within(row).getByRole('button', { name: /\+1 piece/i }));
+    expect(mockedApi.reportOperationProduction).not.toHaveBeenCalled();
 
-    await waitFor(() => expect(mockedApi.reportOperationProduction).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockedApi.reportOperationProduction).toHaveBeenCalledTimes(1), { timeout: 7000 });
     expect(mockedApi.reportOperationProduction).toHaveBeenCalledWith(101, {
       request_id: expect.any(String),
       quantity_complete_delta: 1,
       quantity_scrapped_delta: 0,
-      notes: undefined,
     });
   });
 

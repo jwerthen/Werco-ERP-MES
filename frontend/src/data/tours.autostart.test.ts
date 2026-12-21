@@ -4,7 +4,12 @@
  * the guards (auth, kiosk, completion, prior dismissal).
  */
 
-import { shouldAutoStartGettingStarted, gettingStartedAutostartKey } from './tours';
+import {
+  shouldAutoStartGettingStarted,
+  gettingStartedAutostartKey,
+  shouldAutoStartOperatorFirstShift,
+  operatorFirstShiftAutostartKey,
+} from './tours';
 
 function makeStore(initial: Record<string, string> = {}) {
   const map = new Map(Object.entries(initial));
@@ -238,3 +243,43 @@ it.each(['/quotes', '/work-orders/new', '/action-inbox'])(
     expect(shouldAutoStartGettingStarted({ ...opts, pathname: '/' })).toBe(true);
   }
 );
+
+describe('shouldAutoStartOperatorFirstShift', () => {
+  it('starts for an operator on the shop-floor operations page, including after a kiosk landing', () => {
+    const store = makeStore();
+    expect(
+      shouldAutoStartOperatorFirstShift({
+        pathname: '/shop-floor/operations',
+        userKey: 7,
+        role: 'operator',
+        isTourComplete: notComplete,
+        storage: store,
+      })
+    ).toBe(true);
+    expect(store.getItem(operatorFirstShiftAutostartKey(7))).toBe('1');
+  });
+
+  it('does not start for a non-operator role', () => {
+    expect(
+      shouldAutoStartOperatorFirstShift({
+        pathname: '/shop-floor/operations',
+        userKey: 7,
+        role: 'manager',
+        isTourComplete: notComplete,
+        storage: makeStore(),
+      })
+    ).toBe(false);
+  });
+
+  it('does not start when the tour is already complete', () => {
+    expect(
+      shouldAutoStartOperatorFirstShift({
+        pathname: '/shop-floor/operations',
+        userKey: 7,
+        role: 'operator',
+        isTourComplete: () => true,
+        storage: makeStore(),
+      })
+    ).toBe(false);
+  });
+});

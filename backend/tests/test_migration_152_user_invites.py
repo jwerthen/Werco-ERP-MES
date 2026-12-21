@@ -12,7 +12,7 @@ from app.models import user_invite as invite_models
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "152_user_invites.py")
 REVISION = "152_user_invites"
-DOWN_REVISION = "153_first_day_checklist"
+DOWN_REVISION = "151_user_tour_completions"
 
 
 def _module():

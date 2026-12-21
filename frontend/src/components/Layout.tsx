@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useConnectionStatus } from '../hooks/useConnectionStatus';
 import { canAccessPath } from '../utils/routeAccess';
 import { useTour } from '../context/TourContext';
-import { getTour, shouldAutoStartGettingStarted } from '../data/tours';
+import { getTour, shouldAutoStartGettingStarted, shouldAutoStartOperatorFirstShift } from '../data/tours';
 import CompanySwitcher from './CompanySwitcher';
 import ReadOnlyBanner from './ReadOnlyBanner';
 import { TourMenu } from './Tour';
@@ -531,7 +531,7 @@ export default function Layout({ children }: LayoutProps) {
     if (globalSearch.isOpen) setSidebarOpen(false);
   }, [globalSearch.isOpen]);
   const keyboardShortcuts = useKeyboardShortcutsContext();
-  const { startTour, isTourComplete } = useTour();
+  const { startTour, isTourComplete, completionsReady } = useTour();
   const isKiosk = isKioskMode(location.pathname, location.search) && user?.role === 'operator';
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -593,6 +593,23 @@ export default function Layout({ children }: LayoutProps) {
     const tour = getTour('getting-started');
     if (tour) startTour(tour);
   }, [user, location.pathname, isKiosk, isTourComplete, startTour]);
+
+  // First-shift operator tour runs on the landing page, kiosk chrome included.
+  // Getting Started stays office-only; this one is the tablet walk-through.
+  // Wait until the server completion list has settled so a second device does
+  // not consume the auto-start marker against an empty local cache.
+  useEffect(() => {
+    if (!completionsReady) return;
+    const shouldStart = shouldAutoStartOperatorFirstShift({
+      userKey: user ? `${user.company_id ?? 'workspace'}:${user.id ?? user.email}` : undefined,
+      pathname: location.pathname,
+      role: user?.role,
+      isTourComplete,
+    });
+    if (!shouldStart) return;
+    const tour = getTour('operator-first-shift');
+    if (tour) startTour(tour);
+  }, [user, location.pathname, isTourComplete, startTour, completionsReady]);
 
   // Get current page title from the shared route-title source so it resolves on
   // detail routes too (not just nav entries) and stays in sync with breadcrumbs.

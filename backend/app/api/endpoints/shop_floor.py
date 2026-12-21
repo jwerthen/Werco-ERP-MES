@@ -4530,12 +4530,16 @@ def get_all_operations(
     )
     # Short-count accounting (owner ruling 1) for the page in ONE tenant-scoped read.
     accounting = upstream_figures_by_operation(db, company_id, operations)
+    # Same required-step chip the kiosk queue already carries, so the operator
+    # landing page can open process-step capture without a per-row round trip.
+    step_counts = process_sheet_service.step_counts_for_operations(db, company_id, operations)
     refusal_by_op = floor_refusal_fields_for_operations(
         db,
         operations,
         company_id=company_id,
         user=current_user,
         work_center_id=work_center_id,
+        step_counts=step_counts,
     )
 
     result = []
@@ -4615,6 +4619,8 @@ def get_all_operations(
                 # The planned inspection kind (a routing inspection point stamps "final"), so
                 # the sign-off dialog can keep it rather than relabel it.
                 "inspection_type": op.inspection_type,
+                "steps_total": step_counts.get(op.id, {}).get("steps_total", 0),
+                "steps_recorded": step_counts.get(op.id, {}).get("steps_recorded", 0),
                 # Present on ON_HOLD rows only (see above); the key is absent
                 # everywhere else rather than sent as null.
                 **({"hold": hold_payload} if hold_payload is not None else {}),

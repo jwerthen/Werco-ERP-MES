@@ -32,4 +32,10 @@ describe('TourTooltip — instrument panel chrome', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toHaveClass('bg-fd-blue');
     expect(screen.getByRole('button', { name: 'Next' }).className).not.toMatch(/werco-navy/);
   });
+
+  it('uses touch-sized navigation targets', () => {
+    render(<TourTooltip step={step} targetRect={null} stepIndex={0} totalSteps={4} />);
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveClass('min-h-11');
+    expect(screen.getByRole('button', { name: 'Close tour' })).toHaveClass('min-h-11');
+  });
 });

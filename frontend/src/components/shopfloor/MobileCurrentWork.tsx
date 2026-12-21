@@ -12,10 +12,15 @@ interface Props {
   onQueue: () => void;
   onReport: () => void;
   onAddOne: () => void;
+  /** When set, replaces the immediate +1 Complete button with the grace-period lane. */
+  oneTapLane?: React.ReactNode;
   onDrawing: () => void;
   onNest: () => void;
   onInstructions: () => void;
   onHold: () => void;
+  onSteps?: () => void;
+  stepsTotal?: number;
+  stepsRecorded?: number;
   onCheckOut: () => void;
   onComplete: () => void;
   disabled: boolean;
@@ -26,11 +31,11 @@ interface Props {
 }
 
 /** The operator's own work is separate from the manager's ordered queue. */
-export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, onReport, onAddOne, onDrawing,
-  onNest, onInstructions, onHold, onCheckOut, onComplete, disabled, operationAvailable, elapsed, operationStatus }: Props) {
+export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, onReport, onAddOne, oneTapLane, onDrawing,
+  onNest, onInstructions, onHold, onSteps, stepsTotal, stepsRecorded, onCheckOut, onComplete, disabled, operationAvailable, elapsed, operationStatus }: Props) {
   if (!selected) {
     return (
-      <section className="card space-y-4 text-center" aria-label="My current work">
+      <section className="card space-y-4 text-center" aria-label="My current work" data-tour="sf-operations">
         <h2 className="text-lg font-bold text-white">No active jobs</h2>
         <p className="text-sm text-slate-300">Choose a ready operation to start working.</p>
         <button type="button" onClick={onQueue} className="btn-primary min-h-12 w-full">Find ready work</button>
@@ -59,7 +64,7 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
   const goodRoom = ceiling - complete > 1e-9;
   const operationComplete = String(operationStatus ?? '').toLowerCase() === 'complete';
   return (
-    <section aria-label="My current work" className="space-y-3">
+    <section aria-label="My current work" className="space-y-3" data-tour="sf-operations">
       {jobs.length > 1 && (
         <div>
           <label htmlFor="mobile-active-job" className="mb-1 block text-sm font-semibold text-slate-300">Switch active job ({jobs.length})</label>
@@ -85,8 +90,10 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
           <p className="pb-1 text-sm text-emerald-200">{formatShortQuantity(remaining)} remaining</p>
         </div>
         {!operationComplete && (remaining > 0 || goodRoom) && (
-          <button type="button" onClick={onAddOne} disabled={disabled || !operationAvailable || atCeiling}
-            className="btn-success min-h-14 w-full text-lg disabled:opacity-50">+1 Complete</button>
+          oneTapLane ?? (
+            <button type="button" onClick={onAddOne} disabled={disabled || !operationAvailable || atCeiling}
+              className="btn-success min-h-14 w-full text-lg disabled:opacity-50">+1 Complete</button>
+          )
         )}
         {!operationComplete && remaining <= 0 && (
           <button type="button" onClick={onComplete} disabled={disabled || !operationAvailable || target <= 0}
@@ -97,6 +104,11 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
       {selected.laser_nest && <LaserNestOperatorPanel nest={selected.laser_nest} allowPreview={false} />}
       <div className="grid grid-cols-2 gap-2">
         <button type="button" onClick={onInstructions} disabled={!operationAvailable} className="btn-secondary min-h-12 disabled:opacity-50">Instructions</button>
+        {Number(stepsTotal || 0) > 0 && onSteps && (
+          <button type="button" data-tour="sf-steps" onClick={onSteps} disabled={!operationAvailable} className="btn-secondary min-h-12 disabled:opacity-50">
+            Process steps · {Number(stepsRecorded || 0)}/{Number(stepsTotal || 0)}
+          </button>
+        )}
         {selected.laser_nest ? <button type="button" onClick={onNest} disabled={!operationAvailable} className="btn-secondary min-h-12 disabled:opacity-50">Nest PDF</button>
           : <button type="button" onClick={onQueue} className="btn-secondary min-h-12">Find next job</button>}
       </div>
@@ -105,7 +117,7 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
         <div className="grid grid-cols-4 gap-2">
           <button type="button" onClick={onReport} disabled={!operationAvailable} className="btn-primary min-h-12 px-1 text-xs disabled:opacity-50">Report quantity</button>
           <button type="button" onClick={onDrawing} disabled={!operationAvailable} className="btn-secondary min-h-12 px-1 text-xs disabled:opacity-50">Drawing</button>
-          <button type="button" onClick={onHold} disabled={disabled || !operationAvailable} className="btn-secondary min-h-12 px-1 text-xs disabled:opacity-50">Hold</button>
+          <button type="button" data-tour="sf-hold" onClick={onHold} disabled={disabled || !operationAvailable} className="btn-secondary min-h-12 px-1 text-xs disabled:opacity-50">Hold</button>
           <button type="button" onClick={onCheckOut} disabled={disabled} className="btn-secondary min-h-12 px-1 text-xs disabled:opacity-50">Check Out</button>
         </div>
       </div>

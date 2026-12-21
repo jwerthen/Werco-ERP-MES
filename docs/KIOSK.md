@@ -1272,9 +1272,9 @@ held card grows another line, re-measure before shipping it.
 
 ## One-tap `+1 PIECE`
 
-Both REPORT PRODUCTION surfaces — the single-operator kiosk's overlay and the crew station's
-quantity screen — lead with a **one-tap lane**: a `+1 PIECE` button tapped once per finished part,
-which records itself. One implementation serves both
+REPORT PRODUCTION surfaces — the single-operator kiosk's overlay, the crew station's
+quantity screen, and `/shop-floor/operations` (`ShopFloorSimple`) — lead with a **one-tap lane**: a `+1 PIECE` button tapped once per finished part,
+which records itself. On `ShopFloorSimple` the binding carries the operator/operation identity, **Check original pieces** stays available after the job leaves My work, and **Check Out** / **Hold** wait until a pending or uncertain batch has settled. One implementation serves all three
 (`components/kiosk/useOneTapPieces.ts` + `components/kiosk/KioskOneTapLane.tsx`), and the state
 machine is owned at **page** level rather than inside the screen that renders the lane — a tapped
 count sitting in a subtree that Cancel, the crew station's 90 s idle flow-reset, its ghost-guard or
@@ -1841,7 +1841,9 @@ every station-login failure write tamper-evident audit rows.
   exchanging the badge for a **5-minute `scope="kiosk"` access token** with **no refresh
   token** — a shared terminal never holds a long-lived personal credential. The token lives in
   memory only (never persisted) and is **path-fenced in `get_current_user`** to
-  `/api/v1/shop-floor/*` plus `/api/v1/auth/employee-logout`; any other path returns **403**.
+  `/api/v1/shop-floor/*` plus `/api/v1/auth/employee-logout` and the self-scoped
+  `/api/v1/users/me/tour-completions` routes (so a shared tablet can remember that this
+  operator already finished the first-shift tour); any other path returns **403**.
   Four carve-outs inside the shop-floor prefix are **denied** to kiosk-scoped tokens even for
   MANAGER/ADMIN badges: the station lifecycle endpoints (`/shop-floor/kiosk-stations/*` — a
   scanned manager badge must not be able to reset a station PIN from the shared terminal), the

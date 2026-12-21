@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy.orm import Session
 
+from app.api.audit_guard import required_audit
 from app.api.deps import (
     get_audit_service,
     get_current_company_id,
@@ -35,6 +36,7 @@ from app.db.database import get_db
 from app.models.company import Company
 from app.models.notification import NotificationLog, NotificationPreference
 from app.models.user import User, UserRole
+from app.models.user_tour_completion import UserTourCompletion
 from app.schemas.base import UTCModel
 from app.schemas.comment import MentionableUser
 from app.schemas.document_access import ExportAuthorizationUpdate
@@ -49,6 +51,7 @@ from app.schemas.user import (
     UserDepartmentsResponse,
     validate_password_strength,
 )
+from app.schemas.user_tour import KNOWN_TOUR_IDS, TourCompletionItem, TourCompletionList
 from app.services import api_token_service, comment_service
 from app.services.audit_service import AuditService
 from app.services.hank_preference_service import get_hank_preference_values
@@ -450,6 +453,113 @@ def search_mentionable_users(
 def get_current_user_info(current_user: User = Depends(get_current_user)):
     """Get current user info (self-profile — the one general route that exposes phone)."""
     return current_user
+
+
+def _tour_completion_rows(db: Session, company_id: int, user_id: int):
+    return (
+        db.query(UserTourCompletion)
+        .filter(
+            UserTourCompletion.company_id == company_id,
+            UserTourCompletion.user_id == user_id,
+        )
+        .order_by(UserTourCompletion.tour_id.asc())
+        .all()
+    )
+
+
+def _tour_completion_list(rows) -> TourCompletionList:
+    return TourCompletionList(
+        completed=[TourCompletionItem(tour_id=row.tour_id, completed_at=row.completed_at) for row in rows]
+    )
+
+
+@router.get("/me/tour-completions", response_model=TourCompletionList)
+def list_my_tour_completions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Return the signed-in user's completed tours in the active company.
+
+    Self-scoped: the query never accepts a user id. A kiosk badge token is the
+    same person and may read this list so a shared tablet does not re-offer a
+    tour the operator already finished.
+    """
+    return _tour_completion_list(_tour_completion_rows(db, company_id, current_user.id))
+
+
+@router.put("/me/tour-completions/{tour_id}", response_model=TourCompletionList)
+def complete_my_tour(
+    tour_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Record that the signed-in user finished ``tour_id``.
+
+    Idempotent: a second finish of the same tour returns the existing list and
+    writes no second row or audit. Unknown tour ids are 422. Required audit on
+    the first completion; 503 and nothing saved if that audit cannot be written.
+    """
+    if tour_id not in KNOWN_TOUR_IDS:
+        raise HTTPException(status_code=422, detail="Unknown tour")
+
+    existing = (
+        db.query(UserTourCompletion)
+        .filter(
+            UserTourCompletion.company_id == company_id,
+            UserTourCompletion.user_id == current_user.id,
+            UserTourCompletion.tour_id == tour_id,
+        )
+        .first()
+    )
+    if existing is None:
+        row = UserTourCompletion(
+            company_id=company_id,
+            user_id=current_user.id,
+            tour_id=tour_id,
+        )
+        db.add(row)
+        db.flush()
+        with required_audit(db, "Unable to save the required audit record. Tour completion was not saved."):
+            audit.log_required(
+                action="UPDATE",
+                resource_type="user_tour_completion",
+                resource_id=row.id,
+                resource_identifier=tour_id,
+                description=f"Completed tour {tour_id}",
+                extra_data={"tour_id": tour_id, "source": "self_service"},
+            )
+        db.commit()
+    return _tour_completion_list(_tour_completion_rows(db, company_id, current_user.id))
+
+
+@router.delete("/me/tour-completions", response_model=TourCompletionList)
+def reset_my_tour_completions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Clear the signed-in user's tour completions in the active company."""
+    rows = _tour_completion_rows(db, company_id, current_user.id)
+    if rows:
+        tour_ids = [row.tour_id for row in rows]
+        for row in rows:
+            db.delete(row)
+        db.flush()
+        with required_audit(db, "Unable to save the required audit record. Tour completions were not cleared."):
+            audit.log_required(
+                action="DELETE",
+                resource_type="user_tour_completion",
+                resource_id=current_user.id,
+                resource_identifier=str(current_user.id),
+                description="Reset completed tours",
+                extra_data={"tour_ids": tour_ids, "source": "self_service"},
+            )
+        db.commit()
+    return TourCompletionList(completed=[])
 
 
 # ---------------------------------------------------------------------------
