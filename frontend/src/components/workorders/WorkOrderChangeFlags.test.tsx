@@ -92,11 +92,23 @@ describe('WorkOrderChangeFlags', () => {
     expect(screen.getByRole('link', { name: 'CL-0011' })).toHaveAttribute('href', '/parts/40?tab=changes&entry=11');
   });
 
-  it.each(['draft', 'cancelled'])('offers no verify on a %s work order and says why', status => {
-    renderFlags(makeUser({ id: 9, role: 'quality' }), { ...WORK_ORDER, status });
+  it('offers no verify on a draft work order and says it is not a shop-floor hold', () => {
+    renderFlags(makeUser({ id: 9, role: 'quality' }), { ...WORK_ORDER, status: 'draft' });
+    expect(screen.queryByRole('button', { name: /verify/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Engineering change on this draft' })).toBeInTheDocument();
+    expect(screen.getByTestId('wo-change-draft-note')).toHaveTextContent(
+      'This job is still Draft. It is not a shop-floor hold. Release the job before verifying the change.'
+    );
+    expect(screen.getByTestId('wo-change-verify-blocked')).toHaveTextContent(
+      'Work order WO-ZZ-0031 is Draft, not on hold. Verify the change after the job is released.'
+    );
+  });
+
+  it('offers no verify on a cancelled work order and says why', () => {
+    renderFlags(makeUser({ id: 9, role: 'quality' }), { ...WORK_ORDER, status: 'cancelled' });
     expect(screen.queryByRole('button', { name: /verify/i })).not.toBeInTheDocument();
     expect(screen.getByTestId('wo-change-verify-blocked')).toHaveTextContent(
-      `Work order WO-ZZ-0031 is ${status}: a change is verified on a unit from a released job.`
+      'Work order WO-ZZ-0031 is cancelled: a change is verified on a unit from a released job.'
     );
   });
 

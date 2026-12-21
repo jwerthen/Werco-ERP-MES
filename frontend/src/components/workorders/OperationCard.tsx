@@ -53,6 +53,8 @@ export interface OperationCardProps {
   /** Shared "n unaccounted" chip (carries the id the Complete button describes by). */
   unaccountedChip: React.ReactNode;
   estHours: string;
+  /** Child batch jobs show the machine; other work orders keep the compact card. */
+  showWorkCenter?: boolean;
   /** Present only for the admin view (same audience as the table's four admin columns). */
   adminMeta: OperationCardAdminMeta | null;
   /** Shared action buttons -- the SAME set the table's Actions cell renders. */
@@ -81,6 +83,7 @@ export function OperationCard({
   notices,
   unaccountedChip,
   estHours,
+  showWorkCenter = false,
   adminMeta,
   actions,
   stepsPanel,
@@ -137,6 +140,15 @@ export function OperationCard({
               <span className="ml-1.5 break-words text-slate-400">{op.component_part_name}</span>
             )}
           </div>
+        )}
+
+        {showWorkCenter && (
+          <p className="text-xs text-fd-mute">
+            Work center:{' '}
+            <span className="font-medium text-fd-body">
+              {op.work_center_name || (op.work_center_id ? `WC #${op.work_center_id}` : '—')}
+            </span>
+          </p>
         )}
 
         <div>

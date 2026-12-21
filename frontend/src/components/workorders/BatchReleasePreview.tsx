@@ -78,6 +78,23 @@ interface Props {
 
 const MAX_BATCH_QUANTITY = 20;
 
+const ROUTINE_WARNING_CODES = new Set([
+  'unset_make_line',
+  'synthesized_operation',
+  'extra_routing_steps',
+  'attach_strips_overlapping_operations',
+]);
+
+function splitPreviewWarnings(warnings: { code: string; message: string }[]) {
+  const blockers: { code: string; message: string }[] = [];
+  const routine: { code: string; message: string }[] = [];
+  for (const warning of warnings) {
+    if (ROUTINE_WARNING_CODES.has(warning.code)) routine.push(warning);
+    else blockers.push(warning);
+  }
+  return { blockers, routine };
+}
+
 function labelsFromText(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -97,6 +114,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   const [creating, setCreating] = useState(false);
   const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
   const [releaseGroups, setReleaseGroups] = useState<string[]>([]);
+  const [bomLoadError, setBomLoadError] = useState<string | null>(null);
   const [groupDefaults, setGroupDefaults] = useState<Record<string, string>>({});
   const [eligibleUnits, setEligibleUnits] = useState<BatchReleaseEligibleUnit[]>([]);
   const [eligibleError, setEligibleError] = useState<string | null>(null);
@@ -126,6 +144,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
     setUnitFilter('');
     setEligibleUnits([]);
     setEligibleError(null);
+    setBomLoadError(null);
   }, [partId]);
 
   useEffect(() => {
@@ -156,7 +175,21 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
       .catch(() => {
         if (!cancelled) setWorkCenters([]);
       });
-    api.getBOMByPart?.(partId)
+    if (!partId) {
+      setReleaseGroups([]);
+      setBomLoadError(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (typeof api.getBOMByPart !== 'function') {
+      setReleaseGroups([]);
+      setBomLoadError(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+    api.getBOMByPart(partId)
       .then((bom: BOM) => {
         if (cancelled) return;
         const groups = Array.from(
@@ -167,9 +200,19 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
           )
         );
         setReleaseGroups(groups);
+        setBomLoadError(null);
       })
-      .catch(() => {
-        if (!cancelled) setReleaseGroups([]);
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setReleaseGroups([]);
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        // GET /bom/by-part answers 404 when the part has no active BOM. That is
+        // an empty group list, not a load failure.
+        if (status === 404) {
+          setBomLoadError(null);
+          return;
+        }
+        setBomLoadError('Could not load BOM release groups for this part.');
       });
     return () => {
       cancelled = true;
@@ -319,7 +362,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
   }
 
   return (
-    <section className="card mt-6 min-w-0" aria-labelledby="batch-release-preview-heading">
+    <section id="batch-release" className="card mt-6 min-w-0" aria-labelledby="batch-release-preview-heading">
       <h2 id="batch-release-preview-heading" className="text-lg font-semibold text-white mb-2">
         Batch release preview
       </h2>
@@ -487,6 +530,12 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
         </div>
       )}
 
+      {bomLoadError && (
+        <p className="mt-4 text-sm text-amber-300" role="alert">
+          {bomLoadError}
+        </p>
+      )}
+
       {releaseGroups.length > 0 && (
         <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
           {releaseGroups.map((group) => (
@@ -551,13 +600,32 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
             {units.length === 1 ? 'job' : 'jobs'} for {preview.part_number}.
           </p>
 
-          {preview.warnings.length > 0 && (
-            <ul className="text-sm text-amber-200 space-y-1">
-              {preview.warnings.map((warning) => (
-                <li key={`${warning.code}-${warning.message}`}>{warning.message}</li>
-              ))}
-            </ul>
-          )}
+          {(() => {
+            const { blockers, routine } = splitPreviewWarnings(preview.warnings);
+            return (
+              <>
+                {blockers.length > 0 && (
+                  <ul className="text-sm text-amber-200 space-y-1" aria-label="Batch release blockers">
+                    {blockers.map((warning) => (
+                      <li key={`${warning.code}-${warning.message}`}>{warning.message}</li>
+                    ))}
+                  </ul>
+                )}
+                {routine.length > 0 && (
+                  <details className="rounded-xl border border-slate-700 p-3">
+                    <summary className="cursor-pointer text-sm text-slate-300">
+                      {routine.length} routine {routine.length === 1 ? 'notice' : 'notices'}
+                    </summary>
+                    <ul className="mt-2 text-sm text-slate-400 space-y-1">
+                      {routine.map((warning) => (
+                        <li key={`${warning.code}-${warning.message}`}>{warning.message}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </>
+            );
+          })()}
 
           <div className="space-y-3">
             {children.map((child) => (
@@ -635,7 +703,7 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
                   return `Created ${childCount} grouped child work ${childCount === 1 ? 'order' : 'orders'} and attached ${unitCount} existing draft unit work ${unitCount === 1 ? 'order' : 'orders'} for ${created.part_number}.`;
                 })()
               : `Created ${created.work_orders.length} draft work orders for ${created.part_number}.`}{' '}
-            Release stays the existing per-job release.
+            Batch #{created.batch_id}. Open a job below to review the drafts and release them together.
           </p>
           <ul className="text-sm text-slate-200 space-y-1">
             {created.work_orders.map((row) => (

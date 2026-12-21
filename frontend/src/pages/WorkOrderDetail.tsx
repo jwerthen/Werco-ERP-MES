@@ -867,6 +867,8 @@ export default function WorkOrderDetail() {
   // A ref, because loadWorkOrder is a stable callback that must not re-create
   // (and restart every poll) each time the work order changes.
   const loadedWorkOrderIdRef = useRef<number | null>(null);
+  const routeIdRef = useRef(id);
+  routeIdRef.current = id;
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Work-order Start / Resume / Hold. All three are server-GATED (the server may
@@ -1098,6 +1100,10 @@ export default function WorkOrderDetail() {
 
   const loadWorkOrder = useCallback(async () => {
     if (!id) return;
+    // A callback captured on the previous :id must not start a new load after
+    // navigation. Incrementing loadRequestRef here would drop the new job's
+    // in-flight read and then paint the previous work order onto this route.
+    if (routeIdRef.current !== id) return;
     const requestId = loadRequestRef.current + 1;
     loadRequestRef.current = requestId;
     const currentWorkOrderId = parseInt(id, 10);
@@ -1105,8 +1111,10 @@ export default function WorkOrderDetail() {
     try {
       const response = await api.getWorkOrder(currentWorkOrderId);
       if (requestId !== loadRequestRef.current) return;
+      if (routeIdRef.current !== id) return;
       const hydratedWorkOrder = await hydrateOperationsFromShopFloor(response);
       if (requestId !== loadRequestRef.current) return;
+      if (routeIdRef.current !== id) return;
       setWorkOrder({
         ...hydratedWorkOrder,
         operations: sortOperationsForDisplay(hydratedWorkOrder.operations || []),
@@ -1158,6 +1166,7 @@ export default function WorkOrderDetail() {
       ]);
     } catch (err) {
       if (requestId !== loadRequestRef.current) return;
+      if (routeIdRef.current !== id) return;
       const status = (err as { response?: { status?: number } } | null)?.response?.status;
       const recordGone = status === 403 || status === 404;
       if (loadedWorkOrderIdRef.current === currentWorkOrderId && !recordGone) {
@@ -1168,9 +1177,15 @@ export default function WorkOrderDetail() {
       }
     } finally {
       if (requestId !== loadRequestRef.current) return;
+      // The route id can change before the next load increments the request
+      // ref. Clearing loading here would paint the missing-job error while
+      // this callback still belongs to the previous work order.
+      if (routeIdRef.current !== id) return;
       setLoading(false);
     }
   }, [id]);
+  const loadWorkOrderRef = useRef(loadWorkOrder);
+  loadWorkOrderRef.current = loadWorkOrder;
 
   const retryRefresh = useCallback(async () => {
     setRefreshRetrying(true);
@@ -1185,9 +1200,12 @@ export default function WorkOrderDetail() {
     if (realtimeRefreshRef.current) return;
     realtimeRefreshRef.current = setTimeout(() => {
       realtimeRefreshRef.current = null;
-      loadWorkOrder();
+      // Always refresh the job currently on screen. A timer started on the
+      // previous :id must not call that route's loadWorkOrder, which returns
+      // without loading the newly opened job.
+      void loadWorkOrderRef.current();
     }, 500);
-  }, [loadWorkOrder]);
+  }, []);
 
   useWebSocket({
     url: realtimeUrl,
@@ -1248,7 +1266,7 @@ export default function WorkOrderDetail() {
         realtimeRefreshRef.current = null;
       }
     };
-  }, []);
+  }, [workOrderId]);
 
   useEffect(() => {
     if (selectedDocumentId && !workOrderDocuments.some(document => document.id === selectedDocumentId)) {
@@ -2693,7 +2711,9 @@ export default function WorkOrderDetail() {
   // The Part column earns its width only when some operation is for a component part
   // (a nest-only or single-part routing would show a column of dashes).
   const showOperationPartColumn = workOrder.operations.some(o => Boolean(o.component_part_number));
-  const operationTableColumnCount = 6 + (showOperationPartColumn ? 1 : 0) + (isAdminView ? 2 : 0);
+  const showOperationWorkCenterColumn = workOrder.work_order_type === 'batch_pool';
+  const operationTableColumnCount =
+    6 + (showOperationPartColumn ? 1 : 0) + (showOperationWorkCenterColumn ? 1 : 0) + (isAdminView ? 2 : 0);
 
   const renderOperationStatusPill = ({ op, cancelledNest }: OperationRowView) => (
     <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium capitalize ${statusColor(op.status)}`}>
@@ -3351,7 +3371,12 @@ export default function WorkOrderDetail() {
       {/* Unverified engineering changes on this unit (Unit Change Log PR 5b). */}
       <WorkOrderChangeFlags workOrder={workOrder} user={user} onChanged={() => void loadWorkOrder()} />
 
-      <WorkOrderBatchStatus batch={workOrder.batch} />
+      <WorkOrderBatchStatus
+        batch={workOrder.batch}
+        currentWorkOrder={workOrder}
+        canRelease={canReleaseWorkOrder}
+        onReleased={() => void loadWorkOrder()}
+      />
 
       <ContextualAIStrip
         entityType="work_order"
@@ -3776,6 +3801,7 @@ export default function WorkOrderDetail() {
                   notices={renderOperationNotices(view)}
                   unaccountedChip={renderUnaccountedChip(view)}
                   estHours={view.estHours}
+                  showWorkCenter={showOperationWorkCenterColumn}
                   adminMeta={
                     isAdminView
                       ? {
@@ -3805,6 +3831,7 @@ export default function WorkOrderDetail() {
                   <th className={OPS_TH}>Op #</th>
                   <th className={OPS_TH}>Operation</th>
                   {showOperationPartColumn && <th className={OPS_TH}>Part</th>}
+                  {showOperationWorkCenterColumn && <th className={OPS_TH}>Work Center</th>}
                   <th className={OPS_TH}>Qty</th>
                   <th className={OPS_TH}>Est. Hours</th>
                   {isAdminView && (
@@ -3873,6 +3900,11 @@ export default function WorkOrderDetail() {
                             ) : (
                               <span className="text-slate-500">-</span>
                             )}
+                          </td>
+                        )}
+                        {showOperationWorkCenterColumn && (
+                          <td className={`${OPS_TD} whitespace-nowrap`}>
+                            {op.work_center_name || (op.work_center_id ? `WC #${op.work_center_id}` : '—')}
                           </td>
                         )}
                         <td className={`${OPS_TD} whitespace-nowrap`}>
