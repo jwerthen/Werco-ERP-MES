@@ -356,6 +356,121 @@ def test_an_invite_error_event_does_not_carry_the_token(sentry_events):
     assert "/auth/invites/[REDACTED]" in serialized
 
 
+def _mint_invite_then_boom(monkeypatch: pytest.MonkeyPatch) -> Dict[str, str]:
+    """Keep the minted secret in the route local ``invite_token``, then raise."""
+    captured: Dict[str, str] = {}
+
+    def boom(token: str) -> str:
+        captured["token"] = token
+        raise RuntimeError("invite URL build failed after mint")
+
+    monkeypatch.setattr("app.api.endpoints.users.invite_url_for_token", boom)
+    return captured
+
+
+def _invite_create_body(employee_id: str, email: str) -> Dict[str, Any]:
+    return {
+        "employee_id": employee_id,
+        "first_name": "Invited",
+        "last_name": "Hire",
+        "email": email,
+        "role": "quality",
+        "invite": True,
+    }
+
+
+def test_an_invite_mint_error_event_does_not_carry_the_invite_token_local(
+    sentry_events, real_client, admin_headers, monkeypatch
+):
+    """POST /users/ is not a credential route, so frames stay. ``invite_token`` must still go."""
+    captured = _mint_invite_then_boom(monkeypatch)
+
+    response = real_client.post(
+        "/api/v1/users/",
+        json=_invite_create_body("INV-SENTRY-1", "invite.sentry1@werco.com"),
+        headers=admin_headers,
+    )
+
+    assert response.status_code == 500, response.text
+    token = captured["token"]
+    serialized = _serialized(sentry_events)
+    assert token not in serialized
+
+
+def test_an_invite_reissue_error_event_does_not_carry_the_invite_token_local(
+    sentry_events, real_client, admin_headers, monkeypatch
+):
+    created = real_client.post(
+        "/api/v1/users/",
+        json=_invite_create_body("INV-SENTRY-2", "invite.sentry2@werco.com"),
+        headers=admin_headers,
+    )
+    assert created.status_code == 200, created.text
+    captured = _mint_invite_then_boom(monkeypatch)
+
+    response = real_client.post(
+        f"/api/v1/users/{created.json()['id']}/invite",
+        headers=admin_headers,
+    )
+
+    assert response.status_code == 500, response.text
+    assert captured["token"] not in _serialized(sentry_events)
+
+
+def test_control_without_invite_token_scrub_the_mint_local_leaks(
+    sentry_events, real_client, admin_headers, monkeypatch
+):
+    """Non-vacuity: with only the old exact-name denylist, ``invite_token`` reaches Sentry."""
+    sentry_sdk.get_client().close()
+    monkeypatch.setattr(observability, "scrub_sentry_event", lambda event, hint=None: event)
+    monkeypatch.setattr(
+        observability,
+        "SENTRY_EXTRA_DENYLIST",
+        tuple(name for name in observability.SENTRY_EXTRA_DENYLIST if name not in {"invite_token", "invite_url"}),
+    )
+    app_main.init_sentry()
+    captured = _mint_invite_then_boom(monkeypatch)
+
+    real_client.post(
+        "/api/v1/users/",
+        json=_invite_create_body("INV-SENTRY-3", "invite.sentry3@werco.com"),
+        headers=admin_headers,
+    )
+
+    assert captured["token"] in _serialized(sentry_events)
+
+
+def test_scrub_sentry_event_drops_invite_token_and_invite_url_frame_locals():
+    event = {
+        "request": {"url": "https://api.example/api/v1/users/"},
+        "exception": {
+            "values": [
+                {
+                    "stacktrace": {
+                        "frames": [
+                            {
+                                "function": "create_user",
+                                "vars": {
+                                    "invite_token": INVITE_TOKEN,
+                                    "invite_url": f"/invite/{INVITE_TOKEN}",
+                                    "employee_id": "INV-SENTRY-1",
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    frame_vars = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"]
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert "invite_token" not in frame_vars
+    assert "invite_url" not in frame_vars
+    assert frame_vars["employee_id"] == "INV-SENTRY-1"
+
+
 def test_control_without_before_send_the_invite_token_does_leak(sentry_events, monkeypatch):
     sentry_sdk.get_client().close()
     monkeypatch.setattr(observability, "scrub_sentry_event", lambda event, hint=None: event)

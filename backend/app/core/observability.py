@@ -53,6 +53,10 @@ SENTRY_EXTRA_DENYLIST = (
     "hashed_password",
     "floor_pin_hash",
     "password_hash",
+    # Exact-match denylist: ``token`` is already on the SDK default list, but
+    # ``invite_token`` is not, and POST /users/ is not a credential route.
+    "invite_token",
+    "invite_url",
 )
 
 # --- before_send: what a key-only denylist cannot reach ---------------------------------------
@@ -84,6 +88,12 @@ _CREDENTIAL_KEYWORDS = (
     "password_hash|pin|new_pin|floor_pin|floor_pin_hash|secret|token|api_key"
 )
 _CREDENTIAL_KEY = r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9]+_)*(?:" + _CREDENTIAL_KEYWORDS + r")"
+# Frame-variable NAMES, not assignments inside a string. ``invite_token`` ends in
+# ``token``; ``token_type`` does not.
+_CREDENTIAL_FRAME_NAME = re.compile(
+    r"^(?:[A-Za-z0-9]+_)*(?:" + _CREDENTIAL_KEYWORDS + r")$",
+    re.IGNORECASE,
+)
 # ``key=value``, ``key: value``, ``'key': 'value'``, ``"key": "value"`` -- the value quoted (to its
 # closing quote, escapes included) or bare (to the next quote, comma, paren, brace or space).
 _CREDENTIAL_ASSIGNMENT = re.compile(
@@ -221,11 +231,17 @@ def _is_credential_bearing_repr(value: Any) -> bool:
     return isinstance(value, str) and bool(_OBJECT_REPR.match(value)) and bool(_CREDENTIAL_FIELD_IN_REPR.search(value))
 
 
+def is_credential_frame_name(name: str) -> bool:
+    """True when a frame local's name is a credential key such as ``invite_token``."""
+    return bool(_CREDENTIAL_FRAME_NAME.match(name))
+
+
 def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """``before_send``: remove what the key-based ``EventScrubber`` cannot see (see above).
 
     For EVERY event:
-      * frame variables -- drop the raw-body ones (``_BODY_FRAME_VARS``) and any whose repr is an
+      * frame variables -- drop the raw-body ones (``_BODY_FRAME_VARS``), any whose NAME is a
+        credential key (``invite_token``, ``invite_url``), and any whose repr is an
         object carrying a credential field; replace one holding a bcrypt hash with
         ``"[Filtered]"``; run ``scrub_text`` over every other string, at any depth;
       * exception values, the top-level message, ``logentry.message`` / ``formatted`` /
@@ -248,7 +264,12 @@ def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = N
             frame.pop("vars", None)
             continue
         for name in list(frame_vars):
-            if name in _BODY_FRAME_VARS or _is_credential_bearing_repr(frame_vars[name]):
+            if (
+                name in _BODY_FRAME_VARS
+                or name.lower() in {item.lower() for item in SENTRY_EXTRA_DENYLIST}
+                or is_credential_frame_name(name)
+                or _is_credential_bearing_repr(frame_vars[name])
+            ):
                 del frame_vars[name]
         _scrub_strings(frame_vars, whole_on_hash=True)
 

@@ -8,9 +8,10 @@ Features:
 - Error logging with stack traces
 """
 
+import logging
 import re
 import time
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -23,7 +24,7 @@ from app.core.logging import (
     set_correlation_id,
     set_request_context,
 )
-from app.core.observability import set_sentry_tags
+from app.core.observability import redact_invite_secret, set_sentry_tags
 
 logger = get_logger(__name__)
 
@@ -31,6 +32,51 @@ logger = get_logger(__name__)
 # ``token`` are already redacted; the path was not, so a 4xx (including a 422
 # weak-password accept, while the invite is still valid) logged the secret.
 _INVITE_SECRET_PATH = re.compile(r"^(.*?/auth/invites/)[^/]+(/accept)?/?$", re.IGNORECASE)
+
+
+_ACCESS_LOGGERS = ("gunicorn.access", "uvicorn.access")
+_INVITE_ACCESS_FILTER_ATTR = "_werco_invite_access_filter"
+
+
+def _redact_access_log_value(value: Any) -> Any:
+    """Redact invite secrets in an access-log message, args tuple, or gunicorn atoms dict."""
+    if isinstance(value, str):
+        return redact_invite_secret(value)
+    if isinstance(value, tuple):
+        return tuple(_redact_access_log_value(item) for item in value)
+    if isinstance(value, list):
+        return [_redact_access_log_value(item) for item in value]
+    if isinstance(value, dict):
+        for key, item in list(value.items()):
+            value[key] = _redact_access_log_value(item)
+        return value
+    return value
+
+
+class InviteSecretAccessLogFilter(logging.Filter):
+    """Strip hire-invite tokens from gunicorn and uvicorn access records.
+
+    Production gunicorn runs with ``--access-logfile -``. UvicornWorker writes
+    the request path through ``uvicorn.access``; a WSGI worker writes gunicorn's
+    combined format, which also carries the Referer. Application middleware
+    never sees those lines, so the redaction has to sit on the access loggers.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = _redact_access_log_value(record.msg)
+        if record.args:
+            record.args = _redact_access_log_value(record.args)
+        return True
+
+
+def install_invite_access_log_redaction() -> None:
+    """Attach the invite-secret filter to the process access loggers once."""
+    for name in _ACCESS_LOGGERS:
+        logger = logging.getLogger(name)
+        if getattr(logger, _INVITE_ACCESS_FILTER_ATTR, False):
+            continue
+        logger.addFilter(InviteSecretAccessLogFilter())
+        setattr(logger, _INVITE_ACCESS_FILTER_ATTR, True)
 
 
 def redact_logged_path(path: str) -> str:

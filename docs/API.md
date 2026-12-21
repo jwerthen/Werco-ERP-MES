@@ -17646,7 +17646,10 @@ There is no delete endpoint.
 > and Sentry events redact the invite secret in the path (`/auth/invites/[REDACTED]`),
 > matched case-insensitively, including `request.url`, span descriptions, and
 > `contexts.trace.description`. The SPA accept path `/invite/<token>` is redacted
-> the same way, including mixed-case `/Invite/<token>`.
+> the same way, including mixed-case `/Invite/<token>`. Production gunicorn and
+> uvicorn access logs apply that same redaction to the request line and Referer.
+> A 500 on `POST /users/` or `POST /users/{id}/invite` drops the `invite_token`
+> and `invite_url` frame locals before the event leaves the process.
 > A password supplied on create, CSV import, `POST /auth/register`, or admin reset sets
 > `must_change_password`. A password session with that flag may only call `GET /users/me`,
 > `POST /users/change-password`, logout and refresh until the person chooses a new password.

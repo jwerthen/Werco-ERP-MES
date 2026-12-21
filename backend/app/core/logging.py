@@ -189,3 +189,10 @@ def configure_logging() -> None:
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    # Gunicorn --access-logfile and UvicornWorker access lines never pass through
+    # RequestLoggingMiddleware, so invite tokens in the path or Referer would
+    # otherwise land in container logs unredacted.
+    from app.middleware.logging_middleware import install_invite_access_log_redaction
+
+    install_invite_access_log_redaction()

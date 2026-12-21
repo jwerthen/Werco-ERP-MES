@@ -1201,6 +1201,11 @@ ExecStart=/opt/werco-erp/backend/venv/bin/gunicorn app.main:app \
     --access-logfile /var/log/werco-erp/backend-access.log \
     --error-logfile /var/log/werco-erp/backend-error.log \
     --log-level warning
+# Access lines never pass through RequestLoggingMiddleware. On process start,
+# configure_logging() attaches InviteSecretAccessLogFilter to gunicorn.access
+# and uvicorn.access so a hire-invite token in the request path or Referer is
+# written as [REDACTED]. Dockerfile.prod's `--access-logfile -` uses the same
+# filter; UvicornWorker copies those handlers onto uvicorn.access.
 
 Restart=always
 RestartSec=10

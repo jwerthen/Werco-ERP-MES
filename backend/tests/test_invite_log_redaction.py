@@ -4,8 +4,13 @@ import logging
 
 from fastapi.testclient import TestClient
 
+from app.core.logging import configure_logging
 from app.core.observability import redact_invite_secret
-from app.middleware.logging_middleware import redact_logged_path
+from app.middleware.logging_middleware import (
+    InviteSecretAccessLogFilter,
+    install_invite_access_log_redaction,
+    redact_logged_path,
+)
 
 
 def test_redact_logged_path_hides_the_invite_secret():
@@ -63,3 +68,52 @@ def test_debug_request_logs_redact_the_invite_token(client: TestClient, admin_he
     assert secret not in middleware_logs
     assert "Request started: GET /api/v1/auth/invites/[REDACTED]" in middleware_logs
     assert "Request completed: GET /api/v1/auth/invites/[REDACTED]" in middleware_logs
+
+
+def _access_record(msg, args):
+    return logging.LogRecord(
+        name="gunicorn.access",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg=msg,
+        args=args,
+        exc_info=None,
+    )
+
+
+def test_gunicorn_access_log_redacts_invite_path_and_referer():
+    secret = "live-gunicorn-invite-secret"
+    atoms = {
+        "r": f"GET /api/v1/auth/invites/{secret} HTTP/1.1",
+        "f": f"https://app.example/invite/{secret}",
+        "U": f"/api/v1/auth/invites/{secret}",
+    }
+    record = _access_record('%(r)s "%(f)s"', atoms)
+
+    assert InviteSecretAccessLogFilter().filter(record) is True
+    formatted = record.getMessage()
+    assert secret not in formatted
+    assert "/auth/invites/[REDACTED]" in formatted
+    assert "/invite/[REDACTED]" in formatted
+
+
+def test_uvicorn_access_log_redacts_invite_path_and_mixed_case_referer_atom():
+    secret = "live-uvicorn-invite-secret"
+    record = _access_record(
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:9", "GET", f"/api/v1/Auth/Invites/{secret}/accept", "1.1", 200),
+    )
+
+    assert InviteSecretAccessLogFilter().filter(record) is True
+    formatted = record.getMessage()
+    assert secret not in formatted
+    assert "/Auth/Invites/[REDACTED]/accept" in formatted
+
+
+def test_configure_logging_installs_invite_access_log_redaction():
+    configure_logging()
+    install_invite_access_log_redaction()
+    for name in ("gunicorn.access", "uvicorn.access"):
+        logger = logging.getLogger(name)
+        assert any(isinstance(item, InviteSecretAccessLogFilter) for item in logger.filters)
