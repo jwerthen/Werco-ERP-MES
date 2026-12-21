@@ -23,6 +23,7 @@ the write from being reintroduced by someone who reads only the handler.
 
 import ast
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -82,6 +83,52 @@ def test_posted_client_error_is_queued_and_writes_no_audit_row(
     assert db_session.query(AuditLog).count() == 0
     assert db_session.query(AuditLog).filter(AuditLog.user_id == admin_user.id).count() == 0
     assert db_session.query(AuditLog).filter(AuditLog.action == "FRONTEND_ERROR").count() == 0
+
+
+def _logged_error_text(caplog) -> str:
+    """Every string the error-log path wrote, including ``extra`` fields."""
+    parts = [caplog.text]
+    for record in caplog.records:
+        parts.append(record.getMessage())
+        for value in record.__dict__.values():
+            if isinstance(value, str):
+                parts.append(value)
+    return "\n".join(parts)
+
+
+def test_invite_url_posted_to_the_error_log_is_logged_redacted(client: TestClient, db_session: Session, caplog):
+    """A crash on ``/invite/:token`` must not put the live hire secret in application logs.
+
+    The beacon posts ``window.location.href``. Global-boundary processing writes that
+    URL into a CRITICAL line. The endpoint still writes nothing to the database.
+    """
+    secret = "live-hire-invite-secret-token"
+    invite_url = f"https://wercomfg.app/invite/{secret}"
+    payload = {
+        "errors": [
+            _entry(
+                boundaryLevel="global",
+                boundaryName="window.onerror",
+                url=invite_url,
+                message=f"TypeError while opening {invite_url}",
+                stack=f"TypeError: boom\n    at {invite_url}",
+                componentStack=f"\n    in AcceptInvite\n    at {invite_url}",
+            )
+        ]
+    }
+
+    with caplog.at_level(logging.DEBUG, logger="app.api.endpoints.errors"):
+        response = client.post(ENDPOINT, json=payload)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"status": "queued", "count": 1}
+    assert db_session.query(AuditLog).count() == 0
+
+    logged = _logged_error_text(caplog)
+    assert secret not in logged
+    assert "https://wercomfg.app/invite/[REDACTED]" in logged
+    assert "CRITICAL FRONTEND ERROR" in logged
+    assert "URL: https://wercomfg.app/invite/[REDACTED]" in logged
 
 
 def test_full_client_batch_is_still_accepted(client: TestClient, db_session: Session):

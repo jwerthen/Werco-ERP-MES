@@ -20316,7 +20316,7 @@ standalone laser-nest routes carry their own **10/minute** caps — see Laser Ne
 `navigator.sendBeacon` cannot set headers. Its cap is deliberately generous — a whole shop shares
 one NAT IP and a single tab flushes at most every 5 s — since a tight cap silently drops error
 reports during exactly the mass-failure incident you want them for. The endpoint **writes nothing
-to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. It
+to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. Hire-invite secrets in the posted `url`, `message`, `stack`, and `componentStack` are redacted with the same `redact_invite_secret` rule as request logs and Sentry (`/invite/[REDACTED]` and `/auth/invites/[REDACTED]`) before any log line is written. The SPA beacon applies that same redaction before it posts. It
 used to resolve the client-supplied `userId` to a user row and write an audit row, which let anyone
 forge tamper-evident audit-chain entries attributed to a named employee in a named company. The
 body is additionally capped at **50 entries** with per-field length limits (**422** over either).

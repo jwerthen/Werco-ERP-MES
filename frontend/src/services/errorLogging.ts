@@ -62,6 +62,16 @@ const clamp = (value: string, max: number): string => (value.length > max ? valu
 const clampOptional = (value: string | undefined, max: number): string | undefined =>
   value === undefined ? undefined : clamp(value, max);
 
+/** Same hire-invite path redaction as ``redact_invite_secret`` on the API. */
+const INVITE_SECRET_IN_TEXT = /(\/auth\/invites\/)[^/\s"'?#]+/g;
+const FRONTEND_INVITE_SECRET_IN_TEXT = /(\/invite\/)[^/\s"'?#]+/g;
+
+export const redactInviteSecret = (text: string): string =>
+  text.replace(INVITE_SECRET_IN_TEXT, '$1[REDACTED]').replace(FRONTEND_INVITE_SECRET_IN_TEXT, '$1[REDACTED]');
+
+const redactOptional = (value: string | undefined): string | undefined =>
+  value === undefined ? undefined : redactInviteSecret(value);
+
 /**
  * Queue a batch as a beacon whose body is labelled `text/plain;charset=UTF-8`.
  *
@@ -142,12 +152,15 @@ class ErrorLoggingService {
 
     const entry: ErrorLogEntry = {
       id: clamp(generateErrorId(error), FIELD_LIMITS.id),
-      message: clamp(error.message, FIELD_LIMITS.message),
-      stack: clampOptional(error.stack, FIELD_LIMITS.stack),
-      componentStack: clampOptional(payload.errorInfo?.componentStack ?? undefined, FIELD_LIMITS.componentStack),
+      message: clamp(redactInviteSecret(error.message), FIELD_LIMITS.message),
+      stack: clampOptional(redactOptional(error.stack), FIELD_LIMITS.stack),
+      componentStack: clampOptional(
+        redactOptional(payload.errorInfo?.componentStack ?? undefined),
+        FIELD_LIMITS.componentStack
+      ),
       boundaryName: clampOptional(payload.boundaryName, FIELD_LIMITS.boundaryName),
       boundaryLevel: clampOptional(payload.boundaryLevel, FIELD_LIMITS.boundaryLevel),
-      url: clamp(payload.url || window.location.href, FIELD_LIMITS.url),
+      url: clamp(redactInviteSecret(payload.url || window.location.href), FIELD_LIMITS.url),
       timestamp: clamp(payload.timestamp || new Date().toISOString(), FIELD_LIMITS.timestamp),
       userAgent: clamp(payload.userAgent || navigator.userAgent, FIELD_LIMITS.userAgent),
       userId: clampOptional(payload.userId || this.getCurrentUserId(), FIELD_LIMITS.userId),
