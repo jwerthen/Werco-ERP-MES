@@ -350,7 +350,7 @@ def test_async_laser_nest_import_broadcasts_to_the_writing_tenant(
     resp = client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=user_headers(admin_b),
-        data={"work_center_id": str(laser.id)},
+        data={"work_center_id": str(laser.id), "release": "true"},
         files={"file": ("nests.zip", io.BytesIO(buf.getvalue()), "application/zip")},
     )
 

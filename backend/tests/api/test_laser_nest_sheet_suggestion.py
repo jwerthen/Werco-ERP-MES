@@ -277,6 +277,7 @@ def _import_standalone(client, headers, zip_bytes, *, rows, work_center_id=None,
         data["work_center_id"] = str(work_center_id)
     if provenance is not None:
         data["sheet_match_provenance"] = provenance
+    data["release"] = "true"
     return client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=headers,

@@ -209,6 +209,7 @@ def _import(client: TestClient, headers: dict, wo_id: int, zip_bytes: bytes, *, 
     data = {"rows": json.dumps(rows)}
     if work_center_id is not None:
         data["work_center_id"] = str(work_center_id)
+    data["release"] = "true"
     return client.post(
         f"/api/v1/work-orders/{wo_id}/laser-nest-packages/import",
         headers=headers,

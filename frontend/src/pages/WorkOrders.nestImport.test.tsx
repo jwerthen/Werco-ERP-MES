@@ -187,7 +187,7 @@ describe('WorkOrders — standalone Import Nest Package action', () => {
     fireEvent.click(screen.getByRole('button', { name: /import nest package/i }));
 
     // Wait for the lazily loaded pick step, not its temporary loading dialog.
-    expect(await screen.findByText(/creates a new released laser cutting work order/i)).toBeInTheDocument();
+    expect(await screen.findByText(/creates a new draft laser cutting work order/i)).toBeInTheDocument();
     const dialog = screen.getByRole('dialog');
 
     const zip = new File(['PK'], 'nests.zip', { type: 'application/zip' });

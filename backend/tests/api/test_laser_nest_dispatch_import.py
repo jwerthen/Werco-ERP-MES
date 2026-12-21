@@ -152,6 +152,7 @@ def _standalone_import(client, headers, zip_bytes, *, rows=None, work_center_id=
         data["work_center_id"] = str(work_center_id)
     if due_date is not None:
         data["due_date"] = due_date
+    data["release"] = "true"
     return client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=headers,
@@ -166,6 +167,7 @@ def _wo_import(client, headers, wo_id, zip_bytes, *, rows=None, work_center_id=N
         data["rows"] = json.dumps(rows)
     if work_center_id is not None:
         data["work_center_id"] = str(work_center_id)
+    data["release"] = "true"
     return client.post(
         f"/api/v1/work-orders/{wo_id}/laser-nest-packages/import",
         headers=headers,

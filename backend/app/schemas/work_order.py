@@ -147,6 +147,11 @@ class LaserNestManualCreate(BaseModel):
         description="Material consumed per completed run (e.g. sheets per nest run). Defaults to 1.0 when "
         "``material_part_id`` is supplied without it; requires ``material_part_id``.",
     )
+    release: bool = Field(
+        False,
+        description="When false (default), a new or previously DRAFT laser work order stays DRAFT "
+        "and the new nest is parked PENDING. Pass true to release it immediately.",
+    )
 
     @model_validator(mode="after")
     def _validate_material_tie(self) -> "LaserNestManualCreate":

@@ -38,6 +38,16 @@ class CustomerPOSuggestionsResponse(BaseModel):
     has_more: bool
 
 
+class CustomerIdentityNearMatchPO(BaseModel):
+    customer_name: Optional[str]
+    customer_po: str
+
+
+class CustomerIdentityNearMatchesResponse(BaseModel):
+    customer_matches: list[str]
+    po_matches: list[CustomerIdentityNearMatchPO]
+
+
 class CustomerPOListResponse(BaseModel):
     items: list[CustomerPOSummary]
     total: int
