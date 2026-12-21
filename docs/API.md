@@ -17655,17 +17655,17 @@ There is no delete endpoint.
 > A password supplied on create, CSV import, `POST /auth/register`, or admin reset sets
 > `must_change_password`. A password session with that flag may only call `GET /users/me`,
 > `POST /users/change-password`, logout and refresh until the person chooses a new password.
-> Badge / PIN sessions skip that gate. Badge-only operators (blank password) stay
+> Employee ID / PIN sessions skip that gate. Employee ID only (kiosk) operators (blank password) stay
 > `must_change_password` false.
 >
 > **Production employees without an email (2026-12-02).** `POST /users/` (the Users page's Add
-> Person badge-only preset) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
+> Person Employee ID only (kiosk) preset) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
 > the placeholder `emp-<employee id>@users.werco.com` (`users.email` is NOT NULL; deduplicated
 > install-wide with a `-2`, `-3`… suffix, **409** if no free spelling remains) — the same shape the
 > CSV importer and public registration mint, which every notification sender recognises and never
 > delivers to. A blank or absent `password` is allowed for `role: operator` only: the account gets
-> a random password nobody is told and signs in with the employee ID at the kiosk or the Login
-> page's Badge tab (behind a floor PIN when the company requires one); its `CREATE` audit row
+> a random password nobody is told and signs in with Employee ID on shop-floor kiosks
+> (behind a floor PIN when the company requires one); its `CREATE` audit row
 > carries `extra_data.password_generated: true`. Any other role without a password is **400**
 > `A password is required for every role except Operator`. A supplied password still meets the
 > strength policy, and with one the employee can also sign in at `POST /auth/login` with the
@@ -17675,7 +17675,7 @@ There is no delete endpoint.
 > but still requires a password. An admin can add a real email later through `PUT /users/{id}`;
 > the Users page shows a placeholder as "No email" and never sends it back on edit (a real email
 > can be changed there but not blanked). Admin Settings → Employees → Add Employee opens the
-> same Add Person badge-only preset. Before 2026-12-02 that tab invented `employee-<4 digits>@werco.com`, and that
+> same Add Person Employee ID only (kiosk) preset. Before 2026-12-02 that tab invented `employee-<4 digits>@werco.com`, and that
 > exact whole-address shape is now also treated as a placeholder (`is_synthetic_email`), so those
 > existing accounts stop being mailed and stop being shown as real addresses. Every other
 > `@werco.com` address is unaffected.

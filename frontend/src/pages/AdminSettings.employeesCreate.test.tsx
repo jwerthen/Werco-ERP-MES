@@ -1,6 +1,6 @@
 /**
  * Admin Settings → Employees → Add Employee opens the Users Add Person flow
- * with the badge-only operator preset, instead of creating the account here.
+ * with the Employee ID only (kiosk) preset, instead of creating the account here.
  */
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -28,7 +28,7 @@ beforeEach(() => {
   mockedApi.getUserDepartments.mockResolvedValue({ departments: ['Production'], unlisted: [] });
 });
 
-it('sends Add Employee to the Users Add Person badge-only preset', async () => {
+it('sends Add Employee to the Users Add Person Employee ID kiosk preset', async () => {
   render(
     <MemoryRouter initialEntries={['/admin/settings?tab=employees']}>
       <ToastProvider>
@@ -38,6 +38,6 @@ it('sends Add Employee to the Users Add Person badge-only preset', async () => {
   );
   await waitFor(() => expect(mockedApi.getUsers).toHaveBeenCalled());
   fireEvent.click(screen.getAllByRole('button', { name: /Add Employee/ })[0]);
-  expect(mockNavigate).toHaveBeenCalledWith('/users?add=person&preset=badge');
+  expect(mockNavigate).toHaveBeenCalledWith('/users?add=person&preset=employee-id');
   expect(mockedApi.createUser).not.toHaveBeenCalled();
 });

@@ -55,7 +55,7 @@ export const HELP_GUIDES: HelpGuide[] = [
   {
     id: 'admin',
     title: 'Administrator & IT',
-    summary: 'Users, badges, Unlock, settings, audit log, and imports.',
+    summary: 'Users, Employee ID kiosk accounts, Unlock, settings, audit log, and imports.',
     audience: 'Administrators',
     markdown: admin,
   },

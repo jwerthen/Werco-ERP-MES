@@ -3462,7 +3462,7 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 >
 > **Temporary passwords.** An Admin-supplied create password, CSV default/row password,
 > `POST /auth/register` password, or admin reset sets `must_change_password`. Invite accept and
-> self-service change clear it. Badge-only generated passwords do not set it. Badge / PIN
+> self-service change clear it. Employee ID only (kiosk) generated passwords do not set it. Employee ID / PIN
 > sessions skip the forced-change gate. A password change, admin reset, or invite accept
 > expires every still-open invite for that person.
 >

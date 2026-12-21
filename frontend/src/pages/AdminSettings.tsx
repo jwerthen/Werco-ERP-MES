@@ -221,7 +221,7 @@ export default function AdminSettings() {
       } else {
         const employeeId = normalizeEmployeeId(form.employee_id);
         // No email and no password: the server stores its undeliverable placeholder address
-        // and a random password nobody is told, and the operator signs in with the badge.
+        // and a random password nobody is told, and the operator signs in with their Employee ID.
         // (This used to invent employee-<id>@werco.com -- a real domain mail would be sent to.)
         await api.createUser({
           employee_id: employeeId,
@@ -293,7 +293,7 @@ export default function AdminSettings() {
             </label>
             {activeTab === 'employees' && (
               <button
-                onClick={() => navigate('/users?add=person&preset=badge')}
+                onClick={() => navigate('/users?add=person&preset=employee-id')}
                 className="btn-primary btn-sm"
               >
                 <PlusIcon className="h-4 w-4 mr-1" />
@@ -331,7 +331,7 @@ export default function AdminSettings() {
                 data={filteredEmployees}
                 onEdit={(employee) => { setEditingEmployee(employee); setEmployeeModalOpen(true); }}
                 onToggleActive={handleEmployeeToggleActive}
-                onAdd={() => navigate('/users?add=person&preset=badge')}
+                onAdd={() => navigate('/users?add=person&preset=employee-id')}
               />
             )}
             {activeTab === 'roles' && rolePermissions && <RolePermissionsManager data={rolePermissions} onUpdate={() => loadTabData('roles')} />}

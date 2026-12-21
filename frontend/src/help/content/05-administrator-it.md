@@ -2,7 +2,7 @@
 
 **Who this is for:** People who set up and run the Werco ERP-MES behind the scenes — administrators and IT staff. You create user accounts, configure the system, and keep the records clean and auditable.
 
-**What you'll be able to do:** Add and manage users, assign roles, set up work centers and cost settings, load starter data in bulk, provision shop-floor badge logins, and read the audit log when an auditor or a customer asks "who changed this, and when?"
+**What you'll be able to do:** Add and manage users, assign roles, set up work centers and cost settings, load starter data in bulk, provision shop-floor Employee ID kiosk accounts, and read the audit log when an auditor or a customer asks "who changed this, and when?"
 
 > Heads up: Most of what you do here changes other people's access or the numbers behind quotes and costs. Take your time. Most changes across the system — including your user-management actions on the Users screen (create, edit, activate/deactivate, role change, password reset) — are recorded in the tamper-evident audit log, so you can always show an auditor who changed an account and when. See [Security & compliance](#security--compliance-what-to-tell-auditors).
 
@@ -19,7 +19,7 @@ Go to **Users** (under **Administration**) to see everyone in your company.
 1. Click **Add Person** (top right). The same door opens from Admin Settings → Employees → **Add Employee**, and from Setup Wizard's employees step.
 2. Choose how they start:
    - **Invite by email** — enter a real email. Werco creates the account and shows a one-time invite link. Copy the link and send it to the new person; they set their own password. The link expires in 7 days. Mail is optional: if SMTP is not configured, the link is still shown.
-   - **Badge-only operator** — name and employee ID only. They sign in with their employee ID at the kiosk or the **Badge** tab (plus a floor PIN if your company requires one). The system stores a placeholder address (`emp-<employee id>@users.werco.com`) that nothing is ever sent to.
+   - **Employee ID only (kiosk)** — name and Employee ID only. They sign in with Employee ID on shop-floor kiosks (plus a floor PIN if your company requires one). The system stores a placeholder address (`emp-<employee id>@users.werco.com`) that nothing is ever sent to.
    - **Temporary password** — you type a password that meets the rules under the field (at least 12 characters, no common word or pattern). They must choose a new password the first time they sign in.
 3. Fill in **First Name**, **Last Name** and **Employee ID**. Pick a **Role** and optionally a **Department**.
 4. Click **Create invite** or **Create**.
@@ -137,7 +137,7 @@ Most tabs work the same way: a **Show inactive** checkbox, an **Add New** button
 - **Outside Services** — vendor processes (plating, heat treat, etc.) with cost, cost unit, minimum charge, and lead days.
 - **Overhead/Markup** — global quote settings: **Default Markup %**, **Minimum Order Charge**, **Rush Multiplier**, **Standard Lead Days**, **Quantity Breaks**, and **Tolerance Surcharges**. Click the pencil to edit a value.
 - **Production Calendar** — when your shop's working day starts (for example 05:00) and which shifts run at which work centers. OEE, the wallboard's TODAY numbers, the daily-output and employee-time reports, downtime filters and job-cost labor dates all count by this "production day", so a 1:30 AM weld entry counts on the previous day's 2nd shift. Click **Save calendar** to store it (if someone else saved first, you're asked to reload). Then use **Preview sync** and **Commit** to copy each work center's weekly shift hours into its scheduling calendar — this changes scheduling capacity, so review the preview first. Until a calendar is saved, a day runs midnight to midnight with no shifts.
-- **Employees** — shop-floor badge list. Click **Add Employee** to open **Users → Add Person** with the badge-only operator preset. You can still edit a name/department or deactivate a badge here.
+- **Employees** — shop-floor operator list. Click **Add Employee** to open **Users → Add Person** with the Employee ID only (kiosk) preset. You can still edit a name/department or deactivate an operator here.
 - **Roles & Permissions** — pick a role, check or uncheck the permissions it has by category, and click **Save Changes**. **Reset to Default** restores that role's standard permissions. Use this carefully; it changes what everyone in that role can do.
 - **Audit Log** — the settings-change history (who changed which setting, old value, new value, when).
 
@@ -245,7 +245,7 @@ If you're a Platform Admin overseeing more than one company, a **company selecto
 | Password won't save | It must meet both listed rules: at least 12 characters, and no common word or pattern like "password", "admin", "welcome", or "werco". Note the blocklist matches **anywhere inside** the password, so "Password1234!" is refused even though it is long and mixed-case. |
 | Can't change an Employee ID or work center Code | These are fixed after creation. Deactivate the record and create a new one if it's truly wrong. |
 | Can't remove a Work Center Type | The type is **in use** by an existing work center. Reassign or remove those work centers first. |
-| Operator can't badge in at the kiosk | Set them up on the **Employees** tab in Admin Settings with a 4-digit ID, and make sure the account is Active. |
+| Operator can't sign in at the kiosk | Set them up on the **Employees** tab in Admin Settings with a 4-digit Employee ID, and make sure the account is Active. |
 | Import shows skipped rows | Open the result list, read the per-row reason, fix those rows in your CSV, and re-import. |
 | You don't see Admin Settings | **Admin Settings is Administrator-only.** Confirm your role is Administrator (or Platform Admin). |
 | You don't see Users or the Audit Log | **Users and the Audit Log are open to Administrators and Managers.** Supervisors and other roles can't open them. Confirm your role matches. |

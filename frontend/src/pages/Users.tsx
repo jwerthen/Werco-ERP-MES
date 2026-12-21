@@ -136,8 +136,8 @@ const passwordRequirements = [
 
 const approvableRoles: UserRole[] = ['operator', 'supervisor', 'quality', 'shipping', 'manager', 'admin', 'viewer'];
 
-/** Short numeric badge IDs pad to four digits, matching badge sign-in and the old Employees form. */
-function badgeCreateEmployeeId(value: string): string {
+/** Short numeric Employee IDs pad to four digits, matching kiosk Employee ID sign-in. */
+function kioskCreateEmployeeId(value: string): string {
   const trimmed = value.trim();
   return /^\d{1,4}$/.test(trimmed) ? trimmed.padStart(4, '0') : trimmed;
 }
@@ -491,7 +491,7 @@ export default function Users() {
         const { password: _password, employee_id: _employee_id, email, ...updateData } = formData;
         await api.updateUser(editingUser.id, {
           ...updateData,
-          // Blank means "leave it as it is" -- a badge-only employee keeps their placeholder.
+          // Blank means "leave it as it is" -- an Employee ID kiosk account keeps its placeholder.
           ...(email.trim() ? { email: email.trim() } : {}),
           version: editingUser.version ?? 0,
         });
@@ -500,7 +500,7 @@ export default function Users() {
         const created = await api.createUser({
           ...createData,
           employee_id:
-            hireMode === 'badge' ? badgeCreateEmployeeId(createData.employee_id) : createData.employee_id.trim(),
+            hireMode === 'badge' ? kioskCreateEmployeeId(createData.employee_id) : createData.employee_id.trim(),
           role: hireMode === 'badge' ? 'operator' : createData.role,
           ...(hireMode === 'badge' ? {} : email.trim() ? { email: email.trim() } : {}),
           ...(hireMode === 'password' && password ? { password } : {}),
@@ -609,7 +609,8 @@ export default function Users() {
 
   useEffect(() => {
     if (searchParams.get('add') !== 'person' || !canManageUsers) return;
-    const preset = searchParams.get('preset') === 'badge' ? 'badge' : 'invite';
+    const presetParam = searchParams.get('preset');
+    const preset = presetParam === 'badge' || presetParam === 'employee-id' ? 'badge' : 'invite';
     openAddPerson(preset);
     // Open once from the deep link; resetForm clears the params.
   }, [searchParams, canManageUsers]);
@@ -1204,7 +1205,7 @@ export default function Users() {
                         setFormData({ ...formData, role: 'operator', email: '', password: '' });
                       }}
                     />
-                    Badge-only operator — sign in with employee ID
+                    Employee ID only (kiosk)
                   </label>
                   <label className="flex items-center gap-2 text-sm">
                     <input
@@ -1246,7 +1247,15 @@ export default function Users() {
               </div>
 
               <div className="grid grid-cols-2 gap-4">
-                <FormField label="Employee ID" required>
+                <FormField
+                  label="Employee ID"
+                  required
+                  help={
+                    !editingUser && hireMode === 'badge'
+                      ? 'Signs in with Employee ID on shop-floor kiosks. Short numbers pad to four digits.'
+                      : undefined
+                  }
+                >
                   {(field) => (
                     <input
                       {...field}

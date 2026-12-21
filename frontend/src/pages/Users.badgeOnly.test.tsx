@@ -2,7 +2,7 @@
  * A production employee can be added from a name and an employee ID alone.
  *
  * Locks:
- * 1. Badge-only operator preset on Add Person sends no email and no password.
+ * 1. Employee ID only (kiosk) preset on Add Person sends no email and no password.
  * 2. Invite mode requires an email and does not send a password.
  * 3. A placeholder address is never shown as if it were a real email, and editing that user
  *    does not send it back.
@@ -73,13 +73,14 @@ async function openAddUser() {
 
 it('creates an operator from a name and an employee ID alone', async () => {
   const dialog = await openAddUser();
-  fireEvent.click(within(dialog).getByLabelText(/Badge-only operator/));
+  fireEvent.click(within(dialog).getByLabelText(/Employee ID only \(kiosk\)/));
+  expect(within(dialog).getByText(/Signs in with Employee ID on shop-floor kiosks/)).toBeInTheDocument();
   expect(within(dialog).queryByLabelText(/^Email/)).not.toBeInTheDocument();
   expect(dialog.querySelector('input[type="password"]')).toBeNull();
 
   fireEvent.change(within(dialog).getByLabelText(/^First Name/), { target: { value: 'Ana' } });
   fireEvent.change(within(dialog).getByLabelText(/^Last Name/), { target: { value: 'Ruiz' } });
-  fireEvent.change(within(dialog).getByLabelText(/^Employee ID/), { target: { value: ' 5521 ' } });
+  fireEvent.change(within(dialog).getByRole('textbox', { name: /^Employee ID/ }), { target: { value: ' 5521 ' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
 
   await waitFor(() => expect(mockedApi.createUser).toHaveBeenCalledTimes(1));
@@ -89,16 +90,30 @@ it('creates an operator from a name and an employee ID alone', async () => {
   expect(body).not.toHaveProperty('password');
 });
 
-it('pads a short numeric badge ID to four digits', async () => {
+it('pads a short numeric Employee ID to four digits', async () => {
   const dialog = await openAddUser();
-  fireEvent.click(within(dialog).getByLabelText(/Badge-only operator/));
+  fireEvent.click(within(dialog).getByLabelText(/Employee ID only \(kiosk\)/));
   fireEvent.change(within(dialog).getByLabelText(/^First Name/), { target: { value: 'Ana' } });
   fireEvent.change(within(dialog).getByLabelText(/^Last Name/), { target: { value: 'Ruiz' } });
-  fireEvent.change(within(dialog).getByLabelText(/^Employee ID/), { target: { value: '7' } });
+  fireEvent.change(within(dialog).getByRole('textbox', { name: /^Employee ID/ }), { target: { value: '7' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
 
   await waitFor(() => expect(mockedApi.createUser).toHaveBeenCalledTimes(1));
   expect(mockedApi.createUser.mock.calls[0][0]).toMatchObject({ employee_id: '0007', role: 'operator' });
+});
+
+it('opens the Employee ID kiosk preset from the Admin Settings deep link', async () => {
+  render(
+    <MemoryRouter initialEntries={['/users?add=person&preset=employee-id']}>
+      <ToastProvider>
+        <Users />
+      </ToastProvider>
+    </MemoryRouter>
+  );
+  const dialog = await screen.findByRole('dialog', { name: 'Add Person' });
+  expect(within(dialog).getByLabelText(/Employee ID only \(kiosk\)/)).toBeChecked();
+  expect(within(dialog).getByText(/Signs in with Employee ID on shop-floor kiosks/)).toBeInTheDocument();
+  expect(within(dialog).queryByLabelText(/^Email/)).not.toBeInTheDocument();
 });
 
 it('requires an email when inviting a person to set their own password', async () => {
