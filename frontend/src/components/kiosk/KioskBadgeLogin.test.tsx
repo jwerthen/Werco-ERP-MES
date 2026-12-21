@@ -161,10 +161,16 @@ describe('KioskBadgeLogin', () => {
 
     fireEvent.click(screen.getByTestId('help-button'));
     expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
 
     fireEvent.keyDown(window, { key: '1' });
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(onLogin).not.toHaveBeenCalled();
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('42');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close help drawer' }));
+    fireEvent.keyDown(window, { key: '9' });
+    fireEvent.keyDown(window, { key: '9' });
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('99');
   });
 });

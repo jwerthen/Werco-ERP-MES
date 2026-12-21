@@ -35,13 +35,17 @@ interface UseBadgeCaptureOptions {
  *
  * Capture pauses while the Help drawer is open so a scanner or Enter cannot
  * sign in, open a crew sheet, or confirm a badge action under the overlay.
+ * Opening Help also clears a partial badge so the next scan cannot append to
+ * leftover characters.
  * A scanner terminator still submits when Chromium has left focus on the last
  * tapped keypad key: the wedge types the badge characters, then Enter, faster
  * than a person. Enter on a focused keypad key also submits a badge that was
  * typed or tapped in, including after the complete modal has focused the first
  * key. An empty-buffer Enter on a focused keypad key is ignored so it cannot
- * type that key's digit. A later keyboard Enter on Cancel, Back, Help, or
- * another action control is left to that control.
+ * type that key's digit. Backspace is a human edit, so a following Enter on
+ * Cancel, Back, Help, or another action control still activates that control.
+ * A later keyboard Enter on Cancel, Back, Help, or another action control is
+ * left to that control.
  */
 export function useBadgeCapture({
   enabled,
@@ -54,6 +58,17 @@ export function useBadgeCapture({
   const active = enabled && !helpOpen;
   // Survives the effect re-subscribe that follows every buffer update.
   const lastCapturedCharAt = useRef(0);
+  const helpWasOpen = useRef(helpOpen);
+
+  // Pause alone would leave a partial badge in the consumer. Clear it when
+  // Help opens so the next wedge scan starts a new id.
+  useEffect(() => {
+    if (helpOpen && !helpWasOpen.current) {
+      lastCapturedCharAt.current = 0;
+      if (value) onValueChange('');
+    }
+    helpWasOpen.current = helpOpen;
+  }, [helpOpen, value, onValueChange]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -96,7 +111,10 @@ export function useBadgeCapture({
         return;
       }
       if (event.key === 'Backspace') {
-        lastCapturedCharAt.current = Date.now();
+        // A Backspace is a human edit, not a scan character. Drop the quiet
+        // window so a following Enter on Cancel, Back, or Help stays with
+        // that control instead of submitting the badge.
+        lastCapturedCharAt.current = 0;
         onValueChange(value.slice(0, -1));
         return;
       }

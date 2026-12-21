@@ -105,4 +105,65 @@ describe('Help drawer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'End session' }));
     expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
   });
+
+  describe('focus management', () => {
+    // jsdom does no layout, so HTMLElement.offsetParent is always null — which
+    // makes the drawer's visibility filter treat every control as hidden.
+    let offsetParentDescriptor: PropertyDescriptor | undefined;
+    beforeEach(() => {
+      offsetParentDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+      Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.isConnected ? document.body : null;
+        },
+      });
+    });
+    afterEach(() => {
+      if (offsetParentDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParentDescriptor);
+      } else {
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetParent;
+      }
+    });
+
+    it('moves focus into the drawer and keeps Tab inside it', () => {
+      renderDrawer();
+      const helpButton = screen.getByTestId('help-button');
+      helpButton.focus();
+      fireEvent.click(helpButton);
+
+      const dialog = screen.getByRole('dialog');
+      expect(dialog.contains(document.activeElement)).toBe(true);
+
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter(el => el.offsetParent !== null || el === document.activeElement);
+      expect(focusable.length).toBeGreaterThan(1);
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+
+      last.focus();
+      fireEvent.keyDown(document, { key: 'Tab' });
+      expect(document.activeElement).toBe(first);
+
+      first.focus();
+      fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+      expect(document.activeElement).toBe(last);
+    });
+
+    it('restores focus to the Help button when the drawer closes', () => {
+      renderDrawer();
+      const helpButton = screen.getByTestId('help-button');
+      helpButton.focus();
+      fireEvent.click(helpButton);
+      expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close help drawer' }));
+      expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(helpButton);
+    });
+  });
 });

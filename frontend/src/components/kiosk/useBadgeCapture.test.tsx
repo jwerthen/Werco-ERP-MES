@@ -250,6 +250,36 @@ describe('useBadgeCapture', () => {
     }
   });
 
+  it('leaves Enter on a focused control after Backspace to that control', () => {
+    jest.useFakeTimers();
+    try {
+      const onSubmit = jest.fn();
+      const onCancel = jest.fn();
+      render(
+        <>
+          <Probe onSubmit={onSubmit} />
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+        </>
+      );
+
+      fireEvent.keyDown(window, { key: '4' });
+      fireEvent.keyDown(window, { key: '2' });
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      cancel.focus();
+      fireEvent.keyDown(cancel, { key: 'Backspace' });
+      expect(screen.getByTestId('buffer')).toHaveTextContent('4');
+
+      expect(fireEvent.keyDown(cancel, { key: 'Enter' })).toBe(true);
+      expect(onSubmit).not.toHaveBeenCalled();
+      fireEvent.click(cancel);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('leaves a later keyboard Enter on a focused control to that control', () => {
     jest.useFakeTimers();
     try {
@@ -304,5 +334,43 @@ describe('useBadgeCapture', () => {
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(screen.getByTestId('buffer')).toHaveTextContent('');
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('clears a partial badge when Help opens so the next scan cannot append to it', () => {
+    const onSubmit = jest.fn();
+    function HelpBufferProbe() {
+      const { openHelp, closeHelp } = useHelp();
+      return (
+        <>
+          <button type="button" onClick={() => openHelp()}>
+            Open help
+          </button>
+          <button type="button" onClick={() => closeHelp()}>
+            Close help
+          </button>
+          <Probe onSubmit={onSubmit} />
+        </>
+      );
+    }
+
+    render(
+      <HelpProvider>
+        <HelpBufferProbe />
+      </HelpProvider>
+    );
+
+    fireEvent.keyDown(window, { key: '4' });
+    fireEvent.keyDown(window, { key: '2' });
+    expect(screen.getByTestId('buffer')).toHaveTextContent('42');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open help' }));
+    expect(screen.getByTestId('buffer')).toBeEmptyDOMElement();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close help' }));
+    fireEvent.keyDown(window, { key: '9' });
+    fireEvent.keyDown(window, { key: '9' });
+    expect(screen.getByTestId('buffer')).toHaveTextContent('99');
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onSubmit).toHaveBeenCalledWith('99');
   });
 });

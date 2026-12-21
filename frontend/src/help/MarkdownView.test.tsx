@@ -29,6 +29,28 @@ See [Roles](#roles--permissions).
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
 
+  it('keeps React Router history state when a heading hash is clicked', () => {
+    const routerState = { idx: 4, key: 'help-hash', usr: { from: 'help' } };
+    window.history.replaceState(routerState, '', '/help/getting-started');
+
+    render(
+      <MarkdownView
+        source={`See [Roles](#roles--permissions).
+
+## Roles & permissions
+`}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('link', { name: 'Roles' }));
+
+    expect(window.history.state).toEqual(routerState);
+    expect(window.location.pathname).toBe('/help/getting-started');
+    expect(window.location.hash).toBe('#roles--permissions');
+
+    window.history.replaceState(null, '', '/');
+  });
+
   it('does not scroll a matching id outside the help root', () => {
     const outside = document.createElement('div');
     outside.id = 'roles--permissions';

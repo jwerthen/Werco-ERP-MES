@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { BookOpenIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useAuth } from '../../context/AuthContext';
@@ -6,6 +6,21 @@ import { useHelp } from '../../context/HelpContext';
 import { HELP_GUIDES, getHelpGuide } from '../../help/catalog';
 import MarkdownView from '../../help/MarkdownView';
 import { isKioskMode } from '../../utils/kiosk';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'textarea:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function getFocusable(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    el => el.offsetParent !== null || el === document.activeElement
+  );
+}
 
 export default function HelpDrawer() {
   const { isOpen, guideId, closeHelp, setGuideId } = useHelp();
@@ -16,6 +31,7 @@ export default function HelpDrawer() {
   const routeKey = `${location.pathname}${location.search}`;
   const previousRoute = useRef(routeKey);
   const wasAuthenticated = useRef(isAuthenticated);
+  const panelRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -41,20 +57,68 @@ export default function HelpDrawer() {
     wasAuthenticated.current = isAuthenticated;
   }, [isAuthenticated, closeHelp]);
 
+  // aria-modal is not enough: move focus into the drawer, keep Tab inside it,
+  // and restore the trigger so a keyboard user cannot operate the kiosk or
+  // shop-floor controls behind the overlay.
+  useLayoutEffect(() => {
+    if (!isOpen) return undefined;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const panel = panelRef.current;
+    if (panel) {
+      const focusable = getFocusable(panel);
+      (focusable[0] ?? panel).focus();
+    }
+
+    const handleFocusTrap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const current = panelRef.current;
+      if (!current) return;
+      const focusable = getFocusable(current);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (event.shiftKey) {
+        if (activeEl === first || !current.contains(activeEl)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (activeEl === last || !current.contains(activeEl)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleFocusTrap);
+    return () => {
+      document.removeEventListener('keydown', handleFocusTrap);
+      if (previouslyFocused && typeof previouslyFocused.focus === 'function' && document.contains(previouslyFocused)) {
+        previouslyFocused.focus();
+      }
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-[60]" data-testid="help-drawer">
       <button
         type="button"
+        tabIndex={-1}
         className="absolute inset-0 bg-black/50"
         aria-label="Close help"
         onClick={closeHelp}
       />
       <aside
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="help-drawer-title"
+        tabIndex={-1}
         className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l border-fd-line bg-fd-panel shadow-xl"
       >
         <header className="flex items-start justify-between gap-3 border-b border-fd-line bg-fd-raised px-4 py-3">

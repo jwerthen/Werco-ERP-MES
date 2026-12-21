@@ -271,7 +271,12 @@ function Inline({
                     const id = resolved.hash.replace(/^#/, '');
                     scrollHelpHeading(rootRef.current, id);
                     if (window.location.hash !== resolved.hash) {
-                      window.history.replaceState(null, '', resolved.hash);
+                      const { pathname, search } = window.location;
+                      window.history.replaceState(
+                        window.history.state,
+                        '',
+                        `${pathname}${search}${resolved.hash}`
+                      );
                     }
                   }}
                 >
