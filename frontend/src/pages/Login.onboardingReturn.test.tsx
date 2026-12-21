@@ -16,6 +16,7 @@ jest.mock('../components/ReadOnlyBanner', () => ({ __esModule: true, default: ()
 jest.mock('../components/SessionWarningModal', () => ({ __esModule: true, default: () => null }));
 jest.mock('../components/AdaptivePromptPanel', () => ({ __esModule: true, default: () => null }));
 jest.mock('../components/Tour', () => ({ TourMenu: () => null }));
+jest.mock('../components/onboarding/FirstDayChecklistCard', () => ({ __esModule: true, default: () => null }));
 jest.mock('../components/ui/BottomNav', () => ({ __esModule: true, default: () => null }));
 jest.mock('../components/ai/CopilotPanel', () => ({ CopilotPanel: () => null }));
 jest.mock('../components/NotificationBell', () => ({ __esModule: true, default: () => null }));
