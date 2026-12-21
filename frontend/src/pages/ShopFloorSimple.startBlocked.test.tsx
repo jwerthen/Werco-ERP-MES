@@ -149,6 +149,7 @@ describe('ShopFloorSimple — work-order start refusals on the grid card', () =>
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute('title', NOT_RELEASED);
     expect(within(card).getByTestId('shop-floor-start-blocked-11')).toHaveTextContent(NOT_RELEASED);
+    expect(within(card).getByTestId('shop-floor-start-blocked-11')).toHaveTextContent(/supervisor releases/i);
     // `can_check_in` is false on this row too — reading it first would blame the routing.
     expect(within(card).queryByText(/Waiting for earlier operations/)).not.toBeInTheDocument();
     expect(within(card).queryByRole('button', { name: 'Waiting' })).not.toBeInTheDocument();
@@ -175,7 +176,7 @@ describe('ShopFloorSimple — work-order start refusals on the grid card', () =>
 
     const card = await screen.findByTestId('shop-floor-op-13');
     expect(within(card).getByRole('button', { name: 'Waiting' })).toBeDisabled();
-    expect(within(card).getByText(/Waiting for earlier operations/)).toBeInTheDocument();
+    expect(within(card).getByText(/Previous operations must be completed first/)).toBeInTheDocument();
     expect(within(card).queryByTestId('shop-floor-start-blocked-13')).not.toBeInTheDocument();
   });
 

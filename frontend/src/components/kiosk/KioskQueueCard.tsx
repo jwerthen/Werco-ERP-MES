@@ -6,6 +6,9 @@ import { UnitBadge } from '../ui';
 import NestRevisionChip from '../laser/NestRevisionChip';
 import { KioskQueueItem, formatOperationLabel, formatStepsChip, operationNumberText } from './kioskConstants';
 import { KioskChangedChip, changedAriaSuffix } from './KioskChangedChip';
+import FloorRefusalReason from '../shopfloor/FloorRefusalReason';
+import { QualificationJobChip } from '../shopfloor/QualificationAlertBanner';
+import { floorJobCardRefusal } from '../../utils/floorRefusal';
 
 /**
  * "NOT RELEASED" / "WO ON HOLD" — the WORK ORDER refuses every start on this job
@@ -214,6 +217,7 @@ export default function KioskQueueCard({
           {active ? 'On machine' : inProgress ? 'In progress' : 'Ready'}
         </span>
         <KioskStartBlockedChip item={item} />
+        <QualificationJobChip show={item.has_qualification_exception} tone="kiosk" />
         <KioskChangedChip changes={item.engineering_changes} />
         <KioskStepsChip item={item} />
         <div className="flex-1" />
@@ -257,6 +261,8 @@ export default function KioskQueueCard({
           </span>
         )}
       </div>
+
+      <FloorRefusalReason copy={floorJobCardRefusal(item)} tone="kiosk" testId="kiosk-job-card-reason" />
 
       {nest && (
         <div className="mt-2.5 flex items-center gap-2.5 rounded-[3px] border border-fd-line bg-fd-sunken px-2.5 py-2 font-mono text-[11px] text-fd-body">
