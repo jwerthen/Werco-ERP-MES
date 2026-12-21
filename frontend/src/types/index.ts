@@ -2377,6 +2377,12 @@ export interface QueueItem {
    * still decided by the server at the moment of the action.
    */
   start_blocked_reason?: string | null;
+  clock_in_blockers?: string[] | null;
+  complete_blockers?: string[] | null;
+  gauge_blocked_reason?: string | null;
+  steps_incomplete_reason?: string | null;
+  has_qualification_exception?: boolean;
+  qualification_exceptions?: Array<{ code?: string; message?: string; severity?: string }> | null;
 }
 
 /**
@@ -2437,6 +2443,13 @@ export interface WorkCenterQueueResponse {
    * hours, or null. Optional so a pre-v2 backend payload still typechecks.
    */
   dispatch_notice?: DispatchNotice | null;
+  qualification_alerts?: Array<{
+    operation_id: number;
+    work_order_number?: string | null;
+    operation_number?: string | null;
+    operation_name?: string | null;
+    qualification_exceptions?: Array<{ code?: string; message?: string; severity?: string }>;
+  }>;
 }
 
 /**

@@ -108,12 +108,13 @@ describe('KioskHeldCard', () => {
     expect(screen.getByTestId('kiosk-held-resume')).toBeEnabled();
   });
 
-  it('is NOT startable: the only interactive element is Resume', () => {
+  it('is NOT startable: Resume is the only enabled verb; Complete stays disabled with the reason', () => {
     render(<KioskHeldCard item={HELD_ROW} onResume={jest.fn()} />);
 
     const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0]).toHaveAttribute('data-testid', 'kiosk-held-resume');
+    expect(buttons).toHaveLength(2);
+    expect(screen.getByTestId('kiosk-held-complete')).toBeDisabled();
+    expect(screen.getByTestId('kiosk-held-resume')).toBeEnabled();
     // The card body itself must not be a tap target the way KioskQueueCard is.
     expect(screen.getByTestId('kiosk-held-card')).not.toHaveAttribute('role', 'button');
   });
@@ -150,7 +151,9 @@ describe('KioskHeldCard', () => {
     expect(screen.getByTestId('kiosk-held-badge')).toHaveTextContent(/on hold/i);
     expect(screen.getByTestId('kiosk-held-note')).toHaveTextContent('Z-axis alarm 4012');
     expect(screen.getByTestId('kiosk-held-attribution')).toHaveTextContent('Held by Dana R.');
-    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getAllByRole('button')).toHaveLength(2);
+    expect(screen.getByTestId('kiosk-held-complete')).toBeDisabled();
+    expect(screen.getByTestId('kiosk-held-resume')).toBeEnabled();
   });
 
   describe('when the server withheld the blocker free text (station payload)', () => {
@@ -238,9 +241,10 @@ describe('KioskHeldCard work-order start refusal', () => {
     const chip = screen.getByTestId('kiosk-start-blocked-chip');
     expect(chip).toHaveTextContent('WO on hold');
     expect(chip).toHaveAttribute('title', WORK_ORDER_ON_HOLD_REASON);
-    // Resume stays the one verb, and stays live: lifting the operation hold is
-    // still allowed — it is the START the work order refuses.
-    expect(screen.getAllByRole('button')).toHaveLength(1);
+    // Resume stays live: lifting the operation hold is still allowed — it is
+    // the START the work order refuses. Complete stays disabled with the reason.
+    expect(screen.getAllByRole('button')).toHaveLength(2);
+    expect(screen.getByTestId('kiosk-held-complete')).toBeDisabled();
     expect(screen.getByTestId('kiosk-held-resume')).toBeEnabled();
     expect(screen.getByTestId('kiosk-held-resume')).toHaveAccessibleName(
       'Resume work order WO-HELD-0001, operation Deburr, wo on hold'

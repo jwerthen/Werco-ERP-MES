@@ -41,6 +41,7 @@ import { isTerminalProductionRefusal, operationStatusLabel } from '../components
 import { KioskApiError } from '../services/kioskStationClient';
 import { getKioskStationId } from '../utils/kiosk';
 import { startBlockKind, startBlockedLabel } from '../utils/startBlock';
+import { floorCompleteRefusal } from '../utils/floorRefusal';
 import { useKioskIdleLogout } from '../hooks/useKioskIdleLogout';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { useWakeLock } from '../hooks/useWakeLock';
@@ -2478,8 +2479,9 @@ export default function CrewStationKiosk() {
                   held job (the gates' 409) — so the verb is disabled there with the reason,
                   instead of walking the lead through a quantity screen to a refusal. */}
               {(() => {
-                const completeBlocked =
-                  viewItem.status === 'ready' && viewItem.start_blocked_reason ? viewItem.start_blocked_reason : null;
+                const completeCopy = floorCompleteRefusal(viewItem);
+                const completeBlocked = completeCopy?.reason
+                  || (viewItem.status === 'ready' && viewItem.start_blocked_reason ? viewItem.start_blocked_reason : null);
                 return (
                   <>
                     <button
@@ -2495,9 +2497,14 @@ export default function CrewStationKiosk() {
                       Complete
                     </button>
                     {completeBlocked && (
-                      <p id="crew-complete-blocked" className="col-span-full text-sm text-fd-amber">
-                        {completeBlocked}
-                      </p>
+                      <div className="col-span-full">
+                        <p id="crew-complete-blocked" className="text-sm text-fd-amber">
+                          {completeBlocked}
+                        </p>
+                        {completeCopy?.nextStep && (
+                          <p className="mt-1 text-sm text-fd-mute">{completeCopy.nextStep}</p>
+                        )}
+                      </div>
                     )}
                   </>
                 );

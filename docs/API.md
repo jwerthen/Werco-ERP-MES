@@ -2179,7 +2179,12 @@ company-scoped.
 > when it writes `status: in_progress` (a hand-set start) or raises a not-started operation's
 > `quantity_complete`, the scanner resolver (`clock_in_blockers` /
 > `complete_blockers`, so `POST /scanner/resolve-action` reports the same text), and the floor read
-> payloads' `start_blocked_reason`. Every refusal happens before any write (no TimeEntry, no status
+> payloads' `start_blocked_reason`, and the same floor reads also carry `clock_in_blockers` /
+> `complete_blockers` (verbatim from `operation_action_gates`) so the operator screens can show
+> why Check In or Complete is refused without inventing a second gate. `GET /shop-floor/operations/{id}`
+> judges each sibling in `all_operations` against that sibling's own work center, so a later
+> operation on another machine does not pick up `Operation does not belong to this work center`
+> from the focused row's station. Every refusal happens before any write (no TimeEntry, no status
 > flip, no audit row) and is a **409** with a plain-string `detail` — never a 400, because the crew
 > station reads a clock-in 400 as "already clocked in":
 >
@@ -11339,7 +11344,11 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > P0.4 (2026-11-13), a role gate, not a qualification one. Each unsatisfied gate writes a tamper-evident `audit_log` row (action
 > **`OPERATOR_QUALIFICATION_EXCEPTION`**) plus a warning operational event, and is surfaced on a
 > `qualification_exceptions` array on the response — on the clock-in `TimeEntryResponse` and on the
-> start-operation response body. The gates are:
+> start-operation response body. Floor reads (`GET /shop-floor/operations`,
+> `GET /shop-floor/work-center-queue/{id}`) then surface `has_qualification_exception` on the
+> job row; Admin / Manager / Supervisor / Quality also receive `qualification_exceptions` on
+> the row and a top-level `qualification_alerts` list. Operators and crew-station tokens get
+> the flag only. The gates are:
 > - `operator_not_skill_qualified` (severity `medium`): no active `SkillMatrix` entry at
 >   `skill_level >= 2` ("Basic", a module constant `MIN_SKILL_LEVEL`) for the operation's work center.
 > - `operator_certification_missing_or_expired` (severity `high`): where the work center declares a
@@ -18343,8 +18352,9 @@ writes to the `audit_log` hash chain. Both routes scope to the caller's active c
 >   `dispatch_order_changed` (the RUN NEXT banner, `dispatch_service.latest_dispatch_notices`),
 >   `operation_hold` (who / when held, `operation_hold_view`), `operation_ready` (the flow-metrics
 >   queue-time anchor), `operation_completed` (the adoption-metrics digital-completion share), and
->   `ncr_updated` / `fai_updated` (quality rows on the work-order timeline). Listed on their own so a
->   type dropped from the catalog stays refused while a reader still trusts it.
+>   `ncr_updated` / `fai_updated` (quality rows on the work-order timeline), and
+>   `operator_qualification_exception` (unqualified clock-in messages on the floor reads). Listed on
+>   their own so a type dropped from the catalog stays refused while a reader still trusts it.
 >
 > Matched after trimming, case-insensitively. Nothing is written and no notification is queued; the
 > attempt is logged at WARNING (`operational event post refused …` with company, user and type). Exact
