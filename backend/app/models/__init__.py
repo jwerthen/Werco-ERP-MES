@@ -45,6 +45,7 @@ from .estimate_workbench import (
 )
 from .fabrication_quote import FabricationQuote, FabricationQuoteActual, FabricationQuoteFile, FabricationQuoteRevision
 from .fabrication_quote_profile import FabricationQuoteProfile
+from .first_day_checklist import FirstDayChecklist
 from .governance import (
     ClassificationReview,
     ClassificationReviewType,
@@ -229,6 +230,7 @@ __all__ = [
     "HankRoutineRun",
     "HankPreference",
     "DashboardLayout",
+    "FirstDayChecklist",
     "Comment",
     "CommentMention",
     "EntityWatcher",

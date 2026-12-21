@@ -54,7 +54,9 @@ For security, the system locks an account after **5 wrong password tries** on th
 
 ## Your home screen: the Dashboard
 
-After you sign in, most people land on the **Dashboard** — your live picture of the shop. (Operators are taken straight to their shop-floor station instead.) The Dashboard refreshes itself automatically, so what you see is current.
+After you sign in, most people land on the **Dashboard** — your live picture of the shop. (Operators are taken straight to their shop-floor station instead. Managers and admins land on the Action Inbox.) The Dashboard refreshes itself automatically, so what you see is current.
+
+On that home screen, Operator, Manager, Admin, Quality, and Shipping also see a **Your First Day** or **Your First Shift** card. Each line is a short task with a link to the screen where you do it. Tick the box when you have done it; the ticks stay with your account if you sign in somewhere else. Dismiss the card when you are finished.
 
 <!-- TODO(screenshot): images/dashboard.png shows the old customizable dashboard; recapture it from the fixed dashboard (2026-12-16). -->
 ![Dashboard showing exception tiles, health tiles, late jobs, machine status and machine load](images/dashboard.png)
