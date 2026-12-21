@@ -867,6 +867,8 @@ export default function WorkOrderDetail() {
   // A ref, because loadWorkOrder is a stable callback that must not re-create
   // (and restart every poll) each time the work order changes.
   const loadedWorkOrderIdRef = useRef<number | null>(null);
+  const routeIdRef = useRef(id);
+  routeIdRef.current = id;
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Work-order Start / Resume / Hold. All three are server-GATED (the server may
@@ -1098,6 +1100,10 @@ export default function WorkOrderDetail() {
 
   const loadWorkOrder = useCallback(async () => {
     if (!id) return;
+    // A callback captured on the previous :id must not start a new load after
+    // navigation. Incrementing loadRequestRef here would drop the new job's
+    // in-flight read and then paint the previous work order onto this route.
+    if (routeIdRef.current !== id) return;
     const requestId = loadRequestRef.current + 1;
     loadRequestRef.current = requestId;
     const currentWorkOrderId = parseInt(id, 10);
@@ -1105,8 +1111,10 @@ export default function WorkOrderDetail() {
     try {
       const response = await api.getWorkOrder(currentWorkOrderId);
       if (requestId !== loadRequestRef.current) return;
+      if (routeIdRef.current !== id) return;
       const hydratedWorkOrder = await hydrateOperationsFromShopFloor(response);
       if (requestId !== loadRequestRef.current) return;
+      if (routeIdRef.current !== id) return;
       setWorkOrder({
         ...hydratedWorkOrder,
         operations: sortOperationsForDisplay(hydratedWorkOrder.operations || []),
@@ -1158,6 +1166,7 @@ export default function WorkOrderDetail() {
       ]);
     } catch (err) {
       if (requestId !== loadRequestRef.current) return;
+      if (routeIdRef.current !== id) return;
       const status = (err as { response?: { status?: number } } | null)?.response?.status;
       const recordGone = status === 403 || status === 404;
       if (loadedWorkOrderIdRef.current === currentWorkOrderId && !recordGone) {

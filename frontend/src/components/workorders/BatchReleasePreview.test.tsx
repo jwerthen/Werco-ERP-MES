@@ -664,13 +664,61 @@ describe('batch release preview warnings and BOM load', () => {
   });
 
   it('shows a BOM load error instead of silently dropping release groups', async () => {
-    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+    mockedApi.getBOMByPart.mockRejectedValue({ response: { status: 500 } });
     render(
       <MemoryRouter>
         <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
       </MemoryRouter>
     );
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load BOM release groups for this part.');
+  });
+
+  it('treats a missing active BOM as no release groups', async () => {
+    mockedApi.getBOMByPart.mockRejectedValue({ response: { status: 404 } });
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(mockedApi.getBOMByPart).toHaveBeenCalledWith(7));
+    await waitFor(() =>
+      expect(screen.queryByText('Could not load BOM release groups for this part.')).not.toBeInTheDocument()
+    );
+    expect(screen.queryByLabelText(/default work center/)).not.toBeInTheDocument();
+  });
+
+  it('loads BOM release groups through the API instance', async () => {
+    mockedApi.getBOMByPart.mockImplementation(function (this: unknown) {
+      if (this !== mockedApi) {
+        return Promise.reject(new TypeError("Cannot read properties of undefined (reading 'api')"));
+      }
+      return Promise.resolve({
+        items: [{ release_mode: 'batch', release_group: 'BRAKE' }],
+      } as never);
+    });
+    mockedApi.getWorkCenters.mockResolvedValue([
+      {
+        id: 4,
+        version: 1,
+        code: 'BRK-01',
+        name: 'Press brake',
+        work_center_type: 'brake',
+        hourly_rate: 0,
+        capacity_hours_per_day: 8,
+        efficiency_factor: 1,
+        is_active: true,
+        current_status: 'available',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    expect(await screen.findByLabelText('BRAKE default work center')).toBeInTheDocument();
+    expect(mockedApi.getBOMByPart).toHaveBeenCalledWith(7);
   });
 
   it('lists blockers first and collapses routine notices', async () => {

@@ -182,15 +182,14 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
         cancelled = true;
       };
     }
-    const loadBom = api.getBOMByPart;
-    if (!loadBom) {
+    if (typeof api.getBOMByPart !== 'function') {
       setReleaseGroups([]);
       setBomLoadError(null);
       return () => {
         cancelled = true;
       };
     }
-    loadBom(partId)
+    api.getBOMByPart(partId)
       .then((bom: BOM) => {
         if (cancelled) return;
         const groups = Array.from(
@@ -203,9 +202,16 @@ export default function BatchReleasePreview({ partId, customerName, customerPo, 
         setReleaseGroups(groups);
         setBomLoadError(null);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
         setReleaseGroups([]);
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        // GET /bom/by-part answers 404 when the part has no active BOM. That is
+        // an empty group list, not a load failure.
+        if (status === 404) {
+          setBomLoadError(null);
+          return;
+        }
         setBomLoadError('Could not load BOM release groups for this part.');
       });
     return () => {

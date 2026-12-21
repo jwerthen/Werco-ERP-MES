@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import WorkOrderNew from './WorkOrderNew';
 import api from '../services/api';
@@ -26,6 +26,7 @@ beforeEach(() => {
   mockedApi.getWorkCenters.mockResolvedValue([]);
   mockedApi.getCustomerNames.mockResolvedValue([]);
   mockedApi.getBOMByPart.mockResolvedValue({ items: [] } as never);
+  Element.prototype.scrollIntoView = jest.fn();
 });
 
 it('prefills customer and PO from the Batch Release query and shows the batch panel', async () => {
@@ -43,4 +44,5 @@ it('prefills customer and PO from the Batch Release query and shows the batch pa
   expect(screen.getByRole('combobox', { name: 'Customer PO #' })).toHaveValue('PO/10');
   expect(screen.getByRole('heading', { name: 'Batch release preview' })).toBeInTheDocument();
   expect(document.getElementById('batch-release')).not.toBeNull();
+  await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
 });

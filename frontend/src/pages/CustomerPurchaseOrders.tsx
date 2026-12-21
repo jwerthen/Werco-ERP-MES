@@ -17,6 +17,8 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { ResponsiveViews } from '../components/ui/ResponsiveViews';
+import { useAuth } from '../context/AuthContext';
+import { hasPermission } from '../utils/permissions';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { workspaceIdentity } from '../hooks/useWorkspaceRecords';
 import { formatCentralDate, formatCentralDateTime } from '../utils/centralTime';
@@ -490,6 +492,8 @@ function DashboardStats({ stats }: { stats: CustomerPOStats }) {
 }
 
 export default function CustomerPurchaseOrders() {
+  const { user } = useAuth();
+  const canEditWorkOrders = hasPermission(user?.role, 'work_orders:edit') || !!user?.is_superuser;
   const [params, setParams] = useSearchParams();
   const selectedPO = params.get('customer_po');
   const selectedCustomer = params.get('customer_name') ?? '';
@@ -541,7 +545,7 @@ export default function CustomerPurchaseOrders() {
         }
         actions={
           <div className="flex flex-wrap gap-2">
-            {selected && (
+            {selected && canEditWorkOrders && (
               <Link
                 to={`/work-orders/new?${new URLSearchParams({
                   batch: '1',

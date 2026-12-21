@@ -381,7 +381,11 @@ export default function WorkOrderNew() {
     }
     if (searchParams.get('batch') === '1') {
       requestAnimationFrame(() => {
-        document.getElementById('batch-release')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const panel = document.getElementById('batch-release');
+        // jsdom has no scrollIntoView; skip rather than throw after the query prefills.
+        if (panel && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
       });
     }
   }, [loading, loadError, searchParams]);

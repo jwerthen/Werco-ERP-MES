@@ -1,7 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
-import type { WorkOrderBatchMemberStatus, WorkOrderBatchStatus as WorkOrderBatchStatusPayload } from '../../types';
+import type {
+  WorkOrderBatchMemberStatus,
+  WorkOrderBatchStatus as WorkOrderBatchStatusPayload,
+  WorkOrderBulkReleaseResponse,
+} from '../../types';
 import {
   batchFloorStatusLabel,
   batchMemberFloorStatus,
@@ -65,7 +69,10 @@ export default function WorkOrderBatchStatus({
   const [releasing, setReleasing] = useState(false);
   const [confirmRelease, setConfirmRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [releaseFailures, setReleaseFailures] = useState<string[]>([]);
   const [releaseNote, setReleaseNote] = useState<string | null>(null);
+  const currentWorkOrderIdRef = useRef(currentWorkOrder?.id ?? null);
+  currentWorkOrderIdRef.current = currentWorkOrder?.id ?? null;
 
   const rows = useMemo(() => {
     if (!batch) return [];
@@ -87,22 +94,37 @@ export default function WorkOrderBatchStatus({
   async function releaseDrafts() {
     if (!batch || !canRelease || draftIds.length === 0 || releasing) return;
     const batchId = batch.batch_id;
+    const startedOnId = currentWorkOrder?.id ?? null;
+    const numberById = new Map(rows.map((member) => [member.work_order_id, member.work_order_number]));
     setReleasing(true);
     setReleaseError(null);
+    setReleaseFailures([]);
     setReleaseNote(null);
     try {
-      const result = await api.bulkReleaseWorkOrders(draftIds);
+      const result: WorkOrderBulkReleaseResponse = await api.bulkReleaseWorkOrders(draftIds);
       const released = result?.released_count ?? 0;
       const failed = result?.error_count ?? 0;
+      const failures = (result?.results || [])
+        .filter((row) => row.status === 'error')
+        .map((row) => {
+          const label =
+            row.work_order_number || numberById.get(row.work_order_id) || `Work order #${row.work_order_id}`;
+          return `${label}: ${row.detail || 'Not released'}`;
+        });
       if (failed > 0) {
         setReleaseError(
           `Released ${released} draft ${released === 1 ? 'job' : 'jobs'}. ${failed} could not be released.`
         );
+        setReleaseFailures(failures);
       } else {
         setReleaseNote(`Released ${released} draft ${released === 1 ? 'job' : 'jobs'} in Batch #${batchId}.`);
       }
       setConfirmRelease(false);
-      onReleased?.();
+      // The detail route stays mounted when the id changes. A late reload of the
+      // job that started this release would replace the newly opened sibling.
+      if (currentWorkOrderIdRef.current === startedOnId) {
+        onReleased?.();
+      }
     } catch (err: unknown) {
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
       setReleaseError(typeof detail === 'string' ? detail : 'Could not release the draft jobs in this batch.');
@@ -154,9 +176,16 @@ export default function WorkOrderBatchStatus({
       </div>
 
       {releaseError && (
-        <p className="mb-3 text-sm text-amber-300" role="alert">
-          {releaseError}
-        </p>
+        <div className="mb-3 text-sm text-amber-300" role="alert">
+          <p>{releaseError}</p>
+          {releaseFailures.length > 0 && (
+            <ul className="mt-1 list-disc pl-5">
+              {releaseFailures.map((failure) => (
+                <li key={failure}>{failure}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {releaseNote && (
         <p className="mb-3 text-sm text-emerald-200" role="status">
@@ -170,13 +199,23 @@ export default function WorkOrderBatchStatus({
           const draft = String(member.status || '').toLowerCase() === 'draft';
           return (
             <li key={member.work_order_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <Link to={`/work-orders/${member.work_order_id}`} className="font-medium text-fd-blue hover:underline">
-                {batchMemberLabel(member)}
-                <span className="ml-2 font-mono text-sm text-fd-mute">{member.work_order_number}</span>
-                {currentWorkOrder?.id === member.work_order_id && (
-                  <span className="ml-2 text-xs uppercase tracking-wide text-fd-mute">This job</span>
-                )}
-              </Link>
+              {releasing ? (
+                <span className="font-medium text-fd-blue">
+                  {batchMemberLabel(member)}
+                  <span className="ml-2 font-mono text-sm text-fd-mute">{member.work_order_number}</span>
+                  {currentWorkOrder?.id === member.work_order_id && (
+                    <span className="ml-2 text-xs uppercase tracking-wide text-fd-mute">This job</span>
+                  )}
+                </span>
+              ) : (
+                <Link to={`/work-orders/${member.work_order_id}`} className="font-medium text-fd-blue hover:underline">
+                  {batchMemberLabel(member)}
+                  <span className="ml-2 font-mono text-sm text-fd-mute">{member.work_order_number}</span>
+                  {currentWorkOrder?.id === member.work_order_id && (
+                    <span className="ml-2 text-xs uppercase tracking-wide text-fd-mute">This job</span>
+                  )}
+                </Link>
+              )}
               <span className="flex items-center gap-2">
                 {draft && (
                   <span className="rounded border border-fd-line px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-fd-mute">
