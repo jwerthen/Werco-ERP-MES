@@ -891,3 +891,46 @@ test('reload during an in-flight check retains the original quantity without dou
   await act(async () => { pending.resolve(); await response; });
   expect(sessionStorage.getItem(storageKey)).toBeNull();
 });
+
+test('dropUnconfirmed clears a held batch without posting or writing a stranded notice', async () => {
+  const storageKey = 'onetap-drop-unconfirmed';
+  const identity = { operatorId: 7, operationId: 31 };
+  sessionStorage.setItem(storageKey, JSON.stringify({ ...BINDING, identity, pieces: 1, requestId: 'held-key', lockedPieces: 1 }));
+  const onStranded = jest.fn();
+  const post = jest.fn();
+  const { result } = renderHook(() => useOneTapPieces({ binding: null, storageKey, post, toMessage, onStranded }));
+  expect(result.current.pending).toBe(1);
+  act(() => result.current.dropUnconfirmed?.());
+  expect(result.current.pending).toBe(0);
+  expect(result.current.recovery).toBeNull();
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+  expect(onStranded).not.toHaveBeenCalled();
+  sessionStorage.removeItem(storageKey);
+});
+
+test('dropUnconfirmed keeps later unsent taps that were not part of the locked request', async () => {
+  const storageKey = 'onetap-drop-unconfirmed-later-taps';
+  const identity = { operatorId: 7, operationId: 31 };
+  sessionStorage.setItem(storageKey, JSON.stringify({ ...BINDING, identity, pieces: 1, requestId: 'held-key', lockedPieces: 1 }));
+  const post = jest.fn().mockResolvedValue(undefined);
+  const hook = renderHook(() =>
+    useOneTapPieces({ binding: { ...BINDING, identity }, storageKey, post, toMessage })
+  );
+  expect(hook.result.current.pending).toBe(1);
+  act(() => {
+    hook.result.current.tap();
+    hook.result.current.tap();
+  });
+  expect(hook.result.current.pending).toBe(3);
+  expect(hook.result.current.lockedPending).toBe(1);
+  act(() => hook.result.current.dropUnconfirmed?.());
+  expect(hook.result.current.pending).toBe(2);
+  expect(hook.result.current.uncertain).toBe(false);
+  expect(hook.result.current.lockedPending).toBe(0);
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!)).toMatchObject({ pieces: 2, identity });
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!)).not.toHaveProperty('requestId');
+  expect(post).not.toHaveBeenCalled();
+  hook.unmount();
+  sessionStorage.removeItem(storageKey);
+});

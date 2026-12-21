@@ -120,3 +120,20 @@ test('reload recovers the exact original report without retaining credentials or
   expect(post.mock.calls[1][0]).toEqual(original);
   expect(sessionStorage.getItem(key)).toBeNull();
 });
+
+test('clear drops the local unconfirmed report without posting', async () => {
+  const key = 'production-clear-regression';
+  sessionStorage.removeItem(key);
+  const post = jest.fn().mockRejectedValue(new Error('response lost'));
+  const { result } = renderHook(() => useProductionReportRequest(key));
+  await act(async () => {
+    await result.current.submit(7, 31, body, post).catch(() => undefined);
+  });
+  expect(result.current.unconfirmed).not.toBeNull();
+  act(() => {
+    expect(result.current.clear()).toBe(true);
+  });
+  expect(result.current.unconfirmed).toBeNull();
+  expect(sessionStorage.getItem(key)).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+});
