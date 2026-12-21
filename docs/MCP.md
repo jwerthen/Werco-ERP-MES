@@ -1208,9 +1208,10 @@ Every operation in `app.openapi()` that **declares `security`** and carries none
 `errors`, `Import Batches`, and `WebSocket` (listed for completeness; WebSocket routes never appear in OpenAPI) —
 minus two further, named sets:
 
-- **`PUBLIC_OPERATIONS`** — the 17 routes with no `security` block (station logins,
+- **`PUBLIC_OPERATIONS`** — the 19 routes with no `security` block (station logins,
   `register-public`, `reset-database`, the credential exchanges, the carrier webhook, the browser
-  error beacon, the four untagged `/health*` probes). None is a user action and none is a tool.
+  error beacon, the four untagged `/health*` probes, and the public hire-invite preview and
+  accept). None is a tool.
   They are listed **by name** rather than skipped silently, so a new route that forgets its
   `security` dependency — even under a tag that already has tools — fails the coverage guard
   (`catalog.unaccounted_operations`, §14) until it is either secured or named there.
