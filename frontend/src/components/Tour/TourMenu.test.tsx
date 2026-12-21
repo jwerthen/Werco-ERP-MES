@@ -47,6 +47,11 @@ jest.mock('../../hooks/usePermissions', () => ({
 
 // Keep the role-filtered tour/tip lists empty so the menu body is trivial; the
 // footer (with the Keyboard Shortcuts button) renders regardless.
+jest.mock('../../context/HelpContext', () => ({
+  __esModule: true,
+  useHelp: () => ({ openHelp: jest.fn() }),
+}));
+
 jest.mock('../../data/tours', () => ({
   __esModule: true,
   getToursForRole: () => [

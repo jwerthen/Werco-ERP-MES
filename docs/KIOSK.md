@@ -8,6 +8,21 @@ production / complete / hold on the active job, and record process-sheet step da
 [Process steps](#process-steps-process-sheets-capture)). No supervisor verbs (inspection,
 labor approval, resume-from-hold, or any override) exist on this screen.
 
+A compact **Help** button stays on the kiosk header (badge login, workstation picker, and
+the signed-in station bar) and on the crew-station header. It opens the Help drawer with
+the role guides, glossary, and refusal poster, without leaving kiosk mode. Shop-floor
+tablet chrome (`/shop-floor/...?kiosk=1`) keeps that same Help button visible below the
+desktop breakpoint, where the rest of the office header cluster is hidden. While the
+drawer is open, window-level badge capture is paused so a scan or Enter cannot sign in
+or confirm a badge action under the overlay. Opening Help also clears a partial badge,
+so the next scan cannot append to leftover characters. The drawer takes focus while it
+is open and keeps Tab inside it. Closing restores the control that opened it; opening
+from **Help & Tours** restores that menu trigger after the menu item unmounts. The
+drawer closes when the path changes or the session ends. A query-string rewrite on
+the same page leaves it open, so kiosk badge capture stays paused. Escape closes
+Help unless a higher overlay is open. A dialog left open behind the drawer does
+not keep Help open.
+
 `/kiosk` now serves **two coexisting modes**, dispatched by URL param:
 
 - `?work_center_id=N` — the **single-operator kiosk** documented in the sections below
@@ -76,7 +91,14 @@ URL is all the station setup there is.
   in-progress IME composition. No badge screen carries a text field today (they all key through the
   on-screen pad), so this changes nothing on them — it is there so that arming a capture on a screen
   that *does* carry one can never turn the operator's typing into a badge buffer and their Enter
-  into a token mint.
+  into a token mint. A scanner's Enter still submits when Chromium has left focus on the last
+  tapped keypad key, because the wedge types the badge and its Enter as one burst. Enter on a
+  focused keypad key also submits a badge that was typed on the keyboard or tapped in — the
+  complete modal focuses the first key, and a tap leaves focus on the last one. An empty-buffer
+  Enter on a focused keypad key is ignored, so it cannot type that key's digit. Backspace
+  is a human edit, so a following Enter on Cancel, Back, Help, or another action control
+  still activates that control. A later keyboard Enter on Cancel, Back, Help, or another
+  action control is left to that control.
 - Badge = identity: one operator per login, no shared accounts. Backend error details
   (invalid ID, locked account, ambiguous badge → 409) are shown verbatim on the badge screen.
 - **A badge does not always resolve to a row — two outcomes are a 409, not a login.** The lookup
@@ -983,9 +1005,9 @@ reach a station without a schema change and the test that pins the station's key
   acknowledgement state.
 - **Crew station:** shown on every view except the document viewer, and it **survives the 90 s idle
   flow reset** back to the board — it is a strip, not a view, so the ghost-guard has nothing to act
-  on. Cleared on **Lock station** and on a workstation change. Known keyboard trap, shared by every
-  board button: the board's badge scanner captures Enter at window level, so Enter on a focused
-  "Got it" submits the badge buffer instead — tap it, or use Space.
+  on. Cleared on **Lock station** and on a workstation change. A keyboard Enter on a focused
+  "Got it" activates that button. The board scanner still submits when its Enter follows the
+  badge characters, even if a button kept focus.
 - Against an older backend the notice fields are simply absent and no strip renders.
 
 The same change also lands in the **Notifications** inbox as `dispatch.changed` for operators

@@ -36,6 +36,7 @@ import {
 } from '@heroicons/react/24/solid';
 import * as kioskClient from '../services/kioskStationClient';
 import ProductionRecoveryNotice from '../components/kiosk/ProductionRecoveryNotice';
+import HelpButton from '../components/help/HelpButton';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
 import { isTerminalProductionRefusal, operationStatusLabel } from '../components/kiosk/productionRecovery';
 import { KioskApiError } from '../services/kioskStationClient';
@@ -1734,6 +1735,9 @@ export default function CrewStationKiosk() {
             <p className="mt-2 text-lg text-fd-body">
               Ask your supervisor for the {PIN_MIN}–{PIN_MAX} digit PIN
             </p>
+            <div className="mt-4 flex justify-center">
+              <HelpButton compact guideId="refusals" />
+            </div>
           </div>
 
           <div
@@ -2017,6 +2021,7 @@ export default function CrewStationKiosk() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <HelpButton compact guideId="refusals" />
             {view.name === 'board' && (
               <button type="button" disabled={workstationChangeBlocked}
                 title={oneTapUnbanked > 0 || reportRequest.unconfirmed ? 'Resolve pending production before changing workstation.' : undefined}

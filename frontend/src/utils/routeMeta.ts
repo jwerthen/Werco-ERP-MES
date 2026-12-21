@@ -29,6 +29,7 @@ export const routeTitles: Record<string, string> = {
   '/action-inbox': 'Action Inbox',
   '/notifications': 'Notifications',
   '/settings': 'My Settings',
+  '/help': 'Help Center',
 
   // Production
   '/shop-floor': 'Time Clock',

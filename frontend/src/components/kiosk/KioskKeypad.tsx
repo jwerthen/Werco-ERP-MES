@@ -74,6 +74,7 @@ export default function KioskKeypad({
           key={key}
           type="button"
           data-testid={`${idPrefix}-${key}`}
+          data-kiosk-keypad-key=""
           aria-label={key === 'back' ? 'Backspace' : key === 'clear' ? 'Clear' : key}
           disabled={disabled}
           onClick={() => press(key)}

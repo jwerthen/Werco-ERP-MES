@@ -7,6 +7,7 @@ import { badgeSignOnErrorMessage, isBadgeSignOnCancelled, signOnWithBadge } from
 import { useFloorPinPrompt } from '../../hooks/useFloorPinPrompt';
 import { useKioskIdleLogout } from '../../hooks/useKioskIdleLogout';
 import { consumeSignInNotice } from '../../utils/signInNotice';
+import HelpButton from '../help/HelpButton';
 
 interface KioskBadgeLoginProps {
   stationLabel: string;
@@ -114,6 +115,7 @@ export default function KioskBadgeLogin({ stationLabel, onLogin }: KioskBadgeLog
         <div className="h-6 w-px bg-fd-line" aria-hidden="true" />
         <span className="font-mono text-sm font-bold uppercase tracking-[0.04em] text-fd-ink">{stationLabel}</span>
         <div className="flex-1" />
+        <HelpButton compact guideId="refusals" />
         <span
           className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-1 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] ${
             browserOnline ? 'border-fd-green/40 bg-fd-green/10 text-fd-green' : 'border-fd-red/50 bg-fd-red/10 text-fd-red'

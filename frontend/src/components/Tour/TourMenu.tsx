@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTour } from '../../context/TourContext';
 import { getToursForRole, getHelpTipsForRole, getTour } from '../../data/tours';
@@ -23,7 +23,9 @@ import {
   Cog6ToothIcon,
   UserCircleIcon,
   CommandLineIcon,
+  BookOpenIcon,
 } from '@heroicons/react/24/outline';
+import { useHelp } from '../../context/HelpContext';
 
 // Map icon name strings from tour data to actual icon components
 const ICON_MAP: Record<string, React.ComponentType<React.SVGProps<SVGSVGElement>>> = {
@@ -57,6 +59,8 @@ export default function TourMenu() {
   const { role, isSuperuser } = usePermissions();
   const { showHelp } = useKeyboardShortcutsContext();
   const navigate = useNavigate();
+  const { openHelp } = useHelp();
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   // Get role-filtered tours and tips
   const roleTours = useMemo(() => getToursForRole(role, isSuperuser), [role, isSuperuser]);
@@ -103,6 +107,8 @@ export default function TourMenu() {
   return (
     <div className="relative">
       <button
+        ref={triggerRef}
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
         className="flex h-[34px] w-[34px] items-center justify-center rounded-[3px] text-fd-mute transition-colors hover:text-fd-body"
         style={{ background: 'var(--fd-sunken)', border: '1px solid var(--fd-line)' }}
@@ -297,6 +303,23 @@ export default function TourMenu() {
                   )}
                 </div>
               )}
+            </div>
+
+            <div className="border-t border-fd-line px-3 py-2">
+              <button
+                type="button"
+                onClick={() => {
+                  // The menu item is about to unmount. Move focus to the
+                  // still-mounted trigger so the Help drawer can restore it.
+                  triggerRef.current?.focus();
+                  setIsOpen(false);
+                  openHelp(undefined, { restoreHelpTours: true });
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-fd-ink hover:bg-white/5"
+              >
+                <BookOpenIcon className="h-4 w-4" />
+                Open Help Center
+              </button>
             </div>
 
             {/* Footer */}

@@ -98,8 +98,18 @@ function pdfjsResources(): Plugin {
   };
 }
 
+function markdownAsText(): Plugin {
+  return {
+    name: 'werco-markdown-as-text',
+    transform(code, id) {
+      if (!id.endsWith('.md')) return null;
+      return { code: `export default ${JSON.stringify(code)};`, map: null };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), pdfjsResources(), pdfjsWorkerExport()],
+  plugins: [react(), markdownAsText(), pdfjsResources(), pdfjsWorkerExport()],
   // pdf.js constructs `new Worker(url, { type: 'module' })` and, if that fails,
   // dynamically imports the same URL. The default Vite worker format is an
   // IIFE, which a module worker cannot load. One ES module, same origin.

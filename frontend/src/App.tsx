@@ -5,6 +5,8 @@ import { getRouteAccessRequirement } from './utils/routeAccess';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CompanyProvider } from './context/CompanyContext';
 import { TourProvider } from './context/TourContext';
+import { HelpProvider } from './context/HelpContext';
+import HelpDrawer from './components/help/HelpDrawer';
 import { KeyboardShortcutsProvider } from './context/KeyboardShortcutsContext';
 import { usePermissions } from './hooks/usePermissions';
 import { ToastProvider } from './components/ui/Toast';
@@ -95,6 +97,7 @@ const CustomerComplaints = lazyWithRetry(() => import('./pages/CustomerComplaint
 const ToolManagement = lazyWithRetry(() => import('./pages/ToolManagement'));
 const SupplierScorecards = lazyWithRetry(() => import('./pages/SupplierScorecards'));
 const QMSStandards = lazyWithRetry(() => import('./pages/QMSStandards'));
+const HelpCenter = lazyWithRetry(() => import('./pages/HelpCenter'));
 const PlatformOverview = lazyWithRetry(() => import('./pages/PlatformOverview'));
 const VisitorSignIn = lazyWithRetry(() => import('./pages/VisitorSignIn'));
 const VisitorLog = lazyWithRetry(() => import('./pages/VisitorLog'));
@@ -367,6 +370,8 @@ function AppRoutes() {
 
         {/* Work Orders */}
         <Route path="/search" element={<PrivateRoute><Layout><LazyRoute><SearchResults /></LazyRoute></Layout></PrivateRoute>} />
+        <Route path="/help" element={<PrivateRoute><Layout><LazyRoute><HelpCenter /></LazyRoute></Layout></PrivateRoute>} />
+        <Route path="/help/:guideId" element={<PrivateRoute><Layout><LazyRoute><HelpCenter /></LazyRoute></Layout></PrivateRoute>} />
         <Route
           path="/work-orders"
           element={
@@ -1500,6 +1505,7 @@ const router = createBrowserRouter([
         <KeyboardShortcutsProvider>
           <AppRoutes />
           <TourHighlight />
+          <HelpDrawer />
         </KeyboardShortcutsProvider>
       </UnsavedChangesProvider>
     ),
@@ -1517,7 +1523,9 @@ function App() {
         <CompanyProvider>
           <ToastProvider>
             <TourProvider>
-              <RouterProvider router={router} />
+              <HelpProvider>
+                <RouterProvider router={router} />
+              </HelpProvider>
             </TourProvider>
           </ToastProvider>
         </CompanyProvider>
