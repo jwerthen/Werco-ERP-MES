@@ -19,12 +19,21 @@ from app.db.database import get_db
 from app.models.bom import BOM, BOMItem
 from app.models.part import MATERIAL_SUPPLY_PART_TYPES, Part, PartType, UnitOfMeasure, is_material_supply_part_type
 from app.models.user import User, UserRole
+from app.schemas.master_data_guardrails import (
+    MaterialSkuBuildRequest,
+    MaterialSkuBuildResponse,
+    NearDuplicateResponse,
+    SkuMatchResponse,
+    SkuMatchRow,
+)
 from app.schemas.part import PartCreate, PartResponse, PartUpdate
 from app.services.audit_service import AuditService
 from app.services.import_service import ImportFileError, parse_import_file
+from app.services.material_sku_builder import build_material_sku
 from app.services.part_customer_link_service import apply_customer_link
 from app.services.part_number_resolver import find_part_number_conflict
 from app.services.part_revision_service import assert_revision_unchanged, hard_delete_history_refusal
+from app.services.sku_matcher import near_duplicates, rank_sku_matches
 from app.services.supplier_approval_service import parse_scope
 
 router = APIRouter()
@@ -87,6 +96,101 @@ def list_materials(
 
     parts = query.order_by(Part.part_number).offset(skip).limit(limit).all()
     return [response for part in parts if (response := _part_to_response(part))]
+
+
+def _material_candidates(db: Session, company_id: int, *, include_inactive: bool = True):
+    query = db.query(Part).filter(
+        Part.company_id == company_id,
+        Part.part_type.in_(MATERIAL_SUPPLY_PART_TYPES),
+        Part.is_deleted == False,  # noqa: E712
+    )
+    if not include_inactive:
+        query = query.filter(Part.is_active == True)  # noqa: E712
+    return query.all()
+
+
+def _match_rows(matches) -> List[SkuMatchRow]:
+    return [
+        SkuMatchRow(
+            part_id=match.part_id,
+            part_number=match.part_number,
+            name=match.name,
+            score=match.score,
+            reason=match.reason,
+        )
+        for match in matches
+    ]
+
+
+@router.get("/sku-match", response_model=SkuMatchResponse, summary="Fuzzy-match a material SKU")
+def match_material_sku(
+    q: str = Query(..., min_length=1, max_length=100, description="SKU or name fragment to match"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Rank this company's live material SKUs against a typed fragment. Pure read."""
+    matches = rank_sku_matches(
+        query_sku=q,
+        query_name=q,
+        candidates=_material_candidates(db, company_id),
+        limit=12,
+    )
+    return SkuMatchResponse(query=q, matches=_match_rows(matches))
+
+
+@router.get("/near-duplicates", response_model=NearDuplicateResponse, summary="Warn on near-duplicate material SKUs")
+def material_near_duplicates(
+    part_number: str = Query(..., min_length=1, max_length=100),
+    name: str = Query("", max_length=255),
+    exclude_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Near-duplicate warning for create and edit. Does not refuse the write."""
+    matches = near_duplicates(
+        query_sku=part_number,
+        query_name=name,
+        candidates=_material_candidates(db, company_id),
+        exclude_id=exclude_id,
+    )
+    return NearDuplicateResponse(part_number=part_number, name=name, matches=_match_rows(matches))
+
+
+@router.post("/sku-builder", response_model=MaterialSkuBuildResponse, summary="Build a suggested material SKU")
+def preview_material_sku(
+    payload: MaterialSkuBuildRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Suggest a part number and name from stock fields. Writes nothing."""
+    try:
+        built = build_material_sku(
+            stock_form=payload.stock_form,
+            alloy=payload.alloy,
+            thickness=payload.thickness,
+            width=payload.width,
+            length=payload.length,
+            size=payload.size,
+            finish=payload.finish,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    matches = near_duplicates(
+        query_sku=built.part_number,
+        query_name=built.name,
+        candidates=_material_candidates(db, company_id),
+    )
+    return MaterialSkuBuildResponse(
+        part_number=built.part_number,
+        name=built.name,
+        part_type=built.part_type,
+        unit_of_measure=built.unit_of_measure,
+        description=built.description,
+        near_duplicates=_match_rows(matches),
+    )
 
 
 @router.post("/", response_model=PartResponse, status_code=status.HTTP_201_CREATED, summary="Create material or supply")

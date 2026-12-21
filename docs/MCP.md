@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **838 tools** — 16 hand-written *convenience* tools plus
-**822 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **846 tools** — 16 hand-written *convenience* tools plus
+**830 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -504,6 +504,15 @@ routes. The public invite preview and accept routes stay unauthenticated and are
 existing name shifted (`--print-catalog` and `--print-catalog --read-only`): 16 convenience +
 **822** generated, 17 shadowed (838 tools); the read-only catalog is unchanged at 8 convenience +
 **338** generated. See [API.md → Users (Admin)](API.md#users-admin).
+
+**Re-checked on 2026-12-21 after Wave 3 slice W3.1 master-data guardrails.** Eight generated
+tools were added: `match_material_sku`, `material_near_duplicates`, `preview_material_sku`,
+`bulk_tag_bom_items`, `list_laser_thickness_routes`, `create_laser_thickness_route`,
+`update_laser_thickness_route`, and `delete_laser_thickness_route`. No existing name shifted
+(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **830** generated, 17
+shadowed (846 tools). The two material reads join the read-only catalog (8 convenience +
+**340** generated); the Admin Settings thickness list stays off it because that tag is on the
+read-only deny list. See [API.md](API.md) for the new doors.
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.

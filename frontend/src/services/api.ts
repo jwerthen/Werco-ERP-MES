@@ -1504,6 +1504,36 @@ class ApiService {
     return response.data;
   }
 
+  async matchMaterialSku(q: string): Promise<{ query: string; matches: Array<{ part_id: number; part_number: string; name: string; score: number; reason: string }> }> {
+    const response = await this.api.get('/materials/sku-match', { params: { q } });
+    return response.data;
+  }
+
+  async getMaterialNearDuplicates(params: { part_number: string; name?: string; exclude_id?: number }): Promise<{ part_number: string; name: string; matches: Array<{ part_id: number; part_number: string; name: string; score: number; reason: string }> }> {
+    const response = await this.api.get('/materials/near-duplicates', { params });
+    return response.data;
+  }
+
+  async buildMaterialSku(payload: {
+    stock_form: string;
+    alloy?: string;
+    thickness?: string;
+    width?: string;
+    length?: string;
+    size?: string;
+    finish?: string;
+  }): Promise<{
+    part_number: string;
+    name: string;
+    part_type: string;
+    unit_of_measure: string;
+    description: string;
+    near_duplicates: Array<{ part_id: number; part_number: string; name: string; score: number; reason: string }>;
+  }> {
+    const response = await this.api.post('/materials/sku-builder', payload);
+    return response.data;
+  }
+
   /**
    * What renumbering this part would do. PURE READ — writes nothing server-side.
    *
@@ -1560,7 +1590,7 @@ class ApiService {
    */
   async deactivatePart(
     partId: number,
-    payload: { reason: string; acknowledge_remaining_stock?: boolean }
+    payload: { reason: string; acknowledge_remaining_stock?: boolean; acknowledge_where_used?: boolean }
   ): Promise<PartActivationResult> {
     const response = await this.api.post<PartActivationResult>(`/parts/${partId}/deactivate`, payload);
     this.invalidatePartActivationCache(partId);
@@ -1765,6 +1795,11 @@ class ApiService {
 
   async deleteBOM(id: number) {
     const response = await this.api.delete(`/bom/${id}`);
+    return response.data;
+  }
+
+  async bulkTagBOMItems(bomId: number, payload: { item_ids: number[]; tags: string; mode: 'add' | 'replace' | 'remove' }) {
+    const response = await this.api.post(`/bom/${bomId}/items/bulk-tag`, payload);
     return response.data;
   }
 
@@ -6122,6 +6157,25 @@ class ApiService {
   async updateAdminWorkCenterRate(id: number, data: { hourly_rate: number }) {
     const response = await this.api.put(`/admin/settings/work-center-rates/${id}`, data);
     return response.data;
+  }
+
+  async getLaserThicknessRoutes() {
+    const response = await this.api.get('/admin/settings/laser-thickness-routes');
+    return response.data;
+  }
+
+  async createLaserThicknessRoute(data: { min_thickness_in: number; max_thickness_in: number; work_center_id: number; notes?: string }) {
+    const response = await this.api.post('/admin/settings/laser-thickness-routes', data);
+    return response.data;
+  }
+
+  async updateLaserThicknessRoute(id: number, data: { min_thickness_in?: number; max_thickness_in?: number; work_center_id?: number; notes?: string; is_active?: boolean }) {
+    const response = await this.api.put(`/admin/settings/laser-thickness-routes/${id}`, data);
+    return response.data;
+  }
+
+  async deleteLaserThicknessRoute(id: number) {
+    await this.api.delete(`/admin/settings/laser-thickness-routes/${id}`);
   }
 
   // Admin Settings - Audit Log

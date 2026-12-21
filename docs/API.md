@@ -5122,6 +5122,12 @@ environment variable or deployment configuration change is needed.
 >    group-keyed probe would miss under exactly the data shape that makes auto-detect wrong.
 >    `is_active` is **not** filtered on this step: "the same machine as the rest of the job" is the
 >    point, and a work center holding live work cannot be deactivated anyway.
+> Between (2) and (3), when the caller named neither a row nor a package machine, an active
+> laser thickness window (`/admin/settings/laser-thickness-routes`) stamps **that nest only**.
+> A nest whose thickness matches no window keeps the fallback that applied before thickness
+> routing — the job's incumbent machine, else shop-wide auto-detect — and does **not** inherit
+> a laser chosen because a different nest in the same package matched a window.
+>
 > 4. **Auto-detect** when none of the above apply: among active work centers whose name/code/type
 >    matches `%laser%`, **`%ermaksan%`** or **`%fiber%`**, the pick prefers entries mentioning
 >    **"ermaksan"** or **"fiber"** (the Ermaksan fiber laser), then any other laser, with entries
@@ -7377,13 +7383,15 @@ environment variable or deployment configuration change is needed.
 > after a Combine folded its stock away — could only be left cluttering every picker or deleted
 > outright. Now it can simply be retired.
 >
-> - **`deactivate`** — body `{reason (required, non-blank), acknowledge_remaining_stock: bool = false}`.
+> - **`deactivate`** — body `{reason (required, non-blank), acknowledge_remaining_stock: bool = false, acknowledge_where_used: bool = false}`.
 >   Sets `is_active=false` **and** `status='obsolete'`, written together so the two can never disagree.
 >   **409** when the part still has material on hand and the acknowledgement was not sent; the on-hand
 >   figure counts **every** stock row, held and quarantined ones included, because those are still
 >   material on a shelf and hiding the part that names them from every list is exactly what is worth
 >   confirming. Deactivating a part with stock is legitimate (a superseded SKU being wound down) but is
->   never accidental.
+>   never accidental. **409** also when a live BOM still lists the part and `acknowledge_where_used` is
+>   false; the refusal names the parent part numbers. The where-used list is the same live-BOM read as
+>   `GET /parts/{id}/where-used`.
 > - **`activate`** — body `{reason?}`. `reason` is optional here, deliberately asymmetric with
 >   `deactivate`: restoring something to use is the permissive direction and is visible the moment it
 >   happens (the part reappears in every list), while taking it out of use is the one that has to be
@@ -7762,7 +7770,8 @@ environment variable or deployment configuration change is needed.
 | POST | `/bom/{id}/unrelease` | Withdraw the approval back to draft, clearing `approved_by` / `approved_at` / `effective_date` | Admin / Manager |
 | DELETE | `/bom/{id}` | **Soft**-delete a draft BOM; its lines are retained. Returns `{"message": "BOM deleted", "can_restore": true}` | Admin / Manager |
 | POST | `/bom/{id}/restore` | Restore a soft-deleted BOM (**400** if it is not deleted). It comes back **active** unless another BOM of the same part is already active, in which case it comes back **inactive** (`{"message": "BOM restored as inactive — another BOM of this part is active", "bom_id": …, "is_active": false}`); a concurrent activation between the check and the commit is **409**. See [BOM per revision](#bom-per-revision) | Admin / Manager |
-| POST | `/bom/{id}/items` | Add a line to a BOM. ⚠️ **`unit_of_measure` changed behaviour on 2026-07-27** — see [below](#bom-line-unit-of-measure). **404** `Component part not found` for a missing or deleted component, **409** for an inactive one (PR 12b, see [Dead component lines](#bom-dead-component-lines)) | Admin / Manager / Supervisor |
+| POST | `/bom/{id}/items` | Add a line to a BOM. ⚠️ **`unit_of_measure` changed behaviour on 2026-07-27** — see [below](#bom-line-unit-of-measure). **404** `Component part not found` for a missing or deleted component, **409** for an inactive one (PR 12b, see [Dead component lines](#bom-dead-component-lines)). Optional `tags` is a comma-separated planner label list (KIT, PAINT) | Admin / Manager / Supervisor |
+| POST | `/bom/{id}/items/bulk-tag` | Add, replace, or remove tags on selected draft BOM lines (`item_ids`, `tags`, `mode` = `add` / `replace` / `remove`). Spaces around commas are stripped before the 263-character stored-form limit is applied, so eight 32-character tags joined with comma-space are accepted. Draft only (**400** otherwise). One audit row per changed line. **404** if any id is not on this BOM | Admin / Manager / Supervisor |
 | PUT | `/bom/items/{id}` | Update a BOM line. ⚠️ Same — an omitted `unit_of_measure` is left alone; an explicit clear re-inherits | Admin / Manager / Supervisor |
 | DELETE | `/bom/items/{id}` | Remove a BOM line | Admin / Manager |
 
@@ -18190,6 +18199,10 @@ environment variable.
 | GET | `/admin/settings/email-recipients` | Email types, selections, missing defaults and the company's user directory. Each event also carries who it **actually reaches** today: `audience_source` (`selected` = the saved or shipped list, exclusive; `automatic` = the catalog's roles or departments with each person's own email choice applied), `reaches_user_ids` (deliverable addresses only), `depends_on_record` (the event also reaches people derived from the record, e.g. its creator) and `reaches_nobody` | Admin |
 | PUT | `/admin/settings/email-recipients/{event_key}` | Set one email type's recipients (`{"user_ids": [...]}`; `null` restores the default). **400** on an unknown email type, or on a user who is not an active user of this company with a deliverable address | Admin |
 | GET | `/admin/settings/work-center-rates` | Work centers with their hourly rates (`include_inactive` default false) | Admin |
+| GET | `/admin/settings/laser-thickness-routes` | Inclusive inch windows that pick a laser when nest import has no explicit work center | Admin |
+| POST | `/admin/settings/laser-thickness-routes` | Create a thickness window. **409** if it overlaps an active window; **404** if the work center is not this company's; **400** if it is not a laser | Admin |
+| PUT | `/admin/settings/laser-thickness-routes/{route_id}` | Update a thickness window. Same overlap and work-center checks | Admin |
+| DELETE | `/admin/settings/laser-thickness-routes/{route_id}` | Switch a thickness window off. The row is kept | Admin |
 | PUT | `/admin/settings/work-center-rates/{work_center_id}` | Set a work center's hourly (labor costing) rate. **404** on another company's work center | Admin |
 | GET | `/admin/settings/work-center-types` | Allowed work-center types, plus the ones in use | Admin |
 | PUT | `/admin/settings/work-center-types` | Replace the allowed work-center types. **400** if it would remove a type still in use | Admin |
@@ -19469,6 +19482,9 @@ every created row):
 | POST | `/users/import-csv` | `employee_id`, `first_name`, `last_name` | Admin |
 | POST | `/parts/import-csv` | `part_number`, `name`, `part_type` | Admin / Manager / Supervisor |
 | POST | `/materials/import-csv` | `part_number`, `name`, `part_type` | Admin / Manager / Supervisor |
+| GET | `/materials/sku-match` | Fuzzy-rank this company's material SKUs against `q`. Advisory only; uniqueness stays `find_part_number_conflict` | Yes |
+| GET | `/materials/near-duplicates` | Near-duplicate warning for create/edit (`part_number`, optional `name`, `exclude_id`). Does not refuse the write | Yes |
+| POST | `/materials/sku-builder` | Suggest a part number and name from stock fields. Writes nothing | Admin / Manager / Supervisor |
 | POST | `/customers/import-csv` | `name` | Admin / Manager |
 | POST | `/purchasing/vendors/import-csv` | `name` (a row named like a live Disqualified vendor is a row error; see Purchasing → *Approved Supplier List on the vendor record*) | Admin / Manager |
 | POST | `/work-centers/import-csv` | `code`, `name`, `work_center_type` | Admin / Manager |

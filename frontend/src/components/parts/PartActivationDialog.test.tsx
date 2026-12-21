@@ -131,6 +131,7 @@ describe('PartActivationDialog — marking a leftover SKU inactive', () => {
     expect(mockedApi.deactivatePart).toHaveBeenCalledWith(88, {
       reason: REASON,
       acknowledge_remaining_stock: false,
+      acknowledge_where_used: false,
     });
     expect(mockedApi.activatePart).not.toHaveBeenCalled();
   });
@@ -160,6 +161,7 @@ describe('PartActivationDialog — marking a leftover SKU inactive', () => {
     expect(mockedApi.deactivatePart).toHaveBeenLastCalledWith(88, {
       reason: REASON,
       acknowledge_remaining_stock: true,
+      acknowledge_where_used: false,
     });
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });

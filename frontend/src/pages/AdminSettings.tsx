@@ -33,6 +33,7 @@ import AIEgressTab from '../components/admin/AIEgressTab';
 import LaborAiSettingsTab from '../components/admin/LaborAiSettingsTab';
 import SmsEgressTab from '../components/admin/SmsEgressTab';
 import FloorPinPolicyTab from '../components/admin/FloorPinPolicyTab';
+import LaserThicknessRoutesTab from '../components/admin/LaserThicknessRoutesTab';
 import EmailRecipientsTab from '../components/admin/EmailRecipientsTab';
 import DisplayTokensTab from '../components/admin/DisplayTokensTab';
 import ProductionCalendarTab from '../components/admin/ProductionCalendarTab';
@@ -41,12 +42,13 @@ import { ConfirmDialog, EmptyState, ErrorState, FormField, useToast } from '../c
 import { PageHeader } from '../components/ui/PageHeader';
 import { Tabs, type Tab } from '../components/ui/Tabs';
 
-type TabKey = 'workcenters' | 'workcentertypes' | 'calendar' | 'employees' | 'roles' | 'carriers' | 'printing' | 'performance' | 'aiusage' | 'aiprivacy' | 'laborai' | 'smsprivacy' | 'floorpin' | 'emails' | 'displays' | 'health' | 'audit';
+type TabKey = 'workcenters' | 'workcentertypes' | 'laserthickness' | 'calendar' | 'employees' | 'roles' | 'carriers' | 'printing' | 'performance' | 'aiusage' | 'aiprivacy' | 'laborai' | 'smsprivacy' | 'floorpin' | 'emails' | 'displays' | 'health' | 'audit';
 
 
 const tabs: { key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'workcenters', label: 'Work Center Rates', icon: BuildingOfficeIcon },
   { key: 'workcentertypes', label: 'Work Center Types', icon: BuildingOfficeIcon },
+  { key: 'laserthickness', label: 'Laser Thickness', icon: BuildingOfficeIcon },
   { key: 'calendar', label: 'Production Calendar', icon: CalendarDaysIcon },
   { key: 'employees', label: 'Employees', icon: UsersIcon },
   { key: 'emails', label: 'Email Recipients', icon: EnvelopeIcon },
@@ -307,7 +309,7 @@ export default function AdminSettings() {
           <div className="flex items-center justify-center py-12">
             <div className="spinner h-8 w-8"></div>
           </div>
-        ) : loadError && !['calendar', 'carriers', 'printing', 'performance', 'aiusage', 'aiprivacy', 'laborai', 'smsprivacy', 'floorpin', 'displays', 'health'].includes(activeTab) ? (
+        ) : loadError && !['calendar', 'carriers', 'printing', 'performance', 'aiusage', 'aiprivacy', 'laborai', 'smsprivacy', 'floorpin', 'displays', 'health', 'laserthickness'].includes(activeTab) ? (
           <ErrorState
             message="Could not load this settings tab."
             onRetry={() => loadTabData(activeTab)}
@@ -315,6 +317,7 @@ export default function AdminSettings() {
         ) : (
           <>
             {activeTab === 'workcenters' && <WorkCenterRatesTable data={workCenterRates} onEdit={(item) => setEditModal({ type: 'workcenter', item })} />}
+            {activeTab === 'laserthickness' && <LaserThicknessRoutesTab />}
             {activeTab === 'workcentertypes' && (
               <WorkCenterTypesPanel
                 types={workCenterTypes}

@@ -85,6 +85,7 @@ from .laser_nest_part import (
     NestPartStatus,
 )
 from .laser_nest_revision import LaserNestRevision, NestRevisionReason, NestRevisionSubject
+from .laser_thickness_route import LaserThicknessRoute
 from .maintenance import (
     MaintenanceAsset,
     MaintenanceFrequency,
@@ -288,6 +289,7 @@ __all__ = [
     "BOM",
     "BOMItem",
     "BOMItemType",
+    "LaserThicknessRoute",
     "Routing",
     "RoutingOperation",
     "ProcessSheet",

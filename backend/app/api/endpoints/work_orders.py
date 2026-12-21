@@ -1375,13 +1375,25 @@ def _laser_work_center_preference(work_center: WorkCenter) -> int:
     return 1
 
 
-def _find_laser_work_center(db: Session, company_id: int, work_center_id: Optional[int] = None) -> WorkCenter:
+def _find_laser_work_center(
+    db: Session,
+    company_id: int,
+    work_center_id: Optional[int] = None,
+    thickness: Optional[str] = None,
+) -> WorkCenter:
     query = db.query(WorkCenter).filter(WorkCenter.company_id == company_id, WorkCenter.is_active == True)
     if work_center_id:
         work_center = query.filter(WorkCenter.id == work_center_id).first()
         if not work_center:
             raise HTTPException(status_code=404, detail="Laser work center not found")
         return work_center
+
+    if thickness:
+        from app.services.laser_thickness_routing import work_center_for_thickness
+
+        routed = work_center_for_thickness(db, company_id, thickness)
+        if routed is not None:
+            return routed
 
     # Auto-detect: prefer the Ermaksan fiber laser over other lasers, and any
     # tube laser last (see _laser_work_center_preference); id is the
@@ -4161,6 +4173,9 @@ async def _run_laser_nest_import(
         else:
             # Legacy CNC-program import path, unchanged.
             nests = parse_laser_nest_folder(package_dir)
+        # Package fallback is the pre-routing pick: an explicit machine, else
+        # shop-wide auto-detect. Thickness rules stamp matching rows only, so an
+        # unmatched nest must not inherit a laser chosen for a different thickness.
         laser_work_center = _find_laser_work_center(db, company_id, work_center_id)
 
         # Resolve every DISTINCT per-row work-center override BEFORE the atomic
@@ -4172,6 +4187,12 @@ async def _run_laser_nest_import(
         for nest in nests:
             if nest.work_center_id and nest.work_center_id not in row_work_centers:
                 row_work_centers[nest.work_center_id] = _find_laser_work_center(db, company_id, nest.work_center_id)
+        from app.services.laser_thickness_routing import apply_thickness_row_overrides
+
+        nests, thickness_centers = apply_thickness_row_overrides(
+            db, company_id, nests, package_work_center_id=work_center_id
+        )
+        row_work_centers.update(thickness_centers)
 
         # Same pre-resolution for every DISTINCT per-row MATERIAL TIE, and for the
         # same reason: a bad or cross-tenant part id must fail cleanly (404) with

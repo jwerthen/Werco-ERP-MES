@@ -58,6 +58,14 @@ class BOMItemBase(UTCModel):
     # ``services/bom_line_release``, not inferred from item type or sourcing.
     release_mode: Optional[str] = None
     release_group: Optional[str] = None
+    tags: Optional[str] = None
+
+    @field_validator("tags")
+    @classmethod
+    def _normalize_tags(cls, value: Optional[str]) -> Optional[str]:
+        from app.services.bom_line_tags import normalize_tags
+
+        return normalize_tags(value)
 
     class Config:
         use_enum_values = True
@@ -92,6 +100,14 @@ class BOMItemUpdate(BaseModel):
     # Explicit ``null`` / blank clears. Omitted leaves the stored mark alone.
     release_mode: Optional[str] = None
     release_group: Optional[str] = None
+    tags: Optional[str] = None
+
+    @field_validator("tags")
+    @classmethod
+    def _normalize_tags(cls, value: Optional[str]) -> Optional[str]:
+        from app.services.bom_line_tags import normalize_tags
+
+        return normalize_tags(value)
 
 
 class ComponentPartInfo(BaseModel):

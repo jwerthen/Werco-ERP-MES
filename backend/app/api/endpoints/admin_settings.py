@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_audit_service, get_current_company_id, require_role
 from app.db.database import get_db
 from app.models.company import Company
+from app.models.laser_thickness_route import LaserThicknessRoute
 from app.models.quote_config import (
     QuoteSettings,
     SettingsAuditLog,
@@ -24,7 +25,13 @@ from app.schemas.admin_settings import (
     WorkCenterTypesResponse,
     WorkCenterTypesUpdate,
 )
+from app.schemas.master_data_guardrails import (
+    LaserThicknessRouteCreate,
+    LaserThicknessRouteResponse,
+    LaserThicknessRouteUpdate,
+)
 from app.services.audit_service import AuditService
+from app.services.laser_thickness_routing import ranges_overlap
 from app.services.notification_email_recipients import (
     EMAIL_EVENTS,
     deliverable,
@@ -701,3 +708,212 @@ def reset_role_permissions(
             )
 
     return {"role": role, "permissions": DEFAULT_ROLE_PERMISSIONS.get(user_role, []), "is_customized": False}
+
+
+def _laser_route_response(route: LaserThicknessRoute) -> LaserThicknessRouteResponse:
+    work_center_name = route.work_center.name if route.work_center is not None else None
+    return LaserThicknessRouteResponse(
+        id=route.id,
+        min_thickness_in=route.min_thickness_in,
+        max_thickness_in=route.max_thickness_in,
+        work_center_id=route.work_center_id,
+        work_center_name=work_center_name,
+        notes=route.notes,
+        is_active=bool(route.is_active),
+    )
+
+
+def _assert_laser_work_center(db: Session, company_id: int, work_center_id: int) -> WorkCenter:
+    work_center = (
+        db.query(WorkCenter)
+        .filter(
+            WorkCenter.id == work_center_id, WorkCenter.company_id == company_id, WorkCenter.is_active == True
+        )  # noqa: E712
+        .first()
+    )
+    if work_center is None:
+        raise HTTPException(status_code=404, detail="Work center not found")
+    from app.services.laser_thickness_routing import is_laser_work_center
+
+    if not is_laser_work_center(work_center):
+        raise HTTPException(status_code=400, detail="Thickness routing requires a laser work center")
+    return work_center
+
+
+def _assert_no_overlap(
+    db: Session,
+    company_id: int,
+    min_thickness_in: float,
+    max_thickness_in: float,
+    *,
+    exclude_id: Optional[int] = None,
+) -> None:
+    query = db.query(LaserThicknessRoute).filter(
+        LaserThicknessRoute.company_id == company_id,
+        LaserThicknessRoute.is_active == True,  # noqa: E712
+    )
+    if exclude_id is not None:
+        query = query.filter(LaserThicknessRoute.id != exclude_id)
+    for other in query.all():
+        if ranges_overlap(min_thickness_in, max_thickness_in, other.min_thickness_in, other.max_thickness_in):
+            raise HTTPException(
+                status_code=409,
+                detail="This thickness window overlaps an existing laser routing rule",
+            )
+
+
+@router.get("/laser-thickness-routes", response_model=List[LaserThicknessRouteResponse])
+def list_laser_thickness_routes(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(admin_only),
+    company_id: int = Depends(get_current_company_id),
+):
+    """List this company's laser thickness routing rules."""
+    routes = (
+        db.query(LaserThicknessRoute)
+        .filter(LaserThicknessRoute.company_id == company_id)
+        .order_by(LaserThicknessRoute.min_thickness_in.asc(), LaserThicknessRoute.id.asc())
+        .all()
+    )
+    return [_laser_route_response(route) for route in routes]
+
+
+@router.post("/laser-thickness-routes", response_model=LaserThicknessRouteResponse, status_code=201)
+def create_laser_thickness_route(
+    payload: LaserThicknessRouteCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(admin_only),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Create a laser thickness routing rule. Admin only."""
+    _assert_laser_work_center(db, company_id, payload.work_center_id)
+    _assert_no_overlap(db, company_id, payload.min_thickness_in, payload.max_thickness_in)
+    route = LaserThicknessRoute(
+        company_id=company_id,
+        min_thickness_in=payload.min_thickness_in,
+        max_thickness_in=payload.max_thickness_in,
+        work_center_id=payload.work_center_id,
+        notes=payload.notes,
+        is_active=True,
+        created_by=current_user.id,
+    )
+    db.add(route)
+    db.flush()
+    audit.log_create(
+        "laser_thickness_route",
+        route.id,
+        f"{route.min_thickness_in}-{route.max_thickness_in} in",
+        new_values=route,
+    )
+    log_change(
+        db,
+        "laser_thickness_route",
+        route.id,
+        f"{route.min_thickness_in}-{route.max_thickness_in}",
+        "create",
+        current_user,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    db.refresh(route)
+    return _laser_route_response(route)
+
+
+@router.put("/laser-thickness-routes/{route_id}", response_model=LaserThicknessRouteResponse)
+def update_laser_thickness_route(
+    route_id: int,
+    payload: LaserThicknessRouteUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(admin_only),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Update a laser thickness routing rule. Admin only."""
+    route = (
+        db.query(LaserThicknessRoute)
+        .filter(LaserThicknessRoute.id == route_id, LaserThicknessRoute.company_id == company_id)
+        .first()
+    )
+    if route is None:
+        raise HTTPException(status_code=404, detail="Laser thickness route not found")
+    update_data = payload.model_dump(exclude_unset=True)
+    next_min = update_data.get("min_thickness_in", route.min_thickness_in)
+    next_max = update_data.get("max_thickness_in", route.max_thickness_in)
+    if next_max < next_min:
+        raise HTTPException(
+            status_code=422, detail="max_thickness_in must be greater than or equal to min_thickness_in"
+        )
+    if "work_center_id" in update_data and update_data["work_center_id"] is not None:
+        _assert_laser_work_center(db, company_id, update_data["work_center_id"])
+    next_active = update_data.get("is_active", route.is_active)
+    if next_active:
+        _assert_no_overlap(db, company_id, next_min, next_max, exclude_id=route.id)
+    old_values = {c.key: getattr(route, c.key) for c in route.__table__.columns}
+    for field, value in update_data.items():
+        setattr(route, field, value)
+    db.flush()
+    audit.log_update(
+        "laser_thickness_route",
+        route.id,
+        f"{route.min_thickness_in}-{route.max_thickness_in} in",
+        old_values=old_values,
+        new_values=route,
+    )
+    log_change(
+        db,
+        "laser_thickness_route",
+        route.id,
+        f"{route.min_thickness_in}-{route.max_thickness_in}",
+        "update",
+        current_user,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    db.refresh(route)
+    return _laser_route_response(route)
+
+
+@router.delete("/laser-thickness-routes/{route_id}", status_code=204)
+def delete_laser_thickness_route(
+    route_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(admin_only),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Deactivate a laser thickness routing rule. Admin only. The row is kept."""
+    route = (
+        db.query(LaserThicknessRoute)
+        .filter(LaserThicknessRoute.id == route_id, LaserThicknessRoute.company_id == company_id)
+        .first()
+    )
+    if route is None:
+        raise HTTPException(status_code=404, detail="Laser thickness route not found")
+    if not route.is_active:
+        return
+    old_values = {"is_active": True}
+    route.is_active = False
+    db.flush()
+    audit.log_update(
+        "laser_thickness_route",
+        route.id,
+        f"{route.min_thickness_in}-{route.max_thickness_in} in",
+        old_values=old_values,
+        new_values={"is_active": False},
+        extra_data={"source": "laser_thickness_route_deactivate"},
+    )
+    log_change(
+        db,
+        "laser_thickness_route",
+        route.id,
+        f"{route.min_thickness_in}-{route.max_thickness_in}",
+        "deactivate",
+        current_user,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    return

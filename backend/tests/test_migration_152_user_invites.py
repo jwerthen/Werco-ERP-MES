@@ -32,7 +32,8 @@ def test_single_head_and_revision_chain():
     scripts = _script_directory()
     assert len(scripts.get_heads()) == 1, scripts.get_heads()
     assert scripts.get_revision(REVISION).down_revision == DOWN_REVISION
-    assert scripts.get_heads() == [REVISION]
+    # 154_master_data_guardrails revises this revision, so 152 is no longer the head.
+    assert scripts.get_revision("154_master_data_guardrails").down_revision == REVISION
 
 
 def test_revision_id_is_the_file_stem_and_fits_alembic_version():
