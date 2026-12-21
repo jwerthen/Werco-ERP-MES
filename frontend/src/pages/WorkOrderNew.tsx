@@ -25,6 +25,7 @@ import { getBreadcrumbParent } from '../utils/routeMeta';
 import useUnsavedChanges from '../hooks/useUnsavedChanges';
 import CustomerPOAutocomplete from '../components/workorders/CustomerPOAutocomplete';
 import BatchReleasePreview from '../components/workorders/BatchReleasePreview';
+import { identitiesNearlyMatch } from '../utils/customerIdentity';
 
 // Breadcrumb parent from the shared routeMeta source — no literal fallback:
 // if the entry is ever removed there, the crumb visibly disappears rather
@@ -235,6 +236,10 @@ export default function WorkOrderNew() {
   const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
   const [creatingCustomer, setCreatingCustomer] = useState(false);
   const [highlightedCustomerIndex, setHighlightedCustomerIndex] = useState(-1);
+  const [customerNearMatches, setCustomerNearMatches] = useState<string[]>([]);
+  const [poNearMatches, setPoNearMatches] = useState<{ customer_name: string | null; customer_po: string }[]>([]);
+  const [keepTypedCustomer, setKeepTypedCustomer] = useState(false);
+  const [keepTypedPo, setKeepTypedPo] = useState(false);
   const [partReadiness, setPartReadiness] = useState<PartReadiness | null>(null);
   const [partSearch, setPartSearch] = useState('');
   const [showPartDropdown, setShowPartDropdown] = useState(false);
@@ -584,15 +589,15 @@ export default function WorkOrderNew() {
     return ranked.slice(0, 8);
   }, [matchingCustomers, normalizedCustomerSearch]);
 
-  const hasExactCustomerMatch = normalizedCustomerSearch.length > 0
-    && customerOptions.some((customer) => customer.name.trim().toLowerCase() === normalizedCustomerSearch);
+  const hasExactCustomerMatch = customerSearch.trim().length > 0
+    && customerOptions.some((customer) => customer.name.trim() === customerSearch.trim());
 
   const canCreateCustomer = customerSearch.trim().length > 0 && !hasExactCustomerMatch;
 
   const getCustomerByName = (nameRaw: string) => {
-    const name = nameRaw.trim().toLowerCase();
+    const name = nameRaw.trim();
     if (!name) return null;
-    return customerOptions.find((customer) => customer.name.trim().toLowerCase() === name) || null;
+    return customerOptions.find((customer) => customer.name.trim() === name) || null;
   };
 
   const createCustomerFromSearch = async () => {
@@ -630,6 +635,42 @@ export default function WorkOrderNew() {
     if (!created) return;
     selectCustomer(created.name);
   };
+
+  useEffect(() => {
+    const typedCustomer = form.customer_name.trim();
+    const typedPo = form.customer_po.trim();
+    const localCustomers = customerOptions
+      .map(customer => customer.name)
+      .filter(name => identitiesNearlyMatch(typedCustomer, name));
+    setCustomerNearMatches(localCustomers);
+    setKeepTypedCustomer(false);
+    setKeepTypedPo(false);
+    if (!typedCustomer && !typedPo) {
+      setPoNearMatches([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (typeof api.getCustomerIdentityNearMatches !== 'function') return;
+      void api.getCustomerIdentityNearMatches(
+        {
+          ...(typedCustomer ? { customer_name: typedCustomer } : {}),
+          ...(typedPo ? { customer_po: typedPo } : {}),
+        },
+        controller.signal
+      ).then(result => {
+        const customers = Array.from(new Set([...(result.customer_matches || []), ...localCustomers]));
+        setCustomerNearMatches(customers.filter(name => identitiesNearlyMatch(typedCustomer, name)));
+        setPoNearMatches(
+          (result.po_matches || []).filter(match => identitiesNearlyMatch(typedPo, match.customer_po))
+        );
+      }).catch(() => undefined);
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [form.customer_name, form.customer_po, customerOptions]);
 
   const handlePartChange = async (partId: number) => {
     const requestId = ++partRequestRef.current;
@@ -994,6 +1035,13 @@ export default function WorkOrderNew() {
       showToast('error', `Serial numbers are not valid: ${serialErrors.join(' ')}`);
       return;
     }
+    if ((customerNearMatches.length > 0 && !keepTypedCustomer) || (poNearMatches.length > 0 && !keepTypedPo)) {
+      showToast(
+        'error',
+        'This customer name or PO nearly matches an existing one. Use the suggested value, or confirm you want to keep what you typed.'
+      );
+      return;
+    }
 
     submitPendingRef.current = true;
     setSubmitting(true);
@@ -1004,6 +1052,7 @@ export default function WorkOrderNew() {
       if (normalizedCustomerName) {
         const existing = getCustomerByName(normalizedCustomerName);
         if (existing) {
+          // Exact persisted identity only — never rewrite casing or punctuation.
           customerNameForPayload = existing.name;
         } else {
           const created = await createCustomerFromSearch();
@@ -1057,7 +1106,10 @@ export default function WorkOrderNew() {
       }
 
       const result = await api.createWorkOrder(payload);
-      if (!await draft.clear()) showToast('warning', 'Work order created, but the recovery draft could not be removed. Check the work order list before resuming it.');
+      const cleared = await draft.clear();
+      if (!cleared) {
+        showToast('warning', 'Work order created, but the recovery draft could not be removed. Check the work order list before resuming it.');
+      }
       markSaved();
       navigate(`/work-orders/${result.id}`);
     } catch (err: any) {
@@ -1348,6 +1400,32 @@ export default function WorkOrderNew() {
                     className="input pr-8"
                     placeholder="Select or type customer"
                   />
+                  {customerNearMatches.length > 0 && (
+                    <p role="status" className="mt-1 text-xs text-amber-300">
+                      Nearly matches {customerNearMatches.slice(0, 3).map(name => (
+                        <button
+                          key={name}
+                          type="button"
+                          className="mx-1 underline"
+                          onMouseDown={event => {
+                            event.preventDefault();
+                            setKeepTypedCustomer(false);
+                            selectCustomer(name);
+                          }}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                      . Grouping uses the exact stored name. Keep what you typed only if it is a different customer.
+                      <button
+                        type="button"
+                        className="ml-1 underline"
+                        onClick={() => setKeepTypedCustomer(true)}
+                      >
+                        {keepTypedCustomer ? 'Keeping typed name' : 'Keep typed name'}
+                      </button>
+                    </p>
+                  )}
                   <ChevronDownIcon
                     className="h-5 w-5 absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 cursor-pointer"
                     onClick={() => setShowCustomerDropdown(!showCustomerDropdown)}
@@ -1420,15 +1498,21 @@ export default function WorkOrderNew() {
                 </>
                 )}
               </FormField>
-              <FormField label="Customer PO #">
+              <FormField
+                label="Customer PO #"
+                help="The customer's purchase order, not a Werco W- job number."
+              >
                 {(field) => (
+                  <>
                   <CustomerPOAutocomplete
                     {...field}
                     value={form.customer_po}
                     customerName={form.customer_name}
                     maxLength={50}
+                    placeholder="Customer PO, not a W- job number"
                     onChange={value => setForm(previous => ({ ...previous, customer_po: value }))}
                     onSelect={suggestion => {
+                      setKeepTypedPo(false);
                       if (!form.customer_name.trim() && suggestion.customer_name) {
                         setCustomerSearch(suggestion.customer_name);
                         setForm(previous => ({ ...previous, customer_name: suggestion.customer_name || '' }));
@@ -1436,6 +1520,33 @@ export default function WorkOrderNew() {
                     }}
                     className="input"
                   />
+                  {poNearMatches.length > 0 && (
+                    <p role="status" className="mt-1 text-xs text-amber-300">
+                      Nearly matches existing PO {poNearMatches.slice(0, 3).map(match => (
+                        <button
+                          key={`${match.customer_name || ''}:${match.customer_po}`}
+                          type="button"
+                          className="mx-1 underline"
+                          onMouseDown={event => {
+                            event.preventDefault();
+                            setKeepTypedPo(false);
+                            setForm(previous => ({ ...previous, customer_po: match.customer_po }));
+                          }}
+                        >
+                          {match.customer_po}
+                        </button>
+                      ))}
+                      . The stored PO is used as written.
+                      <button
+                        type="button"
+                        className="ml-1 underline"
+                        onClick={() => setKeepTypedPo(true)}
+                      >
+                        {keepTypedPo ? 'Keeping typed PO' : 'Keep typed PO'}
+                      </button>
+                    </p>
+                  )}
+                  </>
                 )}
               </FormField>
             </div>
@@ -1454,7 +1565,7 @@ export default function WorkOrderNew() {
 
             <FormField
               label="Unit #"
-              help="Optional. The unit this work order builds — shown on the kiosk, the shop TV and the work-order list. Leave blank for jobs that do not track one."
+              help="Bare number like 3, not Unit 3. Optional. Shown on the kiosk, the shop TV and the work-order list."
             >
               {(field) => (
                 <input
@@ -1464,12 +1575,15 @@ export default function WorkOrderNew() {
                   value={form.unit_number}
                   onChange={(e) => setForm({ ...form, unit_number: e.target.value })}
                   className="input"
-                  placeholder="e.g. 2410048"
+                  placeholder="3"
                 />
               )}
             </FormField>
 
-            <FormField label="Notes">
+            <FormField
+              label="Notes"
+              help="Serial only, like Serial TU-J-3125-A01."
+            >
               {(field) => (
                 <textarea
                   {...field}
@@ -1477,6 +1591,7 @@ export default function WorkOrderNew() {
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
                   className="input"
                   rows={2}
+                  placeholder="Serial TU-J-3125-A01"
                 />
               )}
             </FormField>

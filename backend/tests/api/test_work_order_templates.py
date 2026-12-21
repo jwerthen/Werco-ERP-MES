@@ -481,29 +481,18 @@ class TestTheDraftGuarantee:
 # --------------------------------------------------------------------------- #
 # B. THE OTHER DOOR STILL RELEASES — the guard against a "helpful" alignment
 # --------------------------------------------------------------------------- #
-class TestImportStillReleases:
-    """Import force-sets RELEASED, and that must stay true.
+class TestImportDefaultsToDraft:
+    """Nest writes default to DRAFT. Immediate Release is an explicit ``release=true``.
 
-    This test exists to protect the *contrast*. Reading the draft guarantee above, the
-    natural next thought is "shouldn't import be a draft too?" — and the laser cell's
-    whole flow depends on the answer being no: a nest package is imported *because* the
-    sheets are about to be cut, and a draft would strand the job off the board with
-    nobody watching for it.
-
-    Three sites in ``work_orders.py`` force ``RELEASED``; the manual-nest door is the
-    cheapest to exercise and is the one a planner reaches by hand. Since ruling 2
-    (2026-11-05) the force-release is RECORDED: a DRAFT (or unstamped) laser work order
-    moved into RELEASED gets ``released_by`` = the caller and ``released_at`` = now,
-    because ``POST /work-orders/{id}/resume`` reads that stamp as the release record. The
-    stamp rides the existing WO-level ``log_update`` row; no ``log_status_change`` row is
-    written, and that absence is still pinned.
+    Templates remain a draft door. Import Nest Package is now the same: a new or
+    previously DRAFT laser job stays DRAFT and its nest operations are parked PENDING,
+    so nothing lands on the dispatch board until Release. ``release=true`` keeps the
+    born-RELEASED path, stamped as the caller's release.
     """
 
-    def test_the_manual_nest_door_still_force_sets_released(self, client: TestClient, db_session: Session):
+    def test_the_manual_nest_door_defaults_to_draft(self, client: TestClient, db_session: Session):
         admin = make_user(db_session)
         make_work_center(db_session, wc_type="laser")
-        # The subject is a template's own output: the clearest possible statement of the
-        # difference between the two doors, on one work order.
         source = build_nest_source(db_session, runs=(3,))
         template_id = saved(client, headers_for(admin), source.work_order.id, "Nest group")
         draft = created_work_order(db_session, use_template(client, headers_for(admin), template_id))
@@ -519,14 +508,38 @@ class TestImportStillReleases:
 
         db_session.expire_all()
         db_session.refresh(draft)
-        assert draft.status == WorkOrderStatus.RELEASED, "the import door must keep releasing"
-        # Born READY and on the board immediately — the behavior the laser cell relies on.
+        assert draft.status == WorkOrderStatus.DRAFT
+        added = operations_of(db_session, draft)
+        assert added and all(op.status == OperationStatus.PENDING for op in added)
+        assert dispatch_rows_for(db_session, draft) == []
+        assert draft.released_at is None
+
+    def test_the_manual_nest_door_releases_when_asked(self, client: TestClient, db_session: Session):
+        admin = make_user(db_session)
+        make_work_center(db_session, wc_type="laser")
+        source = build_nest_source(db_session, runs=(3,))
+        template_id = saved(client, headers_for(admin), source.work_order.id, "Nest group")
+        draft = created_work_order(db_session, use_template(client, headers_for(admin), template_id))
+
+        response = client.post(
+            f"/api/v1/work-orders/{draft.id}/laser-nests/manual",
+            headers=headers_for(admin),
+            json={
+                "cnc_number": "05749",
+                "planned_runs": 4,
+                "material": "A36",
+                "thickness": "0.250",
+                "release": True,
+            },
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.text
+
+        db_session.expire_all()
+        db_session.refresh(draft)
+        assert draft.status == WorkOrderStatus.RELEASED
         added = [op for op in operations_of(db_session, draft) if op.status == OperationStatus.READY]
         assert len(added) == 1
         assert added[0].id in {op.id for op in dispatch_rows_for(db_session, draft)}
-        # The force-release is recorded as the caller's release (ruling 2): the resume verb
-        # reads this stamp as the release record, so an unstamped laser job would resume
-        # to DRAFT. It is carried by the WO-level UPDATE row, not by a status-change row.
         assert draft.released_by == admin.id
         assert draft.released_at is not None
         assert (

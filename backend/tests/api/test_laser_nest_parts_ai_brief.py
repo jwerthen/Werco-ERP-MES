@@ -236,7 +236,7 @@ class TestTextPdfAndCaps:
         imported = client.post(
             f"/api/v1/work-orders/{parent.id}/laser-nest-packages/import",
             headers=headers_for(admin),
-            data={"rows": json.dumps([row(parts=[])])},
+            data={"rows": json.dumps([row(parts=[])]), "release": "true"},
             files={"file": ("nests.zip", io.BytesIO(package), "application/zip")},
         )
         assert imported.status_code == 200, imported.text

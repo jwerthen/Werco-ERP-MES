@@ -769,8 +769,8 @@ function formatPageRange(pages: number[]): string {
  *
  * With no `workOrderId` the wizard runs in STANDALONE mode: preview/import hit
  * the /work-orders/laser-nest-packages/standalone endpoints and the import
- * creates a fresh released laser-cutting WO (no parent, no part) sized to the
- * total planned sheet runs.
+ * creates a fresh DRAFT laser-cutting WO (no parent, no part) sized to the
+ * total planned sheet runs, unless Release immediately is checked.
  */
 export default function LaserNestImportWizard({
   open,
@@ -802,6 +802,7 @@ export default function LaserNestImportWizard({
   const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
   const [dispatchDueDate, setDispatchDueDate] = useState('');
   const [dispatchWorkCenterId, setDispatchWorkCenterId] = useState('');
+  const [releaseImmediately, setReleaseImmediately] = useState(false);
 
   // Sheet-part tie controls: the material list for the pickers, a part_id ->
   // on-hand map for the option hint (null = the stock read didn't land, so no
@@ -872,6 +873,7 @@ export default function LaserNestImportWizard({
     setFileInputKey((k) => k + 1);
     setDispatchDueDate('');
     setDispatchWorkCenterId(workCenterId != null ? String(workCenterId) : '');
+    setReleaseImmediately(false);
     setPackageMaterialPartId('');
     setPackageQtyPerRun('1');
     setExtraMaterialOptions([]);
@@ -1403,12 +1405,14 @@ export default function LaserNestImportWizard({
           ? await api.importLaserNestPackage(workOrderId, {
               ...input,
               work_center_id: workCenterId ?? undefined,
+              release: releaseImmediately,
             })
           : await api.importLaserNestPackageStandalone({
               ...input,
               // Standalone dispatch strip: only send concrete picks.
               due_date: dispatchDueDate || undefined,
               work_center_id: dispatchWorkCenterId ? Number(dispatchWorkCenterId) : undefined,
+              release: releaseImmediately,
             });
       onImported(result?.child_work_order?.id);
     } catch (err: any) {
@@ -1833,8 +1837,10 @@ export default function LaserNestImportWizard({
               ? 'Upload a ZIP package of nest report PDFs (or CNC program files), or a nest-report PDF — single or multi-page. We read the CNC number, material, and size from each sheet so you can review before importing.'
               : 'Review and correct each nest, then import. AI-extracted values are editable — verify low-confidence rows before importing. Picking a sheet part fills in that nest’s thickness and sheet size from the stock item.'}
             {workOrderId == null &&
-              ' Importing creates a new released laser cutting work order sized to the total sheet runs — no parent work order or part required.'}
-            {' Every nest is ready to run the moment the import lands, and the WC picks let you spread them across lasers.'}
+              ' Importing creates a new draft laser cutting work order sized to the total sheet runs — no parent work order or part required. Release it when you want it on the floor.'}
+            {releaseImmediately
+              ? ' Release immediately puts the job on the floor with every nest ready to run. The WC picks let you spread them across lasers.'
+              : ' The job stays a draft until you release it. The WC picks let you spread nests across lasers when it is released.'}
           </p>
         </div>
 
@@ -2496,6 +2502,15 @@ export default function LaserNestImportWizard({
             )}
           </div>
           <div className="flex items-center gap-2">
+            <label className="mr-2 flex items-center gap-2 text-sm text-fd-body">
+              <input
+                type="checkbox"
+                checked={releaseImmediately}
+                disabled={loading}
+                onChange={event => setReleaseImmediately(event.target.checked)}
+              />
+              Release immediately
+            </label>
             <button type="button" onClick={onClose} disabled={loading} className="btn-secondary">
               Cancel
             </button>

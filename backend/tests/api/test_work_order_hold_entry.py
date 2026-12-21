@@ -22,7 +22,11 @@ from app.models.time_entry import TimeEntry, TimeEntryType
 from app.models.user import UserRole
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus, WorkOrderType
 from app.services.audit_service import AuditService
-from app.services.operation_action_gates import MSG_DRAFT_CANNOT_BE_HELD, MSG_RETURN_TO_DRAFT_AUDIT_UNAVAILABLE
+from app.services.operation_action_gates import (
+    MSG_DRAFT_CANNOT_BE_HELD,
+    MSG_RETURN_TO_DRAFT_AUDIT_UNAVAILABLE,
+    MSG_RETURN_TO_DRAFT_WORK_STARTED,
+)
 from tests.api.kiosk_test_helpers import make_user, make_wo_with_operation, make_work_center, queue_url, user_headers
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
@@ -160,12 +164,67 @@ def test_putting_released_work_back_to_draft_takes_its_unworked_cards_off_the_fl
     client, db_session, supervisor, status_
 ):
     wc = make_work_center(db_session)
-    operator = make_user(db_session, role=UserRole.OPERATOR)
     wo, nest1 = make_wo_with_operation(db_session, work_center=wc, wo_status=status_, sequential_operations=False)
     wo.work_order_type = WorkOrderType.LASER_CUTTING.value
     db_session.commit()
     nest2 = add_op(db_session, wo, wc, sequence=20, status=OperationStatus.READY)
-    # A READY nest somebody has already logged labor against is worked: never demoted.
+    wo = reread(db_session, wo.id)
+
+    resp = put_status(client, wo, supervisor, "draft")
+
+    assert resp.status_code == 200, resp.text
+    assert reread(db_session, wo.id).status == WorkOrderStatus.DRAFT
+    assert op_row(db_session, nest1.id).status == OperationStatus.PENDING, "laser nests are not exempt"
+    assert op_row(db_session, nest2.id).status == OperationStatus.PENDING
+    assert {o["id"]: o["status"] for o in resp.json()["operations"]} == {
+        nest1.id: "pending",
+        nest2.id: "pending",
+    }, "the response is what the database says"
+    assert queued_operation_ids(client, supervisor, wc.id) & {nest1.id, nest2.id} == set()
+    assert len(op_status_rows(db_session, nest1.id)) == 1 and len(op_status_rows(db_session, nest2.id)) == 1
+    [update] = update_rows(db_session, wo.id)
+    assert update.new_values["status"] == "draft"
+
+
+@pytest.mark.parametrize("header_field,value", [("quantity_complete", 1), ("quantity_scrapped", 1)])
+def test_returning_a_job_with_header_counts_to_draft_is_refused(client, db_session, supervisor, header_field, value):
+    wc = make_work_center(db_session)
+    wo, op = make_wo_with_operation(db_session, work_center=wc, wo_status=WorkOrderStatus.RELEASED)
+    setattr(wo, header_field, value)
+    db_session.commit()
+    wo = reread(db_session, wo.id)
+
+    resp = put_status(client, wo, supervisor, "draft")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == MSG_RETURN_TO_DRAFT_WORK_STARTED
+    assert reread(db_session, wo.id).status == WorkOrderStatus.RELEASED
+    assert op_row(db_session, op.id).status == OperationStatus.READY
+
+
+def test_returning_a_job_with_an_actual_start_to_draft_is_refused(client, db_session, supervisor):
+    wc = make_work_center(db_session)
+    wo, op = make_wo_with_operation(db_session, work_center=wc, wo_status=WorkOrderStatus.RELEASED)
+    wo.actual_start = datetime.utcnow()
+    db_session.commit()
+    wo = reread(db_session, wo.id)
+
+    resp = put_status(client, wo, supervisor, "draft")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == MSG_RETURN_TO_DRAFT_WORK_STARTED
+    assert reread(db_session, wo.id).status == WorkOrderStatus.RELEASED
+    assert op_row(db_session, op.id).status == OperationStatus.READY
+
+
+def test_returning_a_started_job_to_draft_is_refused(client, db_session, supervisor):
+    wc = make_work_center(db_session)
+    operator = make_user(db_session, role=UserRole.OPERATOR)
+    wo, nest1 = make_wo_with_operation(
+        db_session, work_center=wc, wo_status=WorkOrderStatus.RELEASED, sequential_operations=False
+    )
+    wo.work_order_type = WorkOrderType.LASER_CUTTING.value
+    db_session.commit()
     worked = add_op(db_session, wo, wc, sequence=30, status=OperationStatus.READY)
     db_session.add(
         TimeEntry(
@@ -181,24 +240,17 @@ def test_putting_released_work_back_to_draft_takes_its_unworked_cards_off_the_fl
     )
     db_session.commit()
     wo = reread(db_session, wo.id)
+    version = wo.version
 
     resp = put_status(client, wo, supervisor, "draft")
 
-    assert resp.status_code == 200, resp.text
-    assert reread(db_session, wo.id).status == WorkOrderStatus.DRAFT
-    assert op_row(db_session, nest1.id).status == OperationStatus.PENDING, "laser nests are not exempt"
-    assert op_row(db_session, nest2.id).status == OperationStatus.PENDING
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == MSG_RETURN_TO_DRAFT_WORK_STARTED
+    row = reread(db_session, wo.id)
+    assert row.status == WorkOrderStatus.RELEASED and row.version == version
+    assert op_row(db_session, nest1.id).status == OperationStatus.READY
     assert op_row(db_session, worked.id).status == OperationStatus.READY
-    assert {o["id"]: o["status"] for o in resp.json()["operations"]} == {
-        nest1.id: "pending",
-        nest2.id: "pending",
-        worked.id: "ready",
-    }, "the response is what the database says"
-    assert queued_operation_ids(client, supervisor, wc.id) & {nest1.id, nest2.id} == set()
-    assert len(op_status_rows(db_session, nest1.id)) == 1 and len(op_status_rows(db_session, nest2.id)) == 1
-    assert op_status_rows(db_session, worked.id) == []
-    [update] = update_rows(db_session, wo.id)
-    assert update.new_values["status"] == "draft"
+    assert update_rows(db_session, wo.id) == []
 
 
 def test_resending_draft_on_a_draft_is_not_a_move_and_demotes_nothing(client, db_session, supervisor):

@@ -140,7 +140,7 @@ def _import_three_nest_wo(client, admin, wc) -> dict:
     resp = client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=headers_for(admin),
-        data={"work_center_id": str(wc.id)},
+        data={"work_center_id": str(wc.id), "release": "true"},
         files={
             "file": ("nests.zip", io.BytesIO(_cnc_zip("N1_QTY2.nc", "N2_QTY3.nc", "N3_QTY4.nc")), "application/zip")
         },
@@ -429,7 +429,7 @@ def _import_pool_wo(client, admin, wc, qtys: list[int]) -> dict:
     resp = client.post(
         "/api/v1/work-orders/laser-nest-packages/standalone/import",
         headers=headers_for(admin),
-        data={"work_center_id": str(wc.id)},
+        data={"work_center_id": str(wc.id), "release": "true"},
         files={"file": ("nests.zip", io.BytesIO(_cnc_zip(*names)), "application/zip")},
     )
     assert resp.status_code == status.HTTP_200_OK, resp.text

@@ -194,7 +194,8 @@ describe('LaserNestImportWizard — standalone mode (no workOrderId)', () => {
     render(<LaserNestImportWizard open onClose={jest.fn()} onImported={jest.fn()} />);
 
     // Standalone copy: the planner is told the import creates a fresh WO.
-    expect(screen.getByText(/creates a new released laser cutting work order/i)).toBeInTheDocument();
+    expect(screen.getByText(/creates a new draft laser cutting work order/i)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /release immediately/i })).not.toBeChecked();
 
     await previewPackage(mockApi.previewLaserNestPackageStandalone as unknown as jest.Mock);
 
@@ -217,6 +218,7 @@ describe('LaserNestImportWizard — standalone mode (no workOrderId)', () => {
     await waitFor(() => expect(mockApi.importLaserNestPackageStandalone).toHaveBeenCalledTimes(1));
     const [payload] = mockApi.importLaserNestPackageStandalone.mock.calls[0];
     expect(payload.work_center_id).toBe(7);
+    expect(payload.release).toBe(false);
     expect(payload.rows).toHaveLength(2);
     expect(payload.rows?.map((r) => r.source_file)).toEqual(['sheet-1.pdf', 'sheet-2.pdf']);
     expect(mockApi.importLaserNestPackage).not.toHaveBeenCalled();

@@ -162,7 +162,7 @@ describe('WorkOrderDetail — standalone (part-less) laser nest WO', () => {
     expect(within(dialog).getByText(/import laser nest package/i)).toBeInTheDocument();
     // workOrderId was passed → the standalone "creates a new work order" copy
     // must NOT show; the import will land on THIS work order.
-    expect(within(dialog).queryByText(/creates a new released laser cutting work order/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/creates a new draft laser cutting work order/i)).not.toBeInTheDocument();
   });
 
   it('refreshes in place (no navigate) when the import lands on THIS work order', async () => {

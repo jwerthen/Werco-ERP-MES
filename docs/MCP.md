@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **829 tools** — 16 hand-written *convenience* tools plus
-**813 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **830 tools** — 16 hand-written *convenience* tools plus
+**814 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -1460,7 +1460,7 @@ new set-clock-out write (thirty-one): **783**; the CoC issue then joined the exc
 skip / unskip / resequence were added and excluded together (thirty-five), so it stays **781**;
 on 2026-11-30 the work order template refresh route made it **782 generated tools**; on 2026-12-02
 the bulk work-center move made it **783**; on 2026-12-05 Labor AI added four reads and four excluded
-writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the laser nest parts matcher (migration 143) made it **800**; the same day the laser nest parts backfill (PR 6c) added two routes and excluded both (fifty-four), so it stayed **800**. The same day the laser nest parts reads (PR 6b: `get_part_nests`, `list_unmatched_laser_nest_parts`) made it **802**. The PR 6b review fixes (`get_laser_nest_parts`, `update_laser_nest_part`) made it **804**. The same day the laser nest parts AI read (PR 6d) added two routes and excluded both (fifty-six), so it stayed **804**. The same day the BOM-revision verbs (PR 7b) added three excluded writes (fifty-nine), so it stays **804**. The same day BOM revision compare and the BOM export (PR 7c) added two reads: **806**. The same day the kiosk floor-suggestion door (PR 5a) joined the exclusions (sixty), so it stays **806**; the same day the work-order "changed — verify" read (PR 5b) made it **807**. The same day the kiosk suggestion's photo upload (PR 5c) joined the exclusions (sixty-one), so it stays **807**; the same day the kiosk's "my suggestions" read (PR 8) joined them (sixty-two), and so did the BOM revision copy (PR 9; sixty-three), so it stays **807**. On 2026-12-12 same-as part groups (PR 10a, migration 145) added two reads and two excluded writes (sixty-five): **809**; the same day the carry to same-as parts (PR 10b, migration 146) joined the exclusions (sixty-six), so it stays **809**; the same day the revision carry preview read (PR 11, no migration) made it **810**; on 2026-12-18 the batch-release preview (`preview_batch_release_route`, `POST /work-orders/batch-release/preview`) made it **811**; the same day the batch-release create (`create_batch_release_route`, `POST /work-orders/batch-release`) made it **812**; on 2026-12-19 the eligible-units read (`list_batch_release_eligible_units`, `GET /work-orders/batch-release/eligible-units`) made it **813**.
+writes (thirty-nine): **787**; on 2026-12-08 the Due Dates read made it **788**; the same day laser nest replacement (migration 138) added three reads and two excluded writes (forty-one): **791**; on 2026-12-10 the part revision history and customer-link candidate reads (migration 139) made it **793**; the same day the part where-used read (migration 141) made it **794**; the same day the part history read (PR 3c) made it **795**. The same day the part change log (migration 142) added three reads and seven excluded writes (forty-nine; the engineering-authorization grant had already made it forty-two): **798**. Then PR 4c's record-a-change-from-a-BOM-line write joined the exclusions (fifty), so it stayed **798**; the same day the change-log workbook import and export (PR 4d) added one read and two excluded routes (fifty-two): **799**. On 2026-12-11 the laser nest parts matcher (migration 143) made it **800**; the same day the laser nest parts backfill (PR 6c) added two routes and excluded both (fifty-four), so it stayed **800**. The same day the laser nest parts reads (PR 6b: `get_part_nests`, `list_unmatched_laser_nest_parts`) made it **802**. The PR 6b review fixes (`get_laser_nest_parts`, `update_laser_nest_part`) made it **804**. The same day the laser nest parts AI read (PR 6d) added two routes and excluded both (fifty-six), so it stayed **804**. The same day the BOM-revision verbs (PR 7b) added three excluded writes (fifty-nine), so it stays **804**. The same day BOM revision compare and the BOM export (PR 7c) added two reads: **806**. The same day the kiosk floor-suggestion door (PR 5a) joined the exclusions (sixty), so it stays **806**; the same day the work-order "changed — verify" read (PR 5b) made it **807**. The same day the kiosk suggestion's photo upload (PR 5c) joined the exclusions (sixty-one), so it stays **807**; the same day the kiosk's "my suggestions" read (PR 8) joined them (sixty-two), and so did the BOM revision copy (PR 9; sixty-three), so it stays **807**. On 2026-12-12 same-as part groups (PR 10a, migration 145) added two reads and two excluded writes (sixty-five): **809**; the same day the carry to same-as parts (PR 10b, migration 146) joined the exclusions (sixty-six), so it stays **809**; the same day the revision carry preview read (PR 11, no migration) made it **810**; on 2026-12-18 the batch-release preview (`preview_batch_release_route`, `POST /work-orders/batch-release/preview`) made it **811**; the same day the batch-release create (`create_batch_release_route`, `POST /work-orders/batch-release`) made it **812**; on 2026-12-19 the eligible-units read (`list_batch_release_eligible_units`, `GET /work-orders/batch-release/eligible-units`) made it **813**; on 2026-12-20 the customer-identity near-match read (`suggest_customer_identity_near_matches`, `GET /work-orders/customer-identity-near-matches`) made it **814**.
 
 ### 6.2 Naming and the collision policy (`app/mcp/naming.py`)
 
@@ -1578,7 +1578,7 @@ with a 422 that names it, never accepted-and-ignored.
 | `duplicate_work_order` | `POST /work-orders/{id}/duplicate` | `work_order_id`, `quantity_ordered` (both required — the route requires the quantity; a laser job ignores it and derives its own from the copied nests), `due_date` | Copies the *plan* onto a new DRAFT (`WORK_ORDER_TEMPLATES.md` / duplicate service); post-checks DRAFT |
 | `release_work_order` | `POST /work-orders/{id}/release` | `work_order_id` | Explicit only; the route refuses anything not DRAFT. The **only** tool that releases work |
 | `import_laser_nest_package` | `POST /work-orders/laser-nest-packages/standalone/import` or `POST /work-orders/{id}/laser-nest-packages/import` | `work_order_id` (omit for standalone), `file` `{filename, content_base64, content_type?}` **or** `source_path`, `rows` (list → sent as the JSON string the route expects, or a string), `work_center_id`, `due_date` (standalone only), `sheet_match_provenance`, `release` (default `false`) | See [Nest import demotion](#10-nest-import-demotion). Returns `{import, work_order, demoted_to_draft, operations_returned_to_pending, note}`. An API token re-importing onto a laser job whose nest operations have recorded good, scrap, a start or any labor, or whose header already carries good or scrap, gets the route's **403** re-import text (`Re-importing a nest package replaces nests that already have recorded work …`) as an `is_error` result, nothing written (this PR's extension; a person's re-import is unchanged) |
-| `add_laser_nest` | `POST /work-orders/{id}/laser-nests/manual` | `work_order_id`, `cnc_number`, `planned_runs` (required; 1–9,999, the route's own bound, so a larger count is refused by the tool's schema before any call); `nest_name`, `material`, `thickness`, `sheet_size`, `work_center_id`, `material_part_id`, `qty_per_run` (the route's `LaserNestManualCreate`, pinned by a catalog test); `release` (default `false`) | Keys one nest by hand onto an assembly parent (its laser child is found-or-created by the route) or a laser WO. The route **force-sets the laser WO RELEASED** with the new nest READY (recording the release as the caller's when it was a draft or unstamped; an **on-hold** job stays on hold and the `note` says so, naming `work_orders_resume_work_order`); the tool applies §10 to it — a **new** laser WO, or one that was **DRAFT before the call**, comes back DRAFT with PENDING operations; a job already on the floor (released / in progress / on hold before the call) is **never taken off it** (`demoted_to_draft: false` + a `note`). Refuses **409** a job whose nests came from a package import (§10 rule 1, the other direction). Returns `{nest, work_order, demoted_to_draft, ...}` |
+| `add_laser_nest` | `POST /work-orders/{id}/laser-nests/manual` | `work_order_id`, `cnc_number`, `planned_runs` (required; 1–9,999, the route's own bound, so a larger count is refused by the tool's schema before any call); `nest_name`, `material`, `thickness`, `sheet_size`, `work_center_id`, `material_part_id`, `qty_per_run` (the route's `LaserNestManualCreate`, pinned by a catalog test); `release` (default `false`) | Keys one nest by hand onto an assembly parent (its laser child is found-or-created by the route) or a laser WO. The route lands a **new** or previously **DRAFT** laser WO as DRAFT with the new nest PENDING unless `release=true` (recording the release as the caller's when it was a draft or unstamped; an **on-hold** job stays on hold and the `note` says so, naming `work_orders_resume_work_order`); the tool applies §10 to it — a **new** laser WO, or one that was **DRAFT before the call**, comes back DRAFT with PENDING operations; a job already on the floor (released / in progress / on hold before the call) is **never taken off it** (`demoted_to_draft: false` + a `note`). A complete, closed, or cancelled laser WO is refused **409**. Refuses **409** a job whose nests came from a package import (§10 rule 1, the other direction). Returns `{nest, work_order, demoted_to_draft, ...}` |
 | `get_shop_floor_dashboard` | `GET /shop-floor/dashboard` (+ `GET /shop-floor/dispatch-board`) | `include_dispatch_board` (default `false`) | With the flag: `{"dashboard": …, "dispatch_board": …}` |
 | `list_inventory` | `GET /inventory/` or `GET /inventory/summary` | `summary` (default `false`), `part_id`, `warehouse`, `location_code`, `has_quantity` (default `true`), `ownership` (`company` / `customer` / `supplier`), `owner_customer_id`, `owner_vendor_id`, `limit` (default 200, max 10000), `offset` | `summary=true` → per-part totals, with `owned_by_others_on_hand`; with it, only `limit` / `offset` are sent, so the part, location and ownership filters apply to the row list only. Each row names its owner (`ownership`, the owner id, `owner_name`) |
 | `list_purchase_orders` | `GET /purchasing/purchase-orders` | `status`, `vendor_id`, `deleted_only`, `limit` (default 200), `offset` | |
@@ -1659,12 +1659,14 @@ List writes, the two legacy ASL-table writes, bulk release, the five comment / w
 
 ## 10. Nest import demotion
 
-The application's nest-package import creates the laser work order **RELEASED, with its nest
-operations READY** — that is what the planners' import button means — and the manual-nest route
-force-sets the laser work order it lands on the same way. Both routes record that release
+The application's nest-package import and the manual-nest route land a **new or previously
+DRAFT** laser work order as **DRAFT, with nest operations PENDING**, unless `release=true`.
+With `release=true` both routes set the laser work order RELEASED and record that release
 (`released_by` = the caller, `released_at` = now) when the laser work order was new, a draft or
-unstamped — an existing stamp is kept — and both **keep an on-hold laser work order on hold**. `import_laser_nest_package` and
-`add_laser_nest` keep those routes and add four rules:
+unstamped — an existing stamp is kept. Both **keep an on-hold laser work order on hold**, and
+both leave a job already RELEASED / IN_PROGRESS on the floor. A complete, closed, or cancelled
+laser job is refused **409**. `import_laser_nest_package` and `add_laser_nest` keep those
+routes and add four rules:
 
 1. **Manual nests and a package import are never mixed on one job — in either direction, and the
    check reads the LASER work order.** A production parent carries no nests of its own: they live
@@ -1677,14 +1679,20 @@ unstamped — an existing stamp is kept — and both **keep an on-hold laser wor
    a fresh standalone laser work order instead"); `add_laser_nest` refuses **409** when the job's
    nests came from a package import (`cnc_file_name` set), because the next import would replace
    the hand-keyed nest silently. Both refusals run before anything is uploaded or written.
-2. **Demote to DRAFT after a successful import, unless `release=true` or the job is on hold —
-   header AND operations.** The route's response carries `child_work_order` (a full
-   `WorkOrderResponse`, `work_order_type='laser_cutting'`, operations READY) whose status is
-   **RELEASED — or ON_HOLD**, because the route keeps an on-hold laser work order on hold. A held
+2. **Default DRAFT, unless `release=true`, the job is on hold, or it was already on the floor —
+   header AND operations.** The route now lands a new or previously DRAFT laser job as DRAFT
+   with nest operations PENDING. The tool still passes `release` through and, if the route
+   left a new or previously DRAFT job RELEASED while `release` is false, demotes it. A job
+   that was released / in progress / on hold before the call is left as the route set it
+   (`demoted_to_draft: false` plus a `note` saying why), the same rule `add_laser_nest`
+   already applies: re-importing nests must not take a running job off the floor, and
+   return-to-draft is refused once work has started. The route's response carries
+   `child_work_order` (a full `WorkOrderResponse`, `work_order_type='laser_cutting'`).
+   An on-hold laser work order stays on hold. A held
    job is **left held** whatever `release` says (`demoted_to_draft: false`, and the `note` says the
    job is still ON HOLD and names `work_orders_resume_work_order`) — exactly as `add_laser_nest`
    leaves it (rule 3): demoting it would lift the hold with no Resume Work Order and no required
-   hold-cleared audit row. Otherwise the tool issues `PUT /work-orders/{child.id}`
+   hold-cleared audit row. Otherwise, for a new or previously DRAFT job the route left RELEASED, the tool issues `PUT /work-orders/{child.id}`
    `{"version": child.version, "status": "draft"}` — the ordinary, audited, version-gated update verb,
    which itself returns every **un-worked** READY operation to PENDING with one required audit row
    each (the route's own rule: a draft leaves no cards on the dispatch board or the kiosk) — and
@@ -1703,20 +1711,17 @@ unstamped — an existing stamp is kept — and both **keep an on-hold laser wor
    harmless: `update_work_order` cannot put a draft on hold, and the next release re-stamps.) With `release=true` the tool
    returns `{"import": …, "work_order": child, "demoted_to_draft": false}` and leaves the job on
    the floor's board.
-3. **`add_laser_nest` applies the same demote only to a job that was not on the floor.** The route
-   force-sets the laser work order RELEASED whether it minted it or not, so the tool records the
-   laser work order's status *before* the call: a **new** child, or one that was **DRAFT**, comes
-   back DRAFT with PENDING operations exactly as in rule 2; a job that was released / in progress /
-   on hold before the nest was added is left as the route set it (`demoted_to_draft: false` plus a
-   `note` saying why) — adding a nest to a running job must never take the job off the floor. The
-   route itself **keeps an on-hold job on hold** (and so does a package import, with or without
-   `release=true` — rule 2):
-   the `note` then says the job is still ON HOLD and that its nests are refused by clock-in and every
-   start verb until `work_orders_resume_work_order` runs. The route now also records the release it
-   performs (`released_by` / `released_at`) on a new or previously-DRAFT laser work order, keeping an
-   existing stamp. With the default `release=false` the tool then puts the job back to DRAFT, so
-   that DRAFT keeps the route's stamp; it is inert (Release re-stamps, a draft cannot be held, and
-   flow metrics leave DRAFT work orders out of WIP).
+3. **`add_laser_nest` applies the same DRAFT default only to a job that was not on the floor.** The
+   route leaves a new or previously DRAFT laser work order DRAFT unless `release=true`. The tool
+   records the laser work order's status *before* the call: a **new** child, or one that was
+   **DRAFT**, comes back DRAFT with PENDING operations exactly as in rule 2; a job that was
+   released / in progress / on hold before the nest was added is left as the route set it
+   (`demoted_to_draft: false` plus a `note` saying why) — adding a nest to a running job must never
+   take the job off the floor. The route itself **keeps an on-hold job on hold** (and so does a
+   package import, with or without `release=true` — rule 2): the `note` then says the job is still
+   ON HOLD and that its nests are refused by clock-in and every start verb until
+   `work_orders_resume_work_order` runs. `release=true` records the release (`released_by` /
+   `released_at`) on a new or previously-DRAFT laser work order, keeping an existing stamp.
 4. **A failed demote is loud.** If the header `PUT` fails (409 on a concurrent edit, 403, …) the
    result is `is_error` with the PUT's status and a message beginning **`IMPORT SUCCEEDED, BUT work
    order … is still RELEASED`** (`NEST ADDED, BUT …` from `add_laser_nest`), with the `import` /

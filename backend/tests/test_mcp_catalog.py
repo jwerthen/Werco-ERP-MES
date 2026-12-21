@@ -974,7 +974,7 @@ class TestConvenienceSchemasMirrorTheirRoutes:
     def test_add_laser_nest_mirrors_the_manual_nest_route_plus_release(self, unshadowed):
         generated = unshadowed[("POST", "/api/v1/work-orders/{work_order_id}/laser-nests/manual")]
         convenience = _convenience("add_laser_nest")
-        assert set(convenience.input_schema["properties"]) - {"release"} == set(generated.input_schema["properties"])
+        assert set(convenience.input_schema["properties"]) == set(generated.input_schema["properties"])
         assert set(convenience.input_schema["required"]) == set(generated.input_schema["required"])
 
     def test_add_laser_nest_planned_runs_bounds_mirror_the_route(self, unshadowed):

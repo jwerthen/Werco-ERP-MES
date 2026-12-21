@@ -160,9 +160,24 @@ import {
   BookmarkSquareIcon,
   InformationCircleIcon,
   ArrowsRightLeftIcon,
+  ArrowUturnLeftIcon,
 } from '@heroicons/react/24/outline';
 
 const CURRENT_WORK_ORDER_STATUSES = ['released', 'in_progress', 'on_hold'];
+
+/** Unstarted means no recorded work. The server refuses the PUT if this misses labor. */
+function workOrderLooksUnstarted(workOrder: WorkOrder): boolean {
+  if ((workOrder.quantity_complete || 0) > 0 || (workOrder.quantity_scrapped || 0) > 0) return false;
+  if (workOrder.actual_start) return false;
+  return !(workOrder.operations || []).some(
+    op =>
+      op.status === 'in_progress' ||
+      op.status === 'complete' ||
+      (op.quantity_complete || 0) > 0 ||
+      (op.quantity_scrapped || 0) > 0 ||
+      Boolean(op.actual_start)
+  );
+}
 
 /** Why Complete is disabled on a READY operation of a held work order (the server refuses it 409). */
 const WORK_ORDER_HOLD_COMPLETE_TITLE = 'Resume the work order first — completing would start this operation';
@@ -863,6 +878,8 @@ export default function WorkOrderDetail() {
   const [resuming, setResuming] = useState(false);
   const [holdConfirmOpen, setHoldConfirmOpen] = useState(false);
   const [holding, setHolding] = useState(false);
+  const [returnToDraftOpen, setReturnToDraftOpen] = useState(false);
+  const [returningToDraft, setReturningToDraft] = useState(false);
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [changePartOpen, setChangePartOpen] = useState(false);
@@ -1445,6 +1462,23 @@ export default function WorkOrderDetail() {
 
   // "Hold Work Order" — the existing version-gated PUT (status: on_hold), through
   // the page's one shared writer so the stale-version 409 is handled in one place.
+  const handleConfirmReturnToDraft = async () => {
+    if (!workOrder || returningToDraft) return;
+    setReturningToDraft(true);
+    try {
+      await saveWorkOrderPatch(
+        { status: 'draft' },
+        {
+          successMessage: `${workOrder.work_order_number} is back in draft. Release it when it is ready for the floor.`,
+          failureMessage: 'Failed to return the work order to draft',
+          onSuccess: () => setReturnToDraftOpen(false),
+        }
+      );
+    } finally {
+      setReturningToDraft(false);
+    }
+  };
+
   const handleConfirmHold = async () => {
     if (!workOrder || holding) return;
     setHolding(true);
@@ -3231,6 +3265,20 @@ export default function WorkOrderDetail() {
               Hold Work Order
             </Button>
           )}
+          {CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) &&
+            canStartWorkOrder &&
+            workOrderLooksUnstarted(workOrder) && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setReturnToDraftOpen(true)}
+              className="flex items-center"
+            >
+              <ArrowUturnLeftIcon className="h-5 w-5 mr-2" aria-hidden="true" />
+              Return to Draft
+            </Button>
+          )}
           {workOrder.status === 'in_progress' && (
             <Button
               onClick={handleComplete}
@@ -4876,6 +4924,20 @@ export default function WorkOrderDetail() {
         onConfirm={handleConfirmResume}
         onCancel={() => {
           if (!resuming) setResumeConfirmOpen(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={returnToDraftOpen}
+        title="Return to Draft"
+        message="This takes the job off the floor and parks unstarted operations as pending. Release stays the step that authorizes production. A job with recorded work cannot return to draft."
+        confirmLabel="Return to Draft"
+        cancelLabel="Cancel"
+        pending={returningToDraft}
+        variant="warning"
+        onConfirm={handleConfirmReturnToDraft}
+        onCancel={() => {
+          if (!returningToDraft) setReturnToDraftOpen(false);
         }}
       />
 
