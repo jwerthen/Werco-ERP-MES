@@ -7,7 +7,7 @@ machine; an explicit work-center id still wins.
 
 from datetime import datetime
 
-from sqlalchemy import DDL, Boolean, Column, DateTime, Float, ForeignKey, Integer, String, event
+from sqlalchemy import DDL, Boolean, Column, DateTime, Float, ForeignKey, Integer, String, event, true
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -22,7 +22,7 @@ class LaserThicknessRoute(Base, TenantMixin):
     max_thickness_in = Column(Float, nullable=False)
     work_center_id = Column(Integer, ForeignKey("work_centers.id"), nullable=False, index=True)
     notes = Column(String(255), nullable=True)
-    is_active = Column(Boolean, nullable=False, default=True)
+    is_active = Column(Boolean, nullable=False, default=True, server_default=true())
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

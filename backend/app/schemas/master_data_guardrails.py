@@ -47,7 +47,7 @@ class MaterialSkuBuildResponse(UTCModel):
 
 class BomBulkTagRequest(BaseModel):
     item_ids: List[int] = Field(..., min_length=1, max_length=200)
-    tags: str = Field(..., min_length=1, max_length=255)
+    tags: str = Field(..., min_length=1, max_length=263)
     mode: str = Field(default="add", description="add, replace, or remove")
 
     @field_validator("mode")

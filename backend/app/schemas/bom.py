@@ -58,7 +58,7 @@ class BOMItemBase(UTCModel):
     # ``services/bom_line_release``, not inferred from item type or sourcing.
     release_mode: Optional[str] = None
     release_group: Optional[str] = None
-    tags: Optional[str] = None
+    tags: Optional[str] = Field(default=None, max_length=263)
 
     class Config:
         use_enum_values = True
@@ -93,7 +93,7 @@ class BOMItemUpdate(BaseModel):
     # Explicit ``null`` / blank clears. Omitted leaves the stored mark alone.
     release_mode: Optional[str] = None
     release_group: Optional[str] = None
-    tags: Optional[str] = None
+    tags: Optional[str] = Field(default=None, max_length=263)
 
 
 class ComponentPartInfo(BaseModel):

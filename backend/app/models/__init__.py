@@ -76,7 +76,6 @@ from .job import Job, JobPriority, JobStatus
 from .job_costing import CostEntry, CostEntrySource, CostEntryType, JobCost, JobCostStatus
 from .kiosk_station import KioskStation
 from .labor_ai import LaborAiDecision, LaborAiSettings, LaborAiState, LaborTimeStandard
-from .laser_thickness_route import LaserThicknessRoute
 from .laser_nest import LaserNest, LaserNestPackage
 from .laser_nest_part import (
     LaserNestPart,
@@ -86,6 +85,7 @@ from .laser_nest_part import (
     NestPartStatus,
 )
 from .laser_nest_revision import LaserNestRevision, NestRevisionReason, NestRevisionSubject
+from .laser_thickness_route import LaserThicknessRoute
 from .maintenance import (
     MaintenanceAsset,
     MaintenanceFrequency,

@@ -11,6 +11,9 @@ from typing import Iterable, List, Optional
 
 MAX_TAGS = 8
 MAX_TAG_LENGTH = 32
+# Eight 32-character tags plus seven commas. Keep the column, schemas, and
+# migration 154 on this same limit so a valid list cannot fail at INSERT.
+MAX_TAGS_SERIALIZED = MAX_TAGS * MAX_TAG_LENGTH + (MAX_TAGS - 1)
 _TAG = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,31}$")
 
 
@@ -36,7 +39,10 @@ def normalize_tags(value: Optional[str]) -> Optional[str]:
     for tag in tags:
         if len(tag) > MAX_TAG_LENGTH or not _TAG.match(tag):
             raise ValueError("Tags must be 1–32 characters of letters, digits, hyphen or underscore")
-    return ",".join(tags)
+    serialized = ",".join(tags)
+    if len(serialized) > MAX_TAGS_SERIALIZED:
+        raise ValueError(f"BOM line tags may be at most {MAX_TAGS_SERIALIZED} characters")
+    return serialized
 
 
 def apply_tag_mode(current: Optional[str], incoming: Optional[str], mode: str) -> Optional[str]:

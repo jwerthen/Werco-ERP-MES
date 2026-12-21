@@ -274,7 +274,7 @@ class BOMItem(Base, TenantMixin):
     release_group = Column(String(RELEASE_GROUP_MAX_LENGTH), nullable=True)
     # Migration 154. Optional planner tags, comma-separated, written only through
     # ``services.bom_line_tags``. NULL is untagged.
-    tags = Column(String(255), nullable=True)
+    tags = Column(String(263), nullable=True)
 
     # Optional machine for this line. Batch release uses it when the component
     # has no released routing: the child operation takes this work center, then

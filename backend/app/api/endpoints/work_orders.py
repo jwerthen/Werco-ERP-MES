@@ -4187,10 +4187,12 @@ async def _run_laser_nest_import(
         for nest in nests:
             if nest.work_center_id and nest.work_center_id not in row_work_centers:
                 row_work_centers[nest.work_center_id] = _find_laser_work_center(db, company_id, nest.work_center_id)
-            elif not nest.work_center_id and getattr(nest, "thickness", None) and not work_center_id:
-                routed = _find_laser_work_center(db, company_id, None, thickness=nest.thickness)
-                nest.work_center_id = routed.id
-                row_work_centers[routed.id] = routed
+        from app.services.laser_thickness_routing import apply_thickness_row_overrides
+
+        nests, thickness_centers = apply_thickness_row_overrides(
+            db, company_id, nests, package_work_center_id=work_center_id
+        )
+        row_work_centers.update(thickness_centers)
 
         # Same pre-resolution for every DISTINCT per-row MATERIAL TIE, and for the
         # same reason: a bad or cross-tenant part id must fail cleanly (404) with

@@ -108,6 +108,14 @@ def test_sku_builder_suggests_without_writing(db_session: Session, client: TestC
     assert response.json()["part_number"] == "0.250-48X96-A36"
     assert db_session.query(Part).filter(Part.part_number == "0.250-48X96-A36").first() is None
 
+    decimal = client.post(
+        "/api/v1/materials/sku-builder",
+        json={"stock_form": "sheet", "alloy": "A36", "thickness": "0.250", "width": "48.5", "length": "96.0"},
+        headers=headers,
+    )
+    assert decimal.status_code == 200
+    assert decimal.json()["part_number"] == "0.250-48.5X96-A36"
+
 
 def test_deactivate_requires_where_used_acknowledgement(db_session: Session, client: TestClient):
     admin = _user(db_session)
@@ -177,6 +185,16 @@ def test_bom_bulk_tag_is_draft_only_and_tenant_scoped(db_session: Session, clien
     assert tagged.json()["updated_count"] == 1
     assert tagged.json()["items"][0]["tags"] == "KIT,PAINT"
 
+    eight = ",".join(letter * 32 for letter in "ABCDEFGH")
+    long_tags = client.post(
+        f"/api/v1/bom/{bom.id}/items/bulk-tag",
+        json={"item_ids": [item.id], "tags": eight, "mode": "replace"},
+        headers=headers,
+    )
+    assert long_tags.status_code == 200
+    assert long_tags.json()["items"][0]["tags"] == eight
+    assert len(eight) == 263
+
     bom.status = "released"
     db_session.commit()
     frozen = client.post(
@@ -185,6 +203,36 @@ def test_bom_bulk_tag_is_draft_only_and_tenant_scoped(db_session: Session, clien
         headers=headers,
     )
     assert frozen.status_code == 400
+
+
+def test_bom_bulk_add_refuses_a_ninth_tag(db_session: Session, client: TestClient):
+    admin = _user(db_session)
+    parent = _part(db_session, number="ASM-201", name="Weldment 2", part_type="assembly")
+    child = _part(db_session, number="HW-889", name="Nut", part_type="hardware")
+    bom = BOM(part_id=parent.id, revision="A", status="draft", company_id=COMPANY_A, is_active=True)
+    db_session.add(bom)
+    db_session.commit()
+    db_session.refresh(bom)
+    item = BOMItem(
+        bom_id=bom.id,
+        component_part_id=child.id,
+        item_number=10,
+        quantity=1,
+        item_type="buy",
+        company_id=COMPANY_A,
+        tags="AAAAAAA1,BBBBBBB2,CCCCCCC3,DDDDDDD4,EEEEEEE5,FFFFFFF6,GGGGGGG7,HHHHHHH8",
+    )
+    db_session.add(item)
+    db_session.commit()
+    db_session.refresh(item)
+    refused = client.post(
+        f"/api/v1/bom/{bom.id}/items/bulk-tag",
+        json={"item_ids": [item.id], "tags": "IIIIIII9", "mode": "add"},
+        headers=_headers(admin),
+    )
+    assert refused.status_code == 422
+    db_session.refresh(item)
+    assert item.tags.startswith("AAAAAAA1")
 
 
 def test_laser_thickness_routes_are_admin_only_and_non_overlapping(db_session: Session, client: TestClient):
@@ -225,3 +273,21 @@ def test_laser_thickness_routes_are_admin_only_and_non_overlapping(db_session: S
     listed = client.get("/api/v1/admin/settings/laser-thickness-routes", headers=_headers(admin))
     assert listed.status_code == 200
     assert len(listed.json()) == 1
+
+    mill = WorkCenter(
+        code="MILL-1",
+        name="Assembly Station 1",
+        work_center_type="assembly",
+        is_active=True,
+        company_id=COMPANY_A,
+    )
+    db_session.add(mill)
+    db_session.commit()
+    db_session.refresh(mill)
+    refused_mill = client.post(
+        "/api/v1/admin/settings/laser-thickness-routes",
+        json={"min_thickness_in": 0.3, "max_thickness_in": 0.5, "work_center_id": mill.id},
+        headers=_headers(admin),
+    )
+    assert refused_mill.status_code == 400
+    assert "laser" in refused_mill.json()["detail"].lower()

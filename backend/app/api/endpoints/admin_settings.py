@@ -733,6 +733,10 @@ def _assert_laser_work_center(db: Session, company_id: int, work_center_id: int)
     )
     if work_center is None:
         raise HTTPException(status_code=404, detail="Work center not found")
+    from app.services.laser_thickness_routing import is_laser_work_center
+
+    if not is_laser_work_center(work_center):
+        raise HTTPException(status_code=400, detail="Thickness routing requires a laser work center")
     return work_center
 
 

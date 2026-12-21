@@ -95,7 +95,7 @@ def upgrade() -> None:
         op.execute(LOCK_TIMEOUT_SQL)
 
     if not _has_column(BOM_ITEMS, TAGS):
-        op.add_column(BOM_ITEMS, sa.Column(TAGS, sa.String(length=255), nullable=True))
+        op.add_column(BOM_ITEMS, sa.Column(TAGS, sa.String(length=263), nullable=True))
 
     if not _has_table(ROUTES):
         op.create_table(

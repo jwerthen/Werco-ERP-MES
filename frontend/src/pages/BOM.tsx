@@ -268,6 +268,8 @@ export default function BOMPage() {
     setExplodedView([]);
     setViewMode('single');
     setSelectedBOM(null);
+    setSelectedLineIds([]);
+    setBulkTags('');
     if (!selectedId) return;
     api.getBOM(Number(selectedId)).then(bom => {
       if (requestId === selectionRequestRef.current) setSelectedBOM(bom);

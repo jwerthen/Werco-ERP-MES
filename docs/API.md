@@ -18194,7 +18194,7 @@ environment variable.
 | PUT | `/admin/settings/email-recipients/{event_key}` | Set one email type's recipients (`{"user_ids": [...]}`; `null` restores the default). **400** on an unknown email type, or on a user who is not an active user of this company with a deliverable address | Admin |
 | GET | `/admin/settings/work-center-rates` | Work centers with their hourly rates (`include_inactive` default false) | Admin |
 | GET | `/admin/settings/laser-thickness-routes` | Inclusive inch windows that pick a laser when nest import has no explicit work center | Admin |
-| POST | `/admin/settings/laser-thickness-routes` | Create a thickness window. **409** if it overlaps an active window; **404** if the work center is not this company's | Admin |
+| POST | `/admin/settings/laser-thickness-routes` | Create a thickness window. **409** if it overlaps an active window; **404** if the work center is not this company's; **400** if it is not a laser | Admin |
 | PUT | `/admin/settings/laser-thickness-routes/{route_id}` | Update a thickness window. Same overlap and work-center checks | Admin |
 | DELETE | `/admin/settings/laser-thickness-routes/{route_id}` | Switch a thickness window off. The row is kept | Admin |
 | PUT | `/admin/settings/work-center-rates/{work_center_id}` | Set a work center's hourly (labor costing) rate. **404** on another company's work center | Admin |

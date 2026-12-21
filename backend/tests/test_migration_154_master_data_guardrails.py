@@ -8,6 +8,8 @@ import sqlalchemy as sa
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from app.models import laser_thickness_route as route_models
+from app.models.bom import BOMItem
+from app.models.laser_thickness_route import LaserThicknessRoute
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "154_master_data_guardrails.py")
@@ -47,6 +49,12 @@ def test_security_sql_matches_the_model():
     assert module.security_sql("laser_thickness_routes") == route_models.security_sql("laser_thickness_routes")
 
 
+def test_model_and_migration_agree_on_defaults_and_tag_length():
+    assert BOMItem.__table__.c.tags.type.length == 263
+    server_default = LaserThicknessRoute.__table__.c.is_active.server_default
+    assert server_default is not None
+
+
 def test_upgrade_adds_column_and_table(tmp_path):
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'guardrails.db'}")
     with engine.begin() as connection:
@@ -61,5 +69,11 @@ def test_upgrade_adds_column_and_table(tmp_path):
         migration.op = Operations(MigrationContext.configure(connection))
         migration.upgrade()
         inspector = sa.inspect(connection)
-        assert "tags" in {col["name"] for col in inspector.get_columns("bom_items")}
+        bom_columns = {col["name"]: col for col in inspector.get_columns("bom_items")}
+        assert "tags" in bom_columns
+        assert bom_columns["tags"]["type"].length == 263
         assert inspector.has_table("laser_thickness_routes")
+        route_columns = {col["name"]: col for col in inspector.get_columns("laser_thickness_routes")}
+        default = route_columns["is_active"].get("default")
+        assert default is not None
+        assert "true" in str(default).lower() or str(default) in {"1", "true"}

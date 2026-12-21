@@ -36,6 +36,18 @@ def _token(value: Optional[str], *, keep_dot: bool = False) -> str:
     return _TOKEN.sub("", text.replace(".", ""))
 
 
+def _dimension_token(value: Optional[str]) -> str:
+    """Keep decimal points in width/length so 48.5 stays 48.5, not 485."""
+    raw = (value or "").strip().replace('"', "").replace(" ", "")
+    if not raw:
+        return ""
+    if re.fullmatch(r"\d+(\.\d+)?", raw):
+        if "." in raw:
+            raw = raw.rstrip("0").rstrip(".")
+        return raw
+    return _token(value, keep_dot=True)
+
+
 def _thickness_token(value: Optional[str]) -> str:
     raw = (value or "").strip()
     if not raw:
@@ -78,8 +90,8 @@ def build_material_sku(
     alloy_tok = _token(alloy)
     finish_tok = _token(finish)
     thick_tok = _thickness_token(thickness)
-    width_tok = _token(width)
-    length_tok = _token(length)
+    width_tok = _dimension_token(width)
+    length_tok = _dimension_token(length)
     size_tok = _token(size, keep_dot=True)
 
     if form in {FORM_SHEET, FORM_PLATE}:

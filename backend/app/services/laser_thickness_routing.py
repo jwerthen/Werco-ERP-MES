@@ -7,7 +7,8 @@ caller keeps the existing shop-wide auto-detect.
 
 from __future__ import annotations
 
-from typing import Optional
+from dataclasses import replace
+from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,26 @@ from app.services.sheet_thickness import parse_thickness_to_inches
 
 def thickness_inches(value: Optional[str]) -> Optional[float]:
     return parse_thickness_to_inches(value)
+
+
+def is_laser_work_center(work_center: WorkCenter) -> bool:
+    """Same candidate tokens as nest-import auto-detect.
+
+    Name/code/type may say laser; name/code may say ermaksan or fiber. A mill
+    or assembly station is not a laser, even when it is active in this company.
+    """
+    name = (work_center.name or "").lower()
+    code = (work_center.code or "").lower()
+    work_center_type = (work_center.work_center_type or "").lower()
+    return (
+        "laser" in name
+        or "laser" in work_center_type
+        or "laser" in code
+        or "ermaksan" in name
+        or "ermaksan" in code
+        or "fiber" in name
+        or "fiber" in code
+    )
 
 
 def find_route_for_thickness(db: Session, company_id: int, thickness: Optional[str]) -> Optional[LaserThicknessRoute]:
@@ -42,7 +63,7 @@ def work_center_for_thickness(db: Session, company_id: int, thickness: Optional[
     route = find_route_for_thickness(db, company_id, thickness)
     if route is None:
         return None
-    return (
+    work_center = (
         db.query(WorkCenter)
         .filter(
             WorkCenter.id == route.work_center_id,
@@ -51,7 +72,35 @@ def work_center_for_thickness(db: Session, company_id: int, thickness: Optional[
         )
         .first()
     )
+    if work_center is None or not is_laser_work_center(work_center):
+        return None
+    return work_center
 
 
 def ranges_overlap(min_a: float, max_a: float, min_b: float, max_b: float) -> bool:
     return min_a <= max_b and min_b <= max_a
+
+
+def apply_thickness_row_overrides(db: Session, company_id: int, nests: Iterable, *, package_work_center_id):
+    """Stamp a per-row laser only when a thickness rule matches.
+
+    ``ParsedLaserNest`` is frozen, so a match returns a replaced copy. No match
+    leaves ``work_center_id`` unset so the package-level fallback (and a
+    reimport's existing machine) still apply. An explicit package or row
+    machine skips thickness routing.
+    """
+    routed_nests = []
+    matched: dict[int, WorkCenter] = {}
+    for nest in nests:
+        thickness = getattr(nest, "thickness", None)
+        if nest.work_center_id or package_work_center_id or not thickness:
+            routed_nests.append(nest)
+            continue
+        routed = work_center_for_thickness(db, company_id, thickness)
+        if routed is None:
+            routed_nests.append(nest)
+            continue
+        nest = replace(nest, work_center_id=routed.id)
+        matched[routed.id] = routed
+        routed_nests.append(nest)
+    return routed_nests, matched
