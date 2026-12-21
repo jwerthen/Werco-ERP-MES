@@ -105,5 +105,13 @@ export function useProductionReportRequest(storageKey?: string) {
       return Promise.reject(new Error('The original operator must check this report.'));
     return submit(operatorId, original.operationId, original.body, body => post(original.operationId, body));
   };
-  return { submit, retry, unconfirmed };
+  /** Drop the local unconfirmed record. Never posts and never invents quantities. */
+  const clear = () => {
+    if (sending.current) return false;
+    attempt.current = null;
+    persist(null);
+    setUnconfirmed(null);
+    return true;
+  };
+  return { submit, retry, clear, unconfirmed };
 }
