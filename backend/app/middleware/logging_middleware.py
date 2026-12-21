@@ -9,7 +9,6 @@ Features:
 """
 
 import logging
-import re
 import time
 from typing import Any, Callable
 
@@ -27,12 +26,6 @@ from app.core.logging import (
 from app.core.observability import redact_invite_secret, set_sentry_tags
 
 logger = get_logger(__name__)
-
-# Public hire-invite routes carry the raw secret in the path. Query keys named
-# ``token`` are already redacted; the path was not, so a 4xx (including a 422
-# weak-password accept, while the invite is still valid) logged the secret.
-_INVITE_SECRET_PATH = re.compile(r"^(.*?/auth/invites/)[^/]+(/accept)?/?$", re.IGNORECASE)
-
 
 _ACCESS_LOGGERS = ("gunicorn.access", "uvicorn.access")
 _INVITE_ACCESS_FILTER_ATTR = "_werco_invite_access_filter"
@@ -82,10 +75,12 @@ def install_invite_access_log_redaction() -> None:
 def redact_logged_path(path: str) -> str:
     """Replace the invite token in a request path with ``[REDACTED]``.
 
-    The match is case-insensitive so a mixed-case miss still cannot write the
-    live secret into the request log.
+    Uses the same unanchored rule as access logs, Sentry, and the error
+    beacon, so a 404/405 extra suffix or a doubled ``/accept`` still cannot
+    write the live secret into request, CSRF, 413, or 500 logs. Matching is
+    case-insensitive so a mixed-case miss is covered too.
     """
-    return _INVITE_SECRET_PATH.sub(r"\1[REDACTED]\2", path)
+    return redact_invite_secret(path)
 
 
 class CorrelationIdMiddleware(BaseHTTPMiddleware):

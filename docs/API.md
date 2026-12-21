@@ -17645,7 +17645,9 @@ There is no delete endpoint.
 > invite for that person, so a leftover link cannot overwrite the password later. Request logs
 > and Sentry events redact the invite secret in the path (`/auth/invites/[REDACTED]`),
 > matched case-insensitively, including `request.url`, span descriptions, and
-> `contexts.trace.description`. The SPA accept path `/invite/<token>` is redacted
+> `contexts.trace.description`. The same rule covers a 404/405 extra suffix and a
+> doubled `/accept`, so a still-valid invite cannot land in request, CSRF, 413, or
+> 500 logs. The SPA accept path `/invite/<token>` is redacted
 > the same way, including mixed-case `/Invite/<token>`. Production gunicorn and
 > uvicorn access logs apply that same redaction to the request line and Referer.
 > A 500 on `POST /users/` or `POST /users/{id}/invite` drops the `invite_token`
@@ -20328,7 +20330,7 @@ standalone laser-nest routes carry their own **10/minute** caps — see Laser Ne
 `navigator.sendBeacon` cannot set headers. Its cap is deliberately generous — a whole shop shares
 one NAT IP and a single tab flushes at most every 5 s — since a tight cap silently drops error
 reports during exactly the mass-failure incident you want them for. The endpoint **writes nothing
-to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. Hire-invite secrets in the posted `url`, `message`, `stack`, and `componentStack` are redacted with the same `redact_invite_secret` rule as request logs and Sentry (`/invite/[REDACTED]` and `/auth/invites/[REDACTED]`, matched case-insensitively so `/Invite/<token>` is covered) before any log line is written. The SPA beacon applies that same redaction before it posts. It
+to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. Hire-invite secrets in the posted `url`, `message`, `stack`, and `componentStack` are redacted with the same `redact_invite_secret` rule as request logs and Sentry (`/invite/[REDACTED]` and `/auth/invites/[REDACTED]`, matched case-insensitively so `/Invite/<token>` is covered, including an extra suffix after the token) before any log line is written. The SPA beacon applies that same redaction before it posts. It
 used to resolve the client-supplied `userId` to a user row and write an audit row, which let anyone
 forge tamper-evident audit-chain entries attributed to a named employee in a named company. The
 body is additionally capped at **50 entries** with per-field length limits (**422** over either).

@@ -279,6 +279,30 @@ def test_csrf_block_on_invite_accept_does_not_log_the_token(client: TestClient, 
     assert "/auth/invites/[REDACTED]" in caplog.text
 
 
+@pytest.mark.api
+def test_csrf_block_on_invite_extra_suffix_does_not_log_the_token(client: TestClient, admin_headers, caplog):
+    import logging
+
+    created = _create(client, admin_headers, employee_id="INV-CSX", email="csrf.suffix@werco.com")
+    token = created.json()["invite_url"].rstrip("/").split("/")[-1]
+    with caplog.at_level(logging.WARNING):
+        extra = client.post(
+            f"/api/v1/auth/invites/{token}/extra",
+            json={"password": STRONG},
+            headers={"Origin": "https://app.example", "Referer": f"https://app.example/invite/{token}"},
+        )
+        doubled = client.post(
+            f"/api/v1/auth/invites/{token}/accept/accept",
+            json={"password": STRONG},
+            headers={"Origin": "https://app.example", "Referer": f"https://app.example/invite/{token}"},
+        )
+    assert extra.status_code == status.HTTP_403_FORBIDDEN
+    assert doubled.status_code == status.HTTP_403_FORBIDDEN
+    assert token not in caplog.text
+    assert "/auth/invites/[REDACTED]/extra" in caplog.text
+    assert "/auth/invites/[REDACTED]/accept/accept" in caplog.text
+
+
 def test_invite_lookup_and_accept_refuse_unusable_tokens(db_session: Session):
     from types import SimpleNamespace
 

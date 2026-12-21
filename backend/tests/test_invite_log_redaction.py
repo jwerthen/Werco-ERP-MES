@@ -34,12 +34,35 @@ def test_redact_logged_path_hides_a_mixed_case_invite_secret():
     assert secret not in redact_logged_path(accept)
 
 
+def test_redact_logged_path_hides_an_extra_suffix_and_a_doubled_accept():
+    secret = "super-secret-token_value"
+    extra = f"/api/v1/auth/invites/{secret}/extra"
+    doubled = f"/api/v1/auth/invites/{secret}/accept/accept"
+    mixed = f"/api/v1/Auth/Invites/{secret}/ACCEPT/accept"
+    assert redact_logged_path(extra) == "/api/v1/auth/invites/[REDACTED]/extra"
+    assert redact_logged_path(doubled) == "/api/v1/auth/invites/[REDACTED]/accept/accept"
+    assert redact_logged_path(mixed) == "/api/v1/Auth/Invites/[REDACTED]/ACCEPT/accept"
+    assert secret not in redact_logged_path(extra)
+    assert secret not in redact_logged_path(doubled)
+    assert secret not in redact_logged_path(mixed)
+
+
 def test_redact_invite_secret_hides_mixed_case_spa_and_api_paths():
     secret = "live-hire-invite-secret-token"
     spa = f"https://wercomfg.app/Invite/{secret}"
     api = f"https://api.example/api/v1/Auth/Invites/{secret}/accept"
     assert redact_invite_secret(spa) == "https://wercomfg.app/Invite/[REDACTED]"
     assert redact_invite_secret(api) == "https://api.example/api/v1/Auth/Invites/[REDACTED]/accept"
+    assert secret not in redact_invite_secret(spa)
+    assert secret not in redact_invite_secret(api)
+
+
+def test_redact_invite_secret_hides_an_extra_suffix_and_a_doubled_accept():
+    secret = "live-hire-invite-secret-token"
+    spa = f"https://wercomfg.app/Invite/{secret}/extra"
+    api = f"https://api.example/api/v1/auth/invites/{secret}/accept/accept"
+    assert redact_invite_secret(spa) == "https://wercomfg.app/Invite/[REDACTED]/extra"
+    assert redact_invite_secret(api) == "https://api.example/api/v1/auth/invites/[REDACTED]/accept/accept"
     assert secret not in redact_invite_secret(spa)
     assert secret not in redact_invite_secret(api)
 
@@ -68,6 +91,39 @@ def test_debug_request_logs_redact_the_invite_token(client: TestClient, admin_he
     assert secret not in middleware_logs
     assert "Request started: GET /api/v1/auth/invites/[REDACTED]" in middleware_logs
     assert "Request completed: GET /api/v1/auth/invites/[REDACTED]" in middleware_logs
+
+
+def test_request_logs_redact_an_extra_suffix_and_a_doubled_accept(client: TestClient, admin_headers, caplog):
+    created = client.post(
+        "/api/v1/users/",
+        headers=admin_headers,
+        json={
+            "employee_id": "INV-SFX",
+            "first_name": "Suffix",
+            "last_name": "Hire",
+            "email": "suffix.hire@werco.com",
+            "role": "quality",
+            "invite": True,
+        },
+    )
+    assert created.status_code == 200, created.text
+    secret = created.json()["invite_url"].rstrip("/").split("/")[-1]
+    with caplog.at_level(logging.DEBUG, logger="app.middleware.logging_middleware"):
+        extra = client.get(f"/api/v1/auth/invites/{secret}/extra")
+        doubled = client.post(
+            f"/api/v1/auth/invites/{secret}/accept/accept",
+            json={"password": "CedarRiver-2026"},
+        )
+    assert extra.status_code in (404, 405)
+    assert doubled.status_code in (404, 405)
+    middleware_logs = "\n".join(
+        record.getMessage() for record in caplog.records if record.name == "app.middleware.logging_middleware"
+    )
+    assert secret not in middleware_logs
+    assert "/api/v1/auth/invites/[REDACTED]/extra" in middleware_logs
+    assert "/api/v1/auth/invites/[REDACTED]/accept/accept" in middleware_logs
+    preview = client.get(f"/api/v1/auth/invites/{secret}")
+    assert preview.status_code == 200, preview.text
 
 
 def _access_record(msg, args):

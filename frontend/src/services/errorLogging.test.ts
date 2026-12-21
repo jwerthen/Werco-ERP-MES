@@ -249,6 +249,28 @@ describe('errorLogging crash beacon', () => {
     }
   });
 
+  it('redacts a hire-invite secret when the crash URL has an extra suffix', async () => {
+    const secret = 'live-hire-invite-secret-token';
+    const previousPath = `${window.location.pathname}${window.location.search}`;
+    window.history.pushState({}, '', `/invite/${secret}/extra`);
+
+    try {
+      logError({
+        error: new Error(`failed on https://wercomfg.app/invite/${secret}/extra`),
+        boundaryName: 'window.onerror',
+        boundaryLevel: 'global',
+      });
+
+      const text = await readBlobText(sendBeacon.mock.calls[0][1] as Blob);
+      expect(text).not.toContain(secret);
+      const [entry] = JSON.parse(text).errors;
+      expect(entry.url).toContain('/invite/[REDACTED]/extra');
+      expect(entry.message).toContain('/invite/[REDACTED]/extra');
+    } finally {
+      window.history.pushState({}, '', previousPath || '/');
+    }
+  });
+
   it('never sends the half-typed form contents a form boundary preserved', async () => {
     logError({
       error: new Error('form crash'),
