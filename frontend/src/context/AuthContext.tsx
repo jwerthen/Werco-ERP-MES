@@ -30,6 +30,17 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+async function loadCustomRolePermissions(): Promise<void> {
+  try {
+    const permData = await api.getRolePermissions();
+    if (permData?.role_permissions) {
+      setCustomPermissions(permData.role_permissions);
+    }
+  } catch {
+    console.warn('Failed to load custom permissions, using defaults');
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -238,16 +249,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     persistUser(response.user);
     sessionStorage.setItem('auth_sign_in_method', 'password');
 
-
-    // Load custom role permissions from backend (non-blocking)
-    try {
-      const permData = await api.getRolePermissions();
-      if (permData?.role_permissions) {
-        setCustomPermissions(permData.role_permissions);
-      }
-    } catch {
-      // Permissions loading failed - use defaults
-      console.warn('Failed to load custom permissions, using defaults');
+    // A temp password is gated off every route except /users/me and change-password,
+    // so the role-permissions read would 403 and never be retried. Load them after
+    // the password is changed instead.
+    if (!response.user?.must_change_password) {
+      await loadCustomRolePermissions();
     }
   };
 
@@ -263,15 +269,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     persistUser(response.user);
     sessionStorage.setItem('auth_sign_in_method', 'employee');
-
-    try {
-      const permData = await api.getRolePermissions();
-      if (permData?.role_permissions) {
-        setCustomPermissions(permData.role_permissions);
-      }
-    } catch {
-      console.warn('Failed to load custom permissions, using defaults');
-    }
+    await loadCustomRolePermissions();
   };
 
   const logout = () => {
@@ -287,6 +285,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshUser = useCallback(async () => {
     const currentUser = await api.getCurrentUser();
     persistUser(currentUser);
+    if (!currentUser.must_change_password) {
+      await loadCustomRolePermissions();
+    }
     return currentUser;
   }, [persistUser]);
 

@@ -89,6 +89,18 @@ it('creates an operator from a name and an employee ID alone', async () => {
   expect(body).not.toHaveProperty('password');
 });
 
+it('pads a short numeric badge ID to four digits', async () => {
+  const dialog = await openAddUser();
+  fireEvent.click(within(dialog).getByLabelText(/Badge-only operator/));
+  fireEvent.change(within(dialog).getByLabelText(/^First Name/), { target: { value: 'Ana' } });
+  fireEvent.change(within(dialog).getByLabelText(/^Last Name/), { target: { value: 'Ruiz' } });
+  fireEvent.change(within(dialog).getByLabelText(/^Employee ID/), { target: { value: '7' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+  await waitFor(() => expect(mockedApi.createUser).toHaveBeenCalledTimes(1));
+  expect(mockedApi.createUser.mock.calls[0][0]).toMatchObject({ employee_id: '0007', role: 'operator' });
+});
+
 it('requires an email when inviting a person to set their own password', async () => {
   const dialog = await openAddUser();
   expect(within(dialog).getByLabelText(/^Email/)).toBeRequired();

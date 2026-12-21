@@ -223,7 +223,7 @@ class UserResponse(UserBase):
     engineering_authorized: bool = False
     engineering_authorized_at: Optional[datetime] = None
     engineering_authorized_by: Optional[int] = None
-    # Forced password change (migration 151). True after an Admin-supplied or reset
+    # Forced password change (migration 152). True after an Admin-supplied or reset
     # password, or while a hire invite is still open. The SPA sends the person to
     # set a new password before any other screen.
     must_change_password: bool = False

@@ -17635,12 +17635,17 @@ There is no delete endpoint.
 > (`POST /users/`) can mint a hire invite (`invite: true`): a real email is required, the account
 > gets a generated password nobody is told, `must_change_password` is true, and the response
 > carries `invite_url` (absolute when `FRONTEND_BASE_URL` is set, otherwise `/invite/<token>`).
-> Only the SHA-256 of the token is stored (`user_invites`, migration `151`). The hire opens
+> Only the SHA-256 of the token is stored (`user_invites`, migration `152`). The hire opens
 > `GET /auth/invites/{token}` and sets their own password at `POST /auth/invites/{token}/accept`.
+> Accept consumes the invite with a conditional update so two concurrent accepts cannot both
+> set the password. A password change, admin reset, or successful accept expires every still-open
+> invite for that person, so a leftover link cannot overwrite the password later. Request logs
+> redact the invite secret in the path (`/auth/invites/[REDACTED]`).
 > A password supplied on create, CSV import, `POST /auth/register`, or admin reset sets
 > `must_change_password`. A password session with that flag may only call `GET /users/me`,
 > `POST /users/change-password`, logout and refresh until the person chooses a new password.
-> Badge-only operators (blank password) stay `must_change_password` false.
+> Badge / PIN sessions skip that gate. Badge-only operators (blank password) stay
+> `must_change_password` false.
 >
 > **Production employees without an email (2026-12-02).** `POST /users/` (the Users page's Add
 > Person badge-only preset) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
@@ -17678,13 +17683,13 @@ There is no delete endpoint.
 | POST | `/users/` | Create user. `email` optional; `password` optional for the Operator role only (see "Production employees without an email" below). `invite: true` requires a real email, mints a one-time invite link, and returns `invite_url`. A supplied password sets `must_change_password` | Admin |
 | POST | `/users/{id}/invite` | Reissue a hire invite. Previous unused invites expire. Returns `invite_url` once | Admin |
 | GET | `/auth/invites/{token}` | Public preview of an open invite (`first_name`, `last_name`, `email`, `expires_at`). Invalid, expired and used tokens share **404** | Public |
-| POST | `/auth/invites/{token}/accept` | Public: the hire sets their own password. Body `{"password"}`. Clears `must_change_password` | Public |
+| POST | `/auth/invites/{token}/accept` | Public: the hire sets their own password. Body `{"password"}`. Consumes the invite atomically and clears `must_change_password`. A second accept of the same link is **404** | Public |
 | POST | `/auth/register` | Alternate tenant-user creation path with the same role policy. `email` optional; `password` always required | Admin |
 | POST | `/users/import-csv` | Import CSV/XLSX users; existing dry-run and per-row error contracts apply. A `department` not on the pick list is that row's error | Admin |
 | GET | `/users/departments` | The fixed Department pick list and every user whose stored Department is not on it: `{"departments": ["Purchasing", "Inventory", "Sales", "Quality", "Maintenance", "Shipping", "Production", "Other"], "unlisted": [{"id", "name", "employee_id", "is_active", "department"}]}`. Writes nothing | Admin |
 | PUT | `/users/{id}` | Update user. `is_active: false` also revokes every live API token the user holds (reason `user deactivated`, audited) — see [API tokens](#api-tokens-bots-and-mcp-clients) — and the user's export and engineering authorizations (one `EXPORT_AUTHORIZATION_REVOKE` / `ENGINEERING_AUTHORIZATION_REVOKE` row each, when held). A role change into Admin, Manager or Quality from any other role clears the user's floor PIN and, if they had one, requires a new one from an Admin (see the floor PIN note below) | Admin |
 | POST | `/users/{id}/approve` | Approve a pending tenant account with a tenant role. Approving into Admin, Manager or Quality clears any floor PIN the account carried and, if it had one, requires a new one from an Admin | Admin |
-| POST | `/users/{id}/reset-password` | Reset another account's password and set `must_change_password` | Admin |
+| POST | `/users/{id}/reset-password` | Reset another account's password, set `must_change_password`, and expire any open hire invite for that person | Admin |
 | POST | `/users/{id}/activate` | Reactivate an account, without restoring revoked API tokens | Admin |
 | DELETE | `/users/{id}` | Deactivate user (sets `is_active=false`; cannot deactivate yourself). Revokes every live API token the user holds in the same transaction (reason `user deactivated`, one `API_TOKEN_REVOKED` audit trail each); the response carries `api_tokens_revoked`. Also revokes the user's export authorization (one `EXPORT_AUTHORIZATION_REVOKE` row, reason `user deactivated`; `export_authorization_revoked` in the response) and engineering authorization (one `ENGINEERING_AUTHORIZATION_REVOKE` row; `engineering_authorization_revoked` in the response). Reactivation (`POST /users/{id}/activate`) restores the account, never a token or an authorization | Admin |
 | POST | `/users/{id}/unlock` | Clear failed-login lockout (not a floor-PIN lock — see `POST /users/{user_id}/floor-pin/unlock`) | Admin |
@@ -17919,7 +17924,8 @@ There is no delete endpoint.
 > `password_changed_at` (also stamped by the admin `POST /users/{id}/reset-password`) and the
 > `PASSWORD_CHANGE` audit row (`extra_data.source = "self_service"`, no password or hash) commit
 > as one transaction: an audit write that fails rolls the change back (**503**
-> `Unable to save audit record`). The change does **not** end other signed-in sessions:
+> `Unable to save audit record`). The same transaction expires any open hire invite for that
+> person. The change does **not** end other signed-in sessions:
 > `POST /auth/refresh` does not read `password_changed_at`, so another session keeps refreshing
 > until it signs out or sits unused for the 7-day idle window.
 

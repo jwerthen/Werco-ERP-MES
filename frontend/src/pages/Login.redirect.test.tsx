@@ -52,14 +52,54 @@ describe('Login default landing redirect', () => {
     sessionStorage.clear();
   });
 
-  it.each(['admin', 'manager', 'supervisor'])('sends %s users to the Action Inbox', async (role) => {
+  it.each(['admin', 'manager', 'supervisor'])('sends %s users to the Action Inbox', async role => {
     await signInAs(role);
     expect(mockNavigate).toHaveBeenCalledWith('/action-inbox', { replace: true });
   });
 
-  it('keeps non-managerial roles on the classic dashboard', async () => {
-    await signInAs('quality');
+  it.each([
+    ['quality', '/quality'],
+    ['shipping', '/shipping'],
+  ])('sends %s users to their role home', async (role, path) => {
+    await signInAs(role);
+    expect(mockNavigate).toHaveBeenCalledWith(path, { replace: true });
+  });
+
+  it('keeps other roles on the classic dashboard', async () => {
+    await signInAs('viewer');
     expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true });
+  });
+
+  it('sends a password session with a temporary password to change-password', async () => {
+    mockLogin.mockImplementation(async () => {
+      sessionStorage.setItem('user', JSON.stringify({ id: 1, role: 'quality', must_change_password: true }));
+      sessionStorage.setItem('auth_sign_in_method', 'password');
+    });
+    render(
+      <MemoryRouter>
+        <Login />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByPlaceholderText(/you@werco\.com/), { target: { value: 'user@werco.com' } });
+    fireEvent.change(screen.getByPlaceholderText('Enter your password'), { target: { value: 'Password123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/change-password', { replace: true }));
+  });
+
+  it('does not send a badge session to change-password', async () => {
+    mockLoginWithEmployeeId.mockImplementation(async () => {
+      sessionStorage.setItem('user', JSON.stringify({ id: 1, role: 'operator', must_change_password: true }));
+      sessionStorage.setItem('auth_sign_in_method', 'employee');
+    });
+    render(
+      <MemoryRouter>
+        <Login />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Badge Only' }));
+    fireEvent.change(screen.getByLabelText('Employee / Badge ID'), { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/shop-floor/operations?kiosk=1', { replace: true }));
   });
 
   it('falls back to the dashboard when no user is stored', async () => {

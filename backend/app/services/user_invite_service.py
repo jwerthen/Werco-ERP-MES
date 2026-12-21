@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -105,14 +106,59 @@ def lookup_open_invite(db: Session, token: str, *, now: Optional[datetime] = Non
     return invite
 
 
+def expire_open_invites(
+    db: Session,
+    *,
+    company_id: Optional[int],
+    user_id: int,
+    now: Optional[datetime] = None,
+) -> None:
+    """Expire every unused invite for this person.
+
+    A password change, admin reset, or invite accept must not leave a leftover
+    link that can still set the password. ``expires_at = now`` is the same
+    close ``issue_invite`` uses when it replaces an open invite.
+    """
+    if company_id is None:
+        return
+    now = now or datetime.utcnow()
+    db.execute(
+        update(UserInvite)
+        .where(
+            UserInvite.company_id == company_id,
+            UserInvite.user_id == user_id,
+            UserInvite.accepted_at.is_(None),
+            UserInvite.expires_at > now,
+        )
+        .values(expires_at=now)
+        .execution_options(synchronize_session=False)
+    )
+
+
 def accept_invite(db: Session, invite: UserInvite, password: str, *, now: Optional[datetime] = None) -> User:
     now = now or datetime.utcnow()
     user = getattr(invite, "_user", None) or db.query(User).filter(User.id == invite.user_id).first()
     if user is None:
         raise HTTPException(status_code=404, detail=INVITE_INVALID_DETAIL)
+    # Consume first, and only if this row is still open. Two concurrent accepts
+    # can both pass lookup_open_invite; only one UPDATE matches.
+    consumed = db.execute(
+        update(UserInvite)
+        .where(
+            UserInvite.id == invite.id,
+            UserInvite.company_id == invite.company_id,
+            UserInvite.accepted_at.is_(None),
+            UserInvite.expires_at > now,
+        )
+        .values(accepted_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if consumed.rowcount != 1:
+        raise HTTPException(status_code=404, detail=INVITE_INVALID_DETAIL)
+    invite.accepted_at = now
     user.hashed_password = get_password_hash(password)
     user.password_changed_at = now
     user.must_change_password = False
-    invite.accepted_at = now
+    expire_open_invites(db, company_id=user.company_id, user_id=user.id, now=now)
     db.flush()
     return user

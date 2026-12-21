@@ -3460,7 +3460,9 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 >
 > **Temporary passwords.** An Admin-supplied create password, CSV default/row password,
 > `POST /auth/register` password, or admin reset sets `must_change_password`. Invite accept and
-> self-service change clear it. Badge-only generated passwords do not set it.
+> self-service change clear it. Badge-only generated passwords do not set it. Badge / PIN
+> sessions skip the forced-change gate. A password change, admin reset, or invite accept
+> expires every still-open invite for that person.
 >
 > **Password-strength policy.** A password set on any of these paths — `POST /users/` (create),
 > `POST /users/{id}/reset-password`, invite accept, and self-service `POST /users/change-password` — must satisfy

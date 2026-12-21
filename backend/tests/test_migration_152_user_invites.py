@@ -1,4 +1,4 @@
-"""Migration 151: user_invites and users.must_change_password."""
+"""Migration 152: user_invites and users.must_change_password."""
 
 import importlib.util
 import os
@@ -10,13 +10,13 @@ from alembic.script import ScriptDirectory
 from app.models import user_invite as invite_models
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "151_user_invites.py")
-REVISION = "151_user_invites"
+MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "152_user_invites.py")
+REVISION = "152_user_invites"
 DOWN_REVISION = "150_work_order_batches"
 
 
 def _module():
-    spec = importlib.util.spec_from_file_location("_migtest_151", MIGRATION_FILE)
+    spec = importlib.util.spec_from_file_location("_migtest_152", MIGRATION_FILE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

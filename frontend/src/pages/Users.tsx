@@ -136,6 +136,12 @@ const passwordRequirements = [
 
 const approvableRoles: UserRole[] = ['operator', 'supervisor', 'quality', 'shipping', 'manager', 'admin', 'viewer'];
 
+/** Short numeric badge IDs pad to four digits, matching badge sign-in and the old Employees form. */
+function badgeCreateEmployeeId(value: string): string {
+  const trimmed = value.trim();
+  return /^\d{1,4}$/.test(trimmed) ? trimmed.padStart(4, '0') : trimmed;
+}
+
 const EMPTY_FORM = {
   email: '',
   employee_id: '',
@@ -493,7 +499,8 @@ export default function Users() {
         const { email, password, ...createData } = formData;
         const created = await api.createUser({
           ...createData,
-          employee_id: createData.employee_id.trim(),
+          employee_id:
+            hireMode === 'badge' ? badgeCreateEmployeeId(createData.employee_id) : createData.employee_id.trim(),
           role: hireMode === 'badge' ? 'operator' : createData.role,
           ...(hireMode === 'badge' ? {} : email.trim() ? { email: email.trim() } : {}),
           ...(hireMode === 'password' && password ? { password } : {}),

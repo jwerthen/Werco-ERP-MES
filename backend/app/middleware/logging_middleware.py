@@ -8,6 +8,7 @@ Features:
 - Error logging with stack traces
 """
 
+import re
 import time
 from typing import Callable
 
@@ -25,6 +26,16 @@ from app.core.logging import (
 from app.core.observability import set_sentry_tags
 
 logger = get_logger(__name__)
+
+# Public hire-invite routes carry the raw secret in the path. Query keys named
+# ``token`` are already redacted; the path was not, so a 4xx (including a 422
+# weak-password accept, while the invite is still valid) logged the secret.
+_INVITE_SECRET_PATH = re.compile(r"^(.*?/auth/invites/)[^/]+(/accept)?/?$")
+
+
+def redact_logged_path(path: str) -> str:
+    """Replace the invite token in a request path with ``[REDACTED]``."""
+    return _INVITE_SECRET_PATH.sub(r"\1[REDACTED]\2", path)
 
 
 class CorrelationIdMiddleware(BaseHTTPMiddleware):
@@ -89,6 +100,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip logging for certain paths
+        logged_path = redact_logged_path(request.url.path)
         if request.url.path in self.SKIP_PATHS or request.method in ("OPTIONS", "HEAD"):
             return await call_next(request)
 
@@ -108,7 +120,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
         request_context = {
             "method": request.method,
-            "path": request.url.path,
+            "path": logged_path,
             "query": query_str,
             "client_ip": self._get_client_ip(request),
             "user_agent": request.headers.get("user-agent", "")[:100],
@@ -119,7 +131,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
         # Log request start only in debug to reduce log volume in production
         if logger.isEnabledFor(10):
-            logger.debug(f"Request started: {request.method} {request.url.path}")
+            logger.debug(f"Request started: {request.method} {logged_path}")
 
         try:
             response = await call_next(request)
@@ -135,19 +147,19 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
             # Log level based on status code
             if response.status_code >= 500:
-                logger.error(f"Request failed: {request.method} {request.url.path}", data=log_data)
+                logger.error(f"Request failed: {request.method} {logged_path}", data=log_data)
             elif response.status_code >= 400:
-                logger.warning(f"Request error: {request.method} {request.url.path}", data=log_data)
+                logger.warning(f"Request error: {request.method} {logged_path}", data=log_data)
             else:
                 if logger.isEnabledFor(10):
-                    logger.debug(f"Request completed: {request.method} {request.url.path}", data=log_data)
+                    logger.debug(f"Request completed: {request.method} {logged_path}", data=log_data)
 
             return response
 
         except Exception as e:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.error(
-                f"Request exception: {request.method} {request.url.path}",
+                f"Request exception: {request.method} {logged_path}",
                 data={"duration_ms": round(duration_ms, 2), "error": str(e)},
                 exc_info=True,
             )

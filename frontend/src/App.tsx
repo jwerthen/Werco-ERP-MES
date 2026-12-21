@@ -2,6 +2,8 @@ import React, { Suspense } from 'react';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import { UnsavedChangesProvider } from './context/UnsavedChangesContext';
 import { getRouteAccessRequirement } from './utils/routeAccess';
+import { getDefaultLandingPath } from './utils/defaultLanding';
+import { isBadgeSignIn, passwordSessionMustChange } from './utils/passwordChangeGate';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CompanyProvider } from './context/CompanyContext';
 import { TourProvider } from './context/TourContext';
@@ -193,8 +195,11 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" state={{ from: location.pathname + location.search + location.hash }} replace />;
   }
 
-  if (user?.must_change_password && location.pathname !== '/change-password') {
+  if (passwordSessionMustChange(user) && location.pathname !== '/change-password') {
     return <Navigate to="/change-password" replace />;
+  }
+  if (isBadgeSignIn() && location.pathname === '/change-password') {
+    return <Navigate to={getDefaultLandingPath(user?.role)} replace />;
   }
 
   const requirement = getRouteAccessRequirement(location.pathname);
@@ -223,8 +228,11 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" state={{ from: location.pathname + location.search + location.hash }} replace />;
   }
 
-  if (user?.must_change_password && location.pathname !== '/change-password') {
+  if (passwordSessionMustChange(user) && location.pathname !== '/change-password') {
     return <Navigate to="/change-password" replace />;
+  }
+  if (isBadgeSignIn() && location.pathname === '/change-password') {
+    return <Navigate to={getDefaultLandingPath(user?.role)} replace />;
   }
 
   if (user?.role !== 'admin' && user?.role !== 'platform_admin' && !user?.is_superuser) {

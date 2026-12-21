@@ -1,6 +1,6 @@
 """Hire invites and forced password change for temp passwords.
 
-Revision ID: 151_user_invites
+Revision ID: 152_user_invites
 Revises: 150_work_order_batches
 Create Date: 2026-12-20
 
@@ -18,14 +18,17 @@ false: nobody is locked out by the upgrade.
 
 Lock-step with ``app.models.user.User`` and ``app.models.user_invite``.
 
-Revision id ``151_user_invites`` is 16 characters (<= 32).
+Revision id ``152_user_invites`` is 16 characters (<= 32).
+Until ``151_user_tour_completions`` (PR #487) lands, this revises
+``150_work_order_batches``. After that merge, ``down_revision`` becomes
+``151_user_tour_completions``.
 """
 
 import sqlalchemy as sa
 
 from alembic import op
 
-revision = "151_user_invites"
+revision = "152_user_invites"
 down_revision = "150_work_order_batches"
 branch_labels = None
 depends_on = None

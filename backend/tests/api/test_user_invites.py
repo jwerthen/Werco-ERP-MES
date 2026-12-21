@@ -129,3 +129,86 @@ def test_badge_only_operator_is_not_forced_to_change_password(client: TestClient
 def test_unknown_invite_token_is_404(client: TestClient):
     response = client.get("/api/v1/auth/invites/not-a-real-token")
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+@pytest.mark.api
+def test_password_change_and_reset_expire_open_invites(client: TestClient, admin_headers, db_session: Session):
+    """A leftover invite must not stay a second, unauthenticated password-set."""
+    created = _create(
+        client,
+        admin_headers,
+        employee_id="INV-EXPIRE",
+        email="expire.hire@werco.com",
+        password=STRONG,
+        invite=False,
+    )
+    assert created.status_code == status.HTTP_200_OK, created.text
+    user_id = created.json()["id"]
+    issued = client.post(f"/api/v1/users/{user_id}/invite", headers=admin_headers)
+    assert issued.status_code == status.HTTP_200_OK, issued.text
+    token = issued.json()["invite_url"].rstrip("/").split("/")[-1]
+
+    login = client.post("/api/v1/auth/login", data={"username": "expire.hire@werco.com", "password": STRONG})
+    assert login.status_code == status.HTTP_200_OK, login.text
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    changed = client.post(
+        "/api/v1/users/change-password",
+        headers=headers,
+        json={"current_password": STRONG, "new_password": "CedarRiver-2026"},
+    )
+    assert changed.status_code == status.HTTP_200_OK, changed.text
+    assert client.get(f"/api/v1/auth/invites/{token}").status_code == status.HTTP_404_NOT_FOUND
+    assert (
+        client.post(f"/api/v1/auth/invites/{token}/accept", json={"password": "MapleStreet-2026"}).status_code
+        == status.HTTP_404_NOT_FOUND
+    )
+
+    reissued = client.post(f"/api/v1/users/{user_id}/invite", headers=admin_headers)
+    assert reissued.status_code == status.HTTP_200_OK, reissued.text
+    reset_token = reissued.json()["invite_url"].rstrip("/").split("/")[-1]
+    reset = client.post(
+        f"/api/v1/users/{user_id}/reset-password",
+        headers=admin_headers,
+        json={"new_password": "OakHarbor-2026"},
+    )
+    assert reset.status_code == status.HTTP_200_OK, reset.text
+    assert client.get(f"/api/v1/auth/invites/{reset_token}").status_code == status.HTTP_404_NOT_FOUND
+    db_session.rollback()
+    open_rows = (
+        db_session.query(UserInvite).filter(UserInvite.user_id == user_id, UserInvite.accepted_at.is_(None)).all()
+    )
+    assert open_rows
+    from datetime import datetime
+
+    assert all(row.expires_at <= datetime.utcnow() for row in open_rows)
+
+
+@pytest.mark.api
+def test_second_accept_cannot_overwrite_the_password(client: TestClient, admin_headers, db_session: Session):
+    """Both racers can pass lookup; only the first consume may set the password."""
+    from fastapi import HTTPException
+
+    from app.services.user_invite_service import accept_invite, lookup_open_invite
+
+    created = _create(client, admin_headers, employee_id="INV-RACE", email="race.hire@werco.com")
+    token = created.json()["invite_url"].rstrip("/").split("/")[-1]
+    db_session.rollback()
+    invite = lookup_open_invite(db_session, token)
+    accept_invite(db_session, invite, STRONG)
+    with pytest.raises(HTTPException) as caught:
+        accept_invite(db_session, invite, "CedarRiver-2026")
+    assert caught.value.status_code == status.HTTP_404_NOT_FOUND
+    assert caught.value.detail == "This invite link is invalid or has expired"
+
+
+@pytest.mark.api
+def test_weak_password_accept_does_not_log_the_invite_token(client: TestClient, admin_headers, caplog):
+    import logging
+
+    created = _create(client, admin_headers, employee_id="INV-LOG", email="log.hire@werco.com")
+    token = created.json()["invite_url"].rstrip("/").split("/")[-1]
+    with caplog.at_level(logging.WARNING):
+        response = client.post(f"/api/v1/auth/invites/{token}/accept", json={"password": "short"})
+    assert response.status_code == 422
+    assert token not in caplog.text
+    assert "/auth/invites/[REDACTED]" in caplog.text

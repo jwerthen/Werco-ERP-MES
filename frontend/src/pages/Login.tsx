@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { getDefaultLandingPath, safeReturnPath } from '../utils/defaultLanding';
+import { passwordSessionMustChange } from '../utils/passwordChangeGate';
 import { Modal } from '../components/ui/Modal';
 import FloorPinPad from '../components/auth/FloorPinPad';
 import { useFloorPinPrompt } from '../hooks/useFloorPinPrompt';
@@ -112,7 +113,7 @@ export default function Login() {
       try {
         const storedUser = sessionStorage.getItem('user');
         const signedInUser = storedUser ? JSON.parse(storedUser) : null;
-        landingPath = signedInUser?.must_change_password
+        landingPath = passwordSessionMustChange(signedInUser)
           ? '/change-password'
           : getDefaultLandingPath(signedInUser?.role);
       } catch {

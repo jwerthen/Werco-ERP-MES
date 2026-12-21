@@ -1,6 +1,6 @@
 """One-time hire invite: the new person sets their own password from a link.
 
-Lock-step with migration ``151_user_invites``. The raw token is shown once to the
+Lock-step with migration ``152_user_invites``. The raw token is shown once to the
 Admin who minted it and never stored; ``token_hash`` is SHA-256 of that token.
 """
 

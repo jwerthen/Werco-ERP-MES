@@ -91,6 +91,7 @@ from app.services.user_identity import (
 )
 from app.services.user_invite_service import (
     INVITE_PASSWORD_CONFLICT_DETAIL,
+    expire_open_invites,
     invite_url_for_token,
     issue_invite,
     require_invite_email,
@@ -1294,9 +1295,11 @@ def reset_user_password(
     require_manageable_user(current_user, user)
 
     with atomic_security_write(db):
+        now = datetime.utcnow()
         user.hashed_password = get_password_hash(password_data.new_password)
-        user.password_changed_at = datetime.utcnow()
+        user.password_changed_at = now
         user.must_change_password = True
+        expire_open_invites(db, company_id=user.company_id, user_id=user.id, now=now)
         # No old/new values: the password hash must never enter the audit log.
         audit.log_required(
             action=AuditService.ACTIONS["PASSWORD_CHANGE"],
@@ -1340,9 +1343,16 @@ def change_own_password(
         raise HTTPException(status_code=400, detail="Current password is incorrect")
 
     with atomic_security_write(db):
+        now = datetime.utcnow()
         current_user.hashed_password = get_password_hash(password_data.new_password)
-        current_user.password_changed_at = datetime.utcnow()
+        current_user.password_changed_at = now
         current_user.must_change_password = False
+        expire_open_invites(
+            db,
+            company_id=current_user.company_id,
+            user_id=current_user.id,
+            now=now,
+        )
         # No old/new values: the password hash must never enter the audit log.
         audit.log_required(
             action=AuditService.ACTIONS["PASSWORD_CHANGE"],
