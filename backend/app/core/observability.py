@@ -113,8 +113,9 @@ _CREDENTIAL_ROUTE_PATTERNS = tuple(
 )
 # Hire-invite secrets travel in the path, not as a ``token=`` assignment, so ``scrub_text``
 # never sees them. Sentry's ASGI integration copies the concrete URL onto the event
-# (``request.url``, and often the transaction name and span descriptions). ``[REDACTED]``
-# matches the request-log redaction of the same path.
+# (``request.url``, the transaction name, span descriptions, and
+# ``contexts.trace.description``). ``[REDACTED]`` matches the request-log redaction of
+# the same path.
 _INVITE_SECRET_IN_TEXT = re.compile(r"(/auth/invites/)[^/\s\"'?#]+")
 _FRONTEND_INVITE_SECRET_IN_TEXT = re.compile(r"(/invite/)[^/\s\"'?#]+")
 
@@ -221,8 +222,9 @@ def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = N
         object carrying a credential field; replace one holding a bcrypt hash with
         ``"[Filtered]"``; run ``scrub_text`` over every other string, at any depth;
       * exception values, the top-level message, ``logentry.message`` / ``formatted`` /
-        ``params``, every breadcrumb's ``message`` and ``data``, the extras and the request
-        data -- ``scrub_text`` over every string.
+        ``params``, every breadcrumb's ``message`` and ``data``, the extras, the request
+        data, ``contexts`` (including ``contexts.trace.description``, which Sentry copies
+        from the active span) and every span -- ``scrub_text`` over every string.
     For an event from a CREDENTIAL route (``is_credential_route``): drop every frame variable and
     the request data entirely. Never raises in practice; if it ever did, the SDK drops the event
     (its ``before_send`` wrapper keeps no partial result), which is the safe direction.
@@ -290,8 +292,13 @@ def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = N
     spans = event.get("spans")
     if isinstance(spans, list):
         for span in spans:
-            if isinstance(span, dict) and isinstance(span.get("description"), str):
-                span["description"] = redact_invite_secret(span["description"])
+            if isinstance(span, dict):
+                _scrub_strings(span)
+    # Sentry copies the active span into ``contexts.trace``, including its
+    # description. A child span named with the concrete invite path therefore
+    # survives even when ``transaction`` is already the route template.
+    if "contexts" in event:
+        event["contexts"] = _scrub_strings(event["contexts"])
     if "extra" in event:
         event["extra"] = _scrub_strings(event["extra"])
     return event
