@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { HelpProvider, useHelp } from '../../context/HelpContext';
+import { SCAN_TRAILING_QUIET_MS } from '../../utils/scanBurst';
 import { useBadgeCapture } from './useBadgeCapture';
 
 /** Minimal consumer mirroring how the kiosk screens wire the hook. */
@@ -160,8 +161,37 @@ describe('useBadgeCapture', () => {
     expect(onSubmit).toHaveBeenCalledWith('42');
 
     onSubmit.mockClear();
+    fireEvent.keyDown(window, { key: '9' });
     fireEvent.keyDown(screen.getByRole('button', { name: 'Help' }), { key: 'Enter' });
-    expect(onSubmit).toHaveBeenCalledWith('42');
+    expect(onSubmit).toHaveBeenCalledWith('429');
+  });
+
+  it('leaves a later keyboard Enter on a focused control to that control', () => {
+    jest.useFakeTimers();
+    try {
+      const onSubmit = jest.fn();
+      const onCancel = jest.fn();
+      render(
+        <>
+          <Probe onSubmit={onSubmit} />
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+        </>
+      );
+
+      fireEvent.keyDown(window, { key: '4' });
+      fireEvent.keyDown(window, { key: '2' });
+      jest.advanceTimersByTime(SCAN_TRAILING_QUIET_MS + 1);
+
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      expect(fireEvent.keyDown(cancel, { key: 'Enter' })).toBe(true);
+      expect(onSubmit).not.toHaveBeenCalled();
+      fireEvent.click(cancel);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('captures nothing while the Help drawer is open', () => {

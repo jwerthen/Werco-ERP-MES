@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useHelp } from '../../context/HelpContext';
+import { SCAN_TRAILING_QUIET_MS } from '../../utils/scanBurst';
 
 /** Longest badge/employee id a wedge scanner can emit (e.g. "EMP-0042"). */
 export const MAX_BADGE_LENGTH = 32;
@@ -34,8 +35,10 @@ interface UseBadgeCaptureOptions {
  *
  * Capture pauses while the Help drawer is open so a scanner or Enter cannot
  * sign in, open a crew sheet, or confirm a badge action under the overlay.
- * A focused button does not take the scanner's Enter: Chromium leaves focus
- * on the last tapped keypad key, and the wedge terminator still has to submit.
+ * A scanner terminator still submits when Chromium has left focus on the last
+ * tapped keypad key: the wedge types the badge characters, then Enter, faster
+ * than a person. A later keyboard Enter on a focused button or link is left
+ * to that control, so Cancel, Back, and Help still activate.
  */
 export function useBadgeCapture({
   enabled,
@@ -46,6 +49,8 @@ export function useBadgeCapture({
 }: UseBadgeCaptureOptions): void {
   const { isOpen: helpOpen } = useHelp();
   const active = enabled && !helpOpen;
+  // Survives the effect re-subscribe that follows every buffer update.
+  const lastCapturedCharAt = useRef(0);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -66,15 +71,23 @@ export function useBadgeCapture({
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
       }
       if (event.key === 'Enter') {
+        // A wedge scan ends with Enter right after its characters, even when
+        // focus is still on a keypad key. A keyboard Enter on Cancel, Back,
+        // Help, or another control arrives later and must activate that control.
+        if (isInteractiveControl(event.target) && !scannerTerminatorFollows(lastCapturedCharAt.current)) {
+          return;
+        }
         event.preventDefault();
         onSubmit(value);
         return;
       }
       if (event.key === 'Backspace') {
+        lastCapturedCharAt.current = Date.now();
         onValueChange(value.slice(0, -1));
         return;
       }
       if (BADGE_CHAR.test(event.key)) {
+        lastCapturedCharAt.current = Date.now();
         if (value.length < maxLength) onValueChange(value + event.key);
       }
     };
@@ -82,4 +95,13 @@ export function useBadgeCapture({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [active, value, onValueChange, onSubmit, maxLength]);
+}
+
+function scannerTerminatorFollows(lastCapturedCharAt: number): boolean {
+  return lastCapturedCharAt > 0 && Date.now() - lastCapturedCharAt <= SCAN_TRAILING_QUIET_MS;
+}
+
+function isInteractiveControl(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('button, a, [role="button"]'));
 }

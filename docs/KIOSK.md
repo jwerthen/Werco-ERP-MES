@@ -84,7 +84,9 @@ URL is all the station setup there is.
   in-progress IME composition. No badge screen carries a text field today (they all key through the
   on-screen pad), so this changes nothing on them — it is there so that arming a capture on a screen
   that *does* carry one can never turn the operator's typing into a badge buffer and their Enter
-  into a token mint.
+  into a token mint. A scanner's Enter still submits when Chromium has left focus on the last
+  tapped keypad key, because the wedge types the badge and its Enter as one burst. A later
+  keyboard Enter on a focused button or link — Cancel, Back, Help — is left to that control.
 - Badge = identity: one operator per login, no shared accounts. Backend error details
   (invalid ID, locked account, ambiguous badge → 409) are shown verbatim on the badge screen.
 - **A badge does not always resolve to a row — two outcomes are a 409, not a login.** The lookup
@@ -982,9 +984,9 @@ reach a station without a schema change and the test that pins the station's key
   acknowledgement state.
 - **Crew station:** shown on every view except the document viewer, and it **survives the 90 s idle
   flow reset** back to the board — it is a strip, not a view, so the ghost-guard has nothing to act
-  on. Cleared on **Lock station** and on a workstation change. Known keyboard trap, shared by every
-  board button: the board's badge scanner captures Enter at window level, so Enter on a focused
-  "Got it" submits the badge buffer instead — tap it, or use Space.
+  on. Cleared on **Lock station** and on a workstation change. A keyboard Enter on a focused
+  "Got it" activates that button. The board scanner still submits when its Enter follows the
+  badge characters, even if a button kept focus.
 - Against an older backend the notice fields are simply absent and no strip renders.
 
 The same change also lands in the **Notifications** inbox as `dispatch.changed` for operators
