@@ -1132,12 +1132,25 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
         showToast('error', 'Finish saving or checking the tapped pieces before checking out.');
         return;
       }
-      const snapshot = await refreshCheckOutSnapshot(operation, job);
-      if (!snapshot) {
-        showToast('error', 'Could not refresh the saved piece count. Try Check Out again.');
-        return;
+      // A +1 tapped while the lists reload is not in the snapshot yet. Settle
+      // and read again until the lane is still quiet after that read.
+      for (;;) {
+        const snapshot = await refreshCheckOutSnapshot(operation, job);
+        if (!snapshot) {
+          showToast('error', 'Could not refresh the saved piece count. Try Check Out again.');
+          return;
+        }
+        await new Promise(resolve => window.setTimeout(resolve, 40));
+        if (oneTapIsSettled(oneTapStateRef.current)) {
+          openCheckOutAfterFlush(snapshot.operation, snapshot.job);
+          return;
+        }
+        const settledAgain = await settleOneTapBeforeLeaving();
+        if (!settledAgain) {
+          showToast('error', 'Finish saving or checking the tapped pieces before checking out.');
+          return;
+        }
       }
-      openCheckOutAfterFlush(snapshot.operation, snapshot.job);
     });
   };
 

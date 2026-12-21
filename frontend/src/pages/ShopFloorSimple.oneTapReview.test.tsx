@@ -170,6 +170,54 @@ it('opens Check Out with the quantity the pending +1 just saved', async () => {
   expect(screen.getByText(/Not yet accounted for:\s*19/)).toBeInTheDocument();
 });
 
+it('waits for a +1 tapped while Check Out is refreshing the saved count', async () => {
+  let finishSave!: (value: unknown) => void;
+  mockedApi.reportOperationProduction.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        finishSave = resolve;
+      })
+  );
+
+  renderShopFloor();
+  await screen.findByTestId('shop-floor-op-101');
+  const row = screen.getByTestId('shop-floor-op-101');
+  fireEvent.click(within(row).getByRole('button', { name: /\+1 piece/i }));
+  fireEvent.click(within(row).getByRole('button', { name: /check out/i }));
+  await waitFor(() => expect(mockedApi.reportOperationProduction).toHaveBeenCalledTimes(1));
+
+  let releaseRefresh!: (value: { operations: typeof IN_PROGRESS_OP[] }) => void;
+  mockedApi.getShopFloorOperations.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        releaseRefresh = resolve;
+      })
+  );
+  mockedApi.getMyActiveJob.mockResolvedValue({
+    active_jobs: [{ ...ACTIVE_JOB, quantity_complete: 6 }],
+    active_job: { ...ACTIVE_JOB, quantity_complete: 6 },
+  });
+  finishSave({});
+  await waitFor(() => expect(releaseRefresh).toEqual(expect.any(Function)));
+
+  fireEvent.click(within(screen.getByTestId('shop-floor-op-101')).getByRole('button', { name: /\+1 piece/i }));
+  releaseRefresh({ operations: [{ ...IN_PROGRESS_OP, quantity_complete: 6 }] });
+
+  expect(screen.queryByRole('heading', { name: /^check out$/i })).not.toBeInTheDocument();
+  await waitFor(() => expect(mockedApi.reportOperationProduction).toHaveBeenCalledTimes(2));
+  mockedApi.getShopFloorOperations.mockResolvedValue({
+    operations: [{ ...IN_PROGRESS_OP, quantity_complete: 7 }],
+  });
+  mockedApi.getMyActiveJob.mockResolvedValue({
+    active_jobs: [{ ...ACTIVE_JOB, quantity_complete: 7 }],
+    active_job: { ...ACTIVE_JOB, quantity_complete: 7 },
+  });
+  finishSave({});
+
+  expect(await screen.findByRole('heading', { name: /^check out$/i })).toBeInTheDocument();
+  expect(screen.getByText(/Not yet accounted for:\s*18/)).toBeInTheDocument();
+});
+
 it('waits for a pending +1 save before opening process steps', async () => {
   let finishSave!: (value: unknown) => void;
   mockedApi.reportOperationProduction.mockImplementation(
