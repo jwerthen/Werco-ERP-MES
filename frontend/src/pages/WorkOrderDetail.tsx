@@ -1177,9 +1177,15 @@ export default function WorkOrderDetail() {
       }
     } finally {
       if (requestId !== loadRequestRef.current) return;
+      // The route id can change before the next load increments the request
+      // ref. Clearing loading here would paint the missing-job error while
+      // this callback still belongs to the previous work order.
+      if (routeIdRef.current !== id) return;
       setLoading(false);
     }
   }, [id]);
+  const loadWorkOrderRef = useRef(loadWorkOrder);
+  loadWorkOrderRef.current = loadWorkOrder;
 
   const retryRefresh = useCallback(async () => {
     setRefreshRetrying(true);
@@ -1194,9 +1200,12 @@ export default function WorkOrderDetail() {
     if (realtimeRefreshRef.current) return;
     realtimeRefreshRef.current = setTimeout(() => {
       realtimeRefreshRef.current = null;
-      loadWorkOrder();
+      // Always refresh the job currently on screen. A timer started on the
+      // previous :id must not call that route's loadWorkOrder, which returns
+      // without loading the newly opened job.
+      void loadWorkOrderRef.current();
     }, 500);
-  }, [loadWorkOrder]);
+  }, []);
 
   useWebSocket({
     url: realtimeUrl,
@@ -1257,7 +1266,7 @@ export default function WorkOrderDetail() {
         realtimeRefreshRef.current = null;
       }
     };
-  }, []);
+  }, [workOrderId]);
 
   useEffect(() => {
     if (selectedDocumentId && !workOrderDocuments.some(document => document.id === selectedDocumentId)) {
