@@ -38,6 +38,8 @@ def _identity_from_token(
             identity = resolve_access_identity(db, payload)
         except HTTPException:
             return None
+        if getattr(identity.user, "must_change_password", False) and not identity.auth_methods:
+            return None
         company_id = identity.company_id
         if work_center_id is not None:
             center = tenant_query(db, WorkCenter, company_id).filter(WorkCenter.id == work_center_id).first()

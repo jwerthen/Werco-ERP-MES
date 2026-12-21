@@ -24,6 +24,8 @@ interface AuthContextType {
   logout: () => void;
   logoutWithEmployeeId: (employeeId: string) => Promise<void>;
   extendSession: () => void;
+  /** Re-read `/users/me` after a forced password change so the gate lifts without a full reload. */
+  refreshUser: () => Promise<User>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -236,6 +238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     persistUser(response.user);
     sessionStorage.setItem('auth_sign_in_method', 'password');
 
+
     // Load custom role permissions from backend (non-blocking)
     try {
       const permData = await api.getRolePermissions();
@@ -281,6 +284,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionStorage.removeItem('user');
   };
 
+  const refreshUser = useCallback(async () => {
+    const currentUser = await api.getCurrentUser();
+    persistUser(currentUser);
+    return currentUser;
+  }, [persistUser]);
+
   const logoutWithEmployeeId = async (employeeId: string) => {
     if (!user) {
       logout();
@@ -323,6 +332,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logout,
         logoutWithEmployeeId,
         extendSession,
+        refreshUser,
       }}
     >
       {children}

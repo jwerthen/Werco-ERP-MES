@@ -2,9 +2,8 @@
  * A production employee can be added from a name and an employee ID alone.
  *
  * Locks:
- * 1. Email is optional on Add User; a blank email is not sent at all (the server mints a
- *    placeholder address nothing is delivered to).
- * 2. Password is optional for the Operator role only; any other role still requires one.
+ * 1. Badge-only operator preset on Add Person sends no email and no password.
+ * 2. Invite mode requires an email and does not send a password.
  * 3. A placeholder address is never shown as if it were a real email, and editing that user
  *    does not send it back.
  */
@@ -68,16 +67,15 @@ beforeEach(() => {
 async function openAddUser() {
   renderUsers();
   await screen.findAllByText('Floor Worker');
-  fireEvent.click(screen.getAllByRole('button', { name: /Add User/ })[0]);
-  return screen.findByRole('dialog', { name: 'Add User' });
+  fireEvent.click(screen.getAllByRole('button', { name: /Add Person/ })[0]);
+  return screen.findByRole('dialog', { name: 'Add Person' });
 }
 
 it('creates an operator from a name and an employee ID alone', async () => {
   const dialog = await openAddUser();
-  const email = within(dialog).getByLabelText(/^Email/);
-  const password = within(dialog).getByLabelText(/^Password/);
-  expect(email).not.toBeRequired();
-  expect(password).not.toBeRequired();
+  fireEvent.click(within(dialog).getByLabelText(/Badge-only operator/));
+  expect(within(dialog).queryByLabelText(/^Email/)).not.toBeInTheDocument();
+  expect(dialog.querySelector('input[type="password"]')).toBeNull();
 
   fireEvent.change(within(dialog).getByLabelText(/^First Name/), { target: { value: 'Ana' } });
   fireEvent.change(within(dialog).getByLabelText(/^Last Name/), { target: { value: 'Ruiz' } });
@@ -91,11 +89,10 @@ it('creates an operator from a name and an employee ID alone', async () => {
   expect(body).not.toHaveProperty('password');
 });
 
-it('still requires a password for every role except Operator', async () => {
+it('requires an email when inviting a person to set their own password', async () => {
   const dialog = await openAddUser();
-  fireEvent.change(within(dialog).getByLabelText(/^Role/), { target: { value: 'supervisor' } });
-  expect(within(dialog).getByLabelText(/^Password/)).toBeRequired();
-  expect(within(dialog).getByLabelText(/^Email/)).not.toBeRequired();
+  expect(within(dialog).getByLabelText(/^Email/)).toBeRequired();
+  expect(dialog.querySelector('input[type="password"]')).toBeNull();
 });
 
 it('never shows a placeholder address as an email, and does not send it back on edit', async () => {

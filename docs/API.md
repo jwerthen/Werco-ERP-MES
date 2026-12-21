@@ -17631,8 +17631,19 @@ There is no delete endpoint.
 
 ### Users (Admin)
 
+> **Add Person, invites, and temporary passwords (W2.2).** The Users page's **Add Person** door
+> (`POST /users/`) can mint a hire invite (`invite: true`): a real email is required, the account
+> gets a generated password nobody is told, `must_change_password` is true, and the response
+> carries `invite_url` (absolute when `FRONTEND_BASE_URL` is set, otherwise `/invite/<token>`).
+> Only the SHA-256 of the token is stored (`user_invites`, migration `151`). The hire opens
+> `GET /auth/invites/{token}` and sets their own password at `POST /auth/invites/{token}/accept`.
+> A password supplied on create, CSV import, `POST /auth/register`, or admin reset sets
+> `must_change_password`. A password session with that flag may only call `GET /users/me`,
+> `POST /users/change-password`, logout and refresh until the person chooses a new password.
+> Badge-only operators (blank password) stay `must_change_password` false.
+>
 > **Production employees without an email (2026-12-02).** `POST /users/` (the Users page's Add
-> User) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
+> Person badge-only preset) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
 > the placeholder `emp-<employee id>@users.werco.com` (`users.email` is NOT NULL; deduplicated
 > install-wide with a `-2`, `-3`… suffix, **409** if no free spelling remains) — the same shape the
 > CSV importer and public registration mint, which every notification sender recognises and never
@@ -17647,8 +17658,8 @@ There is no delete endpoint.
 > route's "@ means email" split sound. `POST /auth/register` accepts a blank email the same way
 > but still requires a password. An admin can add a real email later through `PUT /users/{id}`;
 > the Users page shows a placeholder as "No email" and never sends it back on edit (a real email
-> can be changed there but not blanked). The Admin Settings → Employees tab now creates its
-> operators the same way; before 2026-12-02 it invented `employee-<4 digits>@werco.com`, and that
+> can be changed there but not blanked). Admin Settings → Employees → Add Employee opens the
+> same Add Person badge-only preset. Before 2026-12-02 that tab invented `employee-<4 digits>@werco.com`, and that
 > exact whole-address shape is now also treated as a placeholder (`is_synthetic_email`), so those
 > existing accounts stop being mailed and stop being shown as real addresses. Every other
 > `@werco.com` address is unaffected.
@@ -17664,13 +17675,16 @@ There is no delete endpoint.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/users/` | List all users | Admin / Manager |
-| POST | `/users/` | Create user. `email` optional; `password` optional for the Operator role only (see "Production employees without an email" below) | Admin |
+| POST | `/users/` | Create user. `email` optional; `password` optional for the Operator role only (see "Production employees without an email" below). `invite: true` requires a real email, mints a one-time invite link, and returns `invite_url`. A supplied password sets `must_change_password` | Admin |
+| POST | `/users/{id}/invite` | Reissue a hire invite. Previous unused invites expire. Returns `invite_url` once | Admin |
+| GET | `/auth/invites/{token}` | Public preview of an open invite (`first_name`, `last_name`, `email`, `expires_at`). Invalid, expired and used tokens share **404** | Public |
+| POST | `/auth/invites/{token}/accept` | Public: the hire sets their own password. Body `{"password"}`. Clears `must_change_password` | Public |
 | POST | `/auth/register` | Alternate tenant-user creation path with the same role policy. `email` optional; `password` always required | Admin |
 | POST | `/users/import-csv` | Import CSV/XLSX users; existing dry-run and per-row error contracts apply. A `department` not on the pick list is that row's error | Admin |
 | GET | `/users/departments` | The fixed Department pick list and every user whose stored Department is not on it: `{"departments": ["Purchasing", "Inventory", "Sales", "Quality", "Maintenance", "Shipping", "Production", "Other"], "unlisted": [{"id", "name", "employee_id", "is_active", "department"}]}`. Writes nothing | Admin |
 | PUT | `/users/{id}` | Update user. `is_active: false` also revokes every live API token the user holds (reason `user deactivated`, audited) — see [API tokens](#api-tokens-bots-and-mcp-clients) — and the user's export and engineering authorizations (one `EXPORT_AUTHORIZATION_REVOKE` / `ENGINEERING_AUTHORIZATION_REVOKE` row each, when held). A role change into Admin, Manager or Quality from any other role clears the user's floor PIN and, if they had one, requires a new one from an Admin (see the floor PIN note below) | Admin |
 | POST | `/users/{id}/approve` | Approve a pending tenant account with a tenant role. Approving into Admin, Manager or Quality clears any floor PIN the account carried and, if it had one, requires a new one from an Admin | Admin |
-| POST | `/users/{id}/reset-password` | Reset another account's password | Admin |
+| POST | `/users/{id}/reset-password` | Reset another account's password and set `must_change_password` | Admin |
 | POST | `/users/{id}/activate` | Reactivate an account, without restoring revoked API tokens | Admin |
 | DELETE | `/users/{id}` | Deactivate user (sets `is_active=false`; cannot deactivate yourself). Revokes every live API token the user holds in the same transaction (reason `user deactivated`, one `API_TOKEN_REVOKED` audit trail each); the response carries `api_tokens_revoked`. Also revokes the user's export authorization (one `EXPORT_AUTHORIZATION_REVOKE` row, reason `user deactivated`; `export_authorization_revoked` in the response) and engineering authorization (one `ENGINEERING_AUTHORIZATION_REVOKE` row; `engineering_authorization_revoked` in the response). Reactivation (`POST /users/{id}/activate`) restores the account, never a token or an authorization | Admin |
 | POST | `/users/{id}/unlock` | Clear failed-login lockout (not a floor-PIN lock — see `POST /users/{user_id}/floor-pin/unlock`) | Admin |
@@ -19079,7 +19093,9 @@ quote statuses (accepted / rejected / converted / expired) auto-record `quote_re
 [AI_ALWAYS_ON.md](AI_ALWAYS_ON.md).
 
 > **Front door.** After login, Admin / Manager / Supervisor users land on `/action-inbox` by
-> default (operators keep the kiosk station screen; deep links are unaffected). The page shows a
+> default (operators keep the kiosk station screen; Quality lands on `/quality`; Shipping lands
+> on `/shipping`; deep links are unaffected). A password session with `must_change_password`
+> goes to `/change-password` first. The page shows a
 > "Top 3 today" hero — the three highest-scoring pending recommendations.
 
 ### Comments and watchers

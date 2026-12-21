@@ -11,6 +11,8 @@ export const DEFAULT_LANDING_BY_ROLE: Record<string, string> = {
   admin: '/action-inbox',
   manager: '/action-inbox',
   supervisor: '/action-inbox',
+  quality: '/quality',
+  shipping: '/shipping',
 };
 
 export function getDefaultLandingPath(role?: string | null): string {
@@ -23,5 +25,7 @@ export function safeReturnPath(value: unknown): string | null {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\r\n]/.test(value))
     return null;
   const path = value.split(/[?#]/)[0];
-  return ['/login', '/register', '/company-register'].includes(path) ? null : value;
+  return ['/login', '/register', '/company-register', '/change-password'].includes(path) || path.startsWith('/invite/')
+    ? null
+    : value;
 }

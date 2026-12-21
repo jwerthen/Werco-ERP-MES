@@ -431,7 +431,35 @@ def get_current_user(
         )
 
     _tag_sentry_principal(user)
+    _enforce_must_change_password(request, user)
     return user
+
+
+MUST_CHANGE_PASSWORD_DETAIL = "Set a new password before continuing. This account still has a temporary password."
+_MUST_CHANGE_PASSWORD_ALLOWED_PATHS = frozenset(
+    {
+        f"{_API_PREFIX}/users/me",
+        f"{_API_PREFIX}/users/change-password",
+        f"{_API_PREFIX}/auth/logout",
+        f"{_API_PREFIX}/auth/refresh",
+    }
+)
+
+
+def _enforce_must_change_password(request: Request, user: User) -> None:
+    """Password sessions with a temp password may only finish the change or leave.
+
+    Badge / PIN sessions skip this: those people sign in without the password.
+    API tokens never reach here (they return earlier).
+    """
+    if not getattr(user, "must_change_password", False):
+        return
+    if user._auth_methods:
+        return
+    path = request.url.path.rstrip("/") or request.url.path
+    if path in _MUST_CHANGE_PASSWORD_ALLOWED_PATHS or request.url.path in _MUST_CHANGE_PASSWORD_ALLOWED_PATHS:
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=MUST_CHANGE_PASSWORD_DETAIL)
 
 
 def get_current_active_user(current_user: User = Depends(get_current_user)) -> User:

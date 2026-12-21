@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import type { UserRole } from '../types';
 import { formatCentralDateTime } from '../utils/centralTime';
@@ -82,6 +82,7 @@ const padEmployeeId = (value: string) => {
 };
 
 export default function AdminSettings() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   // Honor a ?tab=<key> deep link (e.g. the "enable carrier egress" CTA in the
   // Schedule-Shipment wizard links to /admin/settings?tab=carriers).
@@ -292,7 +293,7 @@ export default function AdminSettings() {
             </label>
             {activeTab === 'employees' && (
               <button
-                onClick={() => { setEditingEmployee(null); setEmployeeModalOpen(true); }}
+                onClick={() => navigate('/users?add=person&preset=badge')}
                 className="btn-primary btn-sm"
               >
                 <PlusIcon className="h-4 w-4 mr-1" />
@@ -330,7 +331,7 @@ export default function AdminSettings() {
                 data={filteredEmployees}
                 onEdit={(employee) => { setEditingEmployee(employee); setEmployeeModalOpen(true); }}
                 onToggleActive={handleEmployeeToggleActive}
-                onAdd={() => { setEditingEmployee(null); setEmployeeModalOpen(true); }}
+                onAdd={() => navigate('/users?add=person&preset=badge')}
               />
             )}
             {activeTab === 'roles' && rolePermissions && <RolePermissionsManager data={rolePermissions} onUpdate={() => loadTabData('roles')} />}

@@ -183,7 +183,7 @@ it('still offers a pick list, never free text, when the department list cannot b
   // The correction panel needs the server's answer, so it stays hidden.
   expect(screen.queryByTestId('unlisted-departments')).toBeNull();
 
-  fireEvent.click(screen.getAllByRole('button', { name: /Add User/ })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: /Add Person/ })[0]);
   const select = await screen.findByLabelText('Department');
   expect(select.tagName).toBe('SELECT');
   const options = within(select)

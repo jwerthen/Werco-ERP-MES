@@ -624,7 +624,7 @@ the localhost default, rather than silently draining an empty queue.
 | `SMTP_PASSWORD` | No | - | SMTP password or app-specific password |
 | `SMTP_FROM` | No | `noreply@werco.com` | From email address |
 | `SMTP_FROM_NAME` | No | `Werco ERP System` | From display name |
-| `FRONTEND_BASE_URL` | No | `""` (empty) | Base URL used to build **absolute** deep links + the "Manage notifications" footer in outbound emails (e.g. `https://app.werco.com`). Empty by default → **both** the "Open in Werco" button and the footer are omitted, and the notification keeps its relative `link` for in-app use only. No trailing slash. |
+| `FRONTEND_BASE_URL` | No | `""` (empty) | Base URL used to build **absolute** deep links + the "Manage notifications" footer in outbound emails, and the hire invite link returned by `POST /users/` / `POST /users/{id}/invite` (e.g. `https://app.werco.com`). Empty by default → **both** the "Open in Werco" button and the footer are omitted, the notification keeps its relative `link` for in-app use only, and an invite URL is the relative `/invite/<token>`. No trailing slash. |
 
 **Gmail Setup:**
 1. Enable 2FA on your Google account

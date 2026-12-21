@@ -4,6 +4,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel, field_validator
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -79,6 +80,7 @@ from app.schemas.user import (
     TokenRefresh,
     UserCreate,
     UserResponse,
+    validate_password_strength,
 )
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.display_token_service import (
@@ -97,6 +99,7 @@ from app.services.user_identity import (
     is_synthetic_email,
     synthetic_email_for_employee_id,
 )
+from app.services.user_invite_service import accept_invite, lookup_open_invite
 from app.services.user_provisioning import atomic_security_write, audit_user_created, create_tenant_user
 
 router = APIRouter()
@@ -1858,6 +1861,7 @@ def register(
             role=user_in.role,
             department=_department_or_422(user_in.department),
             created_by=current_user.id,
+            must_change_password=True,
         )
         audit_user_created(audit, user, source="admin_register", authentication=True)
     db.refresh(user)
@@ -1870,6 +1874,59 @@ def setup_status(db: Session = Depends(get_db)):
     """Check whether the system has been set up (i.e., at least one user exists)."""
     user_count = db.query(User).count()
     return {"has_users": user_count > 0, "is_setup_required": user_count == 0}
+
+
+class InvitePreviewResponse(BaseModel):
+    first_name: str
+    last_name: str
+    email: str
+    expires_at: datetime
+
+
+class InviteAcceptRequest(BaseModel):
+    password: str
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+
+@router.get("/invites/{token}", response_model=InvitePreviewResponse)
+def preview_user_invite(token: str, db: Session = Depends(get_db)):
+    """Public preview of a hire invite. Invalid, expired and used tokens share one 404."""
+    invite = lookup_open_invite(db, token)
+    user = invite._user
+    return InvitePreviewResponse(
+        first_name=user.first_name,
+        last_name=user.last_name,
+        email=user.email,
+        expires_at=invite.expires_at,
+    )
+
+
+@router.post("/invites/{token}/accept")
+def accept_user_invite(
+    token: str,
+    body: InviteAcceptRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Public: the hire sets their own password from the invite link."""
+    invite = lookup_open_invite(db, token)
+    user = invite._user
+    with atomic_security_write(db):
+        accept_invite(db, invite, body.password)
+        audit = AuditService(db, user=user, request=request, company_id=user.company_id)
+        audit.log_required(
+            action=AuditService.ACTIONS["PASSWORD_CHANGE"],
+            resource_type="user",
+            resource_id=user.id,
+            resource_identifier=user.employee_id,
+            description=f"Accepted invite and set password for user {user.employee_id}",
+            extra_data={"source": "invite_accept"},
+        )
+    return {"message": "Password set successfully"}
 
 
 # The ONE body every non-bootstrap outcome returns. A duplicate email or

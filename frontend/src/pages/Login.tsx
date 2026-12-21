@@ -112,7 +112,9 @@ export default function Login() {
       try {
         const storedUser = sessionStorage.getItem('user');
         const signedInUser = storedUser ? JSON.parse(storedUser) : null;
-        landingPath = getDefaultLandingPath(signedInUser?.role);
+        landingPath = signedInUser?.must_change_password
+          ? '/change-password'
+          : getDefaultLandingPath(signedInUser?.role);
       } catch {
         // Ignore parsing issues and fall back to the classic dashboard.
       }

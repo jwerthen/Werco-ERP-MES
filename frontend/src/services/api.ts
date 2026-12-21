@@ -5766,6 +5766,21 @@ class ApiService {
     return response.data;
   }
 
+  async reissueUserInvite(userId: number) {
+    const response = await this.api.post(`/users/${userId}/invite`);
+    return response.data;
+  }
+
+  async previewUserInvite(token: string) {
+    const response = await this.api.get(`/auth/invites/${encodeURIComponent(token)}`);
+    return response.data;
+  }
+
+  async acceptUserInvite(token: string, password: string) {
+    const response = await this.api.post(`/auth/invites/${encodeURIComponent(token)}/accept`, { password });
+    return response.data;
+  }
+
   async importUsersCsv(file: File, defaultPassword?: string, dryRun = false): Promise<UserImportResponse> {
     const formData = new FormData();
     formData.append('file', file);

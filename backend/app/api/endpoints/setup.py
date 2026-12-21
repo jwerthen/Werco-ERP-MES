@@ -286,8 +286,8 @@ def get_setup_health(
             "employees",
             "Employees imported",
             counts["employees"],
-            "/import-center?type=employees",
-            "Import or add operator employees.",
+            "/users?add=person",
+            "Add a person, or import employees from a spreadsheet.",
         ),
         _step(
             "work_centers",

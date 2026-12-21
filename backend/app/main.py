@@ -655,7 +655,13 @@ if settings.RATE_LIMIT_ENABLED:
             path = request.url.path
             if settings.WERCO_MCP_HTTP_ENABLED and path == settings.WERCO_MCP_HTTP_PATH:
                 return settings.WERCO_MCP_HTTP_RATE_LIMIT
-            return PATH_RATE_LIMITS.get(path)
+            limited = PATH_RATE_LIMITS.get(path)
+            if limited is not None:
+                return limited
+            # Token is in the path, so these cannot be exact-match keys.
+            if path.startswith("/api/v1/auth/invites/"):
+                return "10/minute"
+            return None
 
         # Every limit below is keyed on the FORWARDED client IP, so it is only as
         # trustworthy as the edge-proxy configuration in front of this app. The

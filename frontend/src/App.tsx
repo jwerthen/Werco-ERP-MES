@@ -20,6 +20,8 @@ import { lazyWithRetry } from './utils/lazyWithRetry';
 // Eagerly loaded - critical path
 import Login from './pages/Login';
 import Register from './pages/Register';
+import AcceptInvite from './pages/AcceptInvite';
+import ForcePasswordChange from './pages/ForcePasswordChange';
 import Dashboard from './pages/Dashboard';
 import Unauthorized from './pages/Unauthorized';
 import NotFound from './pages/NotFound';
@@ -179,7 +181,7 @@ export function LegacyDeepLinkRedirect({ resolve }: { resolve: (params: LegacyRo
 }
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user } = useAuth();
   const location = useLocation();
   const { can, canAny, canAll } = usePermissions();
 
@@ -189,6 +191,10 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
 
   if (!isAuthenticated) {
     return <Navigate to="/login" state={{ from: location.pathname + location.search + location.hash }} replace />;
+  }
+
+  if (user?.must_change_password && location.pathname !== '/change-password') {
+    return <Navigate to="/change-password" replace />;
   }
 
   const requirement = getRouteAccessRequirement(location.pathname);
@@ -215,6 +221,10 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
 
   if (!isAuthenticated) {
     return <Navigate to="/login" state={{ from: location.pathname + location.search + location.hash }} replace />;
+  }
+
+  if (user?.must_change_password && location.pathname !== '/change-password') {
+    return <Navigate to="/change-password" replace />;
   }
 
   if (user?.role !== 'admin' && user?.role !== 'platform_admin' && !user?.is_superuser) {
@@ -291,6 +301,15 @@ function AppRoutes() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/invite/:token" element={<AcceptInvite />} />
+        <Route
+          path="/change-password"
+          element={
+            <PrivateRoute>
+              <ForcePasswordChange />
+            </PrivateRoute>
+          }
+        />
         <Route path="/unauthorized" element={<Unauthorized />} />
 
         {/* TV wallboard (A0.5) — full-screen, NO Layout chrome, NO PrivateRoute.

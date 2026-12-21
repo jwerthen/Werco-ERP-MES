@@ -61,6 +61,8 @@ export interface User {
   engineering_authorized_at?: string | null;
   /** Id of the user who granted it; null when not granted. */
   engineering_authorized_by?: number | null;
+  /** True when this password session must set a new password before using the app. */
+  must_change_password?: boolean;
 }
 
 /** Body of PUT /users/{id}/engineering-authorization (Admin only, never an API token). */

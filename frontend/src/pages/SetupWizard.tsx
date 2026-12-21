@@ -21,8 +21,8 @@ const fallbackSteps: SetupStep[] = [
     status: 'missing',
     count: 0,
     required_count: 1,
-    href: '/import-center?type=employees',
-    reason: 'Import or add employees.',
+    href: '/users?add=person',
+    reason: 'Add a person, or import employees from a spreadsheet.',
   },
   {
     key: 'work_centers',

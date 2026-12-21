@@ -11,9 +11,12 @@ describe('getDefaultLandingPath', () => {
     expect(getDefaultLandingPath('operator')).toBe('/shop-floor/operations?kiosk=1');
   });
 
+  it('lands quality and shipping on their own work queues', () => {
+    expect(getDefaultLandingPath('quality')).toBe('/quality');
+    expect(getDefaultLandingPath('shipping')).toBe('/shipping');
+  });
+
   it('falls back to the classic dashboard for other and unknown roles', () => {
-    expect(getDefaultLandingPath('quality')).toBe('/');
-    expect(getDefaultLandingPath('shipping')).toBe('/');
     expect(getDefaultLandingPath('viewer')).toBe('/');
     expect(getDefaultLandingPath('platform_admin')).toBe('/');
     expect(getDefaultLandingPath('something_new')).toBe('/');
@@ -26,6 +29,13 @@ describe('getDefaultLandingPath', () => {
   });
 
   it('only maps known roles (guards against accidental additions)', () => {
-    expect(Object.keys(DEFAULT_LANDING_BY_ROLE).sort()).toEqual(['admin', 'manager', 'operator', 'supervisor']);
+    expect(Object.keys(DEFAULT_LANDING_BY_ROLE).sort()).toEqual([
+      'admin',
+      'manager',
+      'operator',
+      'quality',
+      'shipping',
+      'supervisor',
+    ]);
   });
 });

@@ -202,6 +202,7 @@ from .supplier_scorecard import ApprovedSupplierList, ScorecardPeriod, SupplierA
 from .time_entry import TimeEntry
 from .tool_management import Tool, ToolCheckout, ToolStatus, ToolType, ToolUsageLog
 from .user import User, UserRole
+from .user_invite import UserInvite
 from .user_workspace import TeamWorkspaceRecord, UserWorkspaceRecord
 from .visitor_log import VisitorLog, VisitorPurpose, VisitorStatus
 from .webhook import Webhook, WebhookDelivery
@@ -267,6 +268,7 @@ __all__ = [
     "AIUsageEvent",
     "ApiToken",
     "User",
+    "UserInvite",
     "UserRole",
     "WorkCenter",
     "Part",

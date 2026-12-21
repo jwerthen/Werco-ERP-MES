@@ -54,7 +54,7 @@ For security, the system locks an account after **5 wrong password tries** on th
 
 ## Your home screen: the Dashboard
 
-After you sign in, most people land on the **Dashboard** — your live picture of the shop. (Operators are taken straight to their shop-floor station instead.) The Dashboard refreshes itself automatically, so what you see is current.
+After you sign in, most people land on the **Dashboard** — your live picture of the shop. Operators are taken straight to their shop-floor station. Quality lands on Quality, and Shipping lands on Shipping. If your administrator gave you a temporary password, you must choose a new one before any other screen. The Dashboard refreshes itself automatically, so what you see is current.
 
 <!-- TODO(screenshot): images/dashboard.png shows the old customizable dashboard; recapture it from the fixed dashboard (2026-12-16). -->
 ![Dashboard showing exception tiles, health tiles, late jobs, machine status and machine load](images/dashboard.png)
@@ -80,7 +80,7 @@ Everything is reached from the menu on the left side of the screen — the sideb
 
 The sections are:
 
-- **Overview** — Dashboard and Action Inbox: your home view and your to-do items. Admins, managers, and supervisors land on the Action Inbox right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen.
+- **Overview** — Dashboard and Action Inbox: your home view and your to-do items. Admins, managers, and supervisors land on the Action Inbox right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen; Quality lands on Quality; Shipping lands on Shipping.
 - **Production** — Shop Floor (Time Clock, Operations, and Downtime), Scheduling, Due Dates, Work Orders, Maintenance, Tool Management, and OEE.
 - **Engineering** — Parts, Bill of Materials, Routing, and Engineering Changes.
 - **Inventory & Purchasing** — Warehouse (Inventory, Materials & Supplies, Receiving, and Shipping, all in one place) and Purchasing (Purchase Orders, Upload PO, and MRP).
