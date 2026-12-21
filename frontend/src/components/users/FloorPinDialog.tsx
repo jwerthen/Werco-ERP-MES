@@ -303,14 +303,14 @@ export default function FloorPinDialog({ user, onClose, onChanged }: FloorPinDia
           Floor PIN — {name}
         </h3>
         <p className="text-sm text-slate-400 mb-4">
-          Asked for after the badge at the kiosk, the crew station and Badge Only sign-in, so work recorded under the
-          badge is recorded by the person who holds it.
+          Asked for after the Employee ID at the kiosk, the crew station and Employee ID sign-in, so work recorded under
+          that Employee ID is recorded by the person who holds it.
         </p>
 
         <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-[4px] border border-slate-700 px-3 py-2.5 text-sm">
           {user.employee_id ? (
             <>
-              <dt className="text-slate-400">Badge / ID</dt>
+              <dt className="text-slate-400">Employee ID</dt>
               <dd className="font-mono text-slate-200">{user.employee_id}</dd>
             </>
           ) : null}
@@ -359,7 +359,7 @@ export default function FloorPinDialog({ user, onClose, onChanged }: FloorPinDia
             label={hasPin ? 'New PIN' : 'PIN'}
             required
             error={pinError}
-            help={`${RANGE_TEXT}. Not all one digit, not a straight run (1234, 4321), not the badge's own digits.`}
+            help={`${RANGE_TEXT}. Not all one digit, not a straight run (1234, 4321), not the Employee ID's own digits.`}
           >
             {field => (
               <input
@@ -417,7 +417,7 @@ export default function FloorPinDialog({ user, onClose, onChanged }: FloorPinDia
       <ConfirmDialog
         open={confirmClear}
         title="Clear floor PIN?"
-        message={`${name} will sign in with the badge alone until a new PIN is set. If the company requires a PIN for badge sign-in, the badge is refused at the kiosk instead.`}
+        message={`${name} will sign in with the Employee ID alone until a new PIN is set. If the company requires a PIN for Employee ID sign-in, that Employee ID is refused at the kiosk instead.`}
         confirmLabel="Clear PIN"
         variant="danger"
         pending={clearing}

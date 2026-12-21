@@ -7,7 +7,7 @@ test.describe('Help Center and kiosk Help', () => {
     await page.getByRole('button', { name: /open help center/i }).click();
     await expect(page.getByTestId('help-drawer')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Getting Started', exact: true })).toBeVisible();
-    await expect(page.getByText('Badge Only', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Employee ID', { exact: true }).first()).toBeVisible();
     await page.getByRole('link', { name: /open help center/i }).click();
     await expect(page).toHaveURL(/\/help/);
     await expect(page.getByTestId('help-center')).toBeVisible();

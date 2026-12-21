@@ -172,7 +172,7 @@ test.describe('Shop floor refusal clarity', () => {
     try {
       hold = await ensureFabHold(page.request);
       await page.goto('/kiosk?kiosk=1&work_center_id=1&work_center_code=FAB-01');
-      await expect(page.getByRole('heading', { name: /scan badge or enter id/i })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('heading', { name: /enter Employee ID/i })).toBeVisible({ timeout: 15000 });
       await page.keyboard.type('EMP004');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('kiosk-held-complete-reason')).toBeVisible({ timeout: 15000 });

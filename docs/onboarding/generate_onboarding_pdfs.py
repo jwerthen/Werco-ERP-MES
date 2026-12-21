@@ -163,15 +163,14 @@ ROLE_CARDS = [
         file="01-role-card-operator-kiosk.pdf", code="WERCO-OB-01",
         tag="ROLE CARD · OPERATOR · SHOP-FLOOR KIOSK",
         title="Operator — Your Kiosk",
-        sub="Your station: the kiosk screen at your work center. You sign in with your badge — no password, ever. "
+        sub="Your station: the kiosk screen at your work center. You sign in with your Employee ID — no password, ever. "
             "Everything you do is recorded under your name (AS9100D requirement).",
         sections=[
             ("Sign in", "steps", [
-                "Scan your badge anywhere on the screen — no need to tap a field first. No scanner handy? "
-                "Tap the on-screen number pad and enter your badge number.",
-                "The kiosk returns to the badge screen after about 4 minutes idle (a 30-second countdown warns you). "
-                "Your work is saved — just badge back in.",
-                "Never share badges or work under someone else's login. A badge is a full identity.",
+                "Enter your Employee ID on the on-screen number pad. Shop-floor sign-in is Employee ID only.",
+                "The kiosk returns to the Employee ID screen after about 4 minutes idle (a 30-second countdown warns you). "
+                "Your work is saved — just enter your Employee ID again.",
+                "Never share Employee IDs or work under someone else's login. An Employee ID is a full identity.",
             ]),
             ("Run a job", "steps", [
                 "Tap your job in the queue, confirm, <b>CLOCK IN</b>. Two taps.",
@@ -204,8 +203,8 @@ ROLE_CARDS = [
         tag="ROLE CARD · OPERATOR · CREW STATION",
         title="Operator — Crew Station",
         sub="A shared terminal for crews working the same operation. A PIN unlock lasts up to 24 hours (or until "
-            "someone locks the station); every action is authorized by scanning YOUR badge — records always land "
-            "under the scanned name.",
+            "someone locks the station); every action is authorized by entering YOUR Employee ID — records always land "
+            "under that name.",
         sections=[
             ("The station", "steps", [
                 "First person in unlocks the station with the shared PIN. The unlock lasts up to ~24 hours — "
@@ -218,16 +217,16 @@ ROLE_CARDS = [
                 "a supervisor has to enter them in the office.",
             ]),
             ("Join, work, leave", "steps", [
-                "Tap a job, then scan <b>your</b> badge — the station decides: not on the roster = JOIN (clock-in); "
+                "Tap a job, then enter <b>your</b> Employee ID — the station decides: not on the roster = JOIN (clock-in); "
                 "already on it = LEAVE (clock-out).",
-                "Badge sessions last 5 minutes. A mid-task “scan badge again” prompt is normal — scan and keep "
-                "going. If it is <b>your</b> badge on <b>that same job</b>, the count you keyed or tapped is "
+                "Employee ID sessions last 5 minutes. A mid-task “enter Employee ID again” prompt is normal — enter it and keep "
+                "going. If it is <b>your</b> Employee ID on <b>that same job</b>, the count you keyed or tapped is "
                 "carried across and saved, so never re-enter it.",
                 "If the screen says pieces belong to someone else, they do — only that operator, back on that "
-                "job, can save them. Do not try to absorb them into your own count; ask them to scan, or have "
+                "job, can save them. Do not try to absorb them into your own count; ask them to enter their Employee ID, or have "
                 "a supervisor record the pieces in the office.",
-                "REPORT PRODUCTION and STEPS ask for your badge <b>up front</b> and then record everything under "
-                "that name (“Recording as {your name}”); HOLD and COMPLETE finish with a badge-signature scan instead.",
+                "REPORT PRODUCTION and STEPS ask for your Employee ID <b>up front</b> and then record everything under "
+                "that name (“Recording as {your name}”); HOLD and COMPLETE finish with an Employee ID confirmation instead.",
                 "Reporting production: tap <b>+1 PIECE</b> as each part comes off — it saves itself after about "
                 "5 seconds, and there is an <b>UNDO −1</b> button until it does. Keying a count and tapping RECORD "
                 "still works for a batch. Once the lane says recorded, the fix is CORRECT OVER-COUNT, not an undo.",
@@ -242,7 +241,7 @@ ROLE_CARDS = [
         ],
         traps=[
             "The out-of-tolerance HOLD + FILE NCR button closes everyone's open time entries. Your hours are not "
-            "lost — they are saved and closed. Badge back in when the job resumes.",
+            "lost — they are saved and closed. Enter your Employee ID again when the job resumes.",
         ],
     ),
     dict(
@@ -533,7 +532,7 @@ def build_refusals_poster():
         story.append(row)
         story.append(Spacer(1, 3))
     story.append(Spacer(1, 6))
-    facts = ("KIOSK FACTS · idle logout ~4 min (single-operator) · crew badge sessions last 5 min — re-scan is normal "
+    facts = ("KIOSK FACTS · idle logout ~4 min (single-operator) · crew Employee ID sessions last 5 min — entering it again is normal "
              "· corrections = CORRECT with a reason, never retype · OFFLINE = nothing queues; use the paper form "
              "· supervisors resume holds from the desktop, not the kiosk")
     t = Table([[Paragraph(facts, ParagraphStyle("facts", fontName="Courier-Bold", fontSize=7.5, leading=11, textColor=GRAY))]],
@@ -571,7 +570,7 @@ def build_sharp_edges():
          "Treat Release as final; a mistake means a new revision"),
         ("Can't delete a customer or lot", "GAP — no UI deactivate path (vendors soft-delete + restore, with a screen)",
          "Route customer/lot mis-entries to the admin; never work around with duplicates"),
-        ("“Rate limit exceeded” at login", "DESIGN — 5/min email, 3/min badge, per building IP",
+        ("“Rate limit exceeded” at login", "DESIGN — 5/min email, 3/min Employee ID, per building IP",
          "Wait about 60 seconds; don't hammer the button"),
         ("“Account is locked”", "DESIGN — 5 failed passwords locks 30 minutes",
          "No admin unlock exists — wait it out, then try once"),
@@ -618,8 +617,8 @@ def build_login_card():
     section(story, "Two ways in")
     bullets(story, [
         "<b>Office staff:</b> Email + password at wercomfg.app/login.",
-        "<b>Shop floor:</b> tap the “Badge ID” toggle and scan or type your badge number — no password. "
-        "Kiosk screens go straight to the badge prompt.",
+        "<b>Shop floor:</b> tap the “Employee ID” toggle and type your Employee ID — no password. "
+        "Kiosk screens go straight to the Employee ID prompt.",
         "Passwords: at least 12 characters, and no common word or pattern (password, admin, welcome, qwerty, "
         "werco...). No upper/lower/number/symbol rules — a passphrase of a few plain words is easiest. "
         "Only you or an Admin can change it.",
@@ -629,7 +628,7 @@ def build_login_card():
         "<b>Office app: 15 minutes idle</b> logs you out (a 60-second warning appears first). "
         "On the phone Shop Floor screen, explicitly choosing <b>This is my personal phone</b> allows "
         "<b>30 minutes idle</b>; leave it off on shared devices. Tap the warning to continue. "
-        "<b>Kiosk screens: about 4 minutes idle</b> returns to the badge prompt — just scan back in.",
+        "<b>Kiosk screens: about 4 minutes idle</b> returns to the Employee ID prompt — just enter it again.",
         "<b>No fixed daily re-login.</b> While you keep using the app it renews your session for you. "
         "A session only dies of old age after <b>7 days unused</b> — then you sign in fresh.",
         "<b>5 wrong passwords = locked 30 minutes.</b> There is no admin unlock — wait it out, then try once.",
@@ -651,7 +650,7 @@ def build_login_card():
         "New colleague? Self-registration creates an <b>inactive</b> account an Admin must approve with the right "
         "role — route new-hire access to the admin, not to a shared login.",
         "Leavers are deactivated, never deleted (audit trail).",
-        "<b>Lost badge = report it immediately.</b> A badge alone is a full login for that person.",
+        "<b>Lost Employee ID = report it immediately.</b> An Employee ID alone is a full login for that person.",
     ])
     build("12-card-login-and-sessions.pdf", "WERCO-OB-12", story)
 
@@ -670,7 +669,7 @@ def build_support_card():
     steps(story, [
         "<b>Your floor champion or office lead</b> — first stop. They carry the role cards and the "
         "Known Sharp Edges sheet; most “is this broken?” questions end here.",
-        "<b>The admin</b> — anything involving accounts, roles, badges, stations, imports, or the egress switches.",
+        "<b>The admin</b> — anything involving accounts, roles, Employee IDs, stations, imports, or the egress switches.",
         "<b>Jon</b> — suspected real bugs, data problems, or anything the admin can't clear. "
         "Hotfixes and rollbacks happen at this level.",
     ])
@@ -820,7 +819,7 @@ def build_cutover_checklist():
     _checklist(story, [
         "<b>1 · Work Centers</b> — import-csv; created count matches file rows.",
         "<b>2 · Users / Operators</b> — non-operator rows need passwords (or the Default Password box); "
-        "operators auto-generate (badge login). Employee IDs already audited for trailing-4 uniqueness.",
+        "operators auto-generate (Employee ID sign-in). Employee IDs already audited for trailing-4 uniqueness.",
         "<b>3 · Customers</b> — import-csv; spot-check three records.",
         "<b>4 · Vendors</b> — already loaded (VND-001...VND-100). Verify list intact; print/export codes for step 10.",
         "<b>5 · Parts</b> — import-csv. Part numbers must not collide with materials (shared master table).",

@@ -1,10 +1,10 @@
 /**
- * Admin > Badge Sign-in tab.
+ * Admin > Employee ID Sign-in tab.
  *
- * The company's floor-PIN policy (`require_floor_pin`, AS9100D 8.5.2). A badge
- * with a PIN always needs it; this switch decides what happens to a badge WITHOUT
- * one — off, it signs in on the badge alone as before; on, it is refused at the
- * kiosk, the crew station and Badge Only sign-in until a supervisor sets a PIN in
+ * The company's floor-PIN policy (`require_floor_pin`, AS9100D 8.5.2). An Employee ID
+ * with a PIN always needs it; this switch decides what happens to an Employee ID WITHOUT
+ * one — off, it signs in on the Employee ID alone as before; on, it is refused at the
+ * kiosk, the crew station and Employee ID sign-in until a supervisor sets a PIN in
  * Users.
  *
  * Non-optimistic, unlike the sibling egress switches: the write answers with
@@ -75,11 +75,11 @@ export default function FloorPinPolicyTab() {
       setConfirmOn(false);
       showToast(
         'success',
-        nowRequired ? 'A PIN is now required for badge sign-in' : 'A PIN is no longer required for badge sign-in'
+        nowRequired ? 'A PIN is now required for Employee ID sign-in' : 'A PIN is no longer required for Employee ID sign-in'
       );
     } catch (err) {
       setConfirmOn(false);
-      showToast('error', apiErrorDetail(err, 'Failed to update the badge sign-in policy'));
+      showToast('error', apiErrorDetail(err, 'Failed to update the Employee ID sign-in policy'));
     } finally {
       setSaving(false);
     }
@@ -100,7 +100,7 @@ export default function FloorPinPolicyTab() {
   }
 
   if (loadError) {
-    return <ErrorState message="Could not load the badge sign-in policy." onRetry={() => void load()} />;
+    return <ErrorState message="Could not load the Employee ID sign-in policy." onRetry={() => void load()} />;
   }
 
   return (
@@ -109,12 +109,12 @@ export default function FloorPinPolicyTab() {
         <div className="mb-3">
           <h3 className="text-sm font-semibold uppercase tracking-wide text-surface-700 flex items-center gap-2">
             <IdentificationIcon className="h-5 w-5 text-werco-600" aria-hidden="true" />
-            Floor PIN for Badge Sign-in
+            Floor PIN for Employee ID Sign-in
           </h3>
           <p className="text-xs text-surface-500 mt-0.5">
-            A floor PIN is the second factor on a badge or employee-ID sign-in (kiosk, crew station and Badge Only), so
-            work recorded under a badge was recorded by the person who holds it. A badge that has a PIN always asks for
-            it.
+            A floor PIN is the second factor on Employee ID sign-in (kiosk, crew station and the Employee ID tab), so
+            work recorded under an Employee ID was recorded by the person who holds it. An Employee ID that has a PIN
+            always asks for it.
           </p>
         </div>
 
@@ -135,18 +135,18 @@ export default function FloorPinPolicyTab() {
             <input
               id="require-floor-pin-toggle"
               type="checkbox"
-              aria-label="Require a PIN for badge sign-in"
+              aria-label="Require a PIN for Employee ID sign-in"
               aria-describedby="require-floor-pin-help"
               className="checkbox mt-0.5 row-span-2"
               checked={required}
               disabled={!canEdit || saving}
               onChange={e => handleToggle(e.target.checked)}
             />
-            <span className="text-sm font-semibold text-surface-800">Require a PIN for badge sign-in</span>
+            <span className="text-sm font-semibold text-surface-800">Require a PIN for Employee ID sign-in</span>
             <span id="require-floor-pin-help" className="block text-xs text-surface-500 mt-1">
-              When on, a badge with no floor PIN is refused at sign-in until a supervisor sets one in Users. When off, a
-              badge with no PIN signs in on the badge alone. Password sign-in is not affected either way. Changing this
-              is recorded on the audit trail.
+              When on, an Employee ID with no floor PIN is refused at sign-in until a supervisor sets one in Users. When
+              off, an Employee ID with no PIN signs in on the Employee ID alone. Password sign-in is not affected either
+              way. Changing this is recorded on the audit trail.
             </span>
           </label>
           {saving && (
@@ -164,11 +164,11 @@ export default function FloorPinPolicyTab() {
             <ExclamationTriangleIcon className="h-5 w-5 text-amber-500 flex-shrink-0 mt-0.5" aria-hidden="true" />
             <div className="text-sm">
               <p className="font-semibold text-amber-400">
-                {usersWithoutPin} active badge {usersWithoutPin === 1 ? 'user has' : 'users have'} no floor PIN
+                {usersWithoutPin} active Employee ID {usersWithoutPin === 1 ? 'user has' : 'users have'} no floor PIN
               </p>
               <p className="text-surface-500 mt-0.5">
-                {usersWithoutPin === 1 ? 'That person is' : 'They are'} refused at the kiosk, the crew station and Badge
-                Only sign-in until a PIN is set. Set PINs from the Floor PIN column in{' '}
+                {usersWithoutPin === 1 ? 'That person is' : 'They are'} refused at the kiosk, the crew station and
+                Employee ID sign-in until a PIN is set. Set PINs from the Floor PIN column in{' '}
                 <Link to="/users" className="text-werco-600 underline">
                   Users
                 </Link>
@@ -179,15 +179,15 @@ export default function FloorPinPolicyTab() {
         )}
         {required && usersWithoutPin === 0 && (
           <p role="status" className="mt-4 text-sm text-surface-500">
-            Every active badge user has a floor PIN.
+            Every active Employee ID user has a floor PIN.
           </p>
         )}
       </section>
 
       <ConfirmDialog
         open={confirmOn}
-        title="Require a PIN for badge sign-in?"
-        message="Every badge and employee-ID sign-in will need a floor PIN. A badge with no PIN is refused at the kiosk, the crew station and Badge Only sign-in until a supervisor sets one in Users. The change takes effect immediately and is recorded on the audit trail."
+        title="Require a PIN for Employee ID sign-in?"
+        message="Every Employee ID sign-in will need a floor PIN. An Employee ID with no PIN is refused at the kiosk, the crew station and Employee ID sign-in until a supervisor sets one in Users. The change takes effect immediately and is recorded on the audit trail."
         confirmLabel="Require PIN"
         variant="warning"
         pending={saving}

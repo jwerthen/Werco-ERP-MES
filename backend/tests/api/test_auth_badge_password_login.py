@@ -252,7 +252,7 @@ def test_a_badge_and_the_right_password_mint_tokens(client: TestClient, db_sessi
     ``employee-id:`` prefix rather than passing it through ``email=``. That matters
     permanently: migrations 008/060 refuse UPDATE and DELETE on ``audit_logs``, so a row
     that records a badge under a key named "email" can never be corrected, and a consumer
-    filtering that key for addresses would swallow exactly the rows a badge sign-in
+    filtering that key for addresses would swallow exactly the rows a Employee ID sign-in
     produces.
     """
     user = make_user(db_session, employee_id="EMP-4242")
@@ -907,7 +907,7 @@ def test_the_password_route_429_names_the_wait_its_own_cooldown_implies(client: 
 
     assert "a few minutes" not in detail, "the kiosk's wording is back on the hour-long block"
     assert detail != KIOSK_THROTTLE_DETAIL
-    assert "Badge sign-in at the kiosk is unaffected." in detail, (
+    assert "Employee ID sign-in at the kiosk is unaffected." in detail, (
         "the body must also say what still works: the kiosk holds a separate budget (§5B), "
         "so an operator turned away here can still start their shift at the station"
     )
@@ -1795,7 +1795,7 @@ def test_the_kiosk_409_does_not_burn_the_badge_routes_failure_budget(client: Tes
 
     An ambiguous badge is an admin data problem and the account provably exists, so it is
     not a wrong guess. Counting it would let ONE duplicated row lock a whole shop's egress
-    IP out of badge sign-in for the 15-minute cooldown, with no admin reset -- an outage
+    IP out of Employee ID sign-in for the 15-minute cooldown, with no admin reset -- an outage
     caused by the data error rather than by anyone attacking.
     """
     make_user(db_session, company_id=COMPANY_A, employee_id="SHARED-10")

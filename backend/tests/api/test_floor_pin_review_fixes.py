@@ -58,8 +58,8 @@ TESTCLIENT_IP = "testclient"
 PIN = "830416"
 NEW_PIN = "529038"
 WRONG_PIN = "174926"
-INVALID = "Invalid badge or PIN"
-REAUTH = {"code": "floor_pin_reauth_required", "message": "Sign in again with your badge and PIN."}
+INVALID = "Invalid Employee ID or PIN"
+REAUTH = {"code": "floor_pin_reauth_required", "message": "Sign in again with your Employee ID and PIN."}
 RESET_REQUIRED = {
     "code": "floor_pin_reset_required",
     "message": "Your role changed. Ask an Admin to set a new floor PIN.",

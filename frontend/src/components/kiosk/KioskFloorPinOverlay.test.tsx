@@ -160,8 +160,8 @@ describe('KioskFloorPinOverlay', () => {
   });
 
   it('shows the refusal from the previous attempt', () => {
-    renderOverlay({ error: 'Invalid badge or PIN', verifying: false, attempt: 2 });
-    expect(screen.getByRole('alert')).toHaveTextContent('Invalid badge or PIN');
+    renderOverlay({ error: 'Invalid Employee ID or PIN', verifying: false, attempt: 2 });
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid Employee ID or PIN');
   });
 });
 
@@ -171,12 +171,12 @@ describe('KioskFloorPinOverlay', () => {
 const CHALLENGE = {
   response: { status: 401, data: { detail: { code: 'floor_pin_required', message: 'Enter your PIN.' } } },
 };
-const WRONG = { response: { status: 401, data: { detail: 'Invalid badge or PIN' } } };
+const WRONG = { response: { status: 401, data: { detail: 'Invalid Employee ID or PIN' } } };
 const NOT_SET = {
   response: {
     status: 403,
     data: {
-      detail: { code: 'floor_pin_not_set', message: 'No PIN is set for this badge. Ask a supervisor to set one.' },
+      detail: { code: 'floor_pin_not_set', message: 'No PIN is set for this Employee ID. Ask a supervisor to set one.' },
     },
   },
 };
@@ -223,7 +223,7 @@ describe('KioskBadgeLogin with a floor PIN', () => {
     await screen.findByTestId('kiosk-floor-pin-dialog');
     typePin('1357');
 
-    expect(await screen.findByText('Invalid badge or PIN')).toBeInTheDocument();
+    expect(await screen.findByText('Invalid Employee ID or PIN')).toBeInTheDocument();
     await waitFor(() => expect(pinInput().value).toBe(''));
     typePin('0912');
     await waitFor(() => expect(onLogin).toHaveBeenLastCalledWith('4217', '0912'));
@@ -240,7 +240,7 @@ describe('KioskBadgeLogin with a floor PIN', () => {
     await waitFor(() => expect(screen.queryByTestId('kiosk-floor-pin-dialog')).not.toBeInTheDocument());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(onLogin).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for Employee ID…');
   });
 
   it('a pad left alone for a minute cancels itself and frees the badge reader', async () => {
@@ -276,7 +276,7 @@ describe('KioskBadgeLogin with a floor PIN', () => {
     scan('4217');
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'No PIN is set for this badge. Ask a supervisor to set one.'
+      'No PIN is set for this Employee ID. Ask a supervisor to set one.'
     );
     expect(screen.queryByTestId('kiosk-floor-pin-dialog')).not.toBeInTheDocument();
     expect(screen.queryByText(/\[object/)).not.toBeInTheDocument();

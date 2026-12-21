@@ -28,7 +28,7 @@ interface KioskDocViewerProps {
   initialTab: KioskDocTab;
   transport: KioskDocTransport;
   onBack: () => void;
-  /** Crew override for 401-ish failures ("Badge session expired — rescan to view"). */
+  /** Crew override for 401-ish failures ("Employee ID session expired — enter it again to view"). */
   sessionExpiredMessage?: string;
 }
 

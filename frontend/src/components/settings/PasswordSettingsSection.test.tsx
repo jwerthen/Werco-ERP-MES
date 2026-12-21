@@ -144,7 +144,7 @@ describe('PasswordSettingsSection', () => {
     [422, 'Value error, Password must be at least 12 characters long'],
     [
       403,
-      'Your password is changed by you, signed in to the app: an API token or a shop-floor badge or station token cannot change a password.',
+      'Your password is changed by you, signed in to the app: an API token or a shop-floor Employee ID or station token cannot change a password.',
     ],
     [503, 'Unable to save audit record'],
   ])(

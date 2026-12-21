@@ -10,7 +10,7 @@
 
 When you sign in, the system takes you straight to the **Shop Floor Operations** screen — the kiosk. This is where you spend almost all of your time. The first time you land here, a **First Shift** tour walks the station picker, **+1 piece**, **Process steps**, and **Hold**. Finish or close it once; the next tablet you sign in on will remember.
 
-> Heads up: Your administrator or IT will create your account and give you your sign-in details. At many stations you sign in with your employee badge number instead of a password. Never share your sign-in.
+> Heads up: Your administrator or IT will create your account and give you your sign-in details. At many stations you sign in with your Employee ID instead of a password. Never share your sign-in.
 
 ![Shop floor kiosk showing the work queue cards in running order](images/shopfloor-kiosk-queue.png)
 *The kiosk opens to your station's work, listed in running order — the first job is what to run next.*
@@ -31,11 +31,11 @@ Run through this every time you start, before you touch a part:
 
 Some cells have a dedicated wall or machine-side touchscreen that runs a simpler, big-button version of the kiosk, set up by IT for that one station. If your cell has one, it works like this:
 
-1. **Scan your badge** (or type your employee number on the on-screen pad and press the arrow). You don't need to tap anything first — just scan.
+1. **Enter your Employee ID** on the on-screen pad and press the arrow. Shop-floor sign-in is Employee ID only.
 2. The screen shows **your station's queue**. Tap a job, then tap **CLOCK IN**. That's it — two taps. Jobs your manager put in a running order are at the top, each marked **RUN 1**, **RUN 2**, and so on — work them in that order unless your lead says otherwise. Jobs with no RUN mark come after them. The order is a recommendation: you can still start any job on the list — except one marked **NOT RELEASED** or **WO ON HOLD**: its work order isn't released yet or is on hold, so **CLOCK IN** is greyed out and the job card itself says why and who can clear it. Only a supervisor can clear that. A held job shows **Complete** greyed out with the hold reason. If Complete is greyed out because nobody has clocked in, clock in first.
 3. While you're on a job, a banner stays pinned at the top with three big buttons: **REPORT PRODUCTION** (enter good and scrap on the keypad — any scrap makes you pick a reason from the grid, no skipping it), **COMPLETE** (closes your time and finishes the step), and **HOLD** (pick why the job is stopping — material missing, machine down, and so on). A smaller **CORRECT OVER-COUNT** button sits beside them for fixing a miscount — see [Fixing an over-count](#fixing-an-over-count-you-entered-too-many) — and **CLOCK OUT · KEEP OPEN** sits below them for ending your session without finishing the step (enter only the pieces you made this session; the step stays open for the next shift).
    - **COMPLETE** fills in the pieces still to be accounted for. If your count comes up short, the screen shows **SHORT** and won't complete until every piece is accounted for: record the pieces you finished, tap **Report as scrap** for pieces that were lost (pick a reason), or keep the step open. See [When your count comes up short](#when-your-count-comes-up-short).
-4. **It logs you out by itself** after about 4 minutes of no touching, with a countdown warning first — tap anywhere to stay on. Always scan in as yourself; never work under someone else's badge.
+4. **It logs you out by itself** after about 4 minutes of no touching, with a countdown warning first — tap anywhere to stay on. Always sign in as yourself; never work under someone else's Employee ID.
 
 If the screen shows a red **OFFLINE** banner, the kiosk lost its connection — what you've typed stays on screen, but nothing saves until it reconnects. If a button refuses with a message (an earlier step at another station isn't done, something on your machine is on hold), that's the same sequence protection described below — read the message, then run the next job and tell your lead.
 
@@ -181,7 +181,7 @@ If you find scrap after a step was already completed, clock out with 0 and tell 
 
 If you accidentally recorded **more good parts than you actually made** — a double-scan, a typo, or a count entered twice — you can walk it back yourself while you're still checked in to the job:
 
-- **On the fixed station kiosk:** tap **CORRECT OVER-COUNT** on the pinned banner, enter how many good parts to **remove** on the keypad, pick a **reason** from the grid (Double-counted, Scanned twice, Wrong qty entered, and so on — a reason is required), and confirm. On a crew station you'll scan your badge to sign it.
+- **On the fixed station kiosk:** tap **CORRECT OVER-COUNT** on the pinned banner, enter how many good parts to **remove** on the keypad, pick a **reason** from the grid (Double-counted, Scanned twice, Wrong qty entered, and so on — a reason is required), and confirm. On a crew station you'll enter your Employee ID to sign it.
 - **On the desktop shop floor:** open the **Add Completed Quantity** window (**More**), flip the toggle at the top from **Add completed** to **Correct over-count**, enter the number to remove and a short reason, and tap **Remove from Completed**.
 
 A few things to know:

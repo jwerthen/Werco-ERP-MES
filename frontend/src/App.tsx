@@ -236,7 +236,7 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (user?.role !== 'admin' && user?.role !== 'platform_admin' && !user?.is_superuser) {
-    return <Navigate to="/unauthorized" />;
+    return <Navigate to="/unauthorized" state={{ from: location, adminOnly: true }} replace />;
   }
 
   return <>{children}</>;
@@ -255,7 +255,7 @@ function PlatformAdminRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (user?.role !== 'platform_admin' && !user?.is_superuser) {
-    return <Navigate to="/unauthorized" />;
+    return <Navigate to="/unauthorized" state={{ from: location, platformOnly: true }} replace />;
   }
 
   return <>{children}</>;

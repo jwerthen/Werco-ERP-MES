@@ -4,7 +4,7 @@
  * The API client (services/api.ts) clears the session and leaves the server's message in
  * sessionStorage (utils/signInNotice); off the kiosk it also redirects to
  * `/login?reason=pin_reauth&mode=employee&returnTo=…`. Pinned here: the Login page shows the
- * message once and opens Badge Only (only badge sessions are ended this way), with its own
+ * message once and opens Employee ID (only badge sessions are ended this way), with its own
  * copy when no message survived; the kiosk badge screen shows it until the next attempt.
  * And the 403 `floor_pin_reset_required` on sign-on is shown like `floor_pin_not_set`: the
  * message, no PIN pad.
@@ -25,7 +25,7 @@ jest.mock('../context/AuthContext', () => ({
   useAuth: () => ({ login: jest.fn(), loginWithEmployeeId: mockBadgeLogin }),
 }));
 
-const SERVER_MESSAGE = 'Sign in again with your badge and PIN.';
+const SERVER_MESSAGE = 'Sign in again with your Employee ID and PIN.';
 const RESET_MESSAGE = 'Your role changed. Ask an Admin to set a new floor PIN.';
 const RESET_REQUIRED = {
   response: { status: 403, data: { detail: { code: FLOOR_PIN_RESET_REQUIRED_CODE, message: RESET_MESSAGE } } },
@@ -44,12 +44,12 @@ beforeEach(() => {
 });
 
 describe('Login after floor_pin_reauth_required', () => {
-  it('shows the server message once and opens Badge Only', async () => {
+  it('shows the server message once and opens Employee ID', async () => {
     setSignInNotice(SERVER_MESSAGE);
     const { unmount } = renderLogin('?reason=pin_reauth&mode=employee&returnTo=%2Fwork-orders');
 
     expect(await screen.findByText(SERVER_MESSAGE)).toBeInTheDocument();
-    expect(screen.getByLabelText('Employee / Badge ID')).toBeInTheDocument();
+    expect(screen.getByLabelText('Employee ID')).toBeInTheDocument();
     unmount();
 
     // Consumed: a later visit without the reason shows nothing.
@@ -66,7 +66,7 @@ describe('Login after floor_pin_reauth_required', () => {
     mockBadgeLogin.mockRejectedValueOnce(RESET_REQUIRED);
     renderLogin('?kiosk=1');
 
-    fireEvent.change(screen.getByLabelText('Employee / Badge ID'), { target: { value: '4217' } });
+    fireEvent.change(screen.getByLabelText('Employee ID'), { target: { value: '4217' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
     expect(await screen.findByText(RESET_MESSAGE)).toBeInTheDocument();

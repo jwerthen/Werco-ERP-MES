@@ -165,7 +165,7 @@ async function openJobDetail() {
 async function openStepsAsAlice() {
   await openJobDetail();
   fireEvent.click(screen.getByTestId('crew-steps-verb'));
-  await screen.findByText(/scan badge to open steps/i);
+  await screen.findByText(/enter Employee ID to open steps/i);
   scanBadge('E013');
   await screen.findByTestId('kiosk-steps-progress');
 }
@@ -216,7 +216,7 @@ describe('CrewStationKiosk process steps', () => {
     fireEvent.click(screen.getByTestId('crew-steps-verb'));
 
     // No steps read before the badge establishes the recording identity.
-    expect(await screen.findByText(/scan badge to open steps/i)).toBeInTheDocument();
+    expect(await screen.findByText(/enter Employee ID to open steps/i)).toBeInTheDocument();
     expect(mocked.getOperationSteps).not.toHaveBeenCalled();
 
     scanBadge('E013');
@@ -279,8 +279,8 @@ describe('CrewStationKiosk process steps', () => {
     fireEvent.change(screen.getByLabelText(/measured value/i), { target: { value: '12' } });
     fireEvent.click(screen.getByTestId('kiosk-record-201'));
 
-    expect(await screen.findByText(/scan badge to open steps/i)).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent(/badge session expired/i);
+    expect(await screen.findByText(/enter Employee ID to open steps/i)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Employee ID session expired/i);
     // Flow reset, not a station lock: no PIN screen, token untouched.
     expect(screen.queryByText(/enter station pin/i)).not.toBeInTheDocument();
     expect(mocked.clearStationToken).not.toHaveBeenCalled();

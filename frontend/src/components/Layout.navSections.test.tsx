@@ -136,12 +136,13 @@ function hasNavEntry(label: string): boolean {
 const ALWAYS_RENDERED_NAV_LABELS = [
   // Overview (top-level links)
   'Dashboard',
-  'Action Inbox',
-  // Production: Shop Floor is a group; the rest are top-level links.
+  'Floor Exceptions',
+  // Production: Shop Floor, Planning, and Laser Nests are groups.
   'Shop Floor',
-  'Scheduling',
-  'Due Dates',
+  'Planning',
   'Work Orders',
+  'Customer POs',
+  'Laser Nests',
   'Maintenance',
   'Tool Management',
   'OEE',
@@ -248,12 +249,12 @@ describe('Layout sectioned sidebar (operator / streamlined RBAC)', () => {
 
     // Filtered out for operators (top-level items / groups in dropped sections).
     expect(hasNavEntry('Work Orders')).toBe(false);
-    expect(hasNavEntry('Action Inbox')).toBe(false);
+    expect(hasNavEntry('Floor Exceptions')).toBe(false);
     expect(hasNavEntry('Administration')).toBe(false);
     expect(hasNavEntry('Engineering Changes')).toBe(false);
     expect(hasNavEntry('Parts')).toBe(false);
-    expect(hasNavEntry('Scheduling')).toBe(false);
-    expect(hasNavEntry('Due Dates')).toBe(false);
+    expect(hasNavEntry('Planning')).toBe(false);
+    expect(hasNavEntry('Customer POs')).toBe(false);
     expect(hasNavEntry('Purchasing')).toBe(false);
     expect(hasSectionHeader('Admin')).toBe(false);
     if (path.startsWith('/shop-floor')) {
@@ -294,6 +295,43 @@ describe('Layout sectioned sidebar (operator / streamlined RBAC)', () => {
   });
 });
 
+describe('Layout role-streamlined navigation', () => {
+  it('hides planner and purchasing clutter from quality while keeping quality work', () => {
+    mockUser.value = { id: 4, role: 'quality', first_name: 'Q', last_name: 'A', email: 'q@x.y' };
+    renderLayout('/quality');
+    expect(hasNavEntry('Quality')).toBe(true);
+    expect(hasNavEntry('Work Orders')).toBe(true);
+    expect(hasNavEntry('Customer POs')).toBe(true);
+    expect(hasNavEntry('Floor Exceptions')).toBe(true);
+    expect(hasNavEntry('Planning')).toBe(false);
+    expect(hasNavEntry('Purchasing')).toBe(false);
+    expect(hasNavEntry('Laser Nests')).toBe(false);
+    expect(hasSectionHeader('Sales & Quoting')).toBe(false);
+    expect(hasNavEntry('Administration')).toBe(true);
+  });
+
+  it('keeps shipping on warehouse, work orders, and customer POs', () => {
+    mockUser.value = { id: 5, role: 'shipping', first_name: 'S', last_name: 'H', email: 's@x.y' };
+    renderLayout('/warehouse?tab=shipping');
+    expect(hasNavEntry('Warehouse')).toBe(true);
+    expect(hasNavEntry('Work Orders')).toBe(true);
+    expect(hasNavEntry('Customer POs')).toBe(true);
+    expect(hasNavEntry('Quality')).toBe(false);
+    expect(hasNavEntry('Planning')).toBe(false);
+    expect(hasNavEntry('Engineering')).toBe(false);
+    expect(hasSectionHeader('Admin')).toBe(false);
+  });
+
+  it('keeps viewer scorecards without the rest of Administration', () => {
+    mockUser.value = { id: 6, role: 'viewer', first_name: 'V', last_name: 'W', email: 'v@x.y' };
+    renderLayout('/supplier-scorecards');
+    expect(hasNavEntry('Administration')).toBe(true);
+    expect(hasNavEntry('Supplier Scorecards')).toBe(true);
+    expect(hasNavEntry('Users')).toBe(false);
+    expect(hasNavEntry('Admin Settings')).toBe(false);
+  });
+});
+
 describe('Layout office navigation remains available by role', () => {
   it.each([
     ['admin', '/work-orders'], ['manager', '/work-orders'],
@@ -301,7 +339,7 @@ describe('Layout office navigation remains available by role', () => {
   ])('retains full permitted office navigation for %s at %s', (role, path) => {
     mockUser.value = { id: 3, role, is_superuser: false, first_name: 'Office', last_name: 'User', email: 'office@x.y' };
     renderLayout(path);
-    for (const label of ['Dashboard', 'Action Inbox', 'Scheduling', 'Work Orders', 'Engineering', 'Purchasing', 'Reports']) {
+    for (const label of ['Dashboard', 'Floor Exceptions', 'Planning', 'Work Orders', 'Customer POs', 'Engineering', 'Purchasing', 'Reports']) {
       expect(hasNavEntry(label)).toBe(true);
     }
     expect(screen.getByRole('button', { name: 'Toggle Hank' })).toBeInTheDocument();

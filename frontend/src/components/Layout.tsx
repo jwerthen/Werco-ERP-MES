@@ -117,7 +117,7 @@ const navSections: NavSection[] = [
     label: 'Overview',
     items: [
       { name: 'Dashboard', href: '/', icon: HomeIcon },
-      { name: 'Action Inbox', href: '/action-inbox', icon: BellAlertIcon },
+      { name: 'Floor Exceptions', href: '/action-inbox', icon: BellAlertIcon },
       { name: 'Notifications', href: '/notifications', icon: BellIcon },
     ],
   },
@@ -136,36 +136,50 @@ const navSections: NavSection[] = [
           { name: 'Labor Review', href: '/labor-review', icon: ClipboardDocumentCheckIcon, permission: 'quality:inspect' },
         ],
       },
-      { name: 'Scheduling', href: '/scheduling', icon: CalendarDaysIcon },
-      // Read-only calendar / timeline / due board; gated like the route (work_orders:view).
-      { name: 'Due Dates', href: '/due-dates', icon: CalendarIcon },
-      // Route-gated on work_orders:edit in App.tsx (admin/manager/supervisor);
-      // operator/kiosk navs are already streamlined below.
-      { name: 'Dispatch Board', href: '/dispatch', icon: QueueListIcon },
+      {
+        name: 'Planning',
+        icon: CalendarDaysIcon,
+        children: [
+          { name: 'Scheduling', href: '/scheduling', icon: CalendarDaysIcon },
+          // Read-only calendar / timeline / due board; gated like the route (work_orders:view).
+          { name: 'Due Dates', href: '/due-dates', icon: CalendarIcon },
+          // Route-gated on work_orders:edit in App.tsx (admin/manager/supervisor);
+          // operator/kiosk navs are already streamlined below.
+          { name: 'Dispatch Board', href: '/dispatch', icon: QueueListIcon, permission: 'work_orders:edit' },
+        ],
+      },
       { name: 'Work Orders', href: '/work-orders', icon: ClipboardDocumentListIcon },
-      // Laser nests with no sheet tied. Same gate as the route and the endpoints
-      // (laser_nests.py -> ADMIN / MANAGER / SUPERVISOR = work_orders:edit).
+      // Customer PO dashboard — same gate as the route (work_orders:view).
+      { name: 'Customer POs', href: '/work-orders/customer-pos', icon: DocumentTextIcon },
       {
-        name: 'Untied Laser Nests',
-        href: '/laser-nests/untied',
+        name: 'Laser Nests',
         icon: ScissorsIcon,
-        permission: 'work_orders:edit',
-      },
-      // Backfill part links on existing nests from their stored PDFs (PR 6c).
-      // Same gate as the route and the endpoints (ADMIN / MANAGER / SUPERVISOR).
-      {
-        name: 'Nest Parts Backfill',
-        href: '/laser-nests/parts-backfill',
-        icon: DocumentMagnifyingGlassIcon,
-        permission: 'work_orders:edit',
-      },
-      // Nest parts-table rows with no confirmed part (PR 6b). Same gate as the route and the
-      // endpoint (GET /laser-nests/parts/unmatched -> ADMIN / MANAGER / SUPERVISOR = work_orders:edit).
-      {
-        name: 'Unmatched Nest Parts',
-        href: '/laser-nests/unmatched-parts',
-        icon: PuzzlePieceIcon,
-        permission: 'work_orders:edit',
+        children: [
+          // Laser nests with no sheet tied. Same gate as the route and the endpoints
+          // (laser_nests.py -> ADMIN / MANAGER / SUPERVISOR = work_orders:edit).
+          {
+            name: 'Untied Laser Nests',
+            href: '/laser-nests/untied',
+            icon: ScissorsIcon,
+            permission: 'work_orders:edit',
+          },
+          // Backfill part links on existing nests from their stored PDFs (PR 6c).
+          // Same gate as the route and the endpoints (ADMIN / MANAGER / SUPERVISOR).
+          {
+            name: 'Nest Parts Backfill',
+            href: '/laser-nests/parts-backfill',
+            icon: DocumentMagnifyingGlassIcon,
+            permission: 'work_orders:edit',
+          },
+          // Nest parts-table rows with no confirmed part (PR 6b). Same gate as the route and the
+          // endpoint (GET /laser-nests/parts/unmatched -> ADMIN / MANAGER / SUPERVISOR = work_orders:edit).
+          {
+            name: 'Unmatched Nest Parts',
+            href: '/laser-nests/unmatched-parts',
+            icon: PuzzlePieceIcon,
+            permission: 'work_orders:edit',
+          },
+        ],
       },
       { name: 'Maintenance', href: '/maintenance', icon: WrenchIcon2 },
       { name: 'Continuous Improvement', href: '/continuous-improvement', icon: LightBulbIcon },
@@ -305,6 +319,11 @@ function isHrefActive(href: string | undefined, location: { pathname: string; se
     });
     if (!match) return false;
     return true;
+  }
+  // Customer POs lives under /work-orders/customer-pos; keep Work Orders from
+  // claiming that child route as its own active state.
+  if (href === '/work-orders' && location.pathname.startsWith('/work-orders/customer-pos')) {
+    return location.pathname === href;
   }
   return location.pathname === href || (!exact && href !== '/' && location.pathname.startsWith(`${href}/`));
 }
@@ -629,6 +648,7 @@ export default function Layout({ children }: LayoutProps) {
 
   const isMac = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().indexOf('MAC') >= 0;
   const isOperator = user?.role === 'operator';
+  const role = user?.role;
   const isAdminUser = user?.role === 'admin' || user?.role === 'platform_admin' || user?.is_superuser === true;
   const isPlatformAdmin = user?.role === 'platform_admin' || user?.is_superuser === true;
   const operatorDisplayName = useMemo(() => {
@@ -674,7 +694,7 @@ export default function Layout({ children }: LayoutProps) {
       }))
       .filter(section => section.items.length > 0);
 
-    // RBAC-gated nav visibility: kiosk and operator roles see a streamlined set.
+    // RBAC-gated nav visibility: kiosk and floor/support roles see a streamlined set.
     let allowed: ((item: NavItem) => boolean) | null = null;
     if (isKiosk) {
       allowed = item => item.name === 'Shop Floor';
@@ -682,15 +702,78 @@ export default function Layout({ children }: LayoutProps) {
       // Operators can follow shop improvements alongside their production tools.
       const operatorAllowed = new Set(['Dashboard', 'Shop Floor', 'Quality', 'Maintenance', 'Continuous Improvement']);
       allowed = item => operatorAllowed.has(item.name);
+    } else if (role === 'quality') {
+      const qualityAllowed = new Set([
+        'Dashboard',
+        'Floor Exceptions',
+        'Notifications',
+        'Shop Floor',
+        'Work Orders',
+        'Customer POs',
+        'Maintenance',
+        'Continuous Improvement',
+        'Engineering',
+        'Warehouse',
+        'Quality',
+        'Documents',
+        'Analytics',
+      ]);
+      allowed = item => qualityAllowed.has(item.name);
+    } else if (role === 'shipping') {
+      const shippingAllowed = new Set([
+        'Dashboard',
+        'Notifications',
+        'Work Orders',
+        'Customer POs',
+        'Warehouse',
+        'Documents',
+      ]);
+      allowed = item => shippingAllowed.has(item.name);
+    } else if (role === 'viewer') {
+      const viewerAllowed = new Set([
+        'Dashboard',
+        'Notifications',
+        'Shop Floor',
+        'Planning',
+        'Work Orders',
+        'Customer POs',
+        'Maintenance',
+        'Engineering',
+        'Warehouse',
+        'Purchasing',
+        'Sales & Quoting',
+        'Quality',
+        'Documents',
+        'Analytics',
+        'Reports',
+      ]);
+      allowed = item => viewerAllowed.has(item.name);
     }
 
     if (!allowed) return withPermissions;
 
+    // Quality owns the Approved Supplier List and viewers can read scorecards,
+    // but neither role should see the rest of Administration. Keep that group
+    // with only Supplier Scorecards rather than dropping the page from the sidebar.
+    const scorecardOnlyAdmin = role === 'quality' || role === 'viewer';
+
     // Drop empty sections so no orphan headers render for streamlined roles.
     return withPermissions
-      .map(section => ({ ...section, items: section.items.filter(allowed!) }))
+      .map(section => ({
+        ...section,
+        items: section.items
+          .filter(item => allowed!(item) || (scorecardOnlyAdmin && item.name === 'Administration'))
+          .map(item => {
+            if (!(scorecardOnlyAdmin && item.name === 'Administration' && item.children)) return item;
+            return {
+              ...item,
+              children: item.children.filter(child => child.name === 'Supplier Scorecards'),
+            };
+          })
+          .filter(item => !item.children || item.children.length > 0),
+      }))
       .filter(section => section.items.length > 0);
-  }, [isKiosk, isOperator, pendingApprovalCount, can]);
+  }, [isKiosk, isOperator, role, pendingApprovalCount, can]);
 
   useEffect(() => {
     if (!isAdminUser) {
@@ -1119,7 +1202,7 @@ export default function Layout({ children }: LayoutProps) {
             </div>
 
             <div className="px-6 py-4 space-y-3">
-              <p className="text-sm text-base-content/70">Enter your employee ID (or 4-digit badge ID) to sign out.</p>
+              <p className="text-sm text-base-content/70">Enter your Employee ID to sign out.</p>
               <input
                 type="text"
                 inputMode="text"
@@ -1128,7 +1211,7 @@ export default function Layout({ children }: LayoutProps) {
                 onChange={e => setLogoutEmployeeId(e.target.value.replace(/[^A-Za-z0-9\-_]/g, '').slice(0, 50))}
                 className="du-input du-input-bordered w-full text-center text-lg"
                 placeholder="0000 or EMP-1001"
-                aria-label="Employee or badge ID to sign out"
+                aria-label="Employee ID to sign out"
                 autoFocus
               />
               {logoutError && <div className="du-alert du-alert-error py-2 text-sm">{logoutError}</div>}

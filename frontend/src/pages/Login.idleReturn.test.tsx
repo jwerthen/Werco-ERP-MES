@@ -26,7 +26,7 @@ it('returns badge operators to their requested job screen without switching back
     </MemoryRouter>
   );
   expect(screen.getByRole('status')).toHaveTextContent('This did not check you out of your job');
-  fireEvent.change(screen.getByLabelText('Employee / Badge ID'), { target: { value: '23' } });
+  fireEvent.change(screen.getByLabelText('Employee ID'), { target: { value: '23' } });
   fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
   await waitFor(() => expect(mockBadgeLogin).toHaveBeenCalledWith('0023'));
   await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(destination, { replace: true }));

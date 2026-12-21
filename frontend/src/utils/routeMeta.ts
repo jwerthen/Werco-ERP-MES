@@ -26,7 +26,7 @@ export interface RouteParent {
 export const routeTitles: Record<string, string> = {
   '/': 'Dashboard',
   '/hank-engineering': 'Hank Drawing Engineering',
-  '/action-inbox': 'Action Inbox',
+  '/action-inbox': 'Daily Floor Exceptions',
   '/notifications': 'Notifications',
   '/settings': 'My Settings',
   '/change-password': 'Change Password',
@@ -189,7 +189,7 @@ const detailRoutes: DetailRoute[] = [
     parent: { label: 'Purchase Orders', href: '/purchasing' },
   },
   {
-    pattern: /^\/work-orders\/(?!new$)[^/]+$/,
+    pattern: /^\/work-orders\/(?!new$|customer-pos$)[^/]+$/,
     title: 'Work Order',
     parent: { label: 'Work Orders', href: '/work-orders' },
   },

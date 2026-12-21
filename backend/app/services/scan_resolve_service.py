@@ -401,7 +401,7 @@ def _resolve_employee(db: Session, *, company_id: int, raw: str) -> ScanResult:
     )
     if user is None:
         if raw.isdigit():
-            return UnknownScanResult(code=raw, reason="No employee badge matches this id")
+            return UnknownScanResult(code=raw, reason="No Employee ID matches this id")
         return UnknownScanResult(code=raw, reason="Unrecognized code")
     return EmployeeScanResult(
         code=raw,

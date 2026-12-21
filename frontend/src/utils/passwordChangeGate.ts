@@ -3,7 +3,7 @@
  *
  * The API skips the gate for badge / PIN sessions (`_auth_methods`), and
  * `POST /users/change-password` refuses a crew-station badge token. The SPA
- * must match: a badge sign-in never lands on `/change-password`.
+ * must match: a Employee ID sign-in never lands on `/change-password`.
  */
 
 export const MUST_CHANGE_PASSWORD_DETAIL =

@@ -236,7 +236,7 @@ describe('ContextualAIStrip', () => {
     const region = await strip();
     expect(within(region).queryByRole('link', { name: /open record/i })).not.toBeInTheDocument();
     // The strip's own Action Inbox link is unaffected.
-    expect(within(region).getByRole('link', { name: 'Open Action Inbox' })).toBeInTheDocument();
+    expect(within(region).getByRole('link', { name: 'Open Floor Exceptions' })).toBeInTheDocument();
   });
 
   it('keeps each card disabled until its OWN apply settles when two are in flight', async () => {

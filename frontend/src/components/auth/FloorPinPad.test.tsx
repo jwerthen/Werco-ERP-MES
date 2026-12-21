@@ -102,10 +102,10 @@ describe('FloorPinPad (kiosk)', () => {
   });
 
   it('announces the refusal and wires it to the field', () => {
-    renderPad({ error: 'Invalid badge or PIN', badgeLabel: '4217' });
+    renderPad({ error: 'Invalid Employee ID or PIN', badgeLabel: '4217' });
 
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('Invalid badge or PIN');
+    expect(alert).toHaveTextContent('Invalid Employee ID or PIN');
     expect(input()).toHaveAttribute('aria-invalid', 'true');
     expect(input().getAttribute('aria-describedby')?.split(' ')).toContain(alert.id);
     expect(screen.getByText('4217')).toBeInTheDocument();
@@ -131,10 +131,10 @@ describe('FloorPinPad (kiosk)', () => {
     const { rerender, props } = renderPad();
     press('2', '5', '8', '0');
 
-    rerender(<FloorPinPad {...props} attempt={2} error="Invalid badge or PIN" />);
+    rerender(<FloorPinPad {...props} attempt={2} error="Invalid Employee ID or PIN" />);
 
     expect(input().value).toBe('');
-    expect(screen.getByRole('alert')).toHaveTextContent('Invalid badge or PIN');
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid Employee ID or PIN');
   });
 
   it('Cancel calls onCancel and never onSubmit', () => {
@@ -184,8 +184,8 @@ describe('FloorPinPad (desk)', () => {
   });
 
   it('announces the server refusal', () => {
-    renderPad({ variant: 'desk', error: 'Invalid badge or PIN' });
-    expect(screen.getByRole('alert')).toHaveTextContent('Invalid badge or PIN');
+    renderPad({ variant: 'desk', error: 'Invalid Employee ID or PIN' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid Employee ID or PIN');
     expect(input()).toHaveAttribute('aria-invalid', 'true');
   });
 });

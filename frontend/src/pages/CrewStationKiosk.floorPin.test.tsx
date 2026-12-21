@@ -89,8 +89,8 @@ const ALICE_MINT = { access_token: 'op-token-alice', user: ALICE };
 
 const challenge = () =>
   new KioskApiError(401, { code: 'floor_pin_required', message: 'Enter your PIN.' }, 'Enter your PIN.');
-const wrongPin = () => new KioskApiError(401, 'Invalid badge or PIN', 'Invalid badge or PIN');
-const NOT_SET_MESSAGE = 'No PIN is set for this badge. Ask a supervisor to set one.';
+const wrongPin = () => new KioskApiError(401, 'Invalid Employee ID or PIN', 'Invalid Employee ID or PIN');
+const NOT_SET_MESSAGE = 'No PIN is set for this Employee ID. Ask a supervisor to set one.';
 const notSet = () => new KioskApiError(403, { code: 'floor_pin_not_set', message: NOT_SET_MESSAGE }, NOT_SET_MESSAGE);
 
 function renderKiosk() {
@@ -157,7 +157,7 @@ describe('CrewStationKiosk floor PIN at the badge-first scan', () => {
     await screen.findByTestId('kiosk-floor-pin-dialog');
     typePin('1357');
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid badge or PIN');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid Employee ID or PIN');
     expect(padIsOpen()).toBe(true);
     typePin('0912');
     expect(await screen.findByRole('heading', { name: 'Alice W' })).toBeInTheDocument();
@@ -175,7 +175,7 @@ describe('CrewStationKiosk floor PIN at the badge-first scan', () => {
 
     await waitFor(() => expect(padIsOpen()).toBe(false));
     expect(mocked.mintBadgeToken).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/Enter your PIN|Invalid badge|Could not read that badge/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Enter your PIN|Invalid Employee ID|Could not read that Employee ID/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /WO-2026-0142/i })).toBeInTheDocument();
   });
 
@@ -234,7 +234,7 @@ describe('CrewStationKiosk floor PIN at the badge-first scan', () => {
 
       expect(padIsOpen()).toBe(false);
       expect(mocked.mintBadgeToken).toHaveBeenCalledTimes(1);
-      expect(screen.queryByText(/Invalid badge|Could not read that badge/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Invalid Employee ID|Could not read that Employee ID/)).not.toBeInTheDocument();
       expect(mocked.clearStationToken).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: /WO-2026-0142/i })).toBeInTheDocument();
 

@@ -837,7 +837,7 @@ class ApiService {
    * End a session the server refused with `floor_pin_reauth_required`: the refused-
    * refresh path (logout + redirect, the kiosk staying put on its badge screen) plus
    * the reason. The message waits in sessionStorage for the sign-in screen (Login, or
-   * the kiosk badge screen); the Login redirect opens Badge Only, since only badge
+   * the kiosk badge screen); the Login redirect opens Employee ID, since only badge
    * sessions are ever ended this way.
    */
   private endSessionForPinReauth(error: unknown): void {
@@ -5916,7 +5916,7 @@ class ApiService {
   }
 
   /**
-   * Set or reset a user's floor PIN (badge sign-in second factor). Admin, or a Manager
+   * Set or reset a user's floor PIN (Employee ID sign-in second factor). Admin, or a Manager
    * for Operator / Supervisor / Shipping / Viewer accounts;
    * the server refuses 422 with a plain message naming the broken rule (never the
    * PIN), and clears the PIN's failed-attempt count and lock. Returns the user.

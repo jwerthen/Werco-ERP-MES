@@ -144,7 +144,7 @@ MSG_RETURN_TO_DRAFT_WORK_STARTED = (
 # PUT /work-orders/{id}, force-complete re-sending the recorded scrap, and the operation PUT.
 # A token's request that sends no reason, or re-sends the stored one, is untouched.
 API_TOKEN_SCRAP = (
-    "Scrap must be reported by a person (at the kiosk, with a crew badge, or signed in at a desk), not an API "
+    "Scrap must be reported by a person (at the kiosk, with a crew Employee ID, or signed in at a desk), not an API "
     "token: a scrap count is quality evidence someone has to have seen. Record good pieces only, or leave the "
     "work open for that person."
 )
@@ -210,7 +210,7 @@ API_TOKEN_NEST_PART_REIMPORT = (
 # as themselves -- never an API token, never a crew-station badge token.
 API_TOKEN_NEST_PART_BACKFILL = (
     "Backfilling laser nest parts from stored nest PDFs records which parts a planner accepted, so it must be "
-    "done by a person signed in to the app as themselves, not an API token or a crew-station badge."
+    "done by a person signed in to the app as themselves, not an API token or a crew-station Employee ID."
 )
 
 
@@ -220,7 +220,7 @@ API_TOKEN_NEST_PART_BACKFILL = (
 # refuse an API token that carries an AI read).
 API_TOKEN_NEST_PART_AI_READ = (
     "Reading a laser nest PDF's parts table with AI is an action for a person signed in to the app as "
-    "themselves, not an API token or a crew-station badge."
+    "themselves, not an API token or a crew-station Employee ID."
 )
 
 

@@ -10,7 +10,7 @@ export interface FloorPinPadProps {
    * 'desk' = a masked field for keyboard entry on the Login page.
    */
   variant: 'kiosk' | 'desk';
-  /** The previous attempt's refusal ("Invalid badge or PIN"), or null. */
+  /** The previous attempt's refusal ("Invalid Employee ID or PIN"), or null. */
   error: string | null;
   /** A PIN is with the server: keys, submit and cancel are held. */
   verifying: boolean;
@@ -33,8 +33,8 @@ const RANGE_TEXT = `${FLOOR_PIN_MIN_LENGTH}–${FLOOR_PIN_MAX_LENGTH} digits`;
 
 /** Shown when a badge scan landed in the PIN field and was thrown away. */
 export const SCAN_DISCARDED_HINT = {
-  kiosk: 'Badge scanned — enter your PIN on the keypad.',
-  desk: 'Badge scanned — type your PIN instead.',
+  kiosk: 'Employee ID entered — enter your PIN on the keypad.',
+  desk: 'Employee ID entered — type your PIN instead.',
 } as const;
 
 /**
@@ -84,7 +84,7 @@ export default function FloorPinPad({
   const errorId = useId();
   const kiosk = variant === 'kiosk';
 
-  // Every new ask (first prompt, or a re-ask after "Invalid badge or PIN") starts empty.
+  // Every new ask (first prompt, or a re-ask after "Invalid Employee ID or PIN") starts empty.
   useEffect(() => {
     setPin('');
     setFormatError(null);
@@ -164,7 +164,7 @@ export default function FloorPinPad({
       // (still well over the 44px touch minimum) rather than the 74px sign-in keys.
       <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-3 p-5" aria-busy={verifying}>
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-fd-blue">Badge sign-in</p>
+          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-fd-blue">Employee ID sign-in</p>
           <h2 id={headingId} className="mt-2 text-2xl font-bold leading-tight text-fd-ink">
             Enter your PIN
           </h2>
@@ -264,10 +264,10 @@ export default function FloorPinPad({
         <p className="mt-1 text-[13.5px] text-fd-mute">
           {badgeLabel ? (
             <>
-              Badge <span className="font-mono text-fd-ink">{badgeLabel}</span> needs its floor PIN to sign in.
+              Employee ID <span className="font-mono text-fd-ink">{badgeLabel}</span> needs its floor PIN to sign in.
             </>
           ) : (
-            'This badge needs its floor PIN to sign in.'
+            'This Employee ID needs its floor PIN to sign in.'
           )}
         </p>
       </div>
