@@ -57,6 +57,8 @@ export default function PartActivationDialog({ open, part, onClose, onChanged }:
   const { showToast } = useToast();
   const [reason, setReason] = useState('');
   const [acknowledgeStock, setAcknowledgeStock] = useState(false);
+  const [acknowledgeWhereUsed, setAcknowledgeWhereUsed] = useState(false);
+  const [whereUsedParents, setWhereUsedParents] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState('');
 
@@ -74,10 +76,29 @@ export default function PartActivationDialog({ open, part, onClose, onChanged }:
     if (open) return;
     setReason('');
     setAcknowledgeStock(false);
+    setAcknowledgeWhereUsed(false);
+    setWhereUsedParents([]);
     setServerError('');
   }, [open]);
 
-  const isDirty = open && !saving && (reason.trim().length > 0 || acknowledgeStock);
+  useEffect(() => {
+    if (!open || !part?.is_active) return;
+    let cancelled = false;
+    api.getPartWhereUsed?.(part.id)
+      ?.then(result => {
+        if (cancelled) return;
+        const parents = Array.from(new Set((result.used_in || []).map(row => row.parent_part_number).filter(Boolean)));
+        setWhereUsedParents(parents);
+      })
+      .catch(() => {
+        if (!cancelled) setWhereUsedParents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, part?.id, part?.is_active]);
+
+  const isDirty = open && !saving && (reason.trim().length > 0 || acknowledgeStock || acknowledgeWhereUsed);
   const { confirmDiscard } = useUnsavedChanges(isDirty, 'Discard this change without saving?');
 
   const requestClose = () => {
@@ -102,6 +123,7 @@ export default function PartActivationDialog({ open, part, onClose, onChanged }:
         ? await api.deactivatePart(part.id, {
             reason: reason.trim(),
             acknowledge_remaining_stock: acknowledgeStock,
+            acknowledge_where_used: acknowledgeWhereUsed,
           })
         : await api.activatePart(part.id, reason.trim() ? { reason: reason.trim() } : undefined);
 
@@ -203,6 +225,25 @@ export default function PartActivationDialog({ open, part, onClose, onChanged }:
             />
           )}
         </FormField>
+
+        {deactivating && whereUsedParents.length > 0 && (
+          <div className="rounded-sm border border-amber-500/50 bg-amber-500/10 px-3 py-2" data-testid="part-activation-where-used">
+            <p className="text-xs text-amber-200">
+              Still used on {whereUsedParents.length} live BOM{whereUsedParents.length === 1 ? '' : 's'}: {whereUsedParents.join(', ')}.
+            </p>
+            <label className="mt-2 flex items-start gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                className="mt-0.5 rounded border-slate-600 text-werco-navy-600"
+                checked={acknowledgeWhereUsed}
+                onChange={(event) => setAcknowledgeWhereUsed(event.target.checked)}
+                disabled={saving}
+                data-testid="part-activation-ack-where-used"
+              />
+              <span>Switch it off even though live BOMs still list it.</span>
+            </label>
+          </div>
+        )}
 
         {deactivating && (
           <div className="rounded-sm border border-fd-line px-3 py-2">

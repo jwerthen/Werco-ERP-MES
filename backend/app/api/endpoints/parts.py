@@ -23,7 +23,7 @@ from app.api.deps import (
 from app.core.time_utils import to_utc_iso
 from app.db.database import atomic_transaction, get_db
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem, representative_bom_ids
+from app.models.bom import BOM, BOMItem
 from app.models.part import ENGINEERING_PART_TYPES, Part, PartType, UnitOfMeasure, is_engineering_part_type
 from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
@@ -77,6 +77,7 @@ from app.services.part_revision_service import (
     lock_live_part_or_404,
     revision_carry_preview,
 )
+from app.services.part_where_used import live_where_used_parent_numbers, live_where_used_rows
 
 router = APIRouter()
 
@@ -1354,22 +1355,7 @@ def get_part_where_used(
     # assembly. The parent part is joined (not resolved through ``BOM.part``, which carries no
     # tenant predicate) and its tombstone filtered here -- ``tenant_parts_by_id``, which the
     # BOM-keyed ``/bom/{bom_id}/where-used`` uses, does not filter ``is_deleted``.
-    rows = (
-        db.query(BOMItem, BOM, Part)
-        .join(BOM, BOMItem.bom_id == BOM.id)
-        .join(Part, BOM.part_id == Part.id)
-        .filter(
-            BOMItem.component_part_id == part_id,
-            BOMItem.company_id == company_id,
-            BOM.company_id == company_id,
-            BOM.is_deleted == False,  # noqa: E712
-            Part.company_id == company_id,
-            Part.is_deleted == False,  # noqa: E712
-        )
-        .all()
-    )
-
-    listed_bom_ids = representative_bom_ids(bom for _, bom, _ in rows)
+    rows = live_where_used_rows(db, company_id, part_id)
     used_in = [
         PartWhereUsedRow(
             bom_item_id=item.id,
@@ -1390,9 +1376,6 @@ def get_part_where_used(
             item_type=_enum_text(item.item_type),
         )
         for item, bom, parent in rows
-        # One BOM per parent assembly (its active revision, else its newest; migration 144), so a
-        # parent holding a BOM per revision is listed once, under that row's ``bom_revision``.
-        if bom.id in listed_bom_ids
     ]
     used_in.sort(key=_where_used_sort_key)
     return PartWhereUsedResponse(part_id=part.id, part_number=part.part_number, used_in=used_in)
@@ -1538,6 +1521,19 @@ def deactivate_part(
             ),
         )
 
+    where_used_parents = live_where_used_parent_numbers(db, company_id, part.id)
+    if where_used_parents and not payload.acknowledge_where_used:
+        named = ", ".join(where_used_parents[:8])
+        extra = "" if len(where_used_parents) <= 8 else f" and {len(where_used_parents) - 8} more"
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Part '{part.part_number}' is still used on {len(where_used_parents)} live BOM"
+                f"{'' if len(where_used_parents) == 1 else 's'} ({named}{extra}). "
+                "Confirm you want to deactivate it anyway, or remove it from those BOMs first."
+            ),
+        )
+
     old_values = {"is_active": bool(part.is_active), "status": part.status}
     part.is_active = False
     part.status = OBSOLETE_PART_STATUS
@@ -1557,6 +1553,8 @@ def deactivate_part(
             "reason": payload.reason,
             "quantity_on_hand_at_deactivation": on_hand,
             "acknowledged_remaining_stock": bool(payload.acknowledge_remaining_stock),
+            "acknowledged_where_used": bool(payload.acknowledge_where_used),
+            "where_used_parent_count": len(where_used_parents),
         },
     )
 

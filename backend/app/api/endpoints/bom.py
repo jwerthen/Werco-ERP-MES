@@ -54,6 +54,7 @@ from app.schemas.bom_import import (
     parse_line_number,
 )
 from app.schemas.bom_revision import BOMActivateResponse
+from app.schemas.master_data_guardrails import BomBulkTagItemResult, BomBulkTagRequest, BomBulkTagResponse
 from app.services import bom_revision_service
 from app.services.audit_service import AuditService
 from app.services.bom_compare_service import compare_boms
@@ -90,6 +91,7 @@ from app.services.bom_line_sourcing import (
     resolve_line_sourcing,
     validate_new_line,
 )
+from app.services.bom_line_tags import apply_tag_mode, normalize_tags
 from app.services.completion_inventory_service import (
     armed_parts_affected_by_bom,
     backflush_armed_edit_warning,
@@ -431,6 +433,7 @@ def build_bom_item_response(
         splice_group=item.splice_group,
         release_mode=item.release_mode,
         release_group=item.release_group,
+        tags=item.tags,
         component_part=component_info,
         backflush_armed_warning=backflush_armed_warning,
         created_at=item.created_at,
@@ -1299,6 +1302,7 @@ def list_boms(
                             splice_group=item.splice_group,
                             release_mode=item.release_mode,
                             release_group=item.release_group,
+                            tags=item.tags,
                             component_part=component_info,
                             created_at=item.created_at,
                             updated_at=item.updated_at,
@@ -1446,6 +1450,10 @@ def create_bom(
             line_values["release_mode"], line_values["release_group"] = resolve_release_pair(
                 line_values.get("release_mode"), line_values.get("release_group")
             )
+            try:
+                line_values["tags"] = normalize_tags(line_values.get("tags"))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         item = BOMItem(bom_id=bom.id, company_id=company_id, **line_values)
         db.add(item)
@@ -2368,6 +2376,71 @@ def _is_bom_label_clash(exc: IntegrityError) -> bool:
 
 
 # BOM Item operations
+@router.post("/{bom_id}/items/bulk-tag", response_model=BomBulkTagResponse)
+def bulk_tag_bom_items(
+    bom_id: int,
+    payload: BomBulkTagRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Apply, replace, or remove tags on selected draft BOM lines. One audit row per changed line."""
+    bom = (
+        db.query(BOM)
+        .filter(BOM.id == bom_id, BOM.company_id == company_id, BOM.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if not bom:
+        raise HTTPException(status_code=404, detail="BOM not found")
+    _assert_bom_lines_editable(bom)
+
+    try:
+        normalize_tags(payload.tags)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    items = (
+        db.query(BOMItem)
+        .filter(
+            BOMItem.bom_id == bom.id,
+            BOMItem.company_id == company_id,
+            BOMItem.id.in_(payload.item_ids),
+        )
+        .all()
+    )
+    found = {item.id for item in items}
+    missing = [item_id for item_id in payload.item_ids if item_id not in found]
+    if missing:
+        raise HTTPException(status_code=404, detail="One or more BOM lines were not found on this BOM")
+
+    results = []
+    updated_count = 0
+    for item in items:
+        try:
+            next_tags = apply_tag_mode(item.tags, payload.tags, payload.mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if next_tags == item.tags:
+            results.append(BomBulkTagItemResult(item_id=item.id, tags=item.tags))
+            continue
+        old_tags = item.tags
+        item.tags = next_tags
+        audit.log_update(
+            "bom_line",
+            item.id,
+            f"BOM {bom.id} line {item.item_number}",
+            old_values={"tags": old_tags},
+            new_values={"tags": next_tags},
+            extra_data={"source": "bom_bulk_tag", "mode": payload.mode, "bom_id": bom.id},
+        )
+        updated_count += 1
+        results.append(BomBulkTagItemResult(item_id=item.id, tags=next_tags))
+
+    db.commit()
+    return BomBulkTagResponse(bom_id=bom.id, updated_count=updated_count, items=results)
+
+
 @router.post("/{bom_id}/items", response_model=BOMItemResponse)
 def add_bom_item(
     bom_id: int,
@@ -2465,6 +2538,10 @@ def add_bom_item(
         item_data['release_mode'], item_data['release_group'] = resolve_release_pair(
             item_data.get('release_mode'), item_data.get('release_group')
         )
+        try:
+            item_data['tags'] = normalize_tags(item_data.get('tags'))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         item = BOMItem(bom_id=bom_id, company_id=company_id, **item_data)
         db.add(item)
@@ -2522,6 +2599,7 @@ def add_bom_item(
             splice_group=item.splice_group,
             release_mode=item.release_mode,
             release_group=item.release_group,
+            tags=item.tags,
             component_part=component_info,
             backflush_armed_warning=warning,
             created_at=item.created_at,
@@ -2646,6 +2724,11 @@ def update_bom_item(
     # Release marks (migration 149). A request that does not mention them leaves the
     # stored pair alone, so saving an old unset line does not invent a mode.
     apply_release_update(item, update_data)
+    if "tags" in update_data:
+        try:
+            update_data["tags"] = normalize_tags(update_data.get("tags"))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Full-row snapshot BEFORE the setattr loop, so the diff is column-true rather than
     # whatever the request happened to name (mirrors ``update_work_center``).
@@ -2882,6 +2965,7 @@ def explode_bom_recursive(
             splice_group=item.splice_group,
             release_mode=item.release_mode,
             release_group=item.release_group,
+            tags=item.tags,
             component_part=(
                 component_part_info(components_by_id[item.component_part_id], has_bom=component_bom is not None)
                 if item.component_part_id in components_by_id

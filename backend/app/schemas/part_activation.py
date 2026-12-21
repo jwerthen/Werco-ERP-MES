@@ -47,6 +47,10 @@ class PartDeactivateRequest(BaseModel):
         default=False,
         description="Confirm deactivating a part that still has stock on hand.",
     )
+    acknowledge_where_used: bool = Field(
+        default=False,
+        description="Confirm deactivating a part that is still listed on a live BOM.",
+    )
 
     @field_validator("reason")
     @classmethod

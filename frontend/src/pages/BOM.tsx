@@ -50,6 +50,7 @@ interface BOMItem {
   find_number?: string;
   reference_designator?: string;
   notes?: string;
+  tags?: string | null;
   torque_spec?: string;
   installation_notes?: string;
   scrap_factor: number;
@@ -156,6 +157,10 @@ export default function BOMPage() {
   const [loadError, setLoadError] = useState(false);
   const [explodeError, setExplodeError] = useState(false);
   const [selectedBOM, setSelectedBOM] = useState<BOM | null>(null);
+  const [selectedLineIds, setSelectedLineIds] = useState<number[]>([]);
+  const [bulkTags, setBulkTags] = useState('');
+  const [bulkTagMode, setBulkTagMode] = useState<'add' | 'replace' | 'remove'>('add');
+  const [bulkTagging, setBulkTagging] = useState(false);
   const [explodedView, setExplodedView] = useState<BOMItem[]>([]);
   const [expandedItems, setExpandedItems] = useState<Set<number>>(new Set());
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -857,6 +862,59 @@ export default function BOMPage() {
               </div>
 
               {selectedBOM.status === 'released' && <p className="text-sm text-slate-400 mb-3">Released components are read-only. Use Unrelease to Draft before editing this BOM.</p>}
+              {viewMode === 'single' && selectedBOM.status === 'draft' && selectedBOM.items.length > 0 && (
+                <div className="mb-3 flex flex-wrap items-end gap-2 rounded-sm border border-fd-line px-3 py-2" data-testid="bom-bulk-tag">
+                  <label className="text-xs text-slate-400">
+                    Tags
+                    <input
+                      className="input mt-1"
+                      value={bulkTags}
+                      onChange={event => setBulkTags(event.target.value)}
+                      placeholder="KIT, PAINT"
+                      aria-label="BOM line tags"
+                    />
+                  </label>
+                  <label className="text-xs text-slate-400">
+                    Mode
+                    <select
+                      className="input mt-1"
+                      value={bulkTagMode}
+                      onChange={event => setBulkTagMode(event.target.value as 'add' | 'replace' | 'remove')}
+                      aria-label="BOM tag mode"
+                    >
+                      <option value="add">Add</option>
+                      <option value="replace">Replace</option>
+                      <option value="remove">Remove</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={bulkTagging || selectedLineIds.length === 0 || !bulkTags.trim()}
+                    onClick={async () => {
+                      if (!selectedBOM) return;
+                      setBulkTagging(true);
+                      try {
+                        await api.bulkTagBOMItems(selectedBOM.id, {
+                          item_ids: selectedLineIds,
+                          tags: bulkTags,
+                          mode: bulkTagMode,
+                        });
+                        const updated = await api.getBOM(selectedBOM.id);
+                        setSelectedBOM(updated);
+                        setSelectedLineIds([]);
+                        showToast('success', 'BOM line tags updated');
+                      } catch (err: any) {
+                        showToast('error', err.response?.data?.detail || 'Could not update BOM tags');
+                      } finally {
+                        setBulkTagging(false);
+                      }
+                    }}
+                  >
+                    {bulkTagging ? 'Tagging…' : `Tag ${selectedLineIds.length || ''} selected`}
+                  </button>
+                </div>
+              )}
               {/* PR 12b: lines naming a deleted, inactive or out-of-company part. */}
               <DeadComponentBanner
                 lines={selectedBOM.items}
@@ -875,12 +933,18 @@ export default function BOMPage() {
                   <thead className="bg-slate-800/50">
                     <tr>
                       {viewMode === 'exploded' && <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Level</th>}
+                      {viewMode === 'single' && selectedBOM.status === 'draft' && (
+                        <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Select</th>
+                      )}
                       <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Item #</th>
                       <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Part</th>
                       <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Category</th>
                       <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Qty</th>
                       {viewMode === 'exploded' && <th className="px-3 py-2 text-right text-xs font-medium text-slate-400 uppercase">Ext Qty</th>}
                       <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">UOM</th>
+                      {viewMode === 'single' && (
+                        <th className="px-3 py-2 text-left text-xs font-medium text-slate-400 uppercase">Tags</th>
+                      )}
                       {viewMode === 'single' && selectedBOM.status === 'draft' && (
                         <th className="px-3 py-2 text-center text-xs font-medium text-slate-400 uppercase">Actions</th>
                       )}
@@ -893,6 +957,20 @@ export default function BOMPage() {
                     {viewMode === 'single' ? (
                       selectedBOM.items.map(item => (
                         <tr key={item.id} className={`hover:bg-slate-800/50 ${item.line_type === 'hardware' ? 'bg-amber-500/10/50' : ''}`}>
+                          {selectedBOM.status === 'draft' && (
+                            <td className="px-3 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={selectedLineIds.includes(item.id)}
+                                onChange={event => {
+                                  setSelectedLineIds(prev =>
+                                    event.target.checked ? [...prev, item.id] : prev.filter(id => id !== item.id)
+                                  );
+                                }}
+                                aria-label={`Select ${item.component_part?.part_number || 'line'}`}
+                              />
+                            </td>
+                          )}
                           <td className="px-3 py-2 font-medium">{item.find_number || item.item_number}</td>
                           <td className="px-3 py-2">
                             <div className="flex items-center">
@@ -919,6 +997,7 @@ export default function BOMPage() {
                           </td>
                           <td className="px-3 py-2 text-right">{item.quantity}</td>
                           <td className="px-3 py-2 text-center">{item.unit_of_measure}</td>
+                          <td className="px-3 py-2 text-xs text-slate-300">{item.tags || '—'}</td>
                           {selectedBOM.status === 'draft' && (
                             <td className="px-3 py-2 text-center">
                               <button className="text-blue-300 mr-3" onClick={() => setEditingItem(item)}>Edit</button>

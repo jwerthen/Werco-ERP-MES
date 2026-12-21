@@ -1396,7 +1396,7 @@ change-log entry a **badge-only** session (badge with no PIN) may read but not p
 | **Arm automatic BOM backflush** (`backflush_components`) | ✓ | ✓ | ✓ | | | | |
 | **Mark customer-supplied** (`customer_supplied`) | ✓ | ✓ | ✓ | | | | |
 | View backflush readiness / dry-run preview | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **Deactivate / reactivate** (`POST /parts/{id}/deactivate` · `/activate`) | ✓ | ✓ | | | | | |
+| **Deactivate / reactivate** (`POST /parts/{id}/deactivate` · `/activate`; deactivate **409**s on live where-used unless acknowledged) | ✓ | ✓ | | | | | |
 | Delete | ✓ | | | | | | |
 | Restore a deleted part | ✓ | ✓ | | | | | |
 
@@ -1677,6 +1677,8 @@ change-log entry a **badge-only** session (badge with no PIN) may read but not p
 > part from every picker, search and purchasing signal in the app, so a required `reason` is captured
 > on the deactivate side (the activate side's is optional — the permissive direction is visible the
 > moment it happens); both write a `resource_type="part"` UPDATE row on the tamper-evident chain.
+> Deactivate also **409**s while a live BOM still lists the part unless `acknowledge_where_used` is
+> sent. Laser thickness routing (`/admin/settings/laser-thickness-routes`) is Admin only.
 >
 > **These two verbs are the ONLY non-delete writers of `parts.is_active`, and that is an
 > authorization decision, not a plumbing one.** `is_active` doubles as the **soft-delete mask**

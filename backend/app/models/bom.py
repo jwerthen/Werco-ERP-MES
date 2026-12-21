@@ -272,6 +272,9 @@ class BOMItem(Base, TenantMixin):
     # (``ck_bom_items_release``). The group is a planner-typed key (BRAKE, ROLL, WELD-SUB).
     release_mode = Column(String(20), nullable=True)
     release_group = Column(String(RELEASE_GROUP_MAX_LENGTH), nullable=True)
+    # Migration 154. Optional planner tags, comma-separated, written only through
+    # ``services.bom_line_tags``. NULL is untagged.
+    tags = Column(String(255), nullable=True)
 
     # Optional machine for this line. Batch release uses it when the component
     # has no released routing: the child operation takes this work center, then

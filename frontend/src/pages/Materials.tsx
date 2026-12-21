@@ -201,6 +201,21 @@ export default function MaterialsPage() {
   const [activationTarget, setActivationTarget] = useState<Part | null>(null);
   const [form, setForm] = useState<MaterialForm>(BLANK_FORM);
   const [initialForm, setInitialForm] = useState<MaterialForm>(BLANK_FORM);
+  const [nearDuplicates, setNearDuplicates] = useState<Array<{ part_id: number; part_number: string; name: string; score: number }>>([]);
+  const [fuzzyMatches, setFuzzyMatches] = useState<Array<{ part_id: number; part_number: string; name: string; score: number }>>([]);
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [builder, setBuilder] = useState({
+    stock_form: 'sheet',
+    alloy: '',
+    thickness: '',
+    width: '',
+    length: '',
+    size: '',
+    finish: '',
+  });
+  const [buildingSku, setBuildingSku] = useState(false);
+  const debouncedPartNumber = useDebouncedValue(form.part_number.trim(), 250);
+  const debouncedName = useDebouncedValue(form.name.trim(), 250);
   const customerSuppliedHelpId = useId();
   // Edit mode only, and only when the row carried a real boolean. Create never shows
   // it (PartCreate drops the key), and an unknown value is not shown as "off".
@@ -247,6 +262,66 @@ export default function MaterialsPage() {
   useEffect(() => {
     loadMaterials();
   }, [activityFilter, debouncedSearch, typeFilter]);
+
+  useEffect(() => {
+    if (!debouncedSearch) {
+      setFuzzyMatches([]);
+      return;
+    }
+    let cancelled = false;
+    api.matchMaterialSku?.(debouncedSearch)
+      ?.then(result => {
+        if (!cancelled) setFuzzyMatches(result.matches || []);
+      })
+      .catch(() => {
+        if (!cancelled) setFuzzyMatches([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearch]);
+
+  useEffect(() => {
+    if (!showModal || !debouncedPartNumber) {
+      setNearDuplicates([]);
+      return;
+    }
+    let cancelled = false;
+    api.getMaterialNearDuplicates?.({
+      part_number: debouncedPartNumber,
+      name: debouncedName,
+      exclude_id: editingMaterial?.id,
+    })
+      ?.then(result => {
+        if (!cancelled) setNearDuplicates(result.matches || []);
+      })
+      .catch(() => {
+        if (!cancelled) setNearDuplicates([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedName, debouncedPartNumber, editingMaterial?.id, showModal]);
+
+  const applySkuBuilder = async () => {
+    setBuildingSku(true);
+    try {
+      const built = await api.buildMaterialSku(builder);
+      setForm(prev => ({
+        ...prev,
+        part_number: built.part_number,
+        name: built.name,
+        part_type: built.part_type as PartType,
+        unit_of_measure: built.unit_of_measure,
+        description: built.description,
+      }));
+      setNearDuplicates(built.near_duplicates || []);
+    } catch (err: any) {
+      showToast('error', err.response?.data?.detail || 'Could not build a SKU from those fields');
+    } finally {
+      setBuildingSku(false);
+    }
+  };
 
   // Keyed on the dialog OPENING only. `combineCatalog` is deliberately not a
   // dependency: including it would re-run this effect on its own `setState` and
@@ -658,6 +733,16 @@ export default function MaterialsPage() {
           )}
         </div>
       </div>
+      {fuzzyMatches.length > 0 && (
+        <div className="text-xs text-slate-400" data-testid="materials-fuzzy-matches">
+          Close SKU matches:{' '}
+          {fuzzyMatches.slice(0, 5).map(match => (
+            <span key={match.part_id} className="mr-2 font-mono text-fd-ink">
+              {match.part_number}
+            </span>
+          ))}
+        </div>
+      )}
 
       <DataTable
         columns={columns}
@@ -691,6 +776,84 @@ export default function MaterialsPage() {
               </button>
             </div>
             <form onSubmit={handleSubmit} className="space-y-4">
+              {!editingMaterial && (
+                <div className="rounded-sm border border-fd-line px-3 py-2">
+                  <button
+                    type="button"
+                    className="text-sm text-fd-link hover:underline"
+                    onClick={() => setBuilderOpen(open => !open)}
+                    data-testid="materials-sku-builder-toggle"
+                  >
+                    {builderOpen ? 'Hide SKU builder' : 'Build a SKU from stock fields'}
+                  </button>
+                  {builderOpen && (
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3" data-testid="materials-sku-builder">
+                      <FormField label="Stock form">
+                        {field => (
+                          <select
+                            {...field}
+                            className="input"
+                            value={builder.stock_form}
+                            onChange={event => setBuilder(prev => ({ ...prev, stock_form: event.target.value }))}
+                          >
+                            <option value="sheet">Sheet</option>
+                            <option value="plate">Plate</option>
+                            <option value="bar">Bar</option>
+                            <option value="hardware">Hardware</option>
+                            <option value="consumable">Consumable</option>
+                          </select>
+                        )}
+                      </FormField>
+                      <FormField label="Alloy">
+                        {field => (
+                          <input {...field} className="input" value={builder.alloy} onChange={event => setBuilder(prev => ({ ...prev, alloy: event.target.value }))} />
+                        )}
+                      </FormField>
+                      <FormField label="Thickness">
+                        {field => (
+                          <input {...field} className="input" value={builder.thickness} onChange={event => setBuilder(prev => ({ ...prev, thickness: event.target.value }))} />
+                        )}
+                      </FormField>
+                      <FormField label="Width">
+                        {field => (
+                          <input {...field} className="input" value={builder.width} onChange={event => setBuilder(prev => ({ ...prev, width: event.target.value }))} />
+                        )}
+                      </FormField>
+                      <FormField label="Length">
+                        {field => (
+                          <input {...field} className="input" value={builder.length} onChange={event => setBuilder(prev => ({ ...prev, length: event.target.value }))} />
+                        )}
+                      </FormField>
+                      <FormField label="Size / catalog code">
+                        {field => (
+                          <input {...field} className="input" value={builder.size} onChange={event => setBuilder(prev => ({ ...prev, size: event.target.value }))} />
+                        )}
+                      </FormField>
+                      <FormField label="Finish">
+                        {field => (
+                          <input {...field} className="input" value={builder.finish} onChange={event => setBuilder(prev => ({ ...prev, finish: event.target.value }))} />
+                        )}
+                      </FormField>
+                      <div className="flex items-end">
+                        <Button type="button" variant="secondary" onClick={applySkuBuilder} disabled={buildingSku}>
+                          {buildingSku ? 'Building…' : 'Fill item fields'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {nearDuplicates.length > 0 && (
+                <div
+                  role="status"
+                  data-testid="materials-near-duplicate-warning"
+                  className="rounded-sm border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-200"
+                >
+                  Near-duplicate SKUs already in this catalog:{' '}
+                  {nearDuplicates.map(match => `${match.part_number} (${match.name})`).join(', ')}.
+                  Creating this item is still allowed if it is a different article.
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <FormField label="Item Number" required>
                   {field => (
