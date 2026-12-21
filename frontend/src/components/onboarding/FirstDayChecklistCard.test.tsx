@@ -19,9 +19,9 @@ jest.mock('../../context/AuthContext', () => ({
   useAuth: () => ({ user: { id: 2, role: 'manager', company_id: 1 } }),
 }));
 
-let mockCompanyId = 1;
+let mockCompanyId: number | null = 1;
 jest.mock('../../context/CompanyContext', () => ({
-  useCompany: () => ({ currentCompany: { id: mockCompanyId } }),
+  useCompany: () => ({ currentCompany: mockCompanyId == null ? null : { id: mockCompanyId } }),
 }));
 
 jest.mock('../../hooks/usePermissions', () => ({
@@ -59,8 +59,8 @@ function NavButtons() {
   );
 }
 
-function renderCard(path = '/action-inbox', withNav = false) {
-  return render(
+function cardTree(path = '/action-inbox', withNav = false) {
+  return (
     <MemoryRouter initialEntries={[path]}>
       {withNav ? <NavButtons /> : null}
       <Routes>
@@ -68,6 +68,10 @@ function renderCard(path = '/action-inbox', withNav = false) {
       </Routes>
     </MemoryRouter>
   );
+}
+
+function renderCard(path = '/action-inbox', withNav = false) {
+  return render(cardTree(path, withNav));
 }
 
 describe('FirstDayChecklistCard', () => {
@@ -135,16 +139,56 @@ describe('FirstDayChecklistCard', () => {
     expect(screen.getByText('Could not save checklist progress.')).toBeInTheDocument();
   });
 
+  it('does not reload when the company id first arrives', async () => {
+    mockCompanyId = null;
+    const view = renderCard();
+    expect(await screen.findByTestId('first-day-checklist')).toBeInTheDocument();
+    expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(1);
+    mockCompanyId = 1;
+    view.rerender(cardTree());
+    await waitFor(() => expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('first-day-checklist')).toBeInTheDocument();
+  });
+
+  it('keeps a successful save when a reload read the old row', async () => {
+    let resolveSave: (value: typeof managerState) => void = () => undefined;
+    let resolveReload: (value: typeof managerState) => void = () => undefined;
+    mockedApi.saveFirstDayChecklist.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSave = resolve;
+        })
+    );
+    mockedApi.getFirstDayChecklist
+      .mockResolvedValueOnce(managerState)
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveReload = resolve;
+          })
+      );
+    renderCard('/action-inbox', true);
+    await userEvent.click(await screen.findByLabelText('Read Getting Started'));
+    await userEvent.click(screen.getByRole('button', { name: 'Leave home' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back home' }));
+    resolveReload(managerState);
+    await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).not.toBeChecked());
+    resolveSave({
+      ...managerState,
+      version: 1,
+      items: managerState.items.map(item =>
+        item.id === 'read-getting-started' ? { ...item, completed: true } : item
+      ),
+    });
+    await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
+  });
+
   it('refetches when the active company changes', async () => {
     const view = renderCard();
     await screen.findByTestId('first-day-checklist');
     expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(1);
     mockCompanyId = 2;
-    view.rerender(
-      <MemoryRouter initialEntries={['/action-inbox']}>
-        <FirstDayChecklistCard />
-      </MemoryRouter>
-    );
+    view.rerender(cardTree());
     await waitFor(() => expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(2));
   });
 
@@ -166,11 +210,7 @@ describe('FirstDayChecklistCard', () => {
       });
     const view = renderCard();
     mockCompanyId = 2;
-    view.rerender(
-      <MemoryRouter initialEntries={['/action-inbox']}>
-        <FirstDayChecklistCard />
-      </MemoryRouter>
-    );
+    view.rerender(cardTree());
     expect(await screen.findByLabelText('Read Getting Started')).toBeChecked();
     resolveFirst(managerState);
     await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());

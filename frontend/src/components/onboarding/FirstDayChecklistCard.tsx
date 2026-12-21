@@ -22,6 +22,11 @@ export default function FirstDayChecklistCard() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const loadSeq = useRef(0);
+  const companyIdRef = useRef(currentCompany?.id);
+  companyIdRef.current = currentCompany?.id;
+  const visibleHomeRef = useRef(visibleHome);
+  visibleHomeRef.current = visibleHome;
+  const seenCompanyId = useRef<number | null>(null);
 
   const load = useCallback(
     async (options?: { preserveError?: boolean }) => {
@@ -50,11 +55,24 @@ export default function FirstDayChecklistCard() {
     return () => {
       loadSeq.current += 1;
     };
-  }, [load, user?.id, currentCompany?.id]);
+  }, [load, user?.id]);
+
+  useEffect(() => {
+    const companyId = currentCompany?.id;
+    if (companyId == null) return;
+    const previous = seenCompanyId.current;
+    seenCompanyId.current = companyId;
+    // The provider starts null and then fills the company already on the token.
+    // Refetch only when the active company changes from one id to another.
+    if (previous == null || previous === companyId) return;
+    setState(null);
+    setError(null);
+    void load();
+  }, [currentCompany?.id, load]);
 
   const persist = async (completedIds: string[], dismissed: boolean) => {
     if (!state?.can_edit) return;
-    const seq = loadSeq.current;
+    const savedCompanyId = state.company_id;
     setSaving(true);
     try {
       const payload = {
@@ -66,11 +84,16 @@ export default function FirstDayChecklistCard() {
       const next = kiosk
         ? await api.saveKioskFirstShiftChecklist(payload)
         : await api.saveFirstDayChecklist(payload);
-      if (seq !== loadSeq.current) return;
+      const activeCompanyId = companyIdRef.current;
+      if (activeCompanyId != null && activeCompanyId !== savedCompanyId) return;
+      if (!visibleHomeRef.current) return;
+      loadSeq.current += 1;
       setState(next);
       setError(null);
     } catch {
-      if (seq !== loadSeq.current) return;
+      const activeCompanyId = companyIdRef.current;
+      if (activeCompanyId != null && activeCompanyId !== savedCompanyId) return;
+      if (!visibleHomeRef.current) return;
       setError('Could not save checklist progress.');
       await load({ preserveError: true });
     } finally {
