@@ -94,6 +94,20 @@ def assert_empty_presence(manager):
 
 
 @pytest.mark.parametrize('route', ROUTES)
+def test_routes_refuse_a_password_session_that_must_change_password(
+    client, db_session, test_user, resources, socket_sessions, route
+):
+    test_user.must_change_password = True
+    db_session.commit()
+    token = create_access_token(test_user.id, company_id=test_user.company_id)
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(url(route, resources, token)):
+            pass
+    assert refused.value.code == 1008
+    assert_empty_presence(socket_sessions)
+
+
+@pytest.mark.parametrize('route', ROUTES)
 @pytest.mark.parametrize(
     'invalid', ['disabled', 'kiosk', 'unknown_scope', 'inactive_company', 'foreign_company', 'missing_user']
 )

@@ -213,3 +213,86 @@ def test_weak_password_accept_does_not_log_the_invite_token(client: TestClient, 
     assert response.status_code == 422
     assert token not in caplog.text
     assert "/auth/invites/[REDACTED]" in caplog.text
+
+
+@pytest.mark.api
+def test_reissue_invite_for_unknown_user_is_404(client: TestClient, admin_headers):
+    response = client.post("/api/v1/users/999999/invite", headers=admin_headers)
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json()["detail"] == "User not found"
+
+
+@pytest.mark.api
+def test_deactivated_hire_invite_preview_is_404(client: TestClient, admin_headers):
+    created = _create(client, admin_headers, employee_id="INV-OFF", email="off.hire@werco.com")
+    token = created.json()["invite_url"].rstrip("/").split("/")[-1]
+    deactivated = client.delete(f"/api/v1/users/{created.json()['id']}", headers=admin_headers)
+    assert deactivated.status_code == status.HTTP_200_OK, deactivated.text
+    preview = client.get(f"/api/v1/auth/invites/{token}")
+    assert preview.status_code == status.HTTP_404_NOT_FOUND
+    assert preview.json()["detail"] == "This invite link is invalid or has expired"
+
+
+@pytest.mark.api
+def test_overlong_invite_token_is_404(client: TestClient):
+    response = client.get(f"/api/v1/auth/invites/{'a' * 129}")
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json()["detail"] == "This invite link is invalid or has expired"
+
+
+@pytest.mark.api
+def test_badge_session_skips_the_temporary_password_gate(client: TestClient, admin_headers, db_session: Session):
+    created = _create(
+        client,
+        admin_headers,
+        employee_id="INV-BDG",
+        email="badge.hire@werco.com",
+        role="operator",
+    )
+    assert created.status_code == status.HTTP_200_OK, created.text
+    db_session.rollback()
+    row = db_session.query(User).filter(User.id == created.json()["id"]).one()
+    assert row.must_change_password is True
+
+    login = client.post("/api/v1/auth/employee-login", json={"employee_id": "INV-BDG"})
+    assert login.status_code == status.HTTP_200_OK, login.text
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    dashboard = client.get("/api/v1/shop-floor/dashboard", headers=headers)
+    assert dashboard.status_code == status.HTTP_200_OK, dashboard.text
+
+
+@pytest.mark.api
+def test_csrf_block_on_invite_accept_does_not_log_the_token(client: TestClient, admin_headers, caplog):
+    import logging
+
+    created = _create(client, admin_headers, employee_id="INV-CSRF", email="csrf.hire@werco.com")
+    token = created.json()["invite_url"].rstrip("/").split("/")[-1]
+    with caplog.at_level(logging.WARNING):
+        response = client.post(
+            f"/api/v1/auth/invites/{token}/accept",
+            json={"password": STRONG},
+            headers={"Origin": "https://app.example", "Referer": f"https://app.example/invite/{token}"},
+        )
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json()["detail"] == "Missing required security header"
+    assert token not in caplog.text
+    assert "/auth/invites/[REDACTED]" in caplog.text
+
+
+def test_invite_lookup_and_accept_refuse_unusable_tokens(db_session: Session):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.services.user_invite_service import accept_invite, expire_open_invites, lookup_open_invite
+
+    with pytest.raises(HTTPException) as empty:
+        lookup_open_invite(db_session, "")
+    assert empty.value.status_code == status.HTTP_404_NOT_FOUND
+
+    expire_open_invites(db_session, company_id=None, user_id=1)
+
+    orphan = SimpleNamespace(id=1, company_id=1, user_id=999999, accepted_at=None, _user=None)
+    with pytest.raises(HTTPException) as missing:
+        accept_invite(db_session, orphan, STRONG)
+    assert missing.value.status_code == status.HTTP_404_NOT_FOUND

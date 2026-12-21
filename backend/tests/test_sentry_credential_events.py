@@ -393,6 +393,26 @@ def test_scrub_sentry_event_redacts_an_invite_url_on_a_transaction():
     assert scrubbed["contexts"]["trace"]["description"] == "GET /api/v1/auth/invites/[REDACTED]"
 
 
+def test_scrub_sentry_event_redacts_invite_tokens_in_list_headers():
+    """Sentry sometimes stores request headers as a list of pairs, not a dict."""
+    event = {
+        "request": {
+            "url": "https://api.example/api/v1/users/me",
+            "headers": [
+                ["Referer", f"https://app.example/invite/{INVITE_TOKEN}"],
+                ["X-Count", 1],
+                "skip-me",
+            ],
+        }
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert scrubbed["request"]["headers"][0] == ["Referer", "https://app.example/invite/[REDACTED]"]
+    assert scrubbed["request"]["headers"][1] == ["X-Count", 1]
+    assert scrubbed["request"]["headers"][2] == "skip-me"
+
+
 def test_an_invite_error_captured_under_an_active_span_does_not_carry_the_token(sentry_events):
     """Sentry copies the active span description into ``contexts.trace.description``.
 
