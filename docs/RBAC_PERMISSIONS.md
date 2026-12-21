@@ -4355,7 +4355,8 @@ and writes an `EXPORT` audit row through `AuditService`:
 >   `POST /shop-floor/operations/{id}/complete` (Admin / Manager / Supervisor / Operator / Quality),
 >   while clock-in, production and clock-out still accept it — see
 >   [Work Orders](#work-orders).
->   Outside `/api/v1/shop-floor/*` (+ `POST /auth/employee-logout`) the token is **403**
+>   Outside `/api/v1/shop-floor/*` (+ `POST /auth/employee-logout` and the self-scoped
+>   `/api/v1/users/me/tour-completions` routes) the token is **403**
 >   (path-fenced in `get_current_user`). No refresh token is ever minted. The mint runs the floor-PIN
 >   step (migration `130`): a badge whose user has a PIN must be followed by it, and with the
 >   company's PIN policy on a badge with no PIN is refused — an authentication rule, not a role

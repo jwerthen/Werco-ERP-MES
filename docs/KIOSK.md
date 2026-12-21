@@ -1835,7 +1835,9 @@ every station-login failure write tamper-evident audit rows.
   exchanging the badge for a **5-minute `scope="kiosk"` access token** with **no refresh
   token** — a shared terminal never holds a long-lived personal credential. The token lives in
   memory only (never persisted) and is **path-fenced in `get_current_user`** to
-  `/api/v1/shop-floor/*` plus `/api/v1/auth/employee-logout`; any other path returns **403**.
+  `/api/v1/shop-floor/*` plus `/api/v1/auth/employee-logout` and the self-scoped
+  `/api/v1/users/me/tour-completions` routes (so a shared tablet can remember that this
+  operator already finished the first-shift tour); any other path returns **403**.
   Four carve-outs inside the shop-floor prefix are **denied** to kiosk-scoped tokens even for
   MANAGER/ADMIN badges: the station lifecycle endpoints (`/shop-floor/kiosk-stations/*` — a
   scanned manager badge must not be able to reset a station PIN from the shared terminal), the

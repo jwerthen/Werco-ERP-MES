@@ -52,7 +52,13 @@ SAFE_READ_ONLY_METHODS = {"GET", "HEAD", "OPTIONS"}
 # station may only drive the shop-floor endpoints (+ the employee-logout audit
 # write); everywhere else the token is 403. Tokens without a scope claim are
 # unaffected.
-KIOSK_TOKEN_PATH_PREFIXES = ("/api/v1/shop-floor",)
+KIOSK_TOKEN_PATH_PREFIXES = (
+    "/api/v1/shop-floor",
+    # First-shift tour completion is the signed-in operator's own UX record.
+    # A badge-minted kiosk token is that same person, so the self-scoped
+    # /users/me/tour-completions routes stay reachable from a shared tablet.
+    "/api/v1/users/me/tour-completions",
+)
 # employee-logout is authenticated and derives the actor from the TOKEN. It
 # previously took no bearer at all and trusted the request body, which made it an
 # unauthenticated audit-forgery and cross-tenant badge-enumeration surface; this

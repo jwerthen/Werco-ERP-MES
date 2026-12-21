@@ -126,6 +126,69 @@ export const tours: Record<string, Tour> = {
     ],
   },
 
+  'operator-first-shift': {
+    id: 'operator-first-shift',
+    name: 'First Shift',
+    description: 'Walk through clock-in, counting parts, process steps, and hold on the shop floor',
+    category: 'getting-started',
+    icon: 'WrenchScrewdriverIcon',
+    startPath: '/shop-floor/operations',
+    roles: ['operator', 'supervisor', 'admin', 'manager'],
+    roleDescriptions: {
+      operator: 'Your first shift — find work, check in, count parts, record steps, and hold a job',
+    },
+    steps: [
+      {
+        target: '[data-tour="sf-clock"]',
+        title: 'Pick your station',
+        description:
+          'Tap your work center so the list shows only that station. On a phone, use the station picker at the top of the queue.',
+        position: 'bottom',
+        path: '/shop-floor/operations',
+      },
+      {
+        target: '[data-tour="sf-operations"]',
+        title: 'Work the queue in order',
+        description:
+          'Jobs are listed in running order. RUN chips come first. Check In starts your timer. Details opens the instructions before you cut metal.',
+        position: 'top',
+        path: '/shop-floor/operations',
+      },
+      {
+        target: '[data-tour="sf-onetap"]',
+        title: 'Count each good part',
+        description:
+          'Tap +1 piece once per finished part. The count records itself after a short pause, and Undo takes back a tap that has not been saved yet.',
+        position: 'top',
+        path: '/shop-floor/operations',
+      },
+      {
+        target: '[data-tour="sf-steps"]',
+        title: 'Record process steps',
+        description:
+          'Open Process steps to record measurements and checks. If a measurement is truly out of tolerance, Hold + file NCR puts the job on hold and files the report for quality.',
+        position: 'top',
+        path: '/shop-floor/operations',
+      },
+      {
+        target: '[data-tour="sf-hold"]',
+        title: 'Hold when you have to stop',
+        description:
+          'Hold pauses the job and asks why — missing material, machine down, or a quality hold. Tell your lead. A suspect part goes to quality, not quietly back into the pile.',
+        position: 'top',
+        path: '/shop-floor/operations',
+      },
+      {
+        target: '[data-tour="help-center"]',
+        title: 'Help stays on this tablet',
+        description:
+          'Tap Help any time for the operator guide. You can restart this tour from Help & Tours after you finish.',
+        position: 'bottom',
+        path: '/shop-floor/operations',
+      },
+    ],
+  },
+
   'shop-floor': {
     id: 'shop-floor',
     name: 'Shop Floor',
@@ -562,6 +625,40 @@ export function shouldAutoStartGettingStarted(opts: {
   } catch {
     // Storage unavailable (private mode, etc.) — still allow the tour to
     // start this session rather than block onboarding.
+  }
+  return true;
+}
+
+/** localStorage key for the per-user first-shift tour auto-start attempt. */
+export const operatorFirstShiftAutostartKey = (userKey: string | number): string =>
+  `werco-ofs-tour-autostart:${userKey}`;
+
+/**
+ * Auto-start the operator first-shift tour on the shop-floor operations page,
+ * including kiosk chrome. Unlike Getting Started, this tour is built for the
+ * tablet an operator actually lands on.
+ */
+export function shouldAutoStartOperatorFirstShift(opts: {
+  userKey: string | number | null | undefined;
+  pathname: string;
+  role?: string | null;
+  isTourComplete: (tourId: string) => boolean;
+  storage?: Pick<Storage, 'getItem' | 'setItem'>;
+}): boolean {
+  const { userKey, pathname, role, isTourComplete } = opts;
+  if (userKey == null) return false;
+  if (role && role !== 'operator') return false;
+  const tour = getTour('operator-first-shift');
+  if (!tour || pathname !== tour.startPath) return false;
+  if (isTourComplete('operator-first-shift')) return false;
+
+  const store = opts.storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+  const key = operatorFirstShiftAutostartKey(userKey);
+  try {
+    if (store?.getItem(key) === '1') return false;
+    store?.setItem(key, '1');
+  } catch {
+    // Storage unavailable — still allow the tour this session.
   }
   return true;
 }

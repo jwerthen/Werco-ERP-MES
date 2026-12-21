@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { useAuth } from './AuthContext';
 import { UserRole } from '../types';
 import { Permission } from '../utils/permissions';
+import api from '../services/api';
 
 export interface TourStep {
   target: string;
@@ -52,31 +53,59 @@ const TourContext = createContext<TourContextType | undefined>(undefined);
 
 const STORAGE_KEY = 'werco-completed-tours';
 
+function readLocalCompletions(storageKey: string): string[] {
+  try {
+    const saved = localStorage.getItem(storageKey);
+    const parsed = saved ? JSON.parse(saved) : [];
+    return Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCompletions(storageKey: string, tours: string[]) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(tours));
+  } catch {
+    /* Optional cache. The server row is the record of completion. */
+  }
+}
+
 export function TourProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const storageKey = `${STORAGE_KEY}:${user?.company_id ?? 'workspace'}:${user?.id ?? 'anonymous'}`;
   const [activeTour, setActiveTour] = useState<Tour | null>(null);
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
-  const [completedTours, setCompletedTours] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
+  const [completedTours, setCompletedTours] = useState<string[]>(() => readLocalCompletions(storageKey));
 
   useEffect(() => {
     setActiveTour(null);
     setCurrentStepIndex(0);
-    try {
-      const value = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
-      setCompletedTours(Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
-    } catch {
-      setCompletedTours([]);
-    }
-  }, [storageKey]);
+    const local = readLocalCompletions(storageKey);
+    setCompletedTours(local);
+    if (!user?.id) return;
+
+    let cancelled = false;
+    const load = async () => {
+      try {
+        if (typeof api.getTourCompletions !== 'function') return;
+        const remote = await api.getTourCompletions();
+        if (cancelled) return;
+        const remoteIds = (remote.completed ?? []).map(item => item.tour_id).filter(Boolean);
+        const merged = Array.from(new Set([...remoteIds, ...local]));
+        setCompletedTours(merged);
+        writeLocalCompletions(storageKey, merged);
+        const missingOnServer = local.filter(id => !remoteIds.includes(id));
+        await Promise.all(missingOnServer.map(id => api.completeTour(id).catch(() => undefined)));
+      } catch {
+        /* Offline or a refused read: keep the local cache for this session. */
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey, user?.id]);
 
   const isActive = activeTour !== null;
 
@@ -95,13 +124,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
       setCompletedTours(prev => {
         if (prev.includes(tourId)) return prev;
         const updated = [...prev, tourId];
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(updated));
-        } catch {
-          /* Optional preference storage. */
-        }
+        writeLocalCompletions(storageKey, updated);
         return updated;
       });
+      void api.completeTour(tourId).catch(() => undefined);
     },
     [storageKey]
   );
@@ -131,15 +157,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
   );
 
   const isTourComplete = useCallback(
-    (tourId: string) => {
-      try {
-        const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
-        return Array.isArray(saved) && saved.includes(tourId);
-      } catch {
-        return false;
-      }
-    },
-    [completedTours, storageKey]
+    (tourId: string) => completedTours.includes(tourId),
+    [completedTours]
   );
 
   const resetAllTours = useCallback(() => {
@@ -147,8 +166,9 @@ export function TourProvider({ children }: { children: ReactNode }) {
     try {
       localStorage.removeItem(storageKey);
     } catch {
-      /* Optional preference storage. */
+      /* Optional cache. */
     }
+    void api.resetTourCompletions().catch(() => undefined);
   }, [storageKey]);
 
   return (

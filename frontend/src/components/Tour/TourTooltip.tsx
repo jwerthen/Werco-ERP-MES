@@ -21,7 +21,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
   const [position, setPosition] = useState({ top: 0, left: 0 });
   const tooltipRef = useRef<HTMLDivElement>(null);
 
-  const tooltipWidth = 340;
+  const tooltipWidth = Math.min(420, Math.max(280, window.innerWidth - 32));
   const gap = 16;
   const padding = 20; // Padding from viewport edges
 
@@ -123,10 +123,10 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
         </div>
         <button
           onClick={endTour}
-          className="text-fd-mute hover:text-fd-ink p-1 rounded-lg hover:bg-white/5 transition-colors"
+          className="inline-flex min-h-11 min-w-11 items-center justify-center text-fd-mute hover:text-fd-ink p-1 rounded-lg hover:bg-white/5 transition-colors"
           aria-label="Close tour"
         >
-          <XMarkIcon className="h-5 w-5" />
+          <XMarkIcon className="h-6 w-6" />
         </button>
       </div>
 
@@ -135,7 +135,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
         <h3 className="text-lg font-bold text-fd-ink mb-2">
           {step.title}
         </h3>
-        <p className="text-fd-body text-sm leading-relaxed">
+        <p className="text-fd-body text-base leading-relaxed">
           {step.description}
         </p>
       </div>
@@ -159,7 +159,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
           {!isFirstStep && (
             <button
               onClick={prevStep}
-              className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-fd-body hover:text-fd-ink hover:bg-white/5 rounded-lg transition-colors"
+              className="flex min-h-11 items-center gap-1 px-4 py-2 text-base font-medium text-fd-body hover:text-fd-ink hover:bg-white/5 rounded-lg transition-colors"
             >
               <ChevronLeftIcon className="h-4 w-4" />
               Back
@@ -167,7 +167,7 @@ export default function TourTooltip({ step, targetRect, stepIndex, totalSteps }:
           )}
           <button
             onClick={nextStep}
-            className="flex items-center gap-1 px-4 py-2 text-sm font-medium text-[#04101f] bg-fd-blue hover:bg-[#4a93f9] rounded-lg transition-colors shadow-sm"
+            className="flex min-h-11 items-center gap-1 px-5 py-2 text-base font-medium text-[#04101f] bg-fd-blue hover:bg-[#4a93f9] rounded-lg transition-colors shadow-sm"
           >
             {isLastStep ? 'Finish' : 'Next'}
             {!isLastStep && <ChevronRightIcon className="h-4 w-4" />}

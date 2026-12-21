@@ -281,7 +281,7 @@ describe('ShopFloorSimple — short count (owner ruling 1)', () => {
     renderShopFloor();
     const card = await screen.findByTestId('shop-floor-op-101');
     expect(within(card).getByText('All pieces accounted for')).toBeInTheDocument();
-    expect(within(card).getByRole('button', { name: /\+1 Complete/ })).toBeEnabled();
+    expect(within(card).getByRole('button', { name: /\+1 piece/i })).toBeEnabled();
     expect(within(card).getByRole('button', { name: 'Report quantity' })).toBeInTheDocument();
   });
 
@@ -292,7 +292,7 @@ describe('ShopFloorSimple — short count (owner ruling 1)', () => {
     renderShopFloor();
     const card = await screen.findByTestId('shop-floor-op-101');
     expect(within(card).getByText('Target quantity reached')).toBeInTheDocument();
-    expect(within(card).queryByRole('button', { name: /\+1 Complete/ })).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /\+1 piece/i })).not.toBeInTheDocument();
   });
 
   it('works from the received count and subtracts recorded scrap in "not yet accounted for"', async () => {

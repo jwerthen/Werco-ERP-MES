@@ -2,7 +2,8 @@
 
 A badge-minted operator token carries ``scope="kiosk"`` (see
 ``POST /auth/kiosk-badge-token``). ``get_current_user`` honors it ONLY on paths
-under ``/api/v1/shop-floor`` (+ ``/api/v1/auth/employee-logout``) and returns
+under ``/api/v1/shop-floor`` (+ ``/api/v1/auth/employee-logout`` and the
+self-scoped ``/api/v1/users/me/tour-completions`` routes) and returns
 **403** everywhere else — the token is valid, it just cannot reach the
 resource. Tokens WITHOUT a scope claim are completely unaffected.
 
@@ -35,10 +36,14 @@ FENCE_DETAIL = "Kiosk-scoped token cannot access this resource"
 # Endpoints that must stay REACHABLE for a kiosk-scoped operator token.
 # (The shop-floor mutations share the same dependency; my-active-job and the
 # queue are the cheap read representatives.)
-ALLOWED_GET_PATHS = ["/api/v1/shop-floor/my-active-job", "/api/v1/shop-floor/my-change-suggestions"]
+ALLOWED_GET_PATHS = [
+    "/api/v1/shop-floor/my-active-job",
+    "/api/v1/shop-floor/my-change-suggestions",
+    "/api/v1/users/me/tour-completions",
+]
 
 # Representative fenced surfaces: user admin, quoting, work-order admin.
-FENCED_GET_PATHS = ["/api/v1/users/", "/api/v1/quotes/", "/api/v1/work-orders/"]
+FENCED_GET_PATHS = ["/api/v1/users/", "/api/v1/users/me", "/api/v1/quotes/", "/api/v1/work-orders/"]
 
 # Fenced surfaces that need a path parameter, so they cannot join
 # ``test_unscoped_tokens_unaffected`` (which asserts a 200 and would meet a 404 on

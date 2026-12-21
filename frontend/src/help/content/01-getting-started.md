@@ -99,7 +99,7 @@ To open a screen: click it in the sidebar. Some entries (like Shop Floor or Engi
 
 Open **Operations** to see **My work**, with your current job, completed quantity, and large action buttons. If you are checked into several jobs, use **Switch active job**. **Ready here** and **All operations** show a compact queue in dispatch order; choose a work center or search by work order or part.
 
-- **Report quantity** opens batch entry and count correction. **+1 Complete** records one completed part. **Check Out** ends your clock-in; it does not complete the operation.
+- **Report quantity** opens batch entry and count correction. **+1 piece** counts one finished part and records it after a short undo window. **Check Out** ends your clock-in; it does not complete the operation.
 - **Drawing**, **Nest PDF** (when available), and **Instructions** open the selected job's documents and guidance.
 - **Scan** reads a traveler QR code with your phone camera. Manual entry is available if camera access is unavailable.
 - **Hold** offers reason buttons and an optional note for the supervisor.
@@ -151,7 +151,8 @@ The handy ones:
 
 You're not on your own. The system has built-in help:
 
-- The **Getting Started tour starts automatically the first time you sign in** — a short, role-aware walk-through of the navigation, Dashboard, and search. You can skip it at any point; once skipped or finished it won't pop up again on its own.
+- The **Getting Started tour starts automatically the first time you sign in** — a short, role-aware walk-through of the navigation, Dashboard, and search. You can skip it at any point; once skipped or finished it won't pop up again on its own. It stays off on shop-floor kiosk screens.
+- Operators also get a **First Shift** tour the first time they open **Shop Floor Operations**, including kiosk tablets. It walks through picking a station, counting parts with **+1 piece**, recording process steps, and putting a job on hold. Finishing it is saved to your account, so a shared tablet does not offer it again.
 - **Guided tours** walk you through a screen step by step, pointing out the important buttons. The tours adjust to your role, so you only see what's relevant to your job.
 - A **Help** button near the top-right of the screen opens the **Help Center** drawer: the role guides, the glossary, and the kiosk refusal poster. The same Help button stays visible on shop-floor tablets and kiosk screens.
 - A **Help & Tours menu** next to Help lets you re-start a tour, open the Help Center, or find keyboard shortcuts whenever you want.

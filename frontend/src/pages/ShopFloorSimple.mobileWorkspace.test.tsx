@@ -16,6 +16,7 @@ jest.mock('../services/api', () => ({
     getMyActiveJob: jest.fn(),
     getScrapReasonCodes: jest.fn(),
     getOperationDetails: jest.fn(),
+    getOperationSteps: jest.fn(),
     getOperationDocuments: jest.fn(),
     fetchShopFloorDocumentBlob: jest.fn(),
     clockOut: jest.fn(),
@@ -133,6 +134,18 @@ beforeEach(() => {
   mockedApi.getMyActiveJob.mockResolvedValue({ active_jobs: jobs });
   mockedApi.getScrapReasonCodes.mockResolvedValue([]);
   mockedApi.getOperationDocuments.mockResolvedValue({} as never);
+  mockedApi.getOperationSteps.mockResolvedValue({
+    operation_id: 101,
+    work_order_id: 42,
+    work_order_number: 'WO-2026-0042',
+    operation_status: 'in_progress',
+    is_serialized: false,
+    serial_numbers: [],
+    steps: [],
+    steps_total: 0,
+    steps_recorded: 0,
+    completeness: {},
+  });
   mockedApi.fetchShopFloorDocumentBlob.mockResolvedValue('blob:operation-drawing');
   mockedApi.clockOut.mockResolvedValue({});
   mockedApi.completeOperation.mockResolvedValue({});
@@ -433,7 +446,7 @@ describe('ShopFloorSimple phone workspace', () => {
     expect(await within(dialog).findByText('Not confirmed')).toBeInTheDocument();
     expect(within(dialog).getByLabelText('Good parts to add')).toHaveValue(7);
     expect(within(dialog).getByRole('button', { name: 'Add to Completed' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '+1 Complete' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '+1 piece' })).toBeDisabled();
     const original = mockedApi.reportOperationProduction.mock.calls[0];
     expect(original).toEqual([
       101,
@@ -470,7 +483,7 @@ describe('ShopFloorSimple phone workspace', () => {
     expect(await within(form).findByText('Not confirmed')).toBeInTheDocument();
     expect(within(form).getByLabelText('Parts to remove')).toHaveValue(2);
     expect(within(form).getByRole('button', { name: /remove from completed/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '+1 Complete' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '+1 piece' })).toBeDisabled();
     expect(mockedApi.reduceOperationProduction).toHaveBeenCalledWith(101, {
       quantity_delta: 2,
       reason: 'counted the same tray twice',
@@ -484,7 +497,7 @@ describe('ShopFloorSimple phone workspace', () => {
     first.unmount();
 
     renderPage();
-    expect(await screen.findByRole('button', { name: '+1 Complete' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: '+1 piece' })).toBeDisabled();
     expect(mockedApi.reduceOperationProduction).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Correction reviewed with supervisor' }));
     const review = await screen.findByRole('dialog', { name: 'Review quantity correction' });
@@ -502,7 +515,7 @@ describe('ShopFloorSimple phone workspace', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(mockedApi.reduceOperationProduction).toHaveBeenCalledTimes(1);
     expect(mockedApi.reportOperationProduction).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: '+1 Complete' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '+1 piece' })).toBeEnabled();
     const stored = JSON.parse(sessionStorage.getItem(storageKey)!);
     expect(stored.pendingCorrection).toBeNull();
     expect(stored.drafts['101']).toBeUndefined();

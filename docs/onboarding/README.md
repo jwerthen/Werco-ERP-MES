@@ -56,7 +56,7 @@ backend/.venv311/bin/python docs/onboarding/generate_admin_master_checklist.py  
 | 07 | [Quality](./quick-reference/07-role-card-quality.pdf) | Quality staff |
 | 08 | [Estimating & sales](./quick-reference/08-role-card-estimating-sales.pdf) | Estimators |
 | 09 | [Front desk](./quick-reference/09-role-card-front-desk.pdf) | Reception |
-| 10 | [Poster: Five things the system will refuse](./quick-reference/10-poster-five-refusals.pdf) | **Every kiosk** (tours don't run in kiosk mode) |
+| 10 | [Poster: Five things the system will refuse](./quick-reference/10-poster-five-refusals.pdf) | **Every kiosk** (Getting Started stays office-only; the operator first-shift tour runs on `/shop-floor/operations`, kiosk chrome included) |
 | 11 | [Cheat sheet: known sharp edges](./quick-reference/11-cheatsheet-known-sharp-edges.pdf) | Office leads & floor champions |
 | 12 | [Logging in & staying in](./quick-reference/12-card-login-and-sessions.pdf) | Everyone, day 1 |
 | 13 | [Getting help / escalation](./quick-reference/13-card-support-escalation.pdf) | Everyone, day 1 |
