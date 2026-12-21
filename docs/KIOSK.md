@@ -269,11 +269,20 @@ sheet.
    operator can read the steps before starting (see
    [Process steps](#process-steps-process-sheets-capture)). A job whose **work order** is not
    released or is on hold stays in the queue with a **NOT RELEASED** / **WO ON HOLD** chip (from the
-   row's `start_blocked_reason`); its card still opens, but the confirm card shows the server's reason
-   in a status panel and CLOCK IN is disabled and relabelled. If the hold lands while the confirm card
-   is open, the clock-in's **409** is toasted verbatim and the kiosk returns to the queue and
-   refreshes. A supervisor clears it — **Release** or **Resume Work Order** on the work order — never
-   the operator; resuming an *operation's* hold does not lift a work-order hold.
+   row's `start_blocked_reason`); the card itself also shows that server reason and the next step
+   (a supervisor releases or resumes the work order), so the operator does not have to open the
+   confirm card or read a tooltip. The confirm card still shows the same server text and CLOCK IN
+   is disabled and relabelled. If the hold lands while the confirm card is open, the clock-in's
+   **409** is toasted verbatim and the kiosk returns to the queue and refreshes. A supervisor
+   clears it — **Release** or **Resume Work Order** on the work order — never the operator;
+   resuming an *operation's* hold does not lift a work-order hold. Queue and held rows also carry
+   `clock_in_blockers` and `complete_blockers` (the same texts the write verbs refuse with), plus
+   `steps_incomplete_reason` when required process-sheet steps are missing. Gauge currency is
+   enforced when a measurement is recorded (`GAUGE_OUT_OF_CAL` on the steps panel); a gauge that
+   later expires does not disable Complete.
+   A held card shows a disabled **Complete** with `Operation is on hold and cannot be completed`.
+   An unqualified clock-in leaves a small **Qual. gap** chip on the job; supervisors and managers
+   also see the recorded `qualification_exceptions` messages.
 2. **Running-job panel** (the split hero's left column while clocked in): WO number, part +
    **REV** chip (the new `part_revision` payload), quantity + progress bar, the job's written
    guidance (compact — [Job instructions on screen](#job-instructions-on-screen)), the laser-nest

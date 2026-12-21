@@ -261,7 +261,15 @@ describe('ShopFloorSimple phone workspace', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ready here' }));
     await screen.findByTestId('shop-floor-op-205');
     const visibleIds = () => screen.getAllByTestId(/^shop-floor-op-\d+$/).map(node => node.dataset.testid);
-    expect(visibleIds()).toEqual(['shop-floor-op-205', 'shop-floor-op-201']);
+    expect(visibleIds()).toEqual([
+      'shop-floor-op-205',
+      'shop-floor-op-206',
+      'shop-floor-op-203',
+      'shop-floor-op-201',
+    ]);
+    expect(screen.getByTestId('shop-floor-collapsed-reason-203')).toHaveTextContent(
+      'Previous operations must be completed first'
+    );
     const firstCard = screen.getByTestId('shop-floor-op-205');
     const row = within(firstCard).getByRole('button', { expanded: false });
     expect(within(firstCard).queryByRole('button', { name: 'Check In' })).not.toBeInTheDocument();

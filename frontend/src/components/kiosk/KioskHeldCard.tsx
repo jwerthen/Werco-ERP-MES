@@ -5,6 +5,9 @@ import { UnitBadge } from '../ui';
 import { KioskRunOrderChip, KioskStartBlockedChip } from './KioskQueueCard';
 import { KioskChangedChip } from './KioskChangedChip';
 import { startBlockedLabel } from '../../utils/startBlock';
+import FloorRefusalReason from '../shopfloor/FloorRefusalReason';
+import { QualificationJobChip } from '../shopfloor/QualificationAlertBanner';
+import { floorCompleteRefusal, floorJobCardRefusal } from '../../utils/floorRefusal';
 import {
   formatHoldAttribution,
   hasHoldReason,
@@ -110,6 +113,7 @@ export default function KioskHeldCard({
           On hold
         </span>
         <KioskStartBlockedChip item={item} size={crew ? 'crew' : 'kiosk'} />
+        <QualificationJobChip show={item.has_qualification_exception} tone="kiosk" />
         <KioskChangedChip changes={item.engineering_changes} size={crew ? 'crew' : 'kiosk'} />
         {severity && (
           <span
@@ -213,6 +217,21 @@ export default function KioskHeldCard({
         )}
       </div>
 
+      <FloorRefusalReason
+        copy={floorCompleteRefusal(item) || floorJobCardRefusal(item)}
+        tone="kiosk"
+        testId="kiosk-held-complete-reason"
+      />
+      <button
+        type="button"
+        disabled
+        data-testid="kiosk-held-complete"
+        className={`mt-2.5 w-full rounded-[4px] border border-fd-line bg-fd-sunken font-mono font-bold uppercase tracking-[0.1em] text-fd-mute ${
+          crew ? 'min-h-16 text-xl' : 'min-h-11 text-[13px]'
+        }`}
+      >
+        Complete
+      </button>
       <button
         type="button"
         data-testid="kiosk-held-resume"

@@ -182,4 +182,11 @@ describe('KioskQueueCard work-order start refusal chip', () => {
     );
     expect(screen.getByTestId('kiosk-start-blocked-chip')).toHaveTextContent('Not released');
   });
+
+  it('shows the server refusal on the card itself, not only in a title tooltip', () => {
+    const item = { ...baseItem, work_order_status: 'on_hold', start_blocked_reason: ON_HOLD };
+    render(<KioskQueueCard onSelect={jest.fn()} item={item} />);
+    expect(screen.getByTestId('kiosk-job-card-reason')).toHaveTextContent(ON_HOLD);
+    expect(screen.getByTestId('kiosk-job-card-reason')).toHaveTextContent(/Resume Work Order/);
+  });
 });

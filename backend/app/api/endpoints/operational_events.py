@@ -13,6 +13,7 @@ from app.services.dispatch_service import DISPATCH_NOTICE_EVENT_TYPE
 from app.services.notification_catalog import SOURCE_EVENT_TYPE_TO_KEY
 from app.services.operation_hold_view import HOLD_EVENT_TYPE
 from app.services.operational_event_service import OperationalEventService
+from app.services.operator_qualification_service import OPERATOR_QUALIFICATION_EVENT_TYPE
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ router = APIRouter()
 # * ``operation_ready`` -- the queue-time anchor in flow metrics (``flow_metrics_service``).
 # * ``operation_completed`` -- the digital-completion share in adoption metrics.
 # * ``ncr_updated`` / ``fai_updated`` -- quality rows on the work-order timeline.
+# * ``operator_qualification_exception`` -- unqualified clock-in messages on the
+#   floor reads (`floor_refusal_view.qualification_exceptions_by_operation`).
 #
 # Listed here on their own, not left to the catalog union below, so a type that is
 # ever dropped from the notification catalog stays refused while a reader still trusts
@@ -41,6 +44,7 @@ READER_TRUSTED_EVENT_TYPES: FrozenSet[str] = frozenset(
         "operation_completed",
         "ncr_updated",
         "fai_updated",
+        OPERATOR_QUALIFICATION_EVENT_TYPE,
     }
 )
 
