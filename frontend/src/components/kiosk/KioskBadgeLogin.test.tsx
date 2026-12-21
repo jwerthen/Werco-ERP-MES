@@ -40,6 +40,26 @@ describe('KioskBadgeLogin', () => {
     await waitFor(() => expect(onLogin).toHaveBeenCalledWith('991'));
   });
 
+  it('does not type a digit when Enter lands on the focused first keypad key with an empty badge', async () => {
+    const onLogin = jest.fn().mockResolvedValue(undefined);
+    render(<KioskBadgeLogin stationLabel="LASER1" onLogin={onLogin} />);
+
+    const firstKey = screen.getByTestId('kiosk-badge-key-1');
+    firstKey.focus();
+    await new Promise((resolve) => setTimeout(resolve, SCAN_TRAILING_QUIET_MS + 20));
+
+    if (fireEvent.keyDown(firstKey, { key: 'Enter' })) {
+      fireEvent.click(firstKey);
+    }
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(onLogin).not.toHaveBeenCalled();
+
+    await new Promise((resolve) => setTimeout(resolve, SCAN_TRAILING_QUIET_MS + 20));
+    fireEvent.keyDown(firstKey, { key: 'Enter' });
+    expect(onLogin).not.toHaveBeenCalled();
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+  });
+
   it('submits a typed badge when Enter lands on the focused keypad key', async () => {
     const onLogin = jest.fn().mockResolvedValue(undefined);
     render(<KioskBadgeLogin stationLabel="LASER1" onLogin={onLogin} />);

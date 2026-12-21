@@ -39,8 +39,9 @@ interface UseBadgeCaptureOptions {
  * tapped keypad key: the wedge types the badge characters, then Enter, faster
  * than a person. Enter on a focused keypad key also submits a badge that was
  * typed or tapped in, including after the complete modal has focused the first
- * key. A later keyboard Enter on Cancel, Back, Help, or another action control
- * is left to that control.
+ * key. An empty-buffer Enter on a focused keypad key is ignored so it cannot
+ * type that key's digit. A later keyboard Enter on Cancel, Back, Help, or
+ * another action control is left to that control.
  */
 export function useBadgeCapture({
   enabled,
@@ -77,13 +78,17 @@ export function useBadgeCapture({
         // focus is still on a keypad key or an action control. A typed or
         // tapped badge also submits on Enter while a keypad key has focus —
         // the complete modal focuses the first key, and a tap leaves focus on
-        // the last one. A later keyboard Enter on Cancel, Back, Help, or
-        // another action control must activate that control.
-        if (
-          isInteractiveControl(event.target) &&
-          !scannerTerminatorFollows(lastCapturedCharAt.current) &&
-          !keypadEnterSubmitsBadge(event.target, value)
-        ) {
+        // the last one. An empty-buffer Enter on a keypad key must not press
+        // that key (the complete modal focuses the first digit). A later
+        // keyboard Enter on Cancel, Back, Help, or another action control
+        // must activate that control.
+        const scannerTerminator = scannerTerminatorFollows(lastCapturedCharAt.current);
+        if (isKeypadKey(event.target) && !scannerTerminator) {
+          event.preventDefault();
+          if (value.trim()) onSubmit(value);
+          return;
+        }
+        if (isInteractiveControl(event.target) && !scannerTerminator) {
           return;
         }
         event.preventDefault();
@@ -115,7 +120,7 @@ function isInteractiveControl(target: EventTarget | null): boolean {
   return Boolean(target.closest('button, a, [role="button"]'));
 }
 
-function keypadEnterSubmitsBadge(target: EventTarget | null, value: string): boolean {
-  if (!(target instanceof Element) || !value.trim()) return false;
+function isKeypadKey(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
   return Boolean(target.closest('[data-kiosk-keypad-key]'));
 }

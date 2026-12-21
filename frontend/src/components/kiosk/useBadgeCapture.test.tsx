@@ -204,6 +204,33 @@ describe('useBadgeCapture', () => {
     }
   });
 
+  it('does not type a digit when Enter lands on a focused keypad key with an empty buffer', () => {
+    jest.useFakeTimers();
+    try {
+      const onSubmit = jest.fn();
+      render(<KeypadProbe onSubmit={onSubmit} idPrefix="empty-key" />);
+
+      const firstKey = screen.getByTestId('empty-key-1');
+      firstKey.focus();
+      jest.advanceTimersByTime(SCAN_TRAILING_QUIET_MS + 1);
+
+      // jsdom does not activate a focused button on Enter. If capture leaves
+      // the event to the key, a real browser would click it and type that digit.
+      if (fireEvent.keyDown(firstKey, { key: 'Enter' })) {
+        fireEvent.click(firstKey);
+      }
+      expect(screen.getByTestId('buffer')).toBeEmptyDOMElement();
+      expect(onSubmit).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(SCAN_TRAILING_QUIET_MS + 1);
+      fireEvent.keyDown(firstKey, { key: 'Enter' });
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(screen.getByTestId('buffer')).toBeEmptyDOMElement();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('submits a later Enter after keypad taps while the last key still has focus', () => {
     jest.useFakeTimers();
     try {
