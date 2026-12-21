@@ -17,6 +17,7 @@ jest.mock('../services/api', () => ({
     clockOut: jest.fn(),
     reportOperationProduction: jest.fn(),
     holdOperation: jest.fn(),
+    getOperationSteps: jest.fn(),
   },
 }));
 
@@ -116,6 +117,7 @@ beforeEach(() => {
   mockedApi.clockOut.mockResolvedValue({});
   mockedApi.reportOperationProduction.mockResolvedValue({});
   mockedApi.holdOperation.mockResolvedValue({});
+  mockedApi.getOperationSteps.mockReturnValue(new Promise(() => undefined));
 });
 
 it('waits for a pending +1 save before opening Check Out', async () => {
@@ -137,6 +139,59 @@ it('waits for a pending +1 save before opening Check Out', async () => {
   await waitFor(() => expect(mockedApi.reportOperationProduction).toHaveBeenCalledTimes(1));
   finishSave({});
   expect(await screen.findByRole('heading', { name: /^check out$/i })).toBeInTheDocument();
+});
+
+it('opens Check Out with the quantity the pending +1 just saved', async () => {
+  let finishSave!: (value: unknown) => void;
+  mockedApi.reportOperationProduction.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        finishSave = resolve;
+      })
+  );
+
+  renderShopFloor();
+  await screen.findByTestId('shop-floor-op-101');
+  const row = screen.getByTestId('shop-floor-op-101');
+  fireEvent.click(within(row).getByRole('button', { name: /\+1 piece/i }));
+  fireEvent.click(within(row).getByRole('button', { name: /check out/i }));
+
+  await waitFor(() => expect(mockedApi.reportOperationProduction).toHaveBeenCalledTimes(1));
+  mockedApi.getShopFloorOperations.mockResolvedValue({
+    operations: [{ ...IN_PROGRESS_OP, quantity_complete: 6 }],
+  });
+  mockedApi.getMyActiveJob.mockResolvedValue({
+    active_jobs: [{ ...ACTIVE_JOB, quantity_complete: 6 }],
+    active_job: { ...ACTIVE_JOB, quantity_complete: 6 },
+  });
+  finishSave({});
+
+  expect(await screen.findByRole('heading', { name: /^check out$/i })).toBeInTheDocument();
+  expect(screen.getByText(/Not yet accounted for:\s*19/)).toBeInTheDocument();
+});
+
+it('waits for a pending +1 save before opening process steps', async () => {
+  let finishSave!: (value: unknown) => void;
+  mockedApi.reportOperationProduction.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        finishSave = resolve;
+      })
+  );
+  mockedApi.getShopFloorOperations.mockResolvedValue({
+    operations: [{ ...IN_PROGRESS_OP, steps_total: 2, steps_recorded: 0 }],
+  });
+
+  renderShopFloor();
+  await screen.findByTestId('shop-floor-op-101');
+  const row = screen.getByTestId('shop-floor-op-101');
+  fireEvent.click(within(row).getByRole('button', { name: /\+1 piece/i }));
+  fireEvent.click(screen.getByTestId('shop-floor-steps-101'));
+
+  expect(screen.queryByRole('dialog', { name: /process steps/i })).not.toBeInTheDocument();
+  await waitFor(() => expect(mockedApi.reportOperationProduction).toHaveBeenCalledTimes(1));
+  finishSave({});
+  expect(await screen.findByRole('dialog', { name: /process steps/i })).toBeInTheDocument();
 });
 
 it('waits for a pending +1 save before opening Hold', async () => {

@@ -72,10 +72,11 @@ export async function loginAs(page: Page, user: typeof TEST_USERS.admin) {
   await page.waitForURL(url => !url.pathname.startsWith('/login'), { timeout: 10000 });
 
   // Use the actual UI-authenticated identity, before a test opens Dashboard.
-  // TourProvider intentionally ignores the former global preference; only this
-  // user's completion is seeded, and other tours/workspaces remain unchanged.
-  // No token is read or exposed, and the real login/role redirect still runs.
-  await page.evaluate(() => {
+  // Tour completion is stored on the server. A local cache alone is replaced
+  // by that list, and an unfinished tour then covers the screen the test needs.
+  // Getting Started is marked done for every role. Operators also skip the
+  // first-shift tour, which otherwise opens on the shop-floor landing page.
+  const seeded = await page.evaluate(() => {
     const user = JSON.parse(sessionStorage.getItem('user') || 'null');
     if (!user || typeof user.id !== 'number') {
       throw new Error('E2E login did not persist an authenticated user');
@@ -83,8 +84,57 @@ export async function loginAs(page: Page, user: typeof TEST_USERS.admin) {
     const key = `werco-completed-tours:${user.company_id ?? 'workspace'}:${user.id}`;
     const saved = JSON.parse(localStorage.getItem(key) || '[]');
     const completed = Array.isArray(saved) ? saved.filter(item => typeof item === 'string') : [];
-    localStorage.setItem(key, JSON.stringify(Array.from(new Set([...completed, 'getting-started']))));
+    const tours = Array.from(
+      new Set([
+        ...completed,
+        'getting-started',
+        ...(user.role === 'operator' ? ['operator-first-shift'] : []),
+      ])
+    );
+    localStorage.setItem(key, JSON.stringify(tours));
+    return {
+      token: sessionStorage.getItem('token'),
+      record: ['getting-started', ...(user.role === 'operator' ? ['operator-first-shift'] : [])],
+    };
   });
+  if (!seeded.token) {
+    throw new Error('E2E login did not persist an access token');
+  }
+  const api = process.env.E2E_API_URL || 'http://127.0.0.1:8000/api/v1';
+  for (const tourId of seeded.record) {
+    const response = await page.request.put(`${api}/users/me/tour-completions/${encodeURIComponent(tourId)}`, {
+      headers: { Authorization: `Bearer ${seeded.token}` },
+    });
+    if (!response.ok()) {
+      throw new Error(`Could not record tour completion ${tourId}: ${response.status()}`);
+    }
+  }
+  // The authenticated shell may already have loaded an empty completion list.
+  // Reload so TourProvider reads the rows just saved. Wait for that GET, then
+  // for the cache the successful read writes. The pre-reload seed already has
+  // these ids, so the cache check alone can pass before the server list lands.
+  const loaded = page.waitForResponse(
+    response =>
+      response.url().includes('/users/me/tour-completions') &&
+      response.request().method() === 'GET' &&
+      response.ok(),
+    { timeout: 15000 }
+  );
+  await page.reload();
+  await loaded;
+  await page.waitForFunction(
+    expected => {
+      const storedUser = JSON.parse(sessionStorage.getItem('user') || 'null');
+      if (!storedUser || typeof storedUser.id !== 'number') {
+        return false;
+      }
+      const key = `werco-completed-tours:${storedUser.company_id ?? 'workspace'}:${storedUser.id}`;
+      const saved = JSON.parse(localStorage.getItem(key) || '[]');
+      return Array.isArray(saved) && expected.every(tourId => saved.includes(tourId));
+    },
+    seeded.record,
+    { timeout: 15000 }
+  );
 }
 
 /**

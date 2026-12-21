@@ -543,8 +543,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       }
 
       // A response for the old station/search must not replace the queue we
-      // just requested by tapping a checked-in job.
-      if (requestId !== operationsRequestRef.current) return;
+      // just requested by tapping a checked-in job. The caller can still use
+      // the rows it asked for (Check Out reads the saved piece count).
+      if (requestId !== operationsRequestRef.current) return nextOperations;
       loadedOperationsQueryRef.current = operationsQueryKey;
       setOperations(nextOperations);
       setQualificationAlerts(nextQualificationAlerts);
@@ -561,8 +562,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
           showToast('info', 'This operation is no longer in the queue. Refresh your checked-in operations and try again.');
         }
       }
+      return nextOperations;
     } catch (err) {
-      if (requestId !== operationsRequestRef.current) return;
+      if (requestId !== operationsRequestRef.current) return undefined;
       console.error('Failed to load operations:', err);
       // Swap the grid for an inline ErrorState instead of silently showing a
       // stale list; toast only on the ok→failed transition.
@@ -1095,17 +1097,47 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     setCheckOutCompleteAfter(false);
   };
 
+  // The operation handed to Check Out is the row from the click. A +1 that just
+  // saved is not on that object until the lists are read again.
+  const refreshCheckOutSnapshot = async (
+    operation: Operation,
+    job: ActiveJob
+  ): Promise<{ operation: Operation; job: ActiveJob } | null> => {
+    const [freshOps, freshJobs] = await Promise.all([loadOperations(), loadActiveJobs()]);
+    const refreshedJob = freshJobs?.find((item: ActiveJob) => item.time_entry_id === job.time_entry_id);
+    const refreshedOp = freshOps?.find((item: Operation) => item.id === operation.id);
+    if (!refreshedJob && !refreshedOp) return null;
+    const jobForModal = refreshedJob ?? job;
+    const base = refreshedOp ?? operation;
+    if (!refreshedJob) return { operation: base, job: jobForModal };
+    return {
+      job: jobForModal,
+      operation: {
+        ...base,
+        quantity_ordered: refreshedJob.quantity_ordered ?? base.quantity_ordered,
+        quantity_complete: refreshedJob.quantity_complete ?? base.quantity_complete,
+        quantity_scrapped: refreshedJob.operation_quantity_scrapped ?? base.quantity_scrapped,
+        ...shortCountFieldsFromJob(refreshedJob, base),
+      },
+    };
+  };
+
   const handleOpenCheckOut = (operation: Operation, job: ActiveJob) => {
     if (oneTapIsSettled(oneTapStateRef.current)) {
       openCheckOutAfterFlush(operation, job);
       return;
     }
-    void settleOneTapBeforeLeaving().then(settled => {
+    void settleOneTapBeforeLeaving().then(async settled => {
       if (!settled) {
         showToast('error', 'Finish saving or checking the tapped pieces before checking out.');
         return;
       }
-      openCheckOutAfterFlush(operation, job);
+      const snapshot = await refreshCheckOutSnapshot(operation, job);
+      if (!snapshot) {
+        showToast('error', 'Could not refresh the saved piece count. Try Check Out again.');
+        return;
+      }
+      openCheckOutAfterFlush(snapshot.operation, snapshot.job);
     });
   };
 
@@ -1695,10 +1727,24 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
   };
 
   const openProcessSteps = (operation: Operation) => {
-    void oneTap.flush();
-    setStepsView({
-      operationId: operation.id,
-      jobLabel: `${operation.work_order_number} · ${formatOperationLabel(operation.operation_number)} ${operation.operation_name}`,
+    const open = () => {
+      setStepsView({
+        operationId: operation.id,
+        jobLabel: `${operation.work_order_number} · ${formatOperationLabel(operation.operation_number)} ${operation.operation_name}`,
+      });
+    };
+    if (oneTapIsSettled(oneTapStateRef.current)) {
+      open();
+      return;
+    }
+    // Hold + file NCR lives inside this panel. Opening it while a +1 is still
+    // pending lets that hold land before the pieces are saved.
+    void settleOneTapBeforeLeaving().then(settled => {
+      if (!settled) {
+        showToast('error', 'Finish saving or checking the tapped pieces before opening process steps.');
+        return;
+      }
+      open();
     });
   };
 

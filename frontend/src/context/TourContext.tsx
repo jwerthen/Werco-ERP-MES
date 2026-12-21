@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { useAuth } from './AuthContext';
 import { UserRole } from '../types';
 import { Permission } from '../utils/permissions';
@@ -41,7 +41,7 @@ interface TourContextType {
   completedTours: string[];
   /** True once the server completion list has settled (or the read was skipped). */
   completionsReady: boolean;
-  startTour: (tour: Tour) => void;
+  startTour: (tour: Tour, options?: { explicit?: boolean }) => void;
   endTour: () => void;
   nextStep: () => void;
   prevStep: () => void;
@@ -80,8 +80,12 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [completedTours, setCompletedTours] = useState<string[]>(() => readLocalCompletions(storageKey));
   const [completionsReady, setCompletionsReady] = useState(() => !user?.id);
+  // Help replay is a deliberate start. The completion fetch must not close it
+  // just because the server already lists that tour as finished.
+  const explicitStartRef = useRef(false);
 
   useEffect(() => {
+    explicitStartRef.current = false;
     setActiveTour(null);
     setCurrentStepIndex(0);
     const local = readLocalCompletions(storageKey);
@@ -103,8 +107,13 @@ export function TourProvider({ children }: { children: ReactNode }) {
         const remoteIds = (remote.completed ?? []).map(item => item.tour_id).filter(Boolean);
         setCompletedTours(remoteIds);
         writeLocalCompletions(storageKey, remoteIds);
-        setActiveTour(current => (current && remoteIds.includes(current.id) ? null : current));
-        if (remoteIds.length === 0) setCurrentStepIndex(0);
+        // Close only an auto-started tour the server already records as done.
+        // A tour the operator opened from Help stays up, and a step they already
+        // advanced is left where they put it — an empty list is not a reset.
+        setActiveTour(current => {
+          if (!current || explicitStartRef.current || !remoteIds.includes(current.id)) return current;
+          return null;
+        });
       } catch {
         /* Offline or a refused read: keep the local cache for this session. */
       } finally {
@@ -119,12 +128,14 @@ export function TourProvider({ children }: { children: ReactNode }) {
 
   const isActive = activeTour !== null;
 
-  const startTour = useCallback((tour: Tour) => {
+  const startTour = useCallback((tour: Tour, options?: { explicit?: boolean }) => {
+    explicitStartRef.current = options?.explicit === true;
     setActiveTour(tour);
     setCurrentStepIndex(0);
   }, []);
 
   const endTour = useCallback(() => {
+    explicitStartRef.current = false;
     setActiveTour(null);
     setCurrentStepIndex(0);
   }, []);
