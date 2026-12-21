@@ -18026,6 +18026,27 @@ roles). See [docs/NOTIFICATIONS.md](NOTIFICATIONS.md#sms-channel-twilio).
 > | **503** | The quota backend (Redis) is unavailable — refuses rather than sending unmetered, and deliberately does *not* report this as a limit the user hit |
 > | **502** | Provider rejected the message, or the provider was unreachable |
 
+### First-day checklist
+
+A person's **Your First Day** / **Your First Shift** checklist, saved **per user, per active company**. The catalog is role-keyed on the server (Operator, Manager, Admin, Quality, Shipping). Each item is a label plus a deep link to an existing route; the link grants nothing. Supervisor, Viewer, and Platform Admin get `available: false`. **No role gate** on the routes: like `/users/me/*`, they read and write only the caller's own row.
+
+The SPA shows the card from `Layout` on each role's current home: operators on `/shop-floor` and `/shop-floor/operations`, managers and admins on `/` and `/action-inbox`, quality on `/quality`, and shipping on `/warehouse` (`/shipping` redirects to the warehouse shipping tab).
+
+A badge-minted kiosk-scoped token cannot call `/first-day-checklist` (path fence). The same payload is served at `/shop-floor/first-shift-checklist`.
+
+Source: `app/api/endpoints/first_day_checklist.py`, `app/services/first_day_checklist_service.py`; table `first_day_checklists` (migration 153).
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/first-day-checklist` | Role catalog plus saved progress. Never creates a row | Any authenticated user (self); kiosk badge tokens are refused by their path fence |
+| PUT | `/first-day-checklist` | Replace completed item ids and the dismissed flag (version compare-and-swap, required audit) | Interactive person, or a kiosk-scoped operator session, in a writable company (self) |
+| GET | `/shop-floor/first-shift-checklist` | Kiosk alias of the GET above | Same, including kiosk-scoped tokens |
+| PUT | `/shop-floor/first-shift-checklist` | Kiosk alias of the PUT above | Same as the PUT above, including kiosk-scoped tokens |
+
+`PUT` body: `{ "expected_company_id", "expected_version", "completed_item_ids", "dismissed" }`. Unknown item ids are **422**. A stale version is **409**. API tokens may read (`can_edit: false`) and cannot write (**403**). Each real change writes one required audit row (`resource_type` `first_day_checklist`); **503** and nothing saved if that write fails.
+
+The four routes are also MCP tools — `get_my_first_day_checklist`, `save_my_first_day_checklist`, `get_kiosk_first_shift_checklist` and `save_kiosk_first_shift_checklist`.
+
 ### Personal dashboard layout
 
 > **No longer used by the SPA (2026-12-16).** The dashboard at `/` is now one fixed page, the same

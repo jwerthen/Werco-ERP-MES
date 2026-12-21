@@ -9,6 +9,7 @@ jest.mock('./SessionWarningModal', () => ({ __esModule: true, default: () => nul
 jest.mock('./SkipLink', () => ({ __esModule: true, default: () => null }));
 jest.mock('./AdaptivePromptPanel', () => ({ __esModule: true, default: () => null }));
 jest.mock('./Tour', () => ({ TourMenu: () => null }));
+jest.mock('./onboarding/FirstDayChecklistCard', () => ({ __esModule: true, default: () => null }));
 jest.mock('./ui/BottomNav', () => ({ __esModule: true, default: () => null }));
 jest.mock('./NotificationBell', () => ({ __esModule: true, default: () => null }));
 jest.mock('./GlobalSearch', () => ({
