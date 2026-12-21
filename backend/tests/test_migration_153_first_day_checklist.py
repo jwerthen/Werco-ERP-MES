@@ -12,7 +12,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 VERSIONS = Path(__file__).parents[1] / 'alembic/versions'
-FILENAME = '151_first_day_checklist.py'
+FILENAME = '153_first_day_checklist.py'
 pytestmark = [pytest.mark.unit]
 
 
@@ -32,6 +32,12 @@ def local_migration(tmp_path):
         connection.execute(sa.text('INSERT INTO companies (id) VALUES (1), (2)'))
         connection.execute(sa.text('INSERT INTO users (id) VALUES (1), (2)'))
     return engine
+
+
+def test_revision_still_revises_150_until_wave_2_heads_land():
+    migration = module()
+    assert migration.revision == '153_first_day_checklist'
+    assert migration.down_revision == '150_work_order_batches'
 
 
 def test_upgrade_creates_unique_company_user_table(local_migration):

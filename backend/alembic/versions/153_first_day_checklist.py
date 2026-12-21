@@ -1,6 +1,6 @@
 """Per-user first-day / first-shift checklist progress.
 
-Revision ID: 151_first_day_checklist
+Revision ID: 153_first_day_checklist
 Revises: 150_work_order_batches
 """
 
@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = '151_first_day_checklist'
+revision = '153_first_day_checklist'
 down_revision = '150_work_order_batches'
 branch_labels = None
 depends_on = None

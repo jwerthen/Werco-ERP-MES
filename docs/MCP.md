@@ -485,7 +485,7 @@ and `--print-catalog --read-only`): 16 convenience + **810** generated, 17 shado
 catalog is 8 convenience + **334** generated. See
 [API.md → Work Orders → Changing a work order's part](API.md#changing-a-work-orders-part).
 
-**Re-checked on 2026-12-20 after the first-day / first-shift checklist** (migration `151`): four
+**Re-checked on 2026-12-20 after the first-day / first-shift checklist** (migration `153`): four
 self-scoped routes were added as tools. `get_my_first_day_checklist` / `save_my_first_day_checklist`
 (`GET`/`PUT /first-day-checklist`, tag `First Day Checklist`) and the kiosk aliases
 `get_kiosk_first_shift_checklist` / `save_kiosk_first_shift_checklist`

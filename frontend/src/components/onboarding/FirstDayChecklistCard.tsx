@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useCompany } from '../../context/CompanyContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import api from '../../services/api';
 import { isKioskMode } from '../../utils/kiosk';
@@ -12,6 +13,7 @@ import {
 
 export default function FirstDayChecklistCard() {
   const { user } = useAuth();
+  const { currentCompany } = useCompany();
   const { can } = usePermissions();
   const location = useLocation();
   const kiosk = isKioskMode(location.pathname, location.search);
@@ -19,27 +21,40 @@ export default function FirstDayChecklistCard() {
   const [state, setState] = useState<FirstDayChecklistState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const loadSeq = useRef(0);
 
-  const load = useCallback(async () => {
-    if (!visibleHome) {
-      setState(null);
-      return;
-    }
-    try {
-      const next = kiosk ? await api.getKioskFirstShiftChecklist() : await api.getFirstDayChecklist();
-      setState(next);
-      setError(null);
-    } catch {
-      setError('Could not load your checklist.');
-    }
-  }, [kiosk, visibleHome]);
+  const load = useCallback(
+    async (options?: { preserveError?: boolean }) => {
+      const seq = ++loadSeq.current;
+      if (!visibleHome) {
+        setState(null);
+        return;
+      }
+      try {
+        const next = kiosk ? await api.getKioskFirstShiftChecklist() : await api.getFirstDayChecklist();
+        if (seq !== loadSeq.current) return;
+        setState(next);
+        if (!options?.preserveError) setError(null);
+      } catch {
+        if (seq !== loadSeq.current) return;
+        setError(current => (options?.preserveError && current ? current : 'Could not load your checklist.'));
+      }
+    },
+    [kiosk, visibleHome]
+  );
 
   useEffect(() => {
+    setState(null);
+    setError(null);
     void load();
-  }, [load, user?.id, user?.company_id]);
+    return () => {
+      loadSeq.current += 1;
+    };
+  }, [load, user?.id, currentCompany?.id]);
 
   const persist = async (completedIds: string[], dismissed: boolean) => {
     if (!state?.can_edit) return;
+    const seq = loadSeq.current;
     setSaving(true);
     try {
       const payload = {
@@ -51,17 +66,39 @@ export default function FirstDayChecklistCard() {
       const next = kiosk
         ? await api.saveKioskFirstShiftChecklist(payload)
         : await api.saveFirstDayChecklist(payload);
+      if (seq !== loadSeq.current) return;
       setState(next);
       setError(null);
     } catch {
+      if (seq !== loadSeq.current) return;
       setError('Could not save checklist progress.');
-      await load();
+      await load({ preserveError: true });
     } finally {
       setSaving(false);
     }
   };
 
-  if (!visibleHome || !state?.available || state.dismissed) return null;
+  if (!visibleHome) return null;
+
+  if (!state) {
+    if (!error) return null;
+    return (
+      <section
+        className="mb-4 rounded-sm border border-fd-line bg-fd-panel p-3"
+        aria-labelledby="first-day-checklist-title"
+        data-testid="first-day-checklist"
+      >
+        <h2 id="first-day-checklist-title" className="text-sm font-semibold text-fd-ink">
+          Checklist
+        </h2>
+        <p className="mt-2 text-sm text-fd-amber" role="status">
+          {error}
+        </p>
+      </section>
+    );
+  }
+
+  if (!state.available || state.dismissed) return null;
 
   const completedIds = state.items.filter(item => item.completed).map(item => item.id);
   const doneCount = completedIds.length;

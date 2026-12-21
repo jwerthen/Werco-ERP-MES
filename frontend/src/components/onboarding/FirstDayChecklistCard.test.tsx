@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import FirstDayChecklistCard from './FirstDayChecklistCard';
 import api from '../../services/api';
 
@@ -17,6 +17,11 @@ jest.mock('../../services/api', () => ({
 
 jest.mock('../../context/AuthContext', () => ({
   useAuth: () => ({ user: { id: 2, role: 'manager', company_id: 1 } }),
+}));
+
+let mockCompanyId = 1;
+jest.mock('../../context/CompanyContext', () => ({
+  useCompany: () => ({ currentCompany: { id: mockCompanyId } }),
 }));
 
 jest.mock('../../hooks/usePermissions', () => ({
@@ -40,10 +45,27 @@ const managerState = {
   can_edit: true,
 };
 
-function renderCard(path = '/action-inbox') {
+function NavButtons() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate('/work-orders')}>
+        Leave home
+      </button>
+      <button type="button" onClick={() => navigate('/action-inbox')}>
+        Back home
+      </button>
+    </>
+  );
+}
+
+function renderCard(path = '/action-inbox', withNav = false) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <FirstDayChecklistCard />
+      {withNav ? <NavButtons /> : null}
+      <Routes>
+        <Route path="*" element={<FirstDayChecklistCard />} />
+      </Routes>
     </MemoryRouter>
   );
 }
@@ -51,6 +73,7 @@ function renderCard(path = '/action-inbox') {
 describe('FirstDayChecklistCard', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCompanyId = 1;
     mockedApi.getFirstDayChecklist.mockResolvedValue(managerState);
     mockedApi.saveFirstDayChecklist.mockImplementation(async payload => ({
       ...managerState,
@@ -95,5 +118,85 @@ describe('FirstDayChecklistCard', () => {
     renderCard('/work-orders');
     await waitFor(() => expect(mockedApi.getFirstDayChecklist).not.toHaveBeenCalled());
     expect(screen.queryByTestId('first-day-checklist')).not.toBeInTheDocument();
+  });
+
+  it('shows a load failure instead of hiding the card', async () => {
+    mockedApi.getFirstDayChecklist.mockRejectedValueOnce(new Error('network'));
+    renderCard();
+    expect(await screen.findByText('Could not load your checklist.')).toBeInTheDocument();
+  });
+
+  it('keeps the save failure message after reloading progress', async () => {
+    mockedApi.saveFirstDayChecklist.mockRejectedValueOnce(new Error('conflict'));
+    renderCard();
+    await userEvent.click(await screen.findByLabelText('Read Getting Started'));
+    expect(await screen.findByText('Could not save checklist progress.')).toBeInTheDocument();
+    await waitFor(() => expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('Could not save checklist progress.')).toBeInTheDocument();
+  });
+
+  it('refetches when the active company changes', async () => {
+    const view = renderCard();
+    await screen.findByTestId('first-day-checklist');
+    expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(1);
+    mockCompanyId = 2;
+    view.rerender(
+      <MemoryRouter initialEntries={['/action-inbox']}>
+        <FirstDayChecklistCard />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(2));
+  });
+
+  it('ignores a stale checklist response', async () => {
+    let resolveFirst: (value: typeof managerState) => void = () => undefined;
+    mockedApi.getFirstDayChecklist
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        ...managerState,
+        company_id: 2,
+        items: managerState.items.map(item =>
+          item.id === 'read-getting-started' ? { ...item, completed: true } : item
+        ),
+      });
+    const view = renderCard();
+    mockCompanyId = 2;
+    view.rerender(
+      <MemoryRouter initialEntries={['/action-inbox']}>
+        <FirstDayChecklistCard />
+      </MemoryRouter>
+    );
+    expect(await screen.findByLabelText('Read Getting Started')).toBeChecked();
+    resolveFirst(managerState);
+    await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
+  });
+
+  it('ignores a checklist response that finishes after leaving the home path', async () => {
+    let resolveFirst: (value: typeof managerState) => void = () => undefined;
+    mockedApi.getFirstDayChecklist
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        ...managerState,
+        items: managerState.items.map(item =>
+          item.id === 'read-getting-started' ? { ...item, completed: true } : item
+        ),
+      });
+    renderCard('/action-inbox', true);
+    await userEvent.click(screen.getByRole('button', { name: 'Leave home' }));
+    await waitFor(() => expect(screen.queryByTestId('first-day-checklist')).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Back home' }));
+    expect(await screen.findByLabelText('Read Getting Started')).toBeChecked();
+    resolveFirst(managerState);
+    await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
   });
 });

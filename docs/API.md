@@ -18013,7 +18013,7 @@ The SPA shows the card from `Layout` on each role's current home: operators on `
 
 A badge-minted kiosk-scoped token cannot call `/first-day-checklist` (path fence). The same payload is served at `/shop-floor/first-shift-checklist`.
 
-Source: `app/api/endpoints/first_day_checklist.py`, `app/services/first_day_checklist_service.py`; table `first_day_checklists` (migration 151).
+Source: `app/api/endpoints/first_day_checklist.py`, `app/services/first_day_checklist_service.py`; table `first_day_checklists` (migration 153).
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
