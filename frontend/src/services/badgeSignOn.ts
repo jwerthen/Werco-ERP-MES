@@ -2,7 +2,7 @@
  * Badge sign-on with the floor-PIN challenge (AS9100D 8.5.2) — the ONE client
  * implementation, shared by every surface that exchanges a badge / employee ID
  * for a session:
- *  - POST /auth/employee-login: the desk Login page (Badge Only mode) and the solo
+ *  - POST /auth/employee-login: the desk Login page (Employee ID mode) and the solo
  *    operator kiosk (KioskBadgeLogin), both through AuthContext.loginWithEmployeeId;
  *  - POST /auth/kiosk-badge-token: every crew-station scan (kioskStationClient.mintBadgeToken).
  *
@@ -12,7 +12,7 @@
  *  2. A 401 whose `detail.code` is `floor_pin_required` is a CHALLENGE, not a
  *     failure: ask the person for their PIN and resubmit badge + PIN.
  *  3. A 401 on a PIN-bearing attempt keeps the pad up for another try, always with
- *     the one text "Invalid badge or PIN" — whatever the server said, so the pad can
+ *     the one text "Invalid Employee ID or PIN" — whatever the server said, so the pad can
  *     never tell a wrong PIN from a locked one (or one lock tier from another).
  *  4. A 403 whose `detail.code` is `floor_pin_not_set` (the company requires a PIN
  *     and this badge has none) or `floor_pin_reset_required` (a role change cleared
@@ -49,9 +49,9 @@ export const FLOOR_PIN_RESET_REQUIRED_CODE = 'floor_pin_reset_required';
  */
 export const FLOOR_PIN_REAUTH_CODE = 'floor_pin_reauth_required';
 /** What to show when a session ends on `floor_pin_reauth_required` and the server sent no text. */
-export const FLOOR_PIN_REAUTH_MESSAGE = 'Sign in again with your badge and PIN.';
+export const FLOOR_PIN_REAUTH_MESSAGE = 'Sign in again with your Employee ID and PIN.';
 /** The ONE text the pad shows for any refused PIN (wrong or locked, whatever the server sent). */
-export const INVALID_BADGE_OR_PIN = 'Invalid badge or PIN';
+export const INVALID_BADGE_OR_PIN = 'Invalid Employee ID or PIN';
 
 const FLOOR_PIN_PATTERN = new RegExp(`^\\d{${FLOOR_PIN_MIN_LENGTH},${FLOOR_PIN_MAX_LENGTH}}$`);
 
@@ -62,7 +62,7 @@ export function isValidFloorPinFormat(pin: string): boolean {
 
 /** What the PIN pad is asked to show for one prompt. */
 export interface FloorPinRequest {
-  /** The refusal from the previous attempt (e.g. "Invalid badge or PIN"), or null on the first ask. */
+  /** The refusal from the previous attempt (e.g. "Invalid Employee ID or PIN"), or null on the first ask. */
   error: string | null;
   /**
    * The sign-on has ENDED on `error` (a 429 throttle): show it, take no PIN, and resolve

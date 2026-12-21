@@ -1194,7 +1194,7 @@ _ENTRIES: List[CatalogEntry] = [
         event_key="floor_pin.lockout",
         label="Floor PIN locked out",
         description=(
-            "Repeated wrong PINs locked a badge's floor PIN for 24 hours or more — someone may be "
+            "Repeated wrong PINs locked an Employee ID's floor PIN for 24 hours or more — someone may be "
             "guessing it. Unlock it early from Users if the person needs to sign in."
         ),
         category=Category.SYSTEM,

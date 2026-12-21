@@ -96,8 +96,8 @@ describe('Login default landing redirect', () => {
         <Login />
       </MemoryRouter>
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Badge Only' }));
-    fireEvent.change(screen.getByLabelText('Employee / Badge ID'), { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Employee ID' }));
+    fireEvent.change(screen.getByLabelText('Employee ID'), { target: { value: '7' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/shop-floor/operations?kiosk=1', { replace: true }));
   });

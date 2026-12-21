@@ -556,7 +556,7 @@ No environment variable, secret, cron or worker job is added.
   defaults. New code on an un-migrated database fails every sign-in and authenticated request
   (every user and company load selects the new columns), so deploy the worker with or after the
   API, never before. Deploy the API before the frontend: the Users page's Floor PIN dialog and
-  Admin Settings → **Badge Sign-in** call routes the old API does not have (badge sign-in itself
+  Admin Settings → **Employee ID Sign-in** call routes the old API does not have (Employee ID sign-in itself
   works against either).
 - **SQLite only (local and test databases; production is untouched).** Right after it adds
   `require_floor_pin`, the upgrade runs `UPDATE companies SET require_floor_pin = 0 WHERE
@@ -590,7 +590,7 @@ No environment variable, secret, cron or worker job is added.
        variable change triggers a redeploy). Set the same value on `werco-worker` too, which needs
        the variable to start but signs nothing with it.
      - Every refresh token is then refused, so each person signs in again once, when their current
-       access token (≤ 15 minutes) runs out: desk users, solo kiosks and Badge Only sessions alike.
+       access token (≤ 15 minutes) runs out: desk users, solo kiosks and Employee ID sessions alike.
        Their new badge sessions carry `amr`. API tokens, wallboard display tokens, crew-station
        station tokens and badge-minted operator tokens are signed with `SECRET_KEY` and keep
        working. An MCP stdio bridge holding a `WERCO_ERP_REFRESH_TOKEN` needs a new sign-in.
@@ -598,10 +598,10 @@ No environment variable, secret, cron or worker job is added.
        carry `amr`, and turning the policy on ends their badge-only ones at the next refresh
        (`floor_pin_reauth_required`).
   3. **Then turn the policy on**, when the Floor PIN column shows no badge user still *Not set*:
-     Admin Settings → **Badge Sign-in** → *Require a PIN for badge sign-in* (Admin). The answer's
+     Admin Settings → **Employee ID Sign-in** → *Require a PIN for Employee ID sign-in* (Admin). The answer's
      count of users without a PIN covers active accounts that have an employee ID, platform
      accounts excluded, so a desk user with an employee ID who never badges in still counts. Anyone
-     still without a PIN is refused at the kiosk, the crew station and Badge Only sign-in with "No
+     still without a PIN is refused at the kiosk, the crew station and Employee ID sign-in with "No
      PIN is set for this badge. Ask a supervisor to set one."
   4. **A forgotten PIN or a PIN lock.** Wrong PINs add up until the person's next correct PIN,
      and every 5th locks the PIN for longer: 15 minutes, 2 hours, 24 hours, 48 hours, 96 hours,
@@ -629,7 +629,7 @@ No environment variable, secret, cron or worker job is added.
 - **Verify.** On production a read is enough: the query below returns six rows (the five `users`
   columns and `require_floor_pin`), the Users page loads with its Floor PIN column, and a badge
   with no PIN still signs in. In a test company, with an invented badge: set a PIN, sign in by
-  Badge Only and get the PIN step, enter a wrong PIN ("Invalid badge or PIN"), then the right one.
+  Employee ID and get the PIN step, enter a wrong PIN ("Invalid Employee ID or PIN"), then the right one.
   The Audit Log shows `FLOOR_PIN_SET`, `EMPLOYEE_LOGIN_FAILED` and `EMPLOYEE_LOGIN_SUCCESS`.
 
     ```sql

@@ -1,5 +1,5 @@
 /**
- * FloorPinPolicyTab — Admin > Badge Sign-in: the company's "Require a PIN for badge sign-in"
+ * FloorPinPolicyTab — Admin > Employee ID Sign-in: the company's "Require a PIN for Employee ID sign-in"
  * policy (`require_floor_pin`, AS9100D 8.5.2).
  *
  * Pinned: the state is read from GET /companies/me; turning it ON asks first (it can stop
@@ -38,7 +38,7 @@ jest.mock('../../context/AuthContext', () => ({
 const mockApi = api as jest.Mocked<typeof api>;
 const mockUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
 
-const TOGGLE = 'Require a PIN for badge sign-in';
+const TOGGLE = 'Require a PIN for Employee ID sign-in';
 
 const company = (overrides: Partial<Company> = {}): Company => ({
   id: 1,
@@ -106,7 +106,7 @@ describe('FloorPinPolicyTab', () => {
 
     expect(await screen.findByRole('checkbox', { name: TOGGLE })).toBeChecked();
     expect(toggle()).toBeEnabled();
-    expect(toggle()).toHaveAccessibleDescription(/a badge with no floor PIN is refused/i);
+    expect(toggle()).toHaveAccessibleDescription(/an Employee ID with no floor PIN is refused/i);
   });
 
   it('treats a company record without the field as off', async () => {
@@ -123,7 +123,7 @@ describe('FloorPinPolicyTab', () => {
     renderTab();
 
     fireEvent.click(await screen.findByRole('checkbox', { name: TOGGLE }));
-    const confirm = await screen.findByRole('dialog', { name: 'Require a PIN for badge sign-in?' });
+    const confirm = await screen.findByRole('dialog', { name: 'Require a PIN for Employee ID sign-in?' });
     expect(mockApi.updateCompanyFloorPinPolicy).not.toHaveBeenCalled();
     expect(toggle()).not.toBeChecked();
 
@@ -131,17 +131,17 @@ describe('FloorPinPolicyTab', () => {
 
     await waitFor(() => expect(toggle()).toBeChecked());
     expect(mockApi.updateCompanyFloorPinPolicy).toHaveBeenCalledWith(true);
-    const warning = screen.getByText(/^3 active (badge )?users have no floor PIN$/);
+    const warning = screen.getByText(/^3 active Employee ID users have no floor PIN$/);
     expect(warning.closest('[role="alert"]')).not.toBeNull();
     expect(screen.getByRole('link', { name: 'Users' })).toHaveAttribute('href', '/users');
-    expect(await screen.findByText('A PIN is now required for badge sign-in')).toBeInTheDocument();
+    expect(await screen.findByText('A PIN is now required for Employee ID sign-in')).toBeInTheDocument();
   });
 
   it('cancelling the confirmation changes nothing', async () => {
     renderTab();
 
     fireEvent.click(await screen.findByRole('checkbox', { name: TOGGLE }));
-    const confirm = await screen.findByRole('dialog', { name: 'Require a PIN for badge sign-in?' });
+    const confirm = await screen.findByRole('dialog', { name: 'Require a PIN for Employee ID sign-in?' });
     fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -156,7 +156,7 @@ describe('FloorPinPolicyTab', () => {
     fireEvent.click(await screen.findByRole('checkbox', { name: TOGGLE }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Require PIN' }));
 
-    expect(await screen.findByText(/^1 active (badge )?user has no floor PIN$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^1 active Employee ID user has no floor PIN$/)).toBeInTheDocument();
     expect(screen.getByText(/That person is/)).toBeInTheDocument();
   });
 
@@ -167,7 +167,7 @@ describe('FloorPinPolicyTab', () => {
     fireEvent.click(await screen.findByRole('checkbox', { name: TOGGLE }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Require PIN' }));
 
-    expect(await screen.findByText(/^Every active (badge )?user has a floor PIN\.$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Every active Employee ID user has a floor PIN\.$/)).toBeInTheDocument();
     expect(screen.queryByText(/no floor PIN$/)).not.toBeInTheDocument();
   });
 
@@ -182,7 +182,7 @@ describe('FloorPinPolicyTab', () => {
     expect(mockApi.updateCompanyFloorPinPolicy).toHaveBeenCalledWith(false);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByText(/no floor PIN$/)).not.toBeInTheDocument();
-    expect(await screen.findByText('A PIN is no longer required for badge sign-in')).toBeInTheDocument();
+    expect(await screen.findByText('A PIN is no longer required for Employee ID sign-in')).toBeInTheDocument();
   });
 
   it('shows only what the server returned (non-optimistic)', async () => {
@@ -202,7 +202,7 @@ describe('FloorPinPolicyTab', () => {
     mockApi.updateCompanyFloorPinPolicy.mockRejectedValueOnce(
       httpError(
         503,
-        'The audit record for this badge sign-in PIN policy change could not be saved; nothing was changed. Retry.'
+        'The audit record for this Employee ID sign-in PIN policy change could not be saved; nothing was changed. Retry.'
       )
     );
     renderTab();
@@ -212,7 +212,7 @@ describe('FloorPinPolicyTab', () => {
 
     expect(
       await screen.findByText(
-        'The audit record for this badge sign-in PIN policy change could not be saved; nothing was changed. Retry.'
+        'The audit record for this Employee ID sign-in PIN policy change could not be saved; nothing was changed. Retry.'
       )
     ).toBeInTheDocument();
     expect(toggle()).not.toBeChecked();

@@ -58,7 +58,7 @@ describe('Help drawer', () => {
     fireEvent.click(screen.getByTestId('help-button'));
     expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Getting Started' })).toBeInTheDocument();
-    expect(screen.getAllByText(/Badge Only/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Employee ID/).length).toBeGreaterThan(0);
   });
 
   it('can open directly on the refusal poster', () => {

@@ -82,7 +82,7 @@ interface KioskStepsPanelProps {
   onQualityHeld?: (result: QualityHoldResult) => void;
 }
 
-const BADGE_EXPIRED_MESSAGE = 'Badge session expired — scan your badge again to keep recording.';
+const BADGE_EXPIRED_MESSAGE = 'Employee ID session expired — enter your Employee ID again to keep recording.';
 
 /** Instrument-panel tone per step type (kiosk-sized twin of the desktop TYPE_BADGE). */
 const STEP_TYPE_TONE: Record<string, string> = {

@@ -140,7 +140,7 @@ describe('CrewStationKiosk', () => {
 
     await openJobDetail();
     fireEvent.click(screen.getByRole('button', { name: /join \/ leave/i }));
-    expect(await screen.findByText(/scan badge to join or leave/i)).toBeInTheDocument();
+    expect(await screen.findByText(/enter Employee ID to join or leave/i)).toBeInTheDocument();
 
     const queueCallsBefore = mocked.getQueue.mock.calls.length;
     scanBadge('E013');
@@ -233,15 +233,15 @@ describe('CrewStationKiosk', () => {
 
   it('an invalid badge shows the rejection verbatim and stays on the scan screen', async () => {
     unlockedStation();
-    mocked.mintBadgeToken.mockRejectedValue(new KioskApiError(401, 'Invalid badge', 'Invalid badge'));
+    mocked.mintBadgeToken.mockRejectedValue(new KioskApiError(401, 'Invalid Employee ID', 'Invalid Employee ID'));
     renderKiosk();
 
     await openJobDetail();
     fireEvent.click(screen.getByRole('button', { name: /join \/ leave/i }));
     scanBadge('E099');
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid badge');
-    expect(screen.getByText(/scan badge to join or leave/i)).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid Employee ID');
+    expect(screen.getByText(/enter Employee ID to join or leave/i)).toBeInTheDocument();
     expect(mocked.clockIn).not.toHaveBeenCalled();
   });
 
@@ -260,7 +260,7 @@ describe('CrewStationKiosk', () => {
     fireEvent.click(screen.getByRole('button', { name: /report production/i }));
 
     // Step 1 is the scan, and it names what it buys.
-    expect(await screen.findByText(/scan badge to report/i)).toBeInTheDocument();
+    expect(await screen.findByText(/enter Employee ID to report/i)).toBeInTheDocument();
     scanBadge('E013');
 
     // Step 2 is the quantity screen, in the scanned operator's name. The crew
@@ -315,7 +315,7 @@ describe('CrewStationKiosk', () => {
     fireEvent.click(screen.getByTestId('kiosk-correct-confirm'));
 
     // Badge-signature screen shows what is about to be removed.
-    expect(await screen.findByRole('heading', { name: /scan badge to correct/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /enter Employee ID to correct/i })).toBeInTheDocument();
     expect(screen.getByText(/removing: 2 good/i)).toBeInTheDocument();
 
     scanBadge('E013');
@@ -460,9 +460,9 @@ describe('CrewStationKiosk', () => {
     fireEvent.click(screen.getByRole('button', { name: /^hold$/i }));
 
     // No badge panel until a reason is chosen.
-    expect(screen.queryByText(/scan badge to hold/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/enter Employee ID to hold/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Machine down' }));
-    expect(await screen.findByText(/scan badge to hold/i)).toBeInTheDocument();
+    expect(await screen.findByText(/enter Employee ID to hold/i)).toBeInTheDocument();
 
     scanBadge('E013');
     await waitFor(() =>
@@ -591,14 +591,14 @@ describe('CrewStationKiosk', () => {
       fireEvent.click(await screen.findByRole('button', { name: /WO-2026-0142/i }));
       await screen.findByRole('region', { name: /job detail/i });
       fireEvent.click(screen.getByRole('button', { name: /join \/ leave/i }));
-      expect(await screen.findByText(/scan badge to join or leave/i)).toBeInTheDocument();
+      expect(await screen.findByText(/enter Employee ID to join or leave/i)).toBeInTheDocument();
 
       await act(async () => {
         jest.advanceTimersByTime(IDLE_MS + 1_000);
       });
 
       // Idle = flow reset, not logout: back on the board, station stays unlocked.
-      expect(screen.queryByText(/scan badge to join or leave/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/enter Employee ID to join or leave/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: /job detail/i })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: /WO-2026-0142/i })).toBeInTheDocument();
       expect(screen.queryByText(/enter station pin/i)).not.toBeInTheDocument();
@@ -617,7 +617,7 @@ describe('CrewStationKiosk', () => {
       fireEvent.click(await screen.findByRole('button', { name: /WO-2026-0142/i }));
       await screen.findByRole('region', { name: /job detail/i });
       fireEvent.click(screen.getByRole('button', { name: /join \/ leave/i }));
-      await screen.findByText(/scan badge to join or leave/i);
+      await screen.findByText(/enter Employee ID to join or leave/i);
       scanBadge('E013');
       await waitFor(() => expect(mocked.clockIn).toHaveBeenCalled());
 
@@ -701,7 +701,7 @@ describe('CrewStationKiosk', () => {
       await openJobDetail();
       fireEvent.click(screen.getByRole('button', { name: /report production/i }));
       // Badge-first: the scan opens the quantity screen.
-      await screen.findByText(/scan badge to report/i);
+      await screen.findByText(/enter Employee ID to report/i);
       scanBadge('E013');
       await screen.findByTestId('kiosk-tally-banner');
 
@@ -797,7 +797,7 @@ describe('CrewStationKiosk — a job the work order refuses', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(WO_ON_HOLD);
     // Still on the scan screen — the 400 branch would have moved to the job view.
-    expect(screen.getByText(/scan badge to join or leave/i)).toBeInTheDocument();
+    expect(screen.getByText(/enter Employee ID to join or leave/i)).toBeInTheDocument();
     expect(screen.queryByText('Already clocked in.')).not.toBeInTheDocument();
   });
 

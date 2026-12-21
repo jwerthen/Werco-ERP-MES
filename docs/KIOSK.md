@@ -42,7 +42,7 @@ instrument-panel theme: the `fd-*` Tailwind tokens are CSS-var-backed and a `.fd
 class on every kiosk root swaps in a darker palette — zero visual change anywhere else in the
 app. The single-operator mode is fully redesigned: a **split running-job + queue hero** at
 ≥ 1100 px (stacked in portrait), a tabbed **GOOD | SCRAP** report overlay, hold and complete
-overlay modals, a restyled two-column badge sign-in, and a bottom compliance strip
+overlay modals, a restyled two-column Employee ID sign-in, and a bottom compliance strip
 (`AS9100D · ISO 9001 · ITAR · SYNC` — SYNC reads OK when online, `—` when offline). The header
 clock and all timers run on **server-corrected time** (`server_time` rides both operator
 reads). The crew station keeps its own layout and gains the palette, the restyled shared
@@ -57,7 +57,7 @@ Frontend: `frontend/src/pages/OperatorKiosk.tsx` and `frontend/src/pages/CrewSta
 (+ `frontend/src/components/kiosk/`, `frontend/src/utils/kiosk.ts`,
 `frontend/src/hooks/useKioskIdleLogout.ts`, `frontend/src/hooks/useWakeLock.ts`,
 `frontend/src/services/kioskStationClient.ts`). Every badge sign-on, on both modes and the desk
-Login page's Badge Only tab, goes through the one floor-PIN client,
+Login page's Employee ID tab, goes through the one floor-PIN client,
 `frontend/src/services/badgeSignOn.ts` (`signOnWithBadge`, with `hooks/useFloorPinPrompt.ts` and
 `components/auth/FloorPinPad.tsx`).
 
@@ -135,7 +135,7 @@ URL is all the station setup there is.
     submitted, the rest of the burst and its Enter are swallowed — and the pad shows "Badge scanned
     — enter your PIN on the keypad." Without this, the next badge scanned at the station would be
     submitted as a wrong PIN against the person waiting at the pad.
-  - **A wrong or locked PIN** is **401** "Invalid badge or PIN", the same text for a wrong PIN and
+  - **A wrong or locked PIN** is **401** "Invalid Employee ID or PIN", the same text for a wrong PIN and
     for every lock, and the pad stays up for another try. **Wrong PINs add up** until the person's
     next correct PIN (or an unlock, new PIN or clear in Users); a lock does not reset the count, so
     every 5th wrong PIN starts a longer lock. **Every lock expires on its own**; none is permanent:
@@ -165,14 +165,14 @@ URL is all the station setup there is.
     "Wrong PIN" / "PIN locked" (never the value).
   - **The trade-off: anyone with a badge number can lock that person's PIN.** Badge numbers are
     printed on cards, so wrong PINs entered against someone's badge lock *their* PIN, up to 7 days
-    at a time, and with the policy on, badge sign-in is that person's only way in until the lock
+    at a time, and with the policy on, Employee ID sign-in is that person's only way in until the lock
     ends or someone unlocks it. That is why every lock expires and why the long ones alert the
     Admins; the cost of a permanent lock would be that anyone holding badge numbers could lock
     every PIN holder out.
-  - **The policy.** Admin Settings → **Badge Sign-in** → *Require a PIN for badge sign-in* (the
+  - **The policy.** Admin Settings → **Employee ID Sign-in** → *Require a PIN for Employee ID sign-in* (the
     company's `require_floor_pin`, default **off**). Off, a badge with no PIN signs in on the badge
     alone, as before. On, a badge with no PIN is refused **403** `floor_pin_not_set`, shown on the
-    badge screen as "No PIN is set for this badge. Ask a supervisor to set one." (audited "No PIN
+    badge screen as "No PIN is set for this Employee ID. Ask a supervisor to set one." (audited "No PIN
     set"). A badge that has a PIN is challenged either way.
   - **After a promotion.** Promoting a person who had a PIN into Admin, Manager or Quality clears
     the PIN and flags the account: their badge is refused **403** `floor_pin_reset_required`,
@@ -187,7 +187,7 @@ URL is all the station setup there is.
   - **A badge + PIN session lasts only as long as its PIN.** Its tokens also carry `pst`, the set
     time of the PIN it verified. Once that PIN is reset, cleared or cleared by a promotion, the
     session is refused **401** `floor_pin_reauth_required` on its next request. The kiosk then
-    drops the session and lands on the badge screen with "Sign in again with your badge and PIN."
+    drops the session and lands on the badge screen with "Sign in again with your Employee ID and PIN."
     A PIN lock does not end a session that already signed in.
 - Rate limit: **10/minute per IP** (raised from 3/minute for the Foundry redesign — a shift
   change cycles several badges through one shared station within a minute; still tight enough
@@ -1499,7 +1499,7 @@ single-operator kiosk or the office. See
 card's **PDF** chip (both land on the NEST tab; the DRAWING tab is available when a released
 drawing exists). Crew station: a **View nest / drawing** button on the job screen that is
 **badge-gated** exactly like steps — the document reads need an operator (badge) token, so the
-button opens a "scan badge to view documents" gate first, mints the 5-minute operator token, and
+button opens a "enter Employee ID to view documents" gate first, mints the 5-minute operator token, and
 opens the viewer bound to it; a mid-view 401 (expired badge token) renders "Badge session
 expired — rescan to view" **inline**. The crew job card's inline nest preview is deliberately
 info-only now (no embedded PDF fetch pre-badge), so a nest preview can never 401 its way toward
@@ -1579,7 +1579,7 @@ required is recorded.
 
 **Entry points.** Single-operator kiosk: the confirm card's **REVIEW STEPS** button and the
 active-job banner's **PROCESS STEPS** button. Crew station: a steps verb on the job screen
-that is **badge-gated** — "scan badge to open steps" mints the 5-minute operator token, the
+that is **badge-gated** — "enter Employee ID to open steps" mints the 5-minute operator token, the
 panel banners *Recording as {name}*, and every record is attributed to that badge identity.
 A 401 mid-flow (the ≤5-minute badge token expired) returns to the badge scan with a
 "Badge session expired" notice — scan again to keep recording.
@@ -1860,7 +1860,7 @@ every station-login failure write tamper-evident audit rows.
   crew station keeps its own work-center queue read, so operators still see the `RUN n` chips and
   the [dispatch notice](#dispatch-notice-run-next-strip).
   Badge lookup is fenced to the station's company; unknown / inactive / locked / foreign-tenant
-  badges are a uniform **401 "Invalid badge"**. Mints and failures are audited
+  badges are a uniform **401 "Invalid Employee ID"**. Mints and failures are audited
   (`KIOSK_BADGE_TOKEN_ISSUED` / `KIOSK_BADGE_TOKEN_FAILED`). The one outcome outside that uniform
   401 is a **409** from the badge lookup itself — an ambiguous badge, or a candidate set past the
   500-row scan cap (see [Badge login](#badge-login)); it is raised before the 401 checks and
@@ -1879,7 +1879,7 @@ every station-login failure write tamper-evident audit rows.
   resends badge + PIN. That holds for **every** scan path — JOIN / LEAVE, the board's badge-first
   sheet, production, count correction, COMPLETE, steps, documents, hold, resume and the report
   recovery — so each crew member enters their own PIN at each scan. A wrong or locked PIN is
-  **401** "Invalid badge or PIN" on the pad (the same escalating, always-expiring lock tiers the
+  **401** "Invalid Employee ID or PIN" on the pad (the same escalating, always-expiring lock tiers the
   desk and solo kiosk count toward: 5 → 15 minutes, 10 → 2 hours, 15 → 24 hours, up to 7 days);
   with the company policy on, a badge
   with no PIN is **403** `floor_pin_not_set`, and a badge whose PIN a promotion cleared is **403**
@@ -1993,7 +1993,7 @@ Measured after the change, keypad bottom row:
 No horizontal overflow at either size. Anything added to **either column** owes the same
 measurement.
 
-- **JOIN / LEAVE (badge decides).** Tap a job → "scan badge to join or leave". If the badge's
+- **JOIN / LEAVE (badge decides).** Tap a job → "enter Employee ID to join or leave". If the badge's
   user is already on the roster, it's a **LEAVE**: the quantity screen closes their own entry
   (`POST /shop-floor/clock-out/{their time_entry_id}`; 0/0 allowed, scrap requires a structured
   reason). When that clock-out is a full good count it completes the operation (and deducts its

@@ -149,7 +149,7 @@ async function openJobDetail() {
 async function openReportScreenAsBob() {
   await openJobDetail();
   fireEvent.click(screen.getByRole('button', { name: /report production/i }));
-  await screen.findByRole('region', { name: /scan badge to report production/i });
+  await screen.findByRole('region', { name: /enter Employee ID to report production/i });
   scanBadge('E011');
   await screen.findByTestId('kiosk-onetap');
 }
@@ -159,7 +159,7 @@ async function openReportScreenOn(workOrderNumber: string, badgeId: string) {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`work order ${workOrderNumber}`, 'i') }));
   await screen.findByRole('region', { name: /job detail/i });
   fireEvent.click(screen.getByRole('button', { name: /report production/i }));
-  await screen.findByRole('region', { name: /scan badge to report production/i });
+  await screen.findByRole('region', { name: /enter Employee ID to report production/i });
   scanBadge(badgeId);
   await screen.findByTestId('kiosk-onetap');
 }
@@ -199,7 +199,7 @@ describe('CrewStationKiosk — REPORT PRODUCTION is badge-first', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /report production/i }));
 
-    expect(await screen.findByRole('region', { name: /scan badge to report production/i })).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: /enter Employee ID to report production/i })).toBeInTheDocument();
     // Nothing to key yet: no wells, no tally, no lane, no quick adds.
     expect(screen.queryByTestId('kiosk-qty-good')).not.toBeInTheDocument();
     expect(screen.queryByTestId('kiosk-tally-banner')).not.toBeInTheDocument();
@@ -213,7 +213,7 @@ describe('CrewStationKiosk — REPORT PRODUCTION is badge-first', () => {
     renderKiosk();
     await openJobDetail();
     fireEvent.click(screen.getByRole('button', { name: /report production/i }));
-    await screen.findByRole('region', { name: /scan badge to report production/i });
+    await screen.findByRole('region', { name: /enter Employee ID to report production/i });
 
     scanBadge('E011');
 
@@ -260,8 +260,8 @@ describe('CrewStationKiosk — REPORT PRODUCTION is badge-first', () => {
 
     // Exactly one report, and NO second signature screen on the way out.
     expect(mocked.reportProduction).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/scan badge to save/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: /scan badge to report production/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/enter Employee ID to save/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /enter Employee ID to report production/i })).not.toBeInTheDocument();
     // One mint for the whole flow: the entry scan. No re-scan to sign.
     expect(mocked.mintBadgeToken).toHaveBeenCalledTimes(1);
 
@@ -434,7 +434,7 @@ describe('CrewStationKiosk — a parked delta may NEVER post under the next oper
     // The badge token died during the undo window. Leaving the screen banks —
     // and the bank is refused.
     mocked.reportProduction.mockRejectedValueOnce(
-      new KioskApiError(401, null, 'Badge session ended — scan your badge to save these pieces.')
+      new KioskApiError(401, null, 'Employee ID session ended — enter your Employee ID to save these pieces.')
     );
     fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
 

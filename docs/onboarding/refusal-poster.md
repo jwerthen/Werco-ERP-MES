@@ -34,4 +34,4 @@ Completing with required step records missing is refused with a list of exactly 
 
 ---
 
-**Kiosk facts.** Idle logout ~4 min (single-operator). Crew badge sessions last 5 min — re-scan is normal. Corrections = CORRECT with a reason, never retype. OFFLINE = nothing queues; use the paper form. Supervisors resume holds from the desktop, not the kiosk.
+**Kiosk facts.** Idle logout ~4 min (single-operator). Crew Employee ID sessions last 5 min — entering it again is normal. Corrections = CORRECT with a reason, never retype. OFFLINE = nothing queues; use the paper form. Supervisors resume holds from the desktop, not the kiosk.

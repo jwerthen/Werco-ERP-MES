@@ -41,7 +41,7 @@ AI_EGRESS_AUDIT_UNAVAILABLE_DETAIL = (
 )
 # What the floor-PIN policy flip answers when its REQUIRED audit rows cannot be written.
 FLOOR_PIN_POLICY_AUDIT_UNAVAILABLE_DETAIL = (
-    "The audit record for this badge sign-in PIN policy change could not be saved; nothing was changed. Retry."
+    "The audit record for this Employee ID sign-in PIN policy change could not be saved; nothing was changed. Retry."
 )
 
 
@@ -270,7 +270,7 @@ def _users_without_floor_pin(db: Session, company_id: int) -> int:
 @router.put(
     "/me/floor-pin-policy",
     response_model=CompanyFloorPinPolicyResponse,
-    summary="Require (or stop requiring) a floor PIN at badge sign-in",
+    summary="Require (or stop requiring) a floor PIN at Employee ID sign-in",
 )
 def update_my_company_floor_pin_policy(
     payload: CompanyFloorPinPolicyUpdate,
@@ -279,7 +279,7 @@ def update_my_company_floor_pin_policy(
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
-    """Turn the active company's "require a PIN for badge sign-in" policy on or off (Admin).
+    """Turn the active company's "require a PIN for Employee ID sign-in" policy on or off (Admin).
 
     With ``require_floor_pin`` on, a badge / employee-ID sign-on (``POST /auth/employee-login``
     and the crew-station badge mint) by a user who has no floor PIN is refused **403**
@@ -314,7 +314,7 @@ def update_my_company_floor_pin_policy(
                 resource_type="company",
                 resource_id=company.id,
                 resource_identifier=identifier,
-                description="Company badge sign-in PIN policy updated",
+                description="Company Employee ID sign-in PIN policy updated",
                 old_values={"require_floor_pin": previous},
                 new_values={"require_floor_pin": company.require_floor_pin},
                 extra_data={"changes": {"require_floor_pin": {"old": previous, "new": company.require_floor_pin}}},
@@ -325,7 +325,7 @@ def update_my_company_floor_pin_policy(
                 resource_id=company.id,
                 resource_identifier=identifier,
                 description=(
-                    "Floor PIN at badge sign-in "
+                    "Floor PIN at Employee ID sign-in "
                     f"{'REQUIRED' if company.require_floor_pin else 'NOT REQUIRED'} for company {company_id}"
                 ),
                 old_values={"status": "floor_pin_required" if previous else "floor_pin_optional"},

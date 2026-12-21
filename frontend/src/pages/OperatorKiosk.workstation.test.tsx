@@ -66,7 +66,7 @@ describe('operator kiosk workstation selection', () => {
   it('requires badge authentication before loading workstation choices at /kiosk', async () => {
     authAs(null);
     const page = render(kiosk());
-    expect(screen.getByText(/scan badge or enter id/i)).toBeInTheDocument();
+    expect(screen.getByText(/enter Employee ID/i)).toBeInTheDocument();
     expect(mockedApi.getWorkCenters).not.toHaveBeenCalled();
     expect(mockedApi.getWorkCenterQueue).not.toHaveBeenCalled();
 
@@ -97,7 +97,7 @@ describe('operator kiosk workstation selection', () => {
     await waitFor(() => expect(mockedApi.getWorkCenterQueue).toHaveBeenCalledWith(12));
     authAs(null);
     page.rerender(kiosk());
-    expect(screen.getByText(/scan badge or enter id/i)).toBeInTheDocument();
+    expect(screen.getByText(/enter Employee ID/i)).toBeInTheDocument();
     expect(readKioskWorkstation(4)).toBe(12);
 
     mockedApi.getWorkCenterQueue.mockClear();

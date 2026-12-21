@@ -136,7 +136,7 @@ LABOR_JUDGMENT_API_TOKEN_DETAIL = (
     "Approving labor, clearing an approval and setting a clock-out are a person's judgment: an API token "
     "cannot do them. Sign in to the app."
 )
-LABOR_REVIEW_KIOSK_DETAIL = "Labor review is a desk workflow: it is not available from a kiosk badge sign-in."
+LABOR_REVIEW_KIOSK_DETAIL = "Labor review is a desk workflow: it is not available from a kiosk Employee ID sign-in."
 OWN_ENTRY_CLOCK_OUT_DETAIL = "You cannot set the clock-out on your own time entry"
 APPROVED_ENTRY_CLOCK_OUT_DETAIL = "This time entry is approved. Clear its approval before correcting its clock-out."
 OPEN_ENTRY_APPROVAL_DETAIL = "This time entry is still clocked in. Close the clock before approving it."

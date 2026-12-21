@@ -51,13 +51,13 @@ describe('KioskBadgeLogin', () => {
     if (fireEvent.keyDown(firstKey, { key: 'Enter' })) {
       fireEvent.click(firstKey);
     }
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for Employee ID…');
     expect(onLogin).not.toHaveBeenCalled();
 
     await new Promise((resolve) => setTimeout(resolve, SCAN_TRAILING_QUIET_MS + 20));
     fireEvent.keyDown(firstKey, { key: 'Enter' });
     expect(onLogin).not.toHaveBeenCalled();
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for Employee ID…');
   });
 
   it('submits a typed badge when Enter lands on the focused keypad key', async () => {
@@ -113,7 +113,7 @@ describe('KioskBadgeLogin', () => {
     fireEvent.keyDown(window, { key: 'Enter' });
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid employee ID');
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for Employee ID…');
   });
 
   it('ignores keyboard-shortcut chords and IME composition keystrokes', () => {
@@ -126,7 +126,7 @@ describe('KioskBadgeLogin', () => {
     fireEvent.keyDown(window, { key: '4', altKey: true });
     // Nor must keystrokes replayed during IME composition.
     fireEvent.keyDown(window, { key: 'a', isComposing: true });
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for Employee ID…');
 
     // A modified Enter is a shortcut too — it must not submit the buffer.
     fireEvent.keyDown(window, { key: '7' });
@@ -161,12 +161,12 @@ describe('KioskBadgeLogin', () => {
 
     fireEvent.click(screen.getByTestId('help-button'));
     expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for Employee ID…');
 
     fireEvent.keyDown(window, { key: '1' });
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(onLogin).not.toHaveBeenCalled();
-    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for badge…');
+    expect(screen.getByTestId('kiosk-badge-display')).toHaveTextContent('Waiting for Employee ID…');
 
     fireEvent.click(screen.getByRole('button', { name: 'Close help drawer' }));
     fireEvent.keyDown(window, { key: '9' });

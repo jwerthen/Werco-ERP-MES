@@ -622,7 +622,7 @@ def test_inactive_employee_badge_does_not_resolve(client: TestClient, db_session
 
     body = resolve(client, caller, "40232")
     assert body["kind"] == "unknown"
-    assert body["reason"] == "No employee badge matches this id"
+    assert body["reason"] == "No Employee ID matches this id"
 
 
 def test_alphanumeric_employee_id_resolves_exact_match(client: TestClient, db_session: Session):
@@ -650,7 +650,7 @@ def test_unknown_code_returns_structured_miss_with_200(client: TestClient, db_se
     assert resolve(client, user, "OP:999999")["kind"] == "unknown"
     assert resolve(client, user, "OP:notanumber")["reason"] == "Malformed operation code (expected OP:<id>)"
     assert resolve(client, user, "WO:NO-SUCH-WO")["reason"] == "No work order matches this code"
-    assert resolve(client, user, "999999999")["reason"] == "No employee badge matches this id"
+    assert resolve(client, user, "999999999")["reason"] == "No Employee ID matches this id"
 
 
 def test_malformed_op_ids_are_structured_misses_not_500(client: TestClient, db_session: Session):

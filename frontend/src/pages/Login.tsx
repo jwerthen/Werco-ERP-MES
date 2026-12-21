@@ -59,7 +59,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [focusedField, setFocusedField] = useState<string | null>(null);
   const { login, loginWithEmployeeId } = useAuth();
-  // Badge Only: a badge with a floor PIN draws the PIN step in place of the form.
+  // Employee ID: a badge with a floor PIN draws the PIN step in place of the form.
   const pinPrompt = useFloorPinPrompt();
   const [pinBadge, setPinBadge] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -254,7 +254,7 @@ export default function Login() {
                 role="status"
                 className="mb-5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-fd-body"
               >
-                Signed out after inactivity. Sign in with your own badge or account to return to your work. This did not
+                Signed out after inactivity. Sign in with your own Employee ID or account to return to your work. This did not
                 check you out of your job.
               </p>
             )}
@@ -299,7 +299,7 @@ export default function Login() {
                         : { background: 'transparent', color: 'var(--fd-mute)' }
                     }
                   >
-                    {m === 'employee' ? 'Badge Only' : 'Password'}
+                    {m === 'employee' ? 'Employee ID' : 'Password'}
                   </button>
                 ))}
               </div>
@@ -316,7 +316,7 @@ export default function Login() {
                     htmlFor="employeeId"
                     className="block font-mono text-[10px] uppercase tracking-[0.14em] text-fd-body mb-1.5"
                   >
-                    Employee / Badge ID
+                    Employee ID
                   </label>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -328,7 +328,7 @@ export default function Login() {
                     <input
                       id="employeeId"
                       type="text"
-                      aria-label="Employee / Badge ID"
+                      aria-label="Employee ID"
                       inputMode="text"
                       maxLength={50}
                       required
@@ -344,10 +344,10 @@ export default function Login() {
                     />
                   </div>
                   <p id="employeeIdFormatHint" className="font-mono text-[9.5px] tracking-[0.1em] text-fd-mute mt-1.5">
-                    Use your employee ID or 4-digit badge ID.
+                    Use your employee ID.
                   </p>
                   <p id="employeeIdBadgeOnlyHint" className="font-mono text-[9.5px] tracking-[0.1em] text-fd-mute mt-1">
-                    No password — your badge signs you in. A badge with a floor PIN asks for it next.
+                    No password — your Employee ID signs you in. An Employee ID with a floor PIN asks for it next.
                   </p>
                 </div>
               ) : (

@@ -23,7 +23,7 @@ interface KioskBadgeLoginProps {
 const PIN_PAD_IDLE_CANCEL_S = 60;
 
 /**
- * Full-screen badge sign-in (Foundry 1a). A keyboard-wedge scanner "types" the
+ * Full-screen Employee ID sign-in (Foundry 1a). A keyboard-wedge scanner "types" the
  * employee id and sends Enter — captured at the window level so it works
  * without any focused input (gloved operators never have to tap a field
  * first). Manual entry works through the on-screen number pad. A rejected scan
@@ -140,10 +140,10 @@ export default function KioskBadgeLogin({ stationLabel, onLogin }: KioskBadgeLog
           <div>
             <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-fd-blue">Operator sign-in</p>
             <h1 className="mt-2.5 text-3xl font-bold leading-tight tracking-[-0.02em] text-fd-ink">
-              Scan badge or enter ID
+              Enter Employee ID
             </h1>
             <p className="mt-2.5 text-sm leading-relaxed text-fd-body">
-              Hold your badge to the reader below the screen, or key in your badge ID.
+              Type your Employee ID on the pad. Shop-floor sign-in is Employee ID only.
             </p>
           </div>
 
@@ -159,7 +159,7 @@ export default function KioskBadgeLogin({ stationLabel, onLogin }: KioskBadgeLog
                 {value}
               </span>
             ) : (
-              <span className="font-mono text-lg uppercase tracking-[0.14em] text-fd-faint">Waiting for badge…</span>
+              <span className="font-mono text-lg uppercase tracking-[0.14em] text-fd-faint">Waiting for Employee ID…</span>
             )}
             <span
               aria-hidden="true"
@@ -191,7 +191,7 @@ export default function KioskBadgeLogin({ stationLabel, onLogin }: KioskBadgeLog
               className="h-2 w-2 animate-pulse rounded-full bg-fd-blue shadow-[0_0_8px_rgba(47,129,247,0.6)]"
             />
             <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-fd-body">
-              Badge reader active · listening
+              Employee ID pad ready
             </span>
           </div>
 
@@ -224,7 +224,7 @@ export default function KioskBadgeLogin({ stationLabel, onLogin }: KioskBadgeLog
             {submitting ? 'Signing in…' : 'Sign in'}
           </button>
           <p className="mt-2 text-center text-xs text-fd-mute">
-            Your badge is your identity — work you record here is recorded in your name.
+            Your Employee ID is your identity — work you record here is recorded in your name.
           </p>
         </div>
       </main>

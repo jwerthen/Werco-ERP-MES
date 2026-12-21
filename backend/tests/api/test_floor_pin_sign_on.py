@@ -1,13 +1,13 @@
 """Floor PIN at badge / employee-ID sign-on (PR D, AS9100D 8.5.2 / 7.5.3).
 
-Both doors the floor signs in through -- ``POST /auth/employee-login`` (desk Badge Only mode
+Both doors the floor signs in through -- ``POST /auth/employee-login`` (desk Employee ID mode
 and the solo kiosk) and ``POST /auth/kiosk-badge-token`` (every crew-station scan) -- run ONE
 PIN step (``auth._floor_pin_sign_on_step``). This file pins that step from the outside, the
 refusals as hard as the happy path:
 
 * **Challenge.** A user with a PIN, signing in without one, gets 401
   ``{"code": "floor_pin_required"}`` -- no audit row, no IP-throttle charge, no counter move.
-* **Wrong PIN.** 401 "Invalid badge or PIN", a FAILED "Wrong PIN" row with no PIN in it, and
+* **Wrong PIN.** 401 "Invalid Employee ID or PIN", a FAILED "Wrong PIN" row with no PIN in it, and
   one count on the per-user counter -- a single conditional SQL ``UPDATE ... n + 1``, RESERVED
   and committed before the PIN is checked, so racing or crashing attempts never get a guess
   back. No outcome of the PIN step charges the per-IP throttle: the per-user lock is the limit
@@ -71,9 +71,9 @@ PIN = "830416"
 WRONG_PIN = "947215"
 
 CHALLENGE = {"code": "floor_pin_required", "message": "Enter your PIN."}
-NOT_SET = {"code": "floor_pin_not_set", "message": "No PIN is set for this badge. Ask a supervisor to set one."}
-REAUTH = {"code": "floor_pin_reauth_required", "message": "Sign in again with your badge and PIN."}
-INVALID = "Invalid badge or PIN"
+NOT_SET = {"code": "floor_pin_not_set", "message": "No PIN is set for this Employee ID. Ask a supervisor to set one."}
+REAUTH = {"code": "floor_pin_reauth_required", "message": "Sign in again with your Employee ID and PIN."}
+INVALID = "Invalid Employee ID or PIN"
 TESTCLIENT_IP = "testclient"
 
 
@@ -1072,7 +1072,7 @@ class TestCrewStation:
 
         for response in (challenge, guess):
             assert response.status_code == 401
-            assert response.json()["detail"] == "Invalid badge", "no challenge: the badge is not in this company"
+            assert response.json()["detail"] == "Invalid Employee ID", "no challenge: the badge is not in this company"
         assert fresh(db_session, foreign).floor_pin_failed_attempts == 0
         rows = audit_rows(db_session, "KIOSK_BADGE_TOKEN_FAILED")
         assert [r.error_message for r in rows] == ["Badge not recognized"] * 2

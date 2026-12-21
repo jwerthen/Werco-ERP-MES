@@ -109,7 +109,7 @@ export function HankBriefing({ onNavigate }: { onNavigate: () => void }) {
                       ? 'Review Shipping'
                       : section.key === 'my_work'
                         ? 'Review work orders'
-                        : 'Review Action Inbox'}
+                        : 'Review Floor Exceptions'}
                   </Link>
                 </p>
               )}
@@ -123,7 +123,7 @@ export function HankBriefing({ onNavigate }: { onNavigate: () => void }) {
             </div>
           )}
           <Link to="/action-inbox" onClick={onNavigate} className="inline-block text-sm text-fd-blue hover:underline">
-            Open Action Inbox
+            Open Floor Exceptions
           </Link>
         </>
       )}

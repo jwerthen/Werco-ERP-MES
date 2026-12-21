@@ -372,7 +372,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       // page sees is isAuthenticated flipping false.
       authAs(null);
       rerender(kioskTree());
-      expect(await screen.findByText(/scan badge or enter id/i)).toBeInTheDocument();
+      expect(await screen.findByText(/enter Employee ID/i)).toBeInTheDocument();
 
       // Next operator signs in: queue view, not the previous operator's modal.
       authAs(OPERATOR);

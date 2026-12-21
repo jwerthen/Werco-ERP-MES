@@ -365,7 +365,7 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
                 detail=(
                     "Too many failed sign-in attempts from this network — "
                     f"try again in about {wait_minutes} minute{'s' if wait_minutes != 1 else ''}. "
-                    "Badge sign-in at the kiosk is unaffected."
+                    "Employee ID sign-in at the kiosk is unaffected."
                 ),
                 headers={"Retry-After": str(retry_after)},
             )
@@ -959,11 +959,11 @@ def _find_user_by_employee_id(db: Session, employee_id: str) -> Optional[User]:
 
 # Wrong PIN and a locked PIN answer the same text on both routes, so the response never says
 # which (or how many tries are left).
-FLOOR_PIN_INVALID_DETAIL = "Invalid badge or PIN"
+FLOOR_PIN_INVALID_DETAIL = "Invalid Employee ID or PIN"
 FLOOR_PIN_REQUIRED_CODE = "floor_pin_required"
 FLOOR_PIN_REQUIRED_MESSAGE = "Enter your PIN."
 FLOOR_PIN_NOT_SET_CODE = "floor_pin_not_set"
-FLOOR_PIN_NOT_SET_MESSAGE = "No PIN is set for this badge. Ask a supervisor to set one."
+FLOOR_PIN_NOT_SET_MESSAGE = "No PIN is set for this Employee ID. Ask a supervisor to set one."
 # (``FLOOR_PIN_REAUTH_CODE`` / ``_MESSAGE`` and ``FLOOR_PIN_RESET_REQUIRED_CODE`` / ``_MESSAGE``
 # are imported from ``app.core.floor_pin``: the identity resolver answers the first too.)
 FLOOR_PIN_IP_THROTTLED_DETAIL = "Too many wrong PINs from this network. Try again in about {minutes} minute{plural}."
@@ -1115,11 +1115,11 @@ def _floor_pin_sign_on_step(
        attempt is then RESERVED -- one conditional ``UPDATE`` counts it, and sets the tier lock
        when the count reaches a tier, unless a lock is in force -- and that reservation is
        COMMITTED, so a lost audit row or a crash never gives a guess back. Then:
-       - a lock in force (nothing reserved): **401** "Invalid badge or PIN" and a FAILED row
+       - a lock in force (nothing reserved): **401** "Invalid Employee ID or PIN" and a FAILED row
          "PIN locked" -- bcrypt never runs;
        - a wrong PIN: a FAILED row "Wrong PIN" (marked ``floor_pin_locked`` when this attempt
          reached a tier and so locked the PIN), a ``floor_pin_lockout`` alert to the Admins when
-         that lock is 24 hours or longer, then **401** "Invalid badge or PIN";
+         that lock is 24 hours or longer, then **401** "Invalid Employee ID or PIN";
        - the right PIN: the reservation is settled by a compare-and-set
          (:func:`_settle_verified_floor_pin`) -- refused as locked only when a racing wrong guess
          locked the PIN meanwhile -- ``refund_pin_attempt`` gives the IP its unit back, and the
@@ -1236,7 +1236,7 @@ def employee_login(request: Request, payload: EmployeeLoginRequest, db: Session 
     **Floor PIN** (``pin``, 4 to 6 digits): required when the user has one. Sent without
     it, the answer is a **401** challenge ``{"code": "floor_pin_required", "message": "Enter
     your PIN."}`` -- resubmit the same badge with ``pin``; the challenge is not a failure and
-    is not counted. A wrong or locked PIN is **401** "Invalid badge or PIN". Wrong PINs are
+    is not counted. A wrong or locked PIN is **401** "Invalid Employee ID or PIN". Wrong PINs are
     cumulative per badge until a correct PIN, and every 5th locks the PIN (never the password
     login) for longer: 15 minutes, 2 hours, 24 hours, 48 hours, 96 hours, then 7 days per further
     5. Every lock expires; one of 24 hours or more alerts the company's Admins, who can unlock it
@@ -1294,7 +1294,7 @@ def employee_login(request: Request, payload: EmployeeLoginRequest, db: Session 
         # NO throttle failure is registered, exactly as on /auth/login: the account
         # provably exists (or the table could not be scanned) -- neither is a wrong guess,
         # and counting it would let one duplicated row lock a whole shop's egress IP out
-        # of badge sign-in for the cooldown, with no admin reset.
+        # of Employee ID sign-in for the cooldown, with no admin reset.
         #
         # The badge IS recorded here, unlike the failure rows below which deliberately
         # log none: a 409 means the submitted value MATCHED real rows, so it is a
@@ -1483,7 +1483,7 @@ def employee_logout(
 # before it matters.
 KIOSK_BADGE_TOKEN_TTL_MINUTES = 5
 
-_KIOSK_INVALID_BADGE = "Invalid badge"
+_KIOSK_INVALID_BADGE = "Invalid Employee ID"
 
 
 def _find_user_by_employee_id_in_company(db: Session, employee_id: str, company_id: int) -> Optional[User]:
@@ -1580,7 +1580,7 @@ def kiosk_badge_token(
     **Rate limited**: 30/minute per IP.
 
     Badge lookup is fenced to the station's company; unknown, inactive, locked,
-    and foreign-tenant badges are all a uniform 401 "Invalid badge" so the
+    and foreign-tenant badges are all a uniform 401 "Invalid Employee ID" so the
     response can't be used to probe accounts. Returns a ``scope="kiosk"``
     access token (path-fenced to ``/api/v1/shop-floor`` + employee-logout) and
     the operator's display identity. **Never** returns a refresh token.
@@ -1588,7 +1588,7 @@ def kiosk_badge_token(
     **Floor PIN** (``pin``): the same step as ``POST /auth/employee-login``. A badge whose
     user has a PIN, scanned without one, is a **401** challenge
     ``{"code": "floor_pin_required", "message": "Enter your PIN."}`` -- show the PIN pad and
-    resubmit the badge with ``pin``. A wrong or locked PIN is **401** "Invalid badge or PIN";
+    resubmit the badge with ``pin``. A wrong or locked PIN is **401** "Invalid Employee ID or PIN";
     the same cumulative, always-expiring lock tiers apply (5 -> 15 minutes ... 30+ -> 7 days).
     This station-gated route charges no per-IP budget. With the company's ``require_floor_pin``
     on, a badge with no PIN is **403** ``{"code": "floor_pin_not_set"}``; one whose PIN a
@@ -1706,7 +1706,7 @@ def refresh_token(request: Request, token_request: RefreshTokenRequest, db: Sess
 
     The new tokens keep the presented token's ``amr`` and ``pst`` claims exactly. A badge
     session is refused **401**
-    ``{"code": "floor_pin_reauth_required", "message": "Sign in again with your badge and PIN."}``
+    ``{"code": "floor_pin_reauth_required", "message": "Sign in again with your Employee ID and PIN."}``
     -- with a ``TOKEN_REFRESH_FAILED`` audit row, and nothing minted -- when:
 
     - it signed in WITHOUT a PIN (``amr`` ``["badge"]``) and the user now has a PIN, needs a new

@@ -174,7 +174,7 @@ export function ContextualAIStrip({
           <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-xs text-cyan-200">{items.length}</span>
         </div>
         <Link to="/action-inbox" className="text-xs text-cyan-300 hover:text-cyan-100">
-          Open Action Inbox
+          Open Floor Exceptions
         </Link>
       </div>
       <div className="grid grid-cols-1 gap-2 xl:grid-cols-3">

@@ -49,7 +49,7 @@ function rejectionHandler(): RejectionHandler {
   return responseUse.mock.calls[0][1] as RejectionHandler;
 }
 
-const SERVER_MESSAGE = 'Sign in again with your badge and PIN.';
+const SERVER_MESSAGE = 'Sign in again with your Employee ID and PIN.';
 
 function reauth401(url: string, detail: unknown = { code: FLOOR_PIN_REAUTH_CODE, message: SERVER_MESSAGE }) {
   return { response: { status: 401, data: { detail } }, config: { url } };

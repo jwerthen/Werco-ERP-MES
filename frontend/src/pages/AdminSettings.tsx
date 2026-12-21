@@ -58,7 +58,7 @@ const tabs: { key: TabKey; label: string; icon: React.ComponentType<{ className?
   { key: 'aiprivacy', label: 'AI Privacy', icon: ShieldCheckIcon },
   { key: 'laborai', label: 'Labor AI', icon: CpuChipIcon },
   { key: 'smsprivacy', label: 'SMS Privacy', icon: ChatBubbleLeftRightIcon },
-  { key: 'floorpin', label: 'Badge Sign-in', icon: IdentificationIcon },
+  { key: 'floorpin', label: 'Employee ID Sign-in', icon: IdentificationIcon },
   { key: 'displays', label: 'Wallboard Displays', icon: TvIcon },
   { key: 'health', label: 'System Health', icon: HeartIcon },
   { key: 'audit', label: 'Audit Log', icon: ClockIcon },

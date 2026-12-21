@@ -160,7 +160,7 @@ describe('CrewStationKiosk doc viewer (badge-gated)', () => {
 
     // Badge gate first — controlled documents need a recorded identity, and
     // NO document read happens before the badge establishes it.
-    expect(await screen.findByText(/scan badge to view documents/i)).toBeInTheDocument();
+    expect(await screen.findByText(/enter Employee ID to view documents/i)).toBeInTheDocument();
     expect(mocked.getOperationDocuments).not.toHaveBeenCalled();
 
     scanBadge('E013');
@@ -238,11 +238,11 @@ describe('CrewStationKiosk doc viewer (badge-gated)', () => {
 
     await openJobDetail();
     fireEvent.click(screen.getByTestId('crew-view-nest'));
-    await screen.findByText(/scan badge to view documents/i);
+    await screen.findByText(/enter Employee ID to view documents/i);
     scanBadge('E013');
 
     // The viewer mounted and reports the expiry inline, in crew language.
-    expect(await screen.findByText('Badge session expired — rescan to view')).toBeInTheDocument();
+    expect(await screen.findByText('Employee ID session expired — enter it again to view')).toBeInTheDocument();
     expect(screen.getByTestId('kiosk-doc-viewer')).toBeInTheDocument();
   });
 
@@ -253,7 +253,7 @@ describe('CrewStationKiosk doc viewer (badge-gated)', () => {
 
     await openJobDetail();
     fireEvent.click(screen.getByTestId('crew-view-nest'));
-    await screen.findByText(/scan badge to view documents/i);
+    await screen.findByText(/enter Employee ID to view documents/i);
     scanBadge('E999');
 
     expect(await screen.findByText('Unknown badge')).toBeInTheDocument();

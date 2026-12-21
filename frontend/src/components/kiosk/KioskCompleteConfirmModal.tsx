@@ -201,7 +201,7 @@ export default function KioskCompleteConfirmModal({
       </div>
 
       <p className="mt-5 text-center font-mono text-sm font-bold uppercase tracking-[0.25em] text-fd-mute">
-        Scan badge to complete — or type ID
+        Enter Employee ID to complete
       </p>
 
       <div
@@ -213,7 +213,7 @@ export default function KioskCompleteConfirmModal({
         ) : (
           <span className="flex items-center gap-3 text-fd-faint">
             <IdentificationIcon className="h-7 w-7" aria-hidden="true" />
-            <span className="text-lg">{busy ? 'Completing…' : 'Waiting for badge…'}</span>
+            <span className="text-lg">{busy ? 'Completing…' : 'Waiting for Employee ID…'}</span>
           </span>
         )}
       </div>

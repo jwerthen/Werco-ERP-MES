@@ -129,7 +129,7 @@ describe('CrewStationKiosk quantity quick adds', () => {
     renderKiosk();
     await openJobDetail();
     fireEvent.click(screen.getByRole('button', { name: /report production/i }));
-    await screen.findByRole('region', { name: /scan badge to report production/i });
+    await screen.findByRole('region', { name: /enter Employee ID to report production/i });
     scanBadge('E011');
 
     expect(await screen.findByTestId('kiosk-qty-quickadds')).toBeInTheDocument();
@@ -173,7 +173,7 @@ describe('CrewStationKiosk quantity quick adds', () => {
     await openJobDetail();
 
     fireEvent.click(screen.getByRole('button', { name: /join \/ leave/i }));
-    await screen.findByText(/scan badge to join or leave/i);
+    await screen.findByText(/enter Employee ID to join or leave/i);
     scanBadge('E011'); // rostered → LEAVE, not JOIN
 
     expect(await screen.findByText(/clock out — bob t/i)).toBeInTheDocument();

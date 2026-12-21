@@ -457,7 +457,7 @@ export default function Register() {
                     onFocus={() => setFocusedField('employeeId')}
                     onBlur={() => setFocusedField(null)}
                     className="du-input du-input-bordered w-full h-12 pl-12 pr-4 bg-fd-panel"
-                    placeholder="Badge number (required if no email)"
+                    placeholder="Employee ID (required if no email)"
                     autoComplete="off"
                   />
                 </div>

@@ -154,11 +154,11 @@ describe('KioskDocViewer', () => {
         initialTab="drawing"
         transport={transport}
         onBack={jest.fn()}
-        sessionExpiredMessage="Badge session expired — rescan to view"
+        sessionExpiredMessage="Employee ID session expired — enter it again to view"
       />
     );
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Badge session expired — rescan to view');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Employee ID session expired — enter it again to view');
   });
 
   it('renders the critical-dims rail with honest limits from the SPC fields', async () => {

@@ -212,10 +212,10 @@ export default function KioskSuggestModal({
         <div className="flex flex-col p-5">
           <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-fd-mute">
             {title.trim() ? title.trim() : 'Suggestion'}
-            {photo ? ' · with photo' : ''} · signed by the badge you scan
+            {photo ? ' · with photo' : ''} · signed by the Employee ID you enter
           </p>
           <p className="mt-4 text-center font-mono text-sm font-bold uppercase tracking-[0.25em] text-fd-mute">
-            Scan badge to send — or type ID
+            Enter Employee ID to send
           </p>
           <div
             data-testid="kiosk-suggest-badge-display"
@@ -226,7 +226,7 @@ export default function KioskSuggestModal({
             ) : (
               <span className="flex items-center gap-3 text-fd-faint">
                 <IdentificationIcon className="h-7 w-7" aria-hidden="true" />
-                <span className="text-lg">{busy ? 'Sending…' : 'Waiting for badge…'}</span>
+                <span className="text-lg">{busy ? 'Sending…' : 'Waiting for Employee ID…'}</span>
               </span>
             )}
           </div>
@@ -302,7 +302,7 @@ export default function KioskSuggestModal({
             }}
             className="h-[60px] flex-1 rounded-[4px] bg-fd-cyan font-mono text-[15px] font-bold uppercase tracking-[0.1em] text-[#03141a] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {!online ? 'Offline' : busy ? 'Sending…' : badgeMode ? 'Next — scan badge' : 'Send suggestion'}
+            {!online ? 'Offline' : busy ? 'Sending…' : badgeMode ? 'Next — enter Employee ID' : 'Send suggestion'}
           </button>
         )}
       </div>

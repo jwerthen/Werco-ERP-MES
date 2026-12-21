@@ -244,7 +244,7 @@ describe('CrewStationKiosk — short count (owner ruling 1)', () => {
     scanBadge('E013');
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'This badge is not clocked in to this job — scan a badge that is, or JOIN first, to record the 6 good.'
+      'This Employee ID is not clocked in to this job — enter an Employee ID that is, or JOIN first, to record the 6 good.'
     );
     expect(mocked.reportProduction).not.toHaveBeenCalled();
     expect(mocked.completeOperation).not.toHaveBeenCalled();
@@ -268,7 +268,7 @@ describe('CrewStationKiosk — short count (owner ruling 1)', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(
-      'This badge is not clocked in to this job — scan a badge that is clocked in to this job to record the 6 good.'
+      'This Employee ID is not clocked in to this job — enter an Employee ID that is clocked in to this job to record the 6 good.'
     );
     expect(alert).not.toHaveTextContent(/JOIN/);
     expect(mocked.completeOperation).not.toHaveBeenCalled();
@@ -302,7 +302,7 @@ describe('CrewStationKiosk — short count (owner ruling 1)', () => {
       "No one is clocked in to this job, and it can't be joined while it is on hold. Ask a supervisor to record the 6 good from the work order page."
     );
     expect(alert).not.toHaveTextContent(/resume/i);
-    expect(alert).not.toHaveTextContent(/scan a badge/);
+    expect(alert).not.toHaveTextContent(/Employee ID that is/);
     expect(mocked.reportProduction).not.toHaveBeenCalled();
     expect(mocked.completeOperation).not.toHaveBeenCalled();
   });

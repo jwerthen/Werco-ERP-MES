@@ -91,7 +91,7 @@ def floor_pin_lock_tier(attempts: int) -> Optional[int]:
 # promotion): refused 401 on its next request, refresh or company switch. Also a badge-only
 # session once the user has a PIN or the company requires one.
 FLOOR_PIN_REAUTH_CODE = "floor_pin_reauth_required"
-FLOOR_PIN_REAUTH_MESSAGE = "Sign in again with your badge and PIN."
+FLOOR_PIN_REAUTH_MESSAGE = "Sign in again with your Employee ID and PIN."
 # A promotion into Admin / Manager / Quality cleared the PIN: badge sign-on is refused (403)
 # until an Admin sets a new PIN or clears it, whatever the company policy.
 FLOOR_PIN_RESET_REQUIRED_CODE = "floor_pin_reset_required"
@@ -146,7 +146,7 @@ PIN_RULE_DIGITS = (
 )
 PIN_RULE_REPEATED = "A floor PIN cannot be the same digit repeated."
 PIN_RULE_SEQUENCE = "A floor PIN cannot be a straight run of digits counting up or down."
-PIN_RULE_BADGE = "A floor PIN cannot be the user's own employee ID or the last digits of their badge."
+PIN_RULE_BADGE = "A floor PIN cannot be the user's own Employee ID or its last digits."
 
 
 def coerce_pin_input(pin: Any) -> Any:

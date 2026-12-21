@@ -132,7 +132,7 @@ def atomic_security_write(db: Session) -> Iterator[None]:
         raise
 
 
-# Roles that may be created with NO password of their own (badge sign-in only). Same rule the
+# Roles that may be created with NO password of their own (Employee ID sign-in only). Same rule the
 # CSV importer has always applied: an operator's real credential is the badge, so a blank
 # password gets a random, policy-compliant one nobody knows. Every other role signs judgments
 # or works off the floor, and must be given a password they can use at ``POST /auth/login``.
