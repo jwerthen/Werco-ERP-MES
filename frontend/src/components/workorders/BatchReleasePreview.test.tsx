@@ -19,7 +19,7 @@ const mockedApi = api as jest.Mocked<typeof api>;
 
 beforeEach(() => {
   mockedApi.getWorkCenters.mockResolvedValue([]);
-  mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+  mockedApi.getBOMByPart.mockResolvedValue({ items: [] } as never);
   mockedApi.listBatchReleaseEligibleUnits.mockResolvedValue({ work_orders: [] });
 });
 
@@ -72,7 +72,7 @@ describe.each([2, 4, 20])('batch release preview for N=%s', (n) => {
     jest.clearAllMocks();
     mockedApi.previewBatchRelease.mockResolvedValue(resultFor(n));
     mockedApi.getWorkCenters.mockResolvedValue([]);
-    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+    mockedApi.getBOMByPart.mockResolvedValue({ items: [] } as never);
   });
 
   it('lists the grouped child and every unit job without overflowing the unit list', async () => {
@@ -106,7 +106,7 @@ describe('batch release preview follows the selected part', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedApi.getWorkCenters.mockResolvedValue([]);
-    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+    mockedApi.getBOMByPart.mockResolvedValue({ items: [] } as never);
   });
 
   async function previewPart(partId: number) {
@@ -170,7 +170,7 @@ describe('batch release create', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedApi.getWorkCenters.mockResolvedValue([]);
-    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+    mockedApi.getBOMByPart.mockResolvedValue({ items: [] } as never);
   });
 
   it('creates the previewed drafts and lists the new work order numbers', async () => {
@@ -204,7 +204,7 @@ describe('batch release create', () => {
     expect(mockedApi.createBatchRelease).toHaveBeenCalledWith(
       expect.objectContaining({ part_id: 7, batch_quantity: 2, unit_numbers: ['U-1', 'U-2'] })
     );
-    expect(await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')).toBeInTheDocument();
+    expect(await screen.findByText('Created 3 draft work orders for HSG. Batch #9. Open a job below to review the drafts and release them together.')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
   });
 
@@ -309,7 +309,7 @@ describe('batch release create', () => {
       });
     });
     expect(
-      await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+      await screen.findByText('Created 3 draft work orders for HSG. Batch #9. Open a job below to review the drafts and release them together.')
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
     expect(mockedApi.createBatchRelease).toHaveBeenCalledTimes(1);
@@ -357,7 +357,7 @@ describe('batch release create', () => {
       });
     });
     expect(
-      await screen.findByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+      await screen.findByText('Created 3 draft work orders for HSG. Batch #9. Open a job below to review the drafts and release them together.')
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'WO-BATCH-1' })).toHaveAttribute('href', '/work-orders/100');
 
@@ -367,7 +367,7 @@ describe('batch release create', () => {
       </MemoryRouter>
     );
     expect(
-      screen.getByText('Created 3 draft work orders for HSG. Release stays the existing per-job release.')
+      screen.getByText('Created 3 draft work orders for HSG. Batch #9. Open a job below to review the drafts and release them together.')
     ).toBeInTheDocument();
   });
 });
@@ -474,7 +474,7 @@ describe('batch release attach existing draft units', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedApi.getWorkCenters.mockResolvedValue([]);
-    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+    mockedApi.getBOMByPart.mockResolvedValue({ items: [] } as never);
     mockedApi.listBatchReleaseEligibleUnits.mockResolvedValue({ work_orders: eligible });
     mockedApi.previewBatchRelease.mockResolvedValue({
       ...resultFor(2),
@@ -603,7 +603,7 @@ describe('batch release attach existing draft units', () => {
     );
     expect(
       await screen.findByText(
-        'Created 1 grouped child work order and attached 2 existing draft unit work orders for HSG. Release stays the existing per-job release.'
+        'Created 1 grouped child work order and attached 2 existing draft unit work orders for HSG. Batch #9. Open a job below to review the drafts and release them together.'
       )
     ).toBeInTheDocument();
   });
@@ -652,5 +652,53 @@ describe('batch release attach existing draft units', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
     expect(await screen.findByText('Select from 1 through 20 draft unit work orders.')).toBeInTheDocument();
     expect(mockedApi.previewBatchRelease).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('batch release preview warnings and BOM load', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedApi.getWorkCenters.mockResolvedValue([]);
+    mockedApi.getBOMByPart.mockResolvedValue({ items: [] } as never);
+    mockedApi.listBatchReleaseEligibleUnits.mockResolvedValue({ work_orders: [] });
+  });
+
+  it('shows a BOM load error instead of silently dropping release groups', async () => {
+    mockedApi.getBOMByPart.mockRejectedValue(new Error('no bom'));
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load BOM release groups for this part.');
+  });
+
+  it('lists blockers first and collapses routine notices', async () => {
+    mockedApi.previewBatchRelease.mockResolvedValue({
+      ...resultFor(2),
+      warnings: [
+        { code: 'unset_make_line', message: 'Line 50 is unset.' },
+        { code: 'dead_component', message: 'Batch line 10 names a component that is deleted.' },
+        { code: 'synthesized_operation', message: 'BRK has no released routing.' },
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <BatchReleasePreview partId={7} customerName="" customerPo="" dueDate="" />
+      </MemoryRouter>
+    );
+    fireEvent.change(screen.getByLabelText('Batch size'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit number prefix'), { target: { value: 'U' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill unit numbers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview batch release' }));
+    expect(await screen.findByText('Batch line 10 names a component that is deleted.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Batch release blockers')).toHaveTextContent(
+      'Batch line 10 names a component that is deleted.'
+    );
+    expect(screen.getByText('2 routine notices')).toBeInTheDocument();
+    expect(screen.getByText('Line 50 is unset.')).not.toBeVisible();
+    fireEvent.click(screen.getByText('2 routine notices'));
+    expect(screen.getByText('Line 50 is unset.')).toBeVisible();
+    expect(screen.getByText('BRK has no released routing.')).toBeVisible();
   });
 });

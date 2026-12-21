@@ -117,6 +117,14 @@ it('opens a PO using its exact customer and encoded PO number', async () => {
     },
     expect.any(AbortSignal)
   );
+  expect(screen.getByRole('link', { name: 'Batch Release' })).toHaveAttribute(
+    'href',
+    `/work-orders/new?${new URLSearchParams({
+      batch: '1',
+      customer_name: dashboard.customer_name || '',
+      customer_po: dashboard.customer_po,
+    }).toString()}`
+  );
 });
 
 it('shows global PO totals, routing progress, current station, quantities and detail links', async () => {

@@ -540,10 +540,24 @@ export default function CustomerPurchaseOrders() {
             : 'Open a customer PO to track every attached work order.'
         }
         actions={
-          <button type="button" className="btn-secondary" disabled={state.loading} onClick={() => void state.reload()}>
-            <ArrowPathIcon className={`mr-2 h-4 w-4 ${state.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Refresh
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {selected && (
+              <Link
+                to={`/work-orders/new?${new URLSearchParams({
+                  batch: '1',
+                  customer_name: selectedCustomer,
+                  customer_po: selectedPO || '',
+                }).toString()}`}
+                className="btn-primary"
+              >
+                Batch Release
+              </Link>
+            )}
+            <button type="button" className="btn-secondary" disabled={state.loading} onClick={() => void state.reload()}>
+              <ArrowPathIcon className={`mr-2 h-4 w-4 ${state.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh
+            </button>
+          </div>
         }
       />
       <p className="text-xs text-slate-400">

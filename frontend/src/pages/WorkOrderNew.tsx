@@ -2,7 +2,7 @@ import { useResumableDraft } from '../hooks/useResumableDraft';
 import { DraftRecovery } from '../components/ui/DraftRecovery';
 import { PRIORITY_OPTIONS } from '../utils/priority';
 import React, { useEffect, useMemo, useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import {
   InformationCircleIcon,
@@ -209,6 +209,8 @@ function OperationSheetChip({ op, stale }: { op: OperationPreview; stale: boolea
 
 export default function WorkOrderNew() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const appliedQueryRef = useRef(false);
   const { showToast } = useToast();
   const [parts, setParts] = useState<Part[]>([]);
   const [activeBOMs, setActiveBOMs] = useState<BOMSummary[]>([]);
@@ -363,6 +365,26 @@ export default function WorkOrderNew() {
   useEffect(() => {
     loadInitialData();
   }, []);
+
+  useEffect(() => {
+    if (loading || loadError || appliedQueryRef.current) return;
+    appliedQueryRef.current = true;
+    const customerName = searchParams.get('customer_name')?.trim() || '';
+    const customerPo = searchParams.get('customer_po')?.trim() || '';
+    if (customerName || customerPo) {
+      setForm((prev) => ({
+        ...prev,
+        customer_name: customerName || prev.customer_name,
+        customer_po: customerPo || prev.customer_po,
+      }));
+      if (customerName) setCustomerSearch(customerName);
+    }
+    if (searchParams.get('batch') === '1') {
+      requestAnimationFrame(() => {
+        document.getElementById('batch-release')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }, [loading, loadError, searchParams]);
 
   const loadInitialData = async () => {
     setLoading(true);

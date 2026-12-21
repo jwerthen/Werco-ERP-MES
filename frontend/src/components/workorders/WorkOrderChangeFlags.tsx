@@ -46,6 +46,9 @@ const UNBUILT_STATUSES = new Set(['draft', 'cancelled']);
 export function verifyBlockedReason(workOrder: { work_order_number: string; status?: string | null }): string | null {
   const status = (workOrder.status ?? '').toLowerCase();
   if (!UNBUILT_STATUSES.has(status)) return null;
+  if (status === 'draft') {
+    return `Work order ${workOrder.work_order_number} is Draft, not on hold. Verify the change after the job is released.`;
+  }
   return `Work order ${workOrder.work_order_number} is ${status}: a change is verified on a unit from a released job.`;
 }
 
@@ -68,20 +71,26 @@ export function WorkOrderChangeFlags({ workOrder, user, onChanged }: WorkOrderCh
   if (flags.length === 0) return null;
   const blockedReason = verifyBlockedReason(workOrder);
   const canVerify = canVerifyPartChange(user) && blockedReason === null;
+  const isDraft = (workOrder.status ?? '').toLowerCase() === 'draft';
 
   return (
     <section
       data-testid="wo-change-flags"
-      aria-label="Changed, verify on this unit"
+      aria-label={isDraft ? 'Engineering change on this draft' : 'Changed, verify on this unit'}
       className="border border-fd-cyan/40 bg-fd-cyan/5 px-3 py-2"
     >
       <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-fd-cyan">
         <ExclamationTriangleIcon className="h-4 w-4" aria-hidden="true" />
-        Changed — verify
+        {isDraft ? 'Engineering change on this draft' : 'Changed — verify'}
         <span className="font-normal normal-case tracking-normal text-slate-400">
           {flags.length === 1 ? '1 unverified change' : `${flags.length} unverified changes`} on this unit
         </span>
       </p>
+      {isDraft && (
+        <p data-testid="wo-change-draft-note" className="mt-1 text-xs text-slate-300">
+          This job is still Draft. It is not a shop-floor hold. Release the job before verifying the change.
+        </p>
+      )}
       {blockedReason && canVerifyPartChange(user) && (
         <p data-testid="wo-change-verify-blocked" className="mt-1 text-xs text-slate-400">
           {blockedReason}

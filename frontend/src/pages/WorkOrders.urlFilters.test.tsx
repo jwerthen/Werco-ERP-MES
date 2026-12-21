@@ -156,6 +156,7 @@ describe('WorkOrders — foundry list chrome', () => {
     expect(screen.getByRole('tab', { name: 'Work Orders', selected: true })).toBeInTheDocument();
     expect(screen.getByRole('tabpanel', { name: 'Work Orders' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'New Work Order' })).toHaveClass('btn-sm', 'w-full', 'sm:w-auto');
+    expect(screen.getByRole('link', { name: 'Batch Release' })).toHaveAttribute('href', '/work-orders/new?batch=1');
     expect(screen.getByRole('button', { name: /New from template/i })).toHaveClass('btn-sm', 'w-full', 'sm:w-auto');
 
     const card = (label: string) => {

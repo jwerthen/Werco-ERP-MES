@@ -2693,7 +2693,9 @@ export default function WorkOrderDetail() {
   // The Part column earns its width only when some operation is for a component part
   // (a nest-only or single-part routing would show a column of dashes).
   const showOperationPartColumn = workOrder.operations.some(o => Boolean(o.component_part_number));
-  const operationTableColumnCount = 6 + (showOperationPartColumn ? 1 : 0) + (isAdminView ? 2 : 0);
+  const showOperationWorkCenterColumn = workOrder.work_order_type === 'batch_pool';
+  const operationTableColumnCount =
+    6 + (showOperationPartColumn ? 1 : 0) + (showOperationWorkCenterColumn ? 1 : 0) + (isAdminView ? 2 : 0);
 
   const renderOperationStatusPill = ({ op, cancelledNest }: OperationRowView) => (
     <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium capitalize ${statusColor(op.status)}`}>
@@ -3351,7 +3353,12 @@ export default function WorkOrderDetail() {
       {/* Unverified engineering changes on this unit (Unit Change Log PR 5b). */}
       <WorkOrderChangeFlags workOrder={workOrder} user={user} onChanged={() => void loadWorkOrder()} />
 
-      <WorkOrderBatchStatus batch={workOrder.batch} />
+      <WorkOrderBatchStatus
+        batch={workOrder.batch}
+        currentWorkOrder={workOrder}
+        canRelease={canReleaseWorkOrder}
+        onReleased={() => void loadWorkOrder()}
+      />
 
       <ContextualAIStrip
         entityType="work_order"
@@ -3776,6 +3783,7 @@ export default function WorkOrderDetail() {
                   notices={renderOperationNotices(view)}
                   unaccountedChip={renderUnaccountedChip(view)}
                   estHours={view.estHours}
+                  showWorkCenter={showOperationWorkCenterColumn}
                   adminMeta={
                     isAdminView
                       ? {
@@ -3805,6 +3813,7 @@ export default function WorkOrderDetail() {
                   <th className={OPS_TH}>Op #</th>
                   <th className={OPS_TH}>Operation</th>
                   {showOperationPartColumn && <th className={OPS_TH}>Part</th>}
+                  {showOperationWorkCenterColumn && <th className={OPS_TH}>Work Center</th>}
                   <th className={OPS_TH}>Qty</th>
                   <th className={OPS_TH}>Est. Hours</th>
                   {isAdminView && (
@@ -3873,6 +3882,11 @@ export default function WorkOrderDetail() {
                             ) : (
                               <span className="text-slate-500">-</span>
                             )}
+                          </td>
+                        )}
+                        {showOperationWorkCenterColumn && (
+                          <td className={`${OPS_TD} whitespace-nowrap`}>
+                            {op.work_center_name || (op.work_center_id ? `WC #${op.work_center_id}` : '—')}
                           </td>
                         )}
                         <td className={`${OPS_TD} whitespace-nowrap`}>
