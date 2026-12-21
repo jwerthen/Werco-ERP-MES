@@ -113,6 +113,14 @@ class User(Base):
     # create_all+stamp bootstrap).
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL", name="fk_users_created_by"), nullable=True)
 
+    # Forced password change (migration 152, W2.2). True when an Admin supplied or
+    # reset the password, or issued an invite the person has not yet accepted.
+    # Interactive password sessions may only read /users/me, change the password,
+    # or sign out until this is cleared. Badge-only accounts stay False: they
+    # never received a password. ``server_default=false()`` for the same SQLite
+    # reason as ``export_authorized``.
+    must_change_password = Column(Boolean, nullable=False, default=False, server_default=false())
+
     # Relationships
     company = relationship("Company", back_populates="users")
     # foreign_keys is pinned: time_entries carries TWO FK paths to users

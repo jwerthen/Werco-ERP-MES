@@ -47,6 +47,7 @@ const createMockAuth = (user: User | null): AuthContextValue => ({
   logout: jest.fn(),
   logoutWithEmployeeId: jest.fn(),
   extendSession: jest.fn(),
+  refreshUser: jest.fn(),
 });
 
 describe('usePermissions', () => {

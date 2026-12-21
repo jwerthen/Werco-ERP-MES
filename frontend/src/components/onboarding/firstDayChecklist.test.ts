@@ -13,10 +13,12 @@ describe('shouldShowFirstDayChecklist', () => {
     expect(shouldShowFirstDayChecklist('manager', '/work-orders')).toBe(false);
   });
 
-  it('shows quality and shipping cards on the current dashboard landing', () => {
-    expect(shouldShowFirstDayChecklist('quality', '/')).toBe(true);
-    expect(shouldShowFirstDayChecklist('shipping', '/')).toBe(true);
-    expect(shouldShowFirstDayChecklist('quality', '/quality')).toBe(false);
+  it('shows quality and shipping cards on their role landings', () => {
+    expect(shouldShowFirstDayChecklist('quality', '/quality')).toBe(true);
+    expect(shouldShowFirstDayChecklist('shipping', '/warehouse')).toBe(true);
+    expect(shouldShowFirstDayChecklist('quality', '/')).toBe(false);
+    expect(shouldShowFirstDayChecklist('shipping', '/')).toBe(false);
+    expect(shouldShowFirstDayChecklist('shipping', '/shipping')).toBe(false);
   });
 
   it('hides the card for roles without a checklist', () => {

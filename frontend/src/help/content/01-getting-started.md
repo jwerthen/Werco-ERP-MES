@@ -54,7 +54,7 @@ For security, the system locks an account after **5 wrong password tries** on th
 
 ## Your home screen: the Dashboard
 
-After you sign in, most people land on the **Dashboard** — your live picture of the shop. (Operators are taken straight to their shop-floor station instead. Managers and admins land on the Action Inbox.) The Dashboard refreshes itself automatically, so what you see is current.
+After you sign in, most people land on the **Dashboard** — your live picture of the shop. Operators are taken straight to their shop-floor station. Quality lands on Quality, and Shipping lands on Shipping. Managers and admins land on the Action Inbox. If your administrator gave you a temporary password, you must choose a new one before any other screen. The Dashboard refreshes itself automatically, so what you see is current.
 
 On that home screen, Operator, Manager, Admin, Quality, and Shipping also see a **Your First Day** or **Your First Shift** card. Each line is a short task with a link to the screen where you do it. Tick the box when you have done it; the ticks stay with your account if you sign in somewhere else. Dismiss the card when you are finished.
 
@@ -82,7 +82,7 @@ Everything is reached from the menu on the left side of the screen — the sideb
 
 The sections are:
 
-- **Overview** — Dashboard and Action Inbox: your home view and your to-do items. Admins, managers, and supervisors land on the Action Inbox right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen.
+- **Overview** — Dashboard and Action Inbox: your home view and your to-do items. Admins, managers, and supervisors land on the Action Inbox right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen; Quality lands on Quality; Shipping lands on Shipping.
 - **Production** — Shop Floor (Time Clock, Operations, and Downtime), Scheduling, Due Dates, Work Orders, Maintenance, Tool Management, and OEE.
 - **Engineering** — Parts, Bill of Materials, Routing, and Engineering Changes.
 - **Inventory & Purchasing** — Warehouse (Inventory, Materials & Supplies, Receiving, and Shipping, all in one place) and Purchasing (Purchase Orders, Upload PO, and MRP).

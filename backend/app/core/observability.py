@@ -53,6 +53,10 @@ SENTRY_EXTRA_DENYLIST = (
     "hashed_password",
     "floor_pin_hash",
     "password_hash",
+    # Exact-match denylist: ``token`` is already on the SDK default list, but
+    # ``invite_token`` is not, and POST /users/ is not a credential route.
+    "invite_token",
+    "invite_url",
 )
 
 # --- before_send: what a key-only denylist cannot reach ---------------------------------------
@@ -84,6 +88,12 @@ _CREDENTIAL_KEYWORDS = (
     "password_hash|pin|new_pin|floor_pin|floor_pin_hash|secret|token|api_key"
 )
 _CREDENTIAL_KEY = r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9]+_)*(?:" + _CREDENTIAL_KEYWORDS + r")"
+# Frame-variable NAMES, not assignments inside a string. ``invite_token`` ends in
+# ``token``; ``token_type`` does not.
+_CREDENTIAL_FRAME_NAME = re.compile(
+    r"^(?:[A-Za-z0-9]+_)*(?:" + _CREDENTIAL_KEYWORDS + r")$",
+    re.IGNORECASE,
+)
 # ``key=value``, ``key: value``, ``'key': 'value'``, ``"key": "value"`` -- the value quoted (to its
 # closing quote, escapes included) or bare (to the next quote, comma, paren, brace or space).
 _CREDENTIAL_ASSIGNMENT = re.compile(
@@ -111,6 +121,16 @@ _CREDENTIAL_ROUTE_PATTERNS = tuple(
         r"^/shop-floor/kiosk-stations(/[^/]+/reset-pin)?$",
     )
 )
+# Hire-invite secrets travel in the path, not as a ``token=`` assignment, so ``scrub_text``
+# never sees them. Sentry's ASGI integration copies the concrete URL onto the event
+# (``request.url``, the transaction name, span descriptions, and
+# ``contexts.trace.description``). ``[REDACTED]`` matches the request-log redaction of
+# the same path.
+# React Router matches ``/invite/:token`` case-insensitively, and a client can
+# request a mixed-case API path, so the path prefix is matched without regard
+# to case. The replacement keeps the original prefix spelling.
+_INVITE_SECRET_IN_TEXT = re.compile(r"(/auth/invites/)[^/\s\"'?#]+", re.IGNORECASE)
+_FRONTEND_INVITE_SECRET_IN_TEXT = re.compile(r"(/invite/)[^/\s\"'?#]+", re.IGNORECASE)
 
 
 def describe_exception(exc: BaseException) -> str:
@@ -160,13 +180,24 @@ def _mask_value(match: "re.Match[str]") -> str:
     return f"{match.group('key')}{match.group('kq')}{match.group('sep')}{prefix}{quote}{SENTRY_FILTERED}{quote}"
 
 
+def redact_invite_secret(text: str) -> str:
+    """Replace a hire-invite token in an API path or the SPA accept URL.
+
+    Matching is case-insensitive: ``/Invite/<token>`` still renders the invite
+    page, and ``/Auth/Invites/<token>`` can still be logged on a miss.
+    """
+    text = _INVITE_SECRET_IN_TEXT.sub(r"\1[REDACTED]", text)
+    return _FRONTEND_INVITE_SECRET_IN_TEXT.sub(r"\1[REDACTED]", text)
+
+
 def scrub_text(text: str) -> str:
     """One string with every credential VALUE cut out: SQL parameters, a ``Failing row contains``
-    row, bcrypt hashes, and ``key=value`` / ``"key": "value"`` for every credential key (the key
-    is kept, so the text still says what was there)."""
+    row, bcrypt hashes, invite tokens in a URL path, and ``key=value`` / ``"key": "value"`` for
+    every credential key (the key is kept, so the text still says what was there)."""
     text = _SQL_PARAMETERS.sub("[parameters: " + SENTRY_FILTERED + "]", text)
     text = _FAILING_ROW.sub(r"\1(" + SENTRY_FILTERED + ")", text)
     text = _BCRYPT_HASH.sub(SENTRY_FILTERED, text)
+    text = redact_invite_secret(text)
     return _CREDENTIAL_ASSIGNMENT.sub(_mask_value, text)
 
 
@@ -200,16 +231,23 @@ def _is_credential_bearing_repr(value: Any) -> bool:
     return isinstance(value, str) and bool(_OBJECT_REPR.match(value)) and bool(_CREDENTIAL_FIELD_IN_REPR.search(value))
 
 
+def is_credential_frame_name(name: str) -> bool:
+    """True when a frame local's name is a credential key such as ``invite_token``."""
+    return bool(_CREDENTIAL_FRAME_NAME.match(name))
+
+
 def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """``before_send``: remove what the key-based ``EventScrubber`` cannot see (see above).
 
     For EVERY event:
-      * frame variables -- drop the raw-body ones (``_BODY_FRAME_VARS``) and any whose repr is an
+      * frame variables -- drop the raw-body ones (``_BODY_FRAME_VARS``), any whose NAME is a
+        credential key (``invite_token``, ``invite_url``), and any whose repr is an
         object carrying a credential field; replace one holding a bcrypt hash with
         ``"[Filtered]"``; run ``scrub_text`` over every other string, at any depth;
       * exception values, the top-level message, ``logentry.message`` / ``formatted`` /
-        ``params``, every breadcrumb's ``message`` and ``data``, the extras and the request
-        data -- ``scrub_text`` over every string.
+        ``params``, every breadcrumb's ``message`` and ``data``, the extras, the request
+        data, ``contexts`` (including ``contexts.trace.description``, which Sentry copies
+        from the active span) and every span -- ``scrub_text`` over every string.
     For an event from a CREDENTIAL route (``is_credential_route``): drop every frame variable and
     the request data entirely. Never raises in practice; if it ever did, the SDK drops the event
     (its ``before_send`` wrapper keeps no partial result), which is the safe direction.
@@ -226,7 +264,12 @@ def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = N
             frame.pop("vars", None)
             continue
         for name in list(frame_vars):
-            if name in _BODY_FRAME_VARS or _is_credential_bearing_repr(frame_vars[name]):
+            if (
+                name in _BODY_FRAME_VARS
+                or name.lower() in {item.lower() for item in SENTRY_EXTRA_DENYLIST}
+                or is_credential_frame_name(name)
+                or _is_credential_bearing_repr(frame_vars[name])
+            ):
                 del frame_vars[name]
         _scrub_strings(frame_vars, whole_on_hash=True)
 
@@ -254,6 +297,36 @@ def scrub_sentry_event(event: Dict[str, Any], hint: Optional[Dict[str, Any]] = N
             request.pop("data", None)
         elif "data" in request:
             request["data"] = _scrub_strings(request["data"])
+        # The credential-route check above needs the real path. After that, the URL
+        # itself must not leave with a live invite token.
+        if isinstance(request.get("url"), str):
+            request["url"] = redact_invite_secret(request["url"])
+        headers = request.get("headers")
+        if isinstance(headers, dict):
+            for key, value in list(headers.items()):
+                if isinstance(value, str):
+                    headers[key] = redact_invite_secret(value)
+        elif isinstance(headers, list):
+            request["headers"] = [
+                (
+                    [item[0], redact_invite_secret(item[1])]
+                    if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[1], str)
+                    else item
+                )
+                for item in headers
+            ]
+    if isinstance(event.get("transaction"), str):
+        event["transaction"] = redact_invite_secret(event["transaction"])
+    spans = event.get("spans")
+    if isinstance(spans, list):
+        for span in spans:
+            if isinstance(span, dict):
+                _scrub_strings(span)
+    # Sentry copies the active span into ``contexts.trace``, including its
+    # description. A child span named with the concrete invite path therefore
+    # survives even when ``transaction`` is already the route template.
+    if "contexts" in event:
+        event["contexts"] = _scrub_strings(event["contexts"])
     if "extra" in event:
         event["extra"] = _scrub_strings(event["extra"])
     return event

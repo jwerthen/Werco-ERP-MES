@@ -24,8 +24,9 @@ const importTypes: Record<string, ImportTypeConfig> = {
     mode: 'direct',
     notes: [
       'Uploads directly here.',
+      'To add one person, use Add Person on the Users page.',
       'Operators can omit email and password.',
-      'Non-operators need a row password or default password.',
+      'Non-operators need a row password or default password. They must change that password at first sign-in.',
     ],
   },
   parts: {

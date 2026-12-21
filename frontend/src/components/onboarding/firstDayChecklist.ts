@@ -8,10 +8,9 @@ const HOME_PATHS: Record<FirstDayChecklistRole, readonly string[]> = {
   operator: ['/shop-floor/operations', '/shop-floor'],
   manager: ['/', '/action-inbox'],
   admin: ['/', '/action-inbox'],
-  // Quality and Shipping currently land on `/`. W2.2 will add role landings;
-  // retarget these paths then rather than inventing those pages here.
-  quality: ['/'],
-  shipping: ['/'],
+  quality: ['/quality'],
+  // `/shipping` redirects to the warehouse shipping tab, which is the page Layout renders.
+  shipping: ['/warehouse'],
 };
 
 export function isFirstDayChecklistRole(role: string | null | undefined): role is FirstDayChecklistRole {

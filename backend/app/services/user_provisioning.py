@@ -188,6 +188,7 @@ def create_tenant_user(
     phone: Optional[str] = None,
     is_active: bool = True,
     created_by: Optional[int] = None,
+    must_change_password: bool = False,
 ) -> User:
     """Stage a non-platform account; the caller owns audit evidence and commit.
 
@@ -226,6 +227,7 @@ def create_tenant_user(
         department=department,
         phone=phone,
         created_by=created_by,
+        must_change_password=must_change_password,
     )
     db.add(user)
     db.flush()

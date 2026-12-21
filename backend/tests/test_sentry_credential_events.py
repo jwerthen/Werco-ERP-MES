@@ -333,6 +333,244 @@ def test_a_logged_db_error_is_scrubbed_in_its_event_and_its_breadcrumb(sentry_ev
     assert "Failing row contains ([Filtered])" in serialized
 
 
+INVITE_TOKEN = "live-invite-token-must-not-reach-sentry"
+
+
+def test_an_invite_error_event_does_not_carry_the_token(sentry_events):
+    """``/auth/invites/<token>`` is a credential route, so bodies and frames are dropped.
+    The concrete URL Sentry copies onto the event must lose the token too."""
+    probe = _build_app()
+
+    @probe.get("/api/v1/auth/invites/{token}")
+    def invite_preview_boom(token: str):
+        raise RuntimeError("invite preview failed")
+
+    client = TestClient(probe, raise_server_exceptions=False)
+    response = client.get(
+        f"/api/v1/auth/invites/{INVITE_TOKEN}",
+        headers={"Referer": f"https://app.example/invite/{INVITE_TOKEN}"},
+    )
+    assert response.status_code == 500
+    serialized = _serialized(sentry_events)
+    assert INVITE_TOKEN not in serialized
+    assert "/auth/invites/[REDACTED]" in serialized
+
+
+def _mint_invite_then_boom(monkeypatch: pytest.MonkeyPatch) -> Dict[str, str]:
+    """Keep the minted secret in the route local ``invite_token``, then raise."""
+    captured: Dict[str, str] = {}
+
+    def boom(token: str) -> str:
+        captured["token"] = token
+        raise RuntimeError("invite URL build failed after mint")
+
+    monkeypatch.setattr("app.api.endpoints.users.invite_url_for_token", boom)
+    return captured
+
+
+def _invite_create_body(employee_id: str, email: str) -> Dict[str, Any]:
+    return {
+        "employee_id": employee_id,
+        "first_name": "Invited",
+        "last_name": "Hire",
+        "email": email,
+        "role": "quality",
+        "invite": True,
+    }
+
+
+def test_an_invite_mint_error_event_does_not_carry_the_invite_token_local(
+    sentry_events, real_client, admin_headers, monkeypatch
+):
+    """POST /users/ is not a credential route, so frames stay. ``invite_token`` must still go."""
+    captured = _mint_invite_then_boom(monkeypatch)
+
+    response = real_client.post(
+        "/api/v1/users/",
+        json=_invite_create_body("INV-SENTRY-1", "invite.sentry1@werco.com"),
+        headers=admin_headers,
+    )
+
+    assert response.status_code == 500, response.text
+    token = captured["token"]
+    serialized = _serialized(sentry_events)
+    assert token not in serialized
+
+
+def test_an_invite_reissue_error_event_does_not_carry_the_invite_token_local(
+    sentry_events, real_client, admin_headers, monkeypatch
+):
+    created = real_client.post(
+        "/api/v1/users/",
+        json=_invite_create_body("INV-SENTRY-2", "invite.sentry2@werco.com"),
+        headers=admin_headers,
+    )
+    assert created.status_code == 200, created.text
+    captured = _mint_invite_then_boom(monkeypatch)
+
+    response = real_client.post(
+        f"/api/v1/users/{created.json()['id']}/invite",
+        headers=admin_headers,
+    )
+
+    assert response.status_code == 500, response.text
+    assert captured["token"] not in _serialized(sentry_events)
+
+
+def test_control_without_invite_token_scrub_the_mint_local_leaks(
+    sentry_events, real_client, admin_headers, monkeypatch
+):
+    """Non-vacuity: with only the old exact-name denylist, ``invite_token`` reaches Sentry."""
+    sentry_sdk.get_client().close()
+    monkeypatch.setattr(observability, "scrub_sentry_event", lambda event, hint=None: event)
+    monkeypatch.setattr(
+        observability,
+        "SENTRY_EXTRA_DENYLIST",
+        tuple(name for name in observability.SENTRY_EXTRA_DENYLIST if name not in {"invite_token", "invite_url"}),
+    )
+    app_main.init_sentry()
+    captured = _mint_invite_then_boom(monkeypatch)
+
+    real_client.post(
+        "/api/v1/users/",
+        json=_invite_create_body("INV-SENTRY-3", "invite.sentry3@werco.com"),
+        headers=admin_headers,
+    )
+
+    assert captured["token"] in _serialized(sentry_events)
+
+
+def test_scrub_sentry_event_drops_invite_token_and_invite_url_frame_locals():
+    event = {
+        "request": {"url": "https://api.example/api/v1/users/"},
+        "exception": {
+            "values": [
+                {
+                    "stacktrace": {
+                        "frames": [
+                            {
+                                "function": "create_user",
+                                "vars": {
+                                    "invite_token": INVITE_TOKEN,
+                                    "invite_url": f"/invite/{INVITE_TOKEN}",
+                                    "employee_id": "INV-SENTRY-1",
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    frame_vars = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"]
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert "invite_token" not in frame_vars
+    assert "invite_url" not in frame_vars
+    assert frame_vars["employee_id"] == "INV-SENTRY-1"
+
+
+def test_control_without_before_send_the_invite_token_does_leak(sentry_events, monkeypatch):
+    sentry_sdk.get_client().close()
+    monkeypatch.setattr(observability, "scrub_sentry_event", lambda event, hint=None: event)
+    app_main.init_sentry()
+    probe = _build_app()
+
+    @probe.get("/api/v1/auth/invites/{token}")
+    def invite_preview_boom(token: str):
+        raise RuntimeError("invite preview failed")
+
+    TestClient(probe, raise_server_exceptions=False).get(f"/api/v1/auth/invites/{INVITE_TOKEN}")
+    assert INVITE_TOKEN in _serialized(sentry_events)
+
+
+def test_scrub_sentry_event_redacts_an_invite_url_on_a_transaction():
+    event = {
+        "type": "transaction",
+        "transaction": f"GET /api/v1/auth/invites/{INVITE_TOKEN}",
+        "request": {
+            "url": f"https://api.example/api/v1/auth/invites/{INVITE_TOKEN}/accept",
+            "headers": {"Referer": f"https://app.example/invite/{INVITE_TOKEN}"},
+        },
+        "spans": [{"description": f"GET https://api.example/api/v1/auth/invites/{INVITE_TOKEN}"}],
+        "contexts": {
+            "trace": {
+                "op": "invite.lookup",
+                "description": f"GET /api/v1/auth/invites/{INVITE_TOKEN}",
+            }
+        },
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert scrubbed["request"]["url"].endswith("/auth/invites/[REDACTED]/accept")
+    assert scrubbed["contexts"]["trace"]["description"] == "GET /api/v1/auth/invites/[REDACTED]"
+
+
+def test_scrub_sentry_event_redacts_a_mixed_case_invite_url():
+    event = {
+        "request": {
+            "url": f"https://api.example/api/v1/Auth/Invites/{INVITE_TOKEN}",
+            "headers": {"Referer": f"https://app.example/Invite/{INVITE_TOKEN}"},
+        },
+        "transaction": f"GET /api/v1/Auth/Invites/{INVITE_TOKEN}",
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert scrubbed["request"]["url"].endswith("/Auth/Invites/[REDACTED]")
+    assert scrubbed["request"]["headers"]["Referer"] == "https://app.example/Invite/[REDACTED]"
+
+
+def test_scrub_sentry_event_redacts_invite_tokens_in_list_headers():
+    """Sentry sometimes stores request headers as a list of pairs, not a dict."""
+    event = {
+        "request": {
+            "url": "https://api.example/api/v1/users/me",
+            "headers": [
+                ["Referer", f"https://app.example/invite/{INVITE_TOKEN}"],
+                ["X-Count", 1],
+                "skip-me",
+            ],
+        }
+    }
+    scrubbed = observability.scrub_sentry_event(event)
+    serialized = json.dumps(scrubbed)
+    assert INVITE_TOKEN not in serialized
+    assert scrubbed["request"]["headers"][0] == ["Referer", "https://app.example/invite/[REDACTED]"]
+    assert scrubbed["request"]["headers"][1] == ["X-Count", 1]
+    assert scrubbed["request"]["headers"][2] == "skip-me"
+
+
+def test_an_invite_error_captured_under_an_active_span_does_not_carry_the_token(sentry_events):
+    """Sentry copies the active span description into ``contexts.trace.description``.
+
+    The transaction name can already be the route template while that description
+    is still the concrete ``/auth/invites/<token>`` path.
+    """
+    probe = _build_app()
+
+    @probe.get("/api/v1/auth/invites/{token}/capture")
+    def invite_capture(token: str):
+        with sentry_sdk.start_span(op="invite.lookup", name=f"GET /api/v1/auth/invites/{token}"):
+            try:
+                raise RuntimeError("invite lookup failed")
+            except RuntimeError:
+                sentry_sdk.capture_exception()
+                raise
+
+    client = TestClient(probe, raise_server_exceptions=False)
+    response = client.get(f"/api/v1/auth/invites/{INVITE_TOKEN}/capture")
+    assert response.status_code == 500
+    serialized = _serialized(sentry_events)
+    assert INVITE_TOKEN not in serialized
+    descriptions = [
+        ((event.get("contexts") or {}).get("trace") or {}).get("description") for event in sentry_events.events
+    ]
+    assert "GET /api/v1/auth/invites/[REDACTED]" in descriptions
+
+
 def test_the_audit_writer_logs_a_db_error_by_class_and_sqlstate_only(db_session, monkeypatch, caplog):
     from sqlalchemy.exc import OperationalError
 

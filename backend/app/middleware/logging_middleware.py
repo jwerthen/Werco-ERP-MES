@@ -8,8 +8,9 @@ Features:
 - Error logging with stack traces
 """
 
+import logging
 import time
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -22,9 +23,64 @@ from app.core.logging import (
     set_correlation_id,
     set_request_context,
 )
-from app.core.observability import set_sentry_tags
+from app.core.observability import redact_invite_secret, set_sentry_tags
 
 logger = get_logger(__name__)
+
+_ACCESS_LOGGERS = ("gunicorn.access", "uvicorn.access")
+_INVITE_ACCESS_FILTER_ATTR = "_werco_invite_access_filter"
+
+
+def _redact_access_log_value(value: Any) -> Any:
+    """Redact invite secrets in an access-log message, args tuple, or gunicorn atoms dict."""
+    if isinstance(value, str):
+        return redact_invite_secret(value)
+    if isinstance(value, tuple):
+        return tuple(_redact_access_log_value(item) for item in value)
+    if isinstance(value, list):
+        return [_redact_access_log_value(item) for item in value]
+    if isinstance(value, dict):
+        for key, item in list(value.items()):
+            value[key] = _redact_access_log_value(item)
+        return value
+    return value
+
+
+class InviteSecretAccessLogFilter(logging.Filter):
+    """Strip hire-invite tokens from gunicorn and uvicorn access records.
+
+    Production gunicorn runs with ``--access-logfile -``. UvicornWorker writes
+    the request path through ``uvicorn.access``; a WSGI worker writes gunicorn's
+    combined format, which also carries the Referer. Application middleware
+    never sees those lines, so the redaction has to sit on the access loggers.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = _redact_access_log_value(record.msg)
+        if record.args:
+            record.args = _redact_access_log_value(record.args)
+        return True
+
+
+def install_invite_access_log_redaction() -> None:
+    """Attach the invite-secret filter to the process access loggers once."""
+    for name in _ACCESS_LOGGERS:
+        logger = logging.getLogger(name)
+        if getattr(logger, _INVITE_ACCESS_FILTER_ATTR, False):
+            continue
+        logger.addFilter(InviteSecretAccessLogFilter())
+        setattr(logger, _INVITE_ACCESS_FILTER_ATTR, True)
+
+
+def redact_logged_path(path: str) -> str:
+    """Replace the invite token in a request path with ``[REDACTED]``.
+
+    Uses the same unanchored rule as access logs, Sentry, and the error
+    beacon, so a 404/405 extra suffix or a doubled ``/accept`` still cannot
+    write the live secret into request, CSRF, 413, or 500 logs. Matching is
+    case-insensitive so a mixed-case miss is covered too.
+    """
+    return redact_invite_secret(path)
 
 
 class CorrelationIdMiddleware(BaseHTTPMiddleware):
@@ -89,6 +145,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip logging for certain paths
+        logged_path = redact_logged_path(request.url.path)
         if request.url.path in self.SKIP_PATHS or request.method in ("OPTIONS", "HEAD"):
             return await call_next(request)
 
@@ -108,7 +165,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
         request_context = {
             "method": request.method,
-            "path": request.url.path,
+            "path": logged_path,
             "query": query_str,
             "client_ip": self._get_client_ip(request),
             "user_agent": request.headers.get("user-agent", "")[:100],
@@ -119,7 +176,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
         # Log request start only in debug to reduce log volume in production
         if logger.isEnabledFor(10):
-            logger.debug(f"Request started: {request.method} {request.url.path}")
+            logger.debug(f"Request started: {request.method} {logged_path}")
 
         try:
             response = await call_next(request)
@@ -135,19 +192,19 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
             # Log level based on status code
             if response.status_code >= 500:
-                logger.error(f"Request failed: {request.method} {request.url.path}", data=log_data)
+                logger.error(f"Request failed: {request.method} {logged_path}", data=log_data)
             elif response.status_code >= 400:
-                logger.warning(f"Request error: {request.method} {request.url.path}", data=log_data)
+                logger.warning(f"Request error: {request.method} {logged_path}", data=log_data)
             else:
                 if logger.isEnabledFor(10):
-                    logger.debug(f"Request completed: {request.method} {request.url.path}", data=log_data)
+                    logger.debug(f"Request completed: {request.method} {logged_path}", data=log_data)
 
             return response
 
         except Exception as e:
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.error(
-                f"Request exception: {request.method} {request.url.path}",
+                f"Request exception: {request.method} {logged_path}",
                 data={"duration_ms": round(duration_ms, 2), "error": str(e)},
                 exc_info=True,
             )

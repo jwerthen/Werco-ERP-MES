@@ -81,6 +81,7 @@ const setupMocks = ({
     logout: jest.fn(),
     logoutWithEmployeeId: jest.fn(),
     extendSession: jest.fn(),
+    refreshUser: jest.fn(),
   });
 
   mockUsePermissions.mockReturnValue({

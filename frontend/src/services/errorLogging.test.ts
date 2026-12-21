@@ -203,6 +203,74 @@ describe('errorLogging crash beacon', () => {
     expect(entry.timestamp.length).toBeLessThanOrEqual(64);
   });
 
+  it('redacts a hire-invite secret from the crash beacon URL and message', async () => {
+    const secret = 'live-hire-invite-secret-token';
+    const previousPath = `${window.location.pathname}${window.location.search}`;
+    window.history.pushState({}, '', `/invite/${secret}`);
+
+    try {
+      logError({
+        error: new Error(`failed on https://wercomfg.app/invite/${secret}`),
+        boundaryName: 'window.onerror',
+        boundaryLevel: 'global',
+      });
+
+      const text = await readBlobText(sendBeacon.mock.calls[0][1] as Blob);
+      expect(text).not.toContain(secret);
+      const [entry] = JSON.parse(text).errors;
+      expect(entry.url).toContain('/invite/[REDACTED]');
+      expect(entry.message).toContain('/invite/[REDACTED]');
+    } finally {
+      window.history.pushState({}, '', previousPath || '/');
+    }
+  });
+
+  it('redacts a mixed-case hire-invite secret from the crash beacon', async () => {
+    const secret = 'live-hire-invite-secret-token';
+    const previousPath = `${window.location.pathname}${window.location.search}`;
+    window.history.pushState({}, '', `/Invite/${secret}`);
+
+    try {
+      logError({
+        error: new Error(`failed on https://wercomfg.app/Invite/${secret}`),
+        errorInfo: { componentStack: `\n    in AcceptInvite\n    at https://wercomfg.app/Invite/${secret}` },
+        boundaryName: 'window.onerror',
+        boundaryLevel: 'global',
+      });
+
+      const text = await readBlobText(sendBeacon.mock.calls[0][1] as Blob);
+      expect(text).not.toContain(secret);
+      const [entry] = JSON.parse(text).errors;
+      expect(entry.url).toContain('/Invite/[REDACTED]');
+      expect(entry.message).toContain('/Invite/[REDACTED]');
+      expect(entry.componentStack).toContain('/Invite/[REDACTED]');
+    } finally {
+      window.history.pushState({}, '', previousPath || '/');
+    }
+  });
+
+  it('redacts a hire-invite secret when the crash URL has an extra suffix', async () => {
+    const secret = 'live-hire-invite-secret-token';
+    const previousPath = `${window.location.pathname}${window.location.search}`;
+    window.history.pushState({}, '', `/invite/${secret}/extra`);
+
+    try {
+      logError({
+        error: new Error(`failed on https://wercomfg.app/invite/${secret}/extra`),
+        boundaryName: 'window.onerror',
+        boundaryLevel: 'global',
+      });
+
+      const text = await readBlobText(sendBeacon.mock.calls[0][1] as Blob);
+      expect(text).not.toContain(secret);
+      const [entry] = JSON.parse(text).errors;
+      expect(entry.url).toContain('/invite/[REDACTED]/extra');
+      expect(entry.message).toContain('/invite/[REDACTED]/extra');
+    } finally {
+      window.history.pushState({}, '', previousPath || '/');
+    }
+  });
+
   it('never sends the half-typed form contents a form boundary preserved', async () => {
     logError({
       error: new Error('form crash'),

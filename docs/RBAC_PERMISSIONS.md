@@ -3299,7 +3299,8 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 | Permission | Admin | Manager | Supervisor | Operator | Quality | Shipping | Viewer |
 |------------|:-----:|:-------:|:----------:|:--------:|:-------:|:--------:|:------:|
 | View | ✓ | ✓ | | | | | |
-| Create | ✓ | | | | | | |
+| Create / invite (`POST /users/`, `POST /users/{id}/invite`) | ✓ | | | | | | |
+| Accept a hire invite (`GET`/`POST /auth/invites/{token}`) | Public | Public | Public | Public | Public | Public | Public |
 | Edit | ✓ | | | | | | |
 | Delete | ✓ | | | | | | |
 | Roles | ✓ | | | | | | |
@@ -3459,8 +3460,14 @@ UI controls do not grant API authority. See [API: Documents](API.md#documents).
 > `POST /auth/register-public`. Platform company updates, including activation, still require a
 > target-company audit in the same transaction (**503** and rollback on loss). See [API: onboarding](API.md#company-onboarding-and-platform-administration).
 >
+> **Temporary passwords.** An Admin-supplied create password, CSV default/row password,
+> `POST /auth/register` password, or admin reset sets `must_change_password`. Invite accept and
+> self-service change clear it. Employee ID only (kiosk) generated passwords do not set it. Employee ID / PIN
+> sessions skip the forced-change gate. A password change, admin reset, or invite accept
+> expires every still-open invite for that person.
+>
 > **Password-strength policy.** A password set on any of these paths — `POST /users/` (create),
-> `POST /users/{id}/reset-password`, and self-service `POST /users/change-password` — must satisfy
+> `POST /users/{id}/reset-password`, invite accept, and self-service `POST /users/change-password` — must satisfy
 > the server-side strength policy (≥ 12 chars; and no common weak substring from the ~37-entry
 > blocklist in `app/schemas/user.py`), the **same policy** as `POST /auth/register`. There are **no
 > character-class requirements**: the uppercase / lowercase / number / special-char rules were removed

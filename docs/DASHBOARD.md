@@ -8,7 +8,7 @@ It is **not** the unattended TV board (`/wallboard`, see [`docs/WALLBOARD.md`](W
 operator station (`/shop-floor/operations?kiosk=1`, see [`docs/KIOSK.md`](KIOSK.md)). An `operator`
 who opens `/` is redirected to that station (`App.tsx`), so operators never see this page.
 
-Quality and Shipping currently land here after sign-in. `Layout` shows those roles a **Your First Day** checklist card above this page until they dismiss it; the dashboard itself is unchanged.
+Quality lands on `/quality` and Shipping lands on `/shipping` (which redirects to the warehouse shipping tab). `Layout` shows those roles a **Your First Day** checklist card on those homes until they dismiss it; the dashboard itself is unchanged.
 
 **Nothing on it is customizable.** There is no Customize button, edit mode, widget gallery or saved
 layout. This replaced the per-user customizable dashboard on 2026-12-16 (commit `a60fc174`). The

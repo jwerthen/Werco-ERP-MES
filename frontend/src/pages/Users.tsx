@@ -136,6 +136,12 @@ const passwordRequirements = [
 
 const approvableRoles: UserRole[] = ['operator', 'supervisor', 'quality', 'shipping', 'manager', 'admin', 'viewer'];
 
+/** Short numeric Employee IDs pad to four digits, matching kiosk Employee ID sign-in. */
+function kioskCreateEmployeeId(value: string): string {
+  const trimmed = value.trim();
+  return /^\d{1,4}$/.test(trimmed) ? trimmed.padStart(4, '0') : trimmed;
+}
+
 const EMPTY_FORM = {
   email: '',
   employee_id: '',
@@ -146,6 +152,8 @@ const EMPTY_FORM = {
   department: '',
   phone: '',
 };
+
+type HireMode = 'invite' | 'badge' | 'password';
 
 type UserFormData = typeof EMPTY_FORM;
 
@@ -201,6 +209,8 @@ export default function Users() {
   const [loadError, setLoadError] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
   const [showModal, setShowModal] = useState(false);
+  const [hireMode, setHireMode] = useState<HireMode>('invite');
+  const [inviteUrl, setInviteUrl] = useState<string | null>(null);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [editingUser, setEditingUser] = useState<UserData | null>(null);
@@ -473,9 +483,6 @@ export default function Users() {
     });
   }, [pendingUsers]);
 
-  // Mirrors BADGE_ONLY_ROLES in backend/app/services/user_provisioning.py.
-  const passwordOptional = formData.role === 'operator';
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -484,20 +491,28 @@ export default function Users() {
         const { password: _password, employee_id: _employee_id, email, ...updateData } = formData;
         await api.updateUser(editingUser.id, {
           ...updateData,
-          // Blank means "leave it as it is" -- a badge-only employee keeps their placeholder.
+          // Blank means "leave it as it is" -- an Employee ID kiosk account keeps its placeholder.
           ...(email.trim() ? { email: email.trim() } : {}),
           version: editingUser.version ?? 0,
         });
       } else {
-        // Email and (for Operators) password are optional: a production employee can be
-        // created from a name and an employee ID alone and signs in with their badge.
         const { email, password, ...createData } = formData;
-        await api.createUser({
+        const created = await api.createUser({
           ...createData,
-          employee_id: createData.employee_id.trim(),
-          ...(email.trim() ? { email: email.trim() } : {}),
-          ...(password ? { password } : {}),
+          employee_id:
+            hireMode === 'badge' ? kioskCreateEmployeeId(createData.employee_id) : createData.employee_id.trim(),
+          role: hireMode === 'badge' ? 'operator' : createData.role,
+          ...(hireMode === 'badge' ? {} : email.trim() ? { email: email.trim() } : {}),
+          ...(hireMode === 'password' && password ? { password } : {}),
+          ...(hireMode === 'invite' ? { invite: true, email: email.trim() } : {}),
         });
+        if (created?.invite_url) {
+          const url = String(created.invite_url);
+          setInviteUrl(url.startsWith('http') ? url : `${window.location.origin}${url}`);
+          loadUsers();
+          void loadDepartments();
+          return;
+        }
       }
       setShowModal(false);
       resetForm();
@@ -592,6 +607,14 @@ export default function Users() {
     if (requestedUser) handleEdit(requestedUser);
   }, [users, searchParams, editingUser?.id]);
 
+  useEffect(() => {
+    if (searchParams.get('add') !== 'person' || !canManageUsers) return;
+    const presetParam = searchParams.get('preset');
+    const preset = presetParam === 'badge' || presetParam === 'employee-id' ? 'badge' : 'invite';
+    openAddPerson(preset);
+    // Open once from the deep link; resetForm clears the params.
+  }, [searchParams, canManageUsers]);
+
   const openPasswordReset = (userId: number) => {
     setSelectedUserId(userId);
     setNewPassword('');
@@ -639,11 +662,26 @@ export default function Users() {
 
   const resetForm = () => {
     setEditingUser(null);
+    setInviteUrl(null);
+    setHireMode('invite');
     const nextParams = new URLSearchParams(searchParams);
     nextParams.delete('id');
+    nextParams.delete('add');
+    nextParams.delete('preset');
     setSearchParams(nextParams, { replace: true });
     setFormData(EMPTY_FORM);
     setInitialFormData(EMPTY_FORM);
+  };
+
+  const openAddPerson = (preset: HireMode = 'invite') => {
+    resetForm();
+    setHireMode(preset);
+    if (preset === 'badge') {
+      const badgeForm = { ...EMPTY_FORM, role: 'operator' as UserRole };
+      setFormData(badgeForm);
+      setInitialFormData(badgeForm);
+    }
+    setShowModal(true);
   };
 
   // Gate the Add/Edit modal's Cancel/backdrop close behind the dirty-confirm.
@@ -707,11 +745,11 @@ export default function Users() {
             )}
             {canManageUsers && (
               <button
-                onClick={() => { resetForm(); setShowModal(true); }}
+                onClick={() => openAddPerson('invite')}
                 className="btn-primary flex items-center"
               >
                 <PlusIcon className="h-5 w-5 mr-2" />
-                Add User
+                Add Person
               </button>
             )}
           </>
@@ -944,9 +982,9 @@ export default function Users() {
           title: 'No users found',
           description: showInactive
             ? 'No users match the current filter.'
-            : 'Add a user or import a CSV to get started.',
+            : 'Add a person or import a CSV to get started.',
           action: canManageUsers
-            ? { label: 'Add User', onClick: () => { resetForm(); setShowModal(true); } }
+            ? { label: 'Add Person', onClick: () => openAddPerson('invite') }
             : undefined,
         }}
         mobileCards={(user) => (
@@ -1108,9 +1146,78 @@ export default function Users() {
         closeOnBackdrop={false}
       >
             <h3 className="text-lg font-semibold mb-4">
-              {editingUser ? 'Edit User' : 'Add User'}
+              {editingUser ? 'Edit User' : 'Add Person'}
             </h3>
+            {!editingUser && inviteUrl && (
+              <div className="space-y-3">
+                <p className="text-sm text-fd-ink">
+                  Copy this invite link and send it to the new person. They set their own password. The link expires in
+                  7 days.
+                </p>
+                <FormField label="Invite link">
+                  {(field) => <input {...field} className="input" readOnly value={inviteUrl} />}
+                </FormField>
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(inviteUrl);
+                      showToast('success', 'Invite link copied');
+                    }}
+                  >
+                    Copy link
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => {
+                      setShowModal(false);
+                      resetForm();
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+            {(editingUser || !inviteUrl) && (
             <form onSubmit={handleSubmit} className="space-y-4">
+              {!editingUser && (
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium text-fd-ink">How they start</legend>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="hire-mode"
+                      checked={hireMode === 'invite'}
+                      onChange={() => setHireMode('invite')}
+                    />
+                    Invite by email — they set their own password
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="hire-mode"
+                      checked={hireMode === 'badge'}
+                      onChange={() => {
+                        setHireMode('badge');
+                        setFormData({ ...formData, role: 'operator', email: '', password: '' });
+                      }}
+                    />
+                    Employee ID only (kiosk)
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="hire-mode"
+                      checked={hireMode === 'password'}
+                      onChange={() => setHireMode('password')}
+                    />
+                    Temporary password — they must change it at first sign-in
+                  </label>
+                </fieldset>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <FormField label="First Name" required>
                   {(field) => (
@@ -1140,7 +1247,15 @@ export default function Users() {
               </div>
 
               <div className="grid grid-cols-2 gap-4">
-                <FormField label="Employee ID" required>
+                <FormField
+                  label="Employee ID"
+                  required
+                  help={
+                    !editingUser && hireMode === 'badge'
+                      ? 'Signs in with Employee ID on shop-floor kiosks. Short numbers pad to four digits.'
+                      : undefined
+                  }
+                >
                   {(field) => (
                     <input
                       {...field}
@@ -1153,14 +1268,18 @@ export default function Users() {
                     />
                   )}
                 </FormField>
+                {!(!editingUser && hireMode === 'badge') && (
                 <FormField
                   label="Email"
+                  required={!editingUser && hireMode === 'invite'}
                   help={
                     editingUser
                       ? isPlaceholderEmail(editingUser.email)
                         ? 'No email on file. Add one to send this person notifications.'
                         : undefined
-                      : 'Optional. Leave blank for production employees who sign in with their employee ID.'
+                      : hireMode === 'invite'
+                        ? 'Required. The invite is for this address; SMTP is optional — copy the link if mail is not configured.'
+                        : 'Optional. Leave blank for production employees who sign in with their employee ID.'
                   }
                 >
                   {(field) => (
@@ -1173,26 +1292,22 @@ export default function Users() {
                       autoComplete="off"
                       // A real address can be changed but not blanked: a blank edit is sent as
                       // "no change", so clearing it here would look saved and do nothing.
-                      required={!!editingUser && !isPlaceholderEmail(editingUser.email)}
+                      required={
+                        (!!editingUser && !isPlaceholderEmail(editingUser.email)) ||
+                        (!editingUser && hireMode === 'invite')
+                      }
                     />
                   )}
                 </FormField>
+                )}
               </div>
 
-              {!editingUser && (
-                <FormField label="Password" required={!passwordOptional} help={
-                  <ul className="space-y-1">
-                    {passwordOptional && (
-                      <li>
-                        Optional for Operators. Leave blank and they sign in with their employee ID at the kiosk or
-                        the Badge tab on the login page.
-                      </li>
-                    )}
-                    {passwordRequirements.map((requirement) => (
-                      <li key={requirement}>{requirement}</li>
-                    ))}
-                  </ul>
-                }>
+              {!editingUser && hireMode === 'password' && (
+                <FormField
+                  label="Temporary password"
+                  required
+                  help={`They must change this password the first time they sign in. ${passwordRequirements.join(' · ')}`}
+                >
                   {(field) => (
                     <input
                       {...field}
@@ -1200,7 +1315,7 @@ export default function Users() {
                       value={formData.password}
                       onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                       className="input"
-                      required={!passwordOptional}
+                      required
                       minLength={12}
                       autoComplete="new-password"
                     />
@@ -1213,10 +1328,11 @@ export default function Users() {
                   {(field) => (
                     <select
                       {...field}
-                      value={formData.role}
+                      value={hireMode === 'badge' && !editingUser ? 'operator' : formData.role}
                       onChange={(e) => setFormData({ ...formData, role: e.target.value as UserRole })}
                       className="input"
                       required
+                      disabled={!editingUser && hireMode === 'badge'}
                     >
                       <option value="operator">Operator</option>
                       <option value="supervisor">Supervisor</option>
@@ -1264,10 +1380,11 @@ export default function Users() {
                   Cancel
                 </button>
                 <button type="submit" className="btn-primary">
-                  {editingUser ? 'Update' : 'Create'}
+                  {editingUser ? 'Update' : hireMode === 'invite' ? 'Create invite' : 'Create'}
                 </button>
               </div>
             </form>
+            )}
       </Modal>
 
       {/* Reset Password Modal */}

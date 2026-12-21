@@ -624,7 +624,7 @@ the localhost default, rather than silently draining an empty queue.
 | `SMTP_PASSWORD` | No | - | SMTP password or app-specific password |
 | `SMTP_FROM` | No | `noreply@werco.com` | From email address |
 | `SMTP_FROM_NAME` | No | `Werco ERP System` | From display name |
-| `FRONTEND_BASE_URL` | No | `""` (empty) | Base URL used to build **absolute** deep links + the "Manage notifications" footer in outbound emails (e.g. `https://app.werco.com`). Empty by default → **both** the "Open in Werco" button and the footer are omitted, and the notification keeps its relative `link` for in-app use only. No trailing slash. |
+| `FRONTEND_BASE_URL` | No | `""` (empty) | Base URL used to build **absolute** deep links + the "Manage notifications" footer in outbound emails, and the hire invite link returned by `POST /users/` / `POST /users/{id}/invite` (e.g. `https://app.werco.com`). Empty by default → **both** the "Open in Werco" button and the footer are omitted, the notification keeps its relative `link` for in-app use only, and an invite URL is the relative `/invite/<token>`. No trailing slash. |
 
 **Gmail Setup:**
 1. Enable 2FA on your Google account
@@ -827,16 +827,19 @@ AWS_REGION=us-east-1
 >    visitor-tablet PIN); the password names the default misses (`plain_password`, `new_password`,
 >    `current_password`, `admin_password`, `default_password`); and the hash names `stored_hash`,
 >    `hashed`, `hashed_password`, `floor_pin_hash` and `password_hash`, because the bcrypt hash of a
->    4–6 digit PIN *is* the PIN to anyone who can run bcrypt a million times. A key is matched
+>    4–6 digit PIN *is* the PIN to anyone who can run bcrypt a million times; and the hire-invite
+>    locals `invite_token` and `invite_url` (`token` is already on the SDK default list, but the
+>    SDK matches keys exactly, so `invite_token` would otherwise slip through). A key is matched
 >    exactly (case-insensitive) at any depth of a request body, an `extra` or a frame's local
 >    variables. The floor-PIN request fields are also declared `repr=False`.
 > 2. **A `before_send` hook on every event** (`scrub_sentry_event`, also `before_send_transaction`)
 >    for what a key list cannot see, because the credential sits *inside a value*:
 >    - frame variables: it drops the raw request-body locals (`body_bytes`, `body`, `raw_body`,
 >      `json_body`, `request_body`, `content`, which hold the body as a repr string such as
->      `b'{"employee_id": "0042", "pin": "2580"}'`) and any variable whose repr is an object
->      carrying a credential field (a request model such as `UserCreate(..., password='...')` on
->      `POST /users/`), and
+>      `b'{"employee_id": "0042", "pin": "2580"}'`), any variable whose **name** is a credential
+>      key (`invite_token`, `access_token`) or is on `SENTRY_EXTRA_DENYLIST` (`invite_url`),
+>      and any variable whose repr is an object carrying a credential field (a request model
+>      such as `UserCreate(..., password='...')` on `POST /users/`), and
 >      replaces any variable holding a bcrypt hash with `[Filtered]`;
 >    - every remaining string, in the frame variables, the exception values, the top-level
 >      message, `logentry` (message, formatted string and params), every breadcrumb's message and
@@ -845,9 +848,12 @@ AWS_REGION=us-east-1
 >    `"key": "value"` whose key is a credential name (`password`, `pin`, `secret`, `token`,
 >    `api_key` and their variants, including any name ending in one, such as `access_token`,
 >    `admin_password` or `station_pin`, but not one that merely contains it, such as `token_type`),
->    keeping the key; removes bcrypt hashes; and cuts SQLAlchemy's `[parameters: ...]` and Postgres's
+>    keeping the key; removes bcrypt hashes; cuts SQLAlchemy's `[parameters: ...]` and Postgres's
 >    `Failing row contains (...)`, which prints the whole failing row, `hashed_password` and
->    `floor_pin_hash` included.
+>    `floor_pin_hash` included; and replaces a hire-invite token in `/auth/invites/<token>` or the
+>    SPA path `/invite/<token>` with `[REDACTED]` (case-insensitive, so `/Invite/<token>` is
+>    covered), including `request.url`, the transaction name,
+>    span descriptions, `contexts.trace.description`, and a Referer header.
 > 4. **Credential routes** (every `/auth/` path, the floor-PIN routes, the password reset and change,
 >    and the visitor-tablet and crew-station PIN sign-ins and PIN writes): the event loses **every**
 >    frame variable and the request data entirely.

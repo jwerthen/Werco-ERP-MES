@@ -53,6 +53,7 @@ from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
 
 from app.core.media_types import is_text_plain_media_type
+from app.core.observability import redact_invite_secret
 from app.core.time_utils import to_utc_iso
 
 logger = logging.getLogger(__name__)
@@ -218,6 +219,11 @@ async def process_error_logs(errors: List[ErrorLogEntry], client_ip: str):
 
     for error in errors:
         try:
+            # The SPA invite page puts the live hire secret in ``/invite/:token``.
+            # The beacon posts ``window.location.href``, and this path is
+            # unauthenticated, so redact before any log line or Sentry extra.
+            error = _redact_invite_fields(error)
+
             # Log to application logger
             log_level = logging.ERROR if error.boundaryLevel == "global" else logging.WARNING
 
@@ -259,6 +265,20 @@ async def process_error_logs(errors: List[ErrorLogEntry], client_ip: str):
             logger.exception(f"Failed to process error log: {e}")
 
 
+def _redact_invite_fields(error: ErrorLogEntry) -> ErrorLogEntry:
+    """Copy ``error`` with hire-invite secrets cut out of every logged string."""
+    return error.model_copy(
+        update={
+            "message": redact_invite_secret(error.message),
+            "stack": redact_invite_secret(error.stack) if error.stack else error.stack,
+            "componentStack": (
+                redact_invite_secret(error.componentStack) if error.componentStack else error.componentStack
+            ),
+            "url": redact_invite_secret(error.url),
+        }
+    )
+
+
 async def send_error_alert(error: ErrorLogEntry):
     """
     Send alert for critical errors.
@@ -276,6 +296,8 @@ async def send_error_alert(error: ErrorLogEntry):
     component tree the error occurred, aiding in debugging.
     """
     from app.core.config import settings
+
+    error = _redact_invite_fields(error)
 
     # Log critical error prominently to server logs
     logger.critical(

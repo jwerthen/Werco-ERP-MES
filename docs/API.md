@@ -17634,14 +17634,38 @@ There is no delete endpoint.
 
 ### Users (Admin)
 
+> **Add Person, invites, and temporary passwords (W2.2).** The Users page's **Add Person** door
+> (`POST /users/`) can mint a hire invite (`invite: true`): a real email is required, the account
+> gets a generated password nobody is told, `must_change_password` is true, and the response
+> carries `invite_url` (absolute when `FRONTEND_BASE_URL` is set, otherwise `/invite/<token>`).
+> Only the SHA-256 of the token is stored (`user_invites`, migration `152`). The hire opens
+> `GET /auth/invites/{token}` and sets their own password at `POST /auth/invites/{token}/accept`.
+> Accept consumes the invite with a conditional update so two concurrent accepts cannot both
+> set the password. A password change, admin reset, or successful accept expires every still-open
+> invite for that person, so a leftover link cannot overwrite the password later. Request logs
+> and Sentry events redact the invite secret in the path (`/auth/invites/[REDACTED]`),
+> matched case-insensitively, including `request.url`, span descriptions, and
+> `contexts.trace.description`. The same rule covers a 404/405 extra suffix and a
+> doubled `/accept`, so a still-valid invite cannot land in request, CSRF, 413, or
+> 500 logs. The SPA accept path `/invite/<token>` is redacted
+> the same way, including mixed-case `/Invite/<token>`. Production gunicorn and
+> uvicorn access logs apply that same redaction to the request line and Referer.
+> A 500 on `POST /users/` or `POST /users/{id}/invite` drops the `invite_token`
+> and `invite_url` frame locals before the event leaves the process.
+> A password supplied on create, CSV import, `POST /auth/register`, or admin reset sets
+> `must_change_password`. A password session with that flag may only call `GET /users/me`,
+> `POST /users/change-password`, logout and refresh until the person chooses a new password.
+> Employee ID / PIN sessions skip that gate. Employee ID only (kiosk) operators (blank password) stay
+> `must_change_password` false.
+>
 > **Production employees without an email (2026-12-02).** `POST /users/` (the Users page's Add
-> User) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
+> Person Employee ID only (kiosk) preset) needs only `first_name`, `last_name` and `employee_id`. A blank or absent `email` stores
 > the placeholder `emp-<employee id>@users.werco.com` (`users.email` is NOT NULL; deduplicated
 > install-wide with a `-2`, `-3`… suffix, **409** if no free spelling remains) — the same shape the
 > CSV importer and public registration mint, which every notification sender recognises and never
 > delivers to. A blank or absent `password` is allowed for `role: operator` only: the account gets
-> a random password nobody is told and signs in with the employee ID at the kiosk or the Login
-> page's Badge tab (behind a floor PIN when the company requires one); its `CREATE` audit row
+> a random password nobody is told and signs in with Employee ID on shop-floor kiosks
+> (behind a floor PIN when the company requires one); its `CREATE` audit row
 > carries `extra_data.password_generated: true`. Any other role without a password is **400**
 > `A password is required for every role except Operator`. A supplied password still meets the
 > strength policy, and with one the employee can also sign in at `POST /auth/login` with the
@@ -17650,8 +17674,8 @@ There is no delete endpoint.
 > route's "@ means email" split sound. `POST /auth/register` accepts a blank email the same way
 > but still requires a password. An admin can add a real email later through `PUT /users/{id}`;
 > the Users page shows a placeholder as "No email" and never sends it back on edit (a real email
-> can be changed there but not blanked). The Admin Settings → Employees tab now creates its
-> operators the same way; before 2026-12-02 it invented `employee-<4 digits>@werco.com`, and that
+> can be changed there but not blanked). Admin Settings → Employees → Add Employee opens the
+> same Add Person Employee ID only (kiosk) preset. Before 2026-12-02 that tab invented `employee-<4 digits>@werco.com`, and that
 > exact whole-address shape is now also treated as a placeholder (`is_synthetic_email`), so those
 > existing accounts stop being mailed and stop being shown as real addresses. Every other
 > `@werco.com` address is unaffected.
@@ -17667,13 +17691,16 @@ There is no delete endpoint.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/users/` | List all users | Admin / Manager |
-| POST | `/users/` | Create user. `email` optional; `password` optional for the Operator role only (see "Production employees without an email" below) | Admin |
+| POST | `/users/` | Create user. `email` optional; `password` optional for the Operator role only (see "Production employees without an email" below). `invite: true` requires a real email, mints a one-time invite link, and returns `invite_url`. A supplied password sets `must_change_password` | Admin |
+| POST | `/users/{id}/invite` | Reissue a hire invite. Previous unused invites expire. Returns `invite_url` once | Admin |
+| GET | `/auth/invites/{token}` | Public preview of an open invite (`first_name`, `last_name`, `email`, `expires_at` as UTC ISO-8601 with a trailing `Z`). Invalid, expired and used tokens share **404** | Public |
+| POST | `/auth/invites/{token}/accept` | Public: the hire sets their own password. Body `{"password"}`. Consumes the invite atomically and clears `must_change_password`. A second accept of the same link is **404** | Public |
 | POST | `/auth/register` | Alternate tenant-user creation path with the same role policy. `email` optional; `password` always required | Admin |
 | POST | `/users/import-csv` | Import CSV/XLSX users; existing dry-run and per-row error contracts apply. A `department` not on the pick list is that row's error | Admin |
 | GET | `/users/departments` | The fixed Department pick list and every user whose stored Department is not on it: `{"departments": ["Purchasing", "Inventory", "Sales", "Quality", "Maintenance", "Shipping", "Production", "Other"], "unlisted": [{"id", "name", "employee_id", "is_active", "department"}]}`. Writes nothing | Admin |
 | PUT | `/users/{id}` | Update user. `is_active: false` also revokes every live API token the user holds (reason `user deactivated`, audited) — see [API tokens](#api-tokens-bots-and-mcp-clients) — and the user's export and engineering authorizations (one `EXPORT_AUTHORIZATION_REVOKE` / `ENGINEERING_AUTHORIZATION_REVOKE` row each, when held). A role change into Admin, Manager or Quality from any other role clears the user's floor PIN and, if they had one, requires a new one from an Admin (see the floor PIN note below) | Admin |
 | POST | `/users/{id}/approve` | Approve a pending tenant account with a tenant role. Approving into Admin, Manager or Quality clears any floor PIN the account carried and, if it had one, requires a new one from an Admin | Admin |
-| POST | `/users/{id}/reset-password` | Reset another account's password | Admin |
+| POST | `/users/{id}/reset-password` | Reset another account's password, set `must_change_password`, and expire any open hire invite for that person | Admin |
 | POST | `/users/{id}/activate` | Reactivate an account, without restoring revoked API tokens | Admin |
 | DELETE | `/users/{id}` | Deactivate user (sets `is_active=false`; cannot deactivate yourself). Revokes every live API token the user holds in the same transaction (reason `user deactivated`, one `API_TOKEN_REVOKED` audit trail each); the response carries `api_tokens_revoked`. Also revokes the user's export authorization (one `EXPORT_AUTHORIZATION_REVOKE` row, reason `user deactivated`; `export_authorization_revoked` in the response) and engineering authorization (one `ENGINEERING_AUTHORIZATION_REVOKE` row; `engineering_authorization_revoked` in the response). Reactivation (`POST /users/{id}/activate`) restores the account, never a token or an authorization | Admin |
 | POST | `/users/{id}/unlock` | Clear failed-login lockout (not a floor-PIN lock — see `POST /users/{user_id}/floor-pin/unlock`) | Admin |
@@ -17908,7 +17935,8 @@ There is no delete endpoint.
 > `password_changed_at` (also stamped by the admin `POST /users/{id}/reset-password`) and the
 > `PASSWORD_CHANGE` audit row (`extra_data.source = "self_service"`, no password or hash) commit
 > as one transaction: an audit write that fails rolls the change back (**503**
-> `Unable to save audit record`). The change does **not** end other signed-in sessions:
+> `Unable to save audit record`). The same transaction expires any open hire invite for that
+> person. The change does **not** end other signed-in sessions:
 > `POST /auth/refresh` does not read `password_changed_at`, so another session keeps refreshing
 > until it signs out or sits unused for the 7-day idle window.
 
@@ -18016,7 +18044,7 @@ Backing UI: **My Settings** (`/settings`, all roles) and the guided tours themse
 
 A person's **Your First Day** / **Your First Shift** checklist, saved **per user, per active company**. The catalog is role-keyed on the server (Operator, Manager, Admin, Quality, Shipping). Each item is a label plus a deep link to an existing route; the link grants nothing. Supervisor, Viewer, and Platform Admin get `available: false`. **No role gate** on the routes: like `/users/me/*`, they read and write only the caller's own row.
 
-The SPA shows the card from `Layout` on each role's current home: operators on `/shop-floor` and `/shop-floor/operations`, managers and admins on `/` and `/action-inbox`, quality and shipping on `/`. Quality and shipping landings and Add Person are a later slice; until then those roles keep these existing routes.
+The SPA shows the card from `Layout` on each role's current home: operators on `/shop-floor` and `/shop-floor/operations`, managers and admins on `/` and `/action-inbox`, quality on `/quality`, and shipping on `/warehouse` (`/shipping` redirects to the warehouse shipping tab).
 
 A badge-minted kiosk-scoped token cannot call `/first-day-checklist` (path fence). The same payload is served at `/shop-floor/first-shift-checklist`.
 
@@ -19107,7 +19135,9 @@ quote statuses (accepted / rejected / converted / expired) auto-record `quote_re
 [AI_ALWAYS_ON.md](AI_ALWAYS_ON.md).
 
 > **Front door.** After login, Admin / Manager / Supervisor users land on `/action-inbox` by
-> default (operators keep the kiosk station screen; deep links are unaffected). The page shows a
+> default (operators keep the kiosk station screen; Quality lands on `/quality`; Shipping lands
+> on `/shipping`; deep links are unaffected). A password session with `must_change_password`
+> goes to `/change-password` first. The page shows a
 > "Top 3 today" hero — the three highest-scoring pending recommendations.
 
 ### Comments and watchers
@@ -20300,7 +20330,7 @@ standalone laser-nest routes carry their own **10/minute** caps — see Laser Ne
 `navigator.sendBeacon` cannot set headers. Its cap is deliberately generous — a whole shop shares
 one NAT IP and a single tab flushes at most every 5 s — since a tight cap silently drops error
 reports during exactly the mass-failure incident you want them for. The endpoint **writes nothing
-to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. It
+to the database**: it logs to the application logger and, for global-boundary errors, to Sentry. Hire-invite secrets in the posted `url`, `message`, `stack`, and `componentStack` are redacted with the same `redact_invite_secret` rule as request logs and Sentry (`/invite/[REDACTED]` and `/auth/invites/[REDACTED]`, matched case-insensitively so `/Invite/<token>` is covered, including an extra suffix after the token) before any log line is written. The SPA beacon applies that same redaction before it posts. It
 used to resolve the client-supplied `userId` to a user row and write an audit row, which let anyone
 forge tamper-evident audit-chain entries attributed to a named employee in a named company. The
 body is additionally capped at **50 entries** with per-field length limits (**422** over either).

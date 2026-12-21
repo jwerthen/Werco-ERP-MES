@@ -34,6 +34,7 @@ from app.middleware.fabrication_quote_body_limit import FabricationQuoteBodyLimi
 from app.middleware.logging_middleware import (
     CorrelationIdMiddleware,
     RequestLoggingMiddleware,
+    redact_logged_path,
 )
 
 # Import for side effects: attaches the transactional-outbox SQLAlchemy Session listeners
@@ -401,7 +402,7 @@ async def csrf_protection(request: Request, call_next):
                 # Allow if request has valid Authorization header (API clients)
                 auth_header = request.headers.get("authorization")
                 if not auth_header or not auth_header.startswith("Bearer "):
-                    logger.warning(f"CSRF: Missing X-Requested-With header for {request.url.path}")
+                    logger.warning(f"CSRF: Missing X-Requested-With header for {redact_logged_path(request.url.path)}")
                     response = JSONResponse(
                         status_code=403,
                         content={"detail": "Missing required security header"},
@@ -444,7 +445,9 @@ def _json_body_too_large_response(request: Request, size: int) -> JSONResponse:
     browser would otherwise surface an opaque network error instead of the 413.
     """
     limit = _json_body_limit(request)
-    logger.warning(f"Rejected oversized JSON body for {request.url.path}: {size} bytes (limit {limit})")
+    logger.warning(
+        f"Rejected oversized JSON body for {redact_logged_path(request.url.path)}: {size} bytes (limit {limit})"
+    )
     response = JSONResponse(
         status_code=status.HTTP_413_CONTENT_TOO_LARGE,
         content={"detail": f"Request body too large: {size} bytes exceeds the {limit}-byte limit for JSON requests."},
@@ -655,7 +658,13 @@ if settings.RATE_LIMIT_ENABLED:
             path = request.url.path
             if settings.WERCO_MCP_HTTP_ENABLED and path == settings.WERCO_MCP_HTTP_PATH:
                 return settings.WERCO_MCP_HTTP_RATE_LIMIT
-            return PATH_RATE_LIMITS.get(path)
+            limited = PATH_RATE_LIMITS.get(path)
+            if limited is not None:
+                return limited
+            # Token is in the path, so these cannot be exact-match keys.
+            if path.startswith("/api/v1/auth/invites/"):
+                return "10/minute"
+            return None
 
         # Every limit below is keyed on the FORWARDED client IP, so it is only as
         # trustworthy as the edge-proxy configuration in front of this app. The
@@ -715,7 +724,7 @@ if settings.RATE_LIMIT_ENABLED:
             limit_str = get_rate_limit_for_path(request)
             if limit_str:
                 identifier = get_remote_address(request)
-                path = request.url.path
+                path = redact_logged_path(request.url.path)
                 try:
                     item = parse_rate_limit(limit_str)
                     allowed = limiter.limiter.hit(item, "path-limit", path, identifier)
@@ -843,7 +852,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     # correlation middleware's request-scope tag), so both point at the same reference.
     capture_exception_to_sentry(exc, context={"correlation_id": correlation_id})
     logger.error(
-        f"Unhandled exception [correlation_id={correlation_id}] on {request.method} {request.url.path}: {exc}",
+        f"Unhandled exception [correlation_id={correlation_id}] on {request.method} {redact_logged_path(request.url.path)}: {exc}",
         exc_info=True,
         data={"correlation_id": correlation_id},
     )
@@ -870,7 +879,9 @@ async def global_exception_handler(request: Request, exc: Exception):
 # so the get_db yield-dependency teardown still rolls the session back normally.
 @app.exception_handler(StaleDataError)
 async def stale_data_exception_handler(request: Request, exc: StaleDataError):
-    logger.warning(f"Optimistic-lock conflict (StaleDataError) on {request.method} {request.url.path}: {exc}")
+    logger.warning(
+        f"Optimistic-lock conflict (StaleDataError) on {request.method} {redact_logged_path(request.url.path)}: {exc}"
+    )
     response = JSONResponse(
         status_code=409,
         content={"detail": STALE_WRITE_CONFLICT_DETAIL},
@@ -901,7 +912,7 @@ async def lost_lock_race_exception_handler(request: Request, exc: DBAPIError):
     pgcode = getattr(exc.orig, "pgcode", None)
     _report_lost_lock_race(request, exc, pgcode)
     logger.warning(
-        f"Lost lock race (SQLSTATE {pgcode}) on {request.method} {request.url.path}; "
+        f"Lost lock race (SQLSTATE {pgcode}) on {request.method} {redact_logged_path(request.url.path)}; "
         "the transaction that lost was rolled back"
     )
     response = JSONResponse(status_code=409, content={"detail": STALE_WRITE_CONFLICT_DETAIL})
@@ -925,7 +936,7 @@ def _report_lost_lock_race(request: Request, exc: DBAPIError, pgcode: Any) -> No
                 "pgcode": str(pgcode),
                 "method": request.method,
                 "route": route,
-                "path": request.url.path,
+                "path": redact_logged_path(request.url.path),
                 "correlation_id": getattr(request.state, "correlation_id", None),
             },
             fingerprint=["lost-lock-race", request.method, route, str(pgcode)],
@@ -953,7 +964,7 @@ async def required_audit_unavailable_handler(request: Request, exc: AuditWriteEr
     capture_exception_to_sentry(exc, context={"correlation_id": correlation_id})
     logger.error(
         f"Required audit record could not be saved [correlation_id={correlation_id}] on {request.method} "
-        f"{request.url.path}; its transaction was rolled back and the request answered "
+        f"{redact_logged_path(request.url.path)}; its transaction was rolled back and the request answered "
         f"{REQUIRED_AUDIT_UNAVAILABLE_STATUS}: {exc}",
         exc_info=True,
     )

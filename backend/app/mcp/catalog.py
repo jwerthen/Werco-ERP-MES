@@ -455,6 +455,8 @@ PUBLIC_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
         ("POST", "/api/v1/visitor-logs/station-login"),
         ("POST", "/api/v1/errors/log"),
         ("GET", "/api/v1/errors/health"),
+        ("GET", "/api/v1/auth/invites/{token}"),
+        ("POST", "/api/v1/auth/invites/{token}/accept"),
     }
 )
 

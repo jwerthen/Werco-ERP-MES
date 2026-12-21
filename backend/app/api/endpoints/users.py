@@ -92,6 +92,13 @@ from app.services.user_identity import (
     IdentifierDerivationExhausted,
     synthetic_email_for_employee_id,
 )
+from app.services.user_invite_service import (
+    INVITE_PASSWORD_CONFLICT_DETAIL,
+    expire_open_invites,
+    invite_url_for_token,
+    issue_invite,
+    require_invite_email,
+)
 from app.services.user_provisioning import (
     MANAGER_FLOOR_PIN_TARGET_ROLES,
     TENANT_ROLES,
@@ -133,6 +140,7 @@ class UserCreate(BaseModel):
     role: UserRole = UserRole.OPERATOR
     department: Optional[str] = None
     phone: Optional[str] = None
+    invite: bool = False
 
     @field_validator("email", "password", mode="before")
     @classmethod
@@ -268,6 +276,14 @@ class UserResponse(UTCModel):
     engineering_authorized: bool = False
     engineering_authorized_at: Optional[datetime] = None
     engineering_authorized_by: Optional[int] = None
+    must_change_password: bool = False
+
+
+class UserCreateResponse(UserResponse):
+    """Create / invite-reissue payload. ``invite_url`` is present only when an invite was minted."""
+
+    invite_url: Optional[str] = None
+    invite_expires_at: Optional[datetime] = None
 
 
 class UserCsvImportError(BaseModel):
@@ -874,7 +890,7 @@ def get_user(
     return user
 
 
-@router.post("/", response_model=UserResponse)
+@router.post("/", response_model=UserCreateResponse)
 def create_user(
     user_in: UserCreate,
     db: Session = Depends(get_db),
@@ -894,8 +910,22 @@ def create_user(
     (Operators only) and they sign in with their badge -- at the kiosk, or the Login page's
     Badge tab, behind a floor PIN when the company requires one.
     """
-    password = resolve_admin_create_password(user_in.role, user_in.password)
-    password_generated = user_in.password is None
+    invite_token = None
+    invite_expires_at = None
+    if user_in.invite:
+        if user_in.password:
+            raise HTTPException(status_code=400, detail=INVITE_PASSWORD_CONFLICT_DETAIL)
+        require_invite_email(user_in.email)
+        password = generate_system_password()
+        password_generated = True
+        must_change = True
+    else:
+        password = resolve_admin_create_password(user_in.role, user_in.password)
+        password_generated = user_in.password is None
+        # An Admin-supplied password is a temporary credential: the person must
+        # choose their own at first password sign-in. A badge-only generated
+        # password nobody was told stays usable as-is (they sign in by badge).
+        must_change = user_in.password is not None
     with atomic_security_write(db):
         user = create_tenant_user(
             db,
@@ -909,11 +939,62 @@ def create_user(
             department=_department_or_422(user_in.department),
             phone=_normalized_phone_or_400(user_in.phone),
             created_by=current_user.id,
+            must_change_password=must_change,
         )
         audit_user_created(audit, user, source="admin", password_generated=password_generated)
+        if user_in.invite:
+            invite_row, invite_token = issue_invite(db, user=user, created_by=current_user.id)
+            invite_expires_at = invite_row.expires_at
+            audit.log_required(
+                action="CREATE",
+                resource_type="user",
+                resource_id=user.id,
+                resource_identifier=user.employee_id,
+                description=f"Issued invite for user {user.employee_id}",
+                extra_data={"source": "user_invite"},
+            )
     db.refresh(user)
 
-    return user
+    payload = UserCreateResponse.model_validate(user)
+    if invite_token:
+        payload.invite_url = invite_url_for_token(invite_token)
+        payload.invite_expires_at = invite_expires_at
+    return payload
+
+
+@router.post("/{user_id}/invite", response_model=UserCreateResponse)
+def reissue_user_invite(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Mint a fresh invite link for an existing account (Admin only).
+
+    Previous unused invites for this person expire immediately. The raw token is
+    returned once in ``invite_url`` and is never stored.
+    """
+    user = db.query(User).filter(User.id == user_id, User.company_id == company_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    require_manageable_user(current_user, user)
+    require_invite_email(user.email)
+    with atomic_security_write(db):
+        invite_row, invite_token = issue_invite(db, user=user, created_by=current_user.id)
+        audit.log_required(
+            action="CREATE",
+            resource_type="user",
+            resource_id=user.id,
+            resource_identifier=user.employee_id,
+            description=f"Reissued invite for user {user.employee_id}",
+            extra_data={"source": "user_invite_reissue"},
+        )
+    db.refresh(user)
+    payload = UserCreateResponse.model_validate(user)
+    payload.invite_url = invite_url_for_token(invite_token)
+    payload.invite_expires_at = invite_row.expires_at
+    return payload
 
 
 @router.post("/import-csv", response_model=UserCsvImportResponse)
@@ -1034,9 +1115,11 @@ async def import_users_csv(
                 )
                 continue
 
+            password_generated = False
             if not password:
                 if role == UserRole.OPERATOR:
                     password = generate_system_password()
+                    password_generated = True
                 else:
                     errors.append(
                         UserCsvImportError(
@@ -1131,8 +1214,9 @@ async def import_users_csv(
                         role=role,
                         department=department,
                         created_by=current_user.id,
+                        must_change_password=not password_generated,
                     )
-                    audit_user_created(audit, user, source="import")
+                    audit_user_created(audit, user, source="import", password_generated=password_generated)
                 db.refresh(user)
             except Exception:
                 db.rollback()
@@ -1321,8 +1405,11 @@ def reset_user_password(
     require_manageable_user(current_user, user)
 
     with atomic_security_write(db):
+        now = datetime.utcnow()
         user.hashed_password = get_password_hash(password_data.new_password)
-        user.password_changed_at = datetime.utcnow()
+        user.password_changed_at = now
+        user.must_change_password = True
+        expire_open_invites(db, company_id=user.company_id, user_id=user.id, now=now)
         # No old/new values: the password hash must never enter the audit log.
         audit.log_required(
             action=AuditService.ACTIONS["PASSWORD_CHANGE"],
@@ -1366,8 +1453,16 @@ def change_own_password(
         raise HTTPException(status_code=400, detail="Current password is incorrect")
 
     with atomic_security_write(db):
+        now = datetime.utcnow()
         current_user.hashed_password = get_password_hash(password_data.new_password)
-        current_user.password_changed_at = datetime.utcnow()
+        current_user.password_changed_at = now
+        current_user.must_change_password = False
+        expire_open_invites(
+            db,
+            company_id=current_user.company_id,
+            user_id=current_user.id,
+            now=now,
+        )
         # No old/new values: the password hash must never enter the audit log.
         audit.log_required(
             action=AuditService.ACTIONS["PASSWORD_CHANGE"],

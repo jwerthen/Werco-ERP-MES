@@ -81,6 +81,7 @@ import axios, { AxiosInstance, AxiosError, AxiosRequestConfig } from 'axios';
 import { normalizeAxiosErrorDetail, parseBlobErrorBody } from '../utils/apiError';
 import { floorPinReauthMessage, isFloorPinReauthRequired } from './badgeSignOn';
 import { PIN_REAUTH_REASON, setSignInNotice } from '../utils/signInNotice';
+import { isBadgeSignIn, MUST_CHANGE_PASSWORD_DETAIL } from '../utils/passwordChangeGate';
 import { downloadFilename } from '../utils/contentDisposition';
 import { parseProductionCalendar } from '../utils/productionCalendar';
 import {
@@ -782,6 +783,32 @@ class ApiService {
         if (error.response?.status === 401 && !isAuthEndpoint) {
           this.logout();
           this.redirectToLoginUnlessKiosk();
+        }
+
+        // An admin reset sets must_change_password on the live row. The open
+        // password session still holds the old flag until the next 403. Badge
+        // sessions skip the gate, so they are not sent to /change-password.
+        if (
+          error.response?.status === 403 &&
+          error.response.data &&
+          typeof error.response.data === 'object' &&
+          (error.response.data as { detail?: unknown }).detail === MUST_CHANGE_PASSWORD_DETAIL &&
+          !isBadgeSignIn() &&
+          !window.location.pathname.startsWith('/kiosk') &&
+          window.location.pathname !== '/change-password'
+        ) {
+          try {
+            const stored = sessionStorage.getItem('user');
+            if (stored) {
+              const parsed = JSON.parse(stored);
+              if (parsed && typeof parsed === 'object') {
+                sessionStorage.setItem('user', JSON.stringify({ ...parsed, must_change_password: true }));
+              }
+            }
+          } catch {
+            // The navigation below reloads /users/me, which is allowed through the gate.
+          }
+          window.location.href = '/change-password';
         }
         return Promise.reject(error);
       }
@@ -5784,6 +5811,21 @@ class ApiService {
 
   async createUser(data: any) {
     const response = await this.api.post('/users/', data);
+    return response.data;
+  }
+
+  async reissueUserInvite(userId: number) {
+    const response = await this.api.post(`/users/${userId}/invite`);
+    return response.data;
+  }
+
+  async previewUserInvite(token: string) {
+    const response = await this.api.get(`/auth/invites/${encodeURIComponent(token)}`);
+    return response.data;
+  }
+
+  async acceptUserInvite(token: string, password: string) {
+    const response = await this.api.post(`/auth/invites/${encodeURIComponent(token)}/accept`, { password });
     return response.data;
   }
 

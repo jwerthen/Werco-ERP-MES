@@ -6,7 +6,7 @@
  * read-only list (users:view) but LOST users:create/users:edit, and a supervisor
  * has no users:* at all. Users.tsx gates Add User / Import CSV / Print Badges and
  * the per-row Edit / Reset Password / Activate-Deactivate controls (plus the
- * DataTable selection) behind canManageUsers.
+ * DataTable selection) behind canManageUsers. Add Person is the create door.
  *
  * This locks: an admin sees the write affordances; a manager sees the read-only
  * user list but NONE of the write affordances (so the UI never offers a
@@ -24,6 +24,7 @@ jest.mock('../services/api', () => ({
   default: {
     getUsers: jest.fn(),
     getPendingUserApprovals: jest.fn(),
+    getUserDepartments: jest.fn(),
   },
 }));
 
@@ -63,9 +64,10 @@ describe('Users page write-control RBAC', () => {
     jest.clearAllMocks();
     mockedApi.getUsers.mockResolvedValue([USER_1]);
     mockedApi.getPendingUserApprovals.mockResolvedValue([]);
+    mockedApi.getUserDepartments.mockResolvedValue({ departments: ['Production'], unlisted: [] });
   });
 
-  it('admin sees the write affordances (Add User / Import CSV / Edit / Reset Password)', async () => {
+  it('admin sees the write affordances (Add Person / Import CSV / Edit / Reset Password)', async () => {
     mockAuthUser = { id: 99, role: 'admin', is_superuser: false };
 
     renderUsers();
@@ -73,7 +75,7 @@ describe('Users page write-control RBAC', () => {
     // per-row controls appear twice in jsdom; assert on the count, not a single node.
     await waitFor(() => expect(screen.getAllByText('Rosa Vega').length).toBeGreaterThan(0));
 
-    expect(screen.getByRole('button', { name: 'Add User' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add Person' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Import CSV/ })).toBeInTheDocument();
     expect(screen.getAllByLabelText('Edit user').length).toBeGreaterThan(0);
     expect(screen.getAllByLabelText('Reset Password').length).toBeGreaterThan(0);
@@ -87,7 +89,7 @@ describe('Users page write-control RBAC', () => {
     // Manager keeps users:view, so the list still renders.
     await waitFor(() => expect(screen.getAllByText('Rosa Vega').length).toBeGreaterThan(0));
 
-    expect(screen.queryByRole('button', { name: 'Add User' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add Person' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Import CSV/ })).not.toBeInTheDocument();
     expect(screen.queryAllByLabelText('Edit user')).toHaveLength(0);
     expect(screen.queryAllByLabelText('Reset Password')).toHaveLength(0);

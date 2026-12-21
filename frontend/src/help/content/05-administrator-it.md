@@ -2,7 +2,7 @@
 
 **Who this is for:** People who set up and run the Werco ERP-MES behind the scenes — administrators and IT staff. You create user accounts, configure the system, and keep the records clean and auditable.
 
-**What you'll be able to do:** Add and manage users, assign roles, set up work centers and cost settings, load starter data in bulk, provision shop-floor badge logins, and read the audit log when an auditor or a customer asks "who changed this, and when?"
+**What you'll be able to do:** Add and manage users, assign roles, set up work centers and cost settings, load starter data in bulk, provision shop-floor Employee ID kiosk accounts, and read the audit log when an auditor or a customer asks "who changed this, and when?"
 
 > Heads up: Most of what you do here changes other people's access or the numbers behind quotes and costs. Take your time. Most changes across the system — including your user-management actions on the Users screen (create, edit, activate/deactivate, role change, password reset) — are recorded in the tamper-evident audit log, so you can always show an auditor who changed an account and when. See [Security & compliance](#security--compliance-what-to-tell-auditors).
 
@@ -12,17 +12,19 @@
 
 Go to **Users** (under **Administration**) to see everyone in your company.
 
-![User Management screen showing the user table, role badges, and Add User button](images/users-admin.png)
+![User Management screen showing the user table, role badges, and Add Person button](images/users-admin.png)
 *The User Management screen lists every account, its role, and its status.*
 
-### Create a user
-1. Click **Add User** (top right).
-2. Fill in **First Name**, **Last Name** and **Employee ID**. **Email is optional** — leave it blank for production employees who don't have one. The system stores a placeholder address (`emp-<employee id>@users.werco.com`) that nothing is ever sent to, and the Users list shows "No email". You can add a real email later with the pencil icon.
-3. Enter a **Password**, or — for the **Operator** role only — leave it blank. A blank-password operator signs in with their employee ID at the kiosk or the **Badge** tab on the login page (plus a floor PIN if your company requires one). Every other role needs a password. A password must meet the rules shown under the field: at least 12 characters, and no common word or pattern like "password", "admin", "welcome", or "werco". There is **no** upper/lower/number/symbol requirement — a passphrase of a few plain words is the easiest way to meet the rule.
-4. Pick a **Role** (see [Roles & permissions](#roles--permissions) below) and optionally a **Department**.
-5. Click **Create**.
+### Add a person
+1. Click **Add Person** (top right). The same door opens from Admin Settings → Employees → **Add Employee**, and from Setup Wizard's employees step.
+2. Choose how they start:
+   - **Invite by email** — enter a real email. Werco creates the account and shows a one-time invite link. Copy the link and send it to the new person; they set their own password. The link expires in 7 days. Mail is optional: if SMTP is not configured, the link is still shown.
+   - **Employee ID only (kiosk)** — name and Employee ID only. They sign in with Employee ID on shop-floor kiosks (plus a floor PIN if your company requires one). The system stores a placeholder address (`emp-<employee id>@users.werco.com`) that nothing is ever sent to.
+   - **Temporary password** — you type a password that meets the rules under the field (at least 12 characters, no common word or pattern). They must choose a new password the first time they sign in.
+3. Fill in **First Name**, **Last Name** and **Employee ID**. Pick a **Role** and optionally a **Department**.
+4. Click **Create invite** or **Create**.
 
-> Tip: For shop-floor operators who sign in with a badge instead of a password, use the **Employees** tab in Admin Settings instead — it sets up the 4-digit login for you. See [Admin Settings](#admin-settings).
+> Tip: Spreadsheet import on Users or Import Center is still the bulk path. Adding one person always goes through **Add Person**.
 
 ### Edit a user
 1. Find the person in the table.
@@ -34,7 +36,7 @@ Go to **Users** (under **Administration**) to see everyone in your company.
 ### Reset a password
 1. Click the **key** icon next to the user.
 2. Enter a **New Password** that meets the same rules.
-3. Click **Reset Password**. Tell the user their new password through a private channel — never email it in plain text.
+3. Click **Reset Password**. Tell the user their new password through a private channel — never email it in plain text. They must choose a new password the next time they sign in with a password.
 
 ### Activate or deactivate an account
 1. Click the **person** icon next to the user (a minus icon deactivates, a plus icon reactivates).
@@ -135,7 +137,7 @@ Most tabs work the same way: a **Show inactive** checkbox, an **Add New** button
 - **Outside Services** — vendor processes (plating, heat treat, etc.) with cost, cost unit, minimum charge, and lead days.
 - **Overhead/Markup** — global quote settings: **Default Markup %**, **Minimum Order Charge**, **Rush Multiplier**, **Standard Lead Days**, **Quantity Breaks**, and **Tolerance Surcharges**. Click the pencil to edit a value.
 - **Production Calendar** — when your shop's working day starts (for example 05:00) and which shifts run at which work centers. OEE, the wallboard's TODAY numbers, the daily-output and employee-time reports, downtime filters and job-cost labor dates all count by this "production day", so a 1:30 AM weld entry counts on the previous day's 2nd shift. Click **Save calendar** to store it (if someone else saved first, you're asked to reload). Then use **Preview sync** and **Commit** to copy each work center's weekly shift hours into its scheduling calendar — this changes scheduling capacity, so review the preview first. Until a calendar is saved, a day runs midnight to midnight with no shifts.
-- **Employees** — provision **4-digit operator badge logins** for the shop floor. Click **Add Employee**, enter first/last name and a **4-digit Employee ID** (short numbers are padded with zeros, e.g. 7 becomes 0007), and Save. This creates an operator account the worker signs into at the kiosk using just that ID — no password to remember. You can edit a name/department or deactivate a badge here too.
+- **Employees** — shop-floor operator list. Click **Add Employee** to open **Users → Add Person** with the Employee ID only (kiosk) preset. You can still edit a name/department or deactivate an operator here.
 - **Roles & Permissions** — pick a role, check or uncheck the permissions it has by category, and click **Save Changes**. **Reset to Default** restores that role's standard permissions. Use this carefully; it changes what everyone in that role can do.
 - **Audit Log** — the settings-change history (who changed which setting, old value, new value, when).
 
@@ -164,7 +166,7 @@ For each type:
 3. Choose your file and click **Validate file (dry run)**. Nothing is written yet — you get a preview of how many rows **would** be created, plus a per-row error table.
 4. Fix any errors and validate again until clean, then click **Commit import**. Rows with errors are skipped and reported; good rows are created.
 
-> Tip: On **this spreadsheet-import path**, operators can be imported without an email or password (they'll use badge login). The system fills in the same `emp-<badge>@users.werco.com` placeholder address described under [Approve pending self-registrations](#approve-pending-self-registrations), and auto-generates a strong password for them. Non-operators need a password in the row, or set a **Default Password** for the whole import. Any password you supply must meet the same strength rules as the Add User form (12+ characters, no common word or pattern) — rows with a weak password are rejected in the dry-run/commit error table, so fix them before committing.
+> Tip: On **this spreadsheet-import path**, operators can be imported without an email or password (they'll use badge login). The system fills in the same `emp-<badge>@users.werco.com` placeholder address described under [Approve pending self-registrations](#approve-pending-self-registrations), and auto-generates a strong password for them. Non-operators need a password in the row, or set a **Default Password** for the whole import. Any password you supply must meet the same strength rules as the Add Person form (12+ characters, no common word or pattern) — rows with a weak password are rejected in the dry-run/commit error table, so fix them before committing. A supplied password is temporary: that person must choose a new one at first password sign-in.
 
 > Moving the whole shop off Excel for go-live? Follow the step-by-step load order, rehearsal plan, and cutover checklist in the [Excel migration runbook](../EXCEL_MIGRATION_RUNBOOK.md).
 
@@ -243,7 +245,7 @@ If you're a Platform Admin overseeing more than one company, a **company selecto
 | Password won't save | It must meet both listed rules: at least 12 characters, and no common word or pattern like "password", "admin", "welcome", or "werco". Note the blocklist matches **anywhere inside** the password, so "Password1234!" is refused even though it is long and mixed-case. |
 | Can't change an Employee ID or work center Code | These are fixed after creation. Deactivate the record and create a new one if it's truly wrong. |
 | Can't remove a Work Center Type | The type is **in use** by an existing work center. Reassign or remove those work centers first. |
-| Operator can't badge in at the kiosk | Set them up on the **Employees** tab in Admin Settings with a 4-digit ID, and make sure the account is Active. |
+| Operator can't sign in at the kiosk | Set them up on the **Employees** tab in Admin Settings with a 4-digit Employee ID, and make sure the account is Active. |
 | Import shows skipped rows | Open the result list, read the per-row reason, fix those rows in your CSV, and re-import. |
 | You don't see Admin Settings | **Admin Settings is Administrator-only.** Confirm your role is Administrator (or Platform Admin). |
 | You don't see Users or the Audit Log | **Users and the Audit Log are open to Administrators and Managers.** Supervisors and other roles can't open them. Confirm your role matches. |

@@ -27,8 +27,8 @@ COMPANY_CHANGED_DETAIL = 'The active company changed. Refresh and try again.'
 NOT_EDITABLE_DETAIL = 'This session cannot save checklist progress.'
 UNKNOWN_ITEM_DETAIL = 'Unknown checklist item.'
 
-# Existing routes only. W2.2 will add quality/shipping landings and Add Person;
-# those follow-ups can retarget hrefs without changing stored item ids.
+# Existing routes only. Quality and Shipping land on `/quality` and `/shipping`
+# (the latter redirects to the warehouse shipping tab). Stored item ids stay put.
 CHECKLISTS: dict[str, dict[str, Any]] = {
     UserRole.OPERATOR.value: {
         'title': 'Your First Shift',
