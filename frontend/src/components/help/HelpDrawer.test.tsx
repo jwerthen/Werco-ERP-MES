@@ -102,11 +102,11 @@ describe('Help drawer', () => {
   it('does not close on Escape after another handler already prevented it', () => {
     renderDrawer();
 
-    fireEvent.click(screen.getByTestId('help-button'));
     const swallow = (event: KeyboardEvent) => {
       if (event.key === 'Escape') event.preventDefault();
     };
     window.addEventListener('keydown', swallow, true);
+    fireEvent.click(screen.getByTestId('help-button'));
     fireEvent.keyDown(window, { key: 'Escape' });
     window.removeEventListener('keydown', swallow, true);
 
@@ -121,6 +121,7 @@ describe('Help drawer', () => {
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', 'Search');
+    overlay.style.zIndex = '80';
     document.body.appendChild(overlay);
 
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -128,6 +129,21 @@ describe('Help drawer', () => {
 
     overlay.remove();
     fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
+  });
+
+  it('closes on Escape when a dialog is open behind the drawer', () => {
+    renderDrawer();
+
+    fireEvent.click(screen.getByTestId('help-button'));
+    const behind = document.createElement('div');
+    behind.setAttribute('role', 'dialog');
+    behind.setAttribute('aria-label', 'Notifications');
+    behind.style.zIndex = '30';
+    document.body.insertBefore(behind, document.body.firstChild);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    behind.remove();
     expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
   });
 

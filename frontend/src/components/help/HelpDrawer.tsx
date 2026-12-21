@@ -29,11 +29,32 @@ function dialogIsShown(el: HTMLElement): boolean {
   return style.display !== 'none' && style.visibility !== 'hidden';
 }
 
+function explicitStackingZIndex(el: HTMLElement): number | null {
+  let node: HTMLElement | null = el;
+  while (node && node !== document.documentElement) {
+    const raw = window.getComputedStyle(node).zIndex;
+    if (raw !== 'auto' && raw !== '') {
+      const value = Number(raw);
+      if (!Number.isNaN(value)) return value;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function overlayIsAboveHelp(helpRoot: HTMLElement, overlay: HTMLElement): boolean {
+  const helpZ = explicitStackingZIndex(helpRoot);
+  const overlayZ = explicitStackingZIndex(overlay);
+  if (helpZ !== null && overlayZ !== null && helpZ !== overlayZ) return overlayZ > helpZ;
+  // Equal or unknown z-index: later in the document paints on top.
+  return Boolean(helpRoot.compareDocumentPosition(overlay) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
 /** Search, shortcuts, and page dialogs sit above Help; Escape should close those first. */
 function overlayOpenAboveHelp(helpRoot: HTMLElement | null): boolean {
   if (!helpRoot) return false;
   return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [aria-modal="true"]')).some(
-    el => !helpRoot.contains(el) && dialogIsShown(el)
+    el => !helpRoot.contains(el) && dialogIsShown(el) && overlayIsAboveHelp(helpRoot, el)
   );
 }
 
@@ -55,13 +76,15 @@ export default function HelpDrawer() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       // Ctrl+K / Ctrl+/ can open search or shortcuts above Help. One Escape
-      // must close that overlay only, not Help underneath it.
+      // must close that overlay only, not Help underneath it. A dialog left
+      // open behind the drawer (notifications, Hank) must not steal Escape.
       if (overlayOpenAboveHelp(drawerRef.current)) return;
       event.preventDefault();
+      event.stopPropagation();
       closeHelp();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [isOpen, closeHelp]);
 
   // HelpProvider sits above the router, so a path change or sign-out would
