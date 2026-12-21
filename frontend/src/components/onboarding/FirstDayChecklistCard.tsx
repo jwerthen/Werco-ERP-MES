@@ -26,29 +26,56 @@ export default function FirstDayChecklistCard() {
   companyIdRef.current = currentCompany?.id;
   const visibleHomeRef = useRef(visibleHome);
   visibleHomeRef.current = visibleHome;
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const seenCompanyId = useRef<number | null>(null);
 
+  const applyProgress = useCallback((next: FirstDayChecklistState) => {
+    const activeCompanyId = companyIdRef.current;
+    if (activeCompanyId != null && next.company_id !== activeCompanyId) return false;
+    const current = stateRef.current;
+    if (current && current.company_id === next.company_id && next.version < current.version) {
+      return false;
+    }
+    stateRef.current = next;
+    setState(next);
+    return true;
+  }, []);
+
   const load = useCallback(
-    async (options?: { preserveError?: boolean }) => {
+    async (options?: { preserveError?: boolean; companyRetry?: boolean }) => {
       const seq = ++loadSeq.current;
       if (!visibleHome) {
+        stateRef.current = null;
         setState(null);
         return;
       }
       try {
         const next = kiosk ? await api.getKioskFirstShiftChecklist() : await api.getFirstDayChecklist();
         if (seq !== loadSeq.current) return;
-        setState(next);
+        const activeCompanyId = companyIdRef.current;
+        if (activeCompanyId != null && next.company_id !== activeCompanyId) {
+          if (!options?.companyRetry) {
+            await load({ ...options, companyRetry: true });
+          } else {
+            setError(current =>
+              options?.preserveError && current ? current : 'Could not load your checklist.'
+            );
+          }
+          return;
+        }
+        applyProgress(next);
         if (!options?.preserveError) setError(null);
       } catch {
         if (seq !== loadSeq.current) return;
         setError(current => (options?.preserveError && current ? current : 'Could not load your checklist.'));
       }
     },
-    [kiosk, visibleHome]
+    [applyProgress, kiosk, visibleHome]
   );
 
   useEffect(() => {
+    stateRef.current = null;
     setState(null);
     setError(null);
     void load();
@@ -63,8 +90,14 @@ export default function FirstDayChecklistCard() {
     const previous = seenCompanyId.current;
     seenCompanyId.current = companyId;
     // The provider starts null and then fills the company already on the token.
-    // Refetch only when the active company changes from one id to another.
-    if (previous == null || previous === companyId) return;
+    // Keep a matching card. Refetch when that first id is a different company,
+    // or when the active company later changes from one id to another.
+    if (previous === companyId) return;
+    if (previous == null) {
+      const loaded = stateRef.current;
+      if (!loaded || loaded.company_id === companyId) return;
+    }
+    stateRef.current = null;
     setState(null);
     setError(null);
     void load();
@@ -84,12 +117,11 @@ export default function FirstDayChecklistCard() {
       const next = kiosk
         ? await api.saveKioskFirstShiftChecklist(payload)
         : await api.saveFirstDayChecklist(payload);
+      if (!visibleHomeRef.current) return;
       const activeCompanyId = companyIdRef.current;
       if (activeCompanyId != null && activeCompanyId !== savedCompanyId) return;
-      if (!visibleHomeRef.current) return;
-      loadSeq.current += 1;
-      setState(next);
-      setError(null);
+      if (next.company_id !== savedCompanyId) return;
+      if (applyProgress(next)) setError(null);
     } catch {
       const activeCompanyId = companyIdRef.current;
       if (activeCompanyId != null && activeCompanyId !== savedCompanyId) return;

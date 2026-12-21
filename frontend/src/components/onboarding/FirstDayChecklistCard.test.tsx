@@ -150,6 +150,84 @@ describe('FirstDayChecklistCard', () => {
     expect(screen.getByTestId('first-day-checklist')).toBeInTheDocument();
   });
 
+  it('retries an in-flight load when the first company id does not match', async () => {
+    mockCompanyId = null;
+    let resolveFirst: (value: typeof managerState) => void = () => undefined;
+    mockedApi.getFirstDayChecklist
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        ...managerState,
+        company_id: 2,
+        items: managerState.items.map(item =>
+          item.id === 'read-getting-started' ? { ...item, completed: true } : item
+        ),
+      });
+    const view = renderCard();
+    mockCompanyId = 2;
+    view.rerender(cardTree());
+    resolveFirst(managerState);
+    expect(await screen.findByLabelText('Read Getting Started')).toBeChecked();
+    expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(2);
+  });
+
+  it('refetches when the first company id is a different company', async () => {
+    mockCompanyId = null;
+    mockedApi.getFirstDayChecklist
+      .mockResolvedValueOnce(managerState)
+      .mockResolvedValueOnce({
+        ...managerState,
+        company_id: 2,
+        items: managerState.items.map(item =>
+          item.id === 'read-getting-started' ? { ...item, completed: true } : item
+        ),
+      });
+    const view = renderCard();
+    expect(await screen.findByLabelText('Read Getting Started')).not.toBeChecked();
+    mockCompanyId = 2;
+    view.rerender(cardTree());
+    expect(await screen.findByLabelText('Read Getting Started')).toBeChecked();
+    expect(mockedApi.getFirstDayChecklist).toHaveBeenCalledTimes(2);
+  });
+
+  it('refetches when a save lands before a different company id arrives', async () => {
+    mockCompanyId = null;
+    let resolveSave: (value: typeof managerState) => void = () => undefined;
+    mockedApi.saveFirstDayChecklist.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSave = resolve;
+        })
+    );
+    mockedApi.getFirstDayChecklist
+      .mockResolvedValueOnce(managerState)
+      .mockResolvedValueOnce({
+        ...managerState,
+        company_id: 2,
+        items: managerState.items.map(item =>
+          item.id === 'open-work-orders' ? { ...item, completed: true } : item
+        ),
+      });
+    const view = renderCard();
+    await userEvent.click(await screen.findByLabelText('Read Getting Started'));
+    resolveSave({
+      ...managerState,
+      version: 1,
+      items: managerState.items.map(item =>
+        item.id === 'read-getting-started' ? { ...item, completed: true } : item
+      ),
+    });
+    await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
+    mockCompanyId = 2;
+    view.rerender(cardTree());
+    expect(await screen.findByLabelText('Open Work Orders')).toBeChecked();
+    expect(screen.getByLabelText('Read Getting Started')).not.toBeChecked();
+  });
+
   it('keeps a successful save when a reload read the old row', async () => {
     let resolveSave: (value: typeof managerState) => void = () => undefined;
     let resolveReload: (value: typeof managerState) => void = () => undefined;
@@ -181,6 +259,36 @@ describe('FirstDayChecklistCard', () => {
       ),
     });
     await waitFor(() => expect(screen.getByLabelText('Read Getting Started')).toBeChecked());
+  });
+
+  it('keeps newer progress when a delayed save returns an older version', async () => {
+    let resolveSave: (value: typeof managerState) => void = () => undefined;
+    mockedApi.saveFirstDayChecklist.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSave = resolve;
+        })
+    );
+    mockedApi.getFirstDayChecklist.mockResolvedValueOnce(managerState).mockResolvedValueOnce({
+      ...managerState,
+      version: 2,
+      dismissed: true,
+      items: managerState.items.map(item => ({ ...item, completed: true })),
+    });
+    renderCard('/action-inbox', true);
+    await userEvent.click(await screen.findByLabelText('Read Getting Started'));
+    await userEvent.click(screen.getByRole('button', { name: 'Leave home' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back home' }));
+    await waitFor(() => expect(screen.queryByTestId('first-day-checklist')).not.toBeInTheDocument());
+    resolveSave({
+      ...managerState,
+      version: 1,
+      items: managerState.items.map(item =>
+        item.id === 'read-getting-started' ? { ...item, completed: true } : item
+      ),
+    });
+    await waitFor(() => expect(mockedApi.saveFirstDayChecklist).toHaveBeenCalled());
+    expect(screen.queryByTestId('first-day-checklist')).not.toBeInTheDocument();
   });
 
   it('refetches when the active company changes', async () => {
