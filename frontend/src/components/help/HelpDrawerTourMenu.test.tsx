@@ -5,8 +5,8 @@
 
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
-import { HelpProvider } from '../../context/HelpContext';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { HelpProvider, useHelp } from '../../context/HelpContext';
 import TourMenu from '../Tour/TourMenu';
 import HelpDrawer from './HelpDrawer';
 
@@ -90,5 +90,47 @@ describe('Help drawer opened from Help & Tours', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close help drawer' }));
     expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('does not move focus to Help & Tours when navigation closes Help opened from another control', () => {
+    function NavigationHarness() {
+      const { openHelp } = useHelp();
+      const navigate = useNavigate();
+      const location = useLocation();
+      return (
+        <>
+          {location.pathname !== '/login' && (
+            <button type="button" onClick={() => openHelp()}>
+              Open from page
+            </button>
+          )}
+          <button type="button" onClick={() => navigate('/login')}>
+            Go to login
+          </button>
+          <TourMenu />
+          <HelpDrawer />
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/help']}>
+        <HelpProvider>
+          <Routes>
+            <Route path="*" element={<NavigationHarness />} />
+          </Routes>
+        </HelpProvider>
+      </MemoryRouter>
+    );
+
+    const pageOpener = screen.getByRole('button', { name: 'Open from page' });
+    pageOpener.focus();
+    fireEvent.click(pageOpener);
+    expect(screen.getByTestId('help-drawer')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Go to login' }));
+    expect(screen.queryByTestId('help-drawer')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open from page' })).not.toBeInTheDocument();
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Help & Tours' }));
   });
 });

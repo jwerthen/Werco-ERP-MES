@@ -4,7 +4,8 @@ import { DEFAULT_HELP_GUIDE_ID, type HelpGuideId } from '../help/catalog';
 interface HelpContextValue {
   isOpen: boolean;
   guideId: HelpGuideId;
-  openHelp: (guideId?: HelpGuideId) => void;
+  restoreHelpTours: boolean;
+  openHelp: (guideId?: HelpGuideId, options?: { restoreHelpTours?: boolean }) => void;
   closeHelp: () => void;
   setGuideId: (guideId: HelpGuideId) => void;
 }
@@ -12,6 +13,7 @@ interface HelpContextValue {
 const HelpContext = createContext<HelpContextValue>({
   isOpen: false,
   guideId: DEFAULT_HELP_GUIDE_ID,
+  restoreHelpTours: false,
   openHelp: () => undefined,
   closeHelp: () => undefined,
   setGuideId: () => undefined,
@@ -20,17 +22,19 @@ const HelpContext = createContext<HelpContextValue>({
 export function HelpProvider({ children }: { children: React.ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
   const [guideId, setGuideId] = useState<HelpGuideId>(DEFAULT_HELP_GUIDE_ID);
+  const [restoreHelpTours, setRestoreHelpTours] = useState(false);
 
-  const openHelp = useCallback((next?: HelpGuideId) => {
+  const openHelp = useCallback((next?: HelpGuideId, options?: { restoreHelpTours?: boolean }) => {
     if (next) setGuideId(next);
+    setRestoreHelpTours(Boolean(options?.restoreHelpTours));
     setIsOpen(true);
   }, []);
 
   const closeHelp = useCallback(() => setIsOpen(false), []);
 
   const value = useMemo(
-    () => ({ isOpen, guideId, openHelp, closeHelp, setGuideId }),
-    [isOpen, guideId, openHelp, closeHelp]
+    () => ({ isOpen, guideId, restoreHelpTours, openHelp, closeHelp, setGuideId }),
+    [isOpen, guideId, restoreHelpTours, openHelp, closeHelp]
   );
 
   return <HelpContext.Provider value={value}>{children}</HelpContext.Provider>;

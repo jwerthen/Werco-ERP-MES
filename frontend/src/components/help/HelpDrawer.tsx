@@ -23,7 +23,7 @@ function getFocusable(container: HTMLElement): HTMLElement[] {
 }
 
 export default function HelpDrawer() {
-  const { isOpen, guideId, closeHelp, setGuideId } = useHelp();
+  const { isOpen, guideId, closeHelp, setGuideId, restoreHelpTours } = useHelp();
   const { isAuthenticated } = useAuth();
   const location = useLocation();
   const kiosk = isKioskMode(location.pathname, location.search) || location.pathname.startsWith('/kiosk');
@@ -32,6 +32,8 @@ export default function HelpDrawer() {
   const previousRoute = useRef(routeKey);
   const wasAuthenticated = useRef(isAuthenticated);
   const panelRef = useRef<HTMLElement | null>(null);
+  const restoreHelpToursRef = useRef(restoreHelpTours);
+  restoreHelpToursRef.current = restoreHelpTours;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -101,8 +103,9 @@ export default function HelpDrawer() {
         return;
       }
       // Opening Help from Help & Tours focuses a menu item that then unmounts.
-      // Restore the still-mounted Help & Tours trigger so keyboard focus does
-      // not fall through to the page body.
+      // Restore that trigger only for Help opened from the menu. A navigation
+      // close after some other opener unmounts must not jump to Help & Tours.
+      if (!restoreHelpToursRef.current) return;
       const helpToursTrigger = document.querySelector<HTMLElement>('[data-tour="help-menu"]');
       if (helpToursTrigger && typeof helpToursTrigger.focus === 'function') {
         helpToursTrigger.focus();
