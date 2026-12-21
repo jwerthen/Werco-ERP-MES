@@ -132,4 +132,3 @@ def test_configure_logging_installs_invite_access_log_redaction():
     for name in ("gunicorn.access", "uvicorn.access"):
         logger = logging.getLogger(name)
         assert any(isinstance(item, InviteSecretAccessLogFilter) for item in logger.filters)
-
