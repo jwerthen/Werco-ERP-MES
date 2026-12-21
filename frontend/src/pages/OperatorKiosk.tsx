@@ -86,6 +86,7 @@ import type { FloorSuggestionPayload } from '../types/partChange';
 import ProductionRecoveryNotice from '../components/kiosk/ProductionRecoveryNotice';
 import NestRevisionChip from '../components/laser/NestRevisionChip';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
+import { isTerminalProductionRefusal, operationStatusLabel } from '../components/kiosk/productionRecovery';
 import { useScrapReasonCodes } from '../hooks/useScrapReasonCodes';
 import {
   clockOutOperationStatus,
@@ -332,6 +333,7 @@ export default function OperatorKiosk() {
   const [responseStripDismissedFor, setResponseStripDismissedFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_operator');
+  const [terminalClear, setTerminalClear] = useState<{ kind: 'keyed' | 'one-tap'; status: string } | null>(null);
   // Server refusal for the over-count correction, rendered INLINE on the
   // correction screen (verbatim, next to the confirm button) — mirrors the crew
   // station's badgeError pattern. A toast alone proved unreadable on the floor.
@@ -950,17 +952,37 @@ export default function OperatorKiosk() {
     [refresh, showToast, user, reportRequest]
   );
 
+  const readOperationStatus = async (operationId: number) => {
+    try {
+      const details = await api.getOperationDetails(operationId);
+      return operationStatusLabel(details?.operation?.status ?? details?.status);
+    } catch {
+      return 'no longer in progress';
+    }
+  };
   const retryProductionReport = async () => {
     if (!user || mutationsBlocked) return;
     setBusy(true);
+    setTerminalClear(null);
     try {
       await reportRequest.retry(user.id, (operationId, body) => api.reportOperationProduction(operationId, body));
+      setTerminalClear(null);
       showToast('success', 'Original production report confirmed. Counts refreshed.');
       setView({ name: 'queue' });
       await refresh();
     } catch (error) {
       showToast('error', kioskErrorMessage(error, 'Could not confirm the original report. Retry when connected.'));
+      if (isTerminalProductionRefusal(error) && reportRequest.unconfirmed) {
+        setTerminalClear({ kind: 'keyed', status: await readOperationStatus(reportRequest.unconfirmed.operationId) });
+      }
     } finally { setBusy(false); }
+  };
+  const clearTerminalConfirmation = () => {
+    if (!terminalClear || busy) return;
+    if (terminalClear.kind === 'keyed') reportRequest.clear();
+    else oneTap.dropUnconfirmed?.();
+    setTerminalClear(null);
+    showToast('success', 'Unconfirmed production cleared. No quantities were added.');
   };
 
   const handleCorrectProduction = useCallback(
@@ -2414,14 +2436,15 @@ export default function OperatorKiosk() {
         </main>
       )}
 
-      {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && <div role="alert" className="rounded border border-fd-amber p-4"><p>{oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.</p><button type="button" className="btn-secondary mt-2" disabled={mutationsBlocked} onClick={async () => {
+      {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && <div role="alert" className="rounded border border-fd-amber p-4"><p>{oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.</p>{terminalClear?.kind === 'one-tap' && <p className="mt-2 text-sm">Operation {oneTap.recovery.operationId} is {terminalClear.status}. These pieces were not saved. Clearing them does not add quantities.</p>}<div className="mt-2 flex flex-wrap gap-2"><button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={async () => {
         if (!user || busy) return;
         setBusy(true);
+        setTerminalClear(null);
         try { await oneTap.recover?.(user.id, (operationId, pieces, requestId) => api.reportOperationProduction(operationId, { request_id: requestId, quantity_complete_delta: pieces, quantity_scrapped_delta: 0, source: KIOSK_SOURCE })); showToast('success', 'Original pieces confirmed. Refreshing counts.'); await refresh(); }
-        catch (err) { showToast('error', kioskErrorMessage(err, 'Could not confirm the original pieces. Try again.')); }
+        catch (err) { showToast('error', kioskErrorMessage(err, 'Could not confirm the original pieces. Try again.')); if (isTerminalProductionRefusal(err) && oneTap.recovery) setTerminalClear({ kind: 'one-tap', status: await readOperationStatus(oneTap.recovery.operationId) }); }
         finally { setBusy(false); }
-      }}>Check original pieces</button></div>}
-      {view.name !== 'production' && <ProductionRecoveryNotice report={reportRequest.unconfirmed} busy={mutationsBlocked} onRetry={() => void retryProductionReport()} />}
+      }}>Check original pieces</button>{terminalClear?.kind === 'one-tap' && <button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={clearTerminalConfirmation}>Clear unconfirmed pieces</button>}</div></div>}
+      {view.name !== 'production' && <ProductionRecoveryNotice report={reportRequest.unconfirmed} busy={mutationsBlocked} terminalStatus={terminalClear?.kind === 'keyed' ? terminalClear.status : null} onClear={clearTerminalConfirmation} onRetry={() => void retryProductionReport()} />}
 
       {/* Overlays (1c/1d, 1f, 1g) — the state machine still owns which is open */}
       {view.name === 'production' && (
@@ -2448,7 +2471,7 @@ export default function OperatorKiosk() {
           busy={mutationsBlocked}
           online={online}
           offlineHintId={OFFLINE_HINT_ID}
-          recoveryNotice={<ProductionRecoveryNotice report={reportRequest.unconfirmed} busy={mutationsBlocked} onRetry={() => void retryProductionReport()} />}
+          recoveryNotice={<ProductionRecoveryNotice report={reportRequest.unconfirmed} busy={mutationsBlocked} terminalStatus={terminalClear?.kind === 'keyed' ? terminalClear.status : null} onClear={clearTerminalConfirmation} onRetry={() => void retryProductionReport()} />}
           initialTab={view.tab}
           onCancel={() => setView({ name: 'queue' })}
           onConfirmGood={(good) => void handleReportGood(view.job, good)}
