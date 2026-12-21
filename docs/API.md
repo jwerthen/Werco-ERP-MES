@@ -944,9 +944,11 @@ see [docs/KIOSK.md](KIOSK.md) → Crew station mode):
 > (anyone could write a tenant-tagged `EMPLOYEE_LOGOUT` row naming a real employee, visible at
 > `GET /audit/?resource_type=authentication`) and a cross-tenant badge-enumeration oracle.
 
-> **Path fence.** A `scope="kiosk"` operator token is honored only on `/api/v1/shop-floor/*` and
-> `POST /api/v1/auth/employee-logout`; `get_current_user` rejects it with **403** everywhere else
-> (the token is valid — it just cannot reach the resource). Four shop-floor carve-outs are also
+> **Path fence.** A `scope="kiosk"` operator token is honored only on `/api/v1/shop-floor/*`,
+> `POST /api/v1/auth/employee-logout`, and the self-scoped `/api/v1/users/me/tour-completions`
+> routes (so a shared tablet can remember that this operator already finished a guided tour);
+> `get_current_user` rejects it with **403** everywhere else (the token is valid — it just cannot
+> reach the resource). `GET /users/me` stays outside the fence. Four shop-floor carve-outs are also
 > **denied** to kiosk-scoped tokens regardless of role: `/shop-floor/kiosk-stations/*` (station
 > lifecycle admin), `/shop-floor/time-entries/{id}/approve|unapprove` (G5-A labor approval), the
 > manager dispatch tools — `GET /shop-floor/dispatch-board` and everything under it (a **prefix**
@@ -10897,7 +10899,8 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > gained a **`material_ties`** array so the kiosk can state what leaves inventory — it rides these
 > already-authorized, already-tenant-scoped reads rather than the tie API, because
 > `/work-orders/{id}/material-allocations` sits **outside the kiosk path fence** (`deps.py` allowlists
-> `/api/v1/shop-floor` only, so a badge-minted `scope="kiosk"` token is 403 there). Same precedent as
+> `/api/v1/shop-floor`, employee-logout, and the self-scoped tour-completion routes, so a
+> badge-minted `scope="kiosk"` token is 403 there). Same precedent as
 > `scrap_reason_codes`: carry the data on a read the fence already permits rather than widen the
 > fence. Both endpoints build it from the same batched `material_tie_view` read the dispatch board
 > uses, so the manager's chip and the operator's line cannot disagree.
@@ -17911,10 +17914,11 @@ There is no delete endpoint.
 
 ### User self-service (My Settings)
 
-Self-scoped profile + notification settings for the signed-in user. **No role gate beyond
-authentication** — every route reads/writes only `current_user` and never accepts a user id, so no
-caller can reach another user's phone or preferences. Backing UI: **My Settings** (`/settings`, all
-roles). See [docs/NOTIFICATIONS.md](NOTIFICATIONS.md#sms-channel-twilio).
+Self-scoped profile, guided-tour completions, and notification settings for the signed-in user.
+**No role gate beyond authentication** — every route reads/writes only `current_user` and never
+accepts a user id, so no caller can reach another user's phone, preferences, or tour record.
+Backing UI: **My Settings** (`/settings`, all roles) and the guided tours themselves. See
+[docs/NOTIFICATIONS.md](NOTIFICATIONS.md#sms-channel-twilio).
 
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
