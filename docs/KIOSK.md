@@ -85,8 +85,10 @@ URL is all the station setup there is.
   on-screen pad), so this changes nothing on them — it is there so that arming a capture on a screen
   that *does* carry one can never turn the operator's typing into a badge buffer and their Enter
   into a token mint. A scanner's Enter still submits when Chromium has left focus on the last
-  tapped keypad key, because the wedge types the badge and its Enter as one burst. A later
-  keyboard Enter on a focused button or link — Cancel, Back, Help — is left to that control.
+  tapped keypad key, because the wedge types the badge and its Enter as one burst. Enter on a
+  focused keypad key also submits a badge that was typed on the keyboard or tapped in — the
+  complete modal focuses the first key, and a tap leaves focus on the last one. A later
+  keyboard Enter on Cancel, Back, Help, or another action control is left to that control.
 - Badge = identity: one operator per login, no shared accounts. Backend error details
   (invalid ID, locked account, ambiguous badge → 409) are shown verbatim on the badge screen.
 - **A badge does not always resolve to a row — two outcomes are a 409, not a login.** The lookup

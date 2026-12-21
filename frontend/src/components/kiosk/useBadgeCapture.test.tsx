@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { HelpProvider, useHelp } from '../../context/HelpContext';
 import { SCAN_TRAILING_QUIET_MS } from '../../utils/scanBurst';
+import KioskKeypad from './KioskKeypad';
 import { useBadgeCapture } from './useBadgeCapture';
 
 /** Minimal consumer mirroring how the kiosk screens wire the hook. */
@@ -17,6 +18,24 @@ function Probe({
   const [value, setValue] = useState('');
   useBadgeCapture({ enabled, value, onValueChange: setValue, onSubmit, maxLength });
   return <output data-testid="buffer">{value}</output>;
+}
+
+/** Badge capture wired to the real on-screen keypad, as the kiosk screens do. */
+function KeypadProbe({
+  onSubmit,
+  idPrefix,
+}: {
+  onSubmit: (value: string) => void;
+  idPrefix: string;
+}) {
+  const [value, setValue] = useState('');
+  useBadgeCapture({ enabled: true, value, onValueChange: setValue, onSubmit });
+  return (
+    <>
+      <output data-testid="buffer">{value}</output>
+      <KioskKeypad value={value} onChange={setValue} maxLength={32} idPrefix={idPrefix} />
+    </>
+  );
 }
 
 /**
@@ -164,6 +183,44 @@ describe('useBadgeCapture', () => {
     fireEvent.keyDown(window, { key: '9' });
     fireEvent.keyDown(screen.getByRole('button', { name: 'Help' }), { key: 'Enter' });
     expect(onSubmit).toHaveBeenCalledWith('429');
+  });
+
+  it('submits a keyboard-typed badge when Enter lands on a focused keypad key after the quiet window', () => {
+    jest.useFakeTimers();
+    try {
+      const onSubmit = jest.fn();
+      render(<KeypadProbe onSubmit={onSubmit} idPrefix="typed-key" />);
+
+      const firstKey = screen.getByTestId('typed-key-1');
+      firstKey.focus();
+      fireEvent.keyDown(firstKey, { key: '4' });
+      fireEvent.keyDown(firstKey, { key: '2' });
+      jest.advanceTimersByTime(SCAN_TRAILING_QUIET_MS + 1);
+
+      fireEvent.keyDown(firstKey, { key: 'Enter' });
+      expect(onSubmit).toHaveBeenCalledWith('42');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('submits a later Enter after keypad taps while the last key still has focus', () => {
+    jest.useFakeTimers();
+    try {
+      const onSubmit = jest.fn();
+      render(<KeypadProbe onSubmit={onSubmit} idPrefix="tapped-key" />);
+
+      fireEvent.click(screen.getByTestId('tapped-key-4'));
+      const lastKey = screen.getByTestId('tapped-key-2');
+      fireEvent.click(lastKey);
+      lastKey.focus();
+      jest.advanceTimersByTime(SCAN_TRAILING_QUIET_MS + 1);
+
+      fireEvent.keyDown(lastKey, { key: 'Enter' });
+      expect(onSubmit).toHaveBeenCalledWith('42');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('leaves a later keyboard Enter on a focused control to that control', () => {

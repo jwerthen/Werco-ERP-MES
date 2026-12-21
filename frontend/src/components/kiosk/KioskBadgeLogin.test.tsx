@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { HelpProvider } from '../../context/HelpContext';
 import HelpDrawer from '../help/HelpDrawer';
+import { SCAN_TRAILING_QUIET_MS } from '../../utils/scanBurst';
 import KioskBadgeLogin from './KioskBadgeLogin';
 
 jest.mock('../../context/AuthContext', () => ({
@@ -36,6 +37,35 @@ describe('KioskBadgeLogin', () => {
     fireEvent.click(screen.getByTestId('kiosk-badge-key-1'));
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
+    await waitFor(() => expect(onLogin).toHaveBeenCalledWith('991'));
+  });
+
+  it('submits a typed badge when Enter lands on the focused keypad key', async () => {
+    const onLogin = jest.fn().mockResolvedValue(undefined);
+    render(<KioskBadgeLogin stationLabel="LASER1" onLogin={onLogin} />);
+
+    const firstKey = screen.getByTestId('kiosk-badge-key-1');
+    firstKey.focus();
+    fireEvent.keyDown(firstKey, { key: '4' });
+    fireEvent.keyDown(firstKey, { key: '2' });
+    fireEvent.keyDown(firstKey, { key: '1' });
+    fireEvent.keyDown(firstKey, { key: '7' });
+    await new Promise((resolve) => setTimeout(resolve, SCAN_TRAILING_QUIET_MS + 20));
+    fireEvent.keyDown(firstKey, { key: 'Enter' });
+    await waitFor(() => expect(onLogin).toHaveBeenCalledWith('4217'));
+  });
+
+  it('submits a keypad-entered badge when Enter lands on the last tapped key', async () => {
+    const onLogin = jest.fn().mockResolvedValue(undefined);
+    render(<KioskBadgeLogin stationLabel="LASER1" onLogin={onLogin} />);
+
+    fireEvent.click(screen.getByTestId('kiosk-badge-key-9'));
+    fireEvent.click(screen.getByTestId('kiosk-badge-key-9'));
+    const lastKey = screen.getByTestId('kiosk-badge-key-1');
+    fireEvent.click(lastKey);
+    lastKey.focus();
+    await new Promise((resolve) => setTimeout(resolve, SCAN_TRAILING_QUIET_MS + 20));
+    fireEvent.keyDown(lastKey, { key: 'Enter' });
     await waitFor(() => expect(onLogin).toHaveBeenCalledWith('991'));
   });
 
