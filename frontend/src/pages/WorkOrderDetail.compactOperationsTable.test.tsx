@@ -163,6 +163,24 @@ describe('WorkOrderDetail compact operations table', () => {
     expect(screen.getByText('BRKT-100')).toBeInTheDocument();
   });
 
+  it('shows the Work Center column on a batch child job', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...workOrder([
+        operation({
+          id: 601,
+          work_center_id: 9,
+          work_center_name: 'Brake cell 1',
+          component_part_number: 'BRKT-100',
+        }),
+      ]),
+      work_order_type: 'batch_pool',
+    });
+    renderDetail();
+    await screen.findByRole('columnheader', { name: 'Work Center' });
+    expect(headers()).toContain('Work Center');
+    expect(screen.getByText('Brake cell 1')).toBeInTheDocument();
+  });
+
   it('renders the row actions as icons that keep their names, and spans the steps row across every column', async () => {
     mockedApi.getWorkOrder.mockResolvedValue(workOrder([operation({ id: 601 })]));
     const { container } = renderDetail();

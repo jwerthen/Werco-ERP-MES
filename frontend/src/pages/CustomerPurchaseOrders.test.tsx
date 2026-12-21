@@ -15,6 +15,14 @@ jest.mock('../services/api', () => ({
   __esModule: true,
   default: { getCustomerPurchaseOrders: jest.fn(), getCustomerPODashboard: jest.fn() },
 }));
+let mockRole = 'admin';
+jest.mock('../context/AuthContext', () => ({
+  useAuth: () => ({
+    user: { id: 1, role: mockRole, is_superuser: false },
+    isAuthenticated: true,
+    isLoading: false,
+  }),
+}));
 const mockedApi = api as jest.Mocked<typeof api>;
 const stats: CustomerPOStats = {
   total_work_orders: 52,
@@ -90,6 +98,7 @@ const selectedUrl = customerPoDashboardUrl(dashboard.customer_name, dashboard.cu
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRole = 'admin';
   window.innerWidth = 1440;
   sessionStorage.setItem('user', JSON.stringify({ id: 1, company_id: 1 }));
   mockedApi.getCustomerPurchaseOrders.mockResolvedValue(overview);
@@ -117,6 +126,21 @@ it('opens a PO using its exact customer and encoded PO number', async () => {
     },
     expect.any(AbortSignal)
   );
+  expect(screen.getByRole('link', { name: 'Batch Release' })).toHaveAttribute(
+    'href',
+    `/work-orders/new?${new URLSearchParams({
+      batch: '1',
+      customer_name: dashboard.customer_name || '',
+      customer_po: dashboard.customer_po,
+    }).toString()}`
+  );
+});
+
+it('hides Batch Release from a role that cannot edit work orders', async () => {
+  mockRole = 'operator';
+  renderPage(selectedUrl);
+  await screen.findByRole('heading', { name: `PO ${dashboard.customer_po}` });
+  expect(screen.queryByRole('link', { name: 'Batch Release' })).not.toBeInTheDocument();
 });
 
 it('shows global PO totals, routing progress, current station, quantities and detail links', async () => {

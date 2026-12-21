@@ -1987,6 +1987,11 @@ export default function WorkOrders() {
             <PlusIcon className="h-4 w-4 flex-shrink-0" />
             New Work Order
           </Link>
+          {canEditWorkOrders && (
+            <Link to="/work-orders/new?batch=1" className="btn-secondary btn-sm w-full sm:w-auto">
+              Batch Release
+            </Link>
+          )}
           {canImportNests && (
             <Button
               variant="secondary"

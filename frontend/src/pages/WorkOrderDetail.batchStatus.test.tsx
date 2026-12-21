@@ -20,6 +20,7 @@ jest.mock('../services/api', () => ({
     getWatchState: jest.fn().mockResolvedValue({ watching: false, watcher_count: 0 }),
     getMaterialAllocations: jest.fn(),
     getWorkCenters: jest.fn(),
+    bulkReleaseWorkOrders: jest.fn(),
   },
 }));
 
@@ -131,13 +132,16 @@ describe('WorkOrderDetail batch status', () => {
   it('links Brake, Roll and Weld-sub with their live status on a unit job', async () => {
     mockedApi.getWorkOrder.mockResolvedValue(makeWorkOrder(BATCH));
     await renderDetail();
-    expect(screen.getByRole('heading', { name: 'Batch jobs' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Batch #4' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Brake/ })).toHaveAttribute('href', '/work-orders/21');
     expect(screen.getByRole('link', { name: /Roll/ })).toHaveAttribute('href', '/work-orders/22');
     expect(screen.getByRole('link', { name: /Weld-sub/ })).toHaveAttribute('href', '/work-orders/23');
+    expect(screen.getByRole('link', { name: /Unit 1/ })).toHaveAttribute('href', '/work-orders/42');
+    expect(screen.getByText('This job')).toBeInTheDocument();
     expect(screen.getByText('Complete')).toBeInTheDocument();
     expect(screen.getByText('In progress')).toBeInTheDocument();
-    expect(screen.getByText('Not started')).toBeInTheDocument();
+    expect(screen.getAllByText('Not started').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Release all draft jobs' })).toBeInTheDocument();
   });
 
   it('labels a cancelled sibling Cancelled even when its operations are complete', async () => {
@@ -187,7 +191,7 @@ describe('WorkOrderDetail batch status', () => {
       })
     );
     await renderDetail();
-    expect(screen.getByRole('heading', { name: 'Units' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Batch #4' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Unit 1/ })).toHaveAttribute('href', '/work-orders/31');
     expect(screen.getByRole('link', { name: /Unit 2/ })).toHaveAttribute('href', '/work-orders/32');
   });
@@ -195,7 +199,6 @@ describe('WorkOrderDetail batch status', () => {
   it('hides the block when the job is not in a batch', async () => {
     mockedApi.getWorkOrder.mockResolvedValue(makeWorkOrder(null));
     await renderDetail();
-    expect(screen.queryByRole('heading', { name: 'Batch jobs' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Units' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Batch #/ })).not.toBeInTheDocument();
   });
 });
