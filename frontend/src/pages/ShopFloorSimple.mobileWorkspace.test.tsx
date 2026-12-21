@@ -164,6 +164,8 @@ describe('ShopFloorSimple phone workspace', () => {
     const work = await screen.findByRole('region', { name: 'My current work' });
     expect(within(work).getByRole('heading', { name: 'WO-101' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'My work (2)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(document.querySelector('[data-tour="sf-clock"]')).toBeTruthy();
+    expect(document.querySelector('[data-tour="sf-operations"]')).toBeTruthy();
     expect(screen.queryByTestId('shop-floor-op-201')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Drawing' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Report quantity' })).toBeEnabled();

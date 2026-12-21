@@ -530,7 +530,7 @@ export default function Layout({ children }: LayoutProps) {
     if (globalSearch.isOpen) setSidebarOpen(false);
   }, [globalSearch.isOpen]);
   const keyboardShortcuts = useKeyboardShortcutsContext();
-  const { startTour, isTourComplete } = useTour();
+  const { startTour, isTourComplete, completionsReady } = useTour();
   const isKiosk = isKioskMode(location.pathname, location.search) && user?.role === 'operator';
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -595,7 +595,10 @@ export default function Layout({ children }: LayoutProps) {
 
   // First-shift operator tour runs on the landing page, kiosk chrome included.
   // Getting Started stays office-only; this one is the tablet walk-through.
+  // Wait until the server completion list has settled so a second device does
+  // not consume the auto-start marker against an empty local cache.
   useEffect(() => {
+    if (!completionsReady) return;
     const shouldStart = shouldAutoStartOperatorFirstShift({
       userKey: user ? `${user.company_id ?? 'workspace'}:${user.id ?? user.email}` : undefined,
       pathname: location.pathname,
@@ -605,7 +608,7 @@ export default function Layout({ children }: LayoutProps) {
     if (!shouldStart) return;
     const tour = getTour('operator-first-shift');
     if (tour) startTour(tour);
-  }, [user, location.pathname, isTourComplete, startTour]);
+  }, [user, location.pathname, isTourComplete, startTour, completionsReady]);
 
   // Get current page title from the shared route-title source so it resolves on
   // detail routes too (not just nav entries) and stays in sync with breadcrumbs.

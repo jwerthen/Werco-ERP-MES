@@ -17919,7 +17919,7 @@ roles). See [docs/NOTIFICATIONS.md](NOTIFICATIONS.md#sms-channel-twilio).
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/users/me` | Current user's own profile (the one general route exposing `phone`) | Any authenticated user (self) |
-| GET | `/users/me/tour-completions` | The signed-in user's completed guided tours in the active company. Self-scoped; a kiosk badge token may read this list | Any authenticated user (self), including a `scope="kiosk"` badge token |
+| GET | `/users/me/tour-completions` | The signed-in user's completed guided tours in the active company. Self-scoped; a kiosk badge token may read this list. The SPA treats this list as the record: a successful read replaces the local cache and does not re-upload ids the server no longer has | Any authenticated user (self), including a `scope="kiosk"` badge token |
 | PUT | `/users/me/tour-completions/{tour_id}` | Record that the signed-in user finished `tour_id`. Idempotent. Unknown tour ids **422**. First completion writes a required audit row (**503**, nothing saved, if that audit cannot be written) | Any authenticated user (self), including a `scope="kiosk"` badge token |
 | DELETE | `/users/me/tour-completions` | Clear the signed-in user's tour completions in the active company. Required audit when any row is removed | Any authenticated user (self), including a `scope="kiosk"` badge token |
 | PUT | `/users/me/phone` | Set or clear your own phone number (stored E.164, audited) | Any authenticated user (self) |

@@ -142,7 +142,7 @@ export const tours: Record<string, Tour> = {
         target: '[data-tour="sf-clock"]',
         title: 'Pick your station',
         description:
-          'Tap your work center so the list shows only that station. On a phone, use the station picker at the top of the queue.',
+          'Tap your work center so the list shows only that station. On a phone, use Ready here or All operations, then the station picker.',
         position: 'bottom',
         path: '/shop-floor/operations',
       },
@@ -150,7 +150,7 @@ export const tours: Record<string, Tour> = {
         target: '[data-tour="sf-operations"]',
         title: 'Work the queue in order',
         description:
-          'Jobs are listed in running order. RUN chips come first. Check In starts your timer. Details opens the instructions before you cut metal.',
+          'Jobs are listed in running order. RUN chips come first. Check In starts your timer. Details opens the instructions before you cut metal. On a phone, My work is the job you are already on.',
         position: 'top',
         path: '/shop-floor/operations',
       },

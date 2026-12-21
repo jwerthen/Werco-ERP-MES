@@ -1266,9 +1266,9 @@ held card grows another line, re-measure before shipping it.
 
 ## One-tap `+1 PIECE`
 
-Both REPORT PRODUCTION surfaces — the single-operator kiosk's overlay and the crew station's
-quantity screen — lead with a **one-tap lane**: a `+1 PIECE` button tapped once per finished part,
-which records itself. One implementation serves both
+REPORT PRODUCTION surfaces — the single-operator kiosk's overlay, the crew station's
+quantity screen, and `/shop-floor/operations` (`ShopFloorSimple`) — lead with a **one-tap lane**: a `+1 PIECE` button tapped once per finished part,
+which records itself. On `ShopFloorSimple` the binding carries the operator/operation identity, **Check original pieces** stays available after the job leaves My work, and **Check Out** / **Hold** wait until a pending or uncertain batch has settled. One implementation serves both
 (`components/kiosk/useOneTapPieces.ts` + `components/kiosk/KioskOneTapLane.tsx`), and the state
 machine is owned at **page** level rather than inside the screen that renders the lane — a tapped
 count sitting in a subtree that Cancel, the crew station's 90 s idle flow-reset, its ghost-guard or

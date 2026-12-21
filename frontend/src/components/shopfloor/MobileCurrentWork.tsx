@@ -35,7 +35,7 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
   onNest, onInstructions, onHold, onSteps, stepsTotal, stepsRecorded, onCheckOut, onComplete, disabled, operationAvailable, elapsed, operationStatus }: Props) {
   if (!selected) {
     return (
-      <section className="card space-y-4 text-center" aria-label="My current work">
+      <section className="card space-y-4 text-center" aria-label="My current work" data-tour="sf-operations">
         <h2 className="text-lg font-bold text-white">No active jobs</h2>
         <p className="text-sm text-slate-300">Choose a ready operation to start working.</p>
         <button type="button" onClick={onQueue} className="btn-primary min-h-12 w-full">Find ready work</button>
@@ -64,7 +64,7 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
   const goodRoom = ceiling - complete > 1e-9;
   const operationComplete = String(operationStatus ?? '').toLowerCase() === 'complete';
   return (
-    <section aria-label="My current work" className="space-y-3">
+    <section aria-label="My current work" className="space-y-3" data-tour="sf-operations">
       {jobs.length > 1 && (
         <div>
           <label htmlFor="mobile-active-job" className="mb-1 block text-sm font-semibold text-slate-300">Switch active job ({jobs.length})</label>

@@ -39,6 +39,8 @@ interface TourContextType {
   currentStepIndex: number;
   isActive: boolean;
   completedTours: string[];
+  /** True once the server completion list has settled (or the read was skipped). */
+  completionsReady: boolean;
   startTour: (tour: Tour) => void;
   endTour: () => void;
   nextStep: () => void;
@@ -77,28 +79,36 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const [activeTour, setActiveTour] = useState<Tour | null>(null);
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [completedTours, setCompletedTours] = useState<string[]>(() => readLocalCompletions(storageKey));
+  const [completionsReady, setCompletionsReady] = useState(() => !user?.id);
 
   useEffect(() => {
     setActiveTour(null);
     setCurrentStepIndex(0);
     const local = readLocalCompletions(storageKey);
     setCompletedTours(local);
-    if (!user?.id) return;
+    if (!user?.id) {
+      setCompletionsReady(true);
+      return;
+    }
 
     let cancelled = false;
+    setCompletionsReady(false);
     const load = async () => {
       try {
         if (typeof api.getTourCompletions !== 'function') return;
         const remote = await api.getTourCompletions();
         if (cancelled) return;
+        // Server is the record. A stale local cache must not restore a reset
+        // performed on another device, and must not re-upload those ids.
         const remoteIds = (remote.completed ?? []).map(item => item.tour_id).filter(Boolean);
-        const merged = Array.from(new Set([...remoteIds, ...local]));
-        setCompletedTours(merged);
-        writeLocalCompletions(storageKey, merged);
-        const missingOnServer = local.filter(id => !remoteIds.includes(id));
-        await Promise.all(missingOnServer.map(id => api.completeTour(id).catch(() => undefined)));
+        setCompletedTours(remoteIds);
+        writeLocalCompletions(storageKey, remoteIds);
+        setActiveTour(current => (current && remoteIds.includes(current.id) ? null : current));
+        if (remoteIds.length === 0) setCurrentStepIndex(0);
       } catch {
         /* Offline or a refused read: keep the local cache for this session. */
+      } finally {
+        if (!cancelled) setCompletionsReady(true);
       }
     };
     void load();
@@ -178,6 +188,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
         currentStepIndex,
         isActive,
         completedTours,
+        completionsReady,
         startTour,
         endTour,
         nextStep,

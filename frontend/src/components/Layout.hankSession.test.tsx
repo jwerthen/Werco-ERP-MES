@@ -27,7 +27,7 @@ jest.mock('../services/api', () => ({
   __esModule: true,
   default: { getPendingUserApprovalSummary: jest.fn().mockResolvedValue({ count: 0 }) },
 }));
-jest.mock('../context/TourContext', () => ({ useTour: () => ({ startTour: jest.fn(), isTourComplete: () => true }) }));
+jest.mock('../context/TourContext', () => ({ useTour: () => ({ startTour: jest.fn(), isTourComplete: () => true, completionsReady: true }) }));
 jest.mock('../context/AuthContext', () => ({
   useAuth: () => ({
     user: {

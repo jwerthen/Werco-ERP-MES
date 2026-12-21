@@ -80,7 +80,8 @@ import { usePersonalShopFloorSession } from '../hooks/usePersonalShopFloorSessio
 import { useShopFloorProduction } from '../hooks/useShopFloorProduction';
 import ProductionSaveNotice from '../components/shopfloor/ProductionSaveNotice';
 import { isDefinitiveHttpRefusal, useOneTapPieces } from '../components/kiosk/useOneTapPieces';
-import type { OneTapBinding } from '../components/kiosk/useOneTapPieces';
+import type { OneTapBinding, OneTapPieces } from '../components/kiosk/useOneTapPieces';
+import { isTerminalProductionRefusal, operationStatusLabel } from '../components/kiosk/productionRecovery';
 import KioskOneTapLane from '../components/kiosk/KioskOneTapLane';
 import KioskStepsPanel, { StepsTransport } from '../components/kiosk/KioskStepsPanel';
 import KioskNcrFiledScreen from '../components/kiosk/KioskNcrFiledScreen';
@@ -390,6 +391,9 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
   const pendingActiveJobRef = useRef<ActiveJob | null>(null);
   const operationCardsRef = useRef(new Map<number, HTMLDivElement>());
   const oneTapFlushRef = useRef<() => Promise<void>>(async () => undefined);
+  const oneTapStateRef = useRef<OneTapPieces | null>(null);
+  const [oneTapRecoverBusy, setOneTapRecoverBusy] = useState(false);
+  const [oneTapTerminalStatus, setOneTapTerminalStatus] = useState<string | null>(null);
   const operationsRequestRef = useRef(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   
@@ -1061,12 +1065,48 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     }
   };
 
-  const handleOpenCheckOut = (operation: Operation, job: ActiveJob) => {
-    void oneTapFlushRef.current();
+  const oneTapIsSettled = (state: OneTapPieces | null) =>
+    !state || (state.pending <= 0 && state.inFlight <= 0 && !state.uncertain);
+
+  const settleOneTapBeforeLeaving = async (): Promise<boolean> => {
+    await oneTapFlushRef.current();
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      // flush() updates hook refs immediately; the React snapshot on this ref
+      // lands on the next render. Wait a tick before judging pending/inFlight.
+      await new Promise(resolve => window.setTimeout(resolve, 40));
+      const current = oneTapStateRef.current;
+      if (!current) return true;
+      if (current.inFlight > 0) continue;
+      if (current.uncertain) return false;
+      if (current.pending > 0) {
+        await current.flush();
+        continue;
+      }
+      return true;
+    }
+    return oneTapIsSettled(oneTapStateRef.current);
+  };
+
+  const openCheckOutAfterFlush = (operation: Operation, job: ActiveJob) => {
     selectCurrentJob(job);
     setCheckOutModal({ operation, job });
     setCheckOutData({ quantity_produced: 0, quantity_scrapped: 0, scrap: EMPTY_SCRAP_SELECTION, notes: '' });
     setCheckOutCompleteAfter(false);
+  };
+
+  const handleOpenCheckOut = (operation: Operation, job: ActiveJob) => {
+    if (oneTapIsSettled(oneTapStateRef.current)) {
+      openCheckOutAfterFlush(operation, job);
+      return;
+    }
+    void settleOneTapBeforeLeaving().then(settled => {
+      if (!settled) {
+        showToast('error', 'Finish saving or checking the tapped pieces before checking out.');
+        return;
+      }
+      openCheckOutAfterFlush(operation, job);
+    });
   };
 
   /** The page's own Check Out for an open clock: its card's modal, else scroll to the card. */
@@ -1148,6 +1188,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     oneTapOperation && user?.id
       ? {
           key: `${user.id}:${oneTapOperation.id}`,
+          identity: { operatorId: user.id, operationId: oneTapOperation.id },
           label: `${operatorName} · ${oneTapOperation.work_order_number} ${formatOperationLabel(oneTapOperation.operation_number)}`,
           target: { operationId: oneTapOperation.id },
         }
@@ -1198,6 +1239,44 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
       </div>
     );
   oneTapFlushRef.current = oneTap.flush;
+  oneTapStateRef.current = oneTap;
+
+  const readOneTapOperationStatus = async (operationId: number) => {
+    try {
+      const details = await api.getOperationDetails(operationId);
+      return operationStatusLabel(details?.operation?.status ?? details?.status);
+    } catch {
+      return 'no longer in progress';
+    }
+  };
+
+  const checkOriginalOneTapPieces = async () => {
+    if (!user?.id || oneTapRecoverBusy) return;
+    setOneTapRecoverBusy(true);
+    setOneTapTerminalStatus(null);
+    try {
+      await oneTap.recover?.(user.id, (operationId, pieces, requestId) =>
+        api.reportOperationProduction(operationId, {
+          request_id: requestId,
+          quantity_complete_delta: pieces,
+          quantity_scrapped_delta: 0,
+        })
+      );
+      showToast('success', 'Original pieces confirmed. Refreshing counts.');
+      await Promise.all([loadOperations(), loadActiveJobs(), loadDashboardCounts()]);
+    } catch (err) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      showToast(
+        'error',
+        typeof detail === 'string' && detail.trim() ? detail : 'Could not confirm the original pieces. Try again.'
+      );
+      if (isTerminalProductionRefusal(err) && oneTap.recovery) {
+        setOneTapTerminalStatus(await readOneTapOperationStatus(oneTap.recovery.operationId));
+      }
+    } finally {
+      setOneTapRecoverBusy(false);
+    }
+  };
 
   const closeCheckOutModal = () => {
     setCheckOutModal(null);
@@ -1598,9 +1677,21 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
   };
 
   const openHoldModal = (operation: Operation) => {
-    void oneTap.flush();
-    setHoldModal(operation);
-    setHoldData({ category: '', note: '' });
+    const open = () => {
+      setHoldModal(operation);
+      setHoldData({ category: '', note: '' });
+    };
+    if (oneTapIsSettled(oneTapStateRef.current)) {
+      open();
+      return;
+    }
+    void settleOneTapBeforeLeaving().then(settled => {
+      if (!settled) {
+        showToast('error', 'Finish saving or checking the tapped pieces before placing a hold.');
+        return;
+      }
+      open();
+    });
   };
 
   const openProcessSteps = (operation: Operation) => {
@@ -1749,6 +1840,43 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
         unconfirmed={productionSave.unconfirmed} onRetry={() => void retryOriginalProduction()}
         unconfirmedCorrection={productionSave.unconfirmedCorrection} onReviewCorrection={() => void openCorrectionReview()} />
 
+      {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && (
+        <div role="alert" className="rounded border border-amber-500/60 bg-amber-500/10 p-4">
+          <p>
+            {oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.
+          </p>
+          {oneTapTerminalStatus && (
+            <p className="mt-2 text-sm">
+              Operation {oneTap.recovery.operationId} is {oneTapTerminalStatus}. These pieces were not saved.
+              Clearing them does not add quantities.
+            </p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-secondary min-h-11"
+              disabled={oneTapRecoverBusy || productionSave.mutationsBlocked}
+              onClick={() => void checkOriginalOneTapPieces()}
+            >
+              Check original pieces
+            </button>
+            {oneTapTerminalStatus && (
+              <button
+                type="button"
+                className="btn-secondary min-h-11"
+                disabled={oneTapRecoverBusy || productionSave.mutationsBlocked}
+                onClick={() => {
+                  oneTap.dropUnconfirmed?.();
+                  setOneTapTerminalStatus(null);
+                }}
+              >
+                Clear unconfirmed pieces
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Labor AI clock prompts — below the unsaved-production notice, above the
           dispatch notice. [Clock out] / [Report pieces] open this page's own flows;
           a stale clock is never offered [Clock out] (the banner's rule). */}
@@ -1798,7 +1926,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
               </>
             }
           />
-          <nav aria-label="Shop floor views" className="grid grid-cols-3 gap-2">
+          <nav aria-label="Shop floor views" className="grid grid-cols-3 gap-2" data-tour="sf-clock">
             {([['my-work', `My work (${activeJobs.length})`], ['ready', 'Ready here'], ['all', 'All operations']] as const).map(([view, label]) => (
               <button key={view} type="button" aria-pressed={mobileView === view} onClick={() => selectMobileView(view)}
                 className={`min-h-12 rounded-sm border px-2 text-sm font-semibold ${mobileView === view ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200' : 'border-slate-700 text-slate-300'}`}>{label}</button>

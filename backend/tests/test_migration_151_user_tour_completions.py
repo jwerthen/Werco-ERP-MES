@@ -47,3 +47,11 @@ def test_security_sql_matches_the_model():
     from app.models.user_tour_completion import _SECURITY_SQL
 
     assert _module().security_sql("user_tour_completions") == _SECURITY_SQL
+
+
+def test_company_fk_and_index_match_create_all():
+    """Fresh bootstrap compares upgrade-head to create_all object-for-object."""
+    source = open(MIGRATION_FILE, encoding="utf-8").read()
+    assert 'sa.ForeignKey("companies.id")' in source
+    assert 'ForeignKey("companies.id", ondelete="CASCADE")' not in source
+    assert _module().COMPANY_INDEX == "ix_user_tour_completions_company_id"

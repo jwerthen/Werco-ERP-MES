@@ -33,6 +33,7 @@ depends_on = None
 
 TABLE = "user_tour_completions"
 UNIQUE = "uq_user_tour_completions_company_user_tour"
+COMPANY_INDEX = "ix_user_tour_completions_company_id"
 USER_INDEX = "ix_user_tour_completions_user_id"
 
 LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '5s'"
@@ -94,7 +95,7 @@ def upgrade() -> None:
             sa.Column(
                 "company_id",
                 sa.Integer(),
-                sa.ForeignKey("companies.id", ondelete="CASCADE"),
+                sa.ForeignKey("companies.id"),
                 nullable=False,
             ),
             sa.Column(
@@ -107,6 +108,8 @@ def upgrade() -> None:
             sa.Column("completed_at", sa.DateTime(timezone=True), nullable=False),
             sa.UniqueConstraint("company_id", "user_id", "tour_id", name=UNIQUE),
         )
+    if not _has_index(TABLE, COMPANY_INDEX):
+        op.create_index(COMPANY_INDEX, TABLE, ["company_id"], unique=False)
     if not _has_index(TABLE, USER_INDEX):
         op.create_index(USER_INDEX, TABLE, ["user_id"], unique=False)
 

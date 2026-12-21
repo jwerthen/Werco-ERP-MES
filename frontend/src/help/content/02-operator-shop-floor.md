@@ -134,6 +134,7 @@ Record what you make as you go. There are three ways, depending on how you like 
 
 **The fast way — one part at a time:**
 - Each time you finish a good part, tap **+1 piece** on the job card. The count records itself after a short pause, and **Undo** takes back a tap that has not been saved yet. This is the simplest method for most stations.
+- If a save's outcome is unknown, tap **Check original pieces**. That check uses the original report, even after the job has left **My work**. **Check Out** and **Hold** wait until tapped pieces have saved or that check is done.
 - If the card shows **Process steps**, tap it to record measurements and checks. A measurement that is truly out of tolerance offers **Hold + file NCR**, which puts the job on hold and files the report for quality.
 
 **The batch way — several at once:**

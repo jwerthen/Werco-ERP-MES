@@ -78,7 +78,7 @@ jest.mock('../context/AuthContext', () => ({
 
 jest.mock('../context/TourContext', () => ({
   __esModule: true,
-  useTour: () => ({ startTour: jest.fn(), isTourComplete: () => true }),
+  useTour: () => ({ startTour: jest.fn(), isTourComplete: () => true, completionsReady: true }),
 }));
 
 import Layout from './Layout';
