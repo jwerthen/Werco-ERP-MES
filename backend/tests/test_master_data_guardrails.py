@@ -1,5 +1,8 @@
 """Wave 3 slice W3.1 master-data guardrail API doors."""
 
+import io
+import zipfile
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -7,9 +10,11 @@ from sqlalchemy.orm import Session
 from app.core.security import create_access_token
 from app.models.bom import BOM, BOMItem
 from app.models.company import Company
+from app.models.laser_thickness_route import LaserThicknessRoute
 from app.models.part import Part
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
+from app.models.work_order import WorkOrderOperation
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
@@ -195,6 +200,25 @@ def test_bom_bulk_tag_is_draft_only_and_tenant_scoped(db_session: Session, clien
     assert long_tags.json()["items"][0]["tags"] == eight
     assert len(eight) == 263
 
+    spaced = ", ".join(letter * 32 for letter in "ABCDEFGH")
+    assert len(spaced) == 270
+    spaced_tags = client.post(
+        f"/api/v1/bom/{bom.id}/items/bulk-tag",
+        json={"item_ids": [item.id], "tags": spaced, "mode": "replace"},
+        headers=headers,
+    )
+    assert spaced_tags.status_code == 200
+    assert spaced_tags.json()["items"][0]["tags"] == eight
+    assert len(spaced_tags.json()["items"][0]["tags"]) == 263
+
+    too_long = ", ".join(letter * 32 for letter in "ABCDEFGHI")
+    refused_long = client.post(
+        f"/api/v1/bom/{bom.id}/items/bulk-tag",
+        json={"item_ids": [item.id], "tags": too_long, "mode": "replace"},
+        headers=headers,
+    )
+    assert refused_long.status_code == 422
+
     bom.status = "released"
     db_session.commit()
     frozen = client.post(
@@ -291,3 +315,73 @@ def test_laser_thickness_routes_are_admin_only_and_non_overlapping(db_session: S
     )
     assert refused_mill.status_code == 400
     assert "laser" in refused_mill.json()["detail"].lower()
+
+
+def _cnc_zip(*names: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in names:
+            zf.writestr(name, "M30")
+    return buf.getvalue()
+
+
+def test_mixed_thickness_import_does_not_route_unmatched_nests(
+    db_session: Session, client: TestClient, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path))
+    admin = _user(db_session)
+    auto = WorkCenter(
+        code="LASER-AUTO",
+        name="Ermaksan Fiber Laser",
+        work_center_type="laser",
+        is_active=True,
+        company_id=COMPANY_A,
+    )
+    routed = WorkCenter(
+        code="LASER-THICK",
+        name="Bystronic Laser",
+        work_center_type="laser",
+        is_active=True,
+        company_id=COMPANY_A,
+    )
+    db_session.add_all([auto, routed])
+    db_session.commit()
+    db_session.refresh(auto)
+    db_session.refresh(routed)
+    db_session.add(
+        LaserThicknessRoute(
+            company_id=COMPANY_A,
+            min_thickness_in=0.2,
+            max_thickness_in=0.3,
+            work_center_id=routed.id,
+            is_active=True,
+        )
+    )
+    db_session.commit()
+
+    response = client.post(
+        "/api/v1/work-orders/laser-nest-packages/standalone/import",
+        headers=_headers(admin),
+        data={"release": "true"},
+        files={
+            "file": (
+                "nests.zip",
+                io.BytesIO(
+                    _cnc_zip(
+                        "NEST-A_A36_0.25in_48x96.nc",
+                        "NEST-B_A36_0.125in_48x96.nc",
+                    )
+                ),
+                "application/zip",
+            )
+        },
+    )
+    assert response.status_code == 200, response.text
+    child_id = response.json()["child_work_order"]["id"]
+    ops = (
+        db_session.query(WorkOrderOperation)
+        .filter(WorkOrderOperation.work_order_id == child_id)
+        .order_by(WorkOrderOperation.sequence)
+        .all()
+    )
+    assert [op.work_center_id for op in ops] == [routed.id, auto.id]

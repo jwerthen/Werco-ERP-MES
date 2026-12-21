@@ -4173,10 +4173,10 @@ async def _run_laser_nest_import(
         else:
             # Legacy CNC-program import path, unchanged.
             nests = parse_laser_nest_folder(package_dir)
-        package_thickness = next((nest.thickness for nest in nests if getattr(nest, "thickness", None)), None)
-        laser_work_center = _find_laser_work_center(
-            db, company_id, work_center_id, thickness=None if work_center_id else package_thickness
-        )
+        # Package fallback is the pre-routing pick: an explicit machine, else
+        # shop-wide auto-detect. Thickness rules stamp matching rows only, so an
+        # unmatched nest must not inherit a laser chosen for a different thickness.
+        laser_work_center = _find_laser_work_center(db, company_id, work_center_id)
 
         # Resolve every DISTINCT per-row work-center override BEFORE the atomic
         # build, with the same active + company-scoped semantics (and 404) as the

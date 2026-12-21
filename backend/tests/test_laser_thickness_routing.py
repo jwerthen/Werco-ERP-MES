@@ -96,6 +96,27 @@ def test_matching_rule_replaces_the_frozen_nest(db_session: Session):
     assert work_center_for_thickness(db_session, 1, "0.250").id == laser.id
 
 
+def test_mixed_thickness_package_routes_only_the_matching_nest(db_session: Session):
+    laser = _work_center(db_session, code="LASER-T", name="Fiber Laser T", work_center_type="laser")
+    db_session.add(
+        LaserThicknessRoute(
+            company_id=1,
+            min_thickness_in=0.2,
+            max_thickness_in=0.3,
+            work_center_id=laser.id,
+            is_active=True,
+        )
+    )
+    db_session.commit()
+
+    matched = _nest(thickness="0.250")
+    unmatched = _nest(nest_name="NEST-2", cnc_file_name="nest2.nc", thickness="0.125")
+    routed, centers = apply_thickness_row_overrides(db_session, 1, [matched, unmatched], package_work_center_id=None)
+    assert routed[0].work_center_id == laser.id
+    assert routed[1].work_center_id is None
+    assert list(centers) == [laser.id]
+
+
 def test_route_to_a_non_laser_is_ignored(db_session: Session):
     mill = _work_center(db_session, code="MILL-T", name="Mill T", work_center_type="mill")
     db_session.add(

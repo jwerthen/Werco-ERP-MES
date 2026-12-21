@@ -85,9 +85,10 @@ def apply_thickness_row_overrides(db: Session, company_id: int, nests: Iterable,
     """Stamp a per-row laser only when a thickness rule matches.
 
     ``ParsedLaserNest`` is frozen, so a match returns a replaced copy. No match
-    leaves ``work_center_id`` unset so the package-level fallback (and a
-    reimport's existing machine) still apply. An explicit package or row
-    machine skips thickness routing.
+    leaves ``work_center_id`` unset so the package-level fallback (shop-wide
+    auto-detect, or a reimport's existing machine) still apply. The package
+    fallback itself must not be chosen from another nest's thickness. An
+    explicit package or row machine skips thickness routing.
     """
     routed_nests = []
     matched: dict[int, WorkCenter] = {}

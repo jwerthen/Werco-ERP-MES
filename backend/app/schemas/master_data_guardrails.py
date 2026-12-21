@@ -47,8 +47,18 @@ class MaterialSkuBuildResponse(UTCModel):
 
 class BomBulkTagRequest(BaseModel):
     item_ids: List[int] = Field(..., min_length=1, max_length=200)
-    tags: str = Field(..., min_length=1, max_length=263)
+    tags: str = Field(..., min_length=1)
     mode: str = Field(default="add", description="add, replace, or remove")
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, value: str) -> str:
+        from app.services.bom_line_tags import normalize_tags
+
+        normalized = normalize_tags(value)
+        if not normalized:
+            raise ValueError("tags must name at least one tag")
+        return normalized
 
     @field_validator("mode")
     @classmethod

@@ -33,6 +33,14 @@ def test_eight_max_length_tags_fit_the_serialized_limit():
     assert len(serialized) == MAX_TAGS_SERIALIZED == 263
 
 
+def test_comma_space_list_normalizes_to_the_serialized_limit():
+    spaced = ", ".join(_tag(letter) for letter in "ABCDEFGH")
+    assert len(spaced) == 270
+    serialized = normalize_tags(spaced)
+    assert serialized is not None
+    assert len(serialized) == MAX_TAGS_SERIALIZED == 263
+
+
 def test_bulk_add_accepts_an_eighth_max_length_tag():
     current = ",".join(_tag(letter) for letter in "ABCDEFG")
     serialized = apply_tag_mode(current, _tag("H"), "add")

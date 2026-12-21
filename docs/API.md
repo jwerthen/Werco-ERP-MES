@@ -5122,6 +5122,12 @@ environment variable or deployment configuration change is needed.
 >    group-keyed probe would miss under exactly the data shape that makes auto-detect wrong.
 >    `is_active` is **not** filtered on this step: "the same machine as the rest of the job" is the
 >    point, and a work center holding live work cannot be deactivated anyway.
+> Between (2) and (3), when the caller named neither a row nor a package machine, an active
+> laser thickness window (`/admin/settings/laser-thickness-routes`) stamps **that nest only**.
+> A nest whose thickness matches no window keeps the fallback that applied before thickness
+> routing — the job's incumbent machine, else shop-wide auto-detect — and does **not** inherit
+> a laser chosen because a different nest in the same package matched a window.
+>
 > 4. **Auto-detect** when none of the above apply: among active work centers whose name/code/type
 >    matches `%laser%`, **`%ermaksan%`** or **`%fiber%`**, the pick prefers entries mentioning
 >    **"ermaksan"** or **"fiber"** (the Ermaksan fiber laser), then any other laser, with entries
@@ -7765,7 +7771,7 @@ environment variable or deployment configuration change is needed.
 | DELETE | `/bom/{id}` | **Soft**-delete a draft BOM; its lines are retained. Returns `{"message": "BOM deleted", "can_restore": true}` | Admin / Manager |
 | POST | `/bom/{id}/restore` | Restore a soft-deleted BOM (**400** if it is not deleted). It comes back **active** unless another BOM of the same part is already active, in which case it comes back **inactive** (`{"message": "BOM restored as inactive — another BOM of this part is active", "bom_id": …, "is_active": false}`); a concurrent activation between the check and the commit is **409**. See [BOM per revision](#bom-per-revision) | Admin / Manager |
 | POST | `/bom/{id}/items` | Add a line to a BOM. ⚠️ **`unit_of_measure` changed behaviour on 2026-07-27** — see [below](#bom-line-unit-of-measure). **404** `Component part not found` for a missing or deleted component, **409** for an inactive one (PR 12b, see [Dead component lines](#bom-dead-component-lines)). Optional `tags` is a comma-separated planner label list (KIT, PAINT) | Admin / Manager / Supervisor |
-| POST | `/bom/{id}/items/bulk-tag` | Add, replace, or remove tags on selected draft BOM lines (`item_ids`, `tags`, `mode` = `add` / `replace` / `remove`). Draft only (**400** otherwise). One audit row per changed line. **404** if any id is not on this BOM | Admin / Manager / Supervisor |
+| POST | `/bom/{id}/items/bulk-tag` | Add, replace, or remove tags on selected draft BOM lines (`item_ids`, `tags`, `mode` = `add` / `replace` / `remove`). Spaces around commas are stripped before the 263-character stored-form limit is applied, so eight 32-character tags joined with comma-space are accepted. Draft only (**400** otherwise). One audit row per changed line. **404** if any id is not on this BOM | Admin / Manager / Supervisor |
 | PUT | `/bom/items/{id}` | Update a BOM line. ⚠️ Same — an omitted `unit_of_measure` is left alone; an explicit clear re-inherits | Admin / Manager / Supervisor |
 | DELETE | `/bom/items/{id}` | Remove a BOM line | Admin / Manager |
 
