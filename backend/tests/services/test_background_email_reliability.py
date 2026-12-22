@@ -401,3 +401,58 @@ def test_digest_recovers_prior_sending_claim_without_repeating_old_items(
     db_session.refresh(old)
     db_session.refresh(new)
     assert old.processed and new.processed
+
+
+@pytest.mark.requires_db
+def test_digest_recovery_finds_claim_after_labor_ai_anchor_was_processed(
+    db_session, admin_user, queued_email, monkeypatch
+):
+    import json
+    from datetime import datetime
+
+    from app.models.notification import DigestQueue, NotificationPreference
+
+    db_session.add(
+        NotificationPreference(
+            company_id=1, user_id=admin_user.id, preferences={}, digest_enabled=True, digest_frequency='DAILY'
+        )
+    )
+    labor = DigestQueue(
+        company_id=1,
+        user_id=admin_user.id,
+        event_type='labor_ai.daily_summary',
+        event_data={'title': 'Labor AI: closed 1, approved 0, 0 need you'},
+        processed=True,
+        created_at=datetime.utcnow(),
+    )
+    remaining = DigestQueue(
+        company_id=1,
+        user_id=admin_user.id,
+        event_type='WO_LATE',
+        event_data={'wo_number': 'WO-REMAINING'},
+        processed=False,
+        created_at=datetime.utcnow(),
+    )
+    db_session.add_all([labor, remaining])
+    db_session.flush()
+    db_session.add(
+        NotificationLog(
+            company_id=1,
+            user_id=admin_user.id,
+            channel='email',
+            event_type='email.daily_digest',
+            provider_status='accepted',
+            sent=True,
+            related_type='digest_queue',
+            related_id=labor.id,
+            body=json.dumps({'digest_item_ids': [labor.id, remaining.id]}),
+        )
+    )
+    db_session.commit()
+    smtp = AsyncMock(return_value=True)
+    monkeypatch.setattr(jobs.email_service, 'send_email', smtp)
+    assert asyncio.run(jobs.send_daily_digest_task())['digests_sent'] == 0
+    smtp.assert_not_called()
+    db_session.refresh(labor)
+    db_session.refresh(remaining)
+    assert labor.processed and remaining.processed

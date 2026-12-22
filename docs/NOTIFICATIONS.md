@@ -230,7 +230,9 @@ notification for their own clocks; the prompts on their screens are the reminder
 `LABOR_AI_IN_APP_ONLY_EVENTS`: they are absent from Admin Settings → Email Recipients, a saved
 preference cannot enable email or digest, and `send_email_task` suppresses any Labor AI email
 already queued. A queued daily digest drops Labor AI keys from both `events` and the `sections`
-the template renders, so a mixed digest cannot mail those alerts. The crons fire only when the
+the template renders, so a mixed digest cannot mail those alerts. Those Labor AI queue rows stay
+unprocessed until the digest delivery settles, so recovery can still find a `sending` / `accepted`
+/ `unknown` claim whose `related_id` was the Labor AI item. The crons fire only when the
 worker's `WORKER_CRON_JOBS` selects them (see `docs/DEPLOYMENT_RUNBOOK.md` → Labor AI). Behavior:
 [LABOR_AI.md](LABOR_AI.md).
 
