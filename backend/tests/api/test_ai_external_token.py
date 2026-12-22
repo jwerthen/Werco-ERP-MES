@@ -1786,6 +1786,7 @@ class TestFilterOracles:
             "/work-orders/browse?group=customer",
             "/work-orders/browse?group=customer_po",
             "/work-orders/browse?group=part",
+            "/work-orders/browse?group=assembly",
             "/shop-floor/operations?search=brake",
             "/quotes/?customer=ITARCANARY Defense Systems",
             "/quotes/?search=ITAR",

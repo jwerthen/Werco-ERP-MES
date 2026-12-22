@@ -1272,6 +1272,7 @@ def _capture_laser_nests(
             thickness=nest.thickness,
             sheet_size=nest.sheet_size,
             revision=nest.revision,
+            unit_part_id=nest.unit_part_id,
             # PR 6: the parts-table rows as they stand, re-resolved at build (owner decision Q3).
             parts=[
                 PlanLaserNestPart(
@@ -1453,6 +1454,7 @@ def _build_laser_nests(
             # The program's revision label carries (it describes the program, not the run);
             # a snapshot stored before migration 138 has none and reads as "A".
             revision=nest.revision or "A",
+            unit_part_id=nest.unit_part_id,
         )
         db.add(new_nest)
         new_nests.append(new_nest)

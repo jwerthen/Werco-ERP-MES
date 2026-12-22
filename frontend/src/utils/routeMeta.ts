@@ -46,6 +46,7 @@ export const routeTitles: Record<string, string> = {
   '/laser-nests/untied': 'Untied Laser Nests',
   '/laser-nests/parts-backfill': 'Laser Nest Parts Backfill',
   '/laser-nests/unmatched-parts': 'Unmatched Nest Parts',
+  '/laser-nests/no-assembly': 'Nests with no assembly',
   '/maintenance': 'Maintenance',
   '/continuous-improvement': 'Continuous Improvement',
   '/tool-management': 'Tool Management',

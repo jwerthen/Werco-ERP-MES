@@ -1,7 +1,8 @@
-"""Derived nest_units on work-order and shop-floor reads (Phase 1, no migration).
+"""Derived nest_units on work-order and shop-floor reads.
 
-Resolution: distinct unit_part_id on live nests' parts rows; else a laser child's
-parent / own part; else []. Reads never parse a PDF. Browse is batched.
+Resolution: laser_nests.unit_part_id when set (migration 155); else distinct
+unit_part_id on live nests' parts rows; else a laser child's parent / own part;
+else []. Reads never parse a PDF. Browse is batched.
 """
 
 import pytest

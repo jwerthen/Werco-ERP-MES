@@ -24,7 +24,12 @@ from sqlalchemy.orm import Session, joinedload
 from app.api.audit_guard import required_audit
 from app.api.date_window import LOCAL_DATE_FROM_DESCRIPTION, LOCAL_DATE_TO_DESCRIPTION, company_date_window
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user, require_role
-from app.core.credentials import API_TOKEN_NEST_REPLACE, is_api_token_credential, is_interactive_person
+from app.core.credentials import (
+    API_TOKEN_NEST_REPLACE,
+    API_TOKEN_NEST_UNIT,
+    is_api_token_credential,
+    is_interactive_person,
+)
 from app.core.upload_limits import (
     ensure_upload_within_limit,
     read_upload_within_limit,
@@ -72,7 +77,9 @@ from app.schemas.work_order import (
     LaserNestAttachDocument,
     LaserNestManualResponse,
     LaserNestPdfExtractionResponse,
+    LaserNestUnitUpdate,
     LaserNestUpdate,
+    NoAssemblyNestListResponse,
 )
 from app.services.audit_service import AuditService, AuditWriteError
 from app.services.document_access import can_view_document, visible_document_or_404
@@ -134,6 +141,11 @@ from app.services.laser_nest_service import (
     sync_laser_nest_to_operation,
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
+from app.services.laser_nest_unit_service import (
+    apply_nest_unit_part_id,
+    list_nests_with_no_assembly,
+    nest_unit_payload,
+)
 from app.services.operation_action_gates import (
     API_TOKEN_NEST_PART_AI_READ,
     API_TOKEN_NEST_PART_ASSIGN,
@@ -943,6 +955,24 @@ def list_unmatched_laser_nest_parts(
     )
 
 
+@router.get("/no-assembly", response_model=NoAssemblyNestListResponse)
+def list_laser_nests_with_no_assembly(
+    work_order_id: Optional[int] = Query(None, ge=1, description="Only this laser job's nests"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_UNTIED_NEST_READ_ROLES),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Live nests whose resolved assembly / unit is empty: the office tagging worklist.
+
+    A nest is untagged when ``nest_units`` resolves to ``[]`` — no stored
+    ``unit_part_id``, no parts-row unit, and no laser-child parent / own part.
+    Pure read: writes nothing. Admin / Manager / Supervisor.
+    """
+    return list_nests_with_no_assembly(db, company_id, work_order_id=work_order_id, limit=limit, offset=offset)
+
+
 NEST_PART_AUDIT_UNAVAILABLE_DETAIL = (
     "The audit record for this laser nest parts decision could not be saved; nothing was changed. Retry."
 )
@@ -983,9 +1013,55 @@ def update_laser_nest_part(
             version=payload.version,
             audit=audit,
         )
+        from app.services.laser_nest_unit_service import sync_nest_unit_from_parts
+
+        sync_nest_unit_from_parts(db, nest, company_id=company_id)
         db.commit()
     db.refresh(row)
     return nest_part_response(db, company_id, current_user, nest, [row])[0]
+
+
+NEST_UNIT_AUDIT_UNAVAILABLE_DETAIL = (
+    "The audit record for this nest assembly tag could not be saved; nothing was changed. Retry."
+)
+
+
+@router.post("/{laser_nest_id}/unit", response_model=LaserNestManualResponse)
+def set_laser_nest_unit(
+    laser_nest_id: int,
+    payload: LaserNestUnitUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Set or clear the assembly / unit this nest is cutting for.
+
+    ``unit_part_id`` null clears the tag. A live part of the active company is
+    required otherwise (404). Parts-table rows on the nest are stamped to the
+    same unit. Admin / Manager / Supervisor. Any API token is 403. The audit
+    record is required: if it cannot be written nothing is saved (503).
+    """
+    if is_api_token_credential(current_user) or not is_interactive_person(current_user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_UNIT)
+    assert_not_badge_only(current_user)
+    nest = _load_nest(db, laser_nest_id, company_id)
+    old_unit = nest.unit_part_id
+    with required_audit(db, NEST_UNIT_AUDIT_UNAVAILABLE_DETAIL):
+        apply_nest_unit_part_id(db, nest, payload.unit_part_id, company_id=company_id, sync_parts_rows=True)
+        audit.log_update(
+            resource_type="laser_nest",
+            resource_id=nest.id,
+            resource_identifier=nest.cnc_number or nest.nest_name,
+            old_values={"unit_part_id": old_unit},
+            new_values={"unit_part_id": nest.unit_part_id},
+            extra_data={"source": "nest_unit"},
+        )
+        db.commit()
+    db.refresh(nest)
+    payload_units = nest_unit_payload(db, company_id, nest)
+    nest.nest_units = payload_units
+    return LaserNestManualResponse(**manual_nest_response_dict(nest, current_user))
 
 
 @router.patch("/{laser_nest_id}", response_model=LaserNestManualResponse)

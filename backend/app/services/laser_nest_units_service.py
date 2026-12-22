@@ -1,14 +1,15 @@
-"""Derived assembly / unit display for laser nests (Phase 1, no migration).
+"""Derived assembly / unit display for laser nests.
 
-``nest_units`` is computed on read from stored ``laser_nest_parts.unit_part_id``
-values. Read endpoints never parse a nest PDF.
+``nest_units`` is computed on read. Read endpoints never parse a nest PDF.
 
 Resolution, per work order and per live nest:
 
-1. Distinct ``unit_part_id`` on parts rows of live, non-deleted nests, tenant-scoped.
-2. Else, for a laser-cutting work order that has a parent (or its own ``part_id``),
+1. ``laser_nests.unit_part_id`` when the office tag is set (migration 155).
+2. Else distinct ``unit_part_id`` on parts rows of live, non-deleted nests.
+3. Else, for a laser-cutting work order that has a parent (or its own ``part_id``),
    the parent's part, or the work order's own part when the parent has none.
-3. Else ``[]``.
+   Skipped when the office cleared the nest tag (``unit_assembly_cleared``).
+4. Else ``[]``.
 
 The list is deduped and ordered by part number, then part id.
 """
@@ -66,8 +67,10 @@ def _units_from_ids(part_ids: Iterable[int], parts: Dict[int, Part]) -> List[Dic
     return _sort_units(units)
 
 
-def _live_nests_for_work_orders(db: Session, company_id: int, work_order_ids: Sequence[int]) -> List[Tuple[int, int]]:
-    """``(work_order_id, laser_nest_id)`` for live nests on live operations of those jobs."""
+def _live_nests_for_work_orders(
+    db: Session, company_id: int, work_order_ids: Sequence[int]
+) -> List[Tuple[int, int, Optional[int], bool]]:
+    """``(work_order_id, laser_nest_id, unit_part_id, unit_assembly_cleared)`` for live nests."""
     if not work_order_ids:
         return []
     return (
@@ -85,7 +88,7 @@ def _live_nests_for_work_orders(db: Session, company_id: int, work_order_ids: Se
             LaserNest.is_deleted == False,  # noqa: E712
             WorkOrder.id.in_(list(work_order_ids)),
         )
-        .with_entities(WorkOrder.id, LaserNest.id)
+        .with_entities(WorkOrder.id, LaserNest.id, LaserNest.unit_part_id, LaserNest.unit_assembly_cleared)
         .all()
     )
 
@@ -103,16 +106,32 @@ def _unit_ids_by_nest(db: Session, company_id: int, nest_ids: Sequence[int]) -> 
     by_nest: Dict[int, List[int]] = defaultdict(list)
     if not nest_ids:
         return by_nest
+    tagged = (
+        tenant_query(db, LaserNest, company_id)
+        .filter(LaserNest.id.in_(list(nest_ids)))
+        .with_entities(LaserNest.id, LaserNest.unit_part_id, LaserNest.unit_assembly_cleared)
+        .all()
+    )
+    seen: Dict[int, set] = defaultdict(set)
+    skip_ids = set()
+    for nest_id, unit_part_id, cleared in tagged:
+        if unit_part_id is not None:
+            skip_ids.add(nest_id)
+            _record_unit_id(by_nest, seen, nest_id, unit_part_id)
+        elif cleared:
+            skip_ids.add(nest_id)
+    remaining = [nest_id for nest_id in nest_ids if nest_id not in skip_ids]
+    if not remaining:
+        return by_nest
     rows = (
         tenant_query(db, LaserNestPart, company_id)
         .filter(
-            LaserNestPart.laser_nest_id.in_(list(nest_ids)),
+            LaserNestPart.laser_nest_id.in_(remaining),
             LaserNestPart.unit_part_id.isnot(None),
         )
         .with_entities(LaserNestPart.laser_nest_id, LaserNestPart.unit_part_id)
         .all()
     )
-    seen: Dict[int, set] = defaultdict(set)
     for nest_id, unit_part_id in rows:
         _record_unit_id(by_nest, seen, nest_id, unit_part_id)
     return by_nest
@@ -129,6 +148,11 @@ def _unit_ids_for_nests(db: Session, company_id: int, nests: Sequence[LaserNest]
     seen: Dict[int, set] = defaultdict(set)
     unloaded_ids: List[int] = []
     for nest in nests:
+        if nest.unit_part_id is not None:
+            _record_unit_id(by_nest, seen, nest.id, nest.unit_part_id)
+            continue
+        if getattr(nest, "unit_assembly_cleared", False):
+            continue
         if "parts" in sa_inspect(nest).unloaded:
             unloaded_ids.append(nest.id)
             continue
@@ -179,22 +203,33 @@ def nest_units_for_work_orders(
         return result
 
     nest_rows = _live_nests_for_work_orders(db, company_id, [wo.id for wo in work_orders])
-    nest_ids = [nest_id for _wo_id, nest_id in nest_rows]
+    nest_ids = [nest_id for _wo_id, nest_id, _unit_id, _cleared in nest_rows]
     units_by_nest = _unit_ids_by_nest(db, company_id, nest_ids)
 
     unit_ids_by_wo: Dict[int, List[int]] = defaultdict(list)
     seen_by_wo: Dict[int, set] = defaultdict(set)
-    for work_order_id, nest_id in nest_rows:
-        for unit_part_id in units_by_nest.get(nest_id, []):
+    fallback_ok: Dict[int, bool] = {wo.id: True for wo in work_orders}
+    nests_on_wo: Dict[int, int] = defaultdict(int)
+    cleared_on_wo: Dict[int, int] = defaultdict(int)
+    for work_order_id, nest_id, nest_unit_id, cleared in nest_rows:
+        nests_on_wo[work_order_id] += 1
+        if cleared and nest_unit_id is None:
+            cleared_on_wo[work_order_id] += 1
+            continue
+        unit_ids = [nest_unit_id] if nest_unit_id is not None else units_by_nest.get(nest_id, [])
+        for unit_part_id in unit_ids:
             if unit_part_id in seen_by_wo[work_order_id]:
                 continue
             seen_by_wo[work_order_id].add(unit_part_id)
             unit_ids_by_wo[work_order_id].append(unit_part_id)
+    for work_order_id, nest_count in nests_on_wo.items():
+        if nest_count and cleared_on_wo[work_order_id] == nest_count:
+            fallback_ok[work_order_id] = False
 
     parents = _load_parents(db, company_id, work_orders)
     fallback_ids = []
     for work_order in work_orders:
-        if unit_ids_by_wo.get(work_order.id):
+        if unit_ids_by_wo.get(work_order.id) or not fallback_ok.get(work_order.id, True):
             continue
         fallback = _fallback_part_id(work_order, parents)
         if fallback is not None:
@@ -209,6 +244,9 @@ def nest_units_for_work_orders(
         unit_ids = unit_ids_by_wo.get(work_order.id) or []
         if unit_ids:
             result[work_order.id] = _units_from_ids(unit_ids, parts)
+            continue
+        if not fallback_ok.get(work_order.id, True):
+            result[work_order.id] = []
             continue
         fallback = _fallback_part_id(work_order, parents)
         result[work_order.id] = _units_from_ids([fallback], parts) if fallback is not None else []
@@ -263,7 +301,7 @@ def nest_units_for_nests(
         if units_by_nest.get(nest.id):
             continue
         work_order = nest_work_order[nest.id]
-        if work_order is None:
+        if work_order is None or getattr(nest, "unit_assembly_cleared", False):
             continue
         fallback = _fallback_part_id(work_order, parents)
         if fallback is not None:
@@ -280,6 +318,9 @@ def nest_units_for_nests(
             result[nest.id] = _units_from_ids(unit_ids, parts)
             continue
         work_order = nest_work_order[nest.id]
+        if getattr(nest, "unit_assembly_cleared", False):
+            result[nest.id] = []
+            continue
         fallback = _fallback_part_id(work_order, parents) if work_order is not None else None
         result[nest.id] = _units_from_ids([fallback], parts) if fallback is not None else []
     return result

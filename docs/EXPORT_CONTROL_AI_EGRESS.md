@@ -353,7 +353,7 @@ were the right one.
 - **Refused:** `search` on `/parts/`, `/work-orders/`, `/work-orders/browse`,
   `/shop-floor/operations`, `/quotes/` and `/quality/fai/log`; `customer` on `/work-orders/browse`,
   `/quotes/` and `/quality/fai/log`;
-  `sort=part` / `sort=customer` and `group=customer` / `group=customer_po` / `group=part` on `/work-orders/browse`.
+  `sort=part` / `sort=customer` and `group=customer` / `group=customer_po` / `group=part` / `group=assembly` on `/work-orders/browse`.
 - **Allowed:** filters over fields the redaction keeps, such as ids, statuses, dates, counts,
   booleans, pagination and closed-vocabulary categories (`part_type`, `work_order_type`, downtime
   `category`), the OEE records' `shift_id`, the calendar resolver's `at` and

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import LaserNestImportWizard from './LaserNestImportWizard';
 import { LaserNestPackagePreview } from '../../types';
 import api from '../../services/api';
+import { selectComboBoxOption } from '../../test-utils/comboBox';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -11,6 +12,7 @@ jest.mock('../../services/api', () => ({
     importLaserNestPackage: jest.fn(),
     previewLaserNestPackageStandalone: jest.fn(),
     importLaserNestPackageStandalone: jest.fn(),
+    getParts: jest.fn(),
   },
 }));
 
@@ -188,7 +190,16 @@ describe('LaserNestImportWizard — standalone mode (no workOrderId)', () => {
       package: preview,
       child_work_order: { id: 1201, work_order_number: 'WO-1201' },
     });
+    mockApi.getParts.mockResolvedValue([
+      { id: 90, part_number: 'ASM-100', name: 'Panel assembly', part_type: 'assembly' },
+    ] as never);
   });
+
+  async function pickStandaloneAssembly() {
+    const assembly = await screen.findByLabelText('Assembly / unit');
+    await waitFor(() => expect(mockApi.getParts).toHaveBeenCalled());
+    selectComboBoxOption(assembly, /ASM-100/);
+  }
 
   it('previews via the standalone endpoint and explains that a new laser WO will be created', async () => {
     render(<LaserNestImportWizard open onClose={jest.fn()} onImported={jest.fn()} />);
@@ -212,12 +223,14 @@ describe('LaserNestImportWizard — standalone mode (no workOrderId)', () => {
     const onImported = jest.fn();
     render(<LaserNestImportWizard open workCenterId={7} onClose={jest.fn()} onImported={onImported} />);
     await previewPackage(mockApi.previewLaserNestPackageStandalone as unknown as jest.Mock);
+    await pickStandaloneAssembly();
 
     fireEvent.click(screen.getByRole('button', { name: /^import 2 nests$/i }));
 
     await waitFor(() => expect(mockApi.importLaserNestPackageStandalone).toHaveBeenCalledTimes(1));
     const [payload] = mockApi.importLaserNestPackageStandalone.mock.calls[0];
     expect(payload.work_center_id).toBe(7);
+    expect(payload.rows?.[0]).toEqual(expect.objectContaining({ unit_part_id: 90 }));
     expect(payload.release).toBe(false);
     expect(payload.rows).toHaveLength(2);
     expect(payload.rows?.map((r) => r.source_file)).toEqual(['sheet-1.pdf', 'sheet-2.pdf']);

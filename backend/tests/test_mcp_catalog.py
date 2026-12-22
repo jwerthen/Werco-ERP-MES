@@ -275,6 +275,9 @@ class TestMembership:
             # The laser nest parts AI read (PR 6d): sending a scanned nest PDF to the model.
             ("POST", "/api/v1/laser-nests/parts/ai-read"),
             ("POST", "/api/v1/laser-nests/{laser_nest_id}/parts/ai-read"),
+            # Nest assembly tag and standalone parent link: office judgments.
+            ("POST", "/api/v1/laser-nests/{laser_nest_id}/unit"),
+            ("POST", "/api/v1/work-orders/{work_order_id}/link-parent"),
         }
         assert PART_CHANGE_JUDGMENT_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert EGRESS_SWITCH_OPERATIONS <= set(EXCLUDED_OPERATIONS)

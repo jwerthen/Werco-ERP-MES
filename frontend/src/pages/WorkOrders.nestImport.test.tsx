@@ -1,4 +1,5 @@
 import { workOrderBrowseFixture } from '../testUtils/workOrderBrowseFixture';
+import { selectComboBoxOption } from '../test-utils/comboBox';
 /**
  * Standalone laser-nest import from the Work Orders list, plus part-less
  * (part_id NULL) laser WO row rendering.
@@ -38,6 +39,9 @@ jest.mock('../services/api', () => ({
     releaseWorkOrder: jest.fn(),
     previewLaserNestPackageStandalone: jest.fn(),
     importLaserNestPackageStandalone: jest.fn(),
+    getParts: jest.fn().mockResolvedValue([
+      { id: 90, part_number: 'ASM-100', name: 'Panel assembly', part_type: 'assembly' },
+    ]),
   },
 }));
 
@@ -226,6 +230,8 @@ describe('WorkOrders — standalone Import Nest Package action', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /^preview$/i }));
 
     await waitFor(() => expect(mockedApi.previewLaserNestPackageStandalone).toHaveBeenCalledTimes(1));
+    const assembly = await within(dialog).findByLabelText('Assembly / unit');
+    selectComboBoxOption(assembly, /ASM-100/);
     fireEvent.click(await within(dialog).findByRole('button', { name: /^import 1 nest$/i }));
 
     await waitFor(() => expect(mockedApi.importLaserNestPackageStandalone).toHaveBeenCalledTimes(1));

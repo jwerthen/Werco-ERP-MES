@@ -207,6 +207,17 @@ API_TOKEN_NEST_REPLACE = (
     "a person's judgment and needs their reason: do it signed in to the app, not with an API token."
 )
 
+# Tagging the assembly a nest is cutting for, and linking a standalone nest job to a parent
+# assembly, are office judgments. Both routes refuse every API token.
+API_TOKEN_NEST_UNIT = (
+    "Setting the assembly a laser nest is cutting for is a person's judgment: do it signed in to the app, "
+    "not with an API token."
+)
+API_TOKEN_NEST_PARENT_LINK = (
+    "Linking a standalone nest work order to a parent assembly is a person's judgment: do it signed in to "
+    "the app, not with an API token."
+)
+
 # The part change log (unit change log PR 4a, migration 142): recording a change against a part,
 # editing it, responding to or deciding a floor suggestion, marking one implemented, verifying a
 # change on a unit, withdrawing and superseding are each a person's judgment, attributed to the
