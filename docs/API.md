@@ -19890,7 +19890,9 @@ The SPA refreshes the access JWT before every socket connect and reconnect, incl
 15-minute access TTL, a cell/Wi-Fi switch, or a background-tab wake. Reconnect does not retry an
 expired token into a handshake **403**. A refused refresh ends the session the same way HTTP
 already does: `floor_pin_reauth_required` returns the badge user to Employee ID sign-in, and an
-invalid or expired refresh token logs the session out. Only a transient refresh failure retries.
+invalid or expired refresh token logs the session out. A temporary account lock does not clear
+the session; reconnect retries refresh, matching the HTTP interceptor. Only a transient refresh
+failure or that lock retries.
 The header **UPDATES** pill reads **OFFLINE** only when the browser reports no network *and* the
 updates socket is not open; a brief socket drop while the session is live reads **RECONNECTING**.
 

@@ -146,6 +146,27 @@ describe('useWebSocket token refresh', () => {
     unmount();
   });
 
+  it('retries refresh after a temporary account lock without ending the session', async () => {
+    const locked = { response: { status: 403, data: { detail: 'Account is locked' } } };
+    ensureFreshAccessToken.mockRejectedValueOnce(locked);
+    endSessionIfRefreshRejected.mockReturnValue(false);
+    const { unmount } = renderHook(() =>
+      useWebSocket({ url: 'ws://localhost/ws/updates?token=stale-token', reconnectMinDelayMs: 1000 })
+    );
+
+    await waitFor(() => expect(ensureFreshAccessToken).toHaveBeenCalledTimes(1));
+    expect(endSessionIfRefreshRejected).toHaveBeenCalledWith(locked);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    ensureFreshAccessToken.mockResolvedValue('fresh-token');
+    await act(async () => {
+      jest.advanceTimersByTime(1500);
+    });
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    expect(FakeWebSocket.instances[0].url).toContain('token=fresh-token');
+    unmount();
+  });
+
   it('logs out a dead refresh token instead of retrying refresh', async () => {
     const deadRefresh = { response: { status: 401, data: { detail: 'Invalid or expired refresh token' } } };
     ensureFreshAccessToken.mockRejectedValue(deadRefresh);

@@ -112,4 +112,16 @@ describe('endSessionIfRefreshRejected', () => {
     expect(api.endSessionIfRefreshRejected(error)).toBe(false);
     expect(sessionStorage.getItem('token')).toBe('stale-access');
   });
+
+  it('leaves the session alone when refresh is refused for a temporary account lock', () => {
+    api.setTokens('live-access', 'live-refresh', 30);
+    const error = {
+      isAxiosError: true,
+      response: { status: 403, data: { detail: 'Account is locked' } },
+    };
+
+    expect(api.endSessionIfRefreshRejected(error)).toBe(false);
+    expect(sessionStorage.getItem('token')).toBe('live-access');
+    expect(sessionStorage.getItem('refreshToken')).toBe('live-refresh');
+  });
 });

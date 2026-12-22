@@ -849,8 +849,10 @@ class ApiService {
 
   /**
    * End the session when `/auth/refresh` refused it. Returns true when the
-   * session was ended. A network error, 429, or 5xx returns false so a
-   * WebSocket reconnect can retry without logging the user out.
+   * session was ended. A temporary account lock is a 403, and the current
+   * access token is still accepted, so that refusal returns false and a
+   * WebSocket reconnect can retry. Network errors, 429, and 5xx do the same.
+   * An invalid refresh token (401) and `floor_pin_reauth_required` end it.
    */
   endSessionIfRefreshRejected(error: unknown): boolean {
     if (isFloorPinReauthRequired(error)) {
@@ -858,7 +860,7 @@ class ApiService {
       return true;
     }
     const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-    if (status === 401 || status === 403) {
+    if (status === 401) {
       this.logout();
       this.redirectToLoginUnlessKiosk();
       return true;
