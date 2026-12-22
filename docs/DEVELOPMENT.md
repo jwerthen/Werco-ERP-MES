@@ -458,7 +458,7 @@ you did not mean to change what the model sees, revert the edit instead.
 **Append, never edit: the base-ref check.** Without it, the cheapest way to turn the guard
 green would be to overwrite the last `sha256` in place. That records a different request
 under a version that already labels historical usage rows. So, in CI:
-- the Backend Tests job checks out with `fetch-depth: 2`, so the tested commit's parent is
+- each Backend Tests shard checks out with `fetch-depth: 2`, so the tested commit's parent is
   present;
 - the pytest step exports `PROMPT_LOCK_BASE_REF=HEAD^1`, the first parent of the commit under
   test. On a pull request that is GitHub's test merge commit, whose first parent is the
@@ -639,7 +639,7 @@ They build five synthetic `FROM scratch` contexts using Docker's real ignore mat
 and run two Redis memory-pressure checks. They never copy the repository's real
 `.env`, database, upload, or credential data into Docker. A running Docker daemon is
 required when enabled; otherwise these integrations skip locally. CI's Backend Tests
-sets this flag explicitly.
+shards set this flag explicitly.
 
 ## Project Structure
 
