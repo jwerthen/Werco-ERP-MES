@@ -80,6 +80,12 @@ import {
 import axios, { AxiosInstance, AxiosError, AxiosRequestConfig } from 'axios';
 import { normalizeAxiosErrorDetail, parseBlobErrorBody } from '../utils/apiError';
 import { floorPinReauthMessage, isFloorPinReauthRequired } from './badgeSignOn';
+
+/** `/auth/refresh` answers 403 `Account is locked` for a temporary lockout. */
+function isTemporaryAccountLock(error: unknown): boolean {
+  const response = (error as { response?: { status?: unknown; data?: { detail?: unknown } } } | null)?.response;
+  return response?.status === 403 && response.data?.detail === 'Account is locked';
+}
 import { PIN_REAUTH_REASON, setSignInNotice } from '../utils/signInNotice';
 import { isBadgeSignIn, MUST_CHANGE_PASSWORD_DETAIL } from '../utils/passwordChangeGate';
 import { downloadFilename } from '../utils/contentDisposition';
@@ -769,11 +775,13 @@ class ApiService {
             originalRequest.headers['Authorization'] = `Bearer ${this.token}`;
             return this.api(originalRequest);
           } catch (refreshError) {
-            // Refresh failed, logout and redirect — with the reason when the server
-            // ended the session over the floor-PIN rule.
+            // A temporary account lock refuses refresh with 403 while the session
+            // can recover after the lock ends. Keep the tokens and reject this
+            // request. Any other refresh failure still ends the session, with the
+            // reason when the server ended it over the floor-PIN rule.
             if (isFloorPinReauthRequired(refreshError)) {
               this.endSessionForPinReauth(refreshError);
-            } else {
+            } else if (!isTemporaryAccountLock(refreshError)) {
               this.logout();
               this.redirectToLoginUnlessKiosk();
             }
