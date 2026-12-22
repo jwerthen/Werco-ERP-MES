@@ -19,19 +19,20 @@ Triggered on: Pull requests to `main` or `develop`
 
 | Stage | Description | Required |
 |-------|-------------|----------|
-| Detect Changes | Only runs checks for changed files | - |
-| Frontend Checks | Linting, type check, tests, build | If frontend changed |
+| PR Summary | Records that frontend and backend gates live in `ci-cd.yml` | No |
 
-> **There is no backend job here, deliberately.** Until 2026-08-13 this workflow
-> carried a `Backend Checks` job that ran the whole backend pytest suite (5516
-> tests, ~38 min) on every PR touching `backend/**` — concurrently with
-> `ci-cd.yml`'s `Backend Tests` running the identical suite — and a lint half that
-> was a strict subset of `ci-cd.yml`'s `Backend Linting` (same Black/isort/Flake8/
-> Bandit, minus MyPy). Nothing in `pr-check.yml` is a required status check, so
-> that ~38 minutes per backend PR could not change whether the PR could merge.
-> The backend gate is unchanged and still blocking — it just lives in `ci-cd.yml`
-> only. `backend/tests/test_ci_workflow_gates.py::TestPrCheckDoesNotDuplicateTheBackendSuite`
-> stops the duplicate growing back **and** asserts the `ci-cd.yml` gate still exists.
+> **There is no frontend or backend test job here, deliberately.** Until this
+> change the workflow carried a `Frontend Checks` job that re-ran ESLint,
+> TypeScript, and Jest — already required as `Frontend Linting` and
+> `Frontend Tests` in `ci-cd.yml` — plus `npm run build`. The unique production
+> build now runs in `Frontend Tests`. Until 2026-08-13 this workflow also
+> carried a `Backend Checks` job that ran the whole backend pytest suite
+> concurrently with `ci-cd.yml`'s `Backend Tests`. Nothing in `pr-check.yml` is
+> a required status check. The backend gate is unchanged and still blocking —
+> it just lives in `ci-cd.yml` only.
+> `backend/tests/test_ci_workflow_gates.py::TestPrCheckDoesNotDuplicateTheBackendSuite`
+> stops the backend duplicate growing back **and** asserts the `ci-cd.yml` gate
+> still exists.
 
 ### Main CI/CD Pipeline (ci-cd.yml)
 
@@ -43,9 +44,9 @@ stages are separately branch-gated to pushes, so a PR run does the full CI and n
 | Stage | Description | Requires |
 |-------|-------------|----------|
 | Backend Lint | Hash-lock verification, Black, isort, Flake8, MyPy, Bandit | - |
-| Backend Tests | pytest with coverage | - |
+| Backend Tests | Four pytest shards, then an aggregator that keeps the required check name `Backend Tests` and enforces the combined coverage floor | - |
 | Frontend Lint | ESLint-config regressions, ESLint, three TypeScript programs | - |
-| Frontend Tests | Jest tests | - |
+| Frontend Tests | Jest tests, then the production Vite build | - |
 | Landing Checks | Type-check optional React source and build the static HTML entry | - |
 | Build | Docker images | All lint/test jobs and Landing Checks |
 | Security Scan | Trivy, npm audit, pip-audit | Build |
@@ -65,10 +66,30 @@ shared `components/ui`. See [Development Guide](DEVELOPMENT.md#dependency-update
 shipped static `index.html` with the optional React source. Adding this workflow job
 does not change remote branch-protection settings.
 
-CI's backend test job also sets `RUN_DOCKER_HYGIENE_TESTS=1`: five synthetic Docker
+CI's backend test shards also set `RUN_DOCKER_HYGIENE_TESTS=1`: five synthetic Docker
 context builds and two Redis memory-pressure tests run in addition to the fast
 configuration checks. No real repository credentials or database files enter those
 contexts. Local opt-in instructions are in the Development Guide.
+
+The suite already runs under pytest-xdist (`-n auto` in `backend/pytest.ini`) on
+in-memory SQLite. A single GitHub-hosted runner still took about 40–50 minutes
+for ~21k tests. CI now splits that suite across four shards
+(`backend/scripts/pytest_shard.py`). Each shard keeps pytest-xdist. The required
+check named `Backend Tests` is an aggregator: it always runs, waits for every
+shard, fails unless every shard succeeded, combines the shard coverage data, and
+enforces `pytest.ini`'s `--cov-fail-under`. Shard jobs pass `--cov-fail-under=0`
+because a slice of the suite cannot meet the suite-wide floor.
+
+`ci-cd.yml` and `pr-check.yml` cancel a superseded **pull request** run of the
+same workflow on the same PR. Pull-request runs share a concurrency group keyed
+on the PR number. Pushes to `main` / `develop` and `workflow_dispatch` runs,
+including production deploys, each get a unique group keyed on `github.run_id`.
+That is required because GitHub keeps only one pending run per group and cancels
+an older queued run when a newer run joins it, even when `cancel-in-progress` is
+false. A shared ref group would therefore cancel a queued push or deploy.
+Non-PR runs must not cancel an in-progress or a queued run. Job-level
+`production-deploy` concurrency is unchanged and still serializes the production
+deploy jobs themselves.
 
 The build stage also requires `backend/Dockerfile.worker` and a non-root,
 network-disabled solver smoke. Its manifest artifact binds the compiled shared
@@ -227,7 +248,7 @@ PR-gated for non-admins.
 | Event | Workflow | Action |
 |-------|----------|--------|
 | PR to main/develop | ci-cd.yml | Full CI — the five required checks (Backend Linting, Backend Tests, Frontend Linting, Frontend Tests, Security Scanning); no deploy |
-| PR to main/develop | pr-check.yml | Frontend checks on changed files (backend is gated by ci-cd.yml) |
+| PR to main/develop | pr-check.yml | Summary only; frontend and backend gates live in ci-cd.yml |
 | PR to main/develop (backend/frontend paths) | e2e.yml | Playwright E2E against seeded full stack (non-blocking) |
 | Push to develop | ci-cd.yml | Full CI + deploy to staging |
 | Push to main | ci-cd.yml | Full CI + deploy to production |
@@ -296,18 +317,19 @@ npm run audit:ci
 
 ### Pipeline Failed: Backend Tests
 
-1. Check the test output in GitHub Actions logs
+1. Check the shard logs (`Backend Tests shard N/4`) and the `Backend Tests` aggregator
 2. Run tests locally: `pytest tests/ -v`
 3. Common issues:
    - Missing environment variables
    - In-memory SQLite fixture/bootstrap errors (the separate E2E workflow uses PostgreSQL)
    - Missing dependencies
+   - The aggregator fails the combined coverage floor even when every shard is green
    - `tests/test_prompt_drift_guard.py` fails in one of two ways:
      - a prompt, tool schema, request layout or default model changed without a version
        bump, a prompt `CHANGELOG.md` line and an **appended** `prompt_lock.json` entry;
      - an existing lock entry was edited.
 
-     The job checks out with `fetch-depth: 2` and exports `PROMPT_LOCK_BASE_REF=HEAD^1`, the
+     Each shard checks out with `fetch-depth: 2` and exports `PROMPT_LOCK_BASE_REF=HEAD^1`, the
      first parent of the tested commit (on a pull request, the base-branch commit the PR was
      merged onto). If that ref does not resolve, the append-only check fails in CI rather
      than skipping. See [DEVELOPMENT.md](DEVELOPMENT.md) → Testing → Prompt-drift guard.
@@ -353,20 +375,18 @@ allowlist is currently empty following the September 13 dependency cleanup. See
 ### Adjusting Coverage Requirements
 
 The backend floor lives in **`backend/pytest.ini`** (`addopts` → `--cov-fail-under`,
-currently **78**, against ~81% actual). That file is the source of truth: `ci-cd.yml`'s
-required `backend-test` job passes no threshold of its own and inherits `addopts`.
+currently **78**, against ~94% actual on the full suite). That file is the source of
+truth. CI shards pass `--cov-fail-under=0` because a slice cannot meet the suite
+floor; the `Backend Tests` aggregator combines shard coverage and enforces the
+`pytest.ini` value via `.github/scripts/enforce_backend_coverage.py`.
 
-No workflow passes `--cov-fail-under` on the command line any more. `pr-check.yml`
-used to — and because a CLI `--cov-fail-under` **overrides** `addopts`, that copy had to
-be kept in lockstep or the job would silently hold an older, laxer floor. That job was
-removed on 2026-08-13 (see above), so `backend/pytest.ini` is now the single place the
-floor is written.
-
-If you ever re-add an explicit `--cov-fail-under=N` to a workflow, it must equal
-`pytest.ini`'s value: `backend/tests/test_ci_workflow_gates.py` asserts no workflow
-diverges from it, and that the floor is never lowered. The frontend equivalent is `frontend/jest.config.js` →
+A CLI `--cov-fail-under` **overrides** `addopts`. Any workflow value other than the
+shard `0` must equal `pytest.ini`'s floor:
+`backend/tests/test_ci_workflow_gates.py` asserts that, and that the floor is never
+lowered. The frontend equivalent is `frontend/jest.config.js` →
 `coverageThreshold.global` (statements 52 / branches 43 / functions 38 / lines 52),
-pinned by the same test file.
+pinned by the same test file. Jest still runs with `--coverage` so those thresholds
+apply.
 
 ### Adding Slack Notifications
 

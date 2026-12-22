@@ -57,29 +57,37 @@ def _frontend_script(name: str) -> str:
 # The two workflows that carry the merge-relevant gates.
 GATE_WORKFLOWS = ("pr-check.yml", "ci-cd.yml")
 
-# Every job that exists to say "no" to a bad change. The four ci-cd.yml ones are
-# REQUIRED status checks in the main ruleset; pr-check.yml's frontend-checks is
-# not, but it is the PR-facing signal and is kept at parity on purpose.
+# Every job that exists to say "no" to a bad change. The four ci-cd.yml names
+# below that match the main ruleset are REQUIRED status checks. Backend Tests
+# is the aggregator; the shards are the jobs that actually run pytest.
 #
 # pr-check.yml's `backend-checks` was REMOVED from this list on 2026-08-13, along
-# with the job itself. That is not a loosened guard. The job ran the ENTIRE
-# backend pytest suite (5516 tests, ~38 min) a second time, concurrently with
-# ci-cd.yml's REQUIRED `backend-test` doing the identical run, and its lint half
-# was a strict SUBSET of ci-cd.yml's REQUIRED `backend-lint` (same black / isort
-# / flake8 / bandit, minus mypy). Nothing in pr-check.yml is a required context,
-# so ~38 runner-minutes per backend PR bought a verdict that could not change a
-# merge outcome. The property that made deleting it safe is now pinned by
-# TestPrCheckDoesNotDuplicateTheBackendSuite below, which asserts BOTH halves:
-# that pr-check.yml does not re-grow a backend suite run, and that ci-cd.yml
-# still carries the real backend gate.
+# with the job itself. pr-check.yml's `frontend-checks` was removed later: it
+# re-ran ESLint, TypeScript, and Jest already required as Frontend Linting and
+# Frontend Tests. The unique `npm run build` moved into Frontend Tests.
+# The property that made deleting the backend duplicate safe is pinned by
+# TestPrCheckDoesNotDuplicateTheBackendSuite below.
 GATE_JOBS = (
     ("ci-cd.yml", "backend-lint"),
+    ("ci-cd.yml", "backend-test-shard"),
     ("ci-cd.yml", "backend-test"),
     ("ci-cd.yml", "frontend-lint"),
     ("ci-cd.yml", "frontend-test"),
     ("ci-cd.yml", "landing-check"),
-    ("pr-check.yml", "frontend-checks"),
 )
+
+# Jobs that run the backend suite. After sharding, that is the matrix job, not
+# the required aggregator named `Backend Tests`.
+BACKEND_PYTEST_JOB = "backend-test-shard"
+
+
+def _backend_pytest_steps() -> list:
+    return _load_workflow("ci-cd.yml")["jobs"][BACKEND_PYTEST_JOB]["steps"]
+
+
+def _is_backend_pytest_run(script: str) -> bool:
+    return bool(re.search(r"\bpytest\s+tests/", script) or "pytest_shard.py" in script)
+
 
 # Shell fragments that make a command's exit status meaningless, discard its
 # diagnostics, or both. See the module docstring for the sanctioned alternative.
@@ -155,8 +163,7 @@ class TestGateStepsAreBlocking:
 
 class TestDeploymentHygieneAndLandingGates:
     def test_real_docker_hygiene_checks_run_in_the_required_backend_suite(self):
-        job = _load_workflow("ci-cd.yml")["jobs"]["backend-test"]
-        pytest_steps = [step for step in job["steps"] if re.search(r"\bpytest\s+tests/", step.get("run", ""))]
+        pytest_steps = [step for step in _backend_pytest_steps() if _is_backend_pytest_run(step.get("run", ""))]
         assert pytest_steps, "The required backend suite must still run."
         assert all(step.get("env", {}).get("RUN_DOCKER_HYGIENE_TESTS") == "1" for step in pytest_steps)
 
@@ -221,7 +228,7 @@ class TestPromptLockBaseRefIsTheTestedCommitsParent:
     """
 
     def _steps(self) -> list:
-        return _load_workflow("ci-cd.yml")["jobs"]["backend-test"]["steps"]
+        return _backend_pytest_steps()
 
     def test_the_guard_reads_the_variable_this_file_pins(self) -> None:
         guard = (REPO_ROOT / "backend" / "tests" / "test_prompt_drift_guard.py").read_text(encoding="utf-8")
@@ -229,8 +236,8 @@ class TestPromptLockBaseRefIsTheTestedCommitsParent:
 
     def test_pytest_compares_the_lock_with_the_tested_commits_first_parent(self) -> None:
         steps = self._steps()
-        pytest_step = next((step for step in steps if re.search(r"\bpytest\s+tests/", step.get("run") or "")), None)
-        assert pytest_step is not None, "ci-cd.yml's backend-test job no longer runs `pytest tests/`."
+        pytest_step = next((step for step in steps if _is_backend_pytest_run(step.get("run") or "")), None)
+        assert pytest_step is not None, "ci-cd.yml's backend test shards no longer run the pytest suite."
         exported = (pytest_step.get("env") or {}).get("PROMPT_LOCK_BASE_REF", "")
         assert exported == "HEAD^1", (
             "The backend pytest step must export PROMPT_LOCK_BASE_REF=HEAD^1 (the first parent of the commit "
@@ -244,7 +251,7 @@ class TestPromptLockBaseRefIsTheTestedCommitsParent:
             (index for index, step in enumerate(steps) if (step.get("uses") or "").startswith("actions/checkout@")),
             None,
         )
-        assert checkout_index == 0, "backend-test must check out the repository first."
+        assert checkout_index == 0, "backend-test-shard must check out the repository first."
         depth = (steps[checkout_index].get("with") or {}).get("fetch-depth")
         assert isinstance(depth, int) and (depth == 0 or depth >= 2), (
             "backend-test's checkout must fetch the tested commit's parent (fetch-depth: 2) so that HEAD^1, the "
@@ -441,9 +448,11 @@ class TestPrCheckDoesNotDuplicateTheBackendSuite:
         """The half that makes the deletion above safe rather than a hole."""
         workflow = _load_workflow("ci-cd.yml")
 
-        test_scripts = [step.get("run") or "" for job_key, step in _iter_steps(workflow) if job_key == "backend-test"]
-        assert any("pytest" in script for script in test_scripts), (
-            "ci-cd.yml's backend-test job no longer runs pytest. pr-check.yml's duplicate copy was "
+        test_scripts = [
+            step.get("run") or "" for job_key, step in _iter_steps(workflow) if job_key == BACKEND_PYTEST_JOB
+        ]
+        assert any(_is_backend_pytest_run(script) for script in test_scripts), (
+            "ci-cd.yml's backend-test shards no longer run pytest. pr-check.yml's duplicate copy was "
             "deleted on the strength of this job existing -- the backend suite would now run NOWHERE."
         )
 
@@ -482,11 +491,9 @@ class TestMyPyIsBlocking:
 
 
 class TestFrontendLintGateMatchesCiCd:
-    """pr-check.yml must not be laxer than the required ci-cd.yml job."""
+    """The required Frontend Linting job must keep its ESLint and TypeScript gates."""
 
-    @pytest.mark.parametrize(
-        "workflow_name,job_key", [("pr-check.yml", "frontend-checks"), ("ci-cd.yml", "frontend-lint")]
-    )
+    @pytest.mark.parametrize("workflow_name,job_key", [("ci-cd.yml", "frontend-lint")])
     def test_eslint_caps_warnings(self, workflow_name: str, job_key: str) -> None:
         workflow = _load_workflow(workflow_name)
         eslint_runs = [
@@ -500,9 +507,7 @@ class TestFrontendLintGateMatchesCiCd:
             "has no warning cap, so without it a11y regressions pass as warnings."
         )
 
-    @pytest.mark.parametrize(
-        "workflow_name,job_key", [("pr-check.yml", "frontend-checks"), ("ci-cd.yml", "frontend-lint")]
-    )
+    @pytest.mark.parametrize("workflow_name,job_key", [("ci-cd.yml", "frontend-lint")])
     def test_typescript_is_checked(self, workflow_name: str, job_key: str) -> None:
         workflow = _load_workflow(workflow_name)
         runs = [step.get("run") or "" for key, step in _iter_steps(workflow) if key == job_key]
@@ -580,16 +585,27 @@ class TestCoverageFloors:
         # left at. No override at all is fine (ci-cd.yml's required backend-test
         # job has none and inherits addopts) -- a DIFFERENT one is not.
         workflow = _load_workflow(workflow_name)
-        explicit = [
-            int(m)
-            for _, step in _iter_steps(workflow)
-            for m in re.findall(r"--cov-fail-under=(\d+)", step.get("run") or "")
-        ]
         expected = self._pytest_ini_floor()
-        assert all(value == expected for value in explicit), (
-            f"{workflow_name} pins --cov-fail-under={explicit} but backend/pytest.ini says {expected}. "
-            "Keep them equal, or drop the CLI flag and let pytest.ini be authoritative."
-        )
+        explicit = []
+        for job_key, step in _iter_steps(workflow):
+            for match in re.findall(r"--cov-fail-under=(\d+)", step.get("run") or ""):
+                value = int(match)
+                explicit.append((job_key, value))
+                # Shard jobs cannot meet the suite-wide floor: they run a slice.
+                # 0 is allowed only there; the aggregator enforces pytest.ini.
+                if job_key == BACKEND_PYTEST_JOB and value == 0:
+                    continue
+                assert value == expected, (
+                    f"{workflow_name} job {job_key} pins --cov-fail-under={value} but "
+                    f"backend/pytest.ini says {expected}. Keep them equal, or drop the CLI "
+                    "flag and let pytest.ini be authoritative."
+                )
+        if workflow_name == "ci-cd.yml":
+            shard_zeros = [value for job_key, value in explicit if job_key == BACKEND_PYTEST_JOB]
+            assert shard_zeros == [0], (
+                "backend-test-shard must pass --cov-fail-under=0 so a slice does not fail "
+                "the suite floor; the aggregator enforces pytest.ini on the combined data."
+            )
 
     def test_frontend_thresholds_are_ratcheted(self) -> None:
         source = JEST_CONFIG.read_text(encoding="utf-8")
@@ -1239,3 +1255,133 @@ class TestCoordinatedProductionReleaseOrdering:
     def test_explicit_manual_frontend_release_remains_available(self, release_git_repo, tmp_path):
         repo, _, _ = release_git_repo
         assert _classify_frontend_release(repo, tmp_path / 'output', event='workflow_dispatch', before='', head='')
+
+
+REQUIRED_BACKEND_TESTS_NAME = "Backend Tests"
+# PR runs share a group keyed on the PR number. Non-PR runs must use a unique
+# key: GitHub cancels an older queued run when a newer run joins the same
+# group, even when cancel-in-progress is false. github.ref is not unique.
+CONCURRENCY_GROUP = "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
+CONCURRENCY_CANCEL = "${{ github.event_name == 'pull_request' }}"
+
+
+class TestBackendTestsAggregatorKeepsTheRequiredCheckName:
+    """Sharding must not rename the required `Backend Tests` context.
+
+    Branch protection on main requires that exact name. Shard jobs use a
+    different name. The aggregator always runs, waits for every shard, and
+    fails unless every shard succeeded. `build` depends on the aggregator.
+    """
+
+    def test_required_check_name_is_the_aggregator(self) -> None:
+        jobs = _load_workflow("ci-cd.yml")["jobs"]
+        aggregator = jobs["backend-test"]
+        assert aggregator["name"] == REQUIRED_BACKEND_TESTS_NAME
+        shard_name = jobs[BACKEND_PYTEST_JOB]["name"]
+        assert shard_name != REQUIRED_BACKEND_TESTS_NAME
+        assert "shard" in shard_name.lower()
+
+    def test_aggregator_always_runs_and_needs_every_shard(self) -> None:
+        aggregator = _load_workflow("ci-cd.yml")["jobs"]["backend-test"]
+        assert aggregator.get("if") == "always()"
+        needs = aggregator.get("needs")
+        needs = [needs] if isinstance(needs, str) else list(needs or [])
+        assert BACKEND_PYTEST_JOB in needs
+
+    def test_aggregator_fails_unless_every_shard_succeeded(self) -> None:
+        steps = _load_workflow("ci-cd.yml")["jobs"]["backend-test"]["steps"]
+        scripts = "\n".join(step.get("run") or "" for step in steps)
+        assert "needs.backend-test-shard.result" in scripts
+        assert '!= "success"' in scripts or "!= 'success'" in scripts
+        assert "exit 1" in scripts
+
+    def test_aggregator_checks_out_before_any_backend_run_step(self) -> None:
+        job = _load_workflow("ci-cd.yml")["jobs"]["backend-test"]
+        working_directory = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
+        assert working_directory == "./backend"
+        steps = job["steps"]
+        checkout_index = next(
+            (index for index, step in enumerate(steps) if (step.get("uses") or "").startswith("actions/checkout@")),
+            None,
+        )
+        assert checkout_index == 0, (
+            "Backend Tests aggregator must check out before any run step: "
+            "defaults.run.working-directory is ./backend, which does not exist on a fresh runner."
+        )
+
+    def test_aggregator_enforces_the_pytest_ini_floor_on_combined_coverage(self) -> None:
+        steps = _load_workflow("ci-cd.yml")["jobs"]["backend-test"]["steps"]
+        scripts = "\n".join(step.get("run") or "" for step in steps)
+        assert "enforce_backend_coverage.py" in scripts
+        source = (REPO_ROOT / ".github" / "scripts" / "enforce_backend_coverage.py").read_text(encoding="utf-8")
+        assert "--cov-fail-under" in source
+        assert "pytest.ini" in source
+
+    def test_build_depends_on_the_aggregator(self) -> None:
+        needs = _load_workflow("ci-cd.yml")["jobs"]["build"].get("needs")
+        needs = [needs] if isinstance(needs, str) else list(needs or [])
+        assert "backend-test" in needs
+        assert BACKEND_PYTEST_JOB not in needs
+
+    def test_shards_cover_the_full_suite_without_overlap(self) -> None:
+        from scripts.pytest_shard import parse_collected_nodeids, select_shard
+
+        collected = parse_collected_nodeids(
+            "tests/test_a.py::test_one\n"
+            "tests/test_a.py::test_two\n"
+            "tests/test_b.py::TestB::test_three\n"
+            "3 tests collected in 0.01s\n"
+        )
+        assert collected == [
+            "tests/test_a.py::test_one",
+            "tests/test_a.py::test_two",
+            "tests/test_b.py::TestB::test_three",
+        ]
+        shards = [select_shard(collected, index, 2) for index in range(2)]
+        assert sorted(nodeid for shard in shards for nodeid in shard) == sorted(collected)
+        assert set(shards[0]).isdisjoint(shards[1])
+
+    def test_shard_coverage_artifact_includes_the_hidden_dot_coverage_file(self) -> None:
+        steps = _load_workflow("ci-cd.yml")["jobs"][BACKEND_PYTEST_JOB]["steps"]
+        upload = next(
+            (step for step in steps if (step.get("uses") or "").startswith("actions/upload-artifact@")),
+            None,
+        )
+        assert upload is not None, "backend-test-shard must upload its .coverage data"
+        with_block = upload.get("with") or {}
+        assert with_block.get("path") == "backend/.coverage"
+        assert with_block.get("include-hidden-files") is True
+        assert with_block.get("if-no-files-found") == "error"
+
+
+class TestWorkflowConcurrencyCancelsOnlyPullRequests:
+    @pytest.mark.parametrize("workflow_name", GATE_WORKFLOWS)
+    def test_concurrency_groups_pr_runs_and_isolates_non_pr_runs(self, workflow_name: str) -> None:
+        concurrency = _load_workflow(workflow_name).get("concurrency") or {}
+        group = concurrency.get("group")
+        assert group == CONCURRENCY_GROUP
+        assert "github.event.pull_request.number" in group
+        assert "github.run_id" in group
+        assert "github.ref" not in group
+        assert concurrency.get("cancel-in-progress") == CONCURRENCY_CANCEL
+
+
+class TestCodecovUploadsAreGone:
+    @pytest.mark.parametrize("workflow_name", sorted(path.name for path in WORKFLOWS_DIR.glob("*.yml")))
+    def test_no_workflow_uploads_to_codecov(self, workflow_name: str) -> None:
+        source = (WORKFLOWS_DIR / workflow_name).read_text(encoding="utf-8")
+        assert "codecov" not in source.lower()
+
+
+class TestPrCheckNoLongerDuplicatesFrontendGates:
+    def test_pr_check_has_no_frontend_checks_job(self) -> None:
+        jobs = _load_workflow("pr-check.yml").get("jobs") or {}
+        assert "frontend-checks" not in jobs
+        source = (WORKFLOWS_DIR / "pr-check.yml").read_text(encoding="utf-8")
+        assert "Frontend Checks" not in source
+
+    def test_frontend_tests_runs_the_production_build(self) -> None:
+        steps = _load_workflow("ci-cd.yml")["jobs"]["frontend-test"]["steps"]
+        runs = [step.get("run") or "" for step in steps]
+        assert any(run.strip() == "npm run build" for run in runs)
+        assert any("npm test" in run for run in runs)
