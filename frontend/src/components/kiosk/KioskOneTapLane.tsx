@@ -65,6 +65,8 @@ interface KioskOneTapLaneProps {
    * written off, not a dismissible notice.
    */
   onWriteOff?: () => void;
+  /** Tighter chrome so the crew production screen fits the viewport. */
+  compact?: boolean;
 }
 
 const LABEL_CLASSES = 'font-mono text-[11px] font-bold uppercase tracking-[0.18em]';
@@ -77,6 +79,7 @@ export default function KioskOneTapLane({
   offlineHintId,
   online,
   onWriteOff,
+  compact = false,
 }: KioskOneTapLaneProps) {
   const { phase, pending, inFlight, lastRecorded, pendingLabel, remainingMs, windowMs, error } = oneTap;
   const secondsLeft = Math.ceil(remainingMs / 1000);
@@ -113,14 +116,14 @@ export default function KioskOneTapLane({
       // No outer margin: the two hosts space this differently (a grid column on
       // the crew screen, a flex gap in the report overlay) and a margin baked in
       // here fights both.
-      className="rounded-[4px] border border-fd-line-bright bg-fd-raised p-3"
+      className={`rounded-[4px] border border-fd-line-bright bg-fd-raised ${compact ? 'p-2' : 'p-3'}`}
     >
       {/* Status block — fixed height so the tap target below never moves under
           a gloved thumb as the state changes. */}
       <div
         data-testid="kiosk-onetap-status"
         role={phase === 'failed' ? 'alert' : 'status'}
-        className={`flex min-h-[78px] flex-col justify-center rounded-[3px] border px-4 py-2.5 ${statusTone}`}
+        className={`flex ${compact ? 'min-h-[56px]' : 'min-h-[78px]'} flex-col justify-center rounded-[3px] border px-4 py-2.5 ${statusTone}`}
       >
         {phase === 'pending' && (
           <>
@@ -246,7 +249,7 @@ export default function KioskOneTapLane({
           disabled={tapDisabled}
           aria-describedby={!online ? offlineHintId : undefined}
           onClick={oneTap.tap}
-          className="min-h-[76px] min-w-[150px] flex-1 whitespace-nowrap rounded-[4px] border-2 border-fd-green bg-fd-green/15 font-mono text-2xl font-bold uppercase tracking-[0.08em] text-fd-green transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+          className={`${compact ? 'min-h-[60px]' : 'min-h-[76px]'} min-w-[150px] flex-1 whitespace-nowrap rounded-[4px] border-2 border-fd-green bg-fd-green/15 font-mono text-2xl font-bold uppercase tracking-[0.08em] text-fd-green transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40`}
         >
           +1 piece
         </button>
@@ -263,7 +266,7 @@ export default function KioskOneTapLane({
           aria-label="Undo one piece"
           disabled={pending <= (oneTap.lockedPending ?? 0) || phase === 'orphaned'}
           onClick={oneTap.undoOne}
-          className="min-h-[76px] w-[150px] shrink-0 whitespace-nowrap rounded-[4px] border border-fd-line-bright bg-fd-sunken font-mono text-lg font-bold uppercase tracking-[0.08em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-30"
+          className={`${compact ? 'min-h-[60px]' : 'min-h-[76px]'} w-[150px] shrink-0 whitespace-nowrap rounded-[4px] border border-fd-line-bright bg-fd-sunken font-mono text-lg font-bold uppercase tracking-[0.08em] text-fd-body transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-30`}
         >
           Undo −1
         </button>

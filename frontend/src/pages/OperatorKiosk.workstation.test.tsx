@@ -131,7 +131,7 @@ describe('operator kiosk workstation selection', () => {
     await waitFor(() => expect(mockedApi.getWorkCenterQueue).toHaveBeenLastCalledWith(12));
     expect(screen.getByTestId('kiosk-location')).toHaveTextContent('work_center_id=12&work_center_code=LASER1');
     expect(readKioskWorkstation(4)).toBe(12);
-    expect(await screen.findByRole('button', { name: /report production/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /record pieces/i })).toBeInTheDocument();
     expect(mockedApi.clockOut).not.toHaveBeenCalled();
     expect(mockedApi.clockIn).not.toHaveBeenCalled();
   });
@@ -191,18 +191,19 @@ describe('operator kiosk workstation selection', () => {
   it('hides workstation switching while a production form is open', async () => {
     mockedApi.getMyActiveJob.mockResolvedValue({ active_jobs: [ACTIVE_JOB] });
     render(kiosk('/kiosk?work_center_id=7'));
-    fireEvent.click(await screen.findByRole('button', { name: /report production/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
     expect(screen.queryByRole('button', { name: 'Change workstation' })).not.toBeInTheDocument();
   });
 
-  it('blocks workstation switching while a production report needs confirmation', async () => {
+  it('does not trap workstation switching behind an unconfirmed production report', async () => {
     sessionStorage.setItem('kiosk_production_unconfirmed_operator', JSON.stringify({
       operatorId: 3, operationId: 31,
       body: { request_id: 'original-request', quantity_complete_delta: 2, source: 'kiosk' },
     }));
     render(kiosk('/kiosk?work_center_id=7'));
     await screen.findByRole('button', { name: /WO-2026-0142/i });
-    expect(screen.getByRole('button', { name: 'Change workstation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Change workstation' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Check original report' })).not.toBeInTheDocument();
   });
 
   it('ignores an old workstation poll that finishes after switching', async () => {

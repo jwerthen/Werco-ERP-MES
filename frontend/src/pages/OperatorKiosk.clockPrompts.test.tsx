@@ -142,7 +142,7 @@ describe('logout confirm', () => {
   it('asks first when a clock is open; "Stay clocked in & log out" logs out without clocking out', async () => {
     withOpenJob();
     renderKiosk();
-    await screen.findByRole('button', { name: /report production/i });
+    await screen.findByRole('button', { name: /record pieces/i });
     fireEvent.click(screen.getByRole('button', { name: /log out/i }));
     const dialog = await screen.findByTestId('kiosk-logout-confirm');
     expect(dialog).toHaveTextContent('You are still clocked in to WO-2026-0142 · Op 20 Deburr.');
@@ -156,7 +156,7 @@ describe('logout confirm', () => {
   it('"Clock out first" opens the clock-out flow and does not log out', async () => {
     withOpenJob();
     renderKiosk();
-    await screen.findByRole('button', { name: /report production/i });
+    await screen.findByRole('button', { name: /record pieces/i });
     fireEvent.click(screen.getByRole('button', { name: /log out/i }));
     fireEvent.click(await screen.findByTestId('kiosk-logout-clock-out-first'));
     expect(await screen.findByTestId('kiosk-complete-leave-open-confirm')).toBeInTheDocument();
@@ -168,7 +168,7 @@ describe('logout confirm', () => {
   it('Escape closes the confirm and does neither', async () => {
     withOpenJob();
     renderKiosk();
-    await screen.findByRole('button', { name: /report production/i });
+    await screen.findByRole('button', { name: /record pieces/i });
     fireEvent.click(screen.getByRole('button', { name: /log out/i }));
     await screen.findByTestId('kiosk-logout-confirm');
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -259,7 +259,7 @@ describe('stale running job', () => {
     });
     renderKiosk();
     const stale = await screen.findByTestId('kiosk-active-stale');
-    expect(screen.queryByRole('button', { name: /report production/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /record pieces/i })).not.toBeInTheDocument();
     expect(within(stale).queryByRole('button', { name: /^Clock out/ })).not.toBeInTheDocument();
     expect(within(stale).getByRole('button', { name: /^Report pieces/ })).toBeInTheDocument();
     // Shown once — in the hero, not again in the top banner.
@@ -271,6 +271,6 @@ describe('stale running job', () => {
       await within(stale).findByText('You told us you stopped. A supervisor or Labor AI will set the time.')
     ).toBeInTheDocument();
     expect(within(stale).queryByRole('button', { name: /^I already stopped/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /report production/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /record pieces/i })).not.toBeInTheDocument();
   });
 });

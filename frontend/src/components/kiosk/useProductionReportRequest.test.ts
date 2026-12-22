@@ -23,21 +23,40 @@ test('unknown outcomes retry the original request and body, and the next deliber
   expect(post.mock.calls[2][0].request_id).not.toBe(original.request_id);
 });
 
-test('edited fields or another actor cannot silently replace an uncertain report', async () => {
-  const post = jest.fn().mockRejectedValue(new Error('response lost'));
+test('a later submit by the same operator replays the original request before a new one', async () => {
+  const post = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('response lost'))
+    .mockResolvedValueOnce({ replayed: true })
+    .mockResolvedValueOnce({});
+  const { result } = renderHook(useProductionReportRequest);
+  await act(async () => {
+    await result.current.submit(7, 31, body, post).catch(() => undefined);
+  });
+  const original = post.mock.calls[0][0];
+  await act(async () => {
+    await result.current.submit(7, 31, { ...body, quantity_complete_delta: 4 }, post);
+  });
+  expect(post.mock.calls[1][0]).toEqual(original);
+  expect(post.mock.calls[2][0].quantity_complete_delta).toBe(4);
+  expect(post.mock.calls[2][0].request_id).not.toBe(original.request_id);
+  expect(result.current.unconfirmed).toBeNull();
+});
+
+test('another operator can still report; the original request stays pending for its operator', async () => {
+  const post = jest.fn().mockRejectedValueOnce(new Error('response lost')).mockResolvedValue({});
   const { result } = renderHook(useProductionReportRequest);
   await act(async () => {
     await result.current.submit(7, 31, body, post).catch(() => undefined);
   });
   await act(async () => {
-    await expect(result.current.submit(7, 31, { ...body, quantity_complete_delta: 4 }, post)).rejects.toThrow(
-      'earlier production report'
-    );
-    await expect(result.current.submit(8, 31, body, post)).rejects.toThrow('earlier production report');
+    await result.current.submit(8, 31, body, post);
+  });
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(result.current.unconfirmed?.operatorId).toBe(7);
+  await act(async () => {
     await expect(result.current.retry(8, post)).rejects.toThrow('original operator');
   });
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(result.current.unconfirmed?.body.quantity_complete_delta).toBe(3);
 });
 
 test('badge expiry after an unknown outcome does not discard the original request identity', async () => {

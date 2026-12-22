@@ -148,7 +148,7 @@ async function openJobDetail() {
 /** Board → job detail → REPORT PRODUCTION → badge scan → the quantity screen. */
 async function openReportScreenAsBob() {
   await openJobDetail();
-  fireEvent.click(screen.getByRole('button', { name: /report production/i }));
+  fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
   await screen.findByRole('region', { name: /enter Employee ID to report production/i });
   scanBadge('E011');
   await screen.findByTestId('kiosk-onetap');
@@ -158,7 +158,7 @@ async function openReportScreenAsBob() {
 async function openReportScreenOn(workOrderNumber: string, badgeId: string) {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`work order ${workOrderNumber}`, 'i') }));
   await screen.findByRole('region', { name: /job detail/i });
-  fireEvent.click(screen.getByRole('button', { name: /report production/i }));
+  fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
   await screen.findByRole('region', { name: /enter Employee ID to report production/i });
   scanBadge(badgeId);
   await screen.findByTestId('kiosk-onetap');
@@ -197,7 +197,7 @@ describe('CrewStationKiosk — REPORT PRODUCTION is badge-first', () => {
     renderKiosk();
     await openJobDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: /report production/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
 
     expect(await screen.findByRole('region', { name: /enter Employee ID to report production/i })).toBeInTheDocument();
     // Nothing to key yet: no wells, no tally, no lane, no quick adds.
@@ -212,13 +212,13 @@ describe('CrewStationKiosk — REPORT PRODUCTION is badge-first', () => {
   it('opens the quantity screen in the scanned operator\'s name, carrying the lane', async () => {
     renderKiosk();
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /report production/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
     await screen.findByRole('region', { name: /enter Employee ID to report production/i });
 
     scanBadge('E011');
 
     // Titled with who is recording — learned BEFORE any number is entered.
-    expect(await screen.findByRole('heading', { name: /report production — bob t/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /record pieces — bob t/i })).toBeInTheDocument();
     expect(mocked.mintBadgeToken).toHaveBeenCalledWith('E011');
 
     // The lane is the primary control on the screen.
@@ -600,15 +600,13 @@ test('an original report can be recovered by its badge after the job leaves the 
   mocked.mintBadgeToken.mockResolvedValueOnce(ANN_MINT as never).mockResolvedValueOnce(BOB_MINT as never);
   mocked.reportProduction.mockResolvedValue({ replayed: true } as never);
   renderKiosk();
-  fireEvent.click(await screen.findByRole('button', { name: 'Check original report' }));
-  const region = await screen.findByRole('region', { name: 'Confirm original production report' });
+  expect(screen.queryByRole('button', { name: 'Check original report' })).not.toBeInTheDocument();
   scanBadge('E022');
-  await waitFor(() => expect(within(region).getByRole('alert')).toHaveTextContent('original operator'));
+  await waitFor(() => expect(mocked.mintBadgeToken).toHaveBeenCalledTimes(1));
   expect(mocked.reportProduction).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: /^done$/i }));
+  await screen.findByText(/queue · \d+ job/i);
   scanBadge('E011');
   await waitFor(() => expect(mocked.reportProduction).toHaveBeenCalledWith('op-token-bob', 31, body));
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Check original report' })).not.toBeInTheDocument());
   expect(sessionStorage.getItem('kiosk_production_unconfirmed_crew')).toBeNull();
-  expect(mocked.mintBadgeToken).toHaveBeenCalledTimes(2); // recovery panel exclusively owns the scanner
-  expect(mocked.getMyActiveJob).not.toHaveBeenCalled(); // board badge shortcut must stay disabled
 });

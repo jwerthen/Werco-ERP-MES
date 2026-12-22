@@ -150,7 +150,8 @@ describe('OperatorKiosk scrap-code payloads', () => {
     mockedApi.completeOperation.mockResolvedValue({});
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     // 45 are still unaccounted for (50 - 5): 43 good + 2 scrap covers them (owner ruling 1).
     fireEvent.click(screen.getByTestId('kiosk-qty-good'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));

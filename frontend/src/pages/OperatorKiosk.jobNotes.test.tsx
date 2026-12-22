@@ -201,7 +201,7 @@ describe('OperatorKiosk — job instructions on the running-job hero', () => {
     expect(body.className).toMatch(/overflow-y-auto/);
     expect(body.className).toMatch(/max-h-/);
 
-    ['Report production', 'Complete op', 'Hold'].forEach((verb) => {
+    ['Record pieces', 'Hold'].forEach((verb) => {
       expect(within(hero).getByRole('button', { name: new RegExp(`^${verb}$`, 'i') })).toBeInTheDocument();
     });
   });

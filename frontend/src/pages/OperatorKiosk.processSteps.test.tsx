@@ -376,7 +376,8 @@ describe('OperatorKiosk process steps', () => {
     });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     // 45 still unaccounted for: 44 good + 1 scrap with a reason.
     fireEvent.click(screen.getByTestId('kiosk-qty-good'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
@@ -422,7 +423,8 @@ describe('OperatorKiosk process steps', () => {
     });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
     // Honest INFO state (role=status, never an error alert).

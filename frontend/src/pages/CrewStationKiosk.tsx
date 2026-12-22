@@ -35,10 +35,8 @@ import {
   SignalSlashIcon,
 } from '@heroicons/react/24/solid';
 import * as kioskClient from '../services/kioskStationClient';
-import ProductionRecoveryNotice from '../components/kiosk/ProductionRecoveryNotice';
 import HelpButton from '../components/help/HelpButton';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
-import { isTerminalProductionRefusal, operationStatusLabel } from '../components/kiosk/productionRecovery';
 import { KioskApiError } from '../services/kioskStationClient';
 import { getKioskStationId } from '../utils/kiosk';
 import { startBlockKind, startBlockedLabel } from '../utils/startBlock';
@@ -274,7 +272,7 @@ type CrewView =
   // server bounds the walk-back to THEIR own recorded evidence (crew-safe).
   | { name: 'correctQty'; operationId: number }
   | { name: 'correctSign'; operationId: number; quantity: number; reason: string }
-  | { name: 'completeQty'; operationId: number }
+  | { name: 'completeQty'; operationId: number; operator: OperatorSession }
   | { name: 'completeConfirm'; operationId: number; good: number; scrap: number; reason: string | null; reasonCodeId: number | null }
   | { name: 'hold'; operationId: number }
   // SUGGEST (Unit Change Log PR 5a): text first, then a badge scan inside the overlay —
@@ -414,15 +412,6 @@ export default function CrewStationKiosk() {
   const [view, setView] = useState<CrewView>({ name: 'board' });
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_crew');
-  const [recoveryTarget, setRecoveryTarget] = useState<{
-    kind: 'keyed' | 'one-tap';
-    operationId: number;
-    operatorId: number;
-    label: string;
-  } | null>(null);
-  const recoveryTargetRef = useRef(recoveryTarget);
-  recoveryTargetRef.current = recoveryTarget;
-  const [terminalClear, setTerminalClear] = useState<{ kind: 'keyed' | 'one-tap'; status: string } | null>(null);
   const [holdReason, setHoldReason] = useState<string | null>(null);
   const [joinEntryType, setJoinEntryType] = useState<'run' | 'setup'>('run');
   const [badgeError, setBadgeError] = useState<string | null>(null);
@@ -788,8 +777,7 @@ export default function CrewStationKiosk() {
     setStranded(readStranded('crew'));
   }, []);
 
-  const workstationChangeBlocked = busy ||
-    oneTapUnbanked > 0 || reportRequest.unconfirmed != null || recoveryTarget != null;
+  const workstationChangeBlocked = busy || oneTapUnbanked > 0;
 
   const selectWorkstation = async (id: number) => {
     if (workstationSaving || workstationChangeBlocked) return;
@@ -1037,6 +1025,38 @@ export default function CrewStationKiosk() {
       try {
         const minted = await mintBadge(id);
         const operator: OperatorSession = { token: minted.access_token, user: minted.user };
+        const pending = reportRequest.pendingForOperator(minted.user.id);
+        if (pending) {
+          try {
+            await reportRequest.retry(minted.user.id, (opId, body) =>
+              kioskClient.reportProduction(minted.access_token, opId, body)
+            );
+            await bumpAndRefresh();
+          } catch (retryErr) {
+            showToast(
+              'error',
+              kioskErrorMessage(retryErr, 'Could not save the earlier production report. Record again to retry.')
+            );
+          }
+        }
+        if (oneTap.recovery && oneTap.recovery.operatorId === minted.user.id && oneTap.recover) {
+          try {
+            await oneTap.recover(minted.user.id, (operationId, pieces, requestId) =>
+              kioskClient.reportProduction(minted.access_token, operationId, {
+                request_id: requestId,
+                quantity_complete_delta: pieces,
+                quantity_scrapped_delta: 0,
+                source: KIOSK_SOURCE,
+              })
+            );
+            await bumpAndRefresh();
+          } catch (retryErr) {
+            showToast(
+              'error',
+              kioskErrorMessage(retryErr, 'Could not save the earlier pieces. Record again to retry.')
+            );
+          }
+        }
         let openJobs: OperatorOpenJob[] = [];
         let clockPrompts: ClockPrompt[] = [];
         let suggestions: MySuggestionItem[] | null = null;
@@ -1069,14 +1089,14 @@ export default function CrewStationKiosk() {
         setBusy(false);
       }
     },
-    [mintBadge, mutationsBlocked]
+    [mintBadge, mutationsBlocked, reportRequest, oneTap, showToast, bumpAndRefresh]
   );
 
   // Board-level scanner: a badge scanned at the crew board opens the operator
   // sheet directly. Exactly one enabled capture exists at a time — this one is
   // only live on the board (sub-views and the complete modal own it otherwise).
   useBadgeCapture({
-    enabled: hasToken && view.name === 'board' && !busy && !recoveryTarget && !choosingWorkstation,
+    enabled: hasToken && view.name === 'board' && !busy && !choosingWorkstation,
     value: boardBadgeBuffer,
     onValueChange: setBoardBadgeBuffer,
     onSubmit: (raw) => {
@@ -1164,6 +1184,20 @@ export default function CrewStationKiosk() {
       try {
         const minted = await mintBadge(badgeId);
         const operator: OperatorSession = { token: minted.access_token, user: minted.user };
+        const pending = reportRequest.pendingForOperator(minted.user.id);
+        if (pending && pending.operationId === operationId) {
+          // Replay the original request id. The receipt makes this a no-op if
+          // the earlier report already committed, so the operator is never
+          // trapped behind a confirmation banner.
+          try {
+            await reportRequest.retry(minted.user.id, (opId, body) =>
+              kioskClient.reportProduction(minted.access_token, opId, body)
+            );
+            await bumpAndRefresh();
+          } catch (retryErr) {
+            showToast('error', kioskErrorMessage(retryErr, 'Could not save the earlier production report. Record again to retry.'));
+          }
+        }
         if (resume) {
           const { good, scrap, reason, reasonCodeId } = resume;
           const reportResult = await reportRequest.submit(operator.user.id, operationId, {
@@ -1795,154 +1829,6 @@ export default function CrewStationKiosk() {
   }
 
   // --- Unlocked crew station ------------------------------------------------------
-  const openRecovery = (target: {
-    kind: 'keyed' | 'one-tap';
-    operationId: number;
-    operatorId: number;
-    label: string;
-  }) => {
-    if (busy || recoveryTargetRef.current) return;
-    recoveryTargetRef.current = target;
-    setRecoveryTarget(target);
-    setBadgeError(null);
-    setTerminalClear(null);
-  };
-  const closeRecovery = () => {
-    recoveryTargetRef.current = null;
-    setRecoveryTarget(null);
-    setBadgeError(null);
-  };
-  const readOperationStatus = async (token: string, operationId: number) => {
-    try {
-      const details = await kioskClient.getOperation(token, operationId);
-      return operationStatusLabel(details.operation?.status);
-    } catch {
-      return 'no longer in progress';
-    }
-  };
-  const confirmRecoveryBadge = async (badgeId: string) => {
-    const target = recoveryTargetRef.current;
-    if (!target || busy) return;
-    setBusy(true);
-    setBadgeError(null);
-    // A new check makes the previous terminal refusal stale. Clear stays hidden
-    // unless THIS attempt is refused after the receipt lookup.
-    setTerminalClear(null);
-    let operatorToken: string | null = null;
-    try {
-      const minted = await mintBadge(badgeId);
-      operatorToken = minted.access_token;
-      if (target.kind === 'keyed') {
-        await reportRequest.retry(minted.user.id, (operationId, body) =>
-          kioskClient.reportProduction(minted.access_token, operationId, body)
-        );
-      } else {
-        await oneTap.recover?.(minted.user.id, (operationId, pieces, requestId) =>
-          kioskClient.reportProduction(minted.access_token, operationId, {
-            request_id: requestId,
-            quantity_complete_delta: pieces,
-            quantity_scrapped_delta: 0,
-            source: KIOSK_SOURCE,
-          })
-        );
-      }
-      closeRecovery();
-      setTerminalClear(null);
-      showToast('success', 'Original production report confirmed. Refreshing crew counts.');
-      await bumpAndRefresh();
-    } catch (err) {
-      if (isBadgeSignOnCancelled(err)) return;
-      setBadgeError(kioskErrorMessage(err, 'Could not confirm the original report. Try again.'));
-      if (isTerminalProductionRefusal(err)) {
-        const status = operatorToken
-          ? await readOperationStatus(operatorToken, target.operationId)
-          : 'no longer in progress';
-        setTerminalClear({ kind: target.kind, status });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-  const clearTerminalConfirmation = () => {
-    if (!terminalClear || busy) return;
-    if (terminalClear.kind === 'keyed') reportRequest.clear();
-    else oneTap.dropUnconfirmed?.();
-    setTerminalClear(null);
-    closeRecovery();
-    showToast('success', 'Unconfirmed production cleared. No quantities were added.');
-  };
-  const recoveryNotices = (
-    <>
-      <ProductionRecoveryNotice
-        report={reportRequest.unconfirmed}
-        busy={mutationsBlocked}
-        retryDisabled={recoveryTarget != null}
-        terminalStatus={terminalClear?.kind === 'keyed' ? terminalClear.status : null}
-        onClear={clearTerminalConfirmation}
-        onRetry={() => {
-          const report = reportRequest.unconfirmed;
-          if (!report) return;
-          openRecovery({
-            kind: 'keyed',
-            operationId: report.operationId,
-            operatorId: report.operatorId,
-            label: `${report.body.quantity_complete_delta || 0} good · ${report.body.quantity_scrapped_delta || 0} scrap · operation ${report.operationId}`,
-          });
-        }}
-      />
-      {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && (
-        <div role="alert" className="rounded border border-fd-amber p-4">
-          <p>
-            {oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.
-          </p>
-          {terminalClear?.kind === 'one-tap' && (
-            <p className="mt-2 text-sm">
-              Operation {oneTap.recovery.operationId} is {terminalClear.status}. These pieces were not saved. Clearing
-              them does not add quantities.
-            </p>
-          )}
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={mutationsBlocked || recoveryTarget != null}
-              onClick={() => {
-                const recovery = oneTap.recovery;
-                if (!recovery) return;
-                openRecovery({
-                  kind: 'one-tap',
-                  operationId: recovery.operationId,
-                  operatorId: recovery.operatorId,
-                  label: `${oneTap.pendingLabel || 'Original pieces'} · ${recovery.pieces} piece${recovery.pieces === 1 ? '' : 's'} · operation ${recovery.operationId}`,
-                });
-              }}
-            >
-              Check original pieces
-            </button>
-            {terminalClear?.kind === 'one-tap' && (
-              <button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={clearTerminalConfirmation}>
-                Clear unconfirmed pieces
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {recoveryTarget && (
-        <section aria-label="Confirm original production report" className="rounded border border-fd-line p-4">
-          <p className="text-center text-sm text-fd-body">{recoveryTarget.label}</p>
-          <BadgeScanPanel
-            busy={busy}
-            blocked={mutationsBlocked}
-            error={badgeError}
-            idPrefix="crew-production-recovery"
-            prompt="Original operator: enter Employee ID to check report"
-            onCancel={closeRecovery}
-            onBadge={(badgeId) => void confirmRecoveryBadge(badgeId)}
-          />
-        </section>
-      )}
-    </>
-  );
   const alertStrips = (
     <CrewAlertStrips
       online={online}
@@ -1960,7 +1846,9 @@ export default function CrewStationKiosk() {
   return (
     <div
       className={`fd-scope-kiosk flex flex-col bg-fd-canvas ${
-        view.name === 'job' ? 'h-dvh overflow-hidden' : 'min-h-screen'
+        view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty'
+          ? 'h-dvh overflow-hidden'
+          : 'min-h-screen'
       }`}
     >
       {/* Floor-PIN pad for the scan that drew the challenge (portals over everything). */}
@@ -2008,15 +1896,17 @@ export default function CrewStationKiosk() {
       {/* Station header — always visible */}
       <header
         className={`sticky top-0 z-30 shrink-0 border-b border-fd-line bg-fd-panel ${
-          view.name === 'job' ? 'px-3 py-1.5' : 'px-5 py-3'
+          view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty' ? 'px-3 py-1.5' : 'px-5 py-3'
         }`}
       >
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className={`truncate font-mono font-bold tracking-tight text-fd-ink ${view.name === 'job' ? 'text-base' : 'text-xl'}`}>
+            <p className={`truncate font-mono font-bold tracking-tight text-fd-ink ${
+              view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty' ? 'text-base' : 'text-xl'
+            }`}>
               {stationLabel}
             </p>
-            {view.name !== 'job' && (
+            {view.name !== 'job' && view.name !== 'productionQty' && view.name !== 'completeQty' && (
               <p className="truncate text-sm text-fd-mute">Crew station — enter your Employee ID to join or leave a job</p>
             )}
           </div>
@@ -2024,7 +1914,7 @@ export default function CrewStationKiosk() {
             <HelpButton compact guideId="refusals" />
             {view.name === 'board' && (
               <button type="button" disabled={workstationChangeBlocked}
-                title={oneTapUnbanked > 0 || reportRequest.unconfirmed ? 'Resolve pending production before changing workstation.' : undefined}
+                title={oneTapUnbanked > 0 ? 'Save pending pieces before changing workstation.' : undefined}
                 onClick={() => {
                   generationRef.current += 1;
                   setQueue([]);
@@ -2187,12 +2077,11 @@ export default function CrewStationKiosk() {
       ) : (
       <main
         className={
-          view.name === 'job'
+          view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty'
             ? 'mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col overflow-hidden px-3 py-2'
             : 'mx-auto w-full max-w-5xl flex-1 space-y-5 px-4 py-5'
         }
       >
-        {!(view.name === 'job' && viewItem) && recoveryNotices}
         {/* CREW BOARD — kept mounted behind the resume confirm so the operator
             can check the overlay against the held card they just tapped. */}
         {(view.name === 'board' || view.name === 'resumeConfirm') && (
@@ -2287,7 +2176,6 @@ export default function CrewStationKiosk() {
           <section aria-label="Job detail" className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
             <div data-testid="crew-job-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {alertStrips}
-              {recoveryNotices}
               <div className="min-h-full rounded border border-fd-line bg-fd-panel p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -2450,7 +2338,7 @@ export default function CrewStationKiosk() {
                 }}
                 className="min-h-12 rounded border border-fd-blue bg-fd-blue/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-blue transition-colors hover:bg-fd-blue/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Report production
+                Record pieces
               </button>
               <button
                 type="button"
@@ -2480,40 +2368,6 @@ export default function CrewStationKiosk() {
                   {formatStepsChip(viewItem)}
                 </button>
               )}
-              {/* Completing a READY operation STARTS it, which the server refuses on a draft /
-                  held job (the gates' 409) — so the verb is disabled there with the reason,
-                  instead of walking the lead through a quantity screen to a refusal. */}
-              {(() => {
-                const completeCopy = floorCompleteRefusal(viewItem);
-                const completeBlocked = completeCopy?.reason
-                  || (viewItem.status === 'ready' && viewItem.start_blocked_reason ? viewItem.start_blocked_reason : null);
-                return (
-                  <>
-                    <button
-                      type="button"
-                      data-testid="crew-complete-verb"
-                      disabled={mutationsBlocked || completeBlocked !== null}
-                      aria-describedby={
-                        !online ? OFFLINE_HINT_ID : completeBlocked ? 'crew-complete-blocked' : undefined
-                      }
-                      onClick={() => setView({ name: 'completeQty', operationId: viewItem.operation_id })}
-                      className="min-h-12 rounded border border-fd-green bg-fd-green/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Complete
-                    </button>
-                    {completeBlocked && (
-                      <div className="col-span-full">
-                        <p id="crew-complete-blocked" className="text-sm text-fd-amber">
-                          {completeBlocked}
-                        </p>
-                        {completeCopy?.nextStep && (
-                          <p className="mt-1 text-sm text-fd-mute">{completeCopy.nextStep}</p>
-                        )}
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
               <button
                 type="button"
                 disabled={mutationsBlocked}
@@ -2703,10 +2557,11 @@ export default function CrewStationKiosk() {
             a pending delta plus a keyed entry could together key a 400. */}
         {view.name === 'productionQty' && viewItem && (
           <KioskQuantityScreen
-            title={`Report production — ${view.operator.user.full_name}`}
+            title={`Record pieces — ${view.operator.user.full_name}`}
             jobLabel={crewJobLabel(viewItem)}
             confirmLabel="Record"
             requireTotalPositive
+            fitViewport
             tallyBanner={`CREW TOTAL SO FAR: ${formatCrewTally(viewItem)} — enter only NEW pieces`}
             scrapCodes={scrapCodes}
             quickAddCeiling={Math.max(0, remainingOnOperation(viewItem) - oneTapUnbanked)}
@@ -2720,8 +2575,24 @@ export default function CrewStationKiosk() {
                 blocked={busy}
                 online={online}
                 offlineHintId={OFFLINE_HINT_ID}
+                compact
               />
             }
+            finishAction={(() => {
+              const completeCopy = floorCompleteRefusal(viewItem);
+              const completeBlocked = completeCopy?.reason
+                || (viewItem.status === 'ready' && viewItem.start_blocked_reason ? viewItem.start_blocked_reason : null);
+              const remaining = remainingOnOperation(viewItem) - oneTapUnbanked;
+              return {
+                label: remaining <= 0 ? 'Finish job — target reached' : 'Finish job',
+                disabled: completeBlocked !== null || oneTap.phase === 'pending' || oneTap.phase === 'saving',
+                reason: completeBlocked,
+                onFinish: () => {
+                  setBadgeError(null);
+                  setView({ name: 'completeQty', operationId: viewItem.operation_id, operator: view.operator });
+                },
+              };
+            })()}
             // Locked only while the lane is actually mid-commit, so exactly one
             // mechanism owns the count at a time. NOT while it is `failed` or
             // `orphaned`: nothing is racing then, the label would be a lie, and
@@ -2786,9 +2657,10 @@ export default function CrewStationKiosk() {
             recording MORE than that is an office over-count, not a tap here. */}
         {view.name === 'completeQty' && viewItem && (
           <KioskQuantityScreen
-            title="Complete job"
+            title="Finish job"
             jobLabel={crewJobLabel(viewItem)}
             confirmLabel="Continue"
+            fitViewport
             initialGood={operationUnaccounted(shortBaselineFor(viewItem))}
             shortBaseline={shortBaselineFor(viewItem)}
             shortInRuns={viewItem.laser_nest != null}
@@ -2806,7 +2678,7 @@ export default function CrewStationKiosk() {
               setBadgeError(null);
               setView({ name: 'completeConfirm', operationId: viewItem.operation_id, good, scrap, reason, reasonCodeId: codeId });
             }}
-            onCancel={() => setView({ name: 'job', operationId: viewItem.operation_id })}
+            onCancel={() => setView({ name: 'productionQty', operationId: viewItem.operation_id, operator: view.operator })}
           />
         )}
 

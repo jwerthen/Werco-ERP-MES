@@ -110,6 +110,21 @@ interface KioskQuantityScreenProps {
    */
   onConfirm: (good: number, scrap: number, scrapReason: string | null, scrapReasonCodeId: number | null) => void;
   onCancel: () => void;
+  /**
+   * Crew production screen: keep +1 / Undo / Scrap / Record (and Finish) on
+   * the viewport at 1024x768, 1280x800, and portrait tablet sizes.
+   */
+  fitViewport?: boolean;
+  /**
+   * Optional finish step inside the same production flow. Completing the job
+   * is no longer a second top-level kiosk verb.
+   */
+  finishAction?: {
+    label: string;
+    disabled?: boolean;
+    reason?: string | null;
+    onFinish: () => void;
+  };
 }
 
 /**
@@ -138,6 +153,8 @@ export default function KioskQuantityScreen({
   busy,
   onConfirm,
   onCancel,
+  fitViewport = false,
+  finishAction,
 }: KioskQuantityScreenProps) {
   const [good, setGood] = useState(initialGood != null && initialGood > 0 ? String(initialGood) : '');
   const [scrap, setScrap] = useState('');
@@ -220,20 +237,20 @@ export default function KioskQuantityScreen({
         data-testid="kiosk-qty-good"
         aria-pressed={activeField === 'good'}
         onClick={() => setActiveField('good')}
-        className={`min-h-24 rounded border px-4 py-3 text-left transition-colors ${fieldClasses('good', 'green')}`}
+        className={`${fitViewport ? 'min-h-16' : 'min-h-24'} rounded border px-4 py-3 text-left transition-colors ${fieldClasses('good', 'green')}`}
       >
         <span className="block text-sm font-bold uppercase tracking-[0.2em]">Good</span>
-        <span className="mt-1 block font-mono text-5xl font-bold tabular-nums">{good || '0'}</span>
+        <span className={`mt-1 block font-mono font-bold tabular-nums ${fitViewport ? 'text-4xl' : 'text-5xl'}`}>{good || '0'}</span>
       </button>
       <button
         type="button"
         data-testid="kiosk-qty-scrap"
         aria-pressed={activeField === 'scrap'}
         onClick={() => setActiveField('scrap')}
-        className={`min-h-24 rounded border px-4 py-3 text-left transition-colors ${fieldClasses('scrap', 'red')}`}
+        className={`${fitViewport ? 'min-h-16' : 'min-h-24'} rounded border px-4 py-3 text-left transition-colors ${fieldClasses('scrap', 'red')}`}
       >
         <span className="block text-sm font-bold uppercase tracking-[0.2em]">Scrap</span>
-        <span className="mt-1 block font-mono text-5xl font-bold tabular-nums">{scrap || '0'}</span>
+        <span className={`mt-1 block font-mono font-bold tabular-nums ${fitViewport ? 'text-4xl' : 'text-5xl'}`}>{scrap || '0'}</span>
       </button>
     </div>
   );
@@ -245,7 +262,7 @@ export default function KioskQuantityScreen({
         onChange={activeField === 'good' ? setGood : setScrap}
         maxLength={5}
         disabled={busy}
-        size={oneTapLane ? 'sm' : undefined}
+        size={oneTapLane || fitViewport ? 'sm' : undefined}
       />
 
       {/* Quick adds — GOOD only. Two quantity fields sit side by side on this
@@ -307,15 +324,17 @@ export default function KioskQuantityScreen({
       aria-label={title}
       // The one-tap layout is WIDER. See the two-column note below: the extra
       // width is what buys the fold back, so it travels with the lane.
-      className={`mx-auto w-full ${oneTapLane ? 'max-w-4xl' : 'max-w-2xl'}`}
+      className={`mx-auto flex w-full flex-col ${fitViewport ? 'min-h-0 flex-1' : ''} ${oneTapLane ? 'max-w-4xl' : 'max-w-2xl'}`}
     >
-      <h2 className="text-3xl font-bold text-fd-ink">{title}</h2>
-      <p className="mt-1 font-mono text-lg text-fd-mute">{jobLabel}</p>
+      <h2 className={`font-bold text-fd-ink ${fitViewport ? 'text-2xl' : 'text-3xl'}`}>{title}</h2>
+      <p className={`font-mono text-fd-mute ${fitViewport ? 'mt-0.5 text-base' : 'mt-1 text-lg'}`}>{jobLabel}</p>
 
       {tallyBanner && (
         <p
           data-testid="kiosk-tally-banner"
-          className="mt-4 rounded border border-fd-blue/50 bg-fd-blue/10 px-4 py-3 text-center font-mono text-xl font-bold text-fd-blue"
+          className={`rounded border border-fd-blue/50 bg-fd-blue/10 text-center font-mono font-bold text-fd-blue ${
+            fitViewport ? 'mt-2 px-3 py-2 text-base' : 'mt-4 px-4 py-3 text-xl'
+          }`}
         >
           {tallyBanner}
         </p>
@@ -345,8 +364,8 @@ export default function KioskQuantityScreen({
 
           Anything added to EITHER column owes the same measurement. */}
       {oneTapLane ? (
-        <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
-          <div className="flex flex-col gap-4">
+        <div className={`${fitViewport ? 'mt-2 gap-3' : 'mt-4 gap-4'} grid md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)] md:items-start`}>
+          <div className={`flex flex-col ${fitViewport ? 'gap-2' : 'gap-4'}`}>
             {oneTapLane}
             {wellsBlock}
           </div>
@@ -354,8 +373,8 @@ export default function KioskQuantityScreen({
         </div>
       ) : (
         <>
-          <div className="mt-5">{wellsBlock}</div>
-          <div className="mt-4">{keypadBlock}</div>
+          <div className={fitViewport ? 'mt-3' : 'mt-5'}>{wellsBlock}</div>
+          <div className={fitViewport ? 'mt-3' : 'mt-4'}>{keypadBlock}</div>
         </>
       )}
 
@@ -424,24 +443,45 @@ export default function KioskQuantityScreen({
         </div>
       )}
 
-      <div className="mt-6 grid grid-cols-2 gap-3">
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={busy}
-          className="min-h-20 rounded border border-fd-line bg-fd-sunken text-xl font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:opacity-40"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          data-testid="kiosk-qty-confirm"
-          onClick={handleConfirm}
-          disabled={confirmDisabled}
-          className="min-h-20 rounded border border-fd-green bg-fd-green/15 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {confirmLocked ? confirmLockedLabel : busy ? 'Saving…' : confirmLabel}
-        </button>
+      <div className={`${fitViewport ? 'mt-3 sticky bottom-0 bg-fd-canvas pt-2' : 'mt-6'}`}>
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+            className={`${fitViewport ? 'min-h-14' : 'min-h-20'} rounded border border-fd-line bg-fd-sunken text-xl font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:opacity-40`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-testid="kiosk-qty-confirm"
+            onClick={handleConfirm}
+            disabled={confirmDisabled}
+            className={`${fitViewport ? 'min-h-14' : 'min-h-20'} rounded border border-fd-green bg-fd-green/15 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40`}
+          >
+            {confirmLocked ? confirmLockedLabel : busy ? 'Saving…' : confirmLabel}
+          </button>
+        </div>
+        {finishAction && (
+          <div className={fitViewport ? 'mt-2' : 'mt-3'}>
+            <button
+              type="button"
+              data-testid="kiosk-qty-finish"
+              onClick={finishAction.onFinish}
+              disabled={busy || Boolean(finishAction.disabled)}
+              aria-describedby={finishAction.reason ? 'crew-complete-blocked' : undefined}
+              className={`${fitViewport ? 'min-h-14' : 'min-h-16'} w-full rounded border border-fd-green bg-fd-green/15 text-xl font-bold uppercase tracking-wide text-fd-green transition-colors hover:bg-fd-green/25 disabled:cursor-not-allowed disabled:opacity-40`}
+            >
+              {finishAction.label}
+            </button>
+            {finishAction.reason && (
+              <p id="crew-complete-blocked" className="mt-1 text-center text-sm text-fd-amber">
+                {finishAction.reason}
+              </p>
+            )}
+          </div>
+        )}
       </div>
       {needsReason && <p className="mt-3 text-center text-base text-fd-red">Choose a scrap reason to continue.</p>}
       {short > 0 && (

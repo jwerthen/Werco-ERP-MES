@@ -257,7 +257,7 @@ describe('CrewStationKiosk', () => {
     renderKiosk();
 
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /report production/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
 
     // Step 1 is the scan, and it names what it buys.
     expect(await screen.findByText(/enter Employee ID to report/i)).toBeInTheDocument();
@@ -265,7 +265,7 @@ describe('CrewStationKiosk', () => {
 
     // Step 2 is the quantity screen, in the scanned operator's name. The crew
     // tally banner is still the double-count guard.
-    expect(await screen.findByRole('heading', { name: /report production — alice w/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /record pieces — alice w/i })).toBeInTheDocument();
     expect(screen.getByTestId('kiosk-tally-banner')).toHaveTextContent(
       'CREW TOTAL SO FAR: 37 of 50 · 2 scrap — enter only NEW pieces'
     );
@@ -277,7 +277,7 @@ describe('CrewStationKiosk', () => {
     // the screen the operator is still standing in front of.
     expect(await screen.findByRole('alert')).toHaveTextContent('Operation is on hold');
     expect(screen.getByTestId('kiosk-qty-good')).toHaveTextContent('3');
-    expect(screen.getByRole('heading', { name: /report production — alice w/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /record pieces — alice w/i })).toBeInTheDocument();
 
     // Second attempt succeeds and quotes the NEW tally in the toast — with no
     // re-scan in between: one badge, one flow.
@@ -354,10 +354,14 @@ describe('CrewStationKiosk', () => {
 
   it('COMPLETE: the confirm modal names everyone who will be clocked out, re-derived from queue state', async () => {
     unlockedStation();
+    mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
     renderKiosk();
 
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /^complete$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+    await screen.findByText(/enter Employee ID to report/i);
+    scanBadge('E011');
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     // Final-pieces screen prefills what is still unaccounted for (50 - 37 good - 2 scrap = 11).
     expect(await screen.findByTestId('kiosk-qty-good')).toHaveTextContent('11');
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
@@ -375,10 +379,10 @@ describe('CrewStationKiosk', () => {
     expect(within(list).getByText('Charlie M')).toBeInTheDocument();
     expect(within(dialog).getByText(/final pieces to record: 11 good/i)).toBeInTheDocument();
 
-    // Cancel is a no-op: no mint, no mutations.
+    // Cancel is a no-op for the close: the Employee ID that opened Record pieces
+    // is the only mint, and neither complete nor production is posted.
     fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(mocked.mintBadgeToken).not.toHaveBeenCalled();
     expect(mocked.completeOperation).not.toHaveBeenCalled();
     expect(mocked.reportProduction).not.toHaveBeenCalled();
   });
@@ -398,7 +402,10 @@ describe('CrewStationKiosk', () => {
     renderKiosk();
 
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /^complete$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+    await screen.findByText(/enter Employee ID to report/i);
+    scanBadge('E011');
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(await screen.findByTestId('kiosk-qty-confirm'));
 
     await screen.findByRole('dialog');
@@ -437,7 +444,10 @@ describe('CrewStationKiosk', () => {
     renderKiosk();
 
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /^complete$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+    await screen.findByText(/enter Employee ID to report/i);
+    scanBadge('E013');
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     expect(await screen.findByTestId('kiosk-qty-good')).toHaveTextContent('0');
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
@@ -564,7 +574,7 @@ describe('CrewStationKiosk', () => {
       renderKiosk();
       fireEvent.click(await screen.findByRole('button', { name: /WO-2026-0142/i }));
       await screen.findByRole('region', { name: /job detail/i });
-      expect(screen.getByRole('button', { name: /report production/i })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /record pieces/i })).toBeEnabled();
 
       mocked.getQueue.mockRejectedValueOnce(new Error('network down'));
       await act(async () => {
@@ -572,16 +582,16 @@ describe('CrewStationKiosk', () => {
       });
 
       expect(await screen.findByText(/actions are disabled until the connection is restored/i)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /report production/i })).toBeDisabled();
-      expect(screen.getByRole('button', { name: /^complete$/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /record pieces/i })).toBeDisabled();
       expect(screen.getByRole('button', { name: /^hold$/i })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: /^complete$/i })).not.toBeInTheDocument();
       // Last-known queue data is retained (job detail still on screen).
       expect(screen.getByRole('region', { name: /job detail/i })).toBeInTheDocument();
 
       await act(async () => {
         jest.advanceTimersByTime(POLL_MS);
       });
-      await waitFor(() => expect(screen.getByRole('button', { name: /report production/i })).toBeEnabled());
+      await waitFor(() => expect(screen.getByRole('button', { name: /record pieces/i })).toBeEnabled());
     });
 
     it('90s idle mid-flow abandons the half-entered flow back to the crew board WITHOUT locking the station', async () => {
@@ -699,7 +709,7 @@ describe('CrewStationKiosk', () => {
       renderKiosk();
 
       await openJobDetail();
-      fireEvent.click(screen.getByRole('button', { name: /report production/i }));
+      fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
       // Badge-first: the scan opens the quantity screen.
       await screen.findByText(/enter Employee ID to report/i);
       scanBadge('E013');

@@ -175,10 +175,10 @@ ROLE_CARDS = [
             ("Run a job", "steps", [
                 "Tap your job in the queue, confirm, <b>CLOCK IN</b>. Two taps.",
                 "Job has steps? Tap <b>REVIEW STEPS</b> on the confirm card before you start.",
-                "<b>REPORT PRODUCTION</b> during the run: good count + scrap count. Any scrap requires a reason tile — "
+                "<b>RECORD PIECES</b> during the run: good count + scrap count. Any scrap requires a reason tile — "
                 "the server refuses scrap without one.",
                 "Record process steps as you go — the “Steps 2/6” chip tracks required vs. recorded.",
-                "Done? <b>COMPLETE</b> clocks you out with final counts, then completes the operation.",
+                "Done? <b>Finish job</b> inside Record pieces clocks you out with final counts, then completes the operation.",
                 "Stuck? <b>HOLD</b> — pick the blocker category (material, machine, tooling, quality...). "
                 "A supervisor resumes it from the desktop; there is no resume button on the kiosk.",
             ]),
@@ -193,7 +193,7 @@ ROLE_CARDS = [
         ],
         traps=[
             "Hitting target and walking away: clocking out at target always saves your hours, but the job stays "
-            "IN PROGRESS if step records are still owed. Read the toast — finish the steps, then COMPLETE.",
+            "IN PROGRESS if step records are still owed. Read the toast — finish the steps, then Finish job.",
             "“Previous operations must be completed first” means the job is not ready for you yet — "
             "check with your lead instead of retrying.",
         ],
@@ -225,12 +225,12 @@ ROLE_CARDS = [
                 "If the screen says pieces belong to someone else, they do — only that operator, back on that "
                 "job, can save them. Do not try to absorb them into your own count; ask them to enter their Employee ID, or have "
                 "a supervisor record the pieces in the office.",
-                "REPORT PRODUCTION and STEPS ask for your Employee ID <b>up front</b> and then record everything under "
-                "that name (“Recording as {your name}”); HOLD and COMPLETE finish with an Employee ID confirmation instead.",
-                "Reporting production: tap <b>+1 PIECE</b> as each part comes off — it saves itself after about "
+                "RECORD PIECES and STEPS ask for your Employee ID <b>up front</b> and then record everything under "
+                "that name (“Recording as {your name}”); HOLD finishes with an Employee ID confirmation instead.",
+                "Recording pieces: tap <b>+1 PIECE</b> as each part comes off — it saves itself after about "
                 "5 seconds, and there is an <b>UNDO −1</b> button until it does. Keying a count and tapping RECORD "
                 "still works for a batch. Once the lane says recorded, the fix is CORRECT OVER-COUNT, not an undo.",
-                "<b>COMPLETE</b> clocks out the <b>whole crew</b> — the dialog names everyone it is closing out. "
+                "<b>Finish job</b> inside Record pieces clocks out the <b>whole crew</b> — the dialog names everyone it is closing out. "
                 "Enter final pieces first if prompted.",
             ]),
             ("The counting rule", "bullets", [

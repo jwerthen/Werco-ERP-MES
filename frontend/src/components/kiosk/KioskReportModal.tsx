@@ -61,6 +61,13 @@ interface KioskReportModalProps {
     openNcr: boolean,
     ncrDescription: string | null
   ) => void;
+  /** Finish the operation from inside this same report flow. */
+  finishAction?: {
+    label: string;
+    disabled?: boolean;
+    reason?: string | null;
+    onFinish: () => void;
+  };
 }
 
 /**
@@ -89,6 +96,7 @@ export default function KioskReportModal({
   onCancel,
   onConfirmGood,
   onConfirmScrap,
+  finishAction,
 }: KioskReportModalProps) {
   const [tab, setTab] = useState<ReportTab>(initialTab);
   const [goodValue, setGoodValue] = useState('');
@@ -139,7 +147,7 @@ export default function KioskReportModal({
           id="kiosk-report-title"
           className={`${mono} text-[13px] font-bold uppercase tracking-[0.1em] text-fd-ink`}
         >
-          Report production
+          Record pieces
         </h2>
         <span className={`${mono} text-[11px] uppercase text-fd-mute`}>
           {workOrderNumber} · {formatOperationLabel(operationNumber)}
@@ -364,6 +372,25 @@ export default function KioskReportModal({
                   : `Confirm ${scrapQty} scrap${openNcr ? ' + open NCR' : ''}`}
         </button>
       </div>
+      {finishAction && (
+        <div className="px-5 pb-4">
+          <button
+            type="button"
+            data-testid="kiosk-qty-finish"
+            onClick={finishAction.onFinish}
+            disabled={busy || Boolean(finishAction.disabled)}
+            aria-describedby={finishAction.reason ? 'kiosk-complete-blocked' : undefined}
+            className={`${mono} h-[52px] w-full rounded-[4px] border border-fd-green/45 bg-fd-green/10 text-[13px] font-bold uppercase tracking-[0.1em] text-fd-green transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40`}
+          >
+            {finishAction.label}
+          </button>
+          {finishAction.reason && (
+            <p id="kiosk-complete-blocked" className="mt-2 text-center text-sm text-fd-amber">
+              {finishAction.reason}
+            </p>
+          )}
+        </div>
+      )}
       {tab === 'scrap' && scrapQty > 0 && !scrapReason && (
         <p className="px-5 pb-4 text-center text-sm text-fd-red">Choose a scrap reason to continue.</p>
       )}

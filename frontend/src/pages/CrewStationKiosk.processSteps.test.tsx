@@ -302,7 +302,10 @@ describe('CrewStationKiosk process steps', () => {
     renderKiosk();
 
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /^complete$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+    await screen.findByText(/enter Employee ID to report/i);
+    scanBadge('E013');
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     // A lead with no entry closes the job short: no good under this badge, the 11
     // still unaccounted for reported as scrap — so the scrap rides /complete itself.
     fireEvent.click(await screen.findByTestId('kiosk-key-clear'));

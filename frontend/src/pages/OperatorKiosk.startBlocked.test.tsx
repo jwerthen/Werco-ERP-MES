@@ -241,7 +241,8 @@ describe('OperatorKiosk — the chained next-job start skips a blocked head', ()
     mockedApi.getWorkCenterQueue.mockResolvedValue({ queue: [ACTIVE_ITEM, HELD_WO_ITEM, READY_ITEM] });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     const cta = screen.getByTestId('kiosk-qty-confirm');
     expect(cta).toHaveTextContent(/start WO-2026-0143/i);
     expect(cta).not.toHaveTextContent(/WO-2026-0150/);
@@ -255,7 +256,8 @@ describe('OperatorKiosk — the chained next-job start skips a blocked head', ()
     mockedApi.getWorkCenterQueue.mockResolvedValue({ queue: [ACTIVE_ITEM, HELD_WO_ITEM, DRAFT_ITEM] });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     const cta = screen.getByTestId('kiosk-qty-confirm');
     expect(cta).not.toHaveTextContent(/start WO-/i);
     fireEvent.click(cta);

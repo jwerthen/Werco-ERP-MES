@@ -228,7 +228,7 @@ describe('CrewStationKiosk workstation selection', () => {
     await screen.findByRole('region', { name: 'Your jobs' });
   });
 
-  it('prevents a workstation switch until an unconfirmed production report is resolved', async () => {
+  it('does not trap a workstation switch behind an unconfirmed production report', async () => {
     const originalReport = {
       operatorId: 11, operationId: 31,
       body: { request_id: 'original-report-001', quantity_complete_delta: 3, source: 'kiosk' },
@@ -238,12 +238,10 @@ describe('CrewStationKiosk workstation selection', () => {
     await screen.findByRole('button', { name: /WO-WELD-142/i });
 
     const change = screen.getByRole('button', { name: 'Change workstation' });
-    expect(change).toBeDisabled();
-    expect(change).toHaveAttribute('title', 'Resolve pending production before changing workstation.');
+    expect(change).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Check original report' })).not.toBeInTheDocument();
     fireEvent.click(change);
-    expect(mocked.getWorkCenters).not.toHaveBeenCalled();
-    expect(mocked.selectWorkCenter).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'Check original report' })).toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Choose workstation' });
     expect(JSON.parse(sessionStorage.getItem('kiosk_production_unconfirmed_crew')!)).toEqual(originalReport);
   });
 
@@ -257,7 +255,7 @@ describe('CrewStationKiosk workstation selection', () => {
     await screen.findByRole('button', { name: /WO-WELD-142/i });
 
     expect(screen.getByRole('button', { name: 'Change workstation' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Check original pieces' })).toBeInTheDocument();
+    expect(screen.getByTestId('crew-held-delta')).toBeInTheDocument();
     expect(mocked.getWorkCenters).not.toHaveBeenCalled();
     expect(mocked.selectWorkCenter).not.toHaveBeenCalled();
     expect(JSON.parse(sessionStorage.getItem('kiosk_onetap_pending_crew')!)).toEqual(pending);

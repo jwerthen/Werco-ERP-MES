@@ -1,6 +1,6 @@
 /**
- * Crew-station confirmation banners against the real kiosk UI.
- * Backend calls are mocked so the flow runs without a provisioned station.
+ * Crew-station lost production reports: the board stays usable, and the
+ * original Employee ID scan replays the original request id.
  */
 import { expect, test } from '@playwright/test';
 
@@ -18,31 +18,21 @@ const REPORT = {
   body: { request_id: 'e2e-original-report-2299', quantity_complete_delta: 2, quantity_scrapped_delta: 0, source: 'kiosk' },
 };
 
-const PIECES = {
-  key: 'user:11|op:2300',
-  label: 'Levi Barnes · WO-20261209-002 · Nest 30 Laser Cut - 06768',
-  pieces: 1,
-  requestId: 'e2e-original-pieces-2300',
-  lockedPieces: 1,
-  identity: { operatorId: 11, operationId: 2300 },
-};
-
 async function scanBadge(page: import('@playwright/test').Page, badge: string) {
   await page.keyboard.type(badge, { delay: 15 });
   await page.keyboard.press('Enter');
 }
 
-test('crew confirmation targets the clicked banner and can clear a completed operation', async ({ page }) => {
+test('crew station does not trap operators behind a production confirmation banner', async ({ page }) => {
   const productionPosts: Array<{ operationId: string; body: unknown }> = [];
 
   await page.addInitScript(
-    ({ station, report, pieces }) => {
+    ({ station, report }) => {
       sessionStorage.setItem('kiosk_station_token', 'test-station-token');
       sessionStorage.setItem('kiosk_station_info', JSON.stringify(station));
       sessionStorage.setItem('kiosk_production_unconfirmed_crew', JSON.stringify(report));
-      sessionStorage.setItem('kiosk_onetap_pending_crew', JSON.stringify(pieces));
     },
-    { station: STATION, report: REPORT, pieces: PIECES }
+    { station: STATION, report: REPORT }
   );
 
   await page.route('**/api/v1/**', async (route) => {
@@ -60,53 +50,29 @@ test('crew confirmation targets the clicked banner and can clear a completed ope
       });
       return;
     }
+    if (path.includes('/shop-floor/my-active-job')) {
+      await route.fulfill({ json: { active_jobs: [] } });
+      return;
+    }
     const production = path.match(/\/shop-floor\/operations\/(\d+)\/production$/);
     if (production && request.method() === 'POST') {
       productionPosts.push({ operationId: production[1], body: request.postDataJSON() });
-      if (production[1] === '2300') {
-        await route.fulfill({ json: { replayed: false, operation: { id: 2300, quantity_complete: 1 } } });
-        return;
-      }
-      await route.fulfill({
-        status: 400,
-        json: { detail: 'Operation must be in progress to add completed quantity' },
-      });
-      return;
-    }
-    const details = path.match(/\/shop-floor\/operations\/(\d+)$/);
-    if (details && request.method() === 'GET') {
-      await route.fulfill({ json: { operation: { id: Number(details[1]), status: 'complete', name: 'Laser Cut' } } });
+      await route.fulfill({ json: { replayed: true, operation: { id: Number(production[1]), quantity_complete: 2 } } });
       return;
     }
     await route.fulfill({ status: 404, json: { detail: 'Not part of confirmation flow' } });
   });
 
   await page.goto('/kiosk?kiosk=1&station=3');
-  await expect(page.getByRole('button', { name: 'Check original report' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Check original pieces' })).toBeVisible();
+  await expect(page.getByText(/queue · \d+ job/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Check original report' })).toHaveCount(0);
+  await expect(page.getByText(/Production report needs confirmation/i)).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Check original pieces' }).click();
-  await expect(page.getByRole('button', { name: 'Check original report' })).toBeDisabled();
-  await expect(page.getByText(/operation 2300/)).toBeVisible();
   await scanBadge(page, 'EMP004');
-  await expect(page.getByRole('button', { name: 'Check original pieces' })).toHaveCount(0);
-  expect(productionPosts).toEqual([
+  await expect.poll(() => productionPosts).toEqual([
     {
-      operationId: '2300',
-      body: {
-        request_id: 'e2e-original-pieces-2300',
-        quantity_complete_delta: 1,
-        quantity_scrapped_delta: 0,
-        source: 'kiosk',
-      },
+      operationId: '2299',
+      body: REPORT.body,
     },
   ]);
-
-  await page.getByRole('button', { name: 'Check original report' }).click();
-  await scanBadge(page, 'EMP004');
-  await expect(page.getByText('Operation must be in progress to add completed quantity')).toBeVisible();
-  await expect(page.getByText(/Operation 2299 is complete/)).toBeVisible();
-  await page.getByRole('button', { name: 'Clear unconfirmed report' }).click();
-  await expect(page.getByRole('button', { name: 'Check original report' })).toHaveCount(0);
-  expect(productionPosts.filter((post) => post.operationId === '2299')).toHaveLength(1);
 });

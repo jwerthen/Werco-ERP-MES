@@ -97,22 +97,25 @@ test.describe('Crew-station kiosk', () => {
     await expect(roster.getByRole('listitem')).toHaveCount(2);
     await expect(roster.getByRole('listitem').first()).toContainText(/\d{2}:\d{2}:\d{2}/);
 
-    // Report production: the tally banner guards double counting; badge A signs.
+    // Record pieces: badge-first, then the tally banner guards double counting.
     const tallyBefore = await page.getByTestId('kiosk-job-tally').innerText();
-    await page.getByRole('button', { name: /report production/i }).click();
+    await page.getByRole('button', { name: /record pieces/i }).click();
+    await expect(page.getByText(/enter Employee ID to report/i)).toBeVisible();
+    await scanBadge(page, BADGE_A!);
     await expect(page.getByTestId('kiosk-tally-banner')).toContainText(/enter only NEW pieces/i);
     await page.getByTestId('kiosk-key-1').click();
     await page.getByTestId('kiosk-qty-confirm').click();
-    await expect(page.getByText(/enter Employee ID to save/i)).toBeVisible();
-    await scanBadge(page, BADGE_A!);
     await expect(page.getByText(/crew total now/i)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('kiosk-job-tally')).not.toHaveText(tallyBefore, { timeout: 10_000 });
 
-    // COMPLETE: the confirm dialog must NAME the other welder before closing all.
-    // Owner ruling 1: GOOD pre-fills at what is still unaccounted for — clearing it
-    // would be a short the screen refuses — and badge A is on the roster, so the
-    // final pieces ride /production under A before the close.
-    await page.getByRole('button', { name: /^complete$/i }).click();
+    // Finish job lives inside the same Record pieces flow. The confirm dialog
+    // must NAME the other welder before closing all. Owner ruling 1: GOOD
+    // pre-fills at what is still unaccounted for — clearing it would be a short
+    // the screen refuses — and badge A is on the roster, so the final pieces
+    // ride /production under A before the close.
+    await page.getByRole('button', { name: /record pieces/i }).click();
+    await scanBadge(page, BADGE_A!);
+    await page.getByTestId('kiosk-qty-finish').click();
     await expect(page.getByTestId('kiosk-qty-short')).toHaveCount(0);
     await page.getByTestId('kiosk-qty-confirm').click();
     const dialog = page.getByRole('dialog');

@@ -124,7 +124,10 @@ function scanBadge(id: string) {
 async function openComplete() {
   fireEvent.click(await screen.findByRole('button', { name: /WO-2026-0142/i }));
   await screen.findByRole('region', { name: /job detail/i });
-  fireEvent.click(screen.getByRole('button', { name: /^complete$/i }));
+  fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+  await screen.findByRole('region', { name: /enter Employee ID to report production/i });
+  scanBadge('E011');
+  fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
   await screen.findByTestId('kiosk-qty-good');
 }
 
@@ -146,6 +149,7 @@ beforeEach(() => {
   mocked.getStoredStation.mockReturnValue(STATION);
   mocked.getQueue.mockResolvedValue(queueWith(ITEM));
   mocked.getMyActiveJob.mockResolvedValue({ active_jobs: [] });
+  mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
 });
 
 describe('CrewStationKiosk — short count (owner ruling 1)', () => {
@@ -380,7 +384,11 @@ describe('CrewStationKiosk — short count (owner ruling 1)', () => {
     renderKiosk();
     fireEvent.click(await screen.findByRole('button', { name: /WO-2026-0142/i }));
     await screen.findByRole('region', { name: /job detail/i });
-    const verb = screen.getByTestId('crew-complete-verb');
+    mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+    await screen.findByRole('region', { name: /enter Employee ID to report production/i });
+    scanBadge('E011');
+    const verb = await screen.findByTestId('kiosk-qty-finish');
     expect(verb).toBeDisabled();
     expect(verb).toHaveAttribute('aria-describedby', 'crew-complete-blocked');
     expect(screen.getByText(reason, { selector: '#crew-complete-blocked' })).toBeInTheDocument();

@@ -128,7 +128,7 @@ describe('CrewStationKiosk quantity quick adds', () => {
     mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
     renderKiosk();
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /report production/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
     await screen.findByRole('region', { name: /enter Employee ID to report production/i });
     scanBadge('E011');
 
@@ -148,9 +148,13 @@ describe('CrewStationKiosk quantity quick adds', () => {
   });
 
   it("COMPLETE pre-fills what is still unaccounted for, and bounds the row at the server's good ceiling", async () => {
+    mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
     renderKiosk();
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /^complete$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+    await screen.findByRole('region', { name: /enter Employee ID to report production/i });
+    scanBadge('E011');
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
 
     // Owner ruling 1: 50 target, 37 good + 2 scrap recorded → 11 still unaccounted
     // for, which is the prefill. The ceiling is GOOD-only (50 - 37 = 13): the 2
