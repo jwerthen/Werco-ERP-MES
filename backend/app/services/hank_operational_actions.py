@@ -6,7 +6,7 @@ from app.db.locks import acquire_generator_lock
 from app.models.document import Document
 from app.models.inventory import InventoryLocation
 from app.models.part import Part, uom_label
-from app.models.process_sheet import WOOperationStep
+from app.models.process_sheet import OperationStepRecord, WOOperationStep
 from app.models.purchasing import POStatus, PurchaseOrder, PurchaseOrderLine
 from app.models.scrap_reason import ScrapReasonCode
 from app.models.shipping import Shipment
@@ -217,6 +217,14 @@ class HankOperationalActions:
         if payload.hold and plan['will_complete_operation']:
             raise HTTPException(409, HOLD_REFUSED_WHEN_REPORT_COMPLETES)
         steps = self.rows(WOOperationStep, WOOperationStep.work_order_operation_id == operation.id, locked)
+        # Auto-finish reads live OperationStepRecord rows, not the snapshot alone.
+        # Include every record, superseded ones too: a correction stamps the old
+        # row and inserts a new one, and either change can flip the completion gate.
+        step_records = self.rows(
+            OperationStepRecord, OperationStepRecord.work_order_operation_id == operation.id, locked
+        )
+        # will_complete_work_order depends on every other active operation's status.
+        sibling_operations = self.rows(WorkOrderOperation, WorkOrderOperation.work_order_id == wo.id, locked)
         changes = [
             f'{wo.work_order_number}, operation {operation.operation_number}: add {payload.quantity_complete_delta:g} good and '
             f'{payload.quantity_scrapped_delta:g} scrap.',
@@ -269,7 +277,15 @@ class HankOperationalActions:
                 warnings=warnings,
                 references=[_reference('work_order', wo.id, wo.work_order_number, f'/work-orders/{wo.id}')],
             ),
-            self.fingerprint(work_order=[wo], operation=operations, crew=entries, reasons=reasons, steps=steps),
+            self.fingerprint(
+                work_order=[wo],
+                operation=operations,
+                sibling_operations=sibling_operations,
+                crew=entries,
+                reasons=reasons,
+                steps=steps,
+                step_records=step_records,
+            ),
         )
 
     def shipment_preview(self, payload, locked):

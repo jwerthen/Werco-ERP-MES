@@ -273,6 +273,88 @@ def test_hank_full_good_completion_runs_cost_rollup_and_scheduling_refresh(
     assert op.work_center_id in schedule_calls[0]['work_center_ids']
 
 
+def test_recording_required_step_stales_full_good_production_review(
+    client, auth_headers, db_session, running, test_work_order, test_user
+):
+    from app.models.process_sheet import OperationStepRecord, ProcessSheet, WOOperationStep
+
+    op, entry = running
+    test_work_order.quantity_ordered = 4
+    sheet = ProcessSheet(
+        company_id=1, sheet_number='HANK-FP-STEP', title='Required traveler', revision='A', status='released'
+    )
+    db_session.add(sheet)
+    db_session.flush()
+    step = WOOperationStep(
+        company_id=1,
+        work_order_operation_id=op.id,
+        source_sheet_id=sheet.id,
+        source_sheet_revision='A',
+        sequence=1,
+        label='Verify material',
+        step_type='checkbox',
+        is_required=True,
+    )
+    db_session.add(step)
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 4}
+    ).json()
+    warnings = ' '.join(task['preview']['warnings'])
+    assert 'Production reporting does not complete the operation or job.' in warnings
+    db_session.add(
+        OperationStepRecord(
+            company_id=1,
+            wo_operation_step_id=step.id,
+            work_order_operation_id=op.id,
+            value_bool=True,
+            recorded_by=test_user.id,
+        )
+    )
+    db_session.commit()
+    refused = execute(client, auth_headers, task)
+    assert refused.status_code == 409, refused.text
+    db_session.refresh(op)
+    db_session.refresh(entry)
+    assert op.quantity_complete in (None, 0)
+    assert op.status == OperationStatus.IN_PROGRESS
+    assert entry.clock_out is None
+
+
+def test_sibling_operation_status_change_stales_work_order_completion_review(
+    client, auth_headers, db_session, running, test_work_order
+):
+    op, entry = running
+    test_work_order.quantity_ordered = 4
+    sibling = WorkOrderOperation(
+        company_id=1,
+        work_order_id=test_work_order.id,
+        work_center_id=op.work_center_id,
+        sequence=20,
+        name='Second operation',
+        status=OperationStatus.PENDING,
+    )
+    db_session.add(sibling)
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 4}
+    ).json()
+    warnings = ' '.join(task['preview']['warnings'])
+    assert 'will complete the operation' in warnings
+    assert 'Finished-goods inventory, actual cost, and work-center availability will be updated.' not in warnings
+    sibling.status = OperationStatus.COMPLETE
+    db_session.commit()
+    refused = execute(client, auth_headers, task)
+    assert refused.status_code == 409, refused.text
+    db_session.refresh(op)
+    db_session.refresh(entry)
+    db_session.refresh(test_work_order)
+    assert op.quantity_complete in (None, 0)
+    assert op.status == OperationStatus.IN_PROGRESS
+    assert entry.clock_out is None
+    assert test_work_order.status != WorkOrderStatus.COMPLETE
+
+
 def test_hank_hold_with_completing_report_is_refused_before_quantities_are_written(
     client, auth_headers, db_session, running, test_work_order
 ):
