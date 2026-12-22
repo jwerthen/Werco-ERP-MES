@@ -71,7 +71,21 @@ def test_default_recipients_are_exact_addresses_and_read_does_not_persist(client
         assert not result[key]["is_custom"]
     assert result["ncr.created"]["user_ids"] is None
     assert "account.locked" not in result
+    assert "labor_ai.daily_summary" not in result
+    assert "labor_ai.paused" not in result
+    assert "labor.clocks_open_after_shift" not in result
     assert db_session.query(QuoteSettings).count() == 0
+
+
+def test_labor_ai_email_recipient_lists_are_refused_and_ignored(client, db_session, admin_user, test_user):
+    refused = client.put(
+        f"{URL}/labor_ai.daily_summary", json={"user_ids": [test_user.id]}, headers=headers(admin_user)
+    )
+    assert refused.status_code == 400
+    set_ids(db_session, "labor_ai.paused", [test_user.id])
+    assert email_recipient_ids(db_session, 1, "labor_ai.paused") is None
+    listed = events(client.get(URL, headers=headers(admin_user)))
+    assert "labor_ai.paused" not in listed
 
 
 def test_missing_defaults_fail_closed_and_are_visible(client, db_session, admin_user):
@@ -298,9 +312,17 @@ def test_queued_digest_filters_restricted_events(db_session, monkeypatch, admin_
     transport = AsyncMock(return_value=True)
     monkeypatch.setattr(jobs, "SessionLocal", lambda: db_session)
     monkeypatch.setattr(jobs.email_service, "send_email", transport)
-    context = {"events": {"wo.completed": [{"title": "Restricted"}]}}
+    context = {
+        "events": {"wo.completed": [{"title": "Restricted"}]},
+        "sections": [
+            {"event_key": "wo.completed", "label": "Work order completed", "items": [{"title": "Restricted"}]}
+        ],
+    }
     if keep_other:
         context["events"]["ncr.created"] = [{"title": "Allowed"}]
+        context["sections"].append(
+            {"event_key": "ncr.created", "label": "NCR created", "items": [{"title": "Allowed"}]}
+        )
     result = asyncio.run(
         jobs.send_email_task(
             to=admin_user.email,
@@ -313,7 +335,60 @@ def test_queued_digest_filters_restricted_events(db_session, monkeypatch, admin_
     )
     if keep_other:
         assert result["sent"]
-        assert transport.call_args.kwargs["context"]["events"] == {"ncr.created": [{"title": "Allowed"}]}
+        sent = transport.call_args.kwargs["context"]
+        assert sent["events"] == {"ncr.created": [{"title": "Allowed"}]}
+        assert [section["event_key"] for section in sent["sections"]] == ["ncr.created"]
+    else:
+        assert result["status"] == "suppressed"
+        transport.assert_not_called()
+
+
+@pytest.mark.parametrize("keep_other", [False, True])
+def test_queued_digest_filters_labor_ai_sections(db_session, monkeypatch, admin_user, keep_other):
+    log = NotificationLog(
+        company_id=1,
+        user_id=admin_user.id,
+        event_type="email.daily_digest",
+        channel="email",
+        provider_status="queued",
+        sent=False,
+    )
+    db_session.add(log)
+    db_session.commit()
+    transport = AsyncMock(return_value=True)
+    monkeypatch.setattr(jobs, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(jobs.email_service, "send_email", transport)
+    context = {
+        "events": {"labor_ai.daily_summary": [{"title": "Labor AI: closed 1, approved 0, 0 need you"}]},
+        "sections": [
+            {
+                "event_key": "labor_ai.daily_summary",
+                "label": "Labor AI daily summary",
+                "items": [{"title": "Labor AI: closed 1, approved 0, 0 need you"}],
+            }
+        ],
+    }
+    if keep_other:
+        context["events"]["ncr.created"] = [{"title": "Allowed"}]
+        context["sections"].append(
+            {"event_key": "ncr.created", "label": "NCR created", "items": [{"title": "Allowed"}]}
+        )
+    result = asyncio.run(
+        jobs.send_email_task(
+            to=admin_user.email,
+            subject="Digest",
+            context=context,
+            notification_log_id=log.id,
+            company_id=1,
+            user_id=admin_user.id,
+        )
+    )
+    if keep_other:
+        assert result["sent"]
+        sent = transport.call_args.kwargs["context"]
+        assert sent["events"] == {"ncr.created": [{"title": "Allowed"}]}
+        assert [section["event_key"] for section in sent["sections"]] == ["ncr.created"]
+        assert "Labor AI" not in str(sent["sections"])
     else:
         assert result["status"] == "suppressed"
         transport.assert_not_called()

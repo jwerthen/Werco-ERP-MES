@@ -70,6 +70,7 @@ from app.services.notification_catalog import (
     CHANNEL_EMAIL,
     CHANNEL_IN_APP,
     CHANNEL_SMS,
+    LABOR_AI_IN_APP_ONLY_EVENTS,
     CatalogEntry,
     entry_for_event_type,
     get_entry,
@@ -493,6 +494,9 @@ def channels_from_pref(
         channels.add(entry.mandatory_channel)
         if entry.mandatory_channel == CHANNEL_EMAIL and not email_deliverable:
             channels.add(CHANNEL_IN_APP)
+    if entry.event_key in LABOR_AI_IN_APP_ONLY_EVENTS:
+        channels.discard(CHANNEL_EMAIL)
+        channels.discard(CHANNEL_DIGEST)
     return channels
 
 
@@ -644,6 +648,9 @@ async def _fan_out(
             channels.discard(CHANNEL_DIGEST)
             if user.id in selected_email_ids:
                 channels.add(CHANNEL_EMAIL)
+        if entry.event_key in LABOR_AI_IN_APP_ONLY_EVENTS:
+            channels.discard(CHANNEL_EMAIL)
+            channels.discard(CHANNEL_DIGEST)
 
         if not channels:
             continue

@@ -38,7 +38,15 @@ from app.models.company import Company
 from app.models.notification import DigestQueue, Notification, NotificationLog, NotificationPreference
 from app.models.operational_event import OperationalEvent
 from app.models.user import User, UserRole
-from app.services.notification_catalog import ALL_CHANNELS, CATALOG, CHANNEL_EMAIL, CHANNEL_IN_APP, get_entry
+from app.services.notification_catalog import (
+    ALL_CHANNELS,
+    CATALOG,
+    CHANNEL_DIGEST,
+    CHANNEL_EMAIL,
+    CHANNEL_IN_APP,
+    LABOR_AI_IN_APP_ONLY_EVENTS,
+    get_entry,
+)
 from app.services.notification_dispatch import dispatch_direct, dispatch_for_event
 from app.services.user_identity import LEGACY_RESERVED_EMAIL_DOMAIN, SYNTHETIC_EMAIL_DOMAIN
 
@@ -729,6 +737,9 @@ def _resolution_before_the_parameter_existed(pref, entry) -> set:
             channels = {channel for channel in ALL_CHANNELS if raw.get(channel)}
     if entry.mandatory_channel:
         channels.add(entry.mandatory_channel)
+    if entry.event_key in LABOR_AI_IN_APP_ONLY_EVENTS:
+        channels.discard(CHANNEL_EMAIL)
+        channels.discard(CHANNEL_DIGEST)
     return channels
 
 
@@ -923,3 +934,20 @@ def test_the_settings_resolver_cannot_default_its_way_back_into_disagreement():
         "the recipient must stay REQUIRED: a default here is how the settings screen and "
         "the dispatcher disagreed for badge-only recipients"
     )
+
+
+def test_labor_ai_events_never_resolve_email_even_when_a_saved_row_asks_for_it(db_session: Session):
+    user = _make_user(db_session, company_id=1, role=UserRole.SUPERVISOR, email="labor.alerts@example.test")
+    pref = NotificationPreference(
+        user_id=user.id,
+        company_id=1,
+        preferences={
+            key: {"in_app": True, "email": True, "sms": False, "digest": True} for key in LABOR_AI_IN_APP_ONLY_EVENTS
+        },
+    )
+    for key in LABOR_AI_IN_APP_ONLY_EVENTS:
+        assert dispatch.channels_from_pref(pref, get_entry(key)) == {CHANNEL_IN_APP}
+        rendered = _effective_preferences(pref, user)
+        assert rendered[key]["email"] is False
+        assert rendered[key]["digest"] is False
+        assert rendered[key]["in_app"] is True

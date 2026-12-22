@@ -60,6 +60,7 @@ from app.services.notification_catalog import (
     ALL_CHANNELS,
     CATALOG,
     CHANNEL_SMS,
+    LABOR_AI_IN_APP_ONLY_EVENTS,
     get_entry,
 )
 from app.services.notification_dispatch import (
@@ -369,6 +370,10 @@ def _effective_preferences(
     for key, ids in (email_overrides or {}).items():
         if key in result:
             result[key]["email"] = user.id in ids
+            result[key]["digest"] = False
+    for key in LABOR_AI_IN_APP_ONLY_EVENTS:
+        if key in result:
+            result[key]["email"] = False
             result[key]["digest"] = False
     # Hank follow-ups are direct, private in-app receipts, governed by the
     # employee's typed Hank preference rather than the SMS-only editor below.

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.models.company import Company
 from app.models.quote_config import QuoteSettings
 from app.models.user import User
-from app.services.notification_catalog import CATALOG, CHANNEL_EMAIL
+from app.services.notification_catalog import CATALOG, CHANNEL_EMAIL, LABOR_AI_IN_APP_ONLY_EVENTS
 from app.services.user_identity import is_synthetic_email
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,8 @@ WERCO_RESTRICTED_EVENTS = frozenset({"wo.completed", "receipt.created"})
 # addressed to the entry's author, and the verify prompt's audience must EXCLUDE the change's author
 # and editors (independence), which a saved list could re-admit. ``change_log.suggestion_created``
 # is a role audience and stays configurable.
+# Labor AI alerts are in-app only (2026-12-22): they never appear on Email Recipients, the
+# PUT refuses them, and a list saved while they still emailed is ignored.
 EMAIL_RECIPIENT_EXCLUDED_EVENTS = frozenset(
     {
         "comment.mention",
@@ -42,6 +44,7 @@ EMAIL_RECIPIENT_EXCLUDED_EVENTS = frozenset(
         "change_log.response_posted",
         "change_log.needs_verification",
         "change_log.verified",
+        *LABOR_AI_IN_APP_ONLY_EVENTS,
     }
 )
 # Account/security messages with a mandatory email channel keep their recipient.

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from app.db.session import SessionLocal
 from app.services.email_service import email_service
+from app.services.notification_catalog import LABOR_AI_IN_APP_ONLY_EVENTS
 from app.services.notification_service import NotificationService
 
 logger = logging.getLogger(__name__)
@@ -80,19 +81,37 @@ async def send_email_task(
         # Recheck the current audience immediately before claiming the delivery:
         # edits apply to jobs already queued and to automatic retries as well.
         allowed = email_recipient_allowed(db, company_id, log.event_type, user_id)
+        if log.event_type in LABOR_AI_IN_APP_ONLY_EVENTS:
+            allowed = False
         if log.event_type == "email.daily_digest":
             context = dict(context or {})
             overrides = email_recipient_overrides(db, company_id)
+
+            def _digest_key_allowed(key) -> bool:
+                return key not in LABOR_AI_IN_APP_ONLY_EVENTS and (key not in overrides or user_id in overrides[key])
+
             context["events"] = {
-                key: items
-                for key, items in context.get("events", {}).items()
-                if key not in overrides or user_id in overrides[key]
+                key: items for key, items in context.get("events", {}).items() if _digest_key_allowed(key)
             }
-            allowed = bool(context["events"])
+            # daily_digest.html renders ``sections``, not ``events``. Filter both so a
+            # mixed digest cannot mail Labor AI (or a now-restricted) section.
+            if "sections" in context:
+                context["sections"] = [
+                    section
+                    for section in (context.get("sections") or [])
+                    if isinstance(section, dict) and _digest_key_allowed(section.get("event_key"))
+                ]
+                allowed = bool(context["sections"])
+            else:
+                allowed = bool(context["events"])
         if not allowed:
             log.sent = False
             log.provider_status = "suppressed"
-            log.error = "Email disabled for this recipient in Admin Settings. No email was sent."
+            log.error = (
+                "Labor AI alerts are in-app only. No email was sent."
+                if log.event_type in LABOR_AI_IN_APP_ONLY_EVENTS
+                else "Email disabled for this recipient in Admin Settings. No email was sent."
+            )
             db.commit()
             return {"sent": False, "status": "suppressed"}
         recipient = str(user.email)
@@ -262,6 +281,19 @@ async def send_daily_digest_task():
             )
             # Recover the immutable item set recorded before SMTP. A worker may
             # die after acceptance but before marking the digest queue processed.
+            # related_id is the first snapshot item; that row may already be
+            # processed (a Labor AI anchor dropped before delivery settled), so
+            # look up claims against every recent queue id, not only unprocessed ones.
+            recent_item_ids = [
+                row_id
+                for (row_id,) in db.query(DigestQueue.id)
+                .filter(
+                    DigestQueue.user_id == user.id,
+                    DigestQueue.company_id == user.company_id,
+                    DigestQueue.created_at >= since,
+                )
+                .all()
+            ]
             prior = (
                 db.query(NotificationLog)
                 .filter(
@@ -269,12 +301,12 @@ async def send_daily_digest_task():
                     NotificationLog.user_id == user.id,
                     NotificationLog.event_type == 'email.daily_digest',
                     NotificationLog.related_type == 'digest_queue',
-                    NotificationLog.related_id.in_([item.id for item in items]),
+                    NotificationLog.related_id.in_(recent_item_ids),
                     NotificationLog.provider_status.in_(['queued', 'retrying', 'sending', 'accepted', 'unknown']),
                 )
                 .order_by(NotificationLog.id)
                 .all()
-                if items
+                if recent_item_ids
                 else []
             )
             queued_log = None
@@ -289,18 +321,25 @@ async def send_daily_digest_task():
                             item.processed = True
                     items = [item for item in items if item.id not in snapshot_ids]
                 elif queued_log is None:
-                    queued_log = previous
-                    items = [item for item in items if item.id in snapshot_ids]
+                    snapshot_overlap = [item for item in items if item.id in snapshot_ids]
+                    if snapshot_overlap:
+                        queued_log = previous
+                        items = snapshot_overlap
             if not items:
                 db.commit()
                 continue
 
-            if not items:
+            labor_ai_items = [item for item in items if item.event_type in LABOR_AI_IN_APP_ONLY_EVENTS]
+            mail_items = [item for item in items if item.event_type not in LABOR_AI_IN_APP_ONLY_EVENTS]
+            if not mail_items:
+                for item in labor_ai_items:
+                    item.processed = True
+                db.commit()
                 continue
 
             # Group items by event type
             grouped_events = {}
-            for item in items:
+            for item in mail_items:
                 event_type = item.event_type
                 if event_type not in grouped_events:
                     grouped_events[event_type] = []
@@ -309,11 +348,12 @@ async def send_daily_digest_task():
             # Freeze template data before committing; no lazy ORM reads or open
             # digest transaction should survive across SMTP awaits.
             user_id, company_id, recipient = user.id, user.company_id, user.email
-            item_ids = [item.id for item in items]
+            item_ids = [item.id for item in mail_items]
+            settle_ids = item_ids + [item.id for item in labor_ai_items]
             context = {
                 "user": {"first_name": user.first_name, "last_name": user.last_name, "full_name": user.full_name},
                 "events": grouped_events,
-                "sections": _digest_sections(items),
+                "sections": _digest_sections(mail_items),
                 "base_url": (settings.FRONTEND_BASE_URL or "").rstrip("/") or None,
                 "date": datetime.utcnow().strftime("%Y-%m-%d"),
             }
@@ -324,12 +364,15 @@ async def send_daily_digest_task():
                 event_type='email.daily_digest',
                 related_type='digest_queue',
                 related_id=item_ids[0],
-                body=json.dumps({'digest_item_ids': item_ids}),
+                body=json.dumps({'digest_item_ids': settle_ids}),
                 channel='email',
                 subject=subject,
                 sent=False,
                 provider_status='queued',
             )
+            if queued_log is not None:
+                log.related_id = item_ids[0]
+                log.body = json.dumps({'digest_item_ids': settle_ids})
             db.add(log)
             db.flush()
             log_id = log.id
@@ -357,7 +400,7 @@ async def send_daily_digest_task():
                 delivered_items = (
                     db.query(DigestQueue)
                     .filter(
-                        DigestQueue.id.in_(item_ids),
+                        DigestQueue.id.in_(settle_ids),
                         DigestQueue.company_id == company_id,
                         DigestQueue.user_id == user_id,
                     )

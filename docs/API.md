@@ -11790,7 +11790,8 @@ no language model, no AI-egress dependency — that learns how long work takes f
 operations and their labor (every operation type), prompts operators about forgotten clocks, alerts
 supervisors, suggests clock-outs in Labor Review, fills blank estimates and, once an Admin turns it
 on, approves plausible labor and closes forgotten clocks through the same single writers a person
-uses. Rules, statistics, undo and settings: [LABOR_AI.md](LABOR_AI.md). Roles and credentials:
+uses. Supervisor alerts are in-app only (no Labor AI email). Rules, statistics, undo and settings:
+[LABOR_AI.md](LABOR_AI.md). Roles and credentials:
 [RBAC → Labor AI](RBAC_PERMISSIONS.md#labor-ai).
 
 The router is mounted at `/labor-ai` (tag `Labor AI`), outside the kiosk path prefixes, so no
@@ -18052,7 +18053,8 @@ Backing UI: **My Settings** (`/settings`, all roles) and the guided tours themse
 > **400** (`"SMS is not available for event(s): …"`). Events the user has never touched are seeded
 > from catalog defaults before the `sms` bit is applied, and the stored row keeps the full
 > `{in_app, email, sms, digest}` shape per event. The mandatory channel is **not** baked into the
-> stored row — the dispatcher re-applies it at send time. Audited as a
+> stored row — the dispatcher re-applies it at send time. Labor AI alert keys always resolve
+> `email` and `digest` false (in-app only). Audited as a
 > `notification_preference` update. Returns the same response shape as the `GET`.
 >
 > **`POST /users/me/test-sms`** — no body. Sends `Werco: test message - SMS alerts are configured
@@ -18230,7 +18232,7 @@ environment variable.
 |--------|----------|-------------|---------------|
 | GET | `/admin/settings/audit-log` | Settings/quote-config change history (filterable, up to 1yr) | Admin |
 | GET | `/admin/settings/email-recipients` | Email types, selections, missing defaults and the company's user directory. Each event also carries who it **actually reaches** today: `audience_source` (`selected` = the saved or shipped list, exclusive; `automatic` = the catalog's roles or departments with each person's own email choice applied), `reaches_user_ids` (deliverable addresses only), `depends_on_record` (the event also reaches people derived from the record, e.g. its creator) and `reaches_nobody` | Admin |
-| PUT | `/admin/settings/email-recipients/{event_key}` | Set one email type's recipients (`{"user_ids": [...]}`; `null` restores the default). **400** on an unknown email type, or on a user who is not an active user of this company with a deliverable address | Admin |
+| PUT | `/admin/settings/email-recipients/{event_key}` | Set one email type's recipients (`{"user_ids": [...]}`; `null` restores the default). **400** on an unknown email type, a Labor AI alert key (`labor.clocks_open_after_shift`, `labor_ai.daily_summary`, `labor_ai.paused` — in-app only), or on a user who is not an active user of this company with a deliverable address | Admin |
 | GET | `/admin/settings/work-center-rates` | Work centers with their hourly rates (`include_inactive` default false) | Admin |
 | GET | `/admin/settings/laser-thickness-routes` | Inclusive inch windows that pick a laser when nest import has no explicit work center | Admin |
 | POST | `/admin/settings/laser-thickness-routes` | Create a thickness window. **409** if it overlaps an active window; **404** if the work center is not this company's; **400** if it is not a laser | Admin |

@@ -4285,8 +4285,8 @@ and writes an `EXPORT` audit row through `AuditService`:
 | Preview what automatic approve / close would do (`GET /labor-ai/preview`) | ✓ | ✓ | | | | | |
 | Change the Labor AI settings (`PUT /labor-ai/settings`) | ✓ | | | | | | |
 | Run now (`POST /labor-ai/run`) | ✓ | | | | | | |
-| Receive the open-clocks digest and the daily summary (in-app; the summary also by email) | | ✓ | ✓ | | | | |
-| Receive the "Labor AI paused" alert (in-app + email) | ✓ | ✓ | | | | | |
+| Receive the open-clocks digest and the daily summary (in-app) | | ✓ | ✓ | | | | |
+| Receive the "Labor AI paused" alert (in-app) | ✓ | ✓ | | | | | |
 
 > **Per-endpoint mapping (`/api/v1/labor-ai`, `app/api/endpoints/labor_ai.py`).** The three reads
 > are `require_role(LABOR_REVIEW_ROLES)` — the Labor Review set (Admin / Manager / Supervisor /

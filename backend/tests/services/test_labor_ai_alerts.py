@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.models.labor_ai import LaborAiDecision, LaborAiSettings
-from app.models.notification import Notification
+from app.models.notification import Notification, NotificationLog, NotificationPreference
 from app.models.user import UserRole
 from app.models.work_order import OperationStatus
 from app.schemas.labor_ai import LaborAiSettingsUpdate
@@ -23,7 +23,14 @@ from app.services import notification_links as links
 from app.services.audit_service import AuditService
 from app.services.labor_ai_settings_service import update_settings
 from app.services.labor_ai_sweep_service import OpenClockAlertItem
-from app.services.notification_catalog import CHANNEL_EMAIL, CHANNEL_IN_APP, CHANNEL_SMS, get_entry
+from app.services.notification_catalog import (
+    CHANNEL_EMAIL,
+    CHANNEL_IN_APP,
+    CHANNEL_SMS,
+    LABOR_AI_IN_APP_ONLY_EVENTS,
+    get_entry,
+)
+from app.services.notification_email_recipients import EMAIL_EVENTS
 from app.services.production_calendar import ProductionCalendar, ShiftDef
 from tests.services.labor_ai_helpers import History
 
@@ -140,8 +147,11 @@ def test_catalog_entries():
         assert entry.recurring is True and entry.source_event_types == ()
         assert entry.mandatory_channel is None
     assert digest.default_channels == frozenset({CHANNEL_IN_APP})
-    assert summary.default_channels == frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL})
-    assert paused.default_channels == frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL})
+    assert summary.default_channels == frozenset({CHANNEL_IN_APP})
+    assert paused.default_channels == frozenset({CHANNEL_IN_APP})
+    assert CHANNEL_EMAIL not in digest.default_channels
+    assert CHANNEL_EMAIL not in summary.default_channels
+    assert CHANNEL_EMAIL not in paused.default_channels
     assert set(digest.roles) == {UserRole.SUPERVISOR, UserRole.MANAGER}
     assert set(summary.roles) == {UserRole.SUPERVISOR, UserRole.MANAGER}
     assert set(paused.roles) == {UserRole.ADMIN, UserRole.MANAGER}
@@ -392,3 +402,38 @@ def test_related_id_helpers():
     naive = alerts.shift_related_id(SHIFT_END)
     assert alerts.shift_related_id(SHIFT_END.replace(tzinfo=timezone.utc)) == naive
     assert alerts.shift_related_id(SHIFT_END + timedelta(minutes=1)) == naive + 1
+
+
+def test_labor_ai_alerts_are_in_app_only_and_not_email_recipient_events():
+    assert set(EVENTS) == LABOR_AI_IN_APP_ONLY_EVENTS
+    for key in EVENTS:
+        assert key not in EMAIL_EVENTS
+        assert CHANNEL_EMAIL not in get_entry(key).default_channels
+
+
+def test_saved_email_preference_does_not_mail_labor_ai_alerts(db_session, h, monkeypatch):
+    email_spy = _patch_no_redis(monkeypatch)
+    db_session.add(
+        NotificationPreference(
+            user_id=h.supervisor.id,
+            company_id=h.company_id,
+            preferences={
+                alerts.SUMMARY_EVENT: {"in_app": True, "email": True, "sms": False, "digest": True},
+                alerts.PAUSED_EVENT: {"in_app": True, "email": True, "sms": False, "digest": False},
+            },
+        )
+    )
+    _decision(db_session, h, _closed_entry(h), action="close")
+    db_session.commit()
+    now = SHIFT_END + timedelta(hours=12)
+    assert asyncio.run(alerts.dispatch_daily_summary(db_session, 1, PROD_DAY, now=now)) is True
+    _settings(db_session, h, auto_close=True)
+    assert asyncio.run(alerts.dispatch_paused(db_session, 1, 9, PROD_DAY)) is True
+    email_spy.assert_not_called()
+    assert (
+        db_session.query(NotificationLog)
+        .filter(NotificationLog.event_type.in_(EVENTS), NotificationLog.channel == "email")
+        .count()
+        == 0
+    )
+    assert {row.user_id for row in _notes(db_session, alerts.SUMMARY_EVENT)} == {h.supervisor.id, h.manager.id}
