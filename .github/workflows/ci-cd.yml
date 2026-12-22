@@ -13,12 +13,16 @@ on:
         default: 'staging'
 
 # Cancel superseded PR runs only. A push to main, a push to develop, and a
-# workflow_dispatch (including a production deploy) must never be cancelled:
-# cancel-in-progress is true only for pull_request events. The group keys on
-# the PR number when there is one, otherwise on the ref, so two PRs never
-# share a group and a main-branch deploy is not grouped with a PR.
+# workflow_dispatch (including a production deploy) must never cancel an
+# in-progress or a queued run. cancel-in-progress is true only for
+# pull_request events, and that flag alone is not enough: GitHub keeps only
+# one pending run per concurrency group and cancels an older queued run when
+# a newer run joins the same group. PR runs share a group keyed on the PR
+# number so a new push cancels the previous PR run. Every non-PR run gets a
+# unique group keyed on github.run_id, so two pushes or deploys never share
+# a group and neither the in-progress nor the queued run is cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

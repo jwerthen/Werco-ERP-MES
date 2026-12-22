@@ -81,8 +81,15 @@ enforces `pytest.ini`'s `--cov-fail-under`. Shard jobs pass `--cov-fail-under=0`
 because a slice of the suite cannot meet the suite-wide floor.
 
 `ci-cd.yml` and `pr-check.yml` cancel a superseded **pull request** run of the
-same workflow on the same PR. Pushes to `main` / `develop` and
-`workflow_dispatch` runs, including production deploys, are never cancelled.
+same workflow on the same PR. Pull-request runs share a concurrency group keyed
+on the PR number. Pushes to `main` / `develop` and `workflow_dispatch` runs,
+including production deploys, each get a unique group keyed on `github.run_id`.
+That is required because GitHub keeps only one pending run per group and cancels
+an older queued run when a newer run joins it, even when `cancel-in-progress` is
+false. A shared ref group would therefore cancel a queued push or deploy.
+Non-PR runs must not cancel an in-progress or a queued run. Job-level
+`production-deploy` concurrency is unchanged and still serializes the production
+deploy jobs themselves.
 
 The build stage also requires `backend/Dockerfile.worker` and a non-root,
 network-disabled solver smoke. Its manifest artifact binds the compiled shared

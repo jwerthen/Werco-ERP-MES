@@ -1258,7 +1258,10 @@ class TestCoordinatedProductionReleaseOrdering:
 
 
 REQUIRED_BACKEND_TESTS_NAME = "Backend Tests"
-CONCURRENCY_GROUP = "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+# PR runs share a group keyed on the PR number. Non-PR runs must use a unique
+# key: GitHub cancels an older queued run when a newer run joins the same
+# group, even when cancel-in-progress is false. github.ref is not unique.
+CONCURRENCY_GROUP = "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
 CONCURRENCY_CANCEL = "${{ github.event_name == 'pull_request' }}"
 
 
@@ -1353,9 +1356,13 @@ class TestBackendTestsAggregatorKeepsTheRequiredCheckName:
 
 class TestWorkflowConcurrencyCancelsOnlyPullRequests:
     @pytest.mark.parametrize("workflow_name", GATE_WORKFLOWS)
-    def test_concurrency_groups_by_workflow_and_pr_or_ref(self, workflow_name: str) -> None:
+    def test_concurrency_groups_pr_runs_and_isolates_non_pr_runs(self, workflow_name: str) -> None:
         concurrency = _load_workflow(workflow_name).get("concurrency") or {}
-        assert concurrency.get("group") == CONCURRENCY_GROUP
+        group = concurrency.get("group")
+        assert group == CONCURRENCY_GROUP
+        assert "github.event.pull_request.number" in group
+        assert "github.run_id" in group
+        assert "github.ref" not in group
         assert concurrency.get("cancel-in-progress") == CONCURRENCY_CANCEL
 
 

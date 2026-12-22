@@ -7,9 +7,11 @@ on:
 
 # Same policy as ci-cd.yml: cancel a superseded run of this workflow on the
 # same PR. This workflow only runs on pull_request, so cancel-in-progress is
-# true for every run. Pushes to main never start this workflow.
+# true for every run. The run_id fallback matches ci-cd.yml so a non-PR run
+# would get a unique group and could not cancel a queued sibling. Pushes to
+# main never start this workflow.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
