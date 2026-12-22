@@ -9,7 +9,7 @@ import { formatNestUnits } from '../utils/nestUnits';
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
-import { WorkOrderSummary, WorkOrderStatus, WorkOrderBulkReleaseResponse } from '../types';
+import { Part, WorkOrderSummary, WorkOrderStatus, WorkOrderBulkReleaseResponse } from '../types';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { buildWsUrl, getAccessToken } from '../services/realtime';
 import { useAuth } from '../context/AuthContext';
@@ -111,7 +111,7 @@ const BULK_RELEASE_LIST_LIMIT = 10;
 // Never mutated: the selection read when the stored one belongs to another view.
 const EMPTY_ID_SET: Set<number> = new Set();
 
-type GroupBy = 'none' | 'customer_po' | 'part' | 'status';
+type GroupBy = 'none' | 'customer_po' | 'part' | 'status' | 'assembly';
 
 /**
  * The three views this page serves off `?tab=`.
@@ -153,11 +153,12 @@ const groupOptions: { value: GroupBy; label: string }[] = [
   { value: 'customer_po', label: 'Customer / PO' },
   { value: 'none', label: 'List' },
   { value: 'part', label: 'By Part' },
+  { value: 'assembly', label: 'By Assembly' },
   { value: 'status', label: 'By Status' },
 ];
 
 const parseGroupBy = (value: string | null): GroupBy => {
-  if (value === 'none' || value === 'part' || value === 'status') return value;
+  if (value === 'none' || value === 'part' || value === 'status' || value === 'assembly') return value;
   // Default, plus the old `group=customer` bookmark: Customer → PO.
   return 'customer_po';
 };
@@ -782,6 +783,24 @@ export default function WorkOrders() {
   // that one is a server param on `GET /work-orders/`, this one never leaves the
   // client (same shape as Purchasing's deleted-PO filter). Sharing the state would
   // mean a term typed on one tab silently hides rows on the other.
+  const [assemblyParts, setAssemblyParts] = useState<Part[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve(
+      typeof api.getParts === 'function'
+        ? api.getParts({ part_type: 'assembly', active_only: true, limit: 500 })
+        : []
+    )
+      .then(parts => {
+        if (!cancelled) setAssemblyParts(parts);
+      })
+      .catch(() => {
+        if (!cancelled) setAssemblyParts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [deletedSearch, setDeletedSearch] = useState('');
   const debouncedDeletedSearch = useDebouncedValue(deletedSearch.trim(), 250);
   const [restoreTarget, setRestoreTarget] = useState<WorkOrderSummary | null>(null);
@@ -808,6 +827,7 @@ export default function WorkOrders() {
   // An unknown `?type=` (hand-edited URL, stale bookmark) reads as "all types"
   // rather than reaching the server, whose enum would 422 the whole list.
   const typeFilter = parseTypeFilter(searchParams.get('type'));
+  const assemblyFilter = searchParams.get('assembly') ?? '';
   const dashboardScope = ['overdue', 'due_today', 'late', 'held_or_blocked'].includes(searchParams.get('scope') || '') ? searchParams.get('scope') : null;
   const hideCOTS = searchParams.get('cots') !== '1';
   const groupParam = searchParams.get('group');
@@ -829,6 +849,7 @@ export default function WorkOrders() {
   const setActiveTab = (value: WorkOrdersTab) => setFilterParam('tab', value === 'orders' ? '' : value);
   const setCustomerFilter = (value: string) => setFilterParam('customer', value);
   const setTypeFilter = (value: WorkOrderTypeFilter | '') => setFilterParam('type', value);
+  const setAssemblyFilter = (value: string) => setFilterParam('assembly', value);
   const setHideCOTS = (hide: boolean) => setFilterParam('cots', hide ? '' : '1');
   const setGroupBy = (value: GroupBy) => setFilterParam('group', value === 'customer_po' ? '' : value);
 
@@ -836,6 +857,7 @@ export default function WorkOrders() {
     status: statusFilter || undefined, search: debouncedSearch || undefined,
     customer: customerFilter || undefined, hide_cots: hideCOTS,
     work_order_type: typeFilter || undefined,
+    assembly_part_id: assemblyFilter ? Number(assemblyFilter) : undefined,
     scope: dashboardScope as WorkOrderBrowseParams['scope'] || undefined,
     sort: (browseSort?.key || 'priority') as WorkOrderBrowseParams['sort'],
     direction: browseSort?.dir || 'asc',
@@ -1912,6 +1934,12 @@ export default function WorkOrders() {
         case 'part':
           key = wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest Packages' : 'No Part');
           break;
+        case 'assembly':
+          key =
+            wo.nest_units?.[0]?.part_number ||
+            wo.part_number ||
+            (wo.work_order_type === 'laser_cutting' ? 'No assembly' : 'No Part');
+          break;
         case 'status':
           key = wo.status;
           break;
@@ -2210,6 +2238,10 @@ export default function WorkOrders() {
       : []),
     ...customers.map(name => ({ value: name, label: name })),
   ];
+  const assemblyOptions = assemblyParts.map(part => ({
+    value: String(part.id),
+    label: `${part.part_number} — ${part.name}`,
+  }));
 
   return (
     <div className="space-y-3">
@@ -2332,6 +2364,16 @@ export default function WorkOrders() {
             onChange={setCustomerFilter}
             emptyOptionLabel="All Customers"
             placeholder="All Customers"
+            className="!min-h-11 !rounded-sm !py-2.5 !pl-3 !pr-12 !text-base sm:!pl-4"
+          />
+
+          <ComboBox
+            ariaLabel="Assembly filter"
+            options={assemblyOptions}
+            value={assemblyFilter}
+            onChange={setAssemblyFilter}
+            emptyOptionLabel="All assemblies"
+            placeholder="All assemblies"
             className="!min-h-11 !rounded-sm !py-2.5 !pl-3 !pr-12 !text-base sm:!pl-4"
           />
 

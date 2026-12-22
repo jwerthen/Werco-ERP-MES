@@ -37,6 +37,11 @@ class LaserNestPackage(Base, TenantMixin):
     # NULLABLE: standalone nest packages have no parent assembly work order.
     parent_work_order_id = Column(Integer, ForeignKey("work_orders.id"), nullable=True, index=True)
     child_work_order_id = Column(Integer, ForeignKey("work_orders.id"), nullable=True, index=True)
+    # Shared assembly default for the package (migration 155). Set when every live
+    # nest names the same unit; NULL when nests disagree or none is tagged.
+    unit_part_id = Column(
+        Integer, ForeignKey("parts.id", name="fk_laser_nest_packages_unit_part"), nullable=True, index=True
+    )
     package_name = Column(String(255), nullable=False)
     source_path = Column(String(1000), nullable=True)
     import_status = Column(String(50), default="imported", nullable=False, index=True)
@@ -46,6 +51,7 @@ class LaserNestPackage(Base, TenantMixin):
 
     parent_work_order = relationship("WorkOrder", foreign_keys=[parent_work_order_id])
     child_work_order = relationship("WorkOrder", foreign_keys=[child_work_order_id])
+    unit_part = relationship("Part", foreign_keys=[unit_part_id])
     nests = relationship("LaserNest", back_populates="package", cascade="all, delete-orphan", order_by="LaserNest.id")
 
 
@@ -82,6 +88,10 @@ class LaserNest(Base, TenantMixin, SoftDeleteMixin):
     # Optional reference PDF stored via the existing Document model ("documents").
     # Mirrors Shipment.label_document_id in app/models/shipping.py.
     document_id = Column(Integer, ForeignKey("documents.id"), nullable=True, index=True)
+    # The assembly / unit this nest is cutting for (migration 155). Office tag;
+    # kept in sync with laser_nest_parts.unit_part_id on import, backfill and edits.
+    # NULL means untagged. No ON DELETE: parts are only soft-deleted.
+    unit_part_id = Column(Integer, ForeignKey("parts.id", name="fk_laser_nests_unit_part"), nullable=True, index=True)
     planned_runs = Column(Integer, default=1, nullable=False)
     completed_runs = Column(Float, default=0.0, nullable=False)
     material = Column(String(100), nullable=True)
@@ -100,6 +110,7 @@ class LaserNest(Base, TenantMixin, SoftDeleteMixin):
     package = relationship("LaserNestPackage", back_populates="nests")
     operation = relationship("WorkOrderOperation", back_populates="laser_nest")
     document = relationship("Document")
+    unit_part = relationship("Part", foreign_keys=[unit_part_id])
     # The parts-table rows (migration 143) -- THE nest <-> part link. ORM cascade on purpose: the
     # DB's ON DELETE CASCADE does not fire on SQLite (foreign keys are never enabled there), and a
     # package re-import physically deletes nests through the package's own ORM cascade.

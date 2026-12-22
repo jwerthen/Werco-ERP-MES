@@ -3,7 +3,7 @@ import { ExclamationTriangleIcon, LinkIcon, SparklesIcon, TrashIcon } from '@her
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { ComboBoxOption } from '../ui/ComboBox';
+import { ComboBox, type ComboBoxOption } from '../ui/ComboBox';
 import { useToast } from '../ui/Toast';
 import { SheetPartPicker, sheetPartOptionLabel } from './SheetPartPicker';
 import {
@@ -839,6 +839,7 @@ export default function LaserNestImportWizard({
   // the unit count for the quantity cross-check ('' skips it — owner decision Q2), the
   // package-wide quantity warnings, and which nests have their parts sub-table open.
   const [partsUnitId, setPartsUnitId] = useState('');
+  const [parentWorkOrderId, setParentWorkOrderId] = useState('');
   const [partsUnitsText, setPartsUnitsText] = useState('');
   const [partsQuantityWarnings, setPartsQuantityWarnings] = useState<string[]>([]);
   const [expandedParts, setExpandedParts] = useState<ReadonlySet<string>>(() => new Set());
@@ -1301,6 +1302,9 @@ export default function LaserNestImportWizard({
    */
   const validateRows = (candidateRows: EditableRow[]): string | null => {
     if (candidateRows.length === 0) return 'Add at least one nest to import.';
+    if (workOrderId == null && !partsUnitId && previewUnits(candidateRows).length === 0) {
+      return 'Pick the assembly this nest package is cutting for.';
+    }
     // Each row needs a CNC number (the operator-facing program number) and a
     // whole-sheet run count from 1 to MAX_PLANNED_RUNS (the import route's own
     // bound, whose 400 would otherwise arrive as a raw validation dump).
@@ -1368,10 +1372,12 @@ export default function LaserNestImportWizard({
             ...(isAiReadTable(row.parts_table) && row.ai_read_token
               ? { parts: [], ai_read_token: row.ai_read_token }
               : { parts: partDecisions(row.parts) }),
-            ...(partsUnitId ? { unit_part_id: Number(partsUnitId) } : {}),
             ...(parseUnits(partsUnitsText) != null ? { units: parseUnits(partsUnitsText) } : {}),
           }
         : {}),
+      // Assembly tag rides on every row, including CNC / no-table nests, so a standalone
+      // import can store laser_nests.unit_part_id even when there is no parts table.
+      ...(partsUnitId ? { unit_part_id: Number(partsUnitId) } : {}),
     }));
 
     // How each COMMITTED tie came to be, in the server's closed vocabulary
@@ -1413,6 +1419,7 @@ export default function LaserNestImportWizard({
               due_date: dispatchDueDate || undefined,
               work_center_id: dispatchWorkCenterId ? Number(dispatchWorkCenterId) : undefined,
               release: releaseImmediately,
+              parent_work_order_id: parentWorkOrderId ? Number(parentWorkOrderId) : undefined,
             });
       onImported(result?.child_work_order?.id);
     } catch (err: any) {
@@ -1427,7 +1434,8 @@ export default function LaserNestImportWizard({
 
   // The unit picker's assembly options: loaded once the review shows a parts table. Degradable.
   useEffect(() => {
-    if (step !== 'review' || !partsRowsPresent || assemblyUnits.length > 0) return;
+    if (step !== 'review' || assemblyUnits.length > 0) return;
+    if (!partsRowsPresent && workOrderId != null) return;
     let cancelled = false;
     void loadOrEmpty<Part>(() => api.getParts({ part_type: 'assembly', active_only: true, limit: 500 })).then(
       (parts) => {
@@ -1921,6 +1929,49 @@ export default function LaserNestImportWizard({
                 </div>
                 <p className="basis-full text-xs text-fd-faint sm:basis-auto sm:pb-1.5">
                   Applies to the new laser work order; per-nest WC overrides win.
+                </p>
+              </div>
+            )}
+
+            {workOrderId == null && (
+              <div
+                className="flex flex-wrap items-end gap-x-4 gap-y-2 rounded-none border border-fd-line bg-fd-sunken px-3 py-2"
+                data-testid="standalone-assembly-picker"
+              >
+                <span className="pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-fd-mute">Assembly</span>
+                <div className="min-w-[18rem] flex-1 sm:max-w-[26rem]">
+                  <label htmlFor="nest-standalone-assembly" className="block text-xs font-medium text-fd-mute">
+                    Assembly / unit
+                  </label>
+                  <div className="mt-1">
+                    <ComboBox
+                      id="nest-standalone-assembly"
+                      ariaLabel="Assembly / unit"
+                      options={unitOptions}
+                      value={partsUnitId}
+                      onChange={setPartsUnitId}
+                      emptyOptionLabel="Pick the assembly"
+                      placeholder="Pick the assembly this nest is cutting for"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="nest-standalone-parent-wo" className="block text-xs font-medium text-fd-mute">
+                    Parent assembly WO (optional)
+                  </label>
+                  <input
+                    id="nest-standalone-parent-wo"
+                    type="number"
+                    min={1}
+                    value={parentWorkOrderId}
+                    onChange={(e) => setParentWorkOrderId(e.target.value)}
+                    className="input mt-1 !py-1 text-sm"
+                    placeholder="Work order id"
+                  />
+                </div>
+                <p className="basis-full text-xs text-fd-faint">
+                  Required when the PDF Job cannot be matched to an assembly. The parent link is optional and
+                  does not change the laser job&apos;s part.
                 </p>
               </div>
             )}

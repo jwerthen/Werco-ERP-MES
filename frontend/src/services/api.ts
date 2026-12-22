@@ -2484,6 +2484,8 @@ class ApiService {
     sheet_match_provenance?: SheetMatchProvenance;
     /** When true, put the laser job on the floor immediately. Default false = DRAFT. */
     release?: boolean;
+    /** Optional parent assembly work order to link the new laser job to. */
+    parent_work_order_id?: number;
   }): Promise<LaserNestPackageImportResult> {
     const formData = new FormData();
     if (data.file) formData.append('file', data.file);
@@ -2495,6 +2497,7 @@ class ApiService {
       formData.append('sheet_match_provenance', JSON.stringify(data.sheet_match_provenance));
     }
     formData.append('release', data.release ? 'true' : 'false');
+    if (data.parent_work_order_id) formData.append('parent_work_order_id', String(data.parent_work_order_id));
     const response = await this.api.post<LaserNestPackageImportResult>(
       '/work-orders/laser-nest-packages/standalone/import',
       formData,
@@ -2670,6 +2673,23 @@ class ApiService {
     if (data.cnc_number) formData.append('cnc_number', data.cnc_number);
     const response = await this.api.post<NestPartsAiReadResponse>('/laser-nests/parts/ai-read', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  }
+
+  async getNestsWithNoAssembly(params: { work_order_id?: number; limit?: number; offset?: number } = {}) {
+    const response = await this.api.get('/laser-nests/no-assembly', { params });
+    return response.data;
+  }
+
+  async setLaserNestUnit(laserNestId: number, unitPartId: number | null) {
+    const response = await this.api.post(`/laser-nests/${laserNestId}/unit`, { unit_part_id: unitPartId });
+    return response.data;
+  }
+
+  async linkLaserWorkOrderParent(workOrderId: number, parentWorkOrderId: number | null) {
+    const response = await this.api.post(`/work-orders/${workOrderId}/link-parent`, {
+      parent_work_order_id: parentWorkOrderId,
     });
     return response.data;
   }

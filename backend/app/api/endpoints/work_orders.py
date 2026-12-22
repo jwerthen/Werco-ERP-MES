@@ -36,9 +36,11 @@ from app.api.endpoints.bom import tenant_parts_by_id
 from app.api.endpoints.user_workspaces import require_workspace_access
 from app.core.cache import invalidate_work_centers_cache
 from app.core.credentials import (
+    API_TOKEN_NEST_PARENT_LINK,
     API_TOKEN_ROUTING_CHANGE,
     is_ai_external_credential,
     is_api_token_credential,
+    is_interactive_person,
     is_narrowed_api_token,
 )
 from app.core.observability import report_absorbed_exception
@@ -87,6 +89,7 @@ from app.schemas.work_order import (
     WorkOrderCreate,
     WorkOrderDuplicateRequest,
     WorkOrderDuplicateResponse,
+    WorkOrderLinkParentRequest,
     WorkOrderOperationAddRequest,
     WorkOrderOperationResponse,
     WorkOrderOperationSkipRequest,
@@ -2555,7 +2558,10 @@ def browse_orders(
     ),
     sort: Literal["work_order_number", "part", "customer", "due_date", "priority", "status"] = "priority",
     direction: Literal["asc", "desc"] = "asc",
-    group: Literal["none", "customer", "customer_po", "part", "status"] = "none",
+    group: Literal["none", "customer", "customer_po", "part", "status", "assembly"] = "none",
+    assembly_part_id: Optional[int] = Query(
+        None, ge=1, description="Only jobs whose part or nest assembly is this part."
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -2588,6 +2594,7 @@ def browse_orders(
         hide_cots=hide_cots,
         scope=scope,
         work_order_type=work_order_type,
+        assembly_part_id=assembly_part_id,
         sort=sort,
         direction=direction,
         group=group,
@@ -4013,6 +4020,7 @@ async def _run_laser_nest_import(
     due_date: Optional[date] = None,
     sheet_match_provenance: Optional[str] = None,
     release: bool = False,
+    parent_work_order_id: Optional[int] = None,
 ) -> dict:
     """Shared import flow for the ``{work_order_id}`` and standalone endpoints.
 
@@ -4210,6 +4218,11 @@ async def _run_laser_nest_import(
                 row_material_parts[nest.material_part_id] = _find_nest_material_part(
                     db, company_id, nest.material_part_id
                 )
+        from app.services.laser_nest_unit_service import resolve_live_unit
+
+        for row in confirmed_rows:
+            if row.unit_part_id is not None:
+                resolve_live_unit(db, company_id, row.unit_part_id)
 
         # PR 6: the parts table of every row that sent ``parts`` (even an empty list). The rows
         # are RE-READ from the PDF being stored -- deterministic, no AI -- and only the planner's
@@ -4287,11 +4300,44 @@ async def _run_laser_nest_import(
                     # STANDALONE: create the fresh part-less laser WO here so it
                     # commits (and audits) atomically with the package build.
                     parent_work_order: Optional[WorkOrder] = None
+                    if parent_work_order_id is not None:
+                        from app.services.laser_nest_unit_service import (
+                            PARENT_HAS_LASER_CHILD_DETAIL,
+                            PARENT_NOT_FOUND_DETAIL,
+                            PARENT_NOT_PRODUCTION_DETAIL,
+                        )
+
+                        parent_work_order = (
+                            tenant_query(db, WorkOrder, company_id)
+                            .filter(
+                                WorkOrder.id == parent_work_order_id,
+                                WorkOrder.is_deleted == False,  # noqa: E712
+                            )
+                            .first()
+                        )
+                        if parent_work_order is None:
+                            raise HTTPException(status_code=404, detail=PARENT_NOT_FOUND_DETAIL)
+                        parent_type = getattr(
+                            parent_work_order.work_order_type, "value", parent_work_order.work_order_type
+                        )
+                        if parent_type == WorkOrderType.LASER_CUTTING.value or parent_work_order.part_id is None:
+                            raise HTTPException(status_code=409, detail=PARENT_NOT_PRODUCTION_DETAIL)
+                        existing_child = (
+                            tenant_query(db, WorkOrder, company_id)
+                            .filter(
+                                WorkOrder.parent_work_order_id == parent_work_order.id,
+                                WorkOrder.work_order_type == WorkOrderType.LASER_CUTTING.value,
+                                WorkOrder.is_deleted == False,  # noqa: E712
+                            )
+                            .first()
+                        )
+                        if existing_child is not None:
+                            raise HTTPException(status_code=409, detail=PARENT_HAS_LASER_CHILD_DETAIL)
                     child_work_order = WorkOrder(
                         company_id=company_id,
                         work_order_number=generate_work_order_number(db, company_id),
                         part_id=None,
-                        parent_work_order_id=None,
+                        parent_work_order_id=parent_work_order.id if parent_work_order is not None else None,
                         work_order_type=WorkOrderType.LASER_CUTTING.value,
                         # A nest package is a DISPATCH POOL by construction: pin the flag
                         # to pooled rather than inherit the sequenced create-default. Inert
@@ -4619,6 +4665,19 @@ async def _run_laser_nest_import(
                         required=ai_read is not None,
                     )
 
+                from app.services.laser_nest_unit_service import stamp_imported_nest_unit
+
+                rows_by_path = {row.source_file.strip(): row for row in confirmed_rows}
+                for nest in created_nests:
+                    row = rows_by_path.get(nest.cnc_file_path or "")
+                    stamp_imported_nest_unit(
+                        db,
+                        nest,
+                        company_id=company_id,
+                        unit_part_id=row.unit_part_id if row is not None else None,
+                        parent_work_order=parent_work_order,
+                    )
+
                 # Labor AI (spec 6.6): fill the new nest operations' blank estimates from learned
                 # history, AFTER their CREATE audit rows. Contained in its own savepoint: it never
                 # fails the import, and with no learned standard it writes nothing.
@@ -4770,6 +4829,7 @@ async def import_standalone_laser_nest_package(
     due_date: Optional[date] = Form(None),
     sheet_match_provenance: Optional[str] = Form(None),
     release: bool = Form(False),
+    parent_work_order_id: Optional[int] = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
     company_id: int = Depends(get_current_company_id),
@@ -4812,6 +4872,7 @@ async def import_standalone_laser_nest_package(
         due_date=due_date,
         sheet_match_provenance=sheet_match_provenance,
         release=release,
+        parent_work_order_id=parent_work_order_id,
     )
 
 
@@ -5188,6 +5249,62 @@ def get_work_order_by_number(
     inject_cost_figures(db, company_id=company_id, work_order=work_order)
     work_order.engineering_changes = _engineering_changes_payload(db, company_id, work_order, current_user)
     work_order.batch = batch_status_for_work_order(db, company_id, work_order.id)
+    return work_order
+
+
+LINK_PARENT_AUDIT_UNAVAILABLE_DETAIL = (
+    "The audit record for this nest parent link could not be saved; nothing was changed. Retry."
+)
+
+
+@router.post("/{work_order_id}/link-parent", response_model=WorkOrderResponse)
+def link_laser_work_order_parent(
+    work_order_id: int,
+    payload: WorkOrderLinkParentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Link or unlink a standalone laser nest work order to a parent assembly job.
+
+    ``parent_work_order_id`` null clears the link. The laser job stays part-less.
+    A parent that already has a live laser child is 409. Admin / Manager /
+    Supervisor. Any API token is 403. Required audit: 503 if it cannot be written.
+    """
+    from app.services.laser_nest_unit_service import link_standalone_laser_work_order
+    from app.services.part_change_service import assert_not_badge_only
+
+    if is_api_token_credential(current_user) or not is_interactive_person(current_user):
+        raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PARENT_LINK)
+    assert_not_badge_only(current_user)
+    work_order = (
+        tenant_query(db, WorkOrder, company_id)
+        .filter(WorkOrder.id == work_order_id, WorkOrder.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if work_order is None:
+        raise HTTPException(status_code=404, detail="Work order not found")
+    old_parent = work_order.parent_work_order_id
+    with required_audit(db, LINK_PARENT_AUDIT_UNAVAILABLE_DETAIL):
+        link_standalone_laser_work_order(
+            db,
+            company_id=company_id,
+            work_order=work_order,
+            parent_work_order_id=payload.parent_work_order_id,
+        )
+        audit.log_update(
+            resource_type="work_order",
+            resource_id=work_order.id,
+            resource_identifier=work_order.work_order_number,
+            old_values={"parent_work_order_id": old_parent},
+            new_values={"parent_work_order_id": work_order.parent_work_order_id},
+            extra_data={"source": "laser_nest_parent_link"},
+        )
+        db.commit()
+    db.refresh(work_order)
+    _normalize_work_order_header(work_order)
+    _enrich_work_order_operations(work_order, db=db, company_id=company_id, viewer=current_user)
     return work_order
 
 

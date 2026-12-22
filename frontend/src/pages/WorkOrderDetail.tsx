@@ -990,6 +990,13 @@ export default function WorkOrderDetail() {
   // id, but material ties are OPERATION-scoped, so without this the modal can't
   // read or write the tie for the nest being edited.
   const [nestModalOperationId, setNestModalOperationId] = useState<number | undefined>(undefined);
+  const [assemblyNest, setAssemblyNest] = useState<LaserNestInfo | null>(null);
+  const [assemblyPick, setAssemblyPick] = useState('');
+  const [assemblyParts, setAssemblyParts] = useState<Array<{ id: number; part_number: string; name: string }>>([]);
+  const [assemblySaving, setAssemblySaving] = useState(false);
+  const [parentLinkOpen, setParentLinkOpen] = useState(false);
+  const [parentLinkId, setParentLinkId] = useState('');
+  const [parentLinkSaving, setParentLinkSaving] = useState(false);
   const [previewNestId, setPreviewNestId] = useState<number | null>(null);
   // Nest replacement (migration 138): the open Replace dialog, the nest whose change
   // history is open, and the "also update these templates?" follow-up.
@@ -3085,6 +3092,22 @@ export default function WorkOrderDetail() {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setAssemblyNest(nest);
+                  setAssemblyPick(nest.nest_units?.[0] ? String(nest.nest_units[0].part_id) : '');
+                  void api
+                    .getParts({ part_type: 'assembly', active_only: true, limit: 500 })
+                    .then(parts => setAssemblyParts(parts.map(part => ({ id: part.id, part_number: part.part_number, name: part.name }))))
+                    .catch(() => setAssemblyParts([]));
+                }}
+                className="btn-secondary btn-sm flex items-center gap-1"
+                title="Set assembly"
+                data-testid="set-nest-assembly"
+              >
+                Set assembly
+              </button>
+              <button
+                type="button"
                 onClick={() => handleDeleteNest(nest)}
                 disabled={acting}
                 className="btn-secondary btn-sm flex items-center gap-1 text-fd-red hover:text-fd-red/80"
@@ -3258,6 +3281,19 @@ export default function WorkOrderDetail() {
               }
               return null;
             })()}
+            {workOrder.work_order_type === 'laser_cutting' && canManageNests && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm mt-2"
+                onClick={() => {
+                  setParentLinkId(workOrder.parent_work_order_id ? String(workOrder.parent_work_order_id) : '');
+                  setParentLinkOpen(true);
+                }}
+                data-testid="link-parent-assembly"
+              >
+                {workOrder.parent_work_order_id ? 'Change parent assembly' : 'Link parent assembly'}
+              </button>
+            )}
           </div>
         </div>
         {/* Actions wrap onto further rows rather than squeezing: `whitespace-nowrap`
@@ -4952,6 +4988,94 @@ export default function WorkOrderDetail() {
           saved, 403, network) keeps the dialog open beside the action; a refusal
           that means the job moved (400 not on hold, 404, 409) closes it and
           re-reads the page — see handleConfirmResume. */}
+      <Modal open={assemblyNest != null} onClose={() => setAssemblyNest(null)} size="md">
+        <h3 className="text-lg font-semibold">Set assembly</h3>
+        <div className="mt-4">
+          <FormField label="Assembly / unit">
+            {({ id }) => (
+              <ComboBox
+                id={id}
+                ariaLabel="Assembly / unit"
+                options={assemblyParts.map(part => ({
+                  value: String(part.id),
+                  label: `${part.part_number} — ${part.name}`,
+                }))}
+                value={assemblyPick}
+                onChange={setAssemblyPick}
+                emptyOptionLabel="No assembly"
+                placeholder="Pick the assembly"
+              />
+            )}
+          </FormField>
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={() => setAssemblyNest(null)}>
+            Cancel
+          </Button>
+          <LoadingButton
+            type="button"
+            loading={assemblySaving}
+            disabled={!assemblyNest}
+            onClick={() => {
+              if (!assemblyNest) return;
+              setAssemblySaving(true);
+              void api
+                .setLaserNestUnit(assemblyNest.id, assemblyPick ? Number(assemblyPick) : null)
+                .then(async () => {
+                  showToast('success', 'Assembly saved.');
+                  setAssemblyNest(null);
+                  await loadWorkOrder();
+                })
+                .catch(err => showToast('error', err.response?.data?.detail || 'The assembly could not be saved.'))
+                .finally(() => setAssemblySaving(false));
+            }}
+          >
+            Save assembly
+          </LoadingButton>
+        </div>
+      </Modal>
+
+      <Modal open={parentLinkOpen} onClose={() => setParentLinkOpen(false)} size="md">
+        <h3 className="text-lg font-semibold">Link parent assembly</h3>
+        <div className="mt-4">
+          <FormField label="Parent assembly work order id">
+            {({ id }) => (
+              <input
+                id={id}
+                type="number"
+                min={1}
+                className="input"
+                value={parentLinkId}
+                onChange={e => setParentLinkId(e.target.value)}
+              />
+            )}
+          </FormField>
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={() => setParentLinkOpen(false)}>
+            Cancel
+          </Button>
+          <LoadingButton
+            type="button"
+            loading={parentLinkSaving}
+            onClick={() => {
+              setParentLinkSaving(true);
+              void api
+                .linkLaserWorkOrderParent(workOrder.id, parentLinkId ? Number(parentLinkId) : null)
+                .then(async () => {
+                  showToast('success', 'Parent assembly link saved.');
+                  setParentLinkOpen(false);
+                  await loadWorkOrder();
+                })
+                .catch(err => showToast('error', err.response?.data?.detail || 'The parent link could not be saved.'))
+                .finally(() => setParentLinkSaving(false));
+            }}
+          >
+            Save link
+          </LoadingButton>
+        </div>
+      </Modal>
+
       {/* Release with untied laser nests — a WARNING; Release still goes ahead. */}
       <ConfirmDialog
         open={releaseWarning !== null}

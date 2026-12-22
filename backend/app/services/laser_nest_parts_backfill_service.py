@@ -62,6 +62,7 @@ from app.services.laser_nest_parts_service import (
     write_nest_parts,
 )
 from app.services.laser_nest_parts_table import NestReportParse, read_nest_report
+from app.services.laser_nest_unit_service import apply_nest_unit_part_id, sync_nest_unit_from_parts
 
 BACKFILL_SOURCE = "backfill"
 AI_BACKFILL_SOURCE = "ai"
@@ -464,6 +465,10 @@ def write_backfill(
         record_new_confirmations(
             db, rows, nest=nest, company_id=company_id, created_by=user.id, work_order=_work_order(nest)
         )
+        if item.plan.unit_part_id is not None:
+            apply_nest_unit_part_id(db, nest, item.plan.unit_part_id, company_id=company_id, sync_parts_rows=False)
+        else:
+            sync_nest_unit_from_parts(db, nest, company_id=company_id)
         written.append((nest, item, rows))
 
     results: List[Dict[str, Any]] = []
@@ -583,6 +588,8 @@ def write_unit_backfill(
             company_id=company_id,
             user_id=user.id,
         )
+        if item.plan.unit_part_id is not None:
+            apply_nest_unit_part_id(db, nest, item.plan.unit_part_id, company_id=company_id, sync_parts_rows=False)
         written.append((nest, item, rows))
 
     results: List[Dict[str, Any]] = []

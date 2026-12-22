@@ -86,8 +86,9 @@ class WorkOrderOperationBase(UTCModel):
 class NestUnitInfo(BaseModel):
     """One assembly / unit a laser nest (or nest work order) is cutting for.
 
-    Computed on read from ``laser_nest_parts.unit_part_id``, or from the parent /
-    own part of a laser child. Never parsed from a PDF on a GET.
+    Computed on read from ``laser_nests.unit_part_id``, then
+    ``laser_nest_parts.unit_part_id``, or from the parent / own part of a laser
+    child. Never parsed from a PDF on a GET.
     """
 
     part_id: int
@@ -192,6 +193,12 @@ class LaserNestUpdate(BaseModel):
     sheet_size: Optional[str] = Field(None, max_length=100)
 
 
+class LaserNestUnitUpdate(BaseModel):
+    """Office tag: the assembly / unit this nest is cutting for. Null clears the tag."""
+
+    unit_part_id: Optional[int] = Field(None, gt=0)
+
+
 class LaserNestAttachDocument(BaseModel):
     """Attach an already-uploaded PDF Document to a nest by id."""
 
@@ -221,11 +228,39 @@ class LaserNestManualResponse(BaseModel):
     document_id: Optional[int] = None
     has_document: bool = False
     document_file_name: Optional[str] = None
+    unit_part_id: Optional[int] = None
+    nest_units: List[NestUnitInfo] = Field(default_factory=list)
 
     @field_validator("revision", mode="before")
     @classmethod
     def _revision_default(cls, value: Any) -> Any:
         return value or "A"
+
+
+class NoAssemblyNestItem(BaseModel):
+    laser_nest_id: int
+    nest_name: str
+    cnc_number: Optional[str] = None
+    work_order_id: Optional[int] = None
+    work_order_number: Optional[str] = None
+    parent_work_order_id: Optional[int] = None
+    unit_part_id: Optional[int] = None
+    planned_runs: int
+    material: Optional[str] = None
+    thickness: Optional[str] = None
+
+
+class NoAssemblyNestListResponse(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: List[NoAssemblyNestItem]
+
+
+class WorkOrderLinkParentRequest(BaseModel):
+    """Link or unlink a standalone laser nest work order to a parent assembly job."""
+
+    parent_work_order_id: Optional[int] = Field(None, gt=0)
 
 
 class LaserNestPdfExtractionResponse(BaseModel):

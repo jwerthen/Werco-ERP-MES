@@ -362,6 +362,15 @@ LASER_NEST_PART_AI_READ_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# Tagging a nest's assembly and linking a standalone nest job to a parent are
+# office judgments. Both routes refuse every API token.
+LASER_NEST_UNIT_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/laser-nests/{laser_nest_id}/unit"),
+        ("POST", "/api/v1/work-orders/{work_order_id}/link-parent"),
+    }
+)
+
 # Body fields a generated tool does NOT take, by route: dropped from its ``inputSchema`` (so the
 # strict schema refuses the argument) and from what the executor forwards. ``change_reason`` on
 # the operation update is the reason a PERSON gives for editing a step's content on a released
@@ -428,6 +437,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     | PART_SAME_AS_OPERATIONS
     | LASER_NEST_PART_BACKFILL_OPERATIONS
     | LASER_NEST_PART_AI_READ_OPERATIONS
+    | LASER_NEST_UNIT_OPERATIONS
 )
 
 # Every operation in the document that declares NO ``security`` block, BY NAME. None

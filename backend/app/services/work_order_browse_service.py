@@ -3,9 +3,11 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, exists, func, or_
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.models.laser_nest import LaserNest
+from app.models.laser_nest_part import LaserNestPart
 from app.models.part import Part, PartType
 from app.models.work_order import (
     TERMINAL_WORK_ORDER_STATUSES,
@@ -23,6 +25,83 @@ EXCLUDED_TYPES = (PartType.PURCHASED, PartType.HARDWARE, PartType.RAW_MATERIAL)
 # Work on the floor or held there: what the daily late-jobs summary (``wo.late``) counts. A DRAFT
 # is not yet promised to the floor, so it is never late in that sense.
 LATE_STATUSES = (WorkOrderStatus.RELEASED, WorkOrderStatus.IN_PROGRESS, WorkOrderStatus.ON_HOLD)
+
+
+def _live_nest_on_work_order(company_id):
+    return and_(
+        LaserNest.company_id == company_id,
+        LaserNest.is_deleted.is_(False),
+        WorkOrderOperation.id == LaserNest.work_order_operation_id,
+        WorkOrderOperation.company_id == company_id,
+        WorkOrderOperation.work_order_id == WorkOrder.id,
+    )
+
+
+def _assembly_part_clause(company_id, assembly_part_id):
+    """Work orders whose part, nest tag, parts-row unit, or laser-child parent is this assembly."""
+    nest_tag = exists().where(_live_nest_on_work_order(company_id), LaserNest.unit_part_id == assembly_part_id)
+    parts_unit = exists().where(
+        _live_nest_on_work_order(company_id),
+        LaserNestPart.company_id == company_id,
+        LaserNestPart.laser_nest_id == LaserNest.id,
+        LaserNestPart.unit_part_id == assembly_part_id,
+    )
+    ParentWO = WorkOrder.__table__.alias("assembly_parent")
+    parent_part = exists(
+        select(ParentWO.c.id).where(
+            ParentWO.c.id == WorkOrder.parent_work_order_id,
+            ParentWO.c.company_id == company_id,
+            ParentWO.c.part_id == assembly_part_id,
+        )
+    )
+    return or_(WorkOrder.part_id == assembly_part_id, nest_tag, parts_unit, parent_part)
+
+
+def _nest_assembly_search_clause(company_id, pattern):
+    unit_part = Part.__table__.alias("nest_unit_part")
+    tagged = exists(
+        select(LaserNest.id)
+        .select_from(LaserNest)
+        .join(
+            WorkOrderOperation,
+            and_(
+                WorkOrderOperation.id == LaserNest.work_order_operation_id,
+                WorkOrderOperation.company_id == company_id,
+            ),
+        )
+        .join(unit_part, and_(unit_part.c.id == LaserNest.unit_part_id, unit_part.c.company_id == company_id))
+        .where(
+            WorkOrderOperation.work_order_id == WorkOrder.id,
+            LaserNest.company_id == company_id,
+            LaserNest.is_deleted.is_(False),
+            or_(unit_part.c.part_number.ilike(pattern, escape="\\"), unit_part.c.name.ilike(pattern, escape="\\")),
+        )
+    )
+    return tagged
+
+
+def _nest_assembly_part_number(company_id):
+    unit_part = Part.__table__.alias("group_nest_unit_part")
+    return (
+        select(func.min(unit_part.c.part_number))
+        .select_from(LaserNest)
+        .join(
+            WorkOrderOperation,
+            and_(
+                WorkOrderOperation.id == LaserNest.work_order_operation_id,
+                WorkOrderOperation.company_id == company_id,
+            ),
+        )
+        .join(unit_part, and_(unit_part.c.id == LaserNest.unit_part_id, unit_part.c.company_id == company_id))
+        .where(
+            WorkOrderOperation.work_order_id == WorkOrder.id,
+            LaserNest.company_id == company_id,
+            LaserNest.is_deleted.is_(False),
+            LaserNest.unit_part_id.isnot(None),
+        )
+        .correlate(WorkOrder)
+        .scalar_subquery()
+    )
 
 
 def late_promise_date():
@@ -95,6 +174,7 @@ def browse_work_orders(
     hide_cots=True,
     scope=None,
     work_order_type=None,
+    assembly_part_id=None,
     sort='priority',
     direction='asc',
     group='none',
@@ -123,7 +203,8 @@ def browse_work_orders(
                         Part.part_number,
                         Part.name,
                     )
-                ]
+                ],
+                _nest_assembly_search_clause(company_id, pattern),
             )
         )
     if hide_cots:
@@ -175,6 +256,8 @@ def browse_work_orders(
             type_counts['production'] += count
     if type_predicate is not None:
         query = query.filter(type_predicate)
+    if assembly_part_id is not None:
+        query = query.filter(_assembly_part_clause(company_id, assembly_part_id))
     total, overdue_count, in_progress_count, today_count, on_hold_count = query.with_entities(
         func.count(WorkOrder.id),
         func.sum(case((overdue, 1), else_=0)),
@@ -195,6 +278,11 @@ def browse_work_orders(
         'customer_po': customer_group,
         'part': func.coalesce(
             Part.part_number, case((WorkOrder.work_order_type == 'laser_cutting', 'Nest Packages'), else_='No Part')
+        ),
+        'assembly': func.coalesce(
+            _nest_assembly_part_number(company_id),
+            Part.part_number,
+            case((WorkOrder.work_order_type == 'laser_cutting', 'No assembly'), else_='No Part'),
         ),
         'status': WorkOrder.status,
     }.get(group)

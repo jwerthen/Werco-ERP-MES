@@ -1363,6 +1363,8 @@ def manual_nest_response_dict(nest: LaserNest, viewer: Any) -> dict:
         "document_id": nest.document_id if document_visible else None,
         "has_document": document_visible,
         "document_file_name": nest.document.file_name if document_visible else None,
+        "unit_part_id": nest.unit_part_id,
+        "nest_units": getattr(nest, "nest_units", None) or [],
     }
 
 
