@@ -167,6 +167,7 @@ from app.services.labor_review_service import (
 )
 from app.services.laser_nest_parts_read_service import floor_nest_part_lines
 from app.services.laser_nest_service import active_laser_nest, sync_laser_nest_from_operation
+from app.services.laser_nest_units_service import attach_operation_nest_units
 from app.services.material_tie_view import MaterialTieView, tie_views_for_operations
 from app.services.operation_action_gates import (
     API_TOKEN_SCRAP,
@@ -771,6 +772,7 @@ def _laser_nest_payload(operation: WorkOrderOperation, viewer: Optional[User]) -
         # reference text, and only when this viewer may open the nest PDF they were read from
         # (``document_visible`` above). [] otherwise. See KIOSK.md -> "Nest parts lines".
         "parts": floor_nest_part_lines(nest, document_visible),
+        "nest_units": getattr(nest, "nest_units", None) or [],
     }
 
 
@@ -1527,6 +1529,9 @@ def get_my_active_job(
         db,
         company_id,
         [entry.work_order_id for entry in active_entries if entry.work_order_id is not None],
+    )
+    attach_operation_nest_units(
+        db, company_id, [entry.operation for entry in active_entries if entry.operation is not None]
     )
 
     jobs = []
@@ -3345,6 +3350,7 @@ def get_work_center_queue(
     # Short-count accounting (owner ruling 1) for BOTH lists in ONE tenant-scoped read,
     # whatever the card count -- the work order rides each row already (contains_eager).
     accounting = upstream_figures_by_operation(db, company_id, list(operations) + list(held_ops))
+    attach_operation_nest_units(db, company_id, list(operations) + list(held_ops))
 
     # D19 "changed -- verify" badge for BOTH lists in ONE tenant-scoped read. Pure read:
     # no audit, no reconcile (see part_change_floor_view). The work order, its part and
@@ -4550,6 +4556,7 @@ def get_all_operations(
         work_center_id=work_center_id,
         step_counts=step_counts,
     )
+    attach_operation_nest_units(db, company_id, operations)
 
     result = []
     for op in operations:
@@ -5908,6 +5915,8 @@ def get_operation_details(
     # Each sibling is judged against its own station. Passing the focused
     # operation's work_center_id would stamp "does not belong to this work
     # center" onto every sibling that lives on another machine.
+    attach_operation_nest_units(db, company_id, all_ops)
+
     refusal_by_op = floor_refusal_fields_for_operations(
         db,
         all_ops,

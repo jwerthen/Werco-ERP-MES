@@ -65,6 +65,7 @@ from app.services.laser_nest_parts_table import NestReportParse, read_nest_repor
 
 BACKFILL_SOURCE = "backfill"
 AI_BACKFILL_SOURCE = "ai"
+UNIT_BACKFILL_SOURCE = "backfill_unit"
 # The same byte cap the bounded reader enforces (``laser_nest_parts_table._reader_limits``), judged
 # from the stored size first so an oversized blob is never pulled into memory.
 BACKFILL_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
@@ -79,6 +80,10 @@ DOCUMENT_CHANGED_DETAIL = (
 NO_TABLE_DETAIL = (
     "Laser nest {label}: no parts table could be read from its stored PDF, so there is nothing to backfill. "
     "Its parts need a manual entry."
+)
+UNIT_REQUIRED_DETAIL = "Pick the assembly / unit before tagging it on the nest."
+UNIT_NOT_RESOLVED_DETAIL = (
+    "Laser nest {label}: the assembly / unit could not be resolved. Pick the unit, then tag the assembly."
 )
 
 
@@ -492,6 +497,118 @@ def write_backfill(
                 "confirmed": confirmed,
                 "proposed": proposed,
                 "unmatched": len(rows) - confirmed - proposed,
+            }
+        )
+    return results
+
+
+def _unmatched_only(plan: PlannedNestParts) -> PlannedNestParts:
+    """Every row unmatched with no part, still carrying the resolved unit. ``backfill`` source."""
+    for row in plan.rows:
+        row.match_source = NestPartMatchSource.BACKFILL.value
+        row.status = NestPartStatus.UNMATCHED.value
+        row.part_id = None
+        row.bom_item_id = None
+    return plan
+
+
+def plan_unit_backfill(db: Session, *, company_id: int, user: Any, nests: Sequence[Any]) -> List[_PlannedNest]:
+    """Validate a unit-only tag. Reads only.
+
+    Each nest must name ``unit_part_id``. The stored PDF is re-read; every table row is planned
+    unmatched with that unit. 404 nest / unit, 409 CAS / no table, 400 when the unit did not resolve.
+    """
+    planned: List[_PlannedNest] = []
+    for request in nests:
+        if request.unit_part_id is None:
+            raise HTTPException(status_code=400, detail=UNIT_REQUIRED_DETAIL)
+        nest = _visible_nest_or_404(db, company_id=company_id, user=user, nest_id=request.laser_nest_id)
+        label = _label(nest)
+        if nest.document_id != request.document_id:
+            raise HTTPException(status_code=409, detail=DOCUMENT_CHANGED_DETAIL.format(label=label))
+        if _has_parts(db, company_id, nest.id):
+            raise HTTPException(status_code=409, detail=ALREADY_HAS_PARTS_DETAIL.format(label=label))
+        parse = read_stored_nest_report(nest.document)
+        if not (parse.table_found and parse.rows):
+            raise HTTPException(status_code=409, detail=NO_TABLE_DETAIL.format(label=label))
+        plan = plan_nest_parts(
+            db,
+            company_id=company_id,
+            parse=parse,
+            unit_part_id=request.unit_part_id,
+            decisions=[],
+            units=request.units,
+            label=label,
+        )
+        if plan.unit_part_id is None:
+            raise HTTPException(status_code=400, detail=UNIT_NOT_RESOLVED_DETAIL.format(label=label))
+        planned.append(
+            _PlannedNest(
+                nest_id=nest.id,
+                document_id=nest.document_id,
+                plan=_unmatched_only(plan),
+            )
+        )
+    return planned
+
+
+def write_unit_backfill(
+    db: Session,
+    *,
+    company_id: int,
+    user: Any,
+    audit: AuditService,
+    planned: Sequence[_PlannedNest],
+) -> List[Dict[str, Any]]:
+    """Write unit-only rows. Same lock / CAS order as :func:`write_backfill`. No confirmations."""
+    ordered = sorted(planned, key=lambda item: item.nest_id)
+    locked: Dict[int, LaserNest] = {}
+    for item in ordered:
+        nest = _visible_nest_or_404(db, company_id=company_id, user=user, nest_id=item.nest_id, lock=True)
+        label = _label(nest)
+        if nest.document_id != item.document_id:
+            raise HTTPException(status_code=409, detail=DOCUMENT_CHANGED_DETAIL.format(label=label))
+        if _has_parts(db, company_id, nest.id):
+            raise HTTPException(status_code=409, detail=ALREADY_HAS_PARTS_DETAIL.format(label=label))
+        locked[item.nest_id] = nest
+
+    written: List[Tuple[LaserNest, _PlannedNest, List[LaserNestPart]]] = []
+    for item in ordered:
+        nest = locked[item.nest_id]
+        rows = write_nest_parts(
+            db,
+            nest=nest,
+            planned=item.plan.rows,
+            runs=item.plan.runs,
+            company_id=company_id,
+            user_id=user.id,
+        )
+        written.append((nest, item, rows))
+
+    results: List[Dict[str, Any]] = []
+    for nest, item, rows in written:
+        work_order = _work_order(nest)
+        audit_nest_parts(
+            audit,
+            nest=nest,
+            rows=rows,
+            source=UNIT_BACKFILL_SOURCE,
+            required=True,
+            extra={
+                "document_id": item.document_id,
+                "work_order_id": work_order.id if work_order is not None else None,
+                "unit_part_id": item.plan.unit_part_id,
+                "units": item.plan.units,
+            },
+        )
+        results.append(
+            {
+                "laser_nest_id": nest.id,
+                "rows_written": len(rows),
+                "confirmed": 0,
+                "proposed": 0,
+                "unmatched": len(rows),
+                "unit_part_id": item.plan.unit_part_id,
             }
         )
     return results

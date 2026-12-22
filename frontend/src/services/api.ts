@@ -64,6 +64,8 @@ import type {
   NestPartsBackfillAiReadResponse,
   NestPartsBackfillCommitRequest,
   NestPartsBackfillCommitResponse,
+  NestPartsBackfillCommitUnitRequest,
+  NestPartsBackfillCommitUnitResponse,
   NestPartsBackfillPreviewRequest,
   NestPartsBackfillPreviewResponse,
   NestPartsMatchRequest as BackfillNestPartsMatchRequest,
@@ -2829,6 +2831,18 @@ class ApiService {
   ): Promise<NestPartsBackfillCommitResponse> {
     const response = await this.api.post<NestPartsBackfillCommitResponse>(
       '/laser-nests/parts/backfill/commit',
+      payload
+    );
+    this.invalidateCache('/laser-nests');
+    return response.data;
+  }
+
+  /** Tag the assembly / unit only. Every table row is stored unmatched with that unit. */
+  async commitLaserNestPartsBackfillUnit(
+    payload: NestPartsBackfillCommitUnitRequest
+  ): Promise<NestPartsBackfillCommitUnitResponse> {
+    const response = await this.api.post<NestPartsBackfillCommitUnitResponse>(
+      '/laser-nests/parts/backfill/commit-unit',
       payload
     );
     this.invalidateCache('/laser-nests');

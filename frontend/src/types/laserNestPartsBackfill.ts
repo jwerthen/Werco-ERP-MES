@@ -13,6 +13,9 @@
  *   and "same PDF" (409). Accepted rows are stored confirmed, every other row
  *   unmatched. Required audit tagged `source: backfill`. API tokens and
  *   crew-station badges are refused 403.
+ * - `POST /laser-nests/parts/backfill/commit-unit` — tag the assembly / unit
+ *   only. Every table row is stored unmatched with `unit_part_id`; no part is
+ *   confirmed. Same CAS, visibility and required audit (`source: backfill_unit`).
  * - `POST /laser-nests/parts/match` (PR 6a) — the pure-read re-match used when
  *   the planner picks the unit or types the unit count.
  *
@@ -192,6 +195,29 @@ export interface NestPartsBackfillCommitNestResult {
 
 export interface NestPartsBackfillCommitResponse {
   nests: NestPartsBackfillCommitNestResult[];
+}
+
+export interface NestPartsBackfillCommitUnitNest {
+  laser_nest_id: number;
+  document_id: number;
+  unit_part_id: number;
+  units: number | null;
+}
+
+export interface NestPartsBackfillCommitUnitRequest {
+  nests: NestPartsBackfillCommitUnitNest[];
+}
+
+export interface NestPartsBackfillCommitUnitNestResult {
+  laser_nest_id: number;
+  rows_written: number;
+  confirmed: number;
+  unmatched: number;
+  unit_part_id?: number | null;
+}
+
+export interface NestPartsBackfillCommitUnitResponse {
+  nests: NestPartsBackfillCommitUnitNestResult[];
 }
 
 // --- Pure-read re-match (POST /laser-nests/parts/match, PR 6a) -------------

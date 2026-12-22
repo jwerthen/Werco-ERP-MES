@@ -140,6 +140,16 @@ describe('WorkOrderDetail — standalone (part-less) laser nest WO', () => {
     expect(screen.queryByText(/undefined/)).not.toBeInTheDocument();
   });
 
+  it('shows the resolved assembly in the detail header', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...standaloneNestWorkOrder,
+      nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+    });
+    renderDetail();
+    expect(await screen.findByTestId('wo-assembly-unit')).toHaveTextContent('ASM-100');
+    expect(screen.getByTestId('wo-assembly-unit')).toHaveTextContent('Panel assembly');
+  });
+
   it('shows the Laser Nest Package card with manage actions on a laser_cutting WO', async () => {
     renderDetail();
     await screen.findByRole('heading', { name: 'WO-0042' });

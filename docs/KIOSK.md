@@ -626,7 +626,8 @@ even when a package's nests are spread across different lasers (see `docs/API.md
 everywhere else, that only orders the queue and shows a `RUN n` chip — it never gates which nest an
 operator picks up. For laser-cutting operations the kiosk surfaces the active nest at
 all three touch points so the operator can confirm the right sheet before cutting: the queue card
-(`KioskQueueCard` — CNC#/nest name, `completed`/`planned` runs, material•thickness, and a **PDF**
+(`KioskQueueCard` — CNC#/nest name, the nest's assembly / unit part number when `nest_units` is
+set, `completed`/`planned` runs, material•thickness, and a **PDF**
 chip when a reference PDF is attached — tapping the chip opens the full-screen
 [drawing / nest viewer](#drawing--nest-viewer) on the NEST tab without also firing the card's
 clock-in confirm), the clock-in confirm card, and the running panel's nest strip (CNC#/nest,

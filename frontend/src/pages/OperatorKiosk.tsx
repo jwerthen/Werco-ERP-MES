@@ -1878,6 +1878,13 @@ export default function OperatorKiosk() {
                               <span className="font-normal text-fd-mute"> · {activeJob.laser_nest.nest_name}</span>
                             ) : null}
                           </div>
+                          {activeJob.laser_nest.nest_units && activeJob.laser_nest.nest_units.length > 0 && (
+                            <div className="mt-1 truncate font-mono text-xs text-fd-body" data-testid="kiosk-nest-unit">
+                              {activeJob.laser_nest.nest_units
+                                .map(unit => `${unit.part_number} · ${unit.part_name}`)
+                                .join(' · ')}
+                            </div>
+                          )}
                           {(activeJob.laser_nest.material ||
                             activeJob.laser_nest.thickness ||
                             activeJob.laser_nest.sheet_size) && (

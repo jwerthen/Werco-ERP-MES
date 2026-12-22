@@ -50,6 +50,32 @@ describe('KioskQueueCard laser-nest surfacing', () => {
     expect(screen.getByText('PDF')).toBeInTheDocument();
   });
 
+  it('shows the nest assembly part number when nest_units is present', () => {
+    render(
+      <KioskQueueCard
+        onSelect={jest.fn()}
+        item={{
+          ...baseItem,
+          laser_nest: {
+            id: 7,
+            nest_name: 'Nest 7',
+            cnc_number: '4455',
+            cnc_file_name: null,
+            planned_runs: 8,
+            completed_runs: 3,
+            remaining_runs: 5,
+            material: 'AL 6061',
+            thickness: '0.090"',
+            sheet_size: null,
+            has_document: true,
+            nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+          },
+        }}
+      />
+    );
+    expect(screen.getByText(/ASM-100/)).toBeInTheDocument();
+  });
+
   it('omits the nest block for a non-laser operation', () => {
     render(<KioskQueueCard onSelect={jest.fn()} item={baseItem} />);
     expect(screen.queryByText(/CNC#/)).not.toBeInTheDocument();

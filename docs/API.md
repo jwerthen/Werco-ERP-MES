@@ -1760,6 +1760,16 @@ company-scoped.
 > (`{"detail": "This record was modified by someone else. Refresh and try again."}`) via an app-wide
 > `StaleDataError` handler instead of silently losing the write.
 >
+> **`nest_units` on work-order reads.** `GET /work-orders/`, `GET /work-orders/browse`,
+> `GET /work-orders/customer-po-dashboard` and `GET /work-orders/{id}` carry computed `nest_units`:
+> `[{part_id, part_number, part_name, drawing_number}]`, deduped and ordered by part number then
+> part id. Resolution: distinct `laser_nest_parts.unit_part_id` on live, non-deleted nests of that
+> work order (tenant-scoped, batched on the list, browse and customer-PO reads); else, for a
+> laser-cutting child / package with a parent, the parent's `part_id`, or the work order's own
+> `part_id` if set; else `[]`. Read endpoints never parse a nest PDF. `GET /work-orders/{id}` also
+> carries `part_number` and `part_name`, and each operation's `laser_nest` payload carries the same
+> `nest_units` for that nest.
+>
 > **`version` is carried on the LIST shape too** (`WorkOrderSummary`, so every `GET /work-orders/` row
 > has it), not only on the detail response. That is what lets a client edit a header field straight
 > from a list row without first round-tripping `GET /work-orders/{id}` — which is **not** a plain read:
@@ -4848,6 +4858,7 @@ mixed**:
 | POST | `/laser-nests/parts/match` | Re-run the nest **parts matcher** after the planner picks a unit or types the unit count (migration `143`). Pure read: writes nothing, no audit row, no event. Body `NestPartsMatchRequest`; `unit_part_id` not a live part of this company is **404**. See "Nest parts table" below | Admin / Manager / Supervisor |
 | POST | `/laser-nests/parts/backfill/preview` | List nests imported before the parts table was read, with the parts table **re-read from each nest's stored PDF** and the matcher's advisory proposals (Unit Change Log PR 6c, no migration). Pure read: writes nothing, no audit row, no event. Body `work_order_id`, `unit_part_id`, `units` (all optional), `limit` (1–25, default 10), `offset`. **403** for any API token, any crew-station badge or station token, and a badge-only session (badge, no PIN). See "Nest parts table" → *Backfill* | Admin / Manager / Supervisor |
 | POST | `/laser-nests/parts/backfill/commit` | Record the rows a planner accepted on nests that have **no parts rows yet** — all or nothing, up to 25 nests. Accepted rows are stored `confirmed`, every other row `unmatched`. **409** when a nest already has parts rows, carries a different PDF than previewed, or its PDF has no readable table; **503** (nothing saved) when the required audit row cannot be written. **403** for any API token, any crew-station badge or station token, and a badge-only session (badge, no PIN). A nest may carry an `ai_read_token` instead of accepted rows (PR 6d: its rows are stored as proposals, `match_source` `ai`). See "Nest parts table" → *Backfill* | Admin / Manager / Supervisor |
+| POST | `/laser-nests/parts/backfill/commit-unit` | Tag the **assembly / unit only** on nests that have **no parts rows yet** — all or nothing, up to 25 nests. Each nest must name `unit_part_id`. Every table row is stored `unmatched` with that unit; no part is confirmed. Same compare-and-swap, document visibility (**404**), and required audit as the full commit (`source: backfill_unit`). **403** for any API token, any crew-station badge or station token, and a badge-only session. See "Nest parts table" → *Backfill* | Admin / Manager / Supervisor |
 | POST | `/laser-nests/parts/ai-read` | **AI fallback** for one import-review row whose nest PDF has **no text layer** (Unit Change Log PR 6d, no migration). Multipart: `file` (the package the preview read), `source_file`, `source_pages` (JSON array, a bare-PDF package only), optional `unit_part_id`, `units`, `cnc_number`. An explicit action, never automatic. Writes nothing but the call's `ai_usage_events` telemetry; returns `LaserNestPartsAiReadResponse` with an `ai_read_token` to send on the import row. **403** AI egress off (nothing sent), any API token, crew-station badge or station token, badge-only session; **409** a PDF with a text layer (with or without a parseable table), over 10 MB or 3 pages. See "Nest parts table" → *AI fallback* | Admin / Manager / Supervisor |
 | POST | `/laser-nests/{id}/parts/ai-read` | The same AI fallback for a **stored** nest PDF with no text layer, from the backfill screen. Body `{unit_part_id, units}` (both optional). Same gates, plus **404** for a nest not live, on a deleted work order, or whose PDF the caller may not open, and **409** for a nest that already has parts rows or whose stored PDF cannot be opened. Returns an `ai_read_token` for the backfill commit. See "Nest parts table" → *AI fallback* | Admin / Manager / Supervisor |
 | GET | `/laser-nests/parts/unmatched` | The **unmatched nest parts worklist** (Unit Change Log PR 6b): parts-table rows on live nests of live work orders that a planner still has to decide. Query `status` (`unmatched`, default, or `proposed`), `work_order_id`, `unit_part_id`, `laser_nest_id`, `limit` (1–200, default 50), `offset`. Pure read: writes nothing, no audit row, no event. See "Nest parts table" → "Reads" | Admin / Manager / Supervisor |
@@ -5933,8 +5944,18 @@ environment variable or deployment configuration change is needed.
 > rows_written, confirmed, proposed, unmatched}]}` (`proposed` is non-zero only for an AI read, below). Both routes refuse every API token (any scope) and every
 > crew-station badge or station token **403** `API_TOKEN_NEST_PART_BACKFILL` before anything is
 > read, and a **badge-only session** (a person's own app session signed in with a badge and no PIN)
-> **403** `Sign in with your PIN or password to do this.`, and neither is an MCP tool (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`). The SPA page is
-> Production → **Nest Parts Backfill** (`/laser-nests/parts-backfill`, `work_orders:edit`).
+> **403** `Sign in with your PIN or password to do this.`, and none of the backfill routes is an MCP tool (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`).
+>
+> `POST /laser-nests/parts/backfill/commit-unit` tags the assembly only. Body `nests` (1–25), each
+> `laser_nest_id`, `document_id`, required `unit_part_id`, optional `units`. The stored PDF is
+> re-read; every table row is stored `unmatched` with that `unit_part_id` and no part. Same **404**
+> visibility, compare-and-swap **409**, and required audit as the full commit, with
+> `extra_data.source` `backfill_unit`. The nest then leaves the backfill list. Response
+> `{nests: [{laser_nest_id, rows_written, confirmed, proposed, unmatched, unit_part_id}]}`
+> (`confirmed` and `proposed` are 0). Same people-only **403** as the other backfill routes, and
+> the route is not an MCP tool.
+>
+> The SPA page is Production → **Nest Parts Backfill** (`/laser-nests/parts-backfill`, `work_orders:edit`).
 >
 > *AI fallback for a nest PDF with no text layer (Unit Change Log PR 6d, no migration).* A scanned or
 > image-only nest PDF gives the deterministic reader no rows. For exactly that case the planner may
@@ -10996,7 +11017,8 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > (**nullable** — manual nests have no uploaded CNC file)`, cnc_file_path, cnc_number` (nullable)`,
 > planned_runs, completed_runs, remaining_runs, material, thickness, sheet_size, document_id`
 > (nullable)`, has_document` (bool — true when a reference PDF is attached)`, document_file_name`
-> (nullable) `}`. The attached PDF is served **inline** by `GET /laser-nests/{id}/document` (see Laser
+> (nullable)`, nest_units` (`[{part_id, part_number, part_name, drawing_number}]`, `[]` when none
+> linked) `}`. The attached PDF is served **inline** by `GET /laser-nests/{id}/document` (see Laser
 > Nests above), so `has_document` / `document_file_name` let the kiosk flag that a reference PDF is
 > attached and label it without a second round-trip. A PDF the reader may not open (its
 > `access_level`) reads as none: `document_id` / `document_file_name` null, `has_document` false.

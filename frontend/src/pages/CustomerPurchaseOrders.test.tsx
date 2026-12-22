@@ -171,6 +171,30 @@ it('shows global PO totals, routing progress, current station, quantities and de
   );
 });
 
+it('shows a tagged standalone laser job by its assembly instead of Nest package', async () => {
+  mockedApi.getCustomerPODashboard.mockResolvedValue({
+    ...dashboard,
+    items: [
+      {
+        ...wo,
+        id: 45,
+        work_order_number: 'WO-0045',
+        part_id: null,
+        part_number: null,
+        part_name: null,
+        work_order_type: 'laser_cutting',
+        nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+      },
+    ],
+  });
+  renderPage(selectedUrl);
+  await screen.findByRole('link', { name: 'WO-0045' });
+  const table = screen.getByRole('table');
+  expect(within(table).getByText('ASM-100')).toBeInTheDocument();
+  expect(within(table).getByText('Panel assembly')).toBeInTheDocument();
+  expect(within(table).queryByText('Nest package')).not.toBeInTheDocument();
+});
+
 it('keeps completed and cancelled jobs visible and labels child laser quantities separately on phones', async () => {
   window.innerWidth = 390;
   mockedApi.getCustomerPODashboard.mockResolvedValue({

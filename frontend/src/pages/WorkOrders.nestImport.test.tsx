@@ -160,6 +160,37 @@ describe('WorkOrders — part-less standalone laser WO row', () => {
     // Nothing leaks a literal "undefined"/"null" into the DOM.
     expect(screen.queryByText(/undefined|null/)).not.toBeInTheDocument();
   });
+
+  it('replaces Nest package with the resolved assembly when nest_units is present', async () => {
+    mockRows.mockResolvedValue([
+      productionWorkOrder,
+      {
+        ...standaloneLaserWorkOrder,
+        nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+      },
+    ]);
+    renderWorkOrders();
+    const table = await getDesktopTable();
+    expect(within(table).getByText('ASM-100')).toBeInTheDocument();
+    expect(within(table).getByText('Panel assembly')).toBeInTheDocument();
+    expect(within(table).queryByText('Nest package')).not.toBeInTheDocument();
+  });
+
+  it('compacts several nest units as P/N +N more', async () => {
+    mockRows.mockResolvedValue([
+      productionWorkOrder,
+      {
+        ...standaloneLaserWorkOrder,
+        nest_units: [
+          { part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' },
+          { part_id: 91, part_number: 'ASM-200', part_name: 'Door assembly' },
+        ],
+      },
+    ]);
+    renderWorkOrders();
+    const table = await getDesktopTable();
+    expect(within(table).getByText('ASM-100 +1 more')).toBeInTheDocument();
+  });
 });
 
 describe('WorkOrders — standalone Import Nest Package action', () => {

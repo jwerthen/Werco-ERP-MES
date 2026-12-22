@@ -167,6 +167,11 @@ export default function KioskCrewJobCard({ item, nowMs, onSelect, disabled = fal
             <span className="font-mono text-base text-fd-body">
               {Number(item.laser_nest.completed_runs)} / {Number(item.laser_nest.planned_runs)} runs
             </span>
+            {item.laser_nest.nest_units && item.laser_nest.nest_units.length > 0 && (
+              <span className="font-mono text-base text-fd-body" data-testid="kiosk-nest-unit">
+                {item.laser_nest.nest_units.map(unit => unit.part_number).join(', ')}
+              </span>
+            )}
             {(item.laser_nest.material || item.laser_nest.thickness) && (
               <span className="text-base text-fd-body">
                 {[item.laser_nest.material, item.laser_nest.thickness].filter(Boolean).join(' • ')}

@@ -56,6 +56,7 @@ import type {
   NestPartCandidate,
   NestPartRowPreview,
   NestPartsBackfillCommitNest,
+  NestPartsBackfillCommitUnitNest,
   NestPartsBackfillNest,
   NestPartsBackfillPreviewResponse,
   NestPartsTablePreview,
@@ -243,6 +244,7 @@ function NestCard({
   onUnitsText,
   onCheckQuantities,
   onSave,
+  onTagAssembly,
 }: {
   nest: NestPartsBackfillNest;
   table: NestPartsTablePreview;
@@ -262,6 +264,7 @@ function NestCard({
   onUnitsText: (value: string) => void;
   onCheckQuantities: () => void;
   onSave: () => void;
+  onTagAssembly: () => void;
 }) {
   const title = nestTitle(nest);
   const headingId = `backfill-nest-${nest.laser_nest_id}`;
@@ -395,6 +398,19 @@ function NestCard({
                 ? `Save ${decidedCount} link${decidedCount === 1 ? '' : 's'}`
                 : 'Save, none accepted'}
           </LoadingButton>
+          {/* Unit-only tagging re-reads the stored PDF's text table. An AI read of a
+              scan has no such table, so the server would 409; keep the action off. */}
+          {nest.can_commit && !aiRead && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={rematching || saving || table.unit?.part_id == null}
+              onClick={onTagAssembly}
+              data-testid={`tag-assembly-${nest.laser_nest_id}`}
+            >
+              Tag assembly only
+            </Button>
+          )}
         </div>
       </div>
 
@@ -729,6 +745,7 @@ export default function LaserNestPartsBackfill() {
 
   // --- Commit (server-gated, non-optimistic) ----------------------------------
   const [commitTarget, setCommitTarget] = useState<number[] | null>(null);
+  const [unitCommitTarget, setUnitCommitTarget] = useState<number[] | null>(null);
   const [committing, setCommitting] = useState(false);
 
   const commitPayload = (ids: number[]): NestPartsBackfillCommitNest[] =>
@@ -768,6 +785,49 @@ export default function LaserNestPartsBackfill() {
   const pendingRows = commitTarget
     ? commitTarget.reduce((sum, id) => sum + Object.keys(decisions[id] ?? {}).length, 0)
     : 0;
+
+  const unitCommitPayload = (ids: number[]): NestPartsBackfillCommitUnitNest[] =>
+    nests
+      .filter(
+        nest =>
+          nest.can_commit &&
+          !isAiReadTable(tableFor(nest)) &&
+          ids.includes(nest.laser_nest_id) &&
+          tableFor(nest).unit?.part_id != null
+      )
+      .map(nest => ({
+        laser_nest_id: nest.laser_nest_id,
+        document_id: nest.document_id,
+        unit_part_id: tableFor(nest).unit!.part_id,
+        units: positiveInt((unitsText[nest.laser_nest_id] ?? '').trim()),
+      }));
+
+  const handleUnitCommit = async () => {
+    if (!unitCommitTarget) return;
+    const payload = unitCommitPayload(unitCommitTarget);
+    if (payload.length === 0) {
+      setUnitCommitTarget(null);
+      return;
+    }
+    setCommitting(true);
+    try {
+      const result = await api.commitLaserNestPartsBackfillUnit({ nests: payload });
+      const saved = result?.nests ?? [];
+      const nestCount = saved.length || payload.length;
+      showToast(
+        'success',
+        `Tagged the assembly on ${nestCount} nest${nestCount === 1 ? '' : 's'}. Cut parts were left unmatched.`
+      );
+      setUnitCommitTarget(null);
+      void loadPreview();
+    } catch (err) {
+      showToast('error', apiErrorDetail(err, "Couldn't tag the assembly."));
+      setUnitCommitTarget(null);
+      void loadPreview();
+    } finally {
+      setCommitting(false);
+    }
+  };
 
   const handleCommit = async () => {
     if (!commitTarget) return;
@@ -818,7 +878,8 @@ export default function LaserNestPartsBackfill() {
             <h1 className="text-2xl font-bold text-fd-ink">Laser Nest Parts Backfill</h1>
             <p className="max-w-3xl text-sm text-fd-mute">
               Laser nests imported before part links existed. Each nest&apos;s stored PDF is re-read and its parts table
-              matched to the unit&apos;s BOM by find number. Nothing is saved until you accept rows and save.
+              matched to the unit&apos;s BOM by find number. Nothing is saved until you accept rows and save, or tag
+              the assembly only.
             </p>
           </div>
         </div>
@@ -930,6 +991,7 @@ export default function LaserNestPartsBackfill() {
                 onUnitsText={value => setUnitsText(previous => ({ ...previous, [id]: value }))}
                 onCheckQuantities={() => void rematch(nest, tableFor(nest).unit?.part_id ?? null, unitsText[id] ?? '')}
                 onSave={() => setCommitTarget([id])}
+                onTagAssembly={() => setUnitCommitTarget([id])}
               />
             );
           })}
@@ -975,6 +1037,19 @@ export default function LaserNestPartsBackfill() {
         pending={committing}
         onConfirm={() => void handleCommit()}
         onCancel={() => setCommitTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={unitCommitTarget != null}
+        title="Tag assembly only"
+        message={`Tag the assembly on ${unitCommitTarget?.length ?? 0} nest${
+          unitCommitTarget?.length === 1 ? '' : 's'
+        } without confirming cut parts? Every row of each nest's parts table is stored unmatched with that assembly, the save is audited, and a tagged nest leaves this list.`}
+        confirmLabel="Tag assembly"
+        variant="info"
+        pending={committing}
+        onConfirm={() => void handleUnitCommit()}
+        onCancel={() => setUnitCommitTarget(null)}
       />
     </div>
   );
