@@ -156,6 +156,9 @@ class PlanLaserNest(_SnapshotModel):
     # advances it here. ``None`` -- a snapshot stored before 138 -- reads as ``"A"``. Added with
     # a default, so ``schema_version`` stays 1.
     revision: Optional[str] = None
+    # The assembly / unit this nest is cutting for (migration 155). Added with a default, so
+    # ``schema_version`` stays 1 and every snapshot stored before 155 reads as untagged.
+    unit_part_id: Optional[int] = None
     # The nest's parts table (PR 6, migration 143). Added with a default, so ``schema_version``
     # stays 1 and every snapshot stored before 143 reads as a nest with no parts rows.
     parts: List[PlanLaserNestPart] = Field(default_factory=list)

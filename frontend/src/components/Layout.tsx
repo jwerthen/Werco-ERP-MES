@@ -73,6 +73,7 @@ import {
   ScaleIcon,
   ScissorsIcon,
   PuzzlePieceIcon,
+  RectangleStackIcon,
   LightBulbIcon,
   KeyIcon,
 } from '@heroicons/react/24/outline';
@@ -177,6 +178,12 @@ const navSections: NavSection[] = [
             name: 'Unmatched Nest Parts',
             href: '/laser-nests/unmatched-parts',
             icon: PuzzlePieceIcon,
+            permission: 'work_orders:edit',
+          },
+          {
+            name: 'Nests with no assembly',
+            href: '/laser-nests/no-assembly',
+            icon: RectangleStackIcon,
             permission: 'work_orders:edit',
           },
         ],

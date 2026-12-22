@@ -33,6 +33,9 @@ jest.mock('../services/api', () => ({
   __esModule: true,
   default: {
     browseWorkOrders: jest.fn(),
+    getParts: jest.fn().mockResolvedValue([
+      { id: 90, part_number: 'ASM-100', name: 'Panel assembly', part_type: 'assembly' },
+    ]),
     deleteWorkOrder: jest.fn(),
     releaseWorkOrder: jest.fn(),
   },
@@ -232,5 +235,18 @@ describe('WorkOrders — work order type quick filter', () => {
     fireEvent.click(chip('Nest packages'));
     expect(locationSearch()).toBe('?type=laser_cutting');
     await waitFor(() => expect(lastBrowseParams()?.work_order_type).toBe('laser_cutting'));
+  });
+
+  it('sends assembly_part_id and group=assembly from the list filters', async () => {
+    renderAt('/work-orders?group=none');
+    await waitForRow('WO-1001');
+    const assembly = await screen.findByLabelText('Assembly filter');
+    fireEvent.click(assembly);
+    fireEvent.click(await screen.findByRole('option', { name: /ASM-100/ }));
+    await waitFor(() => expect(lastBrowseParams()?.assembly_part_id).toBe(90));
+    expect(locationSearch()).toContain('assembly=90');
+
+    fireEvent.change(screen.getByLabelText('Group work orders'), { target: { value: 'assembly' } });
+    await waitFor(() => expect(lastBrowseParams()?.group).toBe('assembly'));
   });
 });

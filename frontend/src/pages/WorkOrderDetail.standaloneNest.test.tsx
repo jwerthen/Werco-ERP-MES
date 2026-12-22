@@ -55,6 +55,9 @@ jest.mock('../services/api', () => ({
     importLaserNestPackage: jest.fn(),
     previewLaserNestPackageStandalone: jest.fn(),
     importLaserNestPackageStandalone: jest.fn(),
+    getParts: jest.fn().mockResolvedValue([]),
+    setLaserNestUnit: jest.fn(),
+    linkLaserWorkOrderParent: jest.fn(),
   },
 }));
 
@@ -148,6 +151,11 @@ describe('WorkOrderDetail — standalone (part-less) laser nest WO', () => {
     renderDetail();
     expect(await screen.findByTestId('wo-assembly-unit')).toHaveTextContent('ASM-100');
     expect(screen.getByTestId('wo-assembly-unit')).toHaveTextContent('Panel assembly');
+  });
+
+  it('offers Link parent assembly on a part-less laser WO', async () => {
+    renderDetail();
+    expect(await screen.findByTestId('link-parent-assembly')).toBeInTheDocument();
   });
 
   it('shows the Laser Nest Package card with manage actions on a laser_cutting WO', async () => {

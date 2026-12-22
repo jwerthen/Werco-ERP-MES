@@ -203,10 +203,12 @@ AI_EXTERNAL_QUERY_PARAMS: Mapping[str, Mapping[str, Optional[FrozenSet[str]]]] =
         "hide_cots": _ANY,
         "scope": _ANY,
         "work_order_type": _ANY,
+        # Integer part id: a filter over a kept field, same class as other id filters.
+        "assembly_part_id": _ANY,
         # Not "part" / "customer": ordering by withheld text places it among cleared text.
         "sort": frozenset({"work_order_number", "due_date", "priority", "status"}),
         "direction": _ANY,
-        # Not "customer" / "customer_po" / "part": group keys ARE the withheld text.
+        # Not "customer" / "customer_po" / "part" / "assembly": group keys ARE the withheld text.
         "group": frozenset({"none", "status"}),
     },
     "/work-orders/{work_order_id}": {},

@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **846 tools** — 16 hand-written *convenience* tools plus
-**830 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **847 tools** — 16 hand-written *convenience* tools plus
+**831 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -514,6 +514,14 @@ tools were added: `match_material_sku`, `material_near_duplicates`, `preview_mat
 shadowed (846 tools). The two material reads join the read-only catalog (8 convenience +
 **340** generated); the Admin Settings thickness list stays off it because that tag is on the
 read-only deny list. See [API.md](API.md) for the new doors.
+
+**Re-checked on 2026-12-22 after laser nest assembly Phase 2** (migration 155): one generated
+read was added — the nests-with-no-assembly worklist (`GET /laser-nests/no-assembly`) — and the
+two office writes (`POST /laser-nests/{laser_nest_id}/unit`, `POST /work-orders/{work_order_id}/link-parent`)
+joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_UNIT_OPERATIONS`). No existing name shifted
+(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **831** generated, 17
+shadowed (847 tools). The new read joins the read-only catalog (8 convenience + **341** generated).
+See [API.md → Laser Nests](API.md#laser-nests).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -1415,6 +1423,14 @@ minus two further, named sets:
     refuse every API token **403** (`app.core.credentials.API_TOKEN_NEST_REPLACE`), and the exclusion
     closes the door a person's own JWT would leave open. The change-record reads stay tools:
     `list_laser_nest_revisions`, `get_laser_nest_revisions` and `list_work_order_template_nests`.
+  - The two **laser nest assembly writes** (`catalog.LASER_NEST_UNIT_OPERATIONS`, migration 155):
+    `POST /laser-nests/{laser_nest_id}/unit` and `POST /work-orders/{work_order_id}/link-parent`.
+    Tagging which assembly a nest is cutting for, and linking a standalone nest job to a parent
+    assembly, are office judgments with required audit evidence. The routes refuse every API token
+    **403** (`API_TOKEN_NEST_UNIT` / `API_TOKEN_NEST_PARENT_LINK`). Standalone import with
+    `parent_work_order_id` is the same parent-link judgment and refuses every API token **403**
+    (`API_TOKEN_NEST_PARENT_LINK`); `import_laser_nest_package` does not forward that field.
+    The worklist read `GET /laser-nests/no-assembly` stays a tool (`list_laser_nests_with_no_assembly`).
   - The ten **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
     `POST /part-change-log`, `POST /parts/{part_id}/change-log` (from a BOM line, with an optional
     component revision bump), `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`

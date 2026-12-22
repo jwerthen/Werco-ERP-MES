@@ -50,6 +50,7 @@ const BOMUomMismatches = lazyWithRetry(() => import('./pages/BOMUomMismatches'))
 const UntiedLaserNests = lazyWithRetry(() => import('./pages/UntiedLaserNests'));
 const LaserNestPartsBackfill = lazyWithRetry(() => import('./pages/LaserNestPartsBackfill'));
 const UnmatchedNestParts = lazyWithRetry(() => import('./pages/UnmatchedNestParts'));
+const NestsWithNoAssembly = lazyWithRetry(() => import('./pages/NestsWithNoAssembly'));
 const Routing = lazyWithRetry(() => import('./pages/Routing'));
 const ProcessSheets = lazyWithRetry(() => import('./pages/ProcessSheets'));
 const SetupWizard = lazyWithRetry(() => import('./pages/SetupWizard'));
@@ -622,6 +623,18 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <UnmatchedNestParts />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path="/laser-nests/no-assembly"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <NestsWithNoAssembly />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>

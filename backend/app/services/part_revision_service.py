@@ -173,6 +173,14 @@ def hard_delete_history_refusal(db: Session, company_id: int, part_id: int, noun
             f"Cannot hard delete: {links} laser nest parts-table {rows} this {noun.lower()}. Soft delete it "
             "instead, so the nests that cut it keep saying so."
         )
+    nest_tags, package_tags = laser_nest_unit_reference_counts(db, company_id, part_id)
+    if nest_tags or package_tags:
+        named = nest_tags + package_tags
+        rows = "nest names" if named == 1 else "nests name"
+        return (
+            f"Cannot hard delete: {named} laser {rows} this {noun.lower()} as the assembly. Soft delete it "
+            "instead, so the nests that cut it keep saying so."
+        )
     # Same-as groups (migration 145): ``part_same_as_members.part_id`` is a plain FK with no
     # ``ON DELETE``; unlinking (reasoned, audited) is the way out, and it accepts a deleted member.
     from app.services.part_same_as_service import same_as_hard_delete_refusal
@@ -202,6 +210,15 @@ def laser_nest_part_reference_counts(db: Session, company_id: int, part_id: int)
         .count()
     )
     return links, records
+
+
+def laser_nest_unit_reference_counts(db: Session, company_id: int, part_id: int) -> Tuple[int, int]:
+    """``(nests, packages)`` naming ``part_id`` as ``unit_part_id`` (migration 155)."""
+    from app.models.laser_nest import LaserNest, LaserNestPackage
+
+    nests = tenant_query(db, LaserNest, company_id).filter(LaserNest.unit_part_id == part_id).count()
+    packages = tenant_query(db, LaserNestPackage, company_id).filter(LaserNestPackage.unit_part_id == part_id).count()
+    return nests, packages
 
 
 def _history_labels(db: Session, company_id: int, part_id: int) -> List[str]:
