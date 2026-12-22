@@ -15,6 +15,7 @@ from app.models.work_order import (
 )
 from app.models.work_order_blocker import UNRESOLVED_BLOCKER_STATUSES, WorkOrderBlocker
 from app.schemas.work_order import WorkOrderSummary
+from app.services.laser_nest_units_service import nest_units_for_work_orders
 from app.services.work_order_state_service import work_order_operation_progress
 
 TERMINAL = TERMINAL_WORK_ORDER_STATUSES
@@ -55,7 +56,7 @@ def held_or_blocked_clause(company_id):
     )
 
 
-def summary(wo):
+def summary(wo, nest_units=None):
     metrics = work_order_operation_progress(wo)
     return WorkOrderSummary(
         id=wo.id,
@@ -69,6 +70,7 @@ def summary(wo):
         part_number=wo.part.part_number if wo.part else None,
         part_name=wo.part.name if wo.part else None,
         part_type=wo.part.part_type.value if wo.part and wo.part.part_type else None,
+        nest_units=nest_units or [],
         status=wo.status,
         priority=wo.priority,
         quantity_ordered=wo.quantity_ordered,
@@ -246,8 +248,9 @@ def browse_work_orders(
             .group_by(group_expr)
             .all()
         }
+    units_by_wo = nest_units_for_work_orders(db, company_id, rows)
     return {
-        'items': [summary(wo) for wo in rows],
+        'items': [summary(wo, units_by_wo.get(wo.id, [])) for wo in rows],
         'total': total,
         'skip': skip,
         'limit': limit,

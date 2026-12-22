@@ -17,6 +17,7 @@ import {
   stepsIncompleteMessage,
 } from '../../utils/processSheetErrors';
 import { Button, EmptyState, ErrorState, Modal, StatusBadge } from '../ui';
+import { formatNestUnits } from '../../utils/nestUnits';
 import { CompleteWorkModal, CompleteWorkSubmit } from './CompleteWorkModal';
 
 interface WorkOrderOperationsModalProps {
@@ -208,6 +209,28 @@ export default function WorkOrderOperationsModal({
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-fd-ink">{workOrderNumber}</h2>
             <p className="text-sm text-fd-mute">Operations · Review progress and complete work</p>
+            {workOrder &&
+              (() => {
+                const units = formatNestUnits(workOrder.nest_units);
+                if (units) {
+                  return (
+                    <p className="mt-1 text-sm text-fd-body" title={units.title} data-testid="ops-assembly-unit">
+                      Assembly / Unit: <span className="font-mono">{units.label}</span>
+                      {units.description ? ` · ${units.description}` : ''}
+                    </p>
+                  );
+                }
+                if (workOrder.part_number || workOrder.part_name) {
+                  return (
+                    <p className="mt-1 text-sm text-fd-body" data-testid="ops-part-header">
+                      {workOrder.part_number && <span className="font-mono">{workOrder.part_number}</span>}
+                      {workOrder.part_number && workOrder.part_name ? ' · ' : ''}
+                      {workOrder.part_name}
+                    </p>
+                  );
+                }
+                return null;
+              })()}
           </div>
           <Button variant="secondary" size="sm" onClick={close} disabled={submitting} aria-label="Close operations">
             <XMarkIcon className="h-5 w-5" aria-hidden="true" />

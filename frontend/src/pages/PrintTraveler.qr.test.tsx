@@ -231,4 +231,18 @@ describe('PrintTraveler — part-less standalone laser nest WO', () => {
     expect(screen.getByText('OP:101')).toBeInTheDocument();
     expect(screen.queryByText(/undefined/)).not.toBeInTheDocument();
   });
+
+  it('prints nest_units instead of an em-dash when the standalone WO has a resolved assembly', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...WORK_ORDER,
+      part_id: null,
+      work_order_type: 'laser_cutting',
+      nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+    });
+    renderTraveler();
+    await waitFor(() => expect(screen.getByText('WORK ORDER TRAVELER')).toBeInTheDocument());
+    expect(screen.getByText('ASM-100')).toBeInTheDocument();
+    expect(screen.getByText('Panel assembly')).toBeInTheDocument();
+    expect(mockedApi.getPart).not.toHaveBeenCalled();
+  });
 });

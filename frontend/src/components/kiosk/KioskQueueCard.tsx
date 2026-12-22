@@ -271,6 +271,9 @@ export default function KioskQueueCard({
             {` · ${Number(nest.completed_runs)}/${Number(nest.planned_runs)} runs`}
             {nest.material ? ` · ${nest.material}` : ''}
             {nest.thickness ? ` · ${nest.thickness}` : ''}
+            {nest.nest_units && nest.nest_units.length > 0
+              ? ` · ${nest.nest_units.map(unit => unit.part_number).join(', ')}`
+              : ''}
           </span>
           {/* Only a replaced nest (Rev B, C, ...) shows it; an unrevised nest renders as before. */}
           <NestRevisionChip revision={nest.revision} />

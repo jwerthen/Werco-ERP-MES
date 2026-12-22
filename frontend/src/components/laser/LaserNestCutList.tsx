@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ChevronDownIcon, ChevronRightIcon, DocumentTextIcon } from '@heroicons/react/24/outline';
 import { statusColor } from '../../utils/statusColors';
 import NestRevisionChip from './NestRevisionChip';
+import NestUnitChip from './NestUnitChip';
 import {
   nestIsFinished,
   nestIsHeld,
@@ -338,6 +339,7 @@ function NestRow({ entry, expanded, onToggle, onViewPdf, onViewHistory, renderAc
             className="flex-shrink-0"
             onClick={onViewHistory ? () => onViewHistory(nest.id) : undefined}
           />
+          <NestUnitChip units={nest.nest_units} />
         </div>
 
         <div

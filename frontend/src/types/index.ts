@@ -232,6 +232,10 @@ export interface WorkOrder {
   work_order_number: string;
   /** NULL only for standalone laser-cutting (nest package) work orders. */
   part_id: number | null;
+  part_number?: string | null;
+  part_name?: string | null;
+  /** Distinct assemblies / units this job's live nests are cutting for. */
+  nest_units?: NestUnit[];
   parent_work_order_id?: number;
   work_order_type: string;
   /**
@@ -582,6 +586,13 @@ export interface WorkOrderOperation extends OperationShortCountFields {
  */
 export type OperationStatus = 'pending' | 'ready' | 'in_progress' | 'complete' | 'on_hold' | 'skipped';
 
+export interface NestUnit {
+  part_id: number;
+  part_number: string;
+  part_name: string;
+  drawing_number?: string | null;
+}
+
 export interface LaserNestInfo {
   id: number;
   nest_name: string;
@@ -612,6 +623,8 @@ export interface LaserNestInfo {
    * not open the nest PDF.
    */
   parts?: import('./nestParts').LaserNestFloorPart[];
+  /** Derived assembly / unit(s) this nest is cutting for. [] when none linked. */
+  nest_units?: NestUnit[];
 }
 
 /**
@@ -1629,6 +1642,8 @@ export interface WorkOrderSummary {
   part_number?: string | null;
   part_name?: string | null;
   part_type?: string | null;
+  /** Distinct assemblies / units this job's live nests are cutting for. */
+  nest_units?: NestUnit[];
   status: WorkOrderStatus;
   priority: number;
   quantity_ordered: number;

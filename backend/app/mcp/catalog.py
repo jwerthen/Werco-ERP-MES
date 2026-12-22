@@ -346,6 +346,7 @@ LASER_NEST_PART_BACKFILL_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     {
         ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
         ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
+        ("POST", "/api/v1/laser-nests/parts/backfill/commit-unit"),
     }
 )
 

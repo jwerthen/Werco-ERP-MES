@@ -50,6 +50,7 @@ pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
 PREVIEW = "/api/v1/laser-nests/parts/backfill/preview"
 COMMIT = "/api/v1/laser-nests/parts/backfill/commit"
+COMMIT_UNIT = "/api/v1/laser-nests/parts/backfill/commit-unit"
 
 
 @pytest.fixture(autouse=True)
@@ -420,8 +421,68 @@ class TestAccess:
         assert LASER_NEST_PART_BACKFILL_OPERATIONS == {
             ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
             ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
+            ("POST", "/api/v1/laser-nests/parts/backfill/commit-unit"),
         }
         assert LASER_NEST_PART_BACKFILL_OPERATIONS <= set(EXCLUDED_OPERATIONS)
+
+
+class TestCommitUnit:
+    def test_tags_the_unit_and_leaves_every_row_unmatched(self, client, db_session):
+        admin = make_user(db_session)
+        unit = Unit(db_session)
+        nest = legacy_nest(client, db_session, admin)
+        resp = client.post(
+            COMMIT_UNIT,
+            json={"nests": [{"laser_nest_id": nest.id, "document_id": nest.document_id, "unit_part_id": unit.part.id}]},
+            headers=headers_for(admin),
+        )
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        body = resp.json()["nests"][0]
+        assert body["confirmed"] == 0 and body["unmatched"] == body["rows_written"] > 0
+        assert body["unit_part_id"] == unit.part.id
+        rows = db_session.query(LaserNestPart).filter(LaserNestPart.laser_nest_id == nest.id).all()
+        assert rows and all(row.status == "unmatched" and row.part_id is None for row in rows)
+        assert all(row.unit_part_id == unit.part.id for row in rows)
+        assert db_session.query(LaserNestPartRecord).count() == 0
+        audit = (
+            db_session.query(AuditLog)
+            .filter(AuditLog.resource_type == "laser_nest_parts")
+            .order_by(AuditLog.id.desc())
+            .first()
+        )
+        assert audit is not None and audit.extra_data.get("source") == "backfill_unit"
+        listed = client.post(PREVIEW, json={}, headers=headers_for(admin)).json()
+        assert nest.id not in [item["laser_nest_id"] for item in listed["nests"]]
+        detail = client.get(f"/api/v1/work-orders/{nest.operation.work_order_id}", headers=headers_for(admin)).json()
+        assert detail["nest_units"][0]["part_id"] == unit.part.id
+
+    def test_cas_visibility_and_token_refusals(self, client, db_session):
+        admin = make_user(db_session)
+        unit = Unit(db_session)
+        nest = legacy_nest(client, db_session, admin)
+        body = {"nests": [{"laser_nest_id": nest.id, "document_id": nest.document_id, "unit_part_id": unit.part.id}]}
+        other_admin = make_user(db_session, company_id=COMPANY_B)
+        assert client.post(COMMIT_UNIT, json=body, headers=headers_for(other_admin)).status_code == 404
+        nest.document.access_level = "export_controlled"
+        db_session.commit()
+        assert client.post(COMMIT_UNIT, json=body, headers=headers_for(admin)).status_code == 404
+        nest.document.access_level = "standard"
+        db_session.commit()
+        first = client.post(COMMIT_UNIT, json=body, headers=headers_for(admin))
+        assert first.status_code == status.HTTP_200_OK, first.text
+        again = client.post(COMMIT_UNIT, json=body, headers=headers_for(admin))
+        assert again.status_code == status.HTTP_409_CONFLICT
+        token_headers = api_token_headers(client, admin)
+        fresh = legacy_nest(client, db_session, admin)
+        refused = client.post(
+            COMMIT_UNIT,
+            json={
+                "nests": [{"laser_nest_id": fresh.id, "document_id": fresh.document_id, "unit_part_id": unit.part.id}]
+            },
+            headers=token_headers,
+        )
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == API_TOKEN_NEST_PART_BACKFILL
 
 
 def test_reads_the_synthetic_fixture():

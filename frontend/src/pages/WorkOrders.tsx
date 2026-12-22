@@ -5,6 +5,7 @@ import { useTableWorkspace } from '../hooks/useTableWorkspace';
 import { TableWorkspaceControls } from '../components/ui/TableWorkspaceControls';
 import { getPriorityClasses, getPriorityLabel, getPriorityTone, PRIORITY_HELP_TEXT } from '../utils/priority';
 import { customerPoDashboardUrl } from '../utils/customerPurchaseOrders';
+import { formatNestUnits } from '../utils/nestUnits';
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
@@ -463,11 +464,19 @@ interface WorkOrderColumnOptions {
   dueDateEdit?: DueDateCellOptions;
 }
 
-const partLabel = (wo: WorkOrderSummary) =>
+const nestUnitsDisplay = (wo: WorkOrderSummary) => formatNestUnits(wo.nest_units);
+const partLabel = (wo: WorkOrderSummary) => {
+  const units = nestUnitsDisplay(wo);
+  if (units) return units.label;
   // Standalone laser nest WOs carry no part — label them instead of rendering a blank.
-  wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—');
-const partDescription = (wo: WorkOrderSummary) =>
-  wo.part_name || (!wo.part_number && wo.work_order_type === 'laser_cutting' ? 'Laser sheet runs' : '');
+  return wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—');
+};
+const partDescription = (wo: WorkOrderSummary) => {
+  const units = nestUnitsDisplay(wo);
+  if (units) return units.description;
+  return wo.part_name || (!wo.part_number && wo.work_order_type === 'laser_cutting' ? 'Laser sheet runs' : '');
+};
+const partTitle = (wo: WorkOrderSummary) => nestUnitsDisplay(wo)?.title;
 
 function CustomerPoLink({ wo }: { wo: WorkOrderSummary }) {
   return wo.customer_po?.trim() ? (
@@ -553,10 +562,10 @@ function buildWorkOrderColumns({
       key: 'part',
       header: 'Part',
       sortable: true,
-      accessor: (wo) => wo.part_number ?? '',
+      accessor: (wo) => partLabel(wo),
       csvColumns: [
-        { header: 'Part', value: (wo) => wo.part_number ?? '' },
-        { header: 'Part Name', value: (wo) => wo.part_name ?? '' },
+        { header: 'Part', value: (wo) => partLabel(wo) },
+        { header: 'Part Name', value: (wo) => partDescription(wo) },
       ],
       render: (wo) => {
         // Below xl the Customer / PO column is hidden (see below) and its fields
@@ -566,7 +575,7 @@ function buildWorkOrderColumns({
         const description = partDescription(wo);
         const folded = [customer, hasPo ? `PO ${wo.customer_po}` : ''].filter(Boolean).join(' · ');
         return (
-          <div title={[partLabel(wo), description, folded].filter(Boolean).join(' — ')}>
+          <div title={[partTitle(wo) || partLabel(wo), description, folded].filter(Boolean).join(' — ')}>
             <StackedCell
               primary={<span className="font-mono text-[13px] font-medium text-surface-900">{partLabel(wo)}</span>}
               secondary={
@@ -1553,16 +1562,12 @@ export default function WorkOrders() {
         key: 'part',
         header: 'Part',
         sortable: true,
-        accessor: (wo) => wo.part_number ?? '',
-        csv: (wo) => wo.part_number ?? '',
+        accessor: (wo) => partLabel(wo),
+        csv: (wo) => partLabel(wo),
         render: (wo) => (
-          <div>
-            <p className="font-medium text-surface-900">
-              {wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—')}
-            </p>
-            <p className="text-sm text-surface-500 line-clamp-1">
-              {wo.part_name || (!wo.part_number && wo.work_order_type === 'laser_cutting' ? 'Laser sheet runs' : '')}
-            </p>
+          <div title={partTitle(wo)}>
+            <p className="font-medium text-surface-900">{partLabel(wo)}</p>
+            <p className="text-sm text-surface-500 line-clamp-1">{partDescription(wo)}</p>
           </div>
         ),
       },
@@ -1663,7 +1668,7 @@ export default function WorkOrders() {
         fields={[
           {
             label: 'Part',
-            value: wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—'),
+            value: partLabel(wo),
           },
           { label: 'Qty', value: <span className="tabular-nums">{Number(wo.quantity_ordered || 0)}</span> },
           { label: 'Due', value: wo.due_date ? formatCentralDate(wo.due_date) : '—' },
@@ -2997,13 +3002,17 @@ const WorkOrderMobileCard = React.memo(function WorkOrderMobileCard({ workOrder:
       </div>
 
       <div className="px-4 py-3 space-y-3">
-        <div className="min-w-0">
+        <div className="min-w-0" title={partTitle(wo)}>
           <p className="text-sm font-medium text-surface-900 truncate">
-            {wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : 'No part number')}
+            {nestUnitsDisplay(wo)
+              ? partLabel(wo)
+              : wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : 'No part number')}
           </p>
           <p className="text-sm text-surface-500 line-clamp-2">
-            {wo.part_name ||
-              (wo.work_order_type === 'laser_cutting' && !wo.part_number ? 'Laser sheet runs' : 'No part description')}
+            {nestUnitsDisplay(wo)
+              ? partDescription(wo)
+              : wo.part_name ||
+                (wo.work_order_type === 'laser_cutting' && !wo.part_number ? 'Laser sheet runs' : 'No part description')}
           </p>
         </div>
 

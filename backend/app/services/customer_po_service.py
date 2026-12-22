@@ -17,6 +17,7 @@ from app.models.work_order import (
 )
 from app.schemas.customer_po import CustomerPOWorkOrder
 from app.services.dispatch_service import cancelled_nest_exists
+from app.services.laser_nest_units_service import nest_units_for_work_orders
 from app.services.work_order_browse_service import summary
 
 TERMINAL = (WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED, WorkOrderStatus.CANCELLED)
@@ -217,8 +218,9 @@ def customer_po_dashboard(db, company_id, *, customer_name, customer_po, skip=0,
         else set()
     )
     items = []
+    units_by_wo = nest_units_for_work_orders(db, company_id, rows)
     for wo in rows:
-        values = summary(wo).model_dump()
+        values = summary(wo, units_by_wo.get(wo.id, [])).model_dump()
         current = _current_operations(wo, cancelled_operation_ids)
         promise_date = wo.must_ship_by or wo.due_date
         values["current_operation"] = ", ".join(op["name"] for op in current) or None

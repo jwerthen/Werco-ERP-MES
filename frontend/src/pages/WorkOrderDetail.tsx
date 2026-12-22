@@ -58,6 +58,7 @@ import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
 import LaserNestSummary, { laserNestSpecLine } from '../components/workorders/LaserNestSummary';
 import LaserNestCutList from '../components/laser/LaserNestCutList';
+import { formatNestUnits } from '../utils/nestUnits';
 import LaserNestRemainingStrip from '../components/laser/LaserNestRemainingStrip';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
@@ -3236,6 +3237,27 @@ export default function WorkOrderDetail() {
               </span>
             </div>
             <p className="text-sm text-fd-mute">Work Order Details</p>
+            {(() => {
+              const units = formatNestUnits(workOrder.nest_units);
+              if (units) {
+                return (
+                  <p className="mt-1 text-sm text-fd-body" title={units.title} data-testid="wo-assembly-unit">
+                    Assembly / Unit: <span className="font-mono">{units.label}</span>
+                    {units.description ? ` · ${units.description}` : ''}
+                  </p>
+                );
+              }
+              if (workOrder.part_number || workOrder.part_name) {
+                return (
+                  <p className="mt-1 text-sm text-fd-body" data-testid="wo-part-header">
+                    {workOrder.part_number && <span className="font-mono">{workOrder.part_number}</span>}
+                    {workOrder.part_number && workOrder.part_name ? ' · ' : ''}
+                    {workOrder.part_name}
+                  </p>
+                );
+              }
+              return null;
+            })()}
           </div>
         </div>
         {/* Actions wrap onto further rows rather than squeezing: `whitespace-nowrap`

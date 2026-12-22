@@ -91,6 +91,17 @@ beforeEach(() => {
   mockedApi.getScrapReasonCodes.mockResolvedValue([]);
 });
 
+describe('WorkOrderOperationsModal — assembly / unit header', () => {
+  it('shows nest_units in the header when the work order has them', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...heldWorkOrder,
+      nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+    } as never);
+    renderModal();
+    expect(await screen.findByTestId('ops-assembly-unit')).toHaveTextContent('ASM-100');
+  });
+});
+
 describe('WorkOrderOperationsModal — held work order copy', () => {
   it('names Resume Work Order, links to the work order, and never says "Clear the work order hold"', async () => {
     mockedApi.getWorkOrder.mockResolvedValue(heldWorkOrder as never);

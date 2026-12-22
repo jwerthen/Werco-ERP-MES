@@ -151,4 +151,11 @@ describe('LaserNestSummary', () => {
     const { container } = renderSummary({}, true, 'mt-1');
     expect(container.firstElementChild).toHaveClass('mt-1');
   });
+
+  it('shows the nest assembly chip when nest_units is present', () => {
+    renderSummary({
+      nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+    });
+    expect(screen.getByTestId('nest-unit-chip')).toHaveTextContent('ASM-100');
+  });
 });
