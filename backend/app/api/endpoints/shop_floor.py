@@ -225,7 +225,12 @@ from app.services.quality_gate_service import (
 )
 from app.services.scheduling_service import SchedulingService
 from app.services.scrap_reason_service import resolve_scrap_reason_code_or_http
-from app.services.shop_floor_commands import _resolve_labor_source, hold_operation_command, report_production_command
+from app.services.shop_floor_commands import (
+    _resolve_labor_source,
+    apply_production_completion_side_effects,
+    hold_operation_command,
+    report_production_command,
+)
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.wallboard_service import (
     LABOR_ENTRY_TYPES,
@@ -2429,7 +2434,11 @@ def clock_out(
         # upstream close declared. Scrap never counts here, so a clock-out never closes a
         # short: that is an explicit Complete by a named person.
         completion_acct = operation_accounting(work_order, operation)
-        is_fully_complete = completion_acct.is_full_count
+        # Crew-station sign-out never completes the operation. Remaining quantity
+        # stays on the job for the next operator to check into. A full good count
+        # recorded through /production is what auto-finishes the step.
+        crew_station_sign_out = getattr(current_user, "_token_scope", None) == KIOSK_TOKEN_SCOPE
+        is_fully_complete = completion_acct.is_full_count and not crew_station_sign_out
 
         # Process-sheet completion gate (PR 3): reaching target via clock-out must not
         # auto-complete an operation whose required (non-INSTRUCTION) snapshot steps
@@ -4903,9 +4912,10 @@ def report_operation_production(
 
     The scrap refusal (owner decision 2026-11-07) runs after the operation / clock-in / quantity
     checks and before the scrap code is resolved or anything is written. A crew-station badge
-    token is a person and may report scrap. This is intentionally separate from checkout: it updates progress and the
-    active time entry production counters, but does not close time or complete
-    the operation automatically when the target quantity is reached.
+    token is a person and may report scrap. A full GOOD count of the units that can
+    reach the operation auto-completes it in the same transaction (scrap never does).
+    Replay of the original request_id returns the saved receipt and does not complete
+    or add quantities a second time.
     """
     replay = find_production_replay(db, company_id, current_user.id, operation_id, production_data)
     if replay is not None:
@@ -4915,7 +4925,19 @@ def report_operation_production(
         operation = db.get(WorkOrderOperation, response['operation']['id'])
         active_entry = db.get(TimeEntry, response['active_time_entry']['id'])
         work_order = operation.work_order
+        if response.get("operation_completed"):
+            apply_production_completion_side_effects(
+                db,
+                work_order,
+                operation,
+                user_id=current_user.id,
+                company_id=company_id,
+                audit=audit_service,
+                affected_work_centers=response.get("affected_work_centers") or [],
+            )
         db.commit()
+        if response.get("operation_completed"):
+            invalidate_work_centers_cache()
     except StaleDataError as exc:
         db.rollback()
         raise HTTPException(

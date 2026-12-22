@@ -286,53 +286,31 @@ describe('CrewStationKiosk process steps', () => {
     expect(mocked.clearStationToken).not.toHaveBeenCalled();
   });
 
-  it('a STEPS_INCOMPLETE completion refusal jumps into the steps view with the missing serials inline', async () => {
+  it('a full good count with missing steps opens the steps view instead of completing', async () => {
     unlockedStation();
-    mocked.completeOperation.mockRejectedValue(
-      new KioskApiError(
-        409,
-        {
-          code: 'STEPS_INCOMPLETE',
-          detail: 'Required process-sheet steps are missing conforming records for this operation',
-          missing: [{ step_id: 201, label: 'Torque check', serials: ['SN-002'] }],
-        },
-        'Required process-sheet steps are missing conforming records for this operation'
-      )
-    );
+    mocked.reportProduction.mockResolvedValue({
+      operation: { id: 31, status: 'in_progress', quantity_complete: 50, quantity_scrapped: 2, quantity_ordered: 50 },
+      steps_incomplete: {
+        code: 'STEPS_INCOMPLETE',
+        missing: [{ step_id: 201, label: 'Torque check', serials: ['SN-002'] }],
+      },
+    });
     renderKiosk();
 
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /^complete$/i }));
-    // A lead with no entry closes the job short: no good under this badge, the 11
-    // still unaccounted for reported as scrap — so the scrap rides /complete itself.
-    fireEvent.click(await screen.findByTestId('kiosk-key-clear'));
-    fireEvent.click(screen.getByTestId('kiosk-qty-report-scrap'));
-    fireEvent.click(screen.getByRole('button', { name: 'Material defect' }));
+    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
+    await screen.findByText(/enter Employee ID to report/i);
+    scanBadge('E013');
+    fireEvent.click(await screen.findByTestId('kiosk-key-1'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
-    await screen.findByRole('dialog');
-    scanBadge('E013');
-
-    await waitFor(() =>
-      expect(mocked.completeOperation).toHaveBeenCalledWith('op-token-alice', 31, {
-        source: 'kiosk',
-        acknowledge_open_entries: true,
-        quantity_scrapped: 11,
-        scrap_reason: 'Material defect',
-        scrap_reason_code_id: undefined,
-      })
-    );
-    expect(mocked.reportProduction).not.toHaveBeenCalled();
-    // The refusal wrote nothing — and the toast says so.
-    expect(await screen.findByText(/^Nothing was saved — /)).toBeInTheDocument();
-
-    // The badge that signed the completion attempt carries into the steps view.
+    await waitFor(() => expect(mocked.reportProduction).toHaveBeenCalled());
+    expect(mocked.completeOperation).not.toHaveBeenCalled();
     const banner = await screen.findByTestId('kiosk-steps-missing');
     expect(banner).toHaveTextContent('Torque check');
     expect(banner).toHaveTextContent('SN-002');
     expect(screen.getByText('Recording as Alice W')).toBeInTheDocument();
     expect(mocked.getOperationSteps).toHaveBeenCalledWith('op-token-alice', 31);
-    // The refusal's outstanding serial is pre-selected for recording.
     expect(screen.getByTestId('kiosk-serial-SN-002')).toHaveAttribute('aria-pressed', 'true');
   });
 

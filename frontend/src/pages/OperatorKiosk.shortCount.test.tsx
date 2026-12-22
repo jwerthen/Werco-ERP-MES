@@ -202,7 +202,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
     });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
     const alert = await screen.findByRole('alert');
@@ -223,7 +224,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
       .mockResolvedValueOnce({ operation_status: 'complete' });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
     expect(await screen.findByRole('alert')).toHaveTextContent(already);
 
@@ -243,7 +245,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
     });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-good'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     key('6');
@@ -266,7 +269,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
     mockedApi.clockOut.mockResolvedValue({ operation_status: 'complete' });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-good'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     key('6');
@@ -294,7 +298,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
     );
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
     await waitFor(() => expect(mockedApi.clockOut).toHaveBeenCalled());
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -319,7 +324,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
     renderKiosk();
 
     // A stale snapshot: the overlay thought the 8 covered it; the server knows better.
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
     const failed = await screen.findByText(/^Clocked out, but completing failed: Op 20: 2 of 10 not yet accounted for/);
@@ -337,7 +343,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
     mockedApi.completeOperation.mockRejectedValue({ response: { status: 409, data: { detail } } });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-good'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     key('6');
@@ -376,7 +383,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
     mockedApi.completeOperation.mockRejectedValue({ response: { status: 409, data: { detail } } });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
     return screen.findByText(/^Clocked out, but completing failed: Bob T is still clocked in/);
@@ -436,7 +444,8 @@ describe('OperatorKiosk — short count (owner ruling 1)', () => {
       renderKiosk();
 
       // Opened at 2 of 10 good.
-      fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
       // A crewmate reports 4 meanwhile; the 15 s poll brings the live job (6 of 10).
       mockedApi.getMyActiveJob.mockResolvedValue({
         active_jobs: [{ ...ACTIVE_JOB, quantity_complete: 6 }],

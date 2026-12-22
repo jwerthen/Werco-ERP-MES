@@ -20,7 +20,7 @@ APP = Path(__file__).resolve().parents[1] / "app"
 EXPECTED_CLOCK_OUT_WRITERS = {
     "api/endpoints/shop_floor.py": 2,  # operator clock-out, completion auto-close
     "api/endpoints/work_orders.py": 1,  # office short close
-    "services/shop_floor_commands.py": 1,  # hold auto-close
+    "services/shop_floor_commands.py": 2,  # hold auto-close, production auto-finish
     "services/process_sheet_service.py": 1,  # OOT -> NCR hold
     "services/labor_review_service.py": 1,  # THE set-clock-out writer (people and Labor AI)
 }

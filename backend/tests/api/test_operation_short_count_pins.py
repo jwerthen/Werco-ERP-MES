@@ -296,11 +296,7 @@ class TestAFullCountCloseIsUnchanged:
             headers=user_headers(ann),
         )
         assert report.status_code == 200, report.text
-
-        resp = client.post(
-            COMPLETE_URL.format(op=op.id), json={"quantity_complete": 10, "source": "kiosk"}, headers=user_headers(ann)
-        )
-        assert resp.status_code == 200, resp.text
+        assert report.json()["operation_completed"] is True
 
         db_session.expire_all()
         ledger = [
@@ -368,10 +364,7 @@ class TestAFullCountCloseIsUnchanged:
         entry_row = fresh(db_session, TimeEntry, entry.id)
         assert entry_row.clock_out is not None
         assert (float(entry_row.quantity_produced), float(entry_row.quantity_scrapped or 0)) == (10, 0)
-        (row,) = [r for r in op_audit_rows(db_session, op.id) if r.action == "COMPLETE_OPERATION"]
-        assert row.extra_data["closed_short"] is False
-        assert row.extra_data["scrap_declared_at_close"] == 0
-        assert row.extra_data["acknowledged_open_entries"] == []
+        (row,) = [r for r in op_audit_rows(db_session, op.id) if r.action == "STATUS_CHANGE"]
         assert row.old_values["status"] == "in_progress" and row.new_values["status"] == "complete"
 
 

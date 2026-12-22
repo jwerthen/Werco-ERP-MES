@@ -16,6 +16,7 @@ from app.models.time_entry import TimeEntry
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_blocker import WorkOrderBlocker
 from app.services.audit_service import AuditService, AuditWriteError
+from app.services.hank_task_service import HankTaskService
 
 from .test_hank_tasks import execute, propose
 
@@ -195,6 +196,239 @@ def test_production_replays_without_duplicate_counts_and_leaves_clock_open(clien
     db_session.refresh(entry)
     assert op.quantity_complete == 2 and entry.quantity_produced == 2 and entry.clock_out is None
     assert op.status == OperationStatus.IN_PROGRESS
+
+
+def test_short_production_preview_keeps_open_clock_wording(client, auth_headers, db_session, running, test_work_order):
+    op, _entry = running
+    test_work_order.quantity_ordered = 10
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 2}
+    ).json()
+    warnings = ' '.join(task['preview']['warnings'])
+    assert 'Production reporting does not complete the operation or job.' in warnings
+    assert 'Your current time entry remains open.' in warnings
+    assert 'will complete the operation' not in warnings
+
+
+def test_full_good_production_preview_states_completion_clock_close_and_inventory(
+    client, auth_headers, db_session, running, test_work_order
+):
+    op, entry = running
+    test_work_order.quantity_ordered = 4
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 4}
+    ).json()
+    warnings = ' '.join(task['preview']['warnings'])
+    assert 'will complete the operation' in warnings
+    assert 'closes ALL 1 current time entries' in warnings
+    assert str(entry.user_id) in warnings
+    assert 'inventory effects will run' in warnings
+    assert 'Finished-goods inventory, actual cost, and work-center availability will be updated.' in warnings
+    assert 'does not complete the operation or job' not in warnings
+    assert 'remains open' not in warnings
+
+
+def test_hank_full_good_completion_runs_cost_rollup_and_scheduling_refresh(
+    client, auth_headers, db_session, running, test_work_order, monkeypatch
+):
+    op, entry = running
+    test_work_order.quantity_ordered = 3
+    db_session.commit()
+    cost_calls = []
+    schedule_calls = []
+
+    def cost_spy(db, work_order, *, company_id, user_id, audit):
+        cost_calls.append({'work_order_id': work_order.id, 'company_id': company_id, 'user_id': user_id})
+
+    class _SchedulingSpy:
+        def __init__(self, db, company_id):
+            self.company_id = company_id
+
+        def update_availability_rates(self, *, work_center_ids, horizon_days=90, commit=True):
+            schedule_calls.append(
+                {
+                    'company_id': self.company_id,
+                    'work_center_ids': list(work_center_ids),
+                    'horizon_days': horizon_days,
+                    'commit': commit,
+                }
+            )
+
+    monkeypatch.setattr('app.services.shop_floor_commands.apply_completion_cost_rollup', cost_spy)
+    monkeypatch.setattr('app.services.shop_floor_commands.SchedulingService', _SchedulingSpy)
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 3}
+    ).json()
+    response = execute(client, auth_headers, task)
+    assert response.status_code == 200, response.text
+    db_session.refresh(op)
+    db_session.refresh(entry)
+    db_session.refresh(test_work_order)
+    assert op.status == OperationStatus.COMPLETE
+    assert entry.clock_out is not None
+    assert test_work_order.status == WorkOrderStatus.COMPLETE
+    assert cost_calls and cost_calls[0]['work_order_id'] == test_work_order.id
+    assert schedule_calls and schedule_calls[0]['commit'] is False
+    assert op.work_center_id in schedule_calls[0]['work_center_ids']
+
+
+def test_recording_required_step_stales_full_good_production_review(
+    client, auth_headers, db_session, running, test_work_order, test_user
+):
+    from app.models.process_sheet import OperationStepRecord, ProcessSheet, WOOperationStep
+
+    op, entry = running
+    test_work_order.quantity_ordered = 4
+    sheet = ProcessSheet(
+        company_id=1, sheet_number='HANK-FP-STEP', title='Required traveler', revision='A', status='released'
+    )
+    db_session.add(sheet)
+    db_session.flush()
+    step = WOOperationStep(
+        company_id=1,
+        work_order_operation_id=op.id,
+        source_sheet_id=sheet.id,
+        source_sheet_revision='A',
+        sequence=1,
+        label='Verify material',
+        step_type='checkbox',
+        is_required=True,
+    )
+    db_session.add(step)
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 4}
+    ).json()
+    warnings = ' '.join(task['preview']['warnings'])
+    assert 'Production reporting does not complete the operation or job.' in warnings
+    db_session.add(
+        OperationStepRecord(
+            company_id=1,
+            wo_operation_step_id=step.id,
+            work_order_operation_id=op.id,
+            value_bool=True,
+            recorded_by=test_user.id,
+        )
+    )
+    db_session.commit()
+    refused = execute(client, auth_headers, task)
+    assert refused.status_code == 409, refused.text
+    db_session.refresh(op)
+    db_session.refresh(entry)
+    assert op.quantity_complete in (None, 0)
+    assert op.status == OperationStatus.IN_PROGRESS
+    assert entry.clock_out is None
+
+
+def test_sibling_operation_status_change_stales_work_order_completion_review(
+    client, auth_headers, db_session, running, test_work_order
+):
+    op, entry = running
+    test_work_order.quantity_ordered = 4
+    sibling = WorkOrderOperation(
+        company_id=1,
+        work_order_id=test_work_order.id,
+        work_center_id=op.work_center_id,
+        sequence=20,
+        name='Second operation',
+        status=OperationStatus.PENDING,
+    )
+    db_session.add(sibling)
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 4}
+    ).json()
+    warnings = ' '.join(task['preview']['warnings'])
+    assert 'will complete the operation' in warnings
+    assert 'Finished-goods inventory, actual cost, and work-center availability will be updated.' not in warnings
+    sibling.status = OperationStatus.COMPLETE
+    db_session.commit()
+    refused = execute(client, auth_headers, task)
+    assert refused.status_code == 409, refused.text
+    db_session.refresh(op)
+    db_session.refresh(entry)
+    db_session.refresh(test_work_order)
+    assert op.quantity_complete in (None, 0)
+    assert op.status == OperationStatus.IN_PROGRESS
+    assert entry.clock_out is None
+    assert test_work_order.status != WorkOrderStatus.COMPLETE
+
+
+def test_hank_production_execute_locks_operations_before_work_order(
+    client, auth_headers, db_session, running, test_work_order, monkeypatch
+):
+    op, _entry = running
+    sibling = WorkOrderOperation(
+        company_id=1,
+        work_order_id=test_work_order.id,
+        work_center_id=op.work_center_id,
+        sequence=20,
+        name='Second operation',
+        status=OperationStatus.PENDING,
+    )
+    db_session.add(sibling)
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 2}
+    ).json()
+    locked_reads = []
+    original_rows = HankTaskService._rows
+    original_work_order = HankTaskService._work_order
+
+    def rows(self, *args, **kwargs):
+        result = original_rows(self, *args, **kwargs)
+        if kwargs.get('locked'):
+            model = args[0]
+            locked_reads.append((model.__name__, tuple(row.id for row in result)))
+        return result
+
+    def work_order(self, *args, **kwargs):
+        result = original_work_order(self, *args, **kwargs)
+        if kwargs.get('locked'):
+            locked_reads.append(('WorkOrder', (result.id,)))
+        return result
+
+    monkeypatch.setattr(HankTaskService, '_rows', rows)
+    monkeypatch.setattr(HankTaskService, '_work_order', work_order)
+    response = execute(client, auth_headers, task)
+    assert response.status_code == 200, response.text
+    operation_locks = [ids for name, ids in locked_reads if name == 'WorkOrderOperation']
+    work_order_locks = [i for i, (name, _ids) in enumerate(locked_reads) if name == 'WorkOrder']
+    assert operation_locks, locked_reads
+    assert work_order_locks, locked_reads
+    first_operation_lock = next(i for i, (name, _ids) in enumerate(locked_reads) if name == 'WorkOrderOperation')
+    assert first_operation_lock < work_order_locks[0]
+    assert set(operation_locks[0]) == {op.id, sibling.id}
+    assert list(operation_locks[0]) == sorted(operation_locks[0])
+
+
+def test_hank_hold_with_completing_report_is_refused_before_quantities_are_written(
+    client, auth_headers, db_session, running, test_work_order
+):
+    op, entry = running
+    test_work_order.quantity_ordered = 5
+    db_session.commit()
+    refused = propose(
+        client,
+        auth_headers,
+        'report_production',
+        {
+            'operation_id': op.id,
+            'quantity_complete_delta': 5,
+            'hold': {'category': 'quality_hold', 'note': 'Stop after the last piece'},
+        },
+    )
+    assert refused.status_code == 409, refused.text
+    assert 'cannot be held' in refused.json()['detail']
+    db_session.refresh(op)
+    db_session.refresh(entry)
+    assert op.quantity_complete in (None, 0)
+    assert op.status == OperationStatus.IN_PROGRESS
+    assert entry.clock_out is None
+    assert db_session.query(WorkOrderBlocker).count() == 0
+    assert db_session.query(HankTask).filter_by(kind='report_production').count() == 0
 
 
 def test_production_optional_hold_discloses_and_closes_entire_crew(

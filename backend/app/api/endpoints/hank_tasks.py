@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user
+from app.core.cache import invalidate_work_centers_cache
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.hank_tasks import (
@@ -28,6 +29,8 @@ def _command(db, service, operation):
         # Validate the complete receipt before the only commit.
         response = service.response(task)
         db.commit()
+        if service.refresh_work_centers_after_commit:
+            invalidate_work_centers_cache()
         return response
     except AuditWriteError as exc:
         db.rollback()

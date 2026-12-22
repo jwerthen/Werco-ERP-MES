@@ -132,7 +132,7 @@ describe('CrewStationKiosk — job instructions on the job detail screen', () =>
     expect(value).toHaveClass('line-clamp-2');
     expect(within(detail).getByTestId('kiosk-job-notes-body').className).not.toMatch(/max-h-/);
     // Every verb is still rendered alongside it, at a glove-sized target.
-    ['Join / Leave', 'Report production', 'Complete', 'Hold', 'Back to jobs'].forEach((verb) => {
+    ['Join / Leave', 'Record pieces', 'Hold', 'Back to jobs'].forEach((verb) => {
       const button = within(detail).getByRole('button', { name: new RegExp(`^${verb}$`, 'i') });
       expect(button.className).toMatch(/min-h-12/);
     });

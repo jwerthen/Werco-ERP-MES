@@ -615,7 +615,8 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 > - `POST /shop-floor/clock-in` starts a PENDING / READY operation (IN_PROGRESS, `actual_start`,
 >   `started_by`, the work-order lift) for any authenticated user;
 > - `POST /shop-floor/clock-out/{id}` completes the operation on a full good count, running the
->   same finalize and inventory seam;
+>   same finalize and inventory seam, except a crew-station badge token (`scope="kiosk"`), which
+>   never completes the operation on clock-out;
 > - `POST /shop-floor/operations/{id}/production`, `…/reduce-production`, `PUT …/hold` and
 >   `PUT …/resume`.
 >

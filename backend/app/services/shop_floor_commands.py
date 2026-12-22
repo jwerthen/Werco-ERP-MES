@@ -12,22 +12,38 @@ from app.core.time_utils import to_utc_iso
 from app.models.quality import NCRSource, NonConformanceReport
 from app.models.time_entry import TimeEntry, TimeEntrySource, TimeEntryType
 from app.models.user import User
-from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation
+from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_blocker import WorkOrderBlockerCategory, WorkOrderBlockerSeverity
 from app.schemas.work_order_blocker import WorkOrderBlockerCreate
-from app.services import dispatch_service
+from app.services import dispatch_service, process_sheet_service
+from app.services.completion_cost_service import apply_completion_cost_rollup
+from app.services.completion_inventory_service import (
+    apply_completion_inventory_effects,
+    apply_operation_completion_inventory_effects,
+)
+from app.services.completion_signal_service import emit_operation_completed_event
 from app.services.laser_nest_service import active_laser_nest, sync_laser_nest_from_operation
 from app.services.operation_action_gates import API_TOKEN_SCRAP, api_token_declares_scrap, ceiling_exceeded_message
 from app.services.operational_event_service import OperationalEventService, redact_event_payload
 from app.services.production_receipt_service import find_production_replay, record_production_receipt
+from app.services.scheduling_service import SchedulingService
 from app.services.scrap_reason_service import resolve_scrap_reason_code_or_http
 from app.services.work_order_blocker_service import WorkOrderBlockerService
 from app.services.work_order_state_service import (
     QTY_EPSILON,
+    TERMINAL_WO_STATUSES,
+    active_work_order_operations,
+    finalize_operation_completion,
     floor_operation_quantity_at_evidence,
+    is_operation_finished,
     operation_accounting,
     operation_target_quantity,
     sync_work_order_quantity_complete,
+)
+
+HOLD_REFUSED_WHEN_REPORT_COMPLETES = (
+    "This report reaches the required good quantity and will complete the operation. "
+    "A completed operation cannot be held. Report the pieces without a hold, or report a short count and then hold."
 )
 
 _FORBIDDEN_CLIENT_LABOR_SOURCES = frozenset({TimeEntrySource.IMPORT})
@@ -227,6 +243,10 @@ def report_production_command(db, current_user, company_id, operation_id, produc
     sync_work_order_quantity_complete(work_order, operation, all_operations_complete=False)
     work_order.updated_at = datetime.utcnow()
 
+    auto_complete = _auto_complete_production_if_full_good(
+        db, current_user, company_id, work_order, operation, audit_service, recorded_source
+    )
+
     audit_service.log(
         action="REPORT_OPERATION_PRODUCTION",
         resource_type="work_order_operation",
@@ -332,11 +352,153 @@ def report_production_command(db, current_user, company_id, operation_id, produc
         # Scrap -> NCR: the NCR this report filed (open_ncr=true), else null. The
         # kiosk success toast quotes the real ncr_number from here.
         "ncr": ncr_payload,
+        "operation_completed": bool(auto_complete.get("operation_completed")),
+        "closed_time_entries": auto_complete.get("closed_time_entries") or [],
+        "steps_incomplete": auto_complete.get("steps_incomplete"),
+        "affected_work_centers": auto_complete.get("affected_work_centers") or [],
     }
     record_production_receipt(db, company_id, current_user.id, operation_id, active_entry.id, production_data, response)
 
     db.flush()
     return response
+
+
+def _auto_complete_production_if_full_good(
+    db, current_user, company_id, work_order, operation, audit_service, recorded_source
+):
+    """Finish the operation when recorded GOOD pieces reach the hard ceiling.
+
+    Scrap never triggers this. A short count stays open. Required process-sheet
+    steps withhold the COMPLETE flip the same way clock-out does. Replay of the
+    original request_id returns the receipt written after this ran, so a retry
+    cannot complete twice or add the pieces again.
+    """
+    empty = {
+        "operation_completed": False,
+        "closed_time_entries": [],
+        "steps_incomplete": None,
+        "affected_work_centers": [],
+    }
+    if work_order.status in TERMINAL_WO_STATUSES or operation.status == OperationStatus.COMPLETE:
+        return empty
+    acct = operation_accounting(work_order, operation)
+    if not acct.is_full_count:
+        return empty
+    missing_steps = process_sheet_service.missing_required_steps(db, company_id, operation, work_order)
+    if missing_steps:
+        return {**empty, "steps_incomplete": {"code": "STEPS_INCOMPLETE", "missing": missing_steps}}
+
+    old_status = operation.status.value if operation.status else None
+    operation.status = OperationStatus.COMPLETE
+    operation.actual_end = datetime.utcnow()
+    operation.completed_by = current_user.id
+    if not operation.actual_start:
+        operation.actual_start = operation.actual_end
+    affected = finalize_operation_completion(db, work_order, operation)
+
+    now = datetime.utcnow()
+    open_entries = (
+        db.query(TimeEntry)
+        .filter(
+            TimeEntry.operation_id == operation.id,
+            TimeEntry.company_id == company_id,
+            TimeEntry.clock_out.is_(None),
+        )
+        .all()
+    )
+    closed = []
+    for entry in open_entries:
+        entry.clock_out = now
+        entry.clock_out_source = "operation_complete"
+        if entry.clock_in:
+            entry.duration_hours = (now - entry.clock_in).total_seconds() / 3600.0
+        if recorded_source and entry.source is None:
+            entry.source = recorded_source
+        closed.append(
+            {
+                "time_entry_id": entry.id,
+                "user_id": entry.user_id,
+                "operator_name": None,
+            }
+        )
+
+    audit_service.log_status_change(
+        resource_type="work_order_operation",
+        resource_id=operation.id,
+        resource_identifier=operation.operation_number,
+        old_status=old_status,
+        new_status=OperationStatus.COMPLETE.value,
+        description=(
+            f"Completed operation {operation.operation_number} on WO "
+            f"{work_order.work_order_number} via production report"
+        ),
+    )
+    emit_operation_completed_event(
+        db,
+        company_id=company_id,
+        work_order=work_order,
+        operation=operation,
+        user_id=current_user.id,
+        source_module="shop_floor",
+        source=recorded_source,
+    )
+    db.flush()
+    return {
+        "operation_completed": True,
+        "closed_time_entries": closed,
+        "steps_incomplete": None,
+        "affected_work_centers": list(affected),
+    }
+
+
+def production_report_completion_plan(db, company_id, work_order, operation, good_delta, scrap_delta):
+    """Predict whether this additive report will auto-finish, without writing.
+
+    Uses the same full-good rule and process-sheet withhold as
+    ``_auto_complete_production_if_full_good``, including the evidence floor the
+    production command applies before that check. Scrap is included only so the
+    proposed accounting matches the write; scrap never makes ``is_full_count``.
+    """
+    plan = {"will_complete_operation": False, "will_complete_work_order": False}
+    if work_order.status in TERMINAL_WO_STATUSES or operation.status == OperationStatus.COMPLETE:
+        return plan
+    target_qty = operation_target_quantity(operation, work_order)
+    proposed_good = float(operation.quantity_complete or 0) + float(good_delta or 0)
+    next_good = floor_operation_quantity_at_evidence(db, operation, proposed_good, target_qty)
+    next_scrap = float(operation.quantity_scrapped or 0) + float(scrap_delta or 0)
+    acct = operation_accounting(work_order, operation, good=next_good, scrapped=next_scrap)
+    if not acct.is_full_count:
+        return plan
+    if process_sheet_service.missing_required_steps(db, company_id, operation, work_order):
+        return plan
+    others_open = any(
+        row.id != operation.id and not is_operation_finished(row.status)
+        for row in active_work_order_operations(work_order)
+    )
+    return {"will_complete_operation": True, "will_complete_work_order": not others_open}
+
+
+def apply_production_completion_side_effects(
+    db, work_order, operation, *, user_id, company_id, audit, affected_work_centers
+):
+    """Inventory, cost, and scheduling effects after a production report auto-completes.
+
+    The one implementation used by ``POST /shop-floor/operations/{id}/production``
+    and Hank ``report_production``. Does not commit and does not invalidate the
+    work-center cache; the caller does both after the commit succeeds.
+    """
+    db.flush()
+    apply_operation_completion_inventory_effects(
+        db, work_order, operation, user_id=user_id, company_id=company_id, audit=audit
+    )
+    if work_order.status == WorkOrderStatus.COMPLETE:
+        apply_completion_inventory_effects(db, work_order, user_id=user_id, company_id=company_id, audit=audit)
+        apply_completion_cost_rollup(db, work_order, company_id=company_id, user_id=user_id, audit=audit)
+    SchedulingService(db, company_id).update_availability_rates(
+        work_center_ids=[wc_id for wc_id in (affected_work_centers or []) if wc_id],
+        horizon_days=90,
+        commit=False,
+    )
 
 
 def hold_operation_command(db, current_user, company_id, operation_id, hold_data, audit):

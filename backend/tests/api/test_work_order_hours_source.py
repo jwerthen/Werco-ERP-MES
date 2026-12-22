@@ -403,10 +403,7 @@ def test_flag_off_shop_floor_complete_auto_close_leaves_recorded_above_stored(cl
         headers=headers_for(welder),
     )
     assert reported.status_code == status.HTTP_200_OK, reported.text
-    closed = client.post(
-        f"/api/v1/shop-floor/operations/{op.id}/complete", json={"quantity_complete": 5}, headers=headers_for(admin)
-    )
-    assert closed.status_code == status.HTTP_200_OK, closed.text
+    assert reported.json()["operation_completed"] is True
 
     fields = hours_fields(read_op(client, admin, wo))
     assert fields["hours_source"] == "time_entries"

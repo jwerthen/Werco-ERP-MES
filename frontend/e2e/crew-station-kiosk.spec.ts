@@ -67,7 +67,7 @@ async function scanBadge(page: Page, badge: string) {
 test.describe('Crew-station kiosk', () => {
   test.skip(!HAVE_STATION_ENV, 'requires E2E_KIOSK_STATION_ID / E2E_KIOSK_PIN / E2E_BADGE_A / E2E_BADGE_B');
 
-  test('two badges join one operation, report moves the tally, COMPLETE names the other welder and empties the live roster', async ({
+  test('two badges join one operation, sign-out leaves remaining qty, and recording the rest auto-finishes', async ({
     page,
   }) => {
     await unlockStation(page);
@@ -97,32 +97,38 @@ test.describe('Crew-station kiosk', () => {
     await expect(roster.getByRole('listitem')).toHaveCount(2);
     await expect(roster.getByRole('listitem').first()).toContainText(/\d{2}:\d{2}:\d{2}/);
 
-    // Report production: the tally banner guards double counting; badge A signs.
+    // Record pieces: badge-first, then the tally banner guards double counting.
     const tallyBefore = await page.getByTestId('kiosk-job-tally').innerText();
-    await page.getByRole('button', { name: /report production/i }).click();
+    await page.getByRole('button', { name: /record pieces/i }).click();
+    await expect(page.getByText(/enter Employee ID to report/i)).toBeVisible();
+    await scanBadge(page, BADGE_A!);
     await expect(page.getByTestId('kiosk-tally-banner')).toContainText(/enter only NEW pieces/i);
     await page.getByTestId('kiosk-key-1').click();
     await page.getByTestId('kiosk-qty-confirm').click();
-    await expect(page.getByText(/enter Employee ID to save/i)).toBeVisible();
-    await scanBadge(page, BADGE_A!);
     await expect(page.getByText(/crew total now/i)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('kiosk-job-tally')).not.toHaveText(tallyBefore, { timeout: 10_000 });
 
-    // COMPLETE: the confirm dialog must NAME the other welder before closing all.
-    // Owner ruling 1: GOOD pre-fills at what is still unaccounted for — clearing it
-    // would be a short the screen refuses — and badge A is on the roster, so the
-    // final pieces ride /production under A before the close.
-    await page.getByRole('button', { name: /^complete$/i }).click();
-    await expect(page.getByTestId('kiosk-qty-short')).toHaveCount(0);
+    // Sign-out leaves remaining quantity on the job for the other welder.
+    await page.getByRole('button', { name: /join \/ leave/i }).click();
+    await scanBadge(page, BADGE_B!);
+    await expect(page.getByText(/clock out/i)).toBeVisible();
     await page.getByTestId('kiosk-qty-confirm').click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText(/everyone currently clocked in will be clocked out/i)).toBeVisible();
-    await expect(dialog.getByRole('list', { name: /will be clocked out/i }).getByRole('listitem')).toHaveCount(2);
-    await expectNoSeriousAxeViolations(page, 'complete confirm modal');
-    await scanBadge(page, BADGE_A!);
+    await expect(page.getByText(/clocked out/i)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('region', { name: /job detail/i })).toBeVisible();
+    await expect(page.getByRole('list', { name: /crew clocked in/i }).getByRole('listitem')).toHaveCount(1);
 
-    // The completed operation leaves the crew board.
-    await expect(page.getByText(new RegExp(`Completed ${woNumber}`, 'i'))).toBeVisible({ timeout: 10_000 });
+    // Recording the remaining good auto-finishes. There is no Finish job control.
+    await page.getByRole('button', { name: /record pieces/i }).click();
+    await scanBadge(page, BADGE_A!);
+    await expect(page.getByTestId('kiosk-qty-finish')).toHaveCount(0);
+    const remaining = page.getByRole('button', { name: /remaining|full nest/i });
+    if (await remaining.count()) {
+      await remaining.first().click();
+    } else {
+      await page.getByRole('button', { name: 'Add +25 to good' }).click();
+    }
+    await page.getByTestId('kiosk-qty-confirm').click();
+    await expect(page.getByText(/operation completed/i)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole('button', { name: new RegExp(woNumber, 'i') })).toHaveCount(0, { timeout: 10_000 });
 
     // Desktop cross-check: WorkOrderDetail's live section shows zero clocked in.

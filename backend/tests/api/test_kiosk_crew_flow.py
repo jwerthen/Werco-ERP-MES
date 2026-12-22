@@ -213,42 +213,29 @@ def test_leave_is_self_scoped(client: TestClient, db_session: Session, crew):
 
 
 def test_complete_auto_closes_all_and_names_the_crew(client: TestClient, db_session: Session, crew):
-    """Charlie's COMPLETE closes Alice's and Bob's open entries (per-entry
-    durations), stamps completed_by=Charlie, and the response lists exactly
-    who was auto-clocked-out so the kiosk can toast it."""
+    """A full good /production report auto-finishes the step and closes every
+    open crew entry. Replay of that request id does not complete twice."""
     alice, alice_token = crew["alice"]
     bob, bob_token = crew["bob"]
-    charlie, charlie_token = crew["charlie"]
     assert _clock_in(client, alice_token, crew).status_code == 200
     assert _clock_in(client, bob_token, crew).status_code == 200
-    # Owner ruling 1: COMPLETE closes at the good the floor RECORDED -- it books none of
-    # its own. Alice reports the full 10 first; a full count needs no acknowledgement.
     report = client.post(
         f"/api/v1/shop-floor/operations/{crew['op'].id}/production",
         headers=bearer(alice_token),
-        json={"quantity_complete_delta": 10, "source": "kiosk"},
+        json={"request_id": "crew-auto-finish-10", "quantity_complete_delta": 10, "source": "kiosk"},
     )
     assert report.status_code == status.HTTP_200_OK, report.text
-
-    resp = client.post(
-        f"/api/v1/shop-floor/operations/{crew['op'].id}/complete",
-        headers=bearer(charlie_token),
-        json={"source": "kiosk"},
-    )
-    assert resp.status_code == status.HTTP_200_OK, resp.text
-    body = resp.json()
-    assert body["is_fully_complete"] is True
+    body = report.json()
+    assert body["operation_completed"] is True
+    assert body["operation"]["status"] == "complete"
 
     closed = body["closed_time_entries"]
     assert {c["user_id"] for c in closed} == {alice.id, bob.id}
-    for c in closed:
-        assert c["time_entry_id"]
-        assert c["operator_name"] in ("Alice C.", "Bob C.")
 
     db_session.expire_all()
     op = db_session.query(WorkOrderOperation).filter(WorkOrderOperation.id == crew["op"].id).first()
     assert op.status == OperationStatus.COMPLETE
-    assert op.completed_by == charlie.id
+    assert op.completed_by == alice.id
 
     # Every crew entry is closed with a real duration (the durable labor record), and
     # with its OWN count -- the completion credits nothing to anyone.
@@ -277,16 +264,10 @@ def test_second_complete_rejected_409(client: TestClient, db_session: Session, c
     report = client.post(
         f"/api/v1/shop-floor/operations/{crew['op'].id}/production",
         headers=bearer(alice_token),
-        json={"quantity_complete_delta": 10, "source": "kiosk"},
+        json={"request_id": "crew-auto-finish-race", "quantity_complete_delta": 10, "source": "kiosk"},
     )
     assert report.status_code == status.HTTP_200_OK, report.text
-
-    first = client.post(
-        f"/api/v1/shop-floor/operations/{crew['op'].id}/complete",
-        headers=bearer(charlie_token),
-        json={"source": "kiosk"},
-    )
-    assert first.status_code == status.HTTP_200_OK, first.text
+    assert report.json()["operation_completed"] is True
 
     second = client.post(
         f"/api/v1/shop-floor/operations/{crew['op'].id}/complete",
@@ -294,4 +275,3 @@ def test_second_complete_rejected_409(client: TestClient, db_session: Session, c
         json={"source": "kiosk"},
     )
     assert second.status_code == status.HTTP_409_CONFLICT, second.text
-    assert second.json()["detail"] == "cannot complete operation: work order is complete"

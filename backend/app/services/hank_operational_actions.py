@@ -6,6 +6,7 @@ from app.db.locks import acquire_generator_lock
 from app.models.document import Document
 from app.models.inventory import InventoryLocation
 from app.models.part import Part, uom_label
+from app.models.process_sheet import OperationStepRecord, WOOperationStep
 from app.models.purchasing import POStatus, PurchaseOrder, PurchaseOrderLine
 from app.models.scrap_reason import ScrapReasonCode
 from app.models.shipping import Shipment
@@ -19,7 +20,13 @@ from app.services.hank_task_service import PLAN_ROW_LIMIT, _digest, _reference, 
 from app.services.operation_action_gates import API_TOKEN_SCRAP, api_token_declares_scrap
 from app.services.receiving_delivery_service import post_delivery_command
 from app.services.shipment_commands import _allocated_quantity, create_shipment_command
-from app.services.shop_floor_commands import hold_operation_command, report_production_command
+from app.services.shop_floor_commands import (
+    HOLD_REFUSED_WHEN_REPORT_COMPLETES,
+    apply_production_completion_side_effects,
+    hold_operation_command,
+    production_report_completion_plan,
+    report_production_command,
+)
 
 KINDS = {'receive_delivery', 'report_production', 'draft_shipment'}
 
@@ -177,11 +184,21 @@ class HankOperationalActions:
         )
 
     def production_preview(self, payload, locked):
-        operations = self.rows(WorkOrderOperation, WorkOrderOperation.id == payload.operation_id, locked)
-        if not operations:
+        # Discover the job without taking the work-order lock first. Floor
+        # production locks the reported operation, then the work order; routing
+        # changes lock every operation of the job in ascending id, then the work
+        # order. Locking the work order and then the siblings inverts that order
+        # and can deadlock a concurrent sibling report.
+        found = self.rows(WorkOrderOperation, WorkOrderOperation.id == payload.operation_id, False)
+        if not found:
             raise HTTPException(404, 'Operation not found')
-        operation = operations[0]
-        wo = self.tasks._work_order(operation.work_order_id, locked=locked)
+        work_order_id = found[0].work_order_id
+        sibling_operations = self.rows(WorkOrderOperation, WorkOrderOperation.work_order_id == work_order_id, locked)
+        operation = next((row for row in sibling_operations if row.id == payload.operation_id), None)
+        if operation is None:
+            raise HTTPException(404, 'Operation not found')
+        operations = [operation]
+        wo = self.tasks._work_order(work_order_id, locked=locked)
         if operation.status != OperationStatus.IN_PROGRESS:
             raise HTTPException(409, 'Report production only on an operation in progress')
         entries = self.rows(TimeEntry, (TimeEntry.operation_id == operation.id) & TimeEntry.clock_out.is_(None), locked)
@@ -199,6 +216,23 @@ class HankOperationalActions:
         )
         if payload.scrap_reason_code_id and (not reasons or not reasons[0].is_active):
             raise HTTPException(422, 'Choose an active scrap reason in this company')
+        plan = production_report_completion_plan(
+            self.db,
+            self.company_id,
+            wo,
+            operation,
+            payload.quantity_complete_delta,
+            payload.quantity_scrapped_delta,
+        )
+        if payload.hold and plan['will_complete_operation']:
+            raise HTTPException(409, HOLD_REFUSED_WHEN_REPORT_COMPLETES)
+        steps = self.rows(WOOperationStep, WOOperationStep.work_order_operation_id == operation.id, locked)
+        # Auto-finish reads live OperationStepRecord rows, not the snapshot alone.
+        # Include every record, superseded ones too: a correction stamps the old
+        # row and inserts a new one, and either change can flip the completion gate.
+        step_records = self.rows(
+            OperationStepRecord, OperationStepRecord.work_order_operation_id == operation.id, locked
+        )
         changes = [
             f'{wo.work_order_number}, operation {operation.operation_number}: add {payload.quantity_complete_delta:g} good and '
             f'{payload.quantity_scrapped_delta:g} scrap.',
@@ -216,18 +250,33 @@ class HankOperationalActions:
                 )
             ),
         ]
-        warnings = ['Production reporting does not complete the operation or job.']
-        if payload.hold:
-            changes.append(
-                'After recording production, place this operation on hold: '
-                + _fields(payload.hold.model_dump(mode='json'))
-            )
-            warnings.append(
-                f'The hold closes ALL {len(entries)} current time entries on this operation, including other operators. '
-                f'Affected employee IDs: {", ".join(str(row.user_id) for row in entries)}. A blocker records the supplied reason.'
-            )
+        if plan['will_complete_operation']:
+            warnings = [
+                'This good count reaches the required quantity, so executing this report will complete the operation.',
+                (
+                    f'Completing the operation closes ALL {len(entries)} current time entries on this operation, '
+                    f'including other operators. Affected employee IDs: {", ".join(str(row.user_id) for row in entries)}.'
+                ),
+                'Operation completion inventory effects will run.',
+            ]
+            if plan['will_complete_work_order']:
+                warnings.append(
+                    'This completion finishes the work order. Finished-goods inventory, actual cost, '
+                    'and work-center availability will be updated.'
+                )
         else:
-            warnings.append('Your current time entry remains open.')
+            warnings = ['Production reporting does not complete the operation or job.']
+            if payload.hold:
+                changes.append(
+                    'After recording production, place this operation on hold: '
+                    + _fields(payload.hold.model_dump(mode='json'))
+                )
+                warnings.append(
+                    f'The hold closes ALL {len(entries)} current time entries on this operation, including other operators. '
+                    f'Affected employee IDs: {", ".join(str(row.user_id) for row in entries)}. A blocker records the supplied reason.'
+                )
+            else:
+                warnings.append('Your current time entry remains open.')
         return (
             f'Report production for {wo.work_order_number}',
             HankTaskPreview(
@@ -236,7 +285,15 @@ class HankOperationalActions:
                 warnings=warnings,
                 references=[_reference('work_order', wo.id, wo.work_order_number, f'/work-orders/{wo.id}')],
             ),
-            self.fingerprint(work_order=[wo], operation=operations, crew=entries, reasons=reasons),
+            self.fingerprint(
+                work_order=[wo],
+                operation=operations,
+                sibling_operations=sibling_operations,
+                crew=entries,
+                reasons=reasons,
+                steps=steps,
+                step_records=step_records,
+            ),
         )
 
     def shipment_preview(self, payload, locked):
@@ -306,13 +363,38 @@ class HankOperationalActions:
                     'source': TimeEntrySource.DESKTOP,
                 }
             )
+            operation = self.db.get(WorkOrderOperation, parsed.operation_id)
+            if parsed.hold and operation is not None and operation.work_order is not None:
+                plan = production_report_completion_plan(
+                    self.db,
+                    self.company_id,
+                    operation.work_order,
+                    operation,
+                    parsed.quantity_complete_delta,
+                    parsed.quantity_scrapped_delta,
+                )
+                if plan['will_complete_operation']:
+                    raise HTTPException(409, HOLD_REFUSED_WHEN_REPORT_COMPLETES)
             result = report_production_command(self.db, self.user, self.company_id, parsed.operation_id, payload, audit)
             operation = self.db.get(WorkOrderOperation, parsed.operation_id)
-            warnings = ['Operation and work-order completion were not requested.']
+            if result.get('operation_completed'):
+                apply_production_completion_side_effects(
+                    self.db,
+                    operation.work_order,
+                    operation,
+                    user_id=self.user.id,
+                    company_id=self.company_id,
+                    audit=audit,
+                    affected_work_centers=result.get('affected_work_centers') or [],
+                )
+                self.tasks.refresh_work_centers_after_commit = True
+                warnings = ['The recorded good count reached the required quantity, so the operation was completed.']
+            else:
+                warnings = ['Operation and work-order completion were not requested.']
             if parsed.hold:
                 hold_operation_command(self.db, self.user, self.company_id, operation.id, parsed.hold, audit)
                 warnings.append('The operation is on hold; all its previously open time entries were closed.')
-            else:
+            elif not result.get('operation_completed'):
                 warnings.append('Your time entry remains open.')
             references = [
                 _reference(

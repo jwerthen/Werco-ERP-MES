@@ -3,9 +3,10 @@
 The operator kiosk (A0.3) is a touch-first, full-screen station screen for fixed shop-floor
 terminals. It renders outside the normal app `Layout` and handles its own auth: an
 unauthenticated visitor gets the badge-login screen, never a redirect to `/login`. It is
-deliberately minimal — badge in, clock in to a queued job in two taps, report
-production / complete / hold on the active job, and record process-sheet step data (see
-[Process steps](#process-steps-process-sheets-capture)). No supervisor verbs (inspection,
+deliberately minimal — badge in, clock in to a queued job in two taps, record pieces
+(auto-finishing when recorded good reaches the required quantity; Finish job remains on this
+single-operator screen for a short close) / hold on the active job, and record process-sheet
+step data (see [Process steps](#process-steps-process-sheets-capture)). No supervisor verbs (inspection,
 labor approval, resume-from-hold, or any override) exist on this screen.
 
 On `/shop-floor/operations?kiosk=1` (the default operator landing, inside `Layout`), an
@@ -34,7 +35,7 @@ not keep Help open.
 - `?work_center_id=N` — the **single-operator kiosk** documented in the sections below
   (one badge login bound to the terminal, one active job). Unchanged.
 - `?station=<id>` — the **crew station** (multi-operator terminal): a shared-PIN station
-  unlock, a live per-job crew roster, and per-badge JOIN/LEAVE/report/complete/hold/steps. See
+  unlock, a live per-job crew roster, and per-badge JOIN/LEAVE/record pieces/hold/steps. See
   [Crew station mode](#crew-station-mode-kioskkiosk1stationid) at the end of this doc.
 
 **Foundry redesign (2026-07-23).** Both modes render in a kiosk-scoped Foundry
@@ -320,9 +321,11 @@ sheet.
    of the operation's most recent report, from the new `last_report` payload), **AVG PER PC**
    (this session's pieces vs server-corrected elapsed time), **EST OP FINISH** (remaining ×
    average; "—" when unknowable), and **DOWNTIME** (the operation's blocker minutes, from
-   `downtime_minutes`; amber when > 0). Its three verbs:
-   - **REPORT PRODUCTION** — `POST /shop-floor/operations/{id}/production` with good/scrap
-     deltas, entered in a tabbed **GOOD PCS | SCRAP / NCR** overlay. The GOOD tab leads with the
+   `downtime_minutes`; amber when > 0). Its verbs:
+   - **RECORD PIECES** — `POST /shop-floor/operations/{id}/production` with good/scrap
+     deltas, entered in a tabbed **GOOD PCS | SCRAP / NCR** overlay. **Finish job** sits
+     in that same overlay and opens the complete flow, so the running-job panel has one
+     production verb. The GOOD tab leads with the
      [one-tap **+1 PIECE** lane](#one-tap-1-piece) — tap once per finished part and the piece
      records itself — above the numpad, the quick-adds `+5 +25` plus **FULL NEST n** when the
      operation's `component_quantity` is > 1, and a reported-so-far totals bar. `+1` is absent from
@@ -341,7 +344,7 @@ sheet.
      out-of-tolerance quality-hold, which does hold the job) — and the success toast quotes
      the real NCR number from the response. See `docs/API.md` → Shop Floor → "Scrap → NCR on
      the production report".
-   - **COMPLETE** — opens the summary overlay in **finish** mode: GOOD / SCRAP tiles (naming any
+   - **FINISH JOB** — reached from **Finish job** inside Record pieces. Opens the summary overlay in **finish** mode: GOOD / SCRAP tiles (naming any
      NCR filed this session), sheet runs and run time, a steps banner, a **ROUTES TO** row from the
      `next_operation` payload (the next routing step; omitted on the last operation), and — when the
      operation has tied material — the [material deduction notice](#material-deduction-notice).
@@ -455,10 +458,10 @@ sheet.
    header (see [My suggestions](#my-suggestions-unit-change-log-pr-8)). The kiosk still shows no
    change-log thread or comments (`docs/API.md` → Parts → "Notifications, Action Inbox and comments").
 
-   Beside and below the three primary verbs the panel carries two **lower-emphasis** actions —
+   Beside and below the primary verbs the panel carries two **lower-emphasis** actions —
    deliberately styled apart so they can't be tapped by mistake:
    - **CLOCK OUT · KEEP OPEN** (owner ruling 1) — end this session with the pieces finished so far
-     and leave the operation open for the next shift. It opens the same overlay as COMPLETE in
+     and leave the operation open for the next shift. It opens the same overlay as Finish job in
      **leave-open** mode, with GOOD pre-filled at **0** (the operator enters only what they finished
      this session, so walking away can never invent good pieces; switching from finish mode resets
      an untouched prefill with the hint *"Enter the pieces you finished this session"*). Confirm
@@ -675,8 +678,10 @@ a parity test holds it to the Python):
   counts there, so an operator who scrapped two and is re-running replacements is never closed out
   from under them, and the desktop / phone cards keep **+1** until the good ceiling even after scrap
   has accounted for every piece. Every short close is an explicit
-  COMPLETE by a named person — the single-operator kiosk, the crew station's badge-signed COMPLETE,
-  the desktop page's **Complete Op N after checking out**, or the office.
+  COMPLETE by a named person — the single-operator kiosk, the desktop page's
+  **Complete Op N after checking out**, or the office. The crew station has no Finish job or
+  Complete verb: a short count stays open until recorded good reaches the required quantity
+  or a supervisor closes it from the office.
 - **Units never started are not scrap** (scrap consumes material). Leave the operation open and ask
   a supervisor to lower the work order's quantity (refused below what any stage already accounted
   for) or a nest's planned runs.
@@ -694,8 +699,8 @@ a parity test holds it to the Python):
   the pieces or a supervisor re-plans the quantity.
 - **A crewmate still clocked in.** A short close clocks everyone still clocked in out without
   counting pieces they have not reported, so the single-operator overlay refuses it while the roster
-  shows anyone else (they clock out with their count first), and the crew station's confirm modal
-  lists them — that list is the acknowledgement it sends.
+  shows anyone else (they clock out with their count first). The crew station has no short-close
+  confirm: signing out leaves remaining quantity on the job.
 - **Serialized work orders** with required per-serial step records cannot close short yet (a
   scrapped serial has no step record and must never be given one): the close is refused 409 and a
   supervisor decides. Never record steps for a part that was scrapped.
@@ -759,15 +764,15 @@ cannot drift into showing different subsets:
   one- or two-line strip. **More** appears only when that field's text overflows, and expands just
   that field. The station bar compacts while a job is open, and the CNC number is one strip (number,
   nest, material, thickness, sheet, a replaced nest's revision, and **View nest**) rather than a
-  second card, so Join / Leave, Report production, Complete, Hold, Suggest, and Back to jobs
+  second card, so Join / Leave, Record pieces, Hold, Suggest, and Back to jobs
   stay on a portrait tablet (800×1280 and 768×1024) without scrolling the page. A long CNC
   number or nest name truncates first, so an ordinary sheet size stays fully visible. A sheet
   size wider than about 40% of the row ellipsizes rather than pushing **View nest** off the row.
-  Offline, dispatch, unsaved-piece, and
-  production-recovery notices scroll with the job card, so a banner or the recovery keypad
+  Offline, dispatch, and unsaved-piece notices scroll with the job card, so a banner
   cannot push Hold, Back to jobs, or that keypad off the locked screen. The action grid stays
-  put. Join / Leave, Report production, Complete, Hold, Suggest, Back to jobs, View nest,
-  Lock station, and a note's More control stay at least 48px.
+  put. Join / Leave, Record pieces, Hold, Suggest, Back to jobs, View nest,
+  Lock station, and a note's More control stay at least 48px. Record pieces auto-finishes
+  the step when recorded good reaches the required quantity.
 - **Single-operator kiosk → the CLOCK IN? confirm card.** Under the quantity line, above the
   laser-nest panel, so the guidance is readable *before* work starts. Same one- or two-line strips.
 - **Single-operator kiosk → the running-job hero** (still clocked in). Compact size, above the
@@ -1272,7 +1277,7 @@ held card grows another line, re-measure before shipping it.
 
 ## One-tap `+1 PIECE`
 
-REPORT PRODUCTION surfaces — the single-operator kiosk's overlay, the crew station's
+RECORD PIECES surfaces — the single-operator kiosk's overlay, the crew station's
 quantity screen, and `/shop-floor/operations` (`ShopFloorSimple`) — lead with a **one-tap lane**: a `+1 PIECE` button tapped once per finished part,
 which records itself. On `ShopFloorSimple` the binding carries the operator/operation identity, **Check original pieces** stays available after the job leaves My work, and **Check Out** / **Hold** wait until a pending or uncertain batch has settled. One implementation serves all three
 (`components/kiosk/useOneTapPieces.ts` + `components/kiosk/KioskOneTapLane.tsx`), and the state
@@ -1356,8 +1361,8 @@ meanings is exactly how an operator stops knowing whether their part was counted
 `components/kiosk/quantityQuickAdds.ts` takes an `omitSingle` option and the row drops its `+1`
 there. The rule the module protects is **same appearance ⇒ same behaviour**: a screen may move a tap
 to a different-looking control with different semantics; it may never keep the old chrome over new
-semantics. Screens with no lane (the COMPLETE modals, the crew station's LEAVE and COMPLETE
-quantity screens) keep the row exactly as documented under
+semantics. Screens with no lane (the COMPLETE modals, the crew station's LEAVE
+quantity screen) keep the row exactly as documented under
 [Quantity entry on the crew station](#crew-station-mode-kioskkiosk1stationid).
 
 **The lane is opt-in per screen, and the opt-in is the ceiling** — the same convention as the
@@ -1666,8 +1671,8 @@ stays on file marked superseded — append-only evidence, per the AS9100D postur
 - **COMPLETE refused.** The complete endpoint 409s with `STEPS_INCOMPLETE` when required
   steps lack conforming records; the kiosk opens the steps view with a "Cannot complete"
   strip listing each missing step (and its outstanding serials) with a jump-to-step button.
-  On the crew station, if final production was posted before the refused complete, the
-  toast says "Saved production, but completing failed: …" — the production landed.
+  On the crew station, a full good count whose required process-sheet steps are still
+  missing withholds the COMPLETE flip; the production is saved and the steps view opens.
 - **A short close on a serialized work order** (good + scrap cover the units, good does not)
   whose per-serial step records are missing is refused **409** with its own text instead of
   `STEPS_INCOMPLETE`: a scrapped serial can never satisfy the per-serial gate, and step records
@@ -1912,7 +1917,7 @@ every successful action. Tapping a card opens the **job screen**, which renders 
 guidance above the roster — see [Job instructions on screen](#job-instructions-on-screen), including
 the disclosure decision that lets that text reach a shared station.
 
-Scrap entry on every crew flow (LEAVE clock-out, REPORT PRODUCTION, COMPLETE) uses the same
+Scrap entry on every crew flow (LEAVE clock-out, RECORD PIECES) uses the same
 codes-or-legacy picker as the single-operator mode (see "Scrap reason picker" under
 [What operators can do](#what-operators-can-do)) — but the station gets the company's active
 codes off the **queue payload itself** (the top-level `scrap_reason_codes` array on
@@ -1924,7 +1929,7 @@ kiosk tokens are path-fenced to `/shop-floor` and cannot call
 empty array means no active codes → the legacy grid.
 
 **Quantity entry on the crew station** is one shared screen (`components/kiosk/KioskQuantityScreen.tsx`)
-with a GOOD field, a SCRAP field and one big keypad between them, used by all three quantity flows
+with a GOOD field, a SCRAP field and one big keypad between them, used by both quantity flows
 below. Alongside the keypad it carries the same **`+1 +5 +25`** (plus **FULL NEST n**) quick-add row
 as the single-operator overlays — `components/kiosk/quantityQuickAdds.ts` is the single definition
 behind every copy, so the amounts, order, labels and clamp cannot drift between the two terminals.
@@ -1949,26 +1954,23 @@ Five things about it are load-bearing rather than cosmetic:
 - It is **opt-in per screen, and the opt-in is the ceiling itself**. LEAVE reached from the
   operator sheet for a job **outside this station's queue** has no queue row, so no ceiling, so
   **no row** (the crew tally banner is absent there for the same reason) — never an unbounded one.
-  On COMPLETE the good field pre-fills at what is still **unaccounted for** (received − good −
-  scrap), and the screen goes **SHORT** — Continue disabled with *"n short — report as scrap, or
-  Cancel and have each operator LEAVE with their count"*, plus a **Report n as scrap** button and
-  *"Pieces never started? They are not scrap — Cancel, leave the job open, and ask a supervisor to
-  lower the quantity."* — whenever the entry leaves any of it unaccounted (owner ruling 1); the production-report screen
-  carries no such readout. As on the single-operator kiosk, the one-tap **Report n as scrap** fill
-  is **withheld** on a **pooled** job whose earlier operation already declared the loss
-  (`upstream_short_uncredited` on the queue row), and the screen shows the same *"n were already
-  closed short at an earlier operation … ask a supervisor to turn on Sequential operations."*
-  warning instead — scrap the crew really made can still be keyed, with its reason. Recording more than the good ceiling is an office over-count, not a tap
-  here. The over-count **CORRECTION** screen has no quick adds at all — it
-  removes pieces.
+  RECORD PIECES records only the pieces this operator finished. A short count stays open: the
+  operator records remaining good later, reports lost pieces as scrap with a reason, or signs
+  out and leaves the remaining quantity for the next operator. There is no Finish job screen
+  and no short-close prefill. As on the single-operator kiosk, a pooled job whose earlier
+  operation already declared the loss (`upstream_short_uncredited` on the queue row) shows
+  *"n were already closed short at an earlier operation … ask a supervisor to turn on Sequential
+  operations."* — scrap the crew really made can still be keyed, with its reason. Recording more
+  than the good ceiling is an office over-count, not a tap here. The over-count **CORRECTION**
+  screen has no quick adds at all — it removes pieces.
 - It sits **below the keypad** here, where the narrow single-operator overlays stack it above
   theirs. Measured, not styled: this screen's stack is taller, and at **1024x768** (landscape iPad)
   a row above the keypad pushed the keypad's CLEAR / 0 / backspace row 49px under the fold. Below
   it, the keypad stays whole at both tablet orientations. Anything added above the keypad on this
   screen owes the same measurement.
-- On **REPORT PRODUCTION** the row is `+5 +25` (plus **FULL NEST n**): `+1` moves to the
+- On **RECORD PIECES** the row is `+5 +25` (plus **FULL NEST n**): `+1` moves to the
   [one-tap **+1 PIECE** lane](#one-tap-1-piece) that renders beside the fields on that flow, so `+1`
-  on a screen means exactly one thing. LEAVE and COMPLETE carry no lane and keep the full
+  on a screen means exactly one thing. LEAVE carries no lane and keeps the full
   `+1 +5 +25` row. The lane's tapped-but-unbanked count also comes **out of** this row's ceiling, so
   a pending delta plus a keyed entry can't together key a refusal.
 
@@ -1978,17 +1980,15 @@ The lane is the control an operator taps once per finished part, so it has to be
 a scroll — but stacked above the fields and the pad it pushed the keypad's CLEAR / 0 / backspace
 row to **y=941 on a 768px-tall viewport, 173px under the fold**, against the 49px that got the
 quick-add row moved below the pad in the first place. Margins cannot recover a ~190px block, so the
-lane **moves sideways rather than shrinking**: on REPORT PRODUCTION the screen widens to `max-w-4xl`
-and splits into two columns at the `lg` breakpoint — lane + fields on the left, keypad + quick adds
-on the right — spending the ~350px of horizontal room a 1024px-wide landscape iPad was leaving
-unused at `max-w-2xl`.
-
-Measured after the change, keypad bottom row:
-
-| Orientation | Layout | Keypad bottom row | Clearance | Page |
-| --- | --- | --- | --- | --- |
-| 1024x768 landscape | two-column | y=519 | **249px** | fits entirely, `scrollHeight` 768, **no scroll**; CONFIRM ends at y=699, above the fold — which it never was before |
-| 768x1024 portrait | single column (below `lg`) | y=875 | **149px** | CONFIRM ends at y=1055, the same ~30px under the fold portrait has always had |
+lane **moves sideways rather than shrinking**: on RECORD PIECES the screen widens to `max-w-4xl`
+and splits into two columns from the `md` breakpoint — lane + fields on the left, keypad + quick adds
+on the right — spending the horizontal room a tablet was leaving unused at `max-w-2xl`. The crew
+station locks this screen to the viewport (`h-dvh`, no page scroll) and keeps **+1 PIECE**,
+**UNDO**, **SCRAP**, and **RECORD** on screen at 1024×768, 1280×800, and
+portrait tablet sizes. Entering scrap, or a short-count warning, can grow the form
+past that height; the form region then scrolls while the Cancel / Record band stays
+visible, so every scrap reason remains reachable. The default recording view still fits without
+scrolling.
 
 No horizontal overflow at either size. Anything added to **either column** owes the same
 measurement.
@@ -1996,9 +1996,9 @@ measurement.
 - **JOIN / LEAVE (badge decides).** Tap a job → "enter Employee ID to join or leave". If the badge's
   user is already on the roster, it's a **LEAVE**: the quantity screen closes their own entry
   (`POST /shop-floor/clock-out/{their time_entry_id}`; 0/0 allowed, scrap requires a structured
-  reason). When that clock-out is a full good count it completes the operation (and deducts its
-  tied material); the toast then says *"{name} clocked out — Op N completed"* instead of a bare
-  "clocked out". Otherwise it's a **JOIN** (`POST /shop-floor/clock-in`, entry type **Run** by default
+  reason). Clock-out from the crew station never completes the operation, even on a full good
+  count; remaining quantity stays on the job so another operator can check in. The toast is
+  *"{name} clocked out"*. Otherwise it's a **JOIN** (`POST /shop-floor/clock-in`, entry type **Run** by default
   with a **Setup** toggle). Joining while clocked in elsewhere is allowed — the kiosk shows an
   informational "also clocked in at …" toast, never a block. A stale-roster double join gets the
   server's 400 ("already clocked in") as an info toast plus a refresh. A job whose work order is a
@@ -2008,9 +2008,13 @@ measurement.
   clocked in" 400 branch). **Badge-first** also works: scanning a badge at the board opens that
   operator's sheet — their open entries (tap to clock out) and the joinable jobs at this station;
   a job carrying a start-blocked reason is listed disabled with the reason as secondary text.
-- **REPORT PRODUCTION (badge-first).** The verb opens a **badge scan**, and the scan opens a
+- **RECORD PIECES (badge-first).** The verb opens an **Employee ID** scan, and the scan opens a
   quantity screen bound to that operator; everything recorded there posts under that badge's token
-  (`POST /shop-floor/operations/{id}/production`) with no second signature screen. This is the shape
+  (`POST /shop-floor/operations/{id}/production`) with no second signature screen. When recorded
+  good reaches the required quantity, `/production` auto-finishes the step. Sign-out clocks that
+  operator out and leaves remaining quantity on the job for someone else to check in. Short-count
+  rules, scrap reasons, labor evidence, and draft/on-hold start gates are unchanged. The job
+  detail no longer offers a separate Complete or Finish job verb. This is the shape
   **STEPS** and **DOCS** already had on this station — badge-gate *entry*, then write N records under
   the token — and process-step records are quality records, so the precedent is not a lesser one.
   **Attribution is unchanged**: nothing is written without a badge-minted operator token, and the
@@ -2038,19 +2042,16 @@ measurement.
     another work order's part and lot (invariant 6), permanently and indistinguishably from a real
     report.
   - **Unconfirmed reports and pieces.** A keyed report or a one-tap batch whose answer never
-    arrived stays on the board as **Check original report** / **Check original pieces**. Each
-    button opens its own badge scan, names the exact report or piece count and operation, and
-    posts only that banner's original `request_id`. While one scan is open the other check
-    button stays disabled, so two pending confirmations cannot share a modal target. The
-    server looks up that request id first: if the original report already committed, the
-    check returns the saved receipt (`replayed`) even after the operation has left
-    `IN_PROGRESS`, and the banner clears. If the check is refused with
-    `Operation must be in progress to add completed quantity`, the receipt lookup already
-    ran and the request id never committed, so the station shows the operation's current
-    status and a **Clear** action. A 404, a lost response, or any other inconclusive check
-    does not offer Clear. A later check hides Clear until that check itself is refused the
-    same way. Clear drops only the locked unconfirmed request. Later unsent piece taps stay.
-    It does not post, and it does not add quantities.
+    arrived stays in this browser tab. The board does **not** show a confirmation banner or
+    trap the operator. The next Employee ID scan by the original operator — at the board, or
+    when they open Record pieces on that job — replays the original `request_id`. The server
+    looks up that request id first: if the original report already committed, the check
+    returns the saved receipt (`replayed`) even after the operation has left `IN_PROGRESS`.
+    A later deliberate report then posts under a new request id. Another operator can still
+    record; the original request stays pending for its own operator. A 404 or a lost response
+    keeps the pending request. A terminal `Operation must be in progress to add completed
+    quantity` after the receipt lookup proves that request id never committed, so the pending
+    record is dropped. Retries never add quantities twice.
 - **CORRECT OVER-COUNT.** The same `KioskCorrectionScreen` as the single-operator mode (quantity to
   remove + a **required** correction-reason tile, distinct from the scrap grid), then a
   **badge-signature scan** saves the walk-back as that operator
@@ -2063,39 +2064,13 @@ measurement.
   supervisor"). The success toast quotes the corrected crew total; a verbatim refusal (e.g. "you can
   only remove up to the N piece(s) you recorded on this operation") renders **inline on the
   correction screen** and keeps the quantity + reason so the **right** badge can re-scan.
-- **COMPLETE (crew-wide, confirmed).** Completion auto-closes **every** operator's open entry on
-  the operation, so the confirm dialog names who else gets clocked out, with their running
-  durations, re-derived live from queue state, captioned *"…will be clocked out — pieces they have
-  not reported are not counted"*. That list on screen **is** the acknowledgement: the close is sent
-  with `acknowledge_open_entries: true`, because a short close would otherwise be refused 409
-  naming them (owner ruling 1). A badge scan inside the dialog signs it, and **where the final
-  pieces ride depends on the signer**:
-  - **The signer is on the roster** (holds an entry on this operation) → the good posts through the
-    idempotent, request-id'd `production` report as that operator, then `complete` closes with the
-    acknowledgement — and with any scrap that **covers a short** (and its reason), because the close
-    bounds it by what is still unaccounted under the row lock (a stale board cannot over-state it)
-    and attributes it to the signer's own entry. Replacement scrap on a full good count rides the
-    `production` report with the pieces. If the production lands but the close is refused, it says
-    so (*"Saved production, but completing failed: …"*, adding *"(the n scrap was not saved)"* when
-    the scrap rode the refused close).
-  - **The signer holds no entry** (a lead closing out a crew's job) → `production` would refuse
-    them, so good cannot be recorded under that badge at all: with good > 0 **nothing is sent** and
-    the screen says *"This badge is not clocked in to this job — scan a badge that is, or JOIN
-    first, to record the n good."* — and on a job carrying a `start_blocked_reason` (draft or held
-    work order, where JOIN is refused) only *"…scan a badge that is clocked in to this job…"*, or,
-    when nobody is clocked in at all, the office way out that exists. **Held:** *"No one is clocked
-    in to this job, and it can't be joined while it is on hold. Ask a supervisor to record the n good
-    from the work order page."* — never "once a supervisor resumes it": the office books the pieces
-    on the held job as it stands. **Draft:** *"…while it is in draft. Ask a supervisor to release the
-    work order first — then the n good can be recorded here or from the work order page."* (the
-    office offers no Complete on a draft). Any other refusal: *"…can't be joined right now. Ask a
-    supervisor how to record the n good."* A READY job on such a work order shows COMPLETE disabled
-    with the reason (completing it would start it). With only scrap entered, the scrap and its
-    reason ride `complete` itself (declared at the close); a refusal then reads *"Nothing was saved
-    — …"*, because a refused close writes nothing.
-
-  A concurrent 409 is surfaced verbatim and the board refreshes. The success toast names everyone
-  auto-clocked-out (the complete response's `closed_time_entries`).
+- **AUTO-FINISH.** When recorded **good** pieces reach the quantity the operation needs, `POST
+  /shop-floor/operations/{id}/production` completes the step in the same transaction, closes every
+  open time entry on it, and the crew board drops the job. Scrap never auto-finishes. A short count
+  stays open. Required process-sheet steps withhold the COMPLETE flip. Replay of the original
+  `request_id` returns the saved receipt and does not complete or add quantities twice.
+- **LEAVE / SIGN OUT.** Clock-out from the crew station never completes the operation. Remaining
+  quantity stays on the job so another operator can check in.
 - **HOLD.** The same required blocker-category grid as the single-operator kiosk, then a
   badge-signature scan (`PUT /shop-floor/operations/{id}/hold`).
 - **SUGGEST** (Unit Change Log PR 5a). Beside HOLD on the job screen, and **not** a hold: nothing

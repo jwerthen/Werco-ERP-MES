@@ -87,10 +87,8 @@ import {
 } from '../utils/processSheetErrors';
 import type { MissingStepInfo, QualityHoldResult } from '../types/processSheet';
 import type { FloorSuggestionPayload } from '../types/partChange';
-import ProductionRecoveryNotice from '../components/kiosk/ProductionRecoveryNotice';
 import NestRevisionChip from '../components/laser/NestRevisionChip';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
-import { isTerminalProductionRefusal, operationStatusLabel } from '../components/kiosk/productionRecovery';
 import { useScrapReasonCodes } from '../hooks/useScrapReasonCodes';
 import {
   clockOutOperationStatus,
@@ -337,7 +335,7 @@ export default function OperatorKiosk() {
   const [responseStripDismissedFor, setResponseStripDismissedFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_operator');
-  const [terminalClear, setTerminalClear] = useState<{ kind: 'keyed' | 'one-tap'; status: string } | null>(null);
+  const replayedPendingRef = useRef<string | null>(null);
   // Server refusal for the over-count correction, rendered INLINE on the
   // correction screen (verbatim, next to the confirm button) — mirrors the crew
   // station's badgeError pattern. A toast alone proved unreadable on the floor.
@@ -488,6 +486,25 @@ export default function OperatorKiosk() {
     const interval = window.setInterval(() => void refresh(), POLL_INTERVAL_MS);
     return () => window.clearInterval(interval);
   }, [isAuthenticated, companyReady, workCenterId, refresh]);
+
+  // Silent replay of a lost production report. No confirmation banner: the
+  // original request id is retried as soon as this operator is signed in, even
+  // after the job has left the queue. A later deliberate report with the same
+  // count then posts under a new request id.
+  useEffect(() => {
+    if (!isAuthenticated || !user) return;
+    const pending = reportRequest.pendingForOperator(user.id);
+    if (!pending) return;
+    const key = pending.body.request_id ?? '';
+    if (replayedPendingRef.current === key) return;
+    replayedPendingRef.current = key;
+    void reportRequest
+      .retry(user.id, (operationId, body) => api.reportOperationProduction(operationId, body))
+      .then(() => refresh())
+      .catch(() => {
+        replayedPendingRef.current = null;
+      });
+  }, [isAuthenticated, user, reportRequest, refresh]);
 
   // 1s ticker — drives the top-bar clock and the cycle timer.
   useEffect(() => {
@@ -956,39 +973,6 @@ export default function OperatorKiosk() {
     [refresh, showToast, user, reportRequest]
   );
 
-  const readOperationStatus = async (operationId: number) => {
-    try {
-      const details = await api.getOperationDetails(operationId);
-      return operationStatusLabel(details?.operation?.status ?? details?.status);
-    } catch {
-      return 'no longer in progress';
-    }
-  };
-  const retryProductionReport = async () => {
-    if (!user || mutationsBlocked) return;
-    setBusy(true);
-    setTerminalClear(null);
-    try {
-      await reportRequest.retry(user.id, (operationId, body) => api.reportOperationProduction(operationId, body));
-      setTerminalClear(null);
-      showToast('success', 'Original production report confirmed. Counts refreshed.');
-      setView({ name: 'queue' });
-      await refresh();
-    } catch (error) {
-      showToast('error', kioskErrorMessage(error, 'Could not confirm the original report. Retry when connected.'));
-      if (isTerminalProductionRefusal(error) && reportRequest.unconfirmed) {
-        setTerminalClear({ kind: 'keyed', status: await readOperationStatus(reportRequest.unconfirmed.operationId) });
-      }
-    } finally { setBusy(false); }
-  };
-  const clearTerminalConfirmation = () => {
-    if (!terminalClear || busy) return;
-    if (terminalClear.kind === 'keyed') reportRequest.clear();
-    else oneTap.dropUnconfirmed?.();
-    setTerminalClear(null);
-    showToast('success', 'Unconfirmed production cleared. No quantities were added.');
-  };
-
   const handleCorrectProduction = useCallback(
     async (job: ActiveJob, quantity: number, reason: string) => {
       if (!job.operation_id) return;
@@ -1375,7 +1359,7 @@ export default function OperatorKiosk() {
     .toUpperCase();
 
   const canChangeWorkstation = view.name === 'queue' && !busy && initialLoadDone &&
-    oneTap.unbanked === 0 && !reportRequest.unconfirmed && !writeOff && !dismissing;
+    oneTap.unbanked === 0 && !writeOff && !dismissing;
 
   const selectWorkstation = (id: number) => {
     if (workCenterId != null && !canChangeWorkstation) return;
@@ -2104,36 +2088,9 @@ export default function OperatorKiosk() {
                           className="flex h-[60px] items-center justify-center gap-2.5 rounded-[4px] bg-fd-blue font-mono text-[15px] font-bold uppercase tracking-[0.1em] text-[#04101f] shadow-[0_0_24px_rgba(47,129,247,0.25)] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-[68px] min-[1100px]:text-[17px]"
                         >
                           <PlusIcon className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
-                          Report production
+                          Record pieces
                         </button>
-                        {activeQueueItem && floorCompleteRefusal(activeQueueItem) && (
-                          <div id="kiosk-complete-blocked">
-                            <FloorRefusalReason
-                              copy={floorCompleteRefusal(activeQueueItem)}
-                              tone="kiosk"
-                              testId="kiosk-complete-reason"
-                            />
-                          </div>
-                        )}
                         <div className="flex gap-2.5">
-                          <button
-                            type="button"
-                            disabled={mutationsBlocked || Boolean(activeQueueItem && floorCompleteRefusal(activeQueueItem))}
-                            aria-describedby={
-                              !online
-                                ? OFFLINE_HINT_ID
-                                : activeQueueItem && floorCompleteRefusal(activeQueueItem)
-                                  ? 'kiosk-complete-blocked'
-                                  : undefined
-                            }
-                            onClick={() => {
-                              setCompleteError(null);
-                              setView({ name: 'complete', job: activeJob, mode: 'finish' });
-                            }}
-                            className="h-[50px] flex-1 rounded-[4px] border border-fd-green/45 bg-fd-green/10 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-green transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
-                          >
-                            Complete op
-                          </button>
                           <button
                             type="button"
                             disabled={mutationsBlocked}
@@ -2469,16 +2426,6 @@ export default function OperatorKiosk() {
         </main>
       )}
 
-      {oneTap.recovery && (oneTap.uncertain || oneTap.phase === 'orphaned') && <div role="alert" className="rounded border border-fd-amber p-4"><p>{oneTap.pendingLabel} · {oneTap.recovery.pieces} pieces need confirmation.</p>{terminalClear?.kind === 'one-tap' && <p className="mt-2 text-sm">Operation {oneTap.recovery.operationId} is {terminalClear.status}. These pieces were not saved. Clearing them does not add quantities.</p>}<div className="mt-2 flex flex-wrap gap-2"><button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={async () => {
-        if (!user || busy) return;
-        setBusy(true);
-        setTerminalClear(null);
-        try { await oneTap.recover?.(user.id, (operationId, pieces, requestId) => api.reportOperationProduction(operationId, { request_id: requestId, quantity_complete_delta: pieces, quantity_scrapped_delta: 0, source: KIOSK_SOURCE })); showToast('success', 'Original pieces confirmed. Refreshing counts.'); await refresh(); }
-        catch (err) { showToast('error', kioskErrorMessage(err, 'Could not confirm the original pieces. Try again.')); if (isTerminalProductionRefusal(err) && oneTap.recovery) setTerminalClear({ kind: 'one-tap', status: await readOperationStatus(oneTap.recovery.operationId) }); }
-        finally { setBusy(false); }
-      }}>Check original pieces</button>{terminalClear?.kind === 'one-tap' && <button type="button" className="btn-secondary" disabled={mutationsBlocked} onClick={clearTerminalConfirmation}>Clear unconfirmed pieces</button>}</div></div>}
-      {view.name !== 'production' && <ProductionRecoveryNotice report={reportRequest.unconfirmed} busy={mutationsBlocked} terminalStatus={terminalClear?.kind === 'keyed' ? terminalClear.status : null} onClear={clearTerminalConfirmation} onRetry={() => void retryProductionReport()} />}
-
       {/* Overlays (1c/1d, 1f, 1g) — the state machine still owns which is open */}
       {view.name === 'production' && (
         <KioskReportModal
@@ -2504,13 +2451,25 @@ export default function OperatorKiosk() {
           busy={mutationsBlocked}
           online={online}
           offlineHintId={OFFLINE_HINT_ID}
-          recoveryNotice={<ProductionRecoveryNotice report={reportRequest.unconfirmed} busy={mutationsBlocked} terminalStatus={terminalClear?.kind === 'keyed' ? terminalClear.status : null} onClear={clearTerminalConfirmation} onRetry={() => void retryProductionReport()} />}
           initialTab={view.tab}
           onCancel={() => setView({ name: 'queue' })}
           onConfirmGood={(good) => void handleReportGood(view.job, good)}
           onConfirmScrap={(scrap, reason, codeId, openNcr, ncrDescription) =>
             void handleReportScrap(view.job, scrap, reason, codeId, openNcr, ncrDescription)
           }
+          finishAction={(() => {
+            const queueItem = queue.find((item) => item.operation_id === view.job.operation_id) ?? activeQueueItem;
+            const completeCopy = queueItem ? floorCompleteRefusal(queueItem) : null;
+            return {
+              label: 'Finish job',
+              disabled: Boolean(completeCopy) || oneTap.unbanked > 0 || oneTap.phase === 'pending' || oneTap.phase === 'saving',
+              reason: completeCopy?.reason ?? null,
+              onFinish: () => {
+                setCompleteError(null);
+                setView({ name: 'complete', job: view.job, mode: 'finish' });
+              },
+            };
+          })()}
         />
       )}
 

@@ -5,7 +5,8 @@
  * tolerance + checkbox) → release it → attach it to a routing operation →
  * create a serialized work order (2 serials, snapshot at creation) → kiosk
  * capture per serial including one out-of-tolerance refusal and its
- * correction → complete the operation through the steps gate.
+ * correction → record the required good count so the operation auto-finishes
+ * through the steps gate.
  *
  * Requires a live seeded backend (scripts/seed_data.py) reachable at
  * E2E_API_URL (default http://localhost:8000/api/v1) with the standard
@@ -226,17 +227,27 @@ test.describe('Process sheets — author → release → attach → serialized W
     await recordButton.click();
     await expect(page.getByText(/Recorded — Deburred all edges/).first()).toBeVisible({ timeout: 10_000 });
 
-    // ---- 5. Complete the operation — the steps gate is satisfied -----------
-    // Owner ruling 1: GOOD pre-fills at what is still unaccounted for, so the
-    // prefilled full count is the honest finish. The clock-out completes the
-    // operation on its own (its response says operation_status "complete"), and
-    // the kiosk sends no follow-up /complete — the old "clear GOOD" workaround
-    // existed only because that follow-up call used to be refused.
+    // ---- 5. Record the required good count — auto-finish, steps gate satisfied
+    // Recording good that reaches the required quantity completes the operation
+    // on /production. There is no Complete op control, and this full-count path
+    // does not use Finish job.
     await page.getByRole('button', { name: /back/i }).first().click();
-    await page.getByRole('button', { name: /^complete op$/i }).click();
-    await expect(page.getByTestId('kiosk-complete-short')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^complete op$/i })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^finish job$/i })).toHaveCount(0);
+    await page.getByRole('button', { name: /record pieces/i }).click();
+    await page.getByTestId('kiosk-key-2').click();
     await page.getByTestId('kiosk-qty-confirm').click();
-    await expect(page.getByText(new RegExp(`Completed ${woNumber}`)).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Saved 2 good/).first()).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('kiosk-steps-missing')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: new RegExp(woNumber) })).toHaveCount(0, { timeout: 15_000 });
+
+    const woRes = await request.get(`${API_URL}/work-orders/${woId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(woRes.ok()).toBeTruthy();
+    const woBody = await woRes.json();
+    const operations = Array.isArray(woBody.operations) ? woBody.operations : [];
+    expect(operations.length).toBeGreaterThan(0);
+    expect(operations.every((op: { status?: string }) => String(op.status).toLowerCase() === 'complete')).toBeTruthy();
   });
 });

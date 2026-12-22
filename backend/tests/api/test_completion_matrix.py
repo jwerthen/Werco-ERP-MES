@@ -405,7 +405,7 @@ def test_clock_out_completion_stamps_actual_start(client: TestClient, db_session
 
 def test_production_is_additive_and_floored_at_evidence(client: TestClient, db_session: Session):
     """report_operation_production adds the delta (additive verb), floored at
-    durable evidence and capped at target, WITHOUT completing the operation."""
+    durable evidence and capped at target. A short good count stays IN_PROGRESS."""
     operator = make_user(db_session, role=UserRole.OPERATOR)
     wo, _ = make_wo(db_session, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=10)
     wc = make_work_center(db_session)
@@ -427,7 +427,7 @@ def test_production_is_additive_and_floored_at_evidence(client: TestClient, db_s
     refreshed = _reload(db_session, WorkOrderOperation, op.id)
     assert refreshed.quantity_complete == 5, "/production is additive (2 + 3)"
     assert refreshed.quantity_scrapped == 1
-    # /production never auto-completes even at/over target; it stays IN_PROGRESS.
+    # 2 + 3 good is short of 10, so /production leaves the operation IN_PROGRESS.
     assert refreshed.status == OperationStatus.IN_PROGRESS
 
 
@@ -458,6 +458,8 @@ def test_production_additive_capped_at_target_via_evidence(client: TestClient, d
     assert ok.status_code == status.HTTP_200_OK, ok.text
     refreshed = _reload(db_session, WorkOrderOperation, op.id)
     assert refreshed.quantity_complete == 10, "additive verb caps at target"
+    assert refreshed.status == OperationStatus.COMPLETE, "full good auto-finishes /production"
+    assert ok.json()["operation_completed"] is True
 
 
 # ===========================================================================

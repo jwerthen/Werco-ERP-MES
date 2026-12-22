@@ -130,7 +130,7 @@ function renderKiosk() {
 
 /** Open the REPORT PRODUCTION overlay on the clocked-in job. */
 async function openReportModal() {
-  fireEvent.click(await screen.findByRole('button', { name: /report production/i }));
+  fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
   await screen.findByTestId('kiosk-onetap');
 }
 
@@ -140,7 +140,7 @@ async function clockInTo(workOrderNumber: string, nextJob: typeof ACTIVE_JOB) {
   await screen.findByRole('region', { name: /confirm clock in/i });
   mockedApi.getMyActiveJob.mockResolvedValue({ active_jobs: [nextJob], active_job: nextJob });
   fireEvent.click(screen.getByRole('button', { name: /^clock in$/i }));
-  await screen.findByRole('button', { name: /report production/i });
+  await screen.findByRole('button', { name: /record pieces/i });
 }
 
 const lane = () => screen.getByTestId('kiosk-onetap');

@@ -152,7 +152,7 @@ describe('OperatorKiosk unit number', () => {
 
     // Wait for the running panel to render (so the absence is a decision, not a
     // not-yet-loaded screen), then assert nothing was drawn.
-    expect(await screen.findByRole('button', { name: /report production/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /record pieces/i })).toBeInTheDocument();
     expect(screen.queryByTestId('unit-badge')).not.toBeInTheDocument();
   });
 });

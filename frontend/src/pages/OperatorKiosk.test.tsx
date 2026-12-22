@@ -126,7 +126,7 @@ describe('OperatorKiosk', () => {
     renderKiosk();
 
     // REPORT PRODUCTION opens the tabbed overlay on the GOOD tab.
-    fireEvent.click(await screen.findByRole('button', { name: /report production/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
     fireEvent.click(screen.getByTestId('kiosk-key-3'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
@@ -215,7 +215,8 @@ describe('OperatorKiosk', () => {
     mockedApi.clockOut.mockResolvedValue({ operation_status: 'complete' });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     // GOOD prefills with what is still unaccounted for (50 - 5 = 45); confirm as-is.
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
@@ -237,7 +238,8 @@ describe('OperatorKiosk', () => {
     mockedApi.completeOperation.mockResolvedValue({});
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     // 43 good + 2 scrap covers the 45 still unaccounted for.
     fireEvent.click(screen.getByTestId('kiosk-qty-good'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
@@ -365,7 +367,8 @@ describe('OperatorKiosk', () => {
     });
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^complete op$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
+    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
     expect(
@@ -432,17 +435,17 @@ describe('OperatorKiosk', () => {
       renderKiosk();
 
       // Online first: the active-job actions are enabled.
-      const report = await screen.findByRole('button', { name: /report production/i });
+      const report = await screen.findByRole('button', { name: /record pieces/i });
       expect(report).toBeEnabled();
-      expect(screen.getByRole('button', { name: /^complete op$/i })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: /^complete op$/i })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: /^hold$/i })).toBeEnabled();
 
       await goOffline();
 
       // The OFFLINE banner appears and the mutation actions are hard-disabled.
       expect(await screen.findByText(/actions are disabled until the connection is restored/i)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /report production/i })).toBeDisabled();
-      expect(screen.getByRole('button', { name: /^complete op$/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /record pieces/i })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: /^complete op$/i })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: /^hold$/i })).toBeDisabled();
       expect(screen.getByTestId('kiosk-active-keep-open')).toBeDisabled();
     });

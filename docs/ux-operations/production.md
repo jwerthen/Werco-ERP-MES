@@ -17,7 +17,6 @@ Main files:
 - `backend/app/models/production_receipt.py`
 - `frontend/src/components/kiosk/useOneTapPieces.ts`
 - `frontend/src/components/kiosk/useProductionReportRequest.ts`
-- `frontend/src/components/kiosk/ProductionRecoveryNotice.tsx`
 - `frontend/src/pages/OperatorKiosk.tsx` and `CrewStationKiosk.tsx`
 
 ## 6. Working calendars
