@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Session
 
 from app.db.tenant_filter import tenant_query
@@ -89,6 +90,15 @@ def _live_nests_for_work_orders(db: Session, company_id: int, work_order_ids: Se
     )
 
 
+def _record_unit_id(
+    by_nest: Dict[int, List[int]], seen: Dict[int, set], nest_id: int, unit_part_id: Optional[int]
+) -> None:
+    if unit_part_id is None or unit_part_id in seen[nest_id]:
+        return
+    seen[nest_id].add(unit_part_id)
+    by_nest[nest_id].append(unit_part_id)
+
+
 def _unit_ids_by_nest(db: Session, company_id: int, nest_ids: Sequence[int]) -> Dict[int, List[int]]:
     by_nest: Dict[int, List[int]] = defaultdict(list)
     if not nest_ids:
@@ -104,10 +114,32 @@ def _unit_ids_by_nest(db: Session, company_id: int, nest_ids: Sequence[int]) -> 
     )
     seen: Dict[int, set] = defaultdict(set)
     for nest_id, unit_part_id in rows:
-        if unit_part_id in seen[nest_id]:
+        _record_unit_id(by_nest, seen, nest_id, unit_part_id)
+    return by_nest
+
+
+def _unit_ids_for_nests(db: Session, company_id: int, nests: Sequence[LaserNest]) -> Dict[int, List[int]]:
+    """Unit ids from already-loaded ``nest.parts`` when present; otherwise one batched query.
+
+    Shop-floor reads already ``selectinload(LaserNest.parts)`` for the floor parts
+    line. Reusing that collection keeps the station queue at one
+    ``laser_nest_parts`` read.
+    """
+    by_nest: Dict[int, List[int]] = defaultdict(list)
+    seen: Dict[int, set] = defaultdict(set)
+    unloaded_ids: List[int] = []
+    for nest in nests:
+        if "parts" in sa_inspect(nest).unloaded:
+            unloaded_ids.append(nest.id)
             continue
-        seen[nest_id].add(unit_part_id)
-        by_nest[nest_id].append(unit_part_id)
+        for link in nest.parts or []:
+            if link.company_id != company_id:
+                continue
+            _record_unit_id(by_nest, seen, nest.id, link.unit_part_id)
+    if unloaded_ids:
+        for nest_id, unit_ids in _unit_ids_by_nest(db, company_id, unloaded_ids).items():
+            for unit_part_id in unit_ids:
+                _record_unit_id(by_nest, seen, nest_id, unit_part_id)
     return by_nest
 
 
@@ -194,7 +226,7 @@ def nest_units_for_nests(
     if not nests:
         return result
 
-    units_by_nest = _unit_ids_by_nest(db, company_id, [nest.id for nest in nests])
+    units_by_nest = _unit_ids_for_nests(db, company_id, nests)
     work_order_ids = set()
     nest_work_order: Dict[int, Optional[WorkOrder]] = {}
     for nest in nests:

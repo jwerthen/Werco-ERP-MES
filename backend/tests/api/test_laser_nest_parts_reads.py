@@ -300,6 +300,7 @@ class TestFloorLine:
         )
         cards = [item for item in responses[0].json()["queue"] if item.get("laser_nest")]
         assert len(cards) == 3 and all(len(card["laser_nest"]["parts"]) == 1 for card in cards)
+        assert all(card["laser_nest"]["nest_units"] for card in cards)
         assert sum("FROM laser_nest_parts" in statement for statement in statements) == 1
 
     def test_no_pdf_means_no_lines(self, client, db_session):
