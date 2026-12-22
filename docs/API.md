@@ -19890,6 +19890,19 @@ account may retain an authorized switched context. Admission requires an active 
 The two resource routes also require a work center in that company or an **undeleted** work order
 in that company; a foreign or missing resource is refused before connection.
 
+The SPA refreshes the access JWT before every socket connect and reconnect, including after the
+15-minute access TTL, a cell/Wi-Fi switch, or a background-tab wake. Reconnect does not retry an
+expired token into a handshake **403**. A refused refresh ends the session the same way HTTP
+already does: `floor_pin_reauth_required` returns the badge user to Employee ID sign-in, and an
+invalid or expired refresh token logs the session out. A temporary account lock does not clear
+the session on the socket path or on the HTTP refresh path. While refresh is refused for that
+lock, or for a **429** from `POST /auth/refresh` (30/minute per IP), the client keeps the
+session, does not refresh on every later request, and waits 30 seconds before trying again.
+A refresh 429 does not log the session out. Only a transient refresh failure, that lock, or
+that 429 retries.
+The header **UPDATES** pill reads **OFFLINE** only when the browser reports no network *and* the
+updates socket is not open; a brief socket drop while the session is live reads **RECONNECTING**.
+
 Connections retain their original user/company identity. Authorization is rechecked with a fresh
 database session **before each event delivery**, after incoming messages, and after **30 seconds
 of idle time**. Expiry, account disablement/reassignment, company deactivation, loss of platform
