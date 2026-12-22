@@ -37,10 +37,10 @@ import {
 import * as kioskClient from '../services/kioskStationClient';
 import HelpButton from '../components/help/HelpButton';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
+import { isTerminalProductionRefusal } from '../components/kiosk/productionRecovery';
 import { KioskApiError } from '../services/kioskStationClient';
 import { getKioskStationId } from '../utils/kiosk';
-import { startBlockKind, startBlockedLabel } from '../utils/startBlock';
-import { floorCompleteRefusal } from '../utils/floorRefusal';
+import { startBlockedLabel } from '../utils/startBlock';
 import { useKioskIdleLogout } from '../hooks/useKioskIdleLogout';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { useWakeLock } from '../hooks/useWakeLock';
@@ -56,7 +56,6 @@ import KioskQuantityScreen from '../components/kiosk/KioskQuantityScreen';
 import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskModal from '../components/kiosk/KioskModal';
 import KioskReasonGrid from '../components/kiosk/KioskReasonGrid';
-import KioskCompleteConfirmModal from '../components/kiosk/KioskCompleteConfirmModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
 import KioskMySuggestionsList, { RESPONSE_WITHHELD_CREW } from '../components/kiosk/KioskMySuggestionsList';
 import { resolveSuggestionPhoto, type UploadedSuggestionPhoto } from '../components/kiosk/suggestionPhoto';
@@ -99,17 +98,10 @@ import { resumeToast, stillOpenBlockers } from '../components/kiosk/heldOperatio
 import {
   clockedOutStepsMessage,
   extractClockOutStepsIncomplete,
-  extractStepsIncomplete,
   stepsIncompleteMessage,
 } from '../utils/processSheetErrors';
 import { formatCentralTime } from '../utils/centralTime';
-import {
-  clockOutOperationStatus,
-  closingShortAfterEntry,
-  formatShortQuantity,
-  goodCeiling as resolveGoodCeiling,
-  operationUnaccounted,
-} from '../utils/shortCount';
+import { goodCeiling as resolveGoodCeiling } from '../utils/shortCount';
 import type { DispatchNotice, ResumeOpenBlocker } from '../types';
 import type { KioskStationSummary } from '../types/kioskStation';
 import type { ScrapReasonCodeOption } from '../types/scrapReason';
@@ -272,8 +264,6 @@ type CrewView =
   // server bounds the walk-back to THEIR own recorded evidence (crew-safe).
   | { name: 'correctQty'; operationId: number }
   | { name: 'correctSign'; operationId: number; quantity: number; reason: string }
-  | { name: 'completeQty'; operationId: number; operator: OperatorSession }
-  | { name: 'completeConfirm'; operationId: number; good: number; scrap: number; reason: string | null; reasonCodeId: number | null }
   | { name: 'hold'; operationId: number }
   // SUGGEST (Unit Change Log PR 5a): text first, then a badge scan inside the overlay —
   // HOLD's reason-first → badge → mint → call order, so the badge holder is the author.
@@ -664,6 +654,7 @@ export default function CrewStationKiosk() {
   // request. The request is addressed by the binding the hook hands to `post`.
   const oneTapBindingRef = useRef<OneTapBinding<CrewOneTapTarget> | null>(null);
   oneTapBindingRef.current = oneTapBinding;
+  const lastProductionResultRef = useRef<{ operation_completed?: boolean; operation?: { status?: string } } | null>(null);
   // A badge token is good for 5 minutes; a long run outlives it. The first 401
   // PARKS the lane and asks for a re-scan rather than burning the operator's
   // count against a dead credential.
@@ -692,7 +683,12 @@ export default function CrewStationKiosk() {
           { request_id: requestId, quantity_complete_delta: pieces, quantity_scrapped_delta: 0, source: KIOSK_SOURCE },
           { keepalive }
         )
-        .then(() => undefined);
+        .then((result) => {
+          lastProductionResultRef.current = result as {
+            operation_completed?: boolean;
+            operation?: { status?: string };
+          };
+        });
     },
     toMessage: (err) => kioskErrorMessage(err, 'Could not save production. Try again.'),
     // NOT "it has a status, so the server refused". The kiosk client wraps EVERY
@@ -703,11 +699,17 @@ export default function CrewStationKiosk() {
     isAmbiguousFailure: (err) =>
       !isDefinitiveHttpRefusal(err instanceof KioskApiError ? err.status : undefined),
     onRecorded: (pieces) => {
+      const result = lastProductionResultRef.current;
+      const completed = Boolean(result?.operation_completed || result?.operation?.status === 'complete');
       showToast(
         'success',
-        `${pieces} pc${pieces === 1 ? '' : 's'} recorded${
-          oneTapBindingRef.current ? ` by ${oneTapBindingRef.current.label}` : ''
-        }`
+        completed
+          ? `${pieces} pc${pieces === 1 ? '' : 's'} recorded${
+              oneTapBindingRef.current ? ` by ${oneTapBindingRef.current.label}` : ''
+            } — operation completed`
+          : `${pieces} pc${pieces === 1 ? '' : 's'} recorded${
+              oneTapBindingRef.current ? ` by ${oneTapBindingRef.current.label}` : ''
+            }`
       );
       // `pagehide` writes a notice defensively while the delta may still be
       // recoverable in memory. Banking it under its own pair is the reconcile.
@@ -715,6 +717,9 @@ export default function CrewStationKiosk() {
       if (banked) {
         clearStrandedByKey('crew', banked.key);
         setStranded(readStranded('crew'));
+      }
+      if (completed) {
+        resetToBoard();
       }
       void bumpAndRefresh();
     },
@@ -1055,6 +1060,12 @@ export default function CrewStationKiosk() {
               'error',
               kioskErrorMessage(retryErr, 'Could not save the earlier pieces. Record again to retry.')
             );
+            // The receipt lookup proved this locked batch never committed, and the
+            // operation can no longer take quantity. Drop the locked pieces so Retry
+            // is not stuck and a workstation change is not blocked.
+            if (isTerminalProductionRefusal(retryErr)) {
+              oneTap.dropUnconfirmed?.();
+            }
           }
         }
         let openJobs: OperatorOpenJob[] = [];
@@ -1137,22 +1148,10 @@ export default function CrewStationKiosk() {
           showToast('info', clockedOutStepsMessage(pendingSteps));
           setView({ name: 'board' });
         } else {
-          // A full good count completes the operation at clock-out (and deducts its tied
-          // material) — say so instead of a bare "clocked out" the operator would read as
-          // "still open".
-          const leftItem = view.operationId != null ? findItem(view.operationId) : null;
-          const completedIt = clockOutOperationStatus(clockOutRes) === 'complete';
-          showToast(
-            'success',
-            completedIt
-              ? `${view.operator.user.full_name} clocked out — ${
-                  leftItem ? formatOperationLabel(leftItem.operation_number) : 'the operation'
-                } completed`
-              : `${view.operator.user.full_name} clocked out`
-          );
-          setView(
-            view.operationId != null && !completedIt ? { name: 'job', operationId: view.operationId } : { name: 'board' }
-          );
+          // Sign-out never completes the operation. Remaining quantity stays on
+          // the job so another operator can check in.
+          showToast('success', `${view.operator.user.full_name} clocked out`);
+          setView(view.operationId != null ? { name: 'job', operationId: view.operationId } : { name: 'board' });
         }
         await bumpAndRefresh();
       } catch (err) {
@@ -1185,7 +1184,11 @@ export default function CrewStationKiosk() {
         const minted = await mintBadge(badgeId);
         const operator: OperatorSession = { token: minted.access_token, user: minted.user };
         const pending = reportRequest.pendingForOperator(minted.user.id);
-        if (pending && pending.operationId === operationId) {
+        // A resume payload is the same keyed entry whose earlier post lost its
+        // answer or later 401'd. submit() below replays that pending request_id
+        // itself. Retrying first would forget the pending identity, then
+        // submit() would mint a fresh request_id and record the pieces twice.
+        if (!resume && pending && pending.operationId === operationId) {
           // Replay the original request id. The receipt makes this a no-op if
           // the earlier report already committed, so the operator is never
           // trapped behind a confirmation banner.
@@ -1212,7 +1215,23 @@ export default function CrewStationKiosk() {
             quantity_ordered: item.quantity_ordered,
             quantity_scrapped: Number(item.quantity_scrapped || 0) + scrap,
           });
-          showToast('success', (reportResult as { replayed?: boolean })?.replayed ? 'Original report confirmed. Refreshing the crew count.' : `Saved by ${minted.user.full_name} — crew total now ${newTally}`);
+          const completed = Boolean(
+            (reportResult as { operation_completed?: boolean; operation?: { status?: string } })?.operation_completed
+            || (reportResult as { operation?: { status?: string } })?.operation?.status === 'complete'
+          );
+          showToast(
+            'success',
+            completed
+              ? `Saved by ${minted.user.full_name} — operation completed`
+              : (reportResult as { replayed?: boolean })?.replayed
+                ? 'Original report confirmed. Refreshing the crew count.'
+                : `Saved by ${minted.user.full_name} — crew total now ${newTally}`
+          );
+          if (completed) {
+            resetToBoard();
+            await bumpAndRefresh();
+            return;
+          }
         }
         // Bind the lane LAST, and only once the token has proved itself on the
         // resume post: a parked one-tap delta un-parks the moment `operatorStale`
@@ -1242,7 +1261,7 @@ export default function CrewStationKiosk() {
         setBusy(false);
       }
     },
-    [mintBadge, view, findItem, mutationsBlocked, reportRequest, showToast, bumpAndRefresh]
+    [mintBadge, view, findItem, mutationsBlocked, reportRequest, showToast, bumpAndRefresh, resetToBoard]
   );
 
   /**
@@ -1269,8 +1288,31 @@ export default function CrewStationKiosk() {
           quantity_ordered: item.quantity_ordered,
           quantity_scrapped: Number(item.quantity_scrapped || 0) + scrap,
         });
-        showToast('success', (reportResult as { replayed?: boolean })?.replayed ? 'Original report confirmed. Refreshing the crew count.' : `Saved by ${operator.user.full_name} — crew total now ${newTally}`);
-        setView({ name: 'job', operationId });
+        const completed = Boolean(
+          (reportResult as { operation_completed?: boolean; operation?: { status?: string } })?.operation_completed
+          || (reportResult as { operation?: { status?: string } })?.operation?.status === 'complete'
+        );
+        const pendingSteps = extractClockOutStepsIncomplete(reportResult);
+        showToast(
+          pendingSteps || (reportResult as { replayed?: boolean })?.replayed ? 'info' : 'success',
+          pendingSteps
+            ? stepsIncompleteMessage(pendingSteps)
+            : completed
+              ? `Saved by ${operator.user.full_name} — operation completed`
+              : (reportResult as { replayed?: boolean })?.replayed
+                ? 'Original report confirmed. Refreshing the crew count.'
+                : `Saved by ${operator.user.full_name} — crew total now ${newTally}`
+        );
+        if (pendingSteps) {
+          setView({
+            name: 'steps',
+            operationId,
+            operator,
+            missing: pendingSteps,
+          });
+        } else {
+          setView(completed ? { name: 'board' } : { name: 'job', operationId });
+        }
         await bumpAndRefresh();
       } catch (err) {
         if (err instanceof KioskApiError && err.status === 401) {
@@ -1329,190 +1371,6 @@ export default function CrewStationKiosk() {
       }
     },
     [mintBadge, view, findItem, mutationsBlocked, showToast, bumpAndRefresh]
-  );
-
-  /**
-   * COMPLETE — badge-signed, crew-wide (owner ruling 1).
-   *
-   * WHERE the final pieces ride depends on the signer:
-   *  - the signer holds an entry on this operation (is on the roster) → good AND scrap
-   *    ride `/production` as that operator (the idempotent, request-id'd report), then
-   *    `/complete` closes with nothing but the acknowledgement;
-   *  - the signer holds NO entry (a lead closing out a crew's job) → `/production` would
-   *    refuse them, so good cannot be recorded under this badge at all: with good > 0
-   *    nothing is sent and the screen says which badge to scan; with only scrap, the
-   *    scrap rides `/complete` itself (declared at the close, with its reason).
-   *
-   * `acknowledge_open_entries` is sent because the confirm modal listed everyone who
-   * will be clocked out ("pieces they have not reported are not counted") — that list
-   * on screen is the acknowledgement. A `/complete` refusal writes nothing, so when the
-   * scrap rode it the operator is told "Nothing was saved"; when it rode `/production`
-   * the report stands and the toast says the completion failed.
-   */
-  const handleCompleteBadge = useCallback(
-    async (badgeId: string) => {
-      const item = view.name === 'completeConfirm' ? findItem(view.operationId) : null;
-      if (view.name !== 'completeConfirm' || !item || mutationsBlocked) return;
-      const { good, scrap, reason, reasonCodeId } = view;
-      setBusy(true);
-      setBadgeError(null);
-      let produced = false;
-      let scrapOnComplete = false;
-      let minted: Awaited<ReturnType<typeof kioskClient.mintBadgeToken>> | null = null;
-      try {
-        minted = await mintBadge(badgeId);
-        const signerId = minted.user.id;
-        const signerOnRoster = (item.roster || []).some((entry) => entry.user_id === signerId);
-        const scrapFields =
-          scrap > 0
-            ? {
-                scrap_reason: reason || undefined,
-                scrap_reason_code_id: reasonCodeId != null ? reasonCodeId : undefined,
-              }
-            : {};
-        // Scrap that COVERS A SHORT (the good alone leaves units unaccounted) rides the close,
-        // where the server re-checks it against what is still unaccounted under the row lock
-        // and refuses an over-statement from a stale board; replacement scrap on a full good
-        // count rides /production with the pieces.
-        const closingShort = closingShortAfterEntry({
-          target: item.quantity_ordered,
-          upstreamShort: item.upstream_quantity_short,
-          complete: item.quantity_complete,
-          scrapped: item.quantity_scrapped,
-          good,
-        });
-        const scrapCoversShort = scrap > 0 && closingShort > 0;
-        let completeBody: kioskClient.CompleteOperationBody;
-        if (signerOnRoster) {
-          const productionScrap = scrapCoversShort ? 0 : scrap;
-          if (good > 0 || productionScrap > 0) {
-            const productionToken = minted.access_token;
-            await reportRequest.submit(signerId, item.operation_id, {
-              quantity_complete_delta: good,
-              quantity_scrapped_delta: productionScrap,
-              ...(productionScrap > 0 ? scrapFields : {}),
-              source: KIOSK_SOURCE,
-            }, data => kioskClient.reportProduction(productionToken, item.operation_id, data));
-            produced = true;
-          }
-          completeBody = {
-            source: KIOSK_SOURCE,
-            acknowledge_open_entries: true,
-            ...(scrapCoversShort ? { quantity_scrapped: scrap, ...scrapFields } : {}),
-          };
-          scrapOnComplete = scrapCoversShort;
-        } else {
-          if (good > 0) {
-            // Nothing sent: this badge has no entry to record good against. On a job
-            // the work order refuses to start (draft / on hold) JOIN is refused too,
-            // so the way out is only a badge that is already clocked in — and when
-            // nobody is, there is no floor way out at all: say so, not "scan a badge",
-            // and name the office way out that actually exists:
-            //  - HELD: the office books the pieces on the held job as it stands (the
-            //    running operation is closable on the Work Order page). Never "once a
-            //    supervisor resumes it" — a hold is not lifted just to close running work.
-            //  - DRAFT: no office surface offers Complete on a draft, so the supervisor
-            //    releases first; then the crew can JOIN, or the office records them. No
-            //    new completion door on drafts (an open owner question).
-            //  - a refusal startBlockKind does not recognise: generic, no button named.
-            // Scrap entered alongside the good is named too: nothing is sent, so when the
-            // supervisor has to record it, the scrap and its reason have to be given again.
-            const qty =
-              scrap > 0
-                ? `${formatShortQuantity(good)} good and ${formatShortQuantity(scrap)} scrap`
-                : `${formatShortQuantity(good)} good`;
-            const nothingSaved = scrap > 0 ? ' Nothing was saved, including the scrap reason.' : '';
-            const nobodyClockedIn = (item.roster || []).length === 0;
-            const blockKind = startBlockKind(item.work_order_status, item.start_blocked_reason);
-            setBadgeError(
-              blockKind === null
-                ? `This Employee ID is not clocked in to this job — enter an Employee ID that is, or JOIN first, to record the ${qty}.`
-                : !nobodyClockedIn
-                  ? `This Employee ID is not clocked in to this job — enter an Employee ID that is clocked in to this job to record the ${qty}.`
-                  : blockKind === 'on_hold'
-                    ? `No one is clocked in to this job, and it can't be joined while it is on hold. Ask a supervisor to record the ${qty} from the work order page.${nothingSaved}`
-                    : blockKind === 'draft'
-                      ? `No one is clocked in to this job, and it can't be joined while it is in draft. Ask a supervisor to release the work order first — then the ${qty} can be recorded here or from the work order page.${nothingSaved}`
-                      : `No one is clocked in to this job, and it can't be joined right now. Ask a supervisor how to record the ${qty}.${nothingSaved}`
-            );
-            return;
-          }
-          completeBody = {
-            source: KIOSK_SOURCE,
-            acknowledge_open_entries: true,
-            ...(scrap > 0 ? { quantity_scrapped: scrap, ...scrapFields } : {}),
-          };
-          scrapOnComplete = scrap > 0;
-        }
-        const res = await kioskClient.completeOperation(minted.access_token, item.operation_id, completeBody);
-        const closed = res.closed_time_entries || [];
-        showToast(
-          'success',
-          closed.length > 0
-            ? `Completed ${item.work_order_number} — clocked out ${closed
-                .map((c) => c.operator_name ?? UNKNOWN_OPERATOR_LABEL)
-                .join(', ')}`
-            : `Completed ${item.work_order_number}`
-        );
-        resetToBoard();
-        await bumpAndRefresh();
-      } catch (err) {
-        // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
-        if (isBadgeSignOnCancelled(err)) return;
-        // STEPS_INCOMPLETE (409): required process steps lack conforming
-        // records — jump into the steps view (the badge that signed the
-        // completion attempt carries the recording identity) and render the
-        // missing steps inline, not just a toast.
-        const missing = extractStepsIncomplete(err);
-        if (missing && minted) {
-          const stepsMessage = stepsIncompleteMessage(missing);
-          showToast(
-            'error',
-            produced
-              ? `Saved production, but completing failed: ${stepsMessage}`
-              : scrapOnComplete
-                ? `Nothing was saved — ${stepsMessage}`
-                : stepsMessage
-          );
-          setView({
-            name: 'steps',
-            operationId: item.operation_id,
-            operator: { token: minted.access_token, user: minted.user },
-            missing,
-          });
-          await bumpAndRefresh();
-          return;
-        }
-        const detail = kioskErrorMessage(err, 'Could not complete. Try again.');
-        // A /complete refusal writes nothing — so when the scrap rode it, say so
-        // plainly rather than let "Saved…" or a bare detail imply it was kept.
-        const message = scrapOnComplete ? `Nothing was saved — ${detail}` : detail;
-        if (produced) {
-          // Two-step verb: the production report landed but completion was
-          // refused — say so honestly AND keep the gating detail verbatim. Scrap that
-          // was to cover the short rode the refused close, so it was NOT saved.
-          showToast(
-            'error',
-            scrapOnComplete
-              ? `Saved production, but completing failed (the ${formatShortQuantity(scrap)} scrap was not saved): ${detail}`
-              : `Saved production, but completing failed: ${detail}`
-          );
-          setView({ name: 'job', operationId: item.operation_id });
-          await bumpAndRefresh();
-        } else if (err instanceof KioskApiError && err.status === 409) {
-          // Refused on state (someone completed/changed it first, still short, a
-          // crewmate still clocked in) — verbatim + refresh.
-          showToast('error', message);
-          setView({ name: 'job', operationId: item.operation_id });
-          await bumpAndRefresh();
-        } else {
-          setBadgeError(message);
-        }
-      } finally {
-        setBusy(false);
-      }
-    },
-    [mintBadge, view, findItem, mutationsBlocked, reportRequest, showToast, bumpAndRefresh, resetToBoard]
   );
 
   /** STEPS — badge scan gates entry; records are made in the scanned operator's name. */
@@ -1706,7 +1564,7 @@ export default function CrewStationKiosk() {
 
   /**
    * The most GOOD quantity the server will accept for one more entry: the operation's
-   * good ceiling less what is already recorded. All three quantity screens bound their
+   * good ceiling less what is already recorded. Both quantity screens bound their
    * quick-add row by it, off this one expression.
    *
    * `quantity_ordered` on a queue row is already the OPERATION target — the server
@@ -1724,19 +1582,6 @@ export default function CrewStationKiosk() {
       0,
       resolveGoodCeiling(item.quantity_ordered, item.quantity_good_ceiling) - Number(item.quantity_complete || 0)
     );
-
-  /**
-   * What COMPLETE must still account for: received units recorded neither good nor
-   * scrapped (owner ruling 1). The COMPLETE screen pre-fills its final GOOD at this —
-   * a one-tap honest finish for a crew that reports at the end — and goes SHORT the
-   * moment the entry leaves any of it unaccounted for.
-   */
-  const shortBaselineFor = (item: KioskCrewQueueItem) => ({
-    target: item.quantity_ordered,
-    upstreamShort: item.upstream_quantity_short,
-    complete: item.quantity_complete,
-    scrapped: item.quantity_scrapped,
-  });
 
   // --- Guard: no station id in the URL -----------------------------------------
   if (stationId == null) {
@@ -1846,7 +1691,7 @@ export default function CrewStationKiosk() {
   return (
     <div
       className={`fd-scope-kiosk flex flex-col bg-fd-canvas ${
-        view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty'
+        view.name === 'job' || view.name === 'productionQty'
           ? 'h-dvh overflow-hidden'
           : 'min-h-screen'
       }`}
@@ -1896,17 +1741,17 @@ export default function CrewStationKiosk() {
       {/* Station header — always visible */}
       <header
         className={`sticky top-0 z-30 shrink-0 border-b border-fd-line bg-fd-panel ${
-          view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty' ? 'px-3 py-1.5' : 'px-5 py-3'
+          view.name === 'job' || view.name === 'productionQty' ? 'px-3 py-1.5' : 'px-5 py-3'
         }`}
       >
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <p className={`truncate font-mono font-bold tracking-tight text-fd-ink ${
-              view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty' ? 'text-base' : 'text-xl'
+              view.name === 'job' || view.name === 'productionQty' ? 'text-base' : 'text-xl'
             }`}>
               {stationLabel}
             </p>
-            {view.name !== 'job' && view.name !== 'productionQty' && view.name !== 'completeQty' && (
+            {view.name !== 'job' && view.name !== 'productionQty' && (
               <p className="truncate text-sm text-fd-mute">Crew station — enter your Employee ID to join or leave a job</p>
             )}
           </div>
@@ -2077,7 +1922,7 @@ export default function CrewStationKiosk() {
       ) : (
       <main
         className={
-          view.name === 'job' || view.name === 'productionQty' || view.name === 'completeQty'
+          view.name === 'job' || view.name === 'productionQty'
             ? 'mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col overflow-hidden px-3 py-2'
             : 'mx-auto w-full max-w-5xl flex-1 space-y-5 px-4 py-5'
         }
@@ -2578,21 +2423,6 @@ export default function CrewStationKiosk() {
                 compact
               />
             }
-            finishAction={(() => {
-              const completeCopy = floorCompleteRefusal(viewItem);
-              const completeBlocked = completeCopy?.reason
-                || (viewItem.status === 'ready' && viewItem.start_blocked_reason ? viewItem.start_blocked_reason : null);
-              const remaining = remainingOnOperation(viewItem) - oneTapUnbanked;
-              return {
-                label: remaining <= 0 ? 'Finish job — target reached' : 'Finish job',
-                disabled: completeBlocked !== null || oneTap.phase === 'pending' || oneTap.phase === 'saving',
-                reason: completeBlocked,
-                onFinish: () => {
-                  setBadgeError(null);
-                  setView({ name: 'completeQty', operationId: viewItem.operation_id, operator: view.operator });
-                },
-              };
-            })()}
             // Locked only while the lane is actually mid-commit, so exactly one
             // mechanism owns the count at a time. NOT while it is `failed` or
             // `orphaned`: nothing is racing then, the label would be a lie, and
@@ -2646,40 +2476,6 @@ export default function CrewStationKiosk() {
               onCancel={() => setView({ name: 'correctQty', operationId: viewItem.operation_id })}
             />
           </section>
-        )}
-
-        {/* COMPLETE — final quantities, then the crew-wide confirm modal.
-            Owner ruling 1: final-entry good PRE-FILLS at what is still
-            unaccounted for, and the screen goes SHORT (Continue disabled, "Report
-            n as scrap" offered) whenever the entry leaves any of it unaccounted —
-            a short count is reported as scrap with a reason, or the job stays
-            open. The quick-add row is bounded by the server's good ceiling;
-            recording MORE than that is an office over-count, not a tap here. */}
-        {view.name === 'completeQty' && viewItem && (
-          <KioskQuantityScreen
-            title="Finish job"
-            jobLabel={crewJobLabel(viewItem)}
-            confirmLabel="Continue"
-            fitViewport
-            initialGood={operationUnaccounted(shortBaselineFor(viewItem))}
-            shortBaseline={shortBaselineFor(viewItem)}
-            shortInRuns={viewItem.laser_nest != null}
-            // Pooled job whose earlier operation already declared a loss: those units
-            // are not credited here, so the one-tap scrap fill is withheld (it would
-            // scrap pieces this operation never received) — same rule as the kiosk.
-            uncreditedUpstream={viewItem.upstream_short_uncredited}
-            requireTotalPositive={false}
-            tallyBanner={`CREW TOTAL SO FAR: ${formatCrewTally(viewItem)} — enter only NEW pieces`}
-            scrapCodes={scrapCodes}
-            quickAddCeiling={remainingOnOperation(viewItem)}
-            fullNestQuantity={viewItem.component_quantity}
-            busy={mutationsBlocked}
-            onConfirm={(good, scrap, reason, codeId) => {
-              setBadgeError(null);
-              setView({ name: 'completeConfirm', operationId: viewItem.operation_id, good, scrap, reason, reasonCodeId: codeId });
-            }}
-            onCancel={() => setView({ name: 'productionQty', operationId: viewItem.operation_id, operator: view.operator })}
-          />
         )}
 
         {/* HOLD — reason grid + badge signature on one screen */}
@@ -3036,32 +2832,6 @@ export default function CrewStationKiosk() {
             setView({ name: 'job', operationId: viewItem.operation_id });
           }}
           onBadge={(id, payload, photo) => void handleSuggestBadge(id, payload, photo)}
-        />
-      )}
-
-      {/* COMPLETE confirm — crew-wide, badge-signed, roster re-derived live. */}
-      {view.name === 'completeConfirm' && viewItem && (
-        <KioskCompleteConfirmModal
-          open
-          jobLabel={crewJobLabel(viewItem)}
-          roster={viewItem.roster || []}
-          nowMs={skewedNowMs}
-          pendingGood={view.good}
-          pendingScrap={view.scrap}
-          // Straight off the station-authed queue poll — no new fetch and no
-          // operator token. The crew station is path-fenced to shop-floor, so
-          // the office tie API (/work-orders/...) is never reachable from here.
-          materialTies={viewItem.material_ties}
-          operationScrapped={viewItem.quantity_scrapped}
-          quantityCompleteSoFar={viewItem.quantity_complete}
-          workOrderNumber={viewItem.work_order_number}
-          busy={mutationsBlocked}
-          error={badgeError}
-          onCancel={() => {
-            setBadgeError(null);
-            setView({ name: 'job', operationId: viewItem.operation_id });
-          }}
-          onBadge={(id) => void handleCompleteBadge(id)}
         />
       )}
 

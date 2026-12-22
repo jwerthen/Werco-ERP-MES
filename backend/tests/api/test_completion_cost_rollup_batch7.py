@@ -347,13 +347,7 @@ def test_shop_floor_complete_rolls_auto_closed_entry_hours(client, db_session, m
         headers=headers_for(welder_b),
     )
     assert reported.status_code == status.HTTP_200_OK, reported.text
-
-    resp = client.post(
-        f"/api/v1/shop-floor/operations/{op.id}/complete",
-        json={"quantity_complete": 5},
-        headers=headers_for(admin),
-    )
-    assert resp.status_code == status.HTTP_200_OK, resp.text
+    assert reported.json()["operation_completed"] is True
 
     db_session.expire_all()
     op = db_session.get(WorkOrderOperation, op.id)

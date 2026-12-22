@@ -513,16 +513,16 @@ class TestKioskProductionPoolRollup:
         ops = _ops_by_sequence(child)
         _clock_into_op(db_session, operator, ops[1]["id"])
 
-        resp = _post_production(client, operator, ops[1]["id"], 5)
+        resp = _post_production(client, operator, ops[1]["id"], 4)
         assert resp.status_code == status.HTTP_200_OK, resp.text
-        assert _header(db_session, child["id"]) == 5.0
+        assert _header(db_session, child["id"]) == 4.0
 
-        resp = _post_production(client, operator, ops[1]["id"], 1)
+        resp = _post_production(client, operator, ops[1]["id"], 2)
         assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.text
         assert "cannot exceed quantity ordered (5" in resp.json()["detail"]
         db_session.expire_all()
-        assert float(db_session.get(WorkOrderOperation, ops[1]["id"]).quantity_complete) == 5.0
-        assert _header(db_session, child["id"]) == 5.0
+        assert float(db_session.get(WorkOrderOperation, ops[1]["id"]).quantity_complete) == 4.0
+        assert _header(db_session, child["id"]) == 4.0
 
 
 class TestPoolAllCompleteThroughEndpoints:

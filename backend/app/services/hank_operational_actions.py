@@ -15,6 +15,10 @@ from app.schemas.hank_operations import DraftShipmentInput, ReceiveDeliveryInput
 from app.schemas.hank_tasks import HankTaskPreview, HankTaskResult
 from app.schemas.purchasing import DeliveryReceiptCreate
 from app.schemas.shop_floor_commands import ProductionReportRequest
+from app.services.completion_inventory_service import (
+    apply_completion_inventory_effects,
+    apply_operation_completion_inventory_effects,
+)
 from app.services.hank_task_service import PLAN_ROW_LIMIT, _digest, _reference, _row_values
 from app.services.operation_action_gates import API_TOKEN_SCRAP, api_token_declares_scrap
 from app.services.receiving_delivery_service import post_delivery_command
@@ -308,11 +312,30 @@ class HankOperationalActions:
             )
             result = report_production_command(self.db, self.user, self.company_id, parsed.operation_id, payload, audit)
             operation = self.db.get(WorkOrderOperation, parsed.operation_id)
-            warnings = ['Operation and work-order completion were not requested.']
+            if result.get('operation_completed'):
+                apply_operation_completion_inventory_effects(
+                    self.db,
+                    operation.work_order,
+                    operation,
+                    user_id=self.user.id,
+                    company_id=self.company_id,
+                    audit=audit,
+                )
+                if operation.work_order.status == WorkOrderStatus.COMPLETE:
+                    apply_completion_inventory_effects(
+                        self.db,
+                        operation.work_order,
+                        user_id=self.user.id,
+                        company_id=self.company_id,
+                        audit=audit,
+                    )
+                warnings = ['The recorded good count reached the required quantity, so the operation was completed.']
+            else:
+                warnings = ['Operation and work-order completion were not requested.']
             if parsed.hold:
                 hold_operation_command(self.db, self.user, self.company_id, operation.id, parsed.hold, audit)
                 warnings.append('The operation is on hold; all its previously open time entries were closed.')
-            else:
+            elif not result.get('operation_completed'):
                 warnings.append('Your time entry remains open.')
             references = [
                 _reference(

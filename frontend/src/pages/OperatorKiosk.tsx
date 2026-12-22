@@ -335,6 +335,7 @@ export default function OperatorKiosk() {
   const [responseStripDismissedFor, setResponseStripDismissedFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_operator');
+  const replayedPendingRef = useRef<string | null>(null);
   // Server refusal for the over-count correction, rendered INLINE on the
   // correction screen (verbatim, next to the confirm button) — mirrors the crew
   // station's badgeError pattern. A toast alone proved unreadable on the floor.
@@ -485,6 +486,25 @@ export default function OperatorKiosk() {
     const interval = window.setInterval(() => void refresh(), POLL_INTERVAL_MS);
     return () => window.clearInterval(interval);
   }, [isAuthenticated, companyReady, workCenterId, refresh]);
+
+  // Silent replay of a lost production report. No confirmation banner: the
+  // original request id is retried as soon as this operator is signed in, even
+  // after the job has left the queue. A later deliberate report with the same
+  // count then posts under a new request id.
+  useEffect(() => {
+    if (!isAuthenticated || !user) return;
+    const pending = reportRequest.pendingForOperator(user.id);
+    if (!pending) return;
+    const key = pending.body.request_id ?? '';
+    if (replayedPendingRef.current === key) return;
+    replayedPendingRef.current = key;
+    void reportRequest
+      .retry(user.id, (operationId, body) => api.reportOperationProduction(operationId, body))
+      .then(() => refresh())
+      .catch(() => {
+        replayedPendingRef.current = null;
+      });
+  }, [isAuthenticated, user, reportRequest, refresh]);
 
   // 1s ticker — drives the top-bar clock and the cycle timer.
   useEffect(() => {
@@ -2442,7 +2462,7 @@ export default function OperatorKiosk() {
             const completeCopy = queueItem ? floorCompleteRefusal(queueItem) : null;
             return {
               label: 'Finish job',
-              disabled: Boolean(completeCopy) || oneTap.phase === 'pending' || oneTap.phase === 'saving',
+              disabled: Boolean(completeCopy) || oneTap.unbanked > 0 || oneTap.phase === 'pending' || oneTap.phase === 'saving',
               reason: completeCopy?.reason ?? null,
               onFinish: () => {
                 setCompleteError(null);

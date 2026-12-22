@@ -178,7 +178,7 @@ ROLE_CARDS = [
                 "<b>RECORD PIECES</b> during the run: good count + scrap count. Any scrap requires a reason tile — "
                 "the server refuses scrap without one.",
                 "Record process steps as you go — the “Steps 2/6” chip tracks required vs. recorded.",
-                "Done? <b>Finish job</b> inside Record pieces clocks you out with final counts, then completes the operation.",
+                "When recorded <b>good</b> pieces reach the quantity the step needs, the step finishes itself. Scrap does not finish it. Sign-out leaves remaining quantity for the next operator.",
                 "Stuck? <b>HOLD</b> — pick the blocker category (material, machine, tooling, quality...). "
                 "A supervisor resumes it from the desktop; there is no resume button on the kiosk.",
             ]),
@@ -193,7 +193,7 @@ ROLE_CARDS = [
         ],
         traps=[
             "Hitting target and walking away: clocking out at target always saves your hours, but the job stays "
-            "IN PROGRESS if step records are still owed. Read the toast — finish the steps, then Finish job.",
+            "IN PROGRESS if step records are still owed. Read the toast — finish the steps, then record the remaining good pieces.",
             "“Previous operations must be completed first” means the job is not ready for you yet — "
             "check with your lead instead of retrying.",
         ],
@@ -230,8 +230,8 @@ ROLE_CARDS = [
                 "Recording pieces: tap <b>+1 PIECE</b> as each part comes off — it saves itself after about "
                 "5 seconds, and there is an <b>UNDO −1</b> button until it does. Keying a count and tapping RECORD "
                 "still works for a batch. Once the lane says recorded, the fix is CORRECT OVER-COUNT, not an undo.",
-                "<b>Finish job</b> inside Record pieces clocks out the <b>whole crew</b> — the dialog names everyone it is closing out. "
-                "Enter final pieces first if prompted.",
+                "When the crew's recorded <b>good</b> pieces reach the quantity the step needs, the step finishes itself and clocks the crew out. "
+                "Sign-out clocks only you out and leaves remaining quantity for someone else to check in.",
             ]),
             ("The counting rule", "bullets", [
                 "Crew quantities <b>add up</b> across everyone — enter only <b>NEW</b> pieces you have not reported yet. "

@@ -771,6 +771,7 @@ class TestFloorCompletionNeedsLaborEvidence:
         )
 
         # The crew member is clocked in and reports the 5 runs; the lead never clocks in.
+        # Full good auto-finishes /production and closes the crew entry.
         clock_in = _clock_in(client, crew_member, wo_id=wo.id, op=ops[0])
         assert clock_in.status_code == status.HTTP_200_OK
         report = client.post(
@@ -779,18 +780,17 @@ class TestFloorCompletionNeedsLaborEvidence:
             json={"quantity_complete_delta": 5},
         )
         assert report.status_code == status.HTTP_200_OK, report.text
+        assert report.json()["operation_completed"] is True
+        assert [entry["user_id"] for entry in report.json()["closed_time_entries"]] == [crew_member.id]
+        db_session.expire_all()
+        assert float(db_session.get(TimeEntry, clock_in.json()["id"]).quantity_produced) == 5
 
         resp = client.post(
             f"/api/v1/shop-floor/operations/{ops[0].id}/complete",
             headers=headers_for(lead),
             json={},
         )
-        assert resp.status_code == status.HTTP_200_OK, resp.text
-        # The crew member was auto-clocked-out by the completion, as designed -- holding
-        # exactly the 5 they reported (the close credits nothing).
-        assert [entry["user_id"] for entry in resp.json()["closed_time_entries"]] == [crew_member.id]
-        db_session.expire_all()
-        assert float(db_session.get(TimeEntry, clock_in.json()["id"]).quantity_produced) == 5
+        assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
 
     def test_office_completion_is_deliberately_not_gated(self, client, db_session):
         """The asymmetry is intentional: a supervisor may close an operation from the desk

@@ -97,6 +97,7 @@ async function openJobDetail() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  sessionStorage.clear();
   mocked.getStationToken.mockReturnValue(null);
   mocked.getStoredStation.mockReturnValue(null);
   mocked.getQueue.mockResolvedValue(QUEUE_RES);
@@ -201,10 +202,10 @@ describe('CrewStationKiosk', () => {
     );
   });
 
-  it('LEAVE with the full count says the operation completed — not just "clocked out"', async () => {
+  it('LEAVE signs the operator out and leaves remaining quantity on the job', async () => {
     unlockedStation();
     mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
-    mocked.clockOut.mockResolvedValue({ operation_status: 'complete' });
+    mocked.clockOut.mockResolvedValue({ operation_status: 'in_progress' });
     renderKiosk();
 
     await openJobDetail();
@@ -213,7 +214,9 @@ describe('CrewStationKiosk', () => {
     expect(await screen.findByText(/clock out — bob t/i)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
-    expect(await screen.findByText(/^Bob T clocked out — Op .* completed$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Bob T clocked out$/)).toBeInTheDocument();
+    expect(screen.queryByText(/completed/i)).not.toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: /job detail/i })).toBeInTheDocument();
   });
 
   it('400 "already clocked in" surfaces as an info toast and refreshes the roster', async () => {
@@ -352,7 +355,7 @@ describe('CrewStationKiosk', () => {
     expect(screen.getByText(/removing: 5 good/i)).toBeInTheDocument();
   });
 
-  it('COMPLETE: the confirm modal names everyone who will be clocked out, re-derived from queue state', async () => {
+  it('Record pieces has no Finish job control', async () => {
     unlockedStation();
     mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
     renderKiosk();
@@ -361,43 +364,17 @@ describe('CrewStationKiosk', () => {
     fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
     await screen.findByText(/enter Employee ID to report/i);
     scanBadge('E011');
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
-    // Final-pieces screen prefills what is still unaccounted for (50 - 37 good - 2 scrap = 11).
-    expect(await screen.findByTestId('kiosk-qty-good')).toHaveTextContent('11');
-    fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
-
-    const dialog = await screen.findByRole('dialog');
-    // The roster is what the signer acknowledges (owner ruling 1), so the caption
-    // says what clocking them out means for their unreported pieces.
-    expect(
-      within(dialog).getByText(
-        /everyone currently clocked in will be clocked out — pieces they have not reported are not counted/i
-      )
-    ).toBeInTheDocument();
-    const list = within(dialog).getByRole('list', { name: /will be clocked out/i });
-    expect(within(list).getByText('Bob T')).toBeInTheDocument();
-    expect(within(list).getByText('Charlie M')).toBeInTheDocument();
-    expect(within(dialog).getByText(/final pieces to record: 11 good/i)).toBeInTheDocument();
-
-    // Cancel is a no-op for the close: the Employee ID that opened Record pieces
-    // is the only mint, and neither complete nor production is posted.
-    fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(mocked.completeOperation).not.toHaveBeenCalled();
-    expect(mocked.reportProduction).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('kiosk-qty-confirm')).toBeInTheDocument();
+    expect(screen.queryByTestId('kiosk-qty-finish')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /finish job/i })).not.toBeInTheDocument();
   });
 
-  it('COMPLETE: a rostered badge reports final pieces FIRST, then closes with only the acknowledgement, and names who was clocked out', async () => {
+  it('recording the remaining good count auto-finishes the operation', async () => {
     unlockedStation();
-    // Bob holds an entry on this operation (he is on the roster), so his final pieces
-    // ride /production under his own badge.
     mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
-    mocked.reportProduction.mockResolvedValue({});
-    mocked.completeOperation.mockResolvedValue({
-      closed_time_entries: [
-        { time_entry_id: 501, user_id: 11, operator_name: 'Bob T' },
-        { time_entry_id: 502, user_id: 12, operator_name: 'Charlie M' },
-      ],
+    mocked.reportProduction.mockResolvedValue({
+      operation_completed: true,
+      operation: { id: 31, status: 'complete', quantity_complete: 50, quantity_scrapped: 2, quantity_ordered: 50 },
     });
     renderKiosk();
 
@@ -405,59 +382,21 @@ describe('CrewStationKiosk', () => {
     fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
     await screen.findByText(/enter Employee ID to report/i);
     scanBadge('E011');
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
-    fireEvent.click(await screen.findByTestId('kiosk-qty-confirm'));
-
-    await screen.findByRole('dialog');
-    scanBadge('E011');
+    expect(await screen.findByRole('heading', { name: /record pieces — bob t/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('kiosk-key-1'));
+    fireEvent.click(screen.getByTestId('kiosk-key-1'));
+    fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
     await waitFor(() =>
-      expect(mocked.completeOperation).toHaveBeenCalledWith('op-token-bob', 31, {
+      expect(mocked.reportProduction).toHaveBeenCalledWith('op-token-bob', 31, {
+        request_id: expect.any(String),
+        quantity_complete_delta: 11,
+        quantity_scrapped_delta: 0,
         source: 'kiosk',
-        acknowledge_open_entries: true,
       })
     );
-    expect(mocked.reportProduction).toHaveBeenCalledWith('op-token-bob', 31, {
-      request_id: expect.any(String),
-      quantity_complete_delta: 11,
-      quantity_scrapped_delta: 0,
-      source: 'kiosk',
-    });
-    // Production (the operator's final pieces) lands BEFORE the complete-all.
-    expect(mocked.reportProduction.mock.invocationCallOrder[0]).toBeLessThan(
-      mocked.completeOperation.mock.invocationCallOrder[0]
-    );
-    expect(
-      await screen.findByText(/completed WO-2026-0142 — clocked out Bob T, Charlie M/i)
-    ).toBeInTheDocument();
-  });
-
-  it('COMPLETE: a 409 (someone completed it first) surfaces verbatim and refreshes', async () => {
-    unlockedStation();
-    // Everything already recorded (48 good + 2 scrap of 50): nothing left to enter, so
-    // this is a pure close with no production report.
-    mocked.getQueue.mockResolvedValue({ ...QUEUE_RES, queue: [{ ...ITEM, quantity_complete: 48 }] });
-    mocked.mintBadgeToken.mockResolvedValue(ALICE_MINT);
-    mocked.completeOperation.mockRejectedValue(
-      new KioskApiError(409, 'Operation already completed by Dana R', 'Operation already completed by Dana R')
-    );
-    renderKiosk();
-
-    await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
-    await screen.findByText(/enter Employee ID to report/i);
-    scanBadge('E013');
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
-    expect(await screen.findByTestId('kiosk-qty-good')).toHaveTextContent('0');
-    fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
-
-    await screen.findByRole('dialog');
-    const queueCallsBefore = mocked.getQueue.mock.calls.length;
-    scanBadge('E013');
-
-    expect(await screen.findByText('Operation already completed by Dana R')).toBeInTheDocument();
-    expect(mocked.reportProduction).not.toHaveBeenCalled();
-    await waitFor(() => expect(mocked.getQueue.mock.calls.length).toBeGreaterThan(queueCallsBefore));
+    expect(mocked.completeOperation).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Saved by Bob T — operation completed/i)).toBeInTheDocument();
   });
 
   it('HOLD requires a reason, then a badge signature, and files the blocker category', async () => {

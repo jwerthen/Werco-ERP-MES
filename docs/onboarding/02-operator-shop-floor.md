@@ -33,8 +33,8 @@ Some cells have a dedicated wall or machine-side touchscreen that runs a simpler
 
 1. **Enter your Employee ID** on the on-screen pad and press the arrow. Shop-floor sign-in is Employee ID only.
 2. The screen shows **your station's queue**. Tap a job, then tap **CLOCK IN**. That's it — two taps. Jobs your manager put in a running order are at the top, each marked **RUN 1**, **RUN 2**, and so on — work them in that order unless your lead says otherwise. Jobs with no RUN mark come after them. The order is a recommendation: you can still start any job on the list — except one marked **NOT RELEASED** or **WO ON HOLD**: its work order isn't released yet or is on hold, so **CLOCK IN** is greyed out and the job card itself says why and who can clear it. Only a supervisor can clear that. A held job shows **Complete** greyed out with the hold reason. If Complete is greyed out because nobody has clocked in, clock in first.
-3. While you're on a job, a banner stays pinned at the top with two big buttons: **RECORD PIECES** (enter good and scrap on the keypad — any scrap makes you pick a reason from the grid, no skipping it) and **HOLD** (pick why the job is stopping — material missing, machine down, and so on). **Finish job** sits inside Record pieces and closes your time and finishes the step. A smaller **CORRECT OVER-COUNT** button sits beside them for fixing a miscount — see [Fixing an over-count](#fixing-an-over-count-you-entered-too-many) — and **CLOCK OUT · KEEP OPEN** sits below them for ending your session without finishing the step (enter only the pieces you made this session; the step stays open for the next shift).
-   - **Finish job** fills in the pieces still to be accounted for. If your count comes up short, the screen shows **SHORT** and won't complete until every piece is accounted for: record the pieces you finished, tap **Report as scrap** for pieces that were lost (pick a reason), or keep the step open. See [When your count comes up short](#when-your-count-comes-up-short).
+3. While you're on a job, a banner stays pinned at the top with two big buttons: **RECORD PIECES** (enter good and scrap on the keypad — any scrap makes you pick a reason from the grid, no skipping it) and **HOLD** (pick why the job is stopping — material missing, machine down, and so on). When the recorded **good** pieces reach the quantity the step needs, the step finishes itself. Scrap does not finish it. Signing out of the job clocks **you** out and leaves any remaining quantity on the step so someone else can check in. A smaller **CORRECT OVER-COUNT** button sits beside the banner buttons for fixing a miscount — see [Fixing an over-count](#fixing-an-over-count-you-entered-too-many).
+   - If your count comes up short, the step stays open. Record the pieces you finished, report lost pieces as scrap with a reason, or sign out and leave the remaining quantity for the next operator. See [When your count comes up short](#when-your-count-comes-up-short).
 4. **It logs you out by itself** after about 4 minutes of no touching, with a countdown warning first — tap anywhere to stay on. Always sign in as yourself; never work under someone else's Employee ID.
 
 If the screen shows a red **OFFLINE** banner, the kiosk lost its connection — what you've typed stays on screen, but nothing saves until it reconnects. If a button refuses with a message (an earlier step at another station isn't done, something on your machine is on hold), that's the same sequence protection described below — read the message, then run the next job and tell your lead.
@@ -134,7 +134,7 @@ Record what you make as you go. There are three ways, depending on how you like 
 
 **The fast way — one part at a time:**
 - Each time you finish a good part, tap **+1 piece** on the job card. The count records itself after a short pause, and **Undo** takes back a tap that has not been saved yet. This is the simplest method for most stations.
-- If a save's outcome is unknown, tap **Check original pieces**. That check uses the original report, even after the job has left **My work**. **Check Out** and **Hold** wait until tapped pieces have saved or that check is done.
+- If a save's outcome is unknown, the original report stays in this browser tab. The next Employee ID scan by the same operator retries that original report. There is no confirmation banner.
 - If the card shows **Process steps**, tap it to record measurements and checks. A measurement that is truly out of tolerance offers **Hold + file NCR**, which puts the job on hold and files the report for quality.
 
 **The batch way — several at once:**
@@ -165,7 +165,7 @@ Record what you make as you go. There are three ways, depending on how you like 
 
 If the job comes up short — say 8 good out of 10 — **the step does not close at 8.** Every piece has to be accounted for:
 
-- **Pieces you finished but haven't entered yet:** record them (check out with your count, or use **More** / **RECORD PIECES**).
+- **Pieces you finished but haven't entered yet:** record them (sign out with your count, or use **More** / **RECORD PIECES**). Signing out leaves the remaining quantity on the step for someone else to check in.
 - **Pieces that were lost or ruined:** report them as **scrap with a reason**. Then the step can close at 8 good, 2 scrapped.
 - **Pieces that were never started** (material ran out, sheets weren't cut): these are **not** scrap. Check out and leave the step open, and tell your supervisor — they lower the quantity on the work order.
 - **Someone else is still clocked in:** they need to clock out with their count first, or leave the step open. The kiosk doesn't fill in the count or offer **Report as scrap** while they are on the step — some of those pieces may be theirs.

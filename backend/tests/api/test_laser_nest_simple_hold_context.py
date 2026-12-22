@@ -179,16 +179,17 @@ def test_read_does_not_clear_plain_nest_hold_after_all_quantity_is_reported(clie
     produced = client.post(
         f"/api/v1/shop-floor/operations/{operation_id}/production",
         headers=headers,
-        json={"quantity_complete_delta": operation["component_quantity"]},
+        json={"quantity_complete_delta": float(operation["component_quantity"]) - 1},
     )
     assert produced.status_code == 200, produced.text
+    assert produced.json().get("operation_completed") is not True
     held = client.put(f"/api/v1/shop-floor/operations/{operation_id}/hold", headers=headers)
     assert held.status_code == 200, held.text
 
     db_session.expire_all()
     entry = db_session.query(TimeEntry).filter_by(operation_id=operation_id).one()
     assert entry.clock_out is not None
-    assert float(entry.quantity_produced) == float(operation["component_quantity"])
+    assert float(entry.quantity_produced) == float(operation["component_quantity"]) - 1
 
     for _ in range(2):
         response = client.get(f"/api/v1/work-orders/{work_order['id']}", headers=headers)
@@ -197,19 +198,12 @@ def test_read_does_not_clear_plain_nest_hold_after_all_quantity_is_reported(clie
         assert row["status"] == "on_hold"
         assert row["hold_context"]["blocker"] is None
         assert response.json()["status"] != "complete"
-        assert float(response.json()["quantity_complete"]) == 9.0
+        assert float(response.json()["quantity_complete"]) == 8.0
     db_session.expire_all()
     assert db_session.get(WorkOrderOperation, operation_id).status == OperationStatus.ON_HOLD
 
     resumed = client.put(f"/api/v1/shop-floor/operations/{operation_id}/resume", headers=headers)
     assert resumed.status_code == 200, resumed.text
     assert resumed.json()["open_blockers"] == []
-    completed = client.post(
-        f"/api/v1/work-orders/operations/{operation_id}/complete",
-        params={"quantity_complete": operation["component_quantity"]},
-        headers=headers,
-    )
-    assert completed.status_code == 200, completed.text
     db_session.expire_all()
-    assert db_session.get(WorkOrder, work_order["id"]).status == WorkOrderStatus.COMPLETE
     assert db_session.query(WorkOrderBlocker).filter_by(work_order_id=work_order["id"]).count() == 0

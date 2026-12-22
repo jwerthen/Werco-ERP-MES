@@ -81,7 +81,17 @@ def _completable_operation(client: TestClient, db: Session) -> Tuple[WorkOrder, 
     operator = make_user(db, role=UserRole.OPERATOR)
     headers = user_headers(operator)
     assert _clock_in(client, headers, wo, op).status_code == 200
-    report = client.post(PRODUCTION.format(op=op.id), headers=headers, json={"quantity_complete_delta": 10})
+    # Full good would auto-complete /production. Record 9 good + 1 scrap so the
+    # operation stays IN_PROGRESS and completable for the role-gate check.
+    report = client.post(
+        PRODUCTION.format(op=op.id),
+        headers=headers,
+        json={
+            "quantity_complete_delta": 9,
+            "quantity_scrapped_delta": 1,
+            "scrap_reason": "Weld porosity",
+        },
+    )
     assert report.status_code == 200, report.text
     return wo, op, operator
 
@@ -216,7 +226,13 @@ def test_every_floor_role_still_starts(client: TestClient, db_session: Session, 
 def test_every_floor_role_still_completes(client: TestClient, db_session: Session, role: UserRole):
     _wo, op, _operator = _completable_operation(client, db_session)
     user = make_user(db_session, role=role)
-    response = client.post(COMPLETE.format(op=op.id), headers=user_headers(user), json={})
+    # 9 good + 1 scrap is an accounted short close, so the still-clocked-in
+    # operator must be acknowledged. Full good would have auto-finished /production.
+    response = client.post(
+        COMPLETE.format(op=op.id),
+        headers=user_headers(user),
+        json={"acknowledge_open_entries": True},
+    )
     assert response.status_code == 200, response.text
     assert response.json()["is_fully_complete"] is True
     db_session.expire_all()
@@ -239,19 +255,16 @@ def test_the_kiosk_is_unchanged_for_operators(client: TestClient, db_session: Se
     assert client.put(START.format(op=op.id), headers=badge).status_code == 200
     report = client.post(PRODUCTION.format(op=op.id), headers=badge, json={"quantity_complete_delta": 10})
     assert report.status_code == 200, report.text
-    completed = client.post(COMPLETE.format(op=op.id), headers=badge, json={"source": "kiosk"})
-    assert completed.status_code == 200, completed.text
+    assert report.json()["operation_completed"] is True
 
     # Single-operator kiosk: an unscoped operator access token.
     wo2, op2 = _ready_operation(db_session)
     solo = make_user(db_session, role=UserRole.OPERATOR)
     headers = user_headers(solo)
     assert client.put(START.format(op=op2.id), headers=headers).status_code == 200
-    assert (
-        client.post(PRODUCTION.format(op=op2.id), headers=headers, json={"quantity_complete_delta": 10}).status_code
-        == 200
-    )
-    assert client.post(COMPLETE.format(op=op2.id), headers=headers, json={}).status_code == 200
+    report = client.post(PRODUCTION.format(op=op2.id), headers=headers, json={"quantity_complete_delta": 10})
+    assert report.status_code == 200, report.text
+    assert report.json()["operation_completed"] is True
 
 
 # --------------------------------------------------------------------------- the residual

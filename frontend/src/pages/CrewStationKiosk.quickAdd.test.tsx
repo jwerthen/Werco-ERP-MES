@@ -147,28 +147,19 @@ describe('CrewStationKiosk quantity quick adds', () => {
     expect(quickAdd('+25')).toBeDisabled();
   });
 
-  it("COMPLETE pre-fills what is still unaccounted for, and bounds the row at the server's good ceiling", async () => {
+  it('Record pieces has no Finish job and still bounds the row at the good ceiling', async () => {
     mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
     renderKiosk();
     await openJobDetail();
     fireEvent.click(screen.getByRole('button', { name: /record pieces/i }));
     await screen.findByRole('region', { name: /enter Employee ID to report production/i });
     scanBadge('E011');
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
 
-    // Owner ruling 1: 50 target, 37 good + 2 scrap recorded → 11 still unaccounted
-    // for, which is the prefill. The ceiling is GOOD-only (50 - 37 = 13): the 2
-    // scrapped pieces may still be replaced, so the row is live above the prefill.
+    expect(screen.queryByTestId('kiosk-qty-finish')).not.toBeInTheDocument();
     expect(await screen.findByTestId('kiosk-qty-quickadd-label')).toHaveTextContent('Quick add to good · max 13');
-    expect(within(goodWell()).getByText('11')).toBeInTheDocument();
-    expect(quickAdd('+1')).toBeEnabled();
-
-    // Clear the field and the row is still bounded at 13.
-    fireEvent.click(goodWell());
-    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     fireEvent.click(quickAdd('+25'));
     expect(within(goodWell()).getByText('13')).toBeInTheDocument();
-    expect(quickAdd('+1')).toBeDisabled();
+    expect(quickAdd('+5')).toBeDisabled();
   });
 
   it('LEAVE offers the row for a job on this station queue', async () => {

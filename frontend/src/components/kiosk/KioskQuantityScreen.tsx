@@ -324,8 +324,12 @@ export default function KioskQuantityScreen({
       aria-label={title}
       // The one-tap layout is WIDER. See the two-column note below: the extra
       // width is what buys the fold back, so it travels with the lane.
-      className={`mx-auto flex w-full flex-col ${fitViewport ? 'min-h-0 flex-1' : ''} ${oneTapLane ? 'max-w-4xl' : 'max-w-2xl'}`}
+      className={`mx-auto flex w-full flex-col ${fitViewport ? 'min-h-0 flex-1 overflow-hidden' : ''} ${oneTapLane ? 'max-w-4xl' : 'max-w-2xl'}`}
     >
+      <div
+        data-testid={fitViewport ? 'kiosk-qty-scroll' : undefined}
+        className={fitViewport ? 'min-h-0 flex-1 overflow-y-auto' : undefined}
+      >
       <h2 className={`font-bold text-fd-ink ${fitViewport ? 'text-2xl' : 'text-3xl'}`}>{title}</h2>
       <p className={`font-mono text-fd-mute ${fitViewport ? 'mt-0.5 text-base' : 'mt-1 text-lg'}`}>{jobLabel}</p>
 
@@ -443,7 +447,17 @@ export default function KioskQuantityScreen({
         </div>
       )}
 
-      <div className={`${fitViewport ? 'mt-3 sticky bottom-0 bg-fd-canvas pt-2' : 'mt-6'}`}>
+      {needsReason && <p className="mt-3 text-center text-base text-fd-red">Choose a scrap reason to continue.</p>}
+      {short > 0 && (
+        <p data-testid="kiosk-qty-short-hint" className="mt-3 text-center text-base text-fd-amber">
+          {uncredited > 0
+            ? `${formatShortQuantity(short)} short — Cancel, have each operator LEAVE with their count, and ask a supervisor`
+            : `${formatShortQuantity(short)} short — report as scrap, or Cancel and have each operator LEAVE with their count`}
+        </p>
+      )}
+      </div>
+
+      <div className={`${fitViewport ? 'mt-3 shrink-0 bg-fd-canvas pt-2' : 'mt-6'}`}>
         <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
@@ -483,14 +497,6 @@ export default function KioskQuantityScreen({
           </div>
         )}
       </div>
-      {needsReason && <p className="mt-3 text-center text-base text-fd-red">Choose a scrap reason to continue.</p>}
-      {short > 0 && (
-        <p data-testid="kiosk-qty-short-hint" className="mt-3 text-center text-base text-fd-amber">
-          {uncredited > 0
-            ? `${formatShortQuantity(short)} short — Cancel, have each operator LEAVE with their count, and ask a supervisor`
-            : `${formatShortQuantity(short)} short — report as scrap, or Cancel and have each operator LEAVE with their count`}
-        </p>
-      )}
     </section>
   );
 }

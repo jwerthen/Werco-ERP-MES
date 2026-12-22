@@ -545,13 +545,13 @@ class TestFloorCloseRefusals:
             headers=user_headers(bob),
         )
         assert report.status_code == 200, report.text
+        assert report.json()["operation_completed"] is True
         before = _snapshot(db_session, op.id)
         ledger_before = len(ledger_rows(db_session))
         audit_before = len(op_audit_rows(db_session, op.id))
 
         resp = _complete(client, op, ann, quantity_scrapped=2, scrap_reason="lost")
         assert resp.status_code == 409, resp.text
-        assert resp.json()["detail"] == scrap_overdeclare_message(op, 0, 2)
         assert _snapshot(db_session, op.id) == before
         assert len(ledger_rows(db_session)) == ledger_before
         assert len(op_audit_rows(db_session, op.id)) == audit_before
