@@ -331,6 +331,79 @@ def test_the_digest_mails_everyone_with_queued_items_and_renders_any_catalog_key
     assert f'href="https://erp.example.test{links.INVENTORY_LOW_STOCK}"'.replace("&", "&amp;") in html
 
 
+def test_the_digest_drops_labor_ai_items_and_still_mails_other_events(db_session: Session, monkeypatch):
+    import app.jobs.email_jobs as email_jobs
+    from app.models.notification import DigestQueue
+    from app.services.email_service import email_service
+
+    user = _make_user(db_session, company_id=COMPANY_A, department="Purchasing")
+    _queue(
+        db_session,
+        user,
+        "labor_ai.daily_summary",
+        title="Labor AI: closed 1, approved 0, 0 need you",
+        body="Counts only.",
+        link=links.LABOR_REVIEW_NEEDS_YOU,
+    )
+    _queue(
+        db_session,
+        user,
+        "stock.low",
+        title="Low stock: 3 parts at or below reorder point",
+        body="3 parts are at or below the reorder point; 1 out of stock.",
+        link=links.INVENTORY_LOW_STOCK,
+    )
+    monkeypatch.setattr(email_jobs, "SessionLocal", lambda: _UnclosableSession(db_session))
+    sent = []
+
+    async def _smtp(**kwargs):
+        sent.append(kwargs)
+        return True
+
+    monkeypatch.setattr(email_jobs.email_service, "send_email", _smtp)
+
+    result = asyncio.run(email_jobs.send_daily_digest_task())
+
+    assert result["digests_sent"] == 1
+    html = email_service._render_template("daily_digest", sent[0]["context"])
+    assert "Low stock (1)" in html
+    assert "Labor AI" not in html
+    labor_item = db_session.query(DigestQueue).filter_by(event_type="labor_ai.daily_summary").one()
+    stock_item = db_session.query(DigestQueue).filter_by(event_type="stock.low").one()
+    assert labor_item.processed is True
+    assert stock_item.processed is True
+
+
+def test_the_digest_sends_nothing_when_only_labor_ai_items_are_queued(db_session: Session, monkeypatch):
+    import app.jobs.email_jobs as email_jobs
+    from app.models.notification import DigestQueue, NotificationLog
+
+    user = _make_user(db_session, company_id=COMPANY_A, department="Purchasing")
+    _queue(
+        db_session,
+        user,
+        "labor_ai.paused",
+        title="Labor AI paused automatic closes",
+        body="The breaker paused automatic closes.",
+        link=links.LABOR_REVIEW_NEEDS_YOU,
+    )
+    monkeypatch.setattr(email_jobs, "SessionLocal", lambda: _UnclosableSession(db_session))
+    smtp = []
+
+    async def _smtp(**kwargs):
+        smtp.append(kwargs)
+        return True
+
+    monkeypatch.setattr(email_jobs.email_service, "send_email", _smtp)
+
+    result = asyncio.run(email_jobs.send_daily_digest_task())
+
+    assert result["digests_sent"] == 0
+    assert smtp == []
+    assert db_session.query(DigestQueue).one().processed is True
+    assert db_session.query(NotificationLog).filter_by(event_type="email.daily_digest").count() == 0
+
+
 # ---------------------------------------------------------------------------
 # Late jobs: one summary a day
 # ---------------------------------------------------------------------------

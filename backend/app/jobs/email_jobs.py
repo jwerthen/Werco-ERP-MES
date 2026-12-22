@@ -86,12 +86,24 @@ async def send_email_task(
         if log.event_type == "email.daily_digest":
             context = dict(context or {})
             overrides = email_recipient_overrides(db, company_id)
+
+            def _digest_key_allowed(key) -> bool:
+                return key not in LABOR_AI_IN_APP_ONLY_EVENTS and (key not in overrides or user_id in overrides[key])
+
             context["events"] = {
-                key: items
-                for key, items in context.get("events", {}).items()
-                if key not in LABOR_AI_IN_APP_ONLY_EVENTS and (key not in overrides or user_id in overrides[key])
+                key: items for key, items in context.get("events", {}).items() if _digest_key_allowed(key)
             }
-            allowed = bool(context["events"])
+            # daily_digest.html renders ``sections``, not ``events``. Filter both so a
+            # mixed digest cannot mail Labor AI (or a now-restricted) section.
+            if "sections" in context:
+                context["sections"] = [
+                    section
+                    for section in (context.get("sections") or [])
+                    if isinstance(section, dict) and _digest_key_allowed(section.get("event_key"))
+                ]
+                allowed = bool(context["sections"])
+            else:
+                allowed = bool(context["events"])
         if not allowed:
             log.sent = False
             log.provider_status = "suppressed"
@@ -302,7 +314,13 @@ async def send_daily_digest_task():
                 db.commit()
                 continue
 
+            labor_ai_items = [item for item in items if item.event_type in LABOR_AI_IN_APP_ONLY_EVENTS]
+            if labor_ai_items:
+                for item in labor_ai_items:
+                    item.processed = True
+                items = [item for item in items if item.event_type not in LABOR_AI_IN_APP_ONLY_EVENTS]
             if not items:
+                db.commit()
                 continue
 
             # Group items by event type

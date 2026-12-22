@@ -4,8 +4,7 @@ Labor AI learns how long work takes from the shop's own labor history and uses w
 
 - **remind operators** on the floor screens about clocks they probably forgot (`/kiosk`, the crew
   station, Time Clock `/shop-floor`, Check In `/shop-floor/operations`);
-- **tell supervisors** in-app (and by email where the catalog default says so) when clocks are still
-  open after a shift ends;
+- **tell supervisors** in-app when clocks are still open after a shift ends;
 - **suggest** a clock-out for a forgotten clock in Labor Review, and judge each unapproved entry;
 - **approve** plausible labor and **close** forgotten clocks on its own, once an Admin turns that on;
 - **fill blank** setup / run estimates on operations that are not complete.
