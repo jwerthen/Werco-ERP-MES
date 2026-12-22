@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import api from '../services/api';
 import { getAccessToken } from '../services/realtime';
 
 interface RealtimeMessage {
@@ -41,9 +42,12 @@ interface SharedConnection {
   reconnectTimer: number | null;
   heartbeatTimer: number | null;
   manualClose: boolean;
+  connectInFlight: boolean;
+  connectGeneration: number;
 }
 
 const connections = new Map<string, SharedConnection>();
+let runtimeListenersInstalled = false;
 
 interface ConnectionOptions {
   url: string;
@@ -65,6 +69,14 @@ const connectionKey = (url: string): string => {
   const parsed = new URL(url);
   parsed.searchParams.delete('token');
   return parsed.toString();
+};
+
+const urlNeedsToken = (url: string): boolean => {
+  try {
+    return new URL(url).searchParams.has('token');
+  } catch {
+    return url.includes('token=');
+  }
 };
 
 const withFreshToken = (url: string): string => {
@@ -103,7 +115,22 @@ const startHeartbeat = (connection: SharedConnection) => {
   }, connection.heartbeatIntervalMs);
 };
 
-const connect = (connection: SharedConnection) => {
+const scheduleReconnect = (connection: SharedConnection) => {
+  if (!connection.reconnect || connection.manualClose || connection.subscribers.size === 0) return;
+  if (connection.reconnectTimer) return;
+  const delay = Math.min(
+    connection.reconnectMaxDelayMs,
+    connection.reconnectMinDelayMs * Math.pow(2, connection.reconnectAttempt)
+  );
+  const jitter = Math.floor(delay * 0.2 * Math.random());
+  connection.reconnectAttempt += 1;
+  connection.reconnectTimer = window.setTimeout(() => {
+    connection.reconnectTimer = null;
+    void connect(connection);
+  }, delay + jitter);
+};
+
+const connect = async (connection: SharedConnection) => {
   if (connection.subscribers.size === 0) return;
   if (
     connection.socket &&
@@ -111,46 +138,84 @@ const connect = (connection: SharedConnection) => {
   ) {
     return;
   }
+  if (connection.connectInFlight) return;
 
   connection.manualClose = false;
+  connection.connectInFlight = true;
+  const generation = ++connection.connectGeneration;
   broadcastStatus(connection, 'connecting');
 
-  const socket = new WebSocket(withFreshToken(connection.url));
-  connection.socket = socket;
+  try {
+    if (urlNeedsToken(connection.url)) {
+      try {
+        await api.ensureFreshAccessToken();
+      } catch (refreshError) {
+        // Opening with the expired JWT is what produced the handshake 403 loop
+        // after the 15-minute access TTL. A refused refresh ends the session
+        // the same way HTTP 401 already does; only a transient failure retries.
+        if (generation === connection.connectGeneration) {
+          broadcastStatus(connection, 'closed');
+          if (!api.endSessionIfRefreshRejected(refreshError)) {
+            scheduleReconnect(connection);
+          }
+        }
+        return;
+      }
+      if (!getAccessToken()) {
+        if (generation === connection.connectGeneration) {
+          broadcastStatus(connection, 'closed');
+        }
+        return;
+      }
+    }
 
-  socket.onopen = (event) => {
-    connection.reconnectAttempt = 0;
-    clearTimers(connection);
-    broadcastStatus(connection, 'open');
-    startHeartbeat(connection);
-    connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onOpen?.(event));
-  };
+    if (
+      generation !== connection.connectGeneration ||
+      connection.manualClose ||
+      connection.subscribers.size === 0
+    ) {
+      return;
+    }
+    if (
+      connection.socket &&
+      (connection.socket.readyState === WebSocket.CONNECTING || connection.socket.readyState === WebSocket.OPEN)
+    ) {
+      return;
+    }
 
-  socket.onmessage = (event) => {
-    const message = parseMessage(event);
-    connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onMessage?.(message, event));
-  };
+    const socket = new WebSocket(withFreshToken(connection.url));
+    connection.socket = socket;
 
-  socket.onerror = (event) => {
-    broadcastStatus(connection, 'error');
-    connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onError?.(event));
-  };
+    socket.onopen = (event) => {
+      connection.reconnectAttempt = 0;
+      clearTimers(connection);
+      broadcastStatus(connection, 'open');
+      startHeartbeat(connection);
+      connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onOpen?.(event));
+    };
 
-  socket.onclose = (event) => {
-    clearTimers(connection);
-    connection.socket = null;
-    broadcastStatus(connection, 'closed');
-    connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onClose?.(event));
+    socket.onmessage = (event) => {
+      const message = parseMessage(event);
+      connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onMessage?.(message, event));
+    };
 
-    if (!connection.reconnect || connection.manualClose || connection.subscribers.size === 0) return;
-    const delay = Math.min(
-      connection.reconnectMaxDelayMs,
-      connection.reconnectMinDelayMs * Math.pow(2, connection.reconnectAttempt)
-    );
-    const jitter = Math.floor(delay * 0.2 * Math.random());
-    connection.reconnectAttempt += 1;
-    connection.reconnectTimer = window.setTimeout(() => connect(connection), delay + jitter);
-  };
+    socket.onerror = (event) => {
+      broadcastStatus(connection, 'error');
+      connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onError?.(event));
+    };
+
+    socket.onclose = (event) => {
+      clearTimers(connection);
+      connection.socket = null;
+      broadcastStatus(connection, 'closed');
+      connection.subscribers.forEach(subscriber => subscriber.callbacksRef.current.onClose?.(event));
+      scheduleReconnect(connection);
+    };
+  } finally {
+    if (generation === connection.connectGeneration) {
+      connection.connectInFlight = false;
+    }
+  }
 };
 
 const getConnection = (options: ConnectionOptions) => {
@@ -179,9 +244,70 @@ const getConnection = (options: ConnectionOptions) => {
     reconnectTimer: null,
     heartbeatTimer: null,
     manualClose: false,
+    connectInFlight: false,
+    connectGeneration: 0,
   };
   connections.set(key, connection);
   return connection;
+};
+
+const closeSocketQuietly = (connection: SharedConnection) => {
+  connection.connectGeneration += 1;
+  connection.connectInFlight = false;
+  connection.manualClose = true;
+  clearTimers(connection);
+  const socket = connection.socket;
+  connection.socket = null;
+  if (socket) {
+    socket.onclose = null;
+    socket.close();
+  }
+};
+
+const reconnectWithLatestToken = () => {
+  const token = getAccessToken();
+  connections.forEach(connection => {
+    if (!urlNeedsToken(connection.url)) return;
+    closeSocketQuietly(connection);
+    if (!token) {
+      broadcastStatus(connection, 'closed');
+      return;
+    }
+    connection.manualClose = false;
+    void connect(connection);
+  });
+};
+
+const resumeDroppedConnections = () => {
+  connections.forEach(connection => {
+    if (connection.subscribers.size === 0 || connection.manualClose) return;
+    if (
+      connection.socket &&
+      (connection.socket.readyState === WebSocket.CONNECTING || connection.socket.readyState === WebSocket.OPEN)
+    ) {
+      return;
+    }
+    void connect(connection);
+  });
+};
+
+const installRuntimeListeners = () => {
+  if (runtimeListenersInstalled || typeof window === 'undefined') return;
+  runtimeListenersInstalled = true;
+  window.addEventListener('werco:auth-token-changed', reconnectWithLatestToken);
+  window.addEventListener('online', resumeDroppedConnections);
+  window.addEventListener('pageshow', resumeDroppedConnections);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') resumeDroppedConnections();
+  });
+};
+
+/** Test-only: drop shared sockets and in-flight reconnects between cases. */
+export const resetWebSocketConnectionsForTests = () => {
+  connections.forEach(connection => {
+    closeSocketQuietly(connection);
+  });
+  connections.clear();
 };
 
 export const useWebSocket = ({
@@ -202,6 +328,7 @@ export const useWebSocket = ({
   const connectionRef = useRef<SharedConnection | null>(null);
 
   useEffect(() => {
+    installRuntimeListeners();
     if (!enabled || !url) {
       setStatus('idle');
       return;
@@ -219,41 +346,17 @@ export const useWebSocket = ({
     const subscriber: Subscriber = { setStatus, callbacksRef };
     connection.subscribers.add(subscriber);
     setStatus(connection.status);
-    connect(connection);
+    void connect(connection);
 
     return () => {
       connection.subscribers.delete(subscriber);
       if (connection.subscribers.size === 0) {
-        connection.manualClose = true;
-        clearTimers(connection);
-        connection.socket?.close();
-        connection.socket = null;
+        closeSocketQuietly(connection);
         connections.delete(connection.key);
       }
       connectionRef.current = null;
     };
   }, [enabled, heartbeatIntervalMs, reconnect, reconnectMaxDelayMs, reconnectMinDelayMs, url]);
-
-  useEffect(() => {
-    const reconnectWithLatestToken = () => {
-      connections.forEach(connection => {
-        if (!connection.url.includes('token=')) return;
-        connection.manualClose = true;
-        clearTimers(connection);
-        const socket = connection.socket;
-        connection.socket = null;
-        if (socket) {
-          socket.onclose = null;
-          socket.close();
-        }
-        connection.manualClose = false;
-        connect(connection);
-      });
-    };
-
-    window.addEventListener('werco:auth-token-changed', reconnectWithLatestToken);
-    return () => window.removeEventListener('werco:auth-token-changed', reconnectWithLatestToken);
-  }, []);
 
   const sendJson = useCallback((payload: Record<string, unknown>) => {
     const socket = connectionRef.current?.socket;
