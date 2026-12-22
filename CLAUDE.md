@@ -51,7 +51,8 @@ python scripts/lock_dependencies.py --check  # resolves without changing files; 
 
 # Tests (pytest, async mode auto, runs in parallel via -n auto, 78% coverage floor).
 # The floor lives in pytest.ini's addopts — that is the source of truth, and it governs
-# CI's required "Backend Tests" job. A CLI --cov-fail-under OVERRIDES addopts, so never
+# CI's required "Backend Tests" aggregator (shards pass --cov-fail-under=0 and the
+# aggregator enforces this floor on the combined data). A CLI --cov-fail-under OVERRIDES addopts, so never
 # pass a laxer one. Subset runs (a single file, or -m evals) measure only what they
 # import and will fail the floor rather than the tests — use --no-cov for those.
 #

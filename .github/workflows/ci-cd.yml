@@ -12,6 +12,15 @@ on:
         required: false
         default: 'staging'
 
+# Cancel superseded PR runs only. A push to main, a push to develop, and a
+# workflow_dispatch (including a production deploy) must never be cancelled:
+# cancel-in-progress is true only for pull_request events. The group keys on
+# the PR number when there is one, otherwise on the ref, so two PRs never
+# share a group and a main-branch deploy is not grouped with a PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   PYTHON_VERSION: '3.11'
   NODE_VERSION: '22'
@@ -77,9 +86,21 @@ jobs:
   # migration tests compile against a postgresql dialect, and the Alembic migrations
   # themselves also have targeted PostgreSQL verifiers in e2e.yml. This job
   # intentionally remains the fast SQLite regression suite.
-  backend-test:
-    name: Backend Tests
+  # The suite already runs under pytest-xdist (`-n auto` in pytest.ini) on
+  # in-memory SQLite, one database per worker. A GitHub-hosted runner still
+  # finishes ~21k tests in ~40–50 minutes because four workers is the whole
+  # machine. Sharding across four runners keeps xdist inside each shard and
+  # cuts wall clock without dropping tests. Each shard writes coverage data;
+  # the aggregator below combines it and enforces pytest.ini's floor. A shard
+  # cannot apply that floor itself: a slice of the suite does not cover 78%
+  # of `app`.
+  backend-test-shard:
+    name: Backend Tests shard ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     defaults:
       run:
         working-directory: ./backend
@@ -113,19 +134,68 @@ jobs:
       # No DATABASE_URL / TEST_DATABASE_URL here: tests/conftest.py sets both, per
       # xdist worker, before app.main is imported. Exporting a Postgres URL that
       # conftest immediately overwrites is how the misreading above survived so long.
-      - name: Run pytest with coverage
+      #
+      # --cov-fail-under=0 on the shard only: pytest.ini's 78 stays the suite
+      # floor, enforced by the aggregator on the combined data. A CLI value
+      # overrides addopts, so the aggregator must not inherit this 0.
+      - name: Run pytest shard with coverage
         env:
           RUN_DOCKER_HYGIENE_TESTS: "1"
           PROMPT_LOCK_BASE_REF: HEAD^1
         run: |
-          pytest tests/ -v --cov=app --cov-report=xml --cov-report=term
+          python scripts/pytest_shard.py --shard ${{ matrix.shard }} --shards ${{ strategy.job-total }} -- --cov-fail-under=0
 
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
+      - name: Upload shard coverage data
+        uses: actions/upload-artifact@v4
         with:
-          files: ./backend/coverage.xml
-          flags: backend
-          fail_ci_if_error: false
+          name: backend-coverage-${{ matrix.shard }}
+          path: backend/.coverage
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+  # Required status check. Branch protection on main requires the exact name
+  # `Backend Tests`. Shard jobs use a different name so they cannot satisfy
+  # that context on their own. This job always runs, waits for every shard,
+  # and fails unless every shard succeeded.
+  backend-test:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    needs: [backend-test-shard]
+    if: always()
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Require every shard to succeed
+        run: |
+          result="${{ needs.backend-test-shard.result }}"
+          if [ "$result" != "success" ]; then
+            echo "Backend Tests shards did not all succeed: $result"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: backend/requirements-dev.lock
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.lock
+
+      - name: Download shard coverage data
+        uses: actions/download-artifact@v4
+        with:
+          pattern: backend-coverage-*
+          path: backend/.coverage-shards
+
+      - name: Enforce combined coverage floor
+        run: python ../.github/scripts/enforce_backend_coverage.py .coverage-shards
 
   frontend-lint:
     name: Frontend Linting
@@ -180,6 +250,15 @@ jobs:
         run: npm test -- --coverage --watchAll=false
         env:
           CI: true
+
+      # Unique step previously run only by pr-check.yml's Frontend Checks job.
+      # ESLint, TypeScript, and Jest already live in the required Frontend
+      # Linting / Frontend Tests jobs; the production Vite build did not.
+      - name: Production build
+        run: npm run build
+        env:
+          CI: false
+          REACT_APP_API_URL: http://localhost:8000/api/v1
 
   landing-check:
     name: Landing Checks
