@@ -86,6 +86,24 @@ function isTemporaryAccountLock(error: unknown): boolean {
   const response = (error as { response?: { status?: unknown; data?: { detail?: unknown } } } | null)?.response;
   return response?.status === 403 && response.data?.detail === 'Account is locked';
 }
+
+/** `/auth/refresh` is limited to 30 requests per minute per IP. */
+function isRefreshRateLimited(error: unknown): boolean {
+  const response = (error as { response?: { status?: unknown } } | null)?.response;
+  return response?.status === 429;
+}
+
+/**
+ * A lock or a refresh 429 is temporary: keep the session and wait before the
+ * next `/auth/refresh`. Retrying either on every request would burn the 30/min
+ * limit and a later 429 used to log the session out.
+ */
+function isRetryableRefreshRefusal(error: unknown): boolean {
+  return isTemporaryAccountLock(error) || isRefreshRateLimited(error);
+}
+
+/** Stay under the 30/min refresh limit while a lock or 429 is in force. */
+const REFRESH_RETRY_BACKOFF_MS = 30_000;
 import { PIN_REAUTH_REASON, setSignInNotice } from '../utils/signInNotice';
 import { isBadgeSignIn, MUST_CHANGE_PASSWORD_DETAIL } from '../utils/passwordChangeGate';
 import { downloadFilename } from '../utils/contentDisposition';
@@ -664,6 +682,8 @@ class ApiService {
   private refreshSubscribers: RefreshSubscriber[] = [];
   private refreshPromise: Promise<void> | null = null;
   private tokenExpiresAt: number | null = null;
+  private refreshBackoffUntil = 0;
+  private lastRefreshBackoffError: unknown = null;
 
   constructor() {
     this.api = axios.create({
@@ -775,13 +795,13 @@ class ApiService {
             originalRequest.headers['Authorization'] = `Bearer ${this.token}`;
             return this.api(originalRequest);
           } catch (refreshError) {
-            // A temporary account lock refuses refresh with 403 while the session
-            // can recover after the lock ends. Keep the tokens and reject this
-            // request. Any other refresh failure still ends the session, with the
-            // reason when the server ended it over the floor-PIN rule.
+            // A temporary account lock or a refresh 429 can recover. Keep the
+            // tokens and reject this request. Any other refresh failure still
+            // ends the session, with the reason when the server ended it over
+            // the floor-PIN rule.
             if (isFloorPinReauthRequired(refreshError)) {
               this.endSessionForPinReauth(refreshError);
-            } else if (!isTemporaryAccountLock(refreshError)) {
+            } else if (!isRetryableRefreshRefusal(refreshError)) {
               this.logout();
               this.redirectToLoginUnlessKiosk();
             }
@@ -859,8 +879,9 @@ class ApiService {
    * End the session when `/auth/refresh` refused it. Returns true when the
    * session was ended. A temporary account lock is a 403, and the current
    * access token is still accepted, so that refusal returns false and a
-   * WebSocket reconnect can retry. Network errors, 429, and 5xx do the same.
-   * An invalid refresh token (401) and `floor_pin_reauth_required` end it.
+   * WebSocket reconnect can retry. A refresh 429, network errors, and 5xx do
+   * the same. An invalid refresh token (401) and `floor_pin_reauth_required`
+   * end it.
    */
   endSessionIfRefreshRejected(error: unknown): boolean {
     if (isFloorPinReauthRequired(error)) {
@@ -894,12 +915,34 @@ class ApiService {
     return this.token;
   }
 
+  private refreshBackoffActive(): boolean {
+    return Date.now() < this.refreshBackoffUntil && this.lastRefreshBackoffError != null;
+  }
+
+  private rememberRefreshBackoff(error: unknown): void {
+    if (!isRetryableRefreshRefusal(error)) {
+      return;
+    }
+    this.lastRefreshBackoffError = error;
+    this.refreshBackoffUntil = Date.now() + REFRESH_RETRY_BACKOFF_MS;
+  }
+
+  private clearRefreshBackoff(): void {
+    this.refreshBackoffUntil = 0;
+    this.lastRefreshBackoffError = null;
+  }
+
   private async refreshAccessToken(): Promise<void> {
     if (!this.refreshToken) {
       throw new Error('No refresh token available');
     }
     if (this.refreshPromise) {
       return this.refreshPromise;
+    }
+    // A lock or 429 already refused refresh. Reuse that refusal until the
+    // backoff ends so later requests do not spend the 30/min refresh budget.
+    if (this.refreshBackoffActive()) {
+      throw this.lastRefreshBackoffError;
     }
 
     this.isRefreshing = true;
@@ -926,6 +969,7 @@ class ApiService {
         this.refreshSubscribers.forEach(subscriber => subscriber.resolve(access_token));
         this.refreshSubscribers = [];
       } catch (error) {
+        this.rememberRefreshBackoff(error);
         this.refreshSubscribers.forEach(subscriber => subscriber.reject(error));
         this.refreshSubscribers = [];
         throw error;
@@ -1076,6 +1120,7 @@ class ApiService {
     sessionStorage.setItem('tokenExpiresAt', this.tokenExpiresAt.toString());
 
     this.api.defaults.headers.common['Authorization'] = `Bearer ${accessToken}`;
+    this.clearRefreshBackoff();
     window.dispatchEvent(new Event('werco:auth-token-changed'));
   }
 
@@ -1083,6 +1128,7 @@ class ApiService {
     this.token = null;
     this.refreshToken = null;
     this.tokenExpiresAt = null;
+    this.clearRefreshBackoff();
 
     sessionStorage.removeItem('token');
     sessionStorage.removeItem('refreshToken');

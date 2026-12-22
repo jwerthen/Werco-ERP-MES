@@ -34,6 +34,11 @@ describe('ensureFreshAccessToken', () => {
     api.logout();
   });
 
+  afterEach(() => {
+    jest.useRealTimers();
+    api.logout();
+  });
+
   it('returns the current token when it is not near expiry', async () => {
     api.setTokens('live-access', 'live-refresh', 900);
     await expect(api.ensureFreshAccessToken()).resolves.toBe('live-access');
@@ -49,6 +54,29 @@ describe('ensureFreshAccessToken', () => {
     await expect(api.ensureFreshAccessToken()).resolves.toBe('new-access');
     expect(mockAxiosPost).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem('token')).toBe('new-access');
+  });
+
+  it('does not refresh again during the lock backoff window', async () => {
+    jest.useFakeTimers();
+    api.setTokens('stale-access', 'live-refresh', 30);
+    const locked = {
+      isAxiosError: true,
+      response: { status: 403, data: { detail: 'Account is locked' } },
+    };
+    mockAxiosPost.mockRejectedValue(locked);
+
+    await expect(api.ensureFreshAccessToken()).rejects.toBe(locked);
+    await expect(api.ensureFreshAccessToken()).rejects.toBe(locked);
+    expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem('token')).toBe('stale-access');
+
+    jest.advanceTimersByTime(30_000);
+    mockAxiosPost.mockResolvedValue({
+      data: { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 900 },
+    });
+    await expect(api.ensureFreshAccessToken()).resolves.toBe('new-access');
+    expect(mockAxiosPost).toHaveBeenCalledTimes(2);
+    jest.useRealTimers();
   });
 
   it('shares one in-flight refresh across concurrent callers', async () => {
@@ -118,6 +146,18 @@ describe('endSessionIfRefreshRejected', () => {
     const error = {
       isAxiosError: true,
       response: { status: 403, data: { detail: 'Account is locked' } },
+    };
+
+    expect(api.endSessionIfRefreshRejected(error)).toBe(false);
+    expect(sessionStorage.getItem('token')).toBe('live-access');
+    expect(sessionStorage.getItem('refreshToken')).toBe('live-refresh');
+  });
+
+  it('leaves the session alone when refresh is refused with 429', () => {
+    api.setTokens('live-access', 'live-refresh', 30);
+    const error = {
+      isAxiosError: true,
+      response: { status: 429, data: { detail: 'Rate limit exceeded' } },
     };
 
     expect(api.endSessionIfRefreshRejected(error)).toBe(false);
