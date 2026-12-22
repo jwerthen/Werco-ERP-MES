@@ -32,6 +32,8 @@ Idempotent and reversible
 -------------------------
 Each column, FK and index is guarded independently. Over a ``create_all``
 schema and on a re-run the upgrade is a no-op besides the NULL-only backfill.
+SQLite cannot ``DROP COLUMN`` while a foreign key still names it, so both
+directions rebuild the table through ``batch_alter_table`` on that dialect.
 ``--sql`` (offline) renders the canonical statements.
 
 Downgrade is LOSSY: it drops both columns (the office tags). Prefer a stamp
@@ -102,12 +104,43 @@ def _has_fk(table_name: str, fk_name: str) -> bool:
 
 
 def _add_unit_column(table_name: str, fk_name: str, index_name: str) -> None:
-    if _offline() or not _has_column(table_name, COLUMN):
-        op.add_column(table_name, sa.Column(COLUMN, sa.Integer(), nullable=True))
-    if _dialect() != "sqlite" and (_offline() or not _has_fk(table_name, fk_name)):
-        op.create_foreign_key(fk_name, table_name, "parts", [COLUMN], ["id"])
+    add_column = _offline() or not _has_column(table_name, COLUMN)
+    add_fk = _offline() or not _has_fk(table_name, fk_name)
+    if add_column or add_fk:
+        if _dialect() == "sqlite":
+            with op.batch_alter_table(table_name) as batch:
+                if add_column:
+                    batch.add_column(sa.Column(COLUMN, sa.Integer(), nullable=True))
+                if add_fk:
+                    batch.create_foreign_key(fk_name, "parts", [COLUMN], ["id"])
+        else:
+            if add_column:
+                op.add_column(table_name, sa.Column(COLUMN, sa.Integer(), nullable=True))
+            if add_fk:
+                op.create_foreign_key(fk_name, table_name, "parts", [COLUMN], ["id"])
     if _offline() or not _has_index(table_name, index_name):
         op.create_index(index_name, table_name, [COLUMN], unique=False)
+
+
+def _drop_unit_column(table_name: str, fk_name: str, index_name: str) -> None:
+    if _offline() or _has_index(table_name, index_name):
+        op.drop_index(index_name, table_name=table_name)
+    drop_fk = _offline() or _has_fk(table_name, fk_name)
+    drop_column = _offline() or _has_column(table_name, COLUMN)
+    if not (drop_fk or drop_column):
+        return
+    if _dialect() == "sqlite":
+        # SQLite DROP COLUMN leaves the FK pointing at the removed name.
+        with op.batch_alter_table(table_name) as batch:
+            if drop_fk:
+                batch.drop_constraint(fk_name, type_="foreignkey")
+            if drop_column:
+                batch.drop_column(COLUMN)
+        return
+    if drop_fk:
+        op.drop_constraint(fk_name, table_name, type_="foreignkey")
+    if drop_column:
+        op.drop_column(table_name, COLUMN)
 
 
 def _backfill() -> None:
@@ -290,19 +323,10 @@ def downgrade() -> None:
     if postgres:
         op.execute(LOCK_TIMEOUT_SQL)
 
-    if _offline() or _has_index(PACKAGES, PACKAGE_INDEX):
-        op.drop_index(PACKAGE_INDEX, table_name=PACKAGES)
-    if _dialect() != "sqlite" and (_offline() or _has_fk(PACKAGES, PACKAGE_FK)):
-        op.drop_constraint(PACKAGE_FK, PACKAGES, type_="foreignkey")
-    if _offline() or _has_column(PACKAGES, COLUMN):
-        op.drop_column(PACKAGES, COLUMN)
-
-    if _offline() or _has_index(NESTS, NEST_INDEX):
-        op.drop_index(NEST_INDEX, table_name=NESTS)
-    if _dialect() != "sqlite" and (_offline() or _has_fk(NESTS, NEST_FK)):
-        op.drop_constraint(NEST_FK, NESTS, type_="foreignkey")
-    if _offline() or _has_column(NESTS, COLUMN):
-        op.drop_column(NESTS, COLUMN)
+    if _offline() or _has_table(PACKAGES):
+        _drop_unit_column(PACKAGES, PACKAGE_FK, PACKAGE_INDEX)
+    if _offline() or _has_table(NESTS):
+        _drop_unit_column(NESTS, NEST_FK, NEST_INDEX)
 
     if postgres:
         op.execute(RESET_LOCK_TIMEOUT_SQL)

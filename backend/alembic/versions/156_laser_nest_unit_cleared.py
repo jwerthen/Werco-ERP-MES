@@ -14,8 +14,9 @@ assembly and the nest stays off the no-assembly worklist.
 Shape / compliance
 ------------------
 ``laser_nests.unit_assembly_cleared`` is a non-nullable Boolean, default false.
-Existing rows stay false (never-tagged or tagged). No backfill. No new table,
-so no RLS / REVOKE.
+Existing rows stay false (never-tagged or tagged). SQLite coerces the string
+default ``'false'`` to 0 on the rows present at upgrade. No new table, so no
+RLS / REVOKE.
 
 Idempotent and reversible
 -------------------------
@@ -71,11 +72,16 @@ def _has_column(table_name: str, column_name: str) -> bool:
 def upgrade() -> None:
     if _dialect() == "postgresql":
         op.execute(sa.text(LOCK_TIMEOUT_SQL))
-    if _offline() or not _has_column(NESTS, COLUMN):
-        op.add_column(
-            NESTS,
-            sa.Column(COLUMN, sa.Boolean(), nullable=False, server_default=sa.false()),
-        )
+    added = _offline() or not _has_column(NESTS, COLUMN)
+    if added:
+        with op.batch_alter_table(NESTS) as batch:
+            batch.add_column(
+                sa.Column(COLUMN, sa.Boolean(), nullable=False, server_default="false"),
+            )
+        # SQLite stores the string default ``'false'`` on existing rows; coerce to 0
+        # so the Boolean type reads a real false. Postgres stores a real boolean.
+        if not _offline() and _dialect() == "sqlite":
+            op.get_bind().execute(sa.text(f"UPDATE {NESTS} SET {COLUMN} = 0"))
     if _dialect() == "postgresql":
         op.execute(sa.text(RESET_LOCK_TIMEOUT_SQL))
 
@@ -84,6 +90,7 @@ def downgrade() -> None:
     if _dialect() == "postgresql":
         op.execute(sa.text(LOCK_TIMEOUT_SQL))
     if _offline() or _has_column(NESTS, COLUMN):
-        op.drop_column(NESTS, COLUMN)
+        with op.batch_alter_table(NESTS) as batch:
+            batch.drop_column(COLUMN)
     if _dialect() == "postgresql":
         op.execute(sa.text(RESET_LOCK_TIMEOUT_SQL))
