@@ -1292,6 +1292,20 @@ class TestBackendTestsAggregatorKeepsTheRequiredCheckName:
         assert '!= "success"' in scripts or "!= 'success'" in scripts
         assert "exit 1" in scripts
 
+    def test_aggregator_checks_out_before_any_backend_run_step(self) -> None:
+        job = _load_workflow("ci-cd.yml")["jobs"]["backend-test"]
+        working_directory = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
+        assert working_directory == "./backend"
+        steps = job["steps"]
+        checkout_index = next(
+            (index for index, step in enumerate(steps) if (step.get("uses") or "").startswith("actions/checkout@")),
+            None,
+        )
+        assert checkout_index == 0, (
+            "Backend Tests aggregator must check out before any run step: "
+            "defaults.run.working-directory is ./backend, which does not exist on a fresh runner."
+        )
+
     def test_aggregator_enforces_the_pytest_ini_floor_on_combined_coverage(self) -> None:
         steps = _load_workflow("ci-cd.yml")["jobs"]["backend-test"]["steps"]
         scripts = "\n".join(step.get("run") or "" for step in steps)

@@ -167,6 +167,10 @@ jobs:
       run:
         working-directory: ./backend
     steps:
+      # Checkout first: defaults.run.working-directory is ./backend, and that
+      # directory does not exist until the repository is checked out.
+      - uses: actions/checkout@v7
+
       - name: Require every shard to succeed
         run: |
           result="${{ needs.backend-test-shard.result }}"
@@ -174,8 +178,6 @@ jobs:
             echo "Backend Tests shards did not all succeed: $result"
             exit 1
           fi
-
-      - uses: actions/checkout@v7
 
       - name: Set up Python
         uses: actions/setup-python@v6
