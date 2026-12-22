@@ -739,6 +739,10 @@ are on. No environment variable or secret is added. Deploy order:
    notifications), then watches the shadow results on Labor Review and the preview for about a week
    before turning automatic approve or close on. Turning automatic close on never closes a clock that
    was already due before it was turned on (the backlog guard); people clear that backlog.
+4. Labor AI supervisor alerts are in-app only (2026-12-22). Deploying the API and worker is enough
+   to stop Labor AI email: no environment variable and no database setting re-enables it. In-app
+   digests, the daily summary, and the paused alert keep firing. Queued Labor AI emails are
+   suppressed at send.
 
 Rollback: **remove the three names from `WORKER_CRON_JOBS` before redeploying an older worker** — an
 unknown name is a hard startup error. Keep the schema: from a checkout of this release run

@@ -604,7 +604,9 @@ allowlist, append `labor_ai_sweep_job` (every 15 minutes, at :02 / :17 / :32 / :
 worker's startup log shows the new build knows them — the old build treats them as unknown names and
 refuses to start. Take them out again **before** rolling the worker back. Their behavior is governed
 by the per-company Labor AI settings in the database (Admin → Labor AI), not by configuration, and
-they make no Anthropic call, so `allow_ai_egress` does not affect them. See
+they make no Anthropic call, so `allow_ai_egress` does not affect them. Labor AI supervisor
+alerts are in-app only (2026-12-22); no environment variable turns Labor AI email on or off.
+`SMTP_*` still governs every other notification email. See
 `docs/DEPLOYMENT_RUNBOOK.md` → Labor AI and `docs/LABOR_AI.md`.
 
 The worker also needs the API's `DATABASE_URL`, `SECRET_KEY`, `REFRESH_TOKEN_SECRET_KEY`,

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from app.db.session import SessionLocal
 from app.services.email_service import email_service
+from app.services.notification_catalog import LABOR_AI_IN_APP_ONLY_EVENTS
 from app.services.notification_service import NotificationService
 
 logger = logging.getLogger(__name__)
@@ -80,19 +81,25 @@ async def send_email_task(
         # Recheck the current audience immediately before claiming the delivery:
         # edits apply to jobs already queued and to automatic retries as well.
         allowed = email_recipient_allowed(db, company_id, log.event_type, user_id)
+        if log.event_type in LABOR_AI_IN_APP_ONLY_EVENTS:
+            allowed = False
         if log.event_type == "email.daily_digest":
             context = dict(context or {})
             overrides = email_recipient_overrides(db, company_id)
             context["events"] = {
                 key: items
                 for key, items in context.get("events", {}).items()
-                if key not in overrides or user_id in overrides[key]
+                if key not in LABOR_AI_IN_APP_ONLY_EVENTS and (key not in overrides or user_id in overrides[key])
             }
             allowed = bool(context["events"])
         if not allowed:
             log.sent = False
             log.provider_status = "suppressed"
-            log.error = "Email disabled for this recipient in Admin Settings. No email was sent."
+            log.error = (
+                "Labor AI alerts are in-app only. No email was sent."
+                if log.event_type in LABOR_AI_IN_APP_ONLY_EVENTS
+                else "Email disabled for this recipient in Admin Settings. No email was sent."
+            )
             db.commit()
             return {"sent": False, "status": "suppressed"}
         recipient = str(user.email)

@@ -558,12 +558,14 @@ answers **503** and saves nothing. The still-working answer's row is best-effort
 | Event | When | Default channels | Link |
 |---|---|---|---|
 | `labor.clocks_open_after_shift` | Once per shift that ended with clocks still open 30 min later (once per production day with no shifts); a clock that becomes due after that digest (a later no-shift clock, an expired still-working hold) goes out in a follow-up digest of only the new clocks — each clock is announced once | in-app | `/labor-review?view=needs_you&status=open` |
-| `labor_ai.daily_summary` | 6:20 AM, the previous production day; skipped when every count is 0 | in-app + email | `/labor-review?view=needs_you` |
-| `labor_ai.paused` | The breaker paused automatic closes; only while auto-close is on; once per production day | in-app + email | `/labor-review?view=needs_you` |
+| `labor_ai.daily_summary` | 6:20 AM, the previous production day; skipped when every count is 0 | in-app | `/labor-review?view=needs_you` |
+| `labor_ai.paused` | The breaker paused automatic closes; only while auto-close is on; once per production day | in-app | `/labor-review?view=needs_you` |
 
 Bodies carry counts, company-local times, shift names and work-center names only — never a person's
-name, part number, operation name or explanation. None is SMS-eligible; operators get no
-notifications (screens reach them). See [NOTIFICATIONS.md](NOTIFICATIONS.md#labor-ai-alerts).
+name, part number, operation name or explanation. None is SMS-eligible; none emails (owner request
+2026-12-22). A saved preference, an Admin Email Recipients list, or a job queued before that change
+cannot turn Labor AI email back on. Operators get no notifications (screens reach them). See
+[NOTIFICATIONS.md](NOTIFICATIONS.md#labor-ai-alerts).
 
 ## Settings (Admin → Labor AI)
 

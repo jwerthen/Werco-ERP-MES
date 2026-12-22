@@ -200,7 +200,8 @@ Hank choice and keeps its email/SMS/digest channels false; the SMS editor cannot
 ### Labor AI alerts
 
 Three supervisor-facing events (2026-12-05, owner ruling 2: reminders go to the operators' screens
-and to supervisors in-app / by email — **no SMS**). All three are sent by the Labor AI worker crons
+and to supervisors in-app — **no SMS**). As of 2026-12-22 they are **in-app only**: Labor AI does
+not email. All three are sent by the Labor AI worker crons
 through `dispatch_direct` (`services/labor_ai_alerts.py`, called from `jobs/labor_ai_jobs.py`), never
 from an operational event, so `source_event_types` is empty. Each goes to its catalog audience
 (`catalog_audience_for`), and each is sent at most once per dedupe key: the job checks for an existing
@@ -214,7 +215,7 @@ in-app or log row with the same `(event_key, related_type, related_id)` before s
 | Dedupe key (`related_type` / `related_id`) | `LaborOpenClockDigest` / the shift end's UTC minute, or `LaborOpenClockDigestDay` / `YYYYMMDD`; a follow-up for clocks due after that digest is `LaborOpenClockDigestMore` / `LaborOpenClockDigestDayMore` / the newest entry id (each clock announced once, tracked in `labor_ai_state.alerted_entries`) | `LaborAiDailySummary` / `YYYYMMDD` | `LaborAiPaused` / `YYYYMMDD` |
 | `recurring` | `true` | `true` | `true` |
 | Recipients (catalog `roles`) | Supervisor, Manager | Supervisor, Manager | Admin, Manager |
-| Default channels | in-app | in-app + email | in-app + email |
+| Default channels | in-app | in-app | in-app |
 | `sms_eligible` | `false` | `false` | `false` |
 | Link | `/labor-review?view=needs_you&status=open` (`links.LABOR_REVIEW_OPEN`) | `/labor-review?view=needs_you` (`links.LABOR_REVIEW_NEEDS_YOU`) | Same as the summary |
 
@@ -225,9 +226,11 @@ between 2:41 PM and 3:05 PM at Brake 2, Laser 1. Labor AI will not close these i
 (work-center names sorted, the rest summarized as "and N more") The
 summary is titled *"Labor AI: closed {n}, approved {n}, {n} need you"*. Operators get no
 notification for their own clocks; the prompts on their screens are the reminder (see
-[KIOSK.md → Clock prompts](KIOSK.md#clock-prompts-labor-ai)). The crons fire only when the worker's
-`WORKER_CRON_JOBS` selects them (see `docs/DEPLOYMENT_RUNBOOK.md` → Labor AI). Behavior:
-[LABOR_AI.md](LABOR_AI.md).
+[KIOSK.md → Clock prompts](KIOSK.md#clock-prompts-labor-ai)). These three keys are in
+`LABOR_AI_IN_APP_ONLY_EVENTS`: they are absent from Admin Settings → Email Recipients, a saved
+preference cannot enable email or digest, and `send_email_task` suppresses any Labor AI email
+already queued. The crons fire only when the worker's `WORKER_CRON_JOBS` selects them (see
+`docs/DEPLOYMENT_RUNBOOK.md` → Labor AI). Behavior: [LABOR_AI.md](LABOR_AI.md).
 
 ### What actually fires in PR 1
 
@@ -1253,6 +1256,11 @@ carried to a same-as part (PR 10b, read through its re-confirmation chain), the 
 editors (independence) —
 a saved list could re-admit either. `change_log.suggestion_created` (Admin, Manager and
 Engineering-grant holders) is a role audience and remains configurable.
+
+**Labor AI alerts are excluded (2026-12-22).** `labor.clocks_open_after_shift`,
+`labor_ai.daily_summary` and `labor_ai.paused` are in-app only. They are not in `EMAIL_EVENTS`,
+never appear on Email Recipients, the `PUT` refuses those keys **400**, and a list saved while
+the summary and paused alert still emailed is ignored.
 
 ## Compliance invariants (checklist)
 

@@ -21,7 +21,7 @@ catalog audience (``catalog_audience_for``), each sent at most once per its dedu
 CONTENT RULE (docs/NOTIFICATIONS.md section 11.1): titles and bodies carry counts, company-local
 times, shift names and work-center names only -- never a person's name, a part number, an
 operation name or an explanation. The dispatcher reads nothing back, so what is written here is
-exactly what an inbox row or an email says.
+exactly what an inbox row says. Labor AI alerts are in-app only: they never email.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ def shift_related_id(shift_end_utc: datetime) -> int:
 
 
 def already_sent(db: Session, company_id: int, event_key: str, related_type: str, related_id: int) -> bool:
-    """A notification with this key already exists for this company (in-app row or email log)."""
+    """A notification with this key already exists for this company (in-app row or a prior email log)."""
     for model, key_column in ((Notification, Notification.event_key), (NotificationLog, NotificationLog.event_type)):
         hit = (
             db.query(model.id)

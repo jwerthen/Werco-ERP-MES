@@ -71,7 +71,21 @@ def test_default_recipients_are_exact_addresses_and_read_does_not_persist(client
         assert not result[key]["is_custom"]
     assert result["ncr.created"]["user_ids"] is None
     assert "account.locked" not in result
+    assert "labor_ai.daily_summary" not in result
+    assert "labor_ai.paused" not in result
+    assert "labor.clocks_open_after_shift" not in result
     assert db_session.query(QuoteSettings).count() == 0
+
+
+def test_labor_ai_email_recipient_lists_are_refused_and_ignored(client, db_session, admin_user, test_user):
+    refused = client.put(
+        f"{URL}/labor_ai.daily_summary", json={"user_ids": [test_user.id]}, headers=headers(admin_user)
+    )
+    assert refused.status_code == 400
+    set_ids(db_session, "labor_ai.paused", [test_user.id])
+    assert email_recipient_ids(db_session, 1, "labor_ai.paused") is None
+    listed = events(client.get(URL, headers=headers(admin_user)))
+    assert "labor_ai.paused" not in listed
 
 
 def test_missing_defaults_fail_closed_and_are_visible(client, db_session, admin_user):

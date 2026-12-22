@@ -451,10 +451,10 @@ ALL_CRON_JOBS: List[CronJob] = [
     cron(check_hank_watches_job, minute=set(range(0, 60, 5))),
     # Labor AI (spec 5.5). The sweep WRITES (automatic closes / approvals per each company's
     # settings, shadow rows, estimate fill) and sends in-app alerts; the learner rewrites the
-    # derived standards cache; the summary sends in-app + email. None creates supply.
+    # derived standards cache; the summary sends in-app only. None creates supply.
     cron(labor_ai_sweep_job, minute={2, 17, 32, 47}),  # every 15 min at :02/:17/:32/:47
     cron(learn_labor_standards_job, hour=1, minute=45),  # 1:45 AM daily -- WRITES standards + estimates
-    cron(labor_ai_daily_summary_job, hour=6, minute=20),  # 6:20 AM daily -- sends in-app + email
+    cron(labor_ai_daily_summary_job, hour=6, minute=20),  # 6:20 AM daily -- sends in-app only
 ]
 keep_cron_results(ALL_CRON_JOBS)  # arq.cron() keeps no result; record_cron_run reads it back
 

@@ -39,6 +39,17 @@ CHANNEL_SMS = "sms"
 CHANNEL_DIGEST = "digest"
 ALL_CHANNELS = frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL, CHANNEL_SMS, CHANNEL_DIGEST})
 
+# Labor AI supervisor alerts stay in-app (owner request 2026-12-22: no Labor AI emails).
+# Catalog defaults are in-app only; this set is the send-time fence so a saved preference
+# row, an Admin email-recipient list, or a job queued before the change cannot mail them.
+LABOR_AI_IN_APP_ONLY_EVENTS = frozenset(
+    {
+        "labor.clocks_open_after_shift",
+        "labor_ai.daily_summary",
+        "labor_ai.paused",
+    }
+)
+
 
 class Category:
     PRODUCTION = "Production"
@@ -1243,7 +1254,7 @@ _ENTRIES: List[CatalogEntry] = [
         ),
         category=Category.PRODUCTION,
         severity="info",
-        default_channels=frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL}),
+        default_channels=frozenset({CHANNEL_IN_APP}),
         sms_eligible=False,
         # One summary per company production day ("LaborAiDailySummary", YYYYMMDD).
         recurring=True,
@@ -1259,7 +1270,7 @@ _ENTRIES: List[CatalogEntry] = [
         ),
         category=Category.SYSTEM,
         severity="warning",
-        default_channels=frozenset({CHANNEL_IN_APP, CHANNEL_EMAIL}),
+        default_channels=frozenset({CHANNEL_IN_APP}),
         sms_eligible=False,
         # At most once per production day ("LaborAiPaused", YYYYMMDD).
         recurring=True,

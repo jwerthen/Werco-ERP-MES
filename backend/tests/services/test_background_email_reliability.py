@@ -146,6 +146,39 @@ def test_durable_claim_resolves_recipient_and_replays_without_smtp(db_session, a
 
 
 @pytest.mark.requires_db
+def test_queued_labor_ai_email_is_suppressed_before_smtp(db_session, admin_user, monkeypatch):
+    row = NotificationLog(
+        company_id=1,
+        user_id=admin_user.id,
+        channel='email',
+        event_type='labor_ai.daily_summary',
+        subject='Labor AI: closed 1, approved 0, 0 need you',
+        sent=False,
+        provider_status='queued',
+    )
+    db_session.add(row)
+    db_session.commit()
+    monkeypatch.setattr(jobs, 'SessionLocal', lambda: db_session)
+    monkeypatch.setattr(db_session, 'close', lambda: None)
+    smtp = AsyncMock(return_value=True)
+    monkeypatch.setattr(jobs.email_service, 'send_email', smtp)
+    result = asyncio.run(
+        jobs.send_email_task(
+            to=admin_user.email,
+            subject=row.subject,
+            notification_log_id=row.id,
+            company_id=1,
+            user_id=admin_user.id,
+        )
+    )
+    assert result == {'sent': False, 'status': 'suppressed'}
+    smtp.assert_not_called()
+    db_session.refresh(row)
+    assert row.provider_status == 'suppressed'
+    assert 'in-app only' in (row.error or '')
+
+
+@pytest.mark.requires_db
 @pytest.mark.parametrize('outcome', ['failed', 'unknown', 'skipped'])
 def test_terminal_outcome_is_visible_and_never_auto_resends(db_session, queued_email, monkeypatch, outcome):
     row, payload = queued_email
