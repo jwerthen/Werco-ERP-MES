@@ -457,6 +457,7 @@ test('AI rows render tagged and read-only, and save as proposals by the signed r
   // Proposals only: nothing to accept or pick, and page-level accept-all ignores the AI rows.
   expect(within(read).queryByRole('checkbox')).toBeNull();
   expect(within(read).queryByRole('combobox', { name: /Pick a part/ })).toBeNull();
+  expect(within(read).queryByTestId('tag-assembly-12')).toBeNull();
   expect(within(read).getByText('Saves as a proposal')).toBeInTheDocument();
   expect(within(read).getByText('Saves unmatched')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Accept all exact matches/ })).toBeDisabled();

@@ -88,6 +88,19 @@ class TestNestUnitsResolution:
         row = next(item for item in listed if item["id"] == child["id"])
         assert row["nest_units"][0]["part_number"] == unit.part.part_number
 
+        work_order = db_session.query(WorkOrder).filter(WorkOrder.id == child["id"]).one()
+        work_order.customer_name = "Acme"
+        work_order.customer_po = "PO-NEST"
+        db_session.commit()
+        dashboard = client.get(
+            "/api/v1/work-orders/customer-po-dashboard",
+            headers=headers_for(admin),
+            params={"customer_name": "Acme", "customer_po": "PO-NEST"},
+        )
+        assert dashboard.status_code == status.HTTP_200_OK, dashboard.text
+        po_row = next(item for item in dashboard.json()["items"] if item["id"] == child["id"])
+        assert po_row["nest_units"][0]["part_id"] == unit.part.id
+
         browsed = client.get(BROWSE, headers=headers_for(admin), params={"work_order_type": "laser_cutting"}).json()
         item = next(entry for entry in browsed["items"] if entry["id"] == child["id"])
         assert item["nest_units"][0]["part_id"] == unit.part.id

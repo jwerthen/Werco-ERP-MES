@@ -23,6 +23,7 @@ import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { workspaceIdentity } from '../hooks/useWorkspaceRecords';
 import { formatCentralDate, formatCentralDateTime } from '../utils/centralTime';
 import { customerPoDashboardUrl } from '../utils/customerPurchaseOrders';
+import { formatNestUnits } from '../utils/nestUnits';
 import type {
   CustomerPODashboardResponse,
   CustomerPODashboardParams,
@@ -376,10 +377,14 @@ function WorkOrderRows({ items }: { items: CustomerPOWorkOrder[] }) {
                     <WorkOrderIdentity wo={wo} />
                   </td>
                   <td className="max-w-52 px-3 py-2">
-                    <p className="break-words font-medium text-slate-200">
-                      {wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—')}
+                    <p className="break-words font-medium text-slate-200" title={formatNestUnits(wo.nest_units)?.title}>
+                      {formatNestUnits(wo.nest_units)?.label ||
+                        wo.part_number ||
+                        (wo.work_order_type === 'laser_cutting' ? 'Nest package' : '—')}
                     </p>
-                    <p className="mt-1 text-xs text-slate-400">{wo.part_name}</p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {formatNestUnits(wo.nest_units)?.description || wo.part_name}
+                    </p>
                   </td>
                   <td className="px-3 py-2">
                     <StatusBadge status={wo.status} />
@@ -410,9 +415,12 @@ function WorkOrderRows({ items }: { items: CustomerPOWorkOrder[] }) {
                 <WorkOrderIdentity wo={wo} />
                 <StatusBadge status={wo.status} className="shrink-0" />
               </div>
-              <p className="break-words text-sm text-slate-300">
-                {wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : 'No part')}{' '}
-                {wo.part_name && `· ${wo.part_name}`}
+              <p className="break-words text-sm text-slate-300" title={formatNestUnits(wo.nest_units)?.title}>
+                {formatNestUnits(wo.nest_units)?.label ||
+                  wo.part_number ||
+                  (wo.work_order_type === 'laser_cutting' ? 'Nest package' : 'No part')}{' '}
+                {(formatNestUnits(wo.nest_units)?.description || wo.part_name) &&
+                  `· ${formatNestUnits(wo.nest_units)?.description || wo.part_name}`}
               </p>
               <JobProgress wo={wo} />
               <Operations wo={wo} />

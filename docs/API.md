@@ -1760,14 +1760,15 @@ company-scoped.
 > (`{"detail": "This record was modified by someone else. Refresh and try again."}`) via an app-wide
 > `StaleDataError` handler instead of silently losing the write.
 >
-> **`nest_units` on work-order reads.** `GET /work-orders/`, `GET /work-orders/browse` and
-> `GET /work-orders/{id}` carry computed `nest_units`: `[{part_id, part_number, part_name,
-> drawing_number}]`, deduped and ordered by part number then part id. Resolution: distinct
-> `laser_nest_parts.unit_part_id` on live, non-deleted nests of that work order (tenant-scoped,
-> batched on the list and browse reads); else, for a laser-cutting child / package with a parent,
-> the parent's `part_id`, or the work order's own `part_id` if set; else `[]`. Read endpoints never
-> parse a nest PDF. `GET /work-orders/{id}` also carries `part_number` and `part_name`, and each
-> operation's `laser_nest` payload carries the same `nest_units` for that nest.
+> **`nest_units` on work-order reads.** `GET /work-orders/`, `GET /work-orders/browse`,
+> `GET /work-orders/customer-po-dashboard` and `GET /work-orders/{id}` carry computed `nest_units`:
+> `[{part_id, part_number, part_name, drawing_number}]`, deduped and ordered by part number then
+> part id. Resolution: distinct `laser_nest_parts.unit_part_id` on live, non-deleted nests of that
+> work order (tenant-scoped, batched on the list, browse and customer-PO reads); else, for a
+> laser-cutting child / package with a parent, the parent's `part_id`, or the work order's own
+> `part_id` if set; else `[]`. Read endpoints never parse a nest PDF. `GET /work-orders/{id}` also
+> carries `part_number` and `part_name`, and each operation's `laser_nest` payload carries the same
+> `nest_units` for that nest.
 >
 > **`version` is carried on the LIST shape too** (`WorkOrderSummary`, so every `GET /work-orders/` row
 > has it), not only on the detail response. That is what lets a client edit a header field straight
@@ -5943,7 +5944,7 @@ environment variable or deployment configuration change is needed.
 > rows_written, confirmed, proposed, unmatched}]}` (`proposed` is non-zero only for an AI read, below). Both routes refuse every API token (any scope) and every
 > crew-station badge or station token **403** `API_TOKEN_NEST_PART_BACKFILL` before anything is
 > read, and a **badge-only session** (a person's own app session signed in with a badge and no PIN)
-> **403** `Sign in with your PIN or password to do this.`, and none of the three is an MCP tool (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`).
+> **403** `Sign in with your PIN or password to do this.`, and none of the backfill routes is an MCP tool (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`).
 >
 > `POST /laser-nests/parts/backfill/commit-unit` tags the assembly only. Body `nests` (1–25), each
 > `laser_nest_id`, `document_id`, required `unit_part_id`, optional `units`. The stored PDF is

@@ -398,15 +398,19 @@ function NestCard({
                 ? `Save ${decidedCount} link${decidedCount === 1 ? '' : 's'}`
                 : 'Save, none accepted'}
           </LoadingButton>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={rematching || saving || table.unit?.part_id == null}
-            onClick={onTagAssembly}
-            data-testid={`tag-assembly-${nest.laser_nest_id}`}
-          >
-            Tag assembly only
-          </Button>
+          {/* Unit-only tagging re-reads the stored PDF's text table. An AI read of a
+              scan has no such table, so the server would 409; keep the action off. */}
+          {nest.can_commit && !aiRead && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={rematching || saving || table.unit?.part_id == null}
+              onClick={onTagAssembly}
+              data-testid={`tag-assembly-${nest.laser_nest_id}`}
+            >
+              Tag assembly only
+            </Button>
+          )}
         </div>
       </div>
 
@@ -786,7 +790,8 @@ export default function LaserNestPartsBackfill() {
     nests
       .filter(
         nest =>
-          canCommitNest(nest, tableFor(nest), aiTokens[nest.laser_nest_id]) &&
+          nest.can_commit &&
+          !isAiReadTable(tableFor(nest)) &&
           ids.includes(nest.laser_nest_id) &&
           tableFor(nest).unit?.part_id != null
       )
