@@ -36,6 +36,7 @@ def test_single_head_and_revision_chain():
     assert scripts.get_revision(REVISION).down_revision == DOWN_REVISION
     # 155_laser_nest_unit_part revises this revision, so 154 is no longer the head.
     assert scripts.get_revision("155_laser_nest_unit_part").down_revision == REVISION
+    assert scripts.get_revision("156_laser_nest_unit_cleared").down_revision == "155_laser_nest_unit_part"
 
 
 def test_revision_id_is_the_file_stem_and_fits_alembic_version():

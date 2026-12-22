@@ -30,8 +30,10 @@ def _script_directory() -> ScriptDirectory:
 
 def test_single_head_and_revision_chain():
     scripts = _script_directory()
-    assert scripts.get_heads() == [REVISION]
+    assert len(scripts.get_heads()) == 1, scripts.get_heads()
     assert scripts.get_revision(REVISION).down_revision == DOWN_REVISION
+    # 156_laser_nest_unit_cleared revises this revision, so 155 is no longer the head.
+    assert scripts.get_revision("156_laser_nest_unit_cleared").down_revision == REVISION
 
 
 def test_revision_id_is_the_file_stem_and_fits_alembic_version():

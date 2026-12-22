@@ -37,11 +37,35 @@ def _live_nest_on_work_order(company_id):
     )
 
 
+def _nest_has_resolved_unit(company_id):
+    """A live nest on this WO already resolves a unit from its tag or parts rows."""
+    tagged = exists().where(
+        _live_nest_on_work_order(company_id),
+        LaserNest.unit_part_id.isnot(None),
+    )
+    parts_unit = exists().where(
+        _live_nest_on_work_order(company_id),
+        LaserNest.unit_part_id.is_(None),
+        LaserNest.unit_assembly_cleared.is_(False),
+        LaserNestPart.company_id == company_id,
+        LaserNestPart.laser_nest_id == LaserNest.id,
+        LaserNestPart.unit_part_id.isnot(None),
+    )
+    return or_(tagged, parts_unit)
+
+
 def _assembly_part_clause(company_id, assembly_part_id):
-    """Work orders whose part, nest tag, parts-row unit, or laser-child parent is this assembly."""
+    """Work orders whose displayed assembly matches ``assembly_part_id``.
+
+    Precedence matches ``nest_units``: office tag, else parts-row units on an
+    untagged uncleared nest, else the laser child's parent / own part when no
+    nest on the job has resolved a unit.
+    """
     nest_tag = exists().where(_live_nest_on_work_order(company_id), LaserNest.unit_part_id == assembly_part_id)
     parts_unit = exists().where(
         _live_nest_on_work_order(company_id),
+        LaserNest.unit_part_id.is_(None),
+        LaserNest.unit_assembly_cleared.is_(False),
         LaserNestPart.company_id == company_id,
         LaserNestPart.laser_nest_id == LaserNest.id,
         LaserNestPart.unit_part_id == assembly_part_id,
@@ -54,7 +78,20 @@ def _assembly_part_clause(company_id, assembly_part_id):
             ParentWO.c.part_id == assembly_part_id,
         )
     )
-    return or_(WorkOrder.part_id == assembly_part_id, nest_tag, parts_unit, parent_part)
+    fallback = and_(
+        WorkOrder.work_order_type == "laser_cutting",
+        ~_nest_has_resolved_unit(company_id),
+        or_(parent_part, WorkOrder.part_id == assembly_part_id),
+    )
+    own_part = and_(
+        WorkOrder.work_order_type != "laser_cutting",
+        WorkOrder.part_id == assembly_part_id,
+    )
+    return or_(own_part, nest_tag, parts_unit, fallback)
+
+
+def _part_matches_pattern(part_alias, pattern):
+    return or_(part_alias.c.part_number.ilike(pattern, escape="\\"), part_alias.c.name.ilike(pattern, escape="\\"))
 
 
 def _nest_assembly_search_clause(company_id, pattern):
@@ -74,15 +111,61 @@ def _nest_assembly_search_clause(company_id, pattern):
             WorkOrderOperation.work_order_id == WorkOrder.id,
             LaserNest.company_id == company_id,
             LaserNest.is_deleted.is_(False),
-            or_(unit_part.c.part_number.ilike(pattern, escape="\\"), unit_part.c.name.ilike(pattern, escape="\\")),
+            _part_matches_pattern(unit_part, pattern),
         )
     )
-    return tagged
+    parts_part = Part.__table__.alias("nest_parts_unit_part")
+    parts_match = exists(
+        select(LaserNest.id)
+        .select_from(LaserNest)
+        .join(
+            WorkOrderOperation,
+            and_(
+                WorkOrderOperation.id == LaserNest.work_order_operation_id,
+                WorkOrderOperation.company_id == company_id,
+            ),
+        )
+        .join(
+            LaserNestPart,
+            and_(
+                LaserNestPart.laser_nest_id == LaserNest.id,
+                LaserNestPart.company_id == company_id,
+                LaserNestPart.unit_part_id.isnot(None),
+            ),
+        )
+        .join(parts_part, and_(parts_part.c.id == LaserNestPart.unit_part_id, parts_part.c.company_id == company_id))
+        .where(
+            WorkOrderOperation.work_order_id == WorkOrder.id,
+            LaserNest.company_id == company_id,
+            LaserNest.is_deleted.is_(False),
+            LaserNest.unit_part_id.is_(None),
+            LaserNest.unit_assembly_cleared.is_(False),
+            _part_matches_pattern(parts_part, pattern),
+        )
+    )
+    ParentWO = WorkOrder.__table__.alias("search_assembly_parent")
+    parent_part = Part.__table__.alias("search_assembly_parent_part")
+    parent_match = exists(
+        select(ParentWO.c.id)
+        .select_from(ParentWO)
+        .join(parent_part, and_(parent_part.c.id == ParentWO.c.part_id, parent_part.c.company_id == company_id))
+        .where(
+            ParentWO.c.id == WorkOrder.parent_work_order_id,
+            ParentWO.c.company_id == company_id,
+            _part_matches_pattern(parent_part, pattern),
+        )
+    )
+    fallback = and_(
+        WorkOrder.work_order_type == "laser_cutting",
+        ~_nest_has_resolved_unit(company_id),
+        parent_match,
+    )
+    return or_(tagged, parts_match, fallback)
 
 
 def _nest_assembly_part_number(company_id):
     unit_part = Part.__table__.alias("group_nest_unit_part")
-    return (
+    tagged = (
         select(func.min(unit_part.c.part_number))
         .select_from(LaserNest)
         .join(
@@ -102,6 +185,57 @@ def _nest_assembly_part_number(company_id):
         .correlate(WorkOrder)
         .scalar_subquery()
     )
+    parts_part = Part.__table__.alias("group_nest_parts_unit_part")
+    parts_unit = (
+        select(func.min(parts_part.c.part_number))
+        .select_from(LaserNest)
+        .join(
+            WorkOrderOperation,
+            and_(
+                WorkOrderOperation.id == LaserNest.work_order_operation_id,
+                WorkOrderOperation.company_id == company_id,
+            ),
+        )
+        .join(
+            LaserNestPart,
+            and_(
+                LaserNestPart.laser_nest_id == LaserNest.id,
+                LaserNestPart.company_id == company_id,
+                LaserNestPart.unit_part_id.isnot(None),
+            ),
+        )
+        .join(parts_part, and_(parts_part.c.id == LaserNestPart.unit_part_id, parts_part.c.company_id == company_id))
+        .where(
+            WorkOrderOperation.work_order_id == WorkOrder.id,
+            LaserNest.company_id == company_id,
+            LaserNest.is_deleted.is_(False),
+            LaserNest.unit_part_id.is_(None),
+            LaserNest.unit_assembly_cleared.is_(False),
+        )
+        .correlate(WorkOrder)
+        .scalar_subquery()
+    )
+    ParentWO = WorkOrder.__table__.alias("group_assembly_parent")
+    parent_part = Part.__table__.alias("group_assembly_parent_part")
+    parent_number = (
+        select(parent_part.c.part_number)
+        .select_from(ParentWO)
+        .join(parent_part, and_(parent_part.c.id == ParentWO.c.part_id, parent_part.c.company_id == company_id))
+        .where(
+            ParentWO.c.id == WorkOrder.parent_work_order_id,
+            ParentWO.c.company_id == company_id,
+        )
+        .correlate(WorkOrder)
+        .scalar_subquery()
+    )
+    fallback = case(
+        (
+            and_(WorkOrder.work_order_type == "laser_cutting", ~_nest_has_resolved_unit(company_id)),
+            parent_number,
+        ),
+        else_=None,
+    )
+    return func.coalesce(tagged, parts_unit, fallback)
 
 
 def late_promise_date():
@@ -244,6 +378,8 @@ def browse_work_orders(
     )
     if customer:
         query = query.filter(WorkOrder.customer_name == customer)
+    if assembly_part_id is not None:
+        query = query.filter(_assembly_part_clause(company_id, assembly_part_id))
     type_counts = {'production': 0, 'laser_cutting': 0}
     for wo_type, count in (
         query.with_entities(WorkOrder.work_order_type, func.count(WorkOrder.id))
@@ -256,8 +392,6 @@ def browse_work_orders(
             type_counts['production'] += count
     if type_predicate is not None:
         query = query.filter(type_predicate)
-    if assembly_part_id is not None:
-        query = query.filter(_assembly_part_clause(company_id, assembly_part_id))
     total, overdue_count, in_progress_count, today_count, on_hold_count = query.with_entities(
         func.count(WorkOrder.id),
         func.sum(case((overdue, 1), else_=0)),

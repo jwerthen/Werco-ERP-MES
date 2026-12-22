@@ -3281,7 +3281,7 @@ export default function WorkOrderDetail() {
               }
               return null;
             })()}
-            {workOrder.work_order_type === 'laser_cutting' && canManageNests && (
+            {workOrder.work_order_type === 'laser_cutting' && !workOrder.part_id && canManageNests && (
               <button
                 type="button"
                 className="btn-secondary btn-sm mt-2"

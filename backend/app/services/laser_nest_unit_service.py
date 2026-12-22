@@ -16,11 +16,17 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, joinedload
 
+from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
 from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.laser_nest_part import LaserNestPart
 from app.models.part import Part
-from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderType
+from app.models.work_order import (
+    TERMINAL_WORK_ORDER_STATUSES,
+    WorkOrder,
+    WorkOrderOperation,
+    WorkOrderType,
+)
 from app.services.laser_nest_parts_matcher import resolve_unit
 from app.services.laser_nest_units_service import nest_unit_dict, nest_units_for_nests
 
@@ -33,6 +39,7 @@ PARENT_HAS_LASER_CHILD_DETAIL = (
     "or import onto the existing laser job."
 )
 NOT_STANDALONE_LASER_DETAIL = "Only a standalone laser nest work order can be linked to a parent assembly."
+PARENT_TERMINAL_DETAIL = "cannot add or replace nests on a work order in terminal status '{status}'"
 LASER_CUTTING = WorkOrderType.LASER_CUTTING.value
 
 
@@ -55,6 +62,7 @@ def apply_nest_unit_part_id(
     if unit_part_id is not None:
         resolve_live_unit(db, company_id, unit_part_id)
     nest.unit_part_id = unit_part_id
+    nest.unit_assembly_cleared = unit_part_id is None
     if sync_parts_rows:
         rows = tenant_query(db, LaserNestPart, company_id).filter(LaserNestPart.laser_nest_id == nest.id).all()
         for row in rows:
@@ -62,22 +70,31 @@ def apply_nest_unit_part_id(
     sync_package_unit_part_id(db, nest.package_id, company_id)
 
 
-def sync_nest_unit_from_parts(db: Session, nest: LaserNest, *, company_id: int) -> None:
-    """Copy a unique parts-row unit onto the nest. Leave a mixed nest untagged."""
+def _parts_unit_ids(db: Session, nest: LaserNest, company_id: int) -> set:
     unit_ids = {
         row.unit_part_id for row in (nest.parts or []) if row.company_id == company_id and row.unit_part_id is not None
     }
-    if not unit_ids:
-        loaded = (
-            tenant_query(db, LaserNestPart, company_id)
-            .filter(LaserNestPart.laser_nest_id == nest.id, LaserNestPart.unit_part_id.isnot(None))
-            .with_entities(LaserNestPart.unit_part_id)
-            .all()
-        )
-        unit_ids = {unit_id for (unit_id,) in loaded}
+    if unit_ids:
+        return unit_ids
+    loaded = (
+        tenant_query(db, LaserNestPart, company_id)
+        .filter(LaserNestPart.laser_nest_id == nest.id, LaserNestPart.unit_part_id.isnot(None))
+        .with_entities(LaserNestPart.unit_part_id)
+        .all()
+    )
+    return {unit_id for (unit_id,) in loaded}
+
+
+def sync_nest_unit_from_parts(db: Session, nest: LaserNest, *, company_id: int) -> None:
+    """Copy a unique parts-row unit onto an untagged nest. Never overwrite an office tag."""
+    if nest.unit_part_id is not None:
+        sync_package_unit_part_id(db, nest.package_id, company_id)
+        return
+    unit_ids = _parts_unit_ids(db, nest, company_id)
     if len(unit_ids) == 1:
         nest.unit_part_id = next(iter(unit_ids))
-    elif nest.unit_part_id is None and not unit_ids:
+        nest.unit_assembly_cleared = False
+    elif not unit_ids and not nest.unit_assembly_cleared:
         nest.unit_part_id = _fallback_unit_for_nest(db, nest, company_id)
     sync_package_unit_part_id(db, nest.package_id, company_id)
 
@@ -149,7 +166,43 @@ def stamp_imported_nest_unit(
             for row in nest.parts:
                 if row.unit_part_id is None:
                     row.unit_part_id = chosen
+        nest.unit_assembly_cleared = False
         sync_package_unit_part_id(db, nest.package_id, company_id)
+
+
+def resolve_parent_assembly_for_link(
+    db: Session,
+    *,
+    company_id: int,
+    parent_work_order_id: int,
+    linking_work_order_id: Optional[int] = None,
+) -> WorkOrder:
+    """Load a production parent that can take a standalone laser child. Takes the child-create lock."""
+    parent = (
+        tenant_query(db, WorkOrder, company_id)
+        .filter(WorkOrder.id == parent_work_order_id, WorkOrder.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if parent is None:
+        raise HTTPException(status_code=404, detail=PARENT_NOT_FOUND_DETAIL)
+    parent_type = getattr(parent.work_order_type, "value", parent.work_order_type)
+    if parent_type == LASER_CUTTING or parent.part_id is None:
+        raise HTTPException(status_code=409, detail=PARENT_NOT_PRODUCTION_DETAIL)
+    parent_status = getattr(parent.status, "value", parent.status)
+    if parent.status in TERMINAL_WORK_ORDER_STATUSES:
+        raise HTTPException(status_code=409, detail=PARENT_TERMINAL_DETAIL.format(status=parent_status))
+    acquire_generator_lock(db, f"laser_child_work_order:{parent.id}", company_id)
+    existing_filters = [
+        WorkOrder.parent_work_order_id == parent.id,
+        WorkOrder.work_order_type == LASER_CUTTING,
+        WorkOrder.is_deleted == False,  # noqa: E712
+    ]
+    if linking_work_order_id is not None:
+        existing_filters.append(WorkOrder.id != linking_work_order_id)
+    existing = tenant_query(db, WorkOrder, company_id).filter(*existing_filters).first()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail=PARENT_HAS_LASER_CHILD_DETAIL)
+    return parent
 
 
 def list_nests_with_no_assembly(
@@ -215,7 +268,7 @@ def link_standalone_laser_work_order(
 ) -> WorkOrder:
     """Attach or clear a standalone laser WO's parent assembly. Caller audits."""
     work_order_type = getattr(work_order.work_order_type, "value", work_order.work_order_type)
-    if work_order_type != LASER_CUTTING:
+    if work_order_type != LASER_CUTTING or work_order.part_id is not None:
         raise HTTPException(status_code=409, detail=NOT_STANDALONE_LASER_DETAIL)
     if parent_work_order_id is None:
         work_order.parent_work_order_id = None
@@ -228,28 +281,12 @@ def link_standalone_laser_work_order(
             package.parent_work_order_id = None
         return work_order
 
-    parent = (
-        tenant_query(db, WorkOrder, company_id)
-        .filter(WorkOrder.id == parent_work_order_id, WorkOrder.is_deleted == False)  # noqa: E712
-        .first()
+    parent = resolve_parent_assembly_for_link(
+        db,
+        company_id=company_id,
+        parent_work_order_id=parent_work_order_id,
+        linking_work_order_id=work_order.id,
     )
-    if parent is None:
-        raise HTTPException(status_code=404, detail=PARENT_NOT_FOUND_DETAIL)
-    parent_type = getattr(parent.work_order_type, "value", parent.work_order_type)
-    if parent_type == LASER_CUTTING or parent.part_id is None:
-        raise HTTPException(status_code=409, detail=PARENT_NOT_PRODUCTION_DETAIL)
-    existing = (
-        tenant_query(db, WorkOrder, company_id)
-        .filter(
-            WorkOrder.parent_work_order_id == parent.id,
-            WorkOrder.work_order_type == LASER_CUTTING,
-            WorkOrder.is_deleted == False,  # noqa: E712
-            WorkOrder.id != work_order.id,
-        )
-        .first()
-    )
-    if existing is not None:
-        raise HTTPException(status_code=409, detail=PARENT_HAS_LASER_CHILD_DETAIL)
 
     work_order.parent_work_order_id = parent.id
     package = (
@@ -267,6 +304,7 @@ def link_standalone_laser_work_order(
                 (WorkOrderOperation.id == LaserNest.work_order_operation_id)
                 & (WorkOrderOperation.company_id == company_id),
             )
+            .options(joinedload(LaserNest.parts))
             .filter(
                 WorkOrderOperation.work_order_id == work_order.id,
                 LaserNest.is_deleted == False,  # noqa: E712
@@ -275,7 +313,21 @@ def link_standalone_laser_work_order(
             .all()
         )
         for nest in nests:
-            apply_nest_unit_part_id(db, nest, parent.part_id, company_id=company_id, sync_parts_rows=True)
+            if nest.unit_assembly_cleared:
+                continue
+            unit_ids = _parts_unit_ids(db, nest, company_id)
+            if len(unit_ids) > 1:
+                continue
+            if len(unit_ids) == 1:
+                nest.unit_part_id = next(iter(unit_ids))
+                nest.unit_assembly_cleared = False
+                sync_package_unit_part_id(db, nest.package_id, company_id)
+                continue
+            apply_nest_unit_part_id(db, nest, parent.part_id, company_id=company_id, sync_parts_rows=False)
+            rows = tenant_query(db, LaserNestPart, company_id).filter(LaserNestPart.laser_nest_id == nest.id).all()
+            for row in rows:
+                if row.unit_part_id is None:
+                    row.unit_part_id = parent.part_id
     return work_order
 
 

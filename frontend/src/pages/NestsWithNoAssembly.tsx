@@ -84,13 +84,19 @@ export default function NestsWithNoAssembly() {
       })) as NoAssemblyNestListResponse;
       if (requestId !== request.current) return;
       setList(value);
+      if (value.items.length === 0 && page > 1 && value.total > 0) {
+        const lastPage = Math.max(1, Math.ceil(value.total / PAGE_SIZE));
+        updateParams({ page: String(Math.min(page - 1, lastPage)) });
+      } else if (value.items.length === 0 && page > 1 && value.total === 0) {
+        updateParams({ page: null });
+      }
     } catch (err) {
       if (requestId !== request.current) return;
       setError(apiErrorDetail(err, "Couldn't load nests with no assembly."));
     } finally {
       if (requestId === request.current) setLoading(false);
     }
-  }, [workOrderId, page]);
+  }, [workOrderId, page, updateParams]);
 
   useEffect(() => {
     void load();

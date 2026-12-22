@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -92,6 +92,9 @@ class LaserNest(Base, TenantMixin, SoftDeleteMixin):
     # kept in sync with laser_nest_parts.unit_part_id on import, backfill and edits.
     # NULL means untagged. No ON DELETE: parts are only soft-deleted.
     unit_part_id = Column(Integer, ForeignKey("parts.id", name="fk_laser_nests_unit_part"), nullable=True, index=True)
+    # Office clear of the assembly tag (migration 156). When true, nest_units
+    # does not fall back to parts-row units or the parent / own part.
+    unit_assembly_cleared = Column(Boolean, nullable=False, default=False, server_default="false")
     planned_runs = Column(Integer, default=1, nullable=False)
     completed_runs = Column(Float, default=0.0, nullable=False)
     material = Column(String(100), nullable=True)

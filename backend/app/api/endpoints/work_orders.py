@@ -4301,38 +4301,13 @@ async def _run_laser_nest_import(
                     # commits (and audits) atomically with the package build.
                     parent_work_order: Optional[WorkOrder] = None
                     if parent_work_order_id is not None:
-                        from app.services.laser_nest_unit_service import (
-                            PARENT_HAS_LASER_CHILD_DETAIL,
-                            PARENT_NOT_FOUND_DETAIL,
-                            PARENT_NOT_PRODUCTION_DETAIL,
-                        )
+                        from app.services.laser_nest_unit_service import resolve_parent_assembly_for_link
 
-                        parent_work_order = (
-                            tenant_query(db, WorkOrder, company_id)
-                            .filter(
-                                WorkOrder.id == parent_work_order_id,
-                                WorkOrder.is_deleted == False,  # noqa: E712
-                            )
-                            .first()
+                        parent_work_order = resolve_parent_assembly_for_link(
+                            db,
+                            company_id=company_id,
+                            parent_work_order_id=parent_work_order_id,
                         )
-                        if parent_work_order is None:
-                            raise HTTPException(status_code=404, detail=PARENT_NOT_FOUND_DETAIL)
-                        parent_type = getattr(
-                            parent_work_order.work_order_type, "value", parent_work_order.work_order_type
-                        )
-                        if parent_type == WorkOrderType.LASER_CUTTING.value or parent_work_order.part_id is None:
-                            raise HTTPException(status_code=409, detail=PARENT_NOT_PRODUCTION_DETAIL)
-                        existing_child = (
-                            tenant_query(db, WorkOrder, company_id)
-                            .filter(
-                                WorkOrder.parent_work_order_id == parent_work_order.id,
-                                WorkOrder.work_order_type == WorkOrderType.LASER_CUTTING.value,
-                                WorkOrder.is_deleted == False,  # noqa: E712
-                            )
-                            .first()
-                        )
-                        if existing_child is not None:
-                            raise HTTPException(status_code=409, detail=PARENT_HAS_LASER_CHILD_DETAIL)
                     child_work_order = WorkOrder(
                         company_id=company_id,
                         work_order_number=generate_work_order_number(db, company_id),

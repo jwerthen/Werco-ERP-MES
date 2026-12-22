@@ -20,6 +20,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import LaserNestImportWizard from './LaserNestImportWizard';
 import { LaserNestPackagePreview, WorkCenter } from '../../types';
 import api from '../../services/api';
+import { selectComboBoxOption } from '../../test-utils/comboBox';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -29,6 +30,7 @@ jest.mock('../../services/api', () => ({
     previewLaserNestPackageStandalone: jest.fn(),
     importLaserNestPackageStandalone: jest.fn(),
     getWorkCenters: jest.fn(),
+    getParts: jest.fn(),
   },
 }));
 
@@ -94,9 +96,18 @@ async function previewPackage(previewMock: jest.Mock) {
   await screen.findByRole('button', { name: /^import 2 nests$/i });
 }
 
+async function pickStandaloneAssembly() {
+  const assembly = await screen.findByLabelText('Assembly / unit');
+  await waitFor(() => expect(mockApi.getParts).toHaveBeenCalled());
+  selectComboBoxOption(assembly, /ASM-100/);
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockApi.getWorkCenters.mockResolvedValue([TUBE, BRAKE, INACTIVE, ERMAKSAN]);
+  mockApi.getParts.mockResolvedValue([
+    { id: 90, part_number: 'ASM-100', name: 'Panel assembly', part_type: 'assembly' },
+  ] as never);
   mockApi.previewLaserNestPackageStandalone.mockResolvedValue(preview);
   mockApi.importLaserNestPackageStandalone.mockResolvedValue({
     package: preview,
@@ -129,6 +140,7 @@ describe('standalone dispatch strip', () => {
     await previewPackage(mockApi.previewLaserNestPackageStandalone as unknown as jest.Mock);
 
     fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2026-08-01' } });
+    await pickStandaloneAssembly();
     fireEvent.click(screen.getByRole('button', { name: /^import 2 nests$/i }));
 
     await waitFor(() => expect(mockApi.importLaserNestPackageStandalone).toHaveBeenCalledTimes(1));
@@ -143,6 +155,7 @@ describe('standalone dispatch strip', () => {
     await waitFor(() => expect(screen.getByLabelText('Work center')).toHaveValue('5'));
 
     fireEvent.change(screen.getByLabelText('Work center'), { target: { value: '' } });
+    await pickStandaloneAssembly();
     fireEvent.click(screen.getByRole('button', { name: /^import 2 nests$/i }));
 
     await waitFor(() => expect(mockApi.importLaserNestPackageStandalone).toHaveBeenCalledTimes(1));
@@ -167,6 +180,7 @@ describe('per-row WC override column', () => {
 
     // Row 1 → tube laser override; row 2 stays on "package default".
     fireEvent.change(screen.getByLabelText('Work center for sheet-1.pdf'), { target: { value: '6' } });
+    await pickStandaloneAssembly();
     fireEvent.click(screen.getByRole('button', { name: /^import 2 nests$/i }));
 
     await waitFor(() => expect(mockApi.importLaserNestPackageStandalone).toHaveBeenCalledTimes(1));
@@ -202,6 +216,7 @@ describe('per-row WC override column', () => {
     const rowSelect = screen.getByLabelText('Work center for sheet-1.pdf');
     fireEvent.change(rowSelect, { target: { value: '6' } });
     fireEvent.change(rowSelect, { target: { value: '' } });
+    await pickStandaloneAssembly();
     fireEvent.click(screen.getByRole('button', { name: /^import 2 nests$/i }));
 
     await waitFor(() => expect(mockApi.importLaserNestPackageStandalone).toHaveBeenCalledTimes(1));
