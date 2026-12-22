@@ -225,7 +225,12 @@ from app.services.quality_gate_service import (
 )
 from app.services.scheduling_service import SchedulingService
 from app.services.scrap_reason_service import resolve_scrap_reason_code_or_http
-from app.services.shop_floor_commands import _resolve_labor_source, hold_operation_command, report_production_command
+from app.services.shop_floor_commands import (
+    _resolve_labor_source,
+    apply_production_completion_side_effects,
+    hold_operation_command,
+    report_production_command,
+)
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.wallboard_service import (
     LABOR_ENTRY_TYPES,
@@ -4921,21 +4926,14 @@ def report_operation_production(
         active_entry = db.get(TimeEntry, response['active_time_entry']['id'])
         work_order = operation.work_order
         if response.get("operation_completed"):
-            db.flush()
-            apply_operation_completion_inventory_effects(
-                db, work_order, operation, user_id=current_user.id, company_id=company_id, audit=audit_service
-            )
-            if work_order.status == WorkOrderStatus.COMPLETE:
-                apply_completion_inventory_effects(
-                    db, work_order, user_id=current_user.id, company_id=company_id, audit=audit_service
-                )
-                apply_completion_cost_rollup(
-                    db, work_order, company_id=company_id, user_id=current_user.id, audit=audit_service
-                )
-            SchedulingService(db, company_id).update_availability_rates(
-                work_center_ids=[wc_id for wc_id in (response.get("affected_work_centers") or []) if wc_id],
-                horizon_days=90,
-                commit=False,
+            apply_production_completion_side_effects(
+                db,
+                work_order,
+                operation,
+                user_id=current_user.id,
+                company_id=company_id,
+                audit=audit_service,
+                affected_work_centers=response.get("affected_work_centers") or [],
             )
         db.commit()
         if response.get("operation_completed"):

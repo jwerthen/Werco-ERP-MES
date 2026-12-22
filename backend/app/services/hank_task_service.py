@@ -194,6 +194,9 @@ class HankTaskService:
         self.model_bound = model_bound
         token_id = getattr(user, '_api_token_id', None)
         self.credential_key = f'api:{token_id}' if token_id is not None else 'user'
+        # Set by a report_production execute that auto-completed an operation. The
+        # HTTP handler invalidates the work-center cache only after its commit.
+        self.refresh_work_centers_after_commit = False
 
     def _permissions(self):
         if self.user.is_superuser or self.user.role == UserRole.PLATFORM_ADMIN:
