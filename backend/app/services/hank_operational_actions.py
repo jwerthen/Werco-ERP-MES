@@ -184,11 +184,21 @@ class HankOperationalActions:
         )
 
     def production_preview(self, payload, locked):
-        operations = self.rows(WorkOrderOperation, WorkOrderOperation.id == payload.operation_id, locked)
-        if not operations:
+        # Discover the job without taking the work-order lock first. Floor
+        # production locks the reported operation, then the work order; routing
+        # changes lock every operation of the job in ascending id, then the work
+        # order. Locking the work order and then the siblings inverts that order
+        # and can deadlock a concurrent sibling report.
+        found = self.rows(WorkOrderOperation, WorkOrderOperation.id == payload.operation_id, False)
+        if not found:
             raise HTTPException(404, 'Operation not found')
-        operation = operations[0]
-        wo = self.tasks._work_order(operation.work_order_id, locked=locked)
+        work_order_id = found[0].work_order_id
+        sibling_operations = self.rows(WorkOrderOperation, WorkOrderOperation.work_order_id == work_order_id, locked)
+        operation = next((row for row in sibling_operations if row.id == payload.operation_id), None)
+        if operation is None:
+            raise HTTPException(404, 'Operation not found')
+        operations = [operation]
+        wo = self.tasks._work_order(work_order_id, locked=locked)
         if operation.status != OperationStatus.IN_PROGRESS:
             raise HTTPException(409, 'Report production only on an operation in progress')
         entries = self.rows(TimeEntry, (TimeEntry.operation_id == operation.id) & TimeEntry.clock_out.is_(None), locked)
@@ -223,8 +233,6 @@ class HankOperationalActions:
         step_records = self.rows(
             OperationStepRecord, OperationStepRecord.work_order_operation_id == operation.id, locked
         )
-        # will_complete_work_order depends on every other active operation's status.
-        sibling_operations = self.rows(WorkOrderOperation, WorkOrderOperation.work_order_id == wo.id, locked)
         changes = [
             f'{wo.work_order_number}, operation {operation.operation_number}: add {payload.quantity_complete_delta:g} good and '
             f'{payload.quantity_scrapped_delta:g} scrap.',

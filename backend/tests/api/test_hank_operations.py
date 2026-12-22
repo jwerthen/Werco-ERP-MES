@@ -16,6 +16,7 @@ from app.models.time_entry import TimeEntry
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_blocker import WorkOrderBlocker
 from app.services.audit_service import AuditService, AuditWriteError
+from app.services.hank_task_service import HankTaskService
 
 from .test_hank_tasks import execute, propose
 
@@ -353,6 +354,54 @@ def test_sibling_operation_status_change_stales_work_order_completion_review(
     assert op.status == OperationStatus.IN_PROGRESS
     assert entry.clock_out is None
     assert test_work_order.status != WorkOrderStatus.COMPLETE
+
+
+def test_hank_production_execute_locks_operations_before_work_order(
+    client, auth_headers, db_session, running, test_work_order, monkeypatch
+):
+    op, _entry = running
+    sibling = WorkOrderOperation(
+        company_id=1,
+        work_order_id=test_work_order.id,
+        work_center_id=op.work_center_id,
+        sequence=20,
+        name='Second operation',
+        status=OperationStatus.PENDING,
+    )
+    db_session.add(sibling)
+    db_session.commit()
+    task = propose(
+        client, auth_headers, 'report_production', {'operation_id': op.id, 'quantity_complete_delta': 2}
+    ).json()
+    locked_reads = []
+    original_rows = HankTaskService._rows
+    original_work_order = HankTaskService._work_order
+
+    def rows(self, *args, **kwargs):
+        result = original_rows(self, *args, **kwargs)
+        if kwargs.get('locked'):
+            model = args[0]
+            locked_reads.append((model.__name__, tuple(row.id for row in result)))
+        return result
+
+    def work_order(self, *args, **kwargs):
+        result = original_work_order(self, *args, **kwargs)
+        if kwargs.get('locked'):
+            locked_reads.append(('WorkOrder', (result.id,)))
+        return result
+
+    monkeypatch.setattr(HankTaskService, '_rows', rows)
+    monkeypatch.setattr(HankTaskService, '_work_order', work_order)
+    response = execute(client, auth_headers, task)
+    assert response.status_code == 200, response.text
+    operation_locks = [ids for name, ids in locked_reads if name == 'WorkOrderOperation']
+    work_order_locks = [i for i, (name, _ids) in enumerate(locked_reads) if name == 'WorkOrder']
+    assert operation_locks, locked_reads
+    assert work_order_locks, locked_reads
+    first_operation_lock = next(i for i, (name, _ids) in enumerate(locked_reads) if name == 'WorkOrderOperation')
+    assert first_operation_lock < work_order_locks[0]
+    assert set(operation_locks[0]) == {op.id, sibling.id}
+    assert list(operation_locks[0]) == sorted(operation_locks[0])
 
 
 def test_hank_hold_with_completing_report_is_refused_before_quantities_are_written(
