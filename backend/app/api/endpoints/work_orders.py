@@ -4072,6 +4072,14 @@ async def _run_laser_nest_import(
     nothing to replace: ``AuditService.log`` re-raises it, and the ``except`` below classifies it
     like any other (see ``_lock_laser_import_rows``).
     """
+    # Linking a standalone nest job to a parent is the same office judgment as
+    # POST /work-orders/{id}/link-parent. Refuse before the upload is read.
+    if parent_work_order_id is not None:
+        from app.services.part_change_service import assert_not_badge_only
+
+        if is_api_token_credential(current_user) or not is_interactive_person(current_user):
+            raise HTTPException(status_code=403, detail=API_TOKEN_NEST_PARENT_LINK)
+        assert_not_badge_only(current_user)
     # This PR's extension (see the helper): a standing API token may not re-import over nest
     # operations that carry recorded work. Checked FIRST -- before the rows parse, the upload
     # copy / extraction and any write -- against the laser work order the import would rebuild,
@@ -4833,6 +4841,10 @@ async def import_standalone_laser_nest_package(
     PENDING until ``POST /work-orders/{id}/release``. Pass ``release=true`` to put
     it on the floor immediately (RELEASED, nests READY, release stamped as the
     importer's).
+
+    ``parent_work_order_id`` links the new part-less job to a production assembly.
+    That is the same office judgment as ``POST /work-orders/{id}/link-parent``:
+    any API token, badge token, or badge-only session is 403.
     """
     return await _run_laser_nest_import(
         db=db,

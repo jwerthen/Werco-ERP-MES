@@ -1,13 +1,17 @@
 """Phase 2 nest assembly tag, worklist, browse filter, and parent link."""
 
+import io
+
 import pytest
 from fastapi import status
 from sqlalchemy.orm import Session
 
+from app.core.credentials import API_TOKEN_NEST_PARENT_LINK
 from app.models.laser_nest import LaserNest
 from app.models.laser_nest_part import LaserNestPart
+from app.models.part import Part
 from app.models.user import UserRole
-from app.models.work_order import WorkOrder, WorkOrderStatus
+from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from tests.api.test_laser_nest_parts import (
     COMPANY_A,
     Unit,
@@ -19,7 +23,7 @@ from tests.api.test_laser_nest_parts import (
     make_user,
     row,
 )
-from tests.api.test_laser_nest_standalone import _import_standalone_wo
+from tests.api.test_laser_nest_standalone import _cnc_zip, _import_standalone_wo, _standalone_import
 from tests.api.test_laser_nest_units import _standalone_nest, _tag_nest
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
@@ -330,3 +334,153 @@ def test_browse_type_counts_honor_assembly_filter(client, db_session: Session):
     assert body["type_counts"]["laser_cutting"] == 1
     assert body["type_counts"]["production"] == 0
     assert child["id"] in {row["id"] for row in body["items"]}
+
+
+def test_browse_cleared_laser_child_does_not_match_parent_assembly(client, db_session: Session):
+    admin = make_user(db_session)
+    make_laser_work_center(db_session, COMPANY_A)
+    parent = make_parent(db_session)
+    imported = import_package(client, headers_for(admin), parent.id, rows=[row()])
+    assert imported.status_code == status.HTTP_200_OK, imported.text
+    child = (
+        db_session.query(WorkOrder)
+        .filter(WorkOrder.parent_work_order_id == parent.id, WorkOrder.company_id == COMPANY_A)
+        .one()
+    )
+    nest = db_session.query(LaserNest).filter(LaserNest.company_id == COMPANY_A).order_by(LaserNest.id.desc()).first()
+    parent_part = db_session.query(Part).filter(Part.id == parent.part_id).one()
+
+    before = client.get(
+        "/api/v1/work-orders/browse",
+        headers=headers_for(admin),
+        params={"assembly_part_id": parent.part_id},
+    )
+    assert before.status_code == status.HTTP_200_OK, before.text
+    assert child.id in {row["id"] for row in before.json()["items"]}
+
+    cleared = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": None},
+    )
+    assert cleared.status_code == status.HTTP_200_OK, cleared.text
+
+    filtered = client.get(
+        "/api/v1/work-orders/browse",
+        headers=headers_for(admin),
+        params={"assembly_part_id": parent.part_id},
+    )
+    assert filtered.status_code == status.HTTP_200_OK, filtered.text
+    filtered_ids = {row["id"] for row in filtered.json()["items"]}
+    assert parent.id in filtered_ids
+    assert child.id not in filtered_ids
+
+    grouped = client.get(
+        "/api/v1/work-orders/browse",
+        headers=headers_for(admin),
+        params={"group": "assembly", "work_order_type": "laser_cutting"},
+    )
+    assert grouped.status_code == status.HTTP_200_OK, grouped.text
+    grouped_body = grouped.json()
+    child_row = next(row for row in grouped_body["items"] if row["id"] == child.id)
+    assert child_row["nest_units"] == []
+    assert "No assembly" in grouped_body["group_totals"]
+    assert parent_part.part_number not in grouped_body["group_totals"]
+
+
+def test_browse_cleared_standalone_search_does_not_use_parent_fallback(client, db_session: Session):
+    admin = make_user(db_session)
+    parent = make_parent(db_session)
+    work_center = make_laser_work_center(db_session, COMPANY_A)
+    child = _import_standalone_wo(client, db_session, admin, work_center)
+    linked = client.post(
+        f"/api/v1/work-orders/{child['id']}/link-parent",
+        headers=headers_for(admin),
+        json={"parent_work_order_id": parent.id},
+    )
+    assert linked.status_code == status.HTTP_200_OK, linked.text
+    child_nests = (
+        db_session.query(LaserNest)
+        .join(WorkOrderOperation, WorkOrderOperation.id == LaserNest.work_order_operation_id)
+        .filter(
+            WorkOrderOperation.work_order_id == child["id"],
+            LaserNest.company_id == COMPANY_A,
+            LaserNest.is_deleted.is_(False),
+        )
+        .all()
+    )
+    assert child_nests
+    for nest in child_nests:
+        cleared = client.post(
+            f"/api/v1/laser-nests/{nest.id}/unit",
+            headers=headers_for(admin),
+            json={"unit_part_id": None},
+        )
+        assert cleared.status_code == status.HTTP_200_OK, cleared.text
+
+    parent_part = db_session.query(Part).filter(Part.id == parent.part_id).one()
+    searched = client.get(
+        "/api/v1/work-orders/browse",
+        headers=headers_for(admin),
+        params={"search": parent_part.part_number, "work_order_type": "laser_cutting"},
+    )
+    assert searched.status_code == status.HTTP_200_OK, searched.text
+    assert child["id"] not in {row["id"] for row in searched.json()["items"]}
+
+
+def test_browse_customers_honor_assembly_filter(client, db_session: Session):
+    admin = make_user(db_session)
+    unit = Unit(db_session)
+    child_a, nest_a = _standalone_nest(client, db_session, admin)
+    child_b, nest_b = _standalone_nest(client, db_session, admin)
+    wo_a = db_session.query(WorkOrder).filter(WorkOrder.id == child_a["id"]).one()
+    wo_b = db_session.query(WorkOrder).filter(WorkOrder.id == child_b["id"]).one()
+    wo_a.customer_name = "Acme"
+    wo_b.customer_name = "Beta"
+    nest_a.unit_part_id = unit.part.id
+    nest_b.unit_part_id = unit.decoy.id
+    db_session.commit()
+
+    filtered = client.get(
+        "/api/v1/work-orders/browse",
+        headers=headers_for(admin),
+        params={"assembly_part_id": unit.part.id},
+    )
+    assert filtered.status_code == status.HTTP_200_OK, filtered.text
+    body = filtered.json()
+    assert child_a["id"] in {row["id"] for row in body["items"]}
+    assert child_b["id"] not in {row["id"] for row in body["items"]}
+    assert body["customers"] == ["Acme"]
+
+
+def test_api_token_cannot_standalone_import_with_parent(client, db_session: Session):
+    admin = make_user(db_session)
+    parent = make_parent(db_session)
+    work_center = make_laser_work_center(db_session, COMPANY_A)
+    refused = client.post(
+        "/api/v1/work-orders/laser-nest-packages/standalone/import",
+        headers=api_token_headers(client, admin),
+        data={
+            "work_center_id": str(work_center.id),
+            "release": "true",
+            "parent_work_order_id": str(parent.id),
+        },
+        files={"file": ("nests.zip", io.BytesIO(_cnc_zip("NEST-A_QTY1.nc")), "application/zip")},
+    )
+    assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
+    assert refused.json()["detail"] == API_TOKEN_NEST_PARENT_LINK
+    assert (
+        db_session.query(WorkOrder)
+        .filter(WorkOrder.parent_work_order_id == parent.id, WorkOrder.company_id == COMPANY_A)
+        .count()
+        == 0
+    )
+
+    allowed = _standalone_import(
+        client,
+        api_token_headers(client, admin),
+        _cnc_zip("NEST-B_QTY1.nc"),
+        work_center_id=work_center.id,
+    )
+    assert allowed.status_code == status.HTTP_200_OK, allowed.text
+    assert allowed.json()["child_work_order"]["parent_work_order_id"] is None

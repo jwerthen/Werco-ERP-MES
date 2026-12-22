@@ -54,12 +54,27 @@ def _nest_has_resolved_unit(company_id):
     return or_(tagged, parts_unit)
 
 
+def _all_live_nests_cleared(company_id):
+    """Every live nest on this WO was office-cleared, so parent fallback must not run."""
+    live = exists().where(_live_nest_on_work_order(company_id))
+    still_open = exists().where(
+        _live_nest_on_work_order(company_id),
+        or_(LaserNest.unit_assembly_cleared.is_(False), LaserNest.unit_part_id.isnot(None)),
+    )
+    return and_(live, ~still_open)
+
+
+def _laser_assembly_fallback_ok(company_id):
+    """Parent / own-part fallback is allowed only when nest_units would still use it."""
+    return and_(~_nest_has_resolved_unit(company_id), ~_all_live_nests_cleared(company_id))
+
+
 def _assembly_part_clause(company_id, assembly_part_id):
     """Work orders whose displayed assembly matches ``assembly_part_id``.
 
     Precedence matches ``nest_units``: office tag, else parts-row units on an
     untagged uncleared nest, else the laser child's parent / own part when no
-    nest on the job has resolved a unit.
+    nest on the job has resolved a unit and not every live nest was cleared.
     """
     nest_tag = exists().where(_live_nest_on_work_order(company_id), LaserNest.unit_part_id == assembly_part_id)
     parts_unit = exists().where(
@@ -80,7 +95,7 @@ def _assembly_part_clause(company_id, assembly_part_id):
     )
     fallback = and_(
         WorkOrder.work_order_type == "laser_cutting",
-        ~_nest_has_resolved_unit(company_id),
+        _laser_assembly_fallback_ok(company_id),
         or_(parent_part, WorkOrder.part_id == assembly_part_id),
     )
     own_part = and_(
@@ -157,7 +172,7 @@ def _nest_assembly_search_clause(company_id, pattern):
     )
     fallback = and_(
         WorkOrder.work_order_type == "laser_cutting",
-        ~_nest_has_resolved_unit(company_id),
+        _laser_assembly_fallback_ok(company_id),
         parent_match,
     )
     return or_(tagged, parts_match, fallback)
@@ -230,7 +245,7 @@ def _nest_assembly_part_number(company_id):
     )
     fallback = case(
         (
-            and_(WorkOrder.work_order_type == "laser_cutting", ~_nest_has_resolved_unit(company_id)),
+            and_(WorkOrder.work_order_type == "laser_cutting", _laser_assembly_fallback_ok(company_id)),
             parent_number,
         ),
         else_=None,
@@ -367,6 +382,8 @@ def browse_work_orders(
         type_predicate = WorkOrder.work_order_type == work_order_type
     else:
         type_predicate = None
+    if assembly_part_id is not None:
+        query = query.filter(_assembly_part_clause(company_id, assembly_part_id))
     customer_query = query.filter(type_predicate) if type_predicate is not None else query
     customer_rows = (
         customer_query.with_entities(WorkOrder.customer_name)
@@ -378,8 +395,6 @@ def browse_work_orders(
     )
     if customer:
         query = query.filter(WorkOrder.customer_name == customer)
-    if assembly_part_id is not None:
-        query = query.filter(_assembly_part_clause(company_id, assembly_part_id))
     type_counts = {'production': 0, 'laser_cutting': 0}
     for wo_type, count in (
         query.with_entities(WorkOrder.work_order_type, func.count(WorkOrder.id))
@@ -413,10 +428,12 @@ def browse_work_orders(
         'part': func.coalesce(
             Part.part_number, case((WorkOrder.work_order_type == 'laser_cutting', 'Nest Packages'), else_='No Part')
         ),
-        'assembly': func.coalesce(
-            _nest_assembly_part_number(company_id),
-            Part.part_number,
-            case((WorkOrder.work_order_type == 'laser_cutting', 'No assembly'), else_='No Part'),
+        'assembly': case(
+            (
+                WorkOrder.work_order_type == 'laser_cutting',
+                func.coalesce(_nest_assembly_part_number(company_id), 'No assembly'),
+            ),
+            else_=func.coalesce(Part.part_number, 'No Part'),
         ),
         'status': WorkOrder.status,
     }.get(group)

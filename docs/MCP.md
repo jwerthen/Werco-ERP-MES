@@ -1427,8 +1427,10 @@ minus two further, named sets:
     `POST /laser-nests/{laser_nest_id}/unit` and `POST /work-orders/{work_order_id}/link-parent`.
     Tagging which assembly a nest is cutting for, and linking a standalone nest job to a parent
     assembly, are office judgments with required audit evidence. The routes refuse every API token
-    **403** (`API_TOKEN_NEST_UNIT` / `API_TOKEN_NEST_PARENT_LINK`). The worklist read
-    `GET /laser-nests/no-assembly` stays a tool (`list_laser_nests_with_no_assembly`).
+    **403** (`API_TOKEN_NEST_UNIT` / `API_TOKEN_NEST_PARENT_LINK`). Standalone import with
+    `parent_work_order_id` is the same parent-link judgment and refuses every API token **403**
+    (`API_TOKEN_NEST_PARENT_LINK`); `import_laser_nest_package` does not forward that field.
+    The worklist read `GET /laser-nests/no-assembly` stays a tool (`list_laser_nests_with_no_assembly`).
   - The ten **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
     `POST /part-change-log`, `POST /parts/{part_id}/change-log` (from a BOM line, with an optional
     component revision bump), `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`
