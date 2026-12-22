@@ -314,8 +314,9 @@ and both refuse every API token, so they are in `EXCLUDED_OPERATIONS`
 export is not on the AI-external allowlist. Laser nest parts (migration 143) add one generated
 tool, `match_laser_nest_parts` (`POST /laser-nests/parts/match`, a pure read of the nest parts
 matcher, so it is in no read-only or AI-external listing): **800** generated. The laser nest parts
-backfill (PR 6c, no migration) adds two routes and no tool: `POST /laser-nests/parts/backfill/preview`
-and `…/backfill/commit` re-read stored nest PDFs and record the parts a planner accepted, refuse every
+backfill (PR 6c, no migration) adds three routes and no tool: `POST /laser-nests/parts/backfill/preview`,
+`…/backfill/commit` and `…/backfill/commit-unit` re-read stored nest PDFs and record the parts a
+planner accepted (or tag the assembly only), refuse every
 API token and crew-station badge **403**, and are in `EXCLUDED_OPERATIONS`
 (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`, §6.1). Counts unchanged: 16 convenience + **800**
 generated, 17 shadowed; no existing name shifted.
@@ -1430,8 +1431,9 @@ minus two further, named sets:
     names: Admin / Manager only, and every API token is refused **403**
     (`app.core.credentials.API_TOKEN_PART_CHANGE`). The preview goes with its commit. The sheet
     export stays a tool: `export_part_change_log`.
-  - The two **laser nest parts backfill** routes (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`,
-    PR 6c): `POST /laser-nests/parts/backfill/preview` and `POST /laser-nests/parts/backfill/commit`.
+  - The three **laser nest parts backfill** routes (`catalog.LASER_NEST_PART_BACKFILL_OPERATIONS`,
+    PR 6c): `POST /laser-nests/parts/backfill/preview`, `POST /laser-nests/parts/backfill/commit`
+    and `POST /laser-nests/parts/backfill/commit-unit`.
     The commit records which parts a planner accepted on nests imported before PR 6 (a confirmed
     link is a person's judgment, REQUIRED audit `source: backfill`); both refuse every API token and
     crew-station badge **403** (`operation_action_gates.API_TOKEN_NEST_PART_BACKFILL`), and the

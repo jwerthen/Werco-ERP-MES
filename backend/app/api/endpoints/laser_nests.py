@@ -49,6 +49,8 @@ from app.schemas.laser_nest_parts_ai import LaserNestPartsAiReadRequest, LaserNe
 from app.schemas.laser_nest_parts_backfill import (
     LaserNestPartsBackfillCommitRequest,
     LaserNestPartsBackfillCommitResponse,
+    LaserNestPartsBackfillCommitUnitRequest,
+    LaserNestPartsBackfillCommitUnitResponse,
     LaserNestPartsBackfillPreviewRequest,
     LaserNestPartsBackfillPreviewResponse,
 )
@@ -94,9 +96,11 @@ from app.services.laser_nest_parts_backfill_service import ALREADY_HAS_PARTS_DET
 from app.services.laser_nest_parts_backfill_service import (
     build_backfill_preview,
     plan_backfill,
+    plan_unit_backfill,
     stored_document_bytes,
     visible_backfill_nest_or_404,
     write_backfill,
+    write_unit_backfill,
 )
 from app.services.laser_nest_parts_matcher import NestMatchInput, match_nests
 from app.services.laser_nest_parts_matcher import resolve_unit as resolve_nest_unit
@@ -686,6 +690,38 @@ def commit_laser_nest_parts_backfill(
         db.commit()
     except IntegrityError as exc:
         # The unique (company, nest, row_index) caught a concurrent backfill or import.
+        db.rollback()
+        if not _is_nest_part_row_race(exc):
+            raise
+        raise HTTPException(status_code=409, detail=BACKFILL_RACE_DETAIL) from exc
+    except HTTPException:
+        db.rollback()
+        raise
+    return {"nests": results}
+
+
+@router.post("/parts/backfill/commit-unit", response_model=LaserNestPartsBackfillCommitUnitResponse)
+def commit_laser_nest_parts_backfill_unit(
+    payload: LaserNestPartsBackfillCommitUnitRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_NEST_WRITE_ROLES),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Tag the assembly / unit on nests that have no parts rows yet, without confirming cut parts.
+
+    Each nest must name ``unit_part_id``. The stored PDF is re-read; every table row is stored
+    ``unmatched`` with that unit and no part. Same compare-and-swap, document visibility (404)
+    and required audit as the full commit (``source: backfill_unit``). The nest then leaves the
+    backfill list. API tokens and crew-station badges: 403.
+    """
+    refuse_non_person_nest_part_backfill(current_user)
+    planned = plan_unit_backfill(db, company_id=company_id, user=current_user, nests=payload.nests)
+    try:
+        with required_audit(db, BACKFILL_AUDIT_UNAVAILABLE_DETAIL):
+            results = write_unit_backfill(db, company_id=company_id, user=current_user, audit=audit, planned=planned)
+        db.commit()
+    except IntegrityError as exc:
         db.rollback()
         if not _is_nest_part_row_race(exc):
             raise

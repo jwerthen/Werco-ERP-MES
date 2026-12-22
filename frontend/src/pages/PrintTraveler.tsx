@@ -6,6 +6,7 @@ import QRCode from 'qrcode';
 import { formatCentralDate, formatCentralDateTime, getCentralTodayISODate } from '../utils/centralTime';
 import { operationTargetQuantity } from '../utils/operationQuantity';
 import { operationNumberText } from '../utils/operationLabel';
+import { formatNestUnits } from '../utils/nestUnits';
 import { useAuth } from '../context/AuthContext';
 import { ErrorState } from '../components/ui';
 
@@ -227,11 +228,17 @@ export default function PrintTraveler() {
             <tbody>
               <tr>
                 <td className="font-medium pr-4">Part Number:</td>
-                <td className="font-mono">{part?.part_number || workOrder.part_id || '—'}</td>
+                <td className="font-mono">
+                  {part?.part_number ||
+                    formatNestUnits(workOrder.nest_units)?.label ||
+                    workOrder.part_number ||
+                    workOrder.part_id ||
+                    '—'}
+                </td>
               </tr>
               <tr>
                 <td className="font-medium pr-4">Part Name:</td>
-                <td>{part?.name || '-'}</td>
+                <td>{part?.name || formatNestUnits(workOrder.nest_units)?.description || workOrder.part_name || '-'}</td>
               </tr>
               <tr>
                 <td className="font-medium pr-4">Revision:</td>

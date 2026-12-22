@@ -60,6 +60,15 @@ afterEach(() => {
 });
 
 describe('LaserNestCutList', () => {
+  it('shows the nest assembly chip when nest_units is present', () => {
+    const entry = nestEntry('ready', {
+      cnc_number: 'U1',
+      nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+    });
+    renderList([entry]);
+    expect(screen.getByTestId('nest-unit-chip')).toHaveTextContent('ASM-100');
+  });
+
   it('lists open nests in cutting / queued / held order and folds the finished ones', () => {
     const f = fixture();
     renderList(f.all);

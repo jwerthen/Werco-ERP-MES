@@ -32,6 +32,7 @@ jest.mock('../services/api', () => ({
     previewLaserNestPartsBackfill: jest.fn(),
     matchBackfillNestParts: jest.fn(),
     commitLaserNestPartsBackfill: jest.fn(),
+    commitLaserNestPartsBackfillUnit: jest.fn(),
     aiReadBackfillNestParts: jest.fn(),
   },
 }));
@@ -159,6 +160,9 @@ beforeEach(() => {
   mockedApi.previewLaserNestPartsBackfill.mockResolvedValue(preview([nest()]));
   mockedApi.commitLaserNestPartsBackfill.mockResolvedValue({
     nests: [{ laser_nest_id: 11, rows_written: 3, confirmed: 1, unmatched: 2 }],
+  });
+  mockedApi.commitLaserNestPartsBackfillUnit.mockResolvedValue({
+    nests: [{ laser_nest_id: 11, rows_written: 3, confirmed: 0, unmatched: 3, unit_part_id: 900 }],
   });
 });
 
@@ -476,5 +480,22 @@ test('AI rows render tagged and read-only, and save as proposals by the signed r
       },
     ],
   });
+  await waitFor(() => expect(mockedApi.previewLaserNestPartsBackfill).toHaveBeenCalledTimes(2));
+});
+
+test('tag assembly only commits the unit without confirming cut parts', async () => {
+  renderPage();
+  await screen.findByText('ZZ-100-TEST-A-29');
+  fireEvent.click(screen.getByTestId('tag-assembly-11'));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent(/without confirming cut parts/);
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Tag assembly' }));
+  });
+  await waitFor(() => expect(mockedApi.commitLaserNestPartsBackfillUnit).toHaveBeenCalledTimes(1));
+  expect(mockedApi.commitLaserNestPartsBackfillUnit.mock.calls[0][0]).toEqual({
+    nests: [{ laser_nest_id: 11, document_id: 5, unit_part_id: 900, units: null }],
+  });
+  expect(mockedApi.commitLaserNestPartsBackfill).not.toHaveBeenCalled();
   await waitFor(() => expect(mockedApi.previewLaserNestPartsBackfill).toHaveBeenCalledTimes(2));
 });

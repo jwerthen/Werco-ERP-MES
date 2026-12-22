@@ -13,6 +13,9 @@ planner accepted:
   table is stored ``unmatched`` (no part), so it reaches the unmatched worklist rather than
   becoming an unreviewed proposal. The row data is re-read from the stored PDF on the server, never
   taken from the request.
+* ``POST /laser-nests/parts/backfill/commit-unit`` -- tag the assembly / unit only. Every table
+  row is stored ``unmatched`` with ``unit_part_id``; no part is confirmed. Same CAS, visibility
+  and required-audit rules as the full commit (audit ``source: backfill_unit``).
 """
 
 from typing import List, Optional
@@ -127,3 +130,40 @@ class LaserNestPartsBackfillCommitNestResult(UTCModel):
 
 class LaserNestPartsBackfillCommitResponse(UTCModel):
     nests: List[LaserNestPartsBackfillCommitNestResult]
+
+
+class LaserNestPartsBackfillCommitUnitNest(BaseModel):
+    """One nest to tag with an assembly only. ``unit_part_id`` is required."""
+
+    laser_nest_id: int = Field(..., gt=0)
+    document_id: int = Field(..., gt=0, description="The PDF the preview read (compare-and-swap).")
+    unit_part_id: int = Field(..., gt=0, description="The assembly / unit this nest is cutting for.")
+    units: Optional[int] = Field(None, ge=1, le=MAX_UNITS)
+
+
+class LaserNestPartsBackfillCommitUnitRequest(BaseModel):
+    """Tag the assembly on nests that have no parts rows yet. All or nothing."""
+
+    nests: List[LaserNestPartsBackfillCommitUnitNest] = Field(..., min_length=1, max_length=BACKFILL_MAX_COMMIT_NESTS)
+
+    @model_validator(mode="after")
+    def _unique_nests(self) -> "LaserNestPartsBackfillCommitUnitRequest":
+        seen: set[int] = set()
+        for nest in self.nests:
+            if nest.laser_nest_id in seen:
+                raise ValueError(f"laser nest {nest.laser_nest_id} appears more than once")
+            seen.add(nest.laser_nest_id)
+        return self
+
+
+class LaserNestPartsBackfillCommitUnitNestResult(UTCModel):
+    laser_nest_id: int
+    rows_written: int
+    confirmed: int = 0
+    proposed: int = 0
+    unmatched: int
+    unit_part_id: Optional[int] = None
+
+
+class LaserNestPartsBackfillCommitUnitResponse(UTCModel):
+    nests: List[LaserNestPartsBackfillCommitUnitNestResult]

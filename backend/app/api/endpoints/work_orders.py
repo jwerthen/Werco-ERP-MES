@@ -196,6 +196,7 @@ from app.services.laser_nest_service import (
     parse_laser_nest_folder,
     sync_laser_nest_from_operation,
 )
+from app.services.laser_nest_units_service import attach_work_order_nest_units, nest_units_for_work_orders
 from app.services.material_consumption_service import (
     MaterialAllocationConsumedError,
     allocations_on_work_order,
@@ -1272,6 +1273,7 @@ def _enrich_work_order_operations(work_order: WorkOrder, *, db: Session, company
     work_order.operation_progress_percent = metrics["operation_progress_percent"]
 
     _inject_short_count_figures(work_order, labor_evidence)
+    attach_work_order_nest_units(db, company_id, work_order)
 
 
 def _inject_short_count_figures(work_order: WorkOrder, labor_evidence: dict) -> None:
@@ -2874,6 +2876,7 @@ def list_work_orders(
                 if name:
                     deleted_by_names[user_id] = name
 
+    units_by_wo = nest_units_for_work_orders(db, company_id, work_orders)
     result = []
     for wo in work_orders:
         metrics = work_order_operation_progress(wo)
@@ -2899,6 +2902,7 @@ def list_work_orders(
             part_number=wo.part.part_number if wo.part else None,
             part_name=wo.part.name if wo.part else None,
             part_type=wo.part.part_type.value if wo.part and wo.part.part_type else None,
+            nest_units=units_by_wo.get(wo.id, []),
             status=wo.status,
             priority=wo.priority,
             quantity_ordered=wo.quantity_ordered,
@@ -5643,6 +5647,7 @@ def update_work_order(
     )
 
     _scope_operation_nests(work_order.operations, current_user)
+    attach_work_order_nest_units(db, company_id, work_order)
     return work_order
 
 
@@ -6184,6 +6189,7 @@ def release_work_order(
             company_id=company_id,
         )
     _scope_operation_nests(work_order.operations, current_user)
+    attach_work_order_nest_units(db, company_id, work_order)
     return work_order
 
 

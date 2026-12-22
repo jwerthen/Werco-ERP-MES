@@ -2,6 +2,7 @@ import React from 'react';
 import { DocumentTextIcon } from '@heroicons/react/24/outline';
 import type { LaserNestInfo } from '../../types';
 import NestRevisionChip from '../laser/NestRevisionChip';
+import NestUnitChip from '../laser/NestUnitChip';
 
 /**
  * "A36 · 0.25 · 120 x 60" -- the nest's sheet descriptors, missing ones skipped.
@@ -30,7 +31,15 @@ const PDF_BUTTON_CLASS = `${CHIP_CLASS} relative cursor-pointer hover:border-fd-
 export interface LaserNestSummaryProps {
   nest: Pick<
     LaserNestInfo,
-    'id' | 'cnc_number' | 'nest_name' | 'has_document' | 'material' | 'thickness' | 'sheet_size' | 'revision'
+    | 'id'
+    | 'cnc_number'
+    | 'nest_name'
+    | 'has_document'
+    | 'material'
+    | 'thickness'
+    | 'sheet_size'
+    | 'revision'
+    | 'nest_units'
   >;
   /** True when the Laser Nest Package card is on the page: a chip without a PDF links to it. */
   linkToPanel: boolean;
@@ -126,6 +135,7 @@ export function LaserNestSummary({
         </span>
       )}
       {chip}
+      <NestUnitChip units={nest.nest_units} />
       <NestRevisionChip
         revision={nest.revision}
         nestLabel={identity}

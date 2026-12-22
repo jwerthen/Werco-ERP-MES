@@ -271,6 +271,7 @@ class TestMembership:
             # The laser nest parts backfill (PR 6c): recording which parts a planner accepted.
             ("POST", "/api/v1/laser-nests/parts/backfill/preview"),
             ("POST", "/api/v1/laser-nests/parts/backfill/commit"),
+            ("POST", "/api/v1/laser-nests/parts/backfill/commit-unit"),
             # The laser nest parts AI read (PR 6d): sending a scanned nest PDF to the model.
             ("POST", "/api/v1/laser-nests/parts/ai-read"),
             ("POST", "/api/v1/laser-nests/{laser_nest_id}/parts/ai-read"),

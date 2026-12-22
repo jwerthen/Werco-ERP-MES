@@ -83,6 +83,22 @@ class WorkOrderOperationBase(UTCModel):
     operation_group: Optional[str] = Field(None, max_length=50)
 
 
+class NestUnitInfo(BaseModel):
+    """One assembly / unit a laser nest (or nest work order) is cutting for.
+
+    Computed on read from ``laser_nest_parts.unit_part_id``, or from the parent /
+    own part of a laser child. Never parsed from a PDF on a GET.
+    """
+
+    part_id: int
+    part_number: str
+    part_name: str
+    drawing_number: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
 class LaserNestOperationInfo(BaseModel):
     id: int
     nest_name: str
@@ -105,6 +121,8 @@ class LaserNestOperationInfo(BaseModel):
     document_id: Optional[int] = None
     has_document: bool = False
     document_file_name: Optional[str] = None
+    # Derived assembly / unit(s) this nest is cutting for. [] when nothing is linked.
+    nest_units: List[NestUnitInfo] = Field(default_factory=list)
 
     class Config:
         from_attributes = True
@@ -1260,6 +1278,10 @@ class WorkOrderResponse(WorkOrderBase):
     # part_id may be NULL on responses. WorkOrderCreate keeps the base's required
     # part_id -- part-less WOs are born only via the standalone nest import.
     part_id: Optional[int] = Field(None, description="Part ID (None for standalone laser-cutting work orders)")
+    part_number: Optional[str] = None
+    part_name: Optional[str] = None
+    # Distinct assemblies / units this job's live nests are cutting for. [] when none linked.
+    nest_units: List[NestUnitInfo] = Field(default_factory=list)
     version: Optional[int] = Field(
         0,
         description="Optimistic-lock version counter; echo this value back in PUT /work-orders/{id}.",
@@ -1694,6 +1716,8 @@ class WorkOrderSummary(UTCModel):
     part_number: Optional[str] = None
     part_name: Optional[str] = None
     part_type: Optional[str] = None
+    # Distinct assemblies / units this job's live nests are cutting for. [] when none linked.
+    nest_units: List[NestUnitInfo] = Field(default_factory=list)
     status: WorkOrderStatus
     priority: int
     quantity_ordered: MoneySmall
