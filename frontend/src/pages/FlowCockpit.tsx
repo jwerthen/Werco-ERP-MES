@@ -5,7 +5,7 @@
  * bulk release doors. Cancel sets status cancelled through PUT /work-orders/{id}
  * (or bulk-cancel). Archive is the existing soft-delete.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ClockIcon, ExclamationTriangleIcon, PauseCircleIcon } from '@heroicons/react/24/outline';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -69,31 +69,45 @@ export default function FlowCockpit() {
   const [pending, setPending] = useState(false);
   const [dialog, setDialog] = useState<null | { kind: 'release' | 'cancel' | 'archive'; ids: number[] }>(null);
   const [searchDraft, setSearchDraft] = useState(search);
+  const loadSeq = useRef(0);
+  const loadAbort = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
+    loadAbort.current?.abort();
+    const controller = new AbortController();
+    loadAbort.current = controller;
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
-      const response = await api.getFlowCockpit({
-        stale_age: staleAge,
-        search: search || undefined,
-        customer: customer || undefined,
-        assembly_part_id: assembly ? Number(assembly) : undefined,
-        skip,
-        limit: pageSize,
-      });
+      const response = await api.getFlowCockpit(
+        {
+          stale_age: staleAge,
+          search: search || undefined,
+          customer: customer || undefined,
+          assembly_part_id: assembly ? Number(assembly) : undefined,
+          skip,
+          limit: pageSize,
+        },
+        controller.signal
+      );
+      if (seq !== loadSeq.current || controller.signal.aborted) return;
       setData(response);
       setSelected(current => current.filter(id => response.stale_drafts.some(row => row.id === id)));
     } catch (err: unknown) {
+      if (controller.signal.aborted || seq !== loadSeq.current) return;
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
       setError(typeof detail === 'string' ? detail : 'Could not load Flow Cockpit');
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [staleAge, search, customer, assembly, skip]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadAbort.current?.abort();
+    };
   }, [load]);
 
   useEffect(() => {

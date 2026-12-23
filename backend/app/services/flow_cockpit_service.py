@@ -2,15 +2,31 @@
 
 Reads never reconcile. Writes reuse the existing cancel (status ``cancelled``)
 and archive (soft delete) patterns: tenant-scoped, audited, FKs left intact.
+
+LOCK ORDER (bulk cancel / archive)
+----------------------------------
+Every audit row takes the ONE global audit hash-chain advisory lock and holds it
+until the outer transaction ends; a per-item savepoint does not release it. A
+loop that audited work order #1 and then locked #2 would hold that all-tenant
+lock while it queued on #2. So the bulk doors:
+
+1. resolve live ids unlocked;
+2. lock and write each live target in ascending work-order id order, each in
+   its own SAVEPOINT, buffering the audit calls instead of writing them;
+3. replay the buffered audit rows only after the loop, so the audit chain is
+   the LAST lock the request takes.
+
+Two overlapping bulk requests lock in the same ascending id order and cannot
+cross. Results stay in the caller's id order.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import Iterable, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Literal, Optional, Sequence, Tuple
 
 from fastapi import HTTPException, Request
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.part import Part
@@ -247,22 +263,55 @@ def load_flow_cockpit(
     )
     horizon = today + timedelta(days=AT_RISK_HORIZON_DAYS)
     promise = late_promise_date()
-    late_risk_query = (
-        db.query(WorkOrder)
-        .options(
-            joinedload(WorkOrder.part),
-            joinedload(WorkOrder.operations).joinedload(WorkOrderOperation.work_center),
-        )
-        .filter(
-            live_active,
-            or_(
-                late_work_order_clause(today),
-                held_or_blocked_clause(company_id),
-                and_(promise.isnot(None), promise >= today, promise <= horizon),
-            ),
-        )
+    late_risk_filter = and_(
+        live_active,
+        or_(
+            late_work_order_clause(today),
+            held_or_blocked_clause(company_id),
+            and_(promise.isnot(None), promise >= today, promise <= horizon),
+        ),
     )
-    late_risk_wos = late_risk_query.limit(LATE_RISK_CAP).all()
+    # Overdue first (oldest promise = most days late), then blocked, then soonest
+    # due. Order in SQL BEFORE the cap so a shop with more than LATE_RISK_CAP
+    # matching jobs cannot drop the most urgent ones while the KPI counts still
+    # include them. Id-only: joinedload of operations would multiply rows and
+    # make LIMIT apply to the join, not the work order.
+    overdue_clause = and_(promise.isnot(None), promise < today)
+    urgency_bucket = case(
+        (overdue_clause, 0),
+        (held_or_blocked_clause(company_id), 1),
+        else_=2,
+    )
+    late_ids = [
+        row_id
+        for (row_id,) in (
+            db.query(WorkOrder.id)
+            .filter(late_risk_filter)
+            .order_by(
+                urgency_bucket.asc(),
+                promise.asc().nulls_last(),
+                WorkOrder.priority.asc(),
+                WorkOrder.work_order_number.asc(),
+                WorkOrder.id.asc(),
+            )
+            .limit(LATE_RISK_CAP)
+            .all()
+        )
+    ]
+    if late_ids:
+        loaded = (
+            db.query(WorkOrder)
+            .options(
+                joinedload(WorkOrder.part),
+                joinedload(WorkOrder.operations).joinedload(WorkOrderOperation.work_center),
+            )
+            .filter(WorkOrder.company_id == company_id, WorkOrder.id.in_(late_ids))
+            .all()
+        )
+        by_id = {wo.id: wo for wo in loaded}
+        late_risk_wos = [by_id[work_order_id] for work_order_id in late_ids if work_order_id in by_id]
+    else:
+        late_risk_wos = []
     blockers = _blocker_map(db, company_id, [wo.id for wo in late_risk_wos])
 
     late_risk_rows: List[FlowCockpitLateRiskRow] = []
@@ -383,6 +432,54 @@ def _live_numbers(db: Session, company_id: int, ids: Sequence[int]) -> dict:
     return {row.id: row.work_order_number for row in rows}
 
 
+class _DeferredAudit:
+    """Collect audit calls so the real chain lock is taken only after every row lock."""
+
+    def __init__(self) -> None:
+        self._calls: List[Tuple[str, tuple, Dict[str, Any]]] = []
+
+    def log_delete(self, *args: Any, **kwargs: Any) -> None:
+        self._calls.append(("log_delete", args, kwargs))
+
+    def log_status_change(self, *args: Any, **kwargs: Any) -> None:
+        self._calls.append(("log_status_change", args, kwargs))
+
+    def replay(self, audit: AuditService) -> None:
+        for name, args, kwargs in self._calls:
+            getattr(audit, name)(*args, **kwargs)
+
+
+def _lock_live_work_order(db: Session, work_order_id: int, company_id: int) -> Optional[WorkOrder]:
+    return (
+        db.query(WorkOrder)
+        .filter(
+            WorkOrder.id == work_order_id,
+            WorkOrder.company_id == company_id,
+            WorkOrder.is_deleted.is_(False),
+        )
+        .with_for_update()
+        .first()
+    )
+
+
+def _not_found(work_order_id: int) -> WorkOrderBulkTriageResult:
+    return WorkOrderBulkTriageResult(
+        work_order_id=work_order_id,
+        work_order_number=None,
+        status="error",
+        detail="Work order not found",
+    )
+
+
+def _item_error(work_order_id: int, number: Optional[str], detail: str) -> WorkOrderBulkTriageResult:
+    return WorkOrderBulkTriageResult(
+        work_order_id=work_order_id,
+        work_order_number=number,
+        status="error",
+        detail=detail,
+    )
+
+
 def bulk_cancel_drafts(
     db: Session,
     *,
@@ -395,59 +492,34 @@ def bulk_cancel_drafts(
     if not ids or len(ids) > BULK_TRIAGE_MAX:
         raise HTTPException(status_code=422, detail="Provide 1-50 work order ids")
     numbers = _live_numbers(db, company_id, ids)
-    audit = AuditService(db, current_user, request)
-    results: List[WorkOrderBulkTriageResult] = []
+    by_id: Dict[int, WorkOrderBulkTriageResult] = {}
+    pending_audits: List[_DeferredAudit] = []
     succeeded = 0
-    for work_order_id in ids:
+    for work_order_id in sorted(ids):
         number = numbers.get(work_order_id)
         if number is None:
-            results.append(
-                WorkOrderBulkTriageResult(
-                    work_order_id=work_order_id,
-                    work_order_number=None,
-                    status="error",
-                    detail="Work order not found",
-                )
-            )
+            by_id[work_order_id] = _not_found(work_order_id)
             continue
         nested = db.begin_nested()
+        deferred = _DeferredAudit()
         try:
-            work_order = (
-                db.query(WorkOrder)
-                .filter(
-                    WorkOrder.id == work_order_id,
-                    WorkOrder.company_id == company_id,
-                    WorkOrder.is_deleted.is_(False),
-                )
-                .with_for_update()
-                .first()
-            )
+            work_order = _lock_live_work_order(db, work_order_id, company_id)
             if work_order is None:
                 nested.rollback()
-                results.append(
-                    WorkOrderBulkTriageResult(
-                        work_order_id=work_order_id,
-                        work_order_number=None,
-                        status="error",
-                        detail="Work order not found",
-                    )
-                )
+                by_id[work_order_id] = _not_found(work_order_id)
                 continue
             if work_order.status != WorkOrderStatus.DRAFT:
                 nested.rollback()
-                results.append(
-                    WorkOrderBulkTriageResult(
-                        work_order_id=work_order_id,
-                        work_order_number=work_order.work_order_number,
-                        status="error",
-                        detail="Only draft work orders can be cancelled from Flow Cockpit",
-                    )
+                by_id[work_order_id] = _item_error(
+                    work_order_id,
+                    work_order.work_order_number,
+                    "Only draft work orders can be cancelled from Flow Cockpit",
                 )
                 continue
             old_status = work_order.status.value if hasattr(work_order.status, "value") else str(work_order.status)
             work_order.status = WorkOrderStatus.CANCELLED
             db.flush()
-            audit.log_status_change(
+            deferred.log_status_change(
                 resource_type="work_order",
                 resource_id=work_order.id,
                 resource_identifier=work_order.work_order_number,
@@ -457,25 +529,26 @@ def bulk_cancel_drafts(
                 extra_data={"source": "flow_cockpit", "transition": "draft_cancelled"},
             )
             nested.commit()
+            pending_audits.append(deferred)
             succeeded += 1
-            results.append(
-                WorkOrderBulkTriageResult(
-                    work_order_id=work_order.id,
-                    work_order_number=work_order.work_order_number,
-                    status="cancelled",
-                    detail=None,
-                )
+            by_id[work_order_id] = WorkOrderBulkTriageResult(
+                work_order_id=work_order.id,
+                work_order_number=work_order.work_order_number,
+                status="cancelled",
+                detail=None,
             )
         except Exception:
             nested.rollback()
-            results.append(
-                WorkOrderBulkTriageResult(
-                    work_order_id=work_order_id,
-                    work_order_number=number,
-                    status="error",
-                    detail="Work order could not be cancelled. Refresh and try again.",
-                )
+            by_id[work_order_id] = _item_error(
+                work_order_id,
+                number,
+                "Work order could not be cancelled. Refresh and try again.",
             )
+    if pending_audits:
+        audit = AuditService(db, current_user, request)
+        for deferred in pending_audits:
+            deferred.replay(audit)
+    results = [by_id[work_order_id] for work_order_id in ids]
     return WorkOrderBulkTriageResponse(
         results=results,
         succeeded_count=succeeded,
@@ -495,58 +568,35 @@ def bulk_archive_drafts(
     if not ids or len(ids) > BULK_TRIAGE_MAX:
         raise HTTPException(status_code=422, detail="Provide 1-50 work order ids")
     numbers = _live_numbers(db, company_id, ids)
-    audit = AuditService(db, current_user, request)
-    results: List[WorkOrderBulkTriageResult] = []
+    by_id: Dict[int, WorkOrderBulkTriageResult] = {}
+    pending_audits: List[_DeferredAudit] = []
     succeeded = 0
-    for work_order_id in ids:
+    for work_order_id in sorted(ids):
         number = numbers.get(work_order_id)
         if number is None:
-            results.append(
-                WorkOrderBulkTriageResult(
-                    work_order_id=work_order_id,
-                    work_order_number=None,
-                    status="error",
-                    detail="Work order not found",
-                )
-            )
+            by_id[work_order_id] = _not_found(work_order_id)
             continue
         nested = db.begin_nested()
+        deferred = _DeferredAudit()
         try:
-            work_order = (
-                db.query(WorkOrder)
-                .filter(
-                    WorkOrder.id == work_order_id,
-                    WorkOrder.company_id == company_id,
-                    WorkOrder.is_deleted.is_(False),
-                )
-                .with_for_update()
-                .first()
-            )
+            work_order = _lock_live_work_order(db, work_order_id, company_id)
             if work_order is None:
                 nested.rollback()
-                results.append(
-                    WorkOrderBulkTriageResult(
-                        work_order_id=work_order_id,
-                        work_order_number=None,
-                        status="error",
-                        detail="Work order not found",
-                    )
-                )
+                by_id[work_order_id] = _not_found(work_order_id)
                 continue
             if work_order.status != WorkOrderStatus.DRAFT:
                 nested.rollback()
-                results.append(
-                    WorkOrderBulkTriageResult(
-                        work_order_id=work_order_id,
-                        work_order_number=work_order.work_order_number,
-                        status="error",
-                        detail="Only draft work orders can be archived from Flow Cockpit",
-                    )
+                by_id[work_order_id] = _item_error(
+                    work_order_id,
+                    work_order.work_order_number,
+                    "Only draft work orders can be archived from Flow Cockpit",
                 )
                 continue
             work_order.soft_delete(current_user.id)
-            cancel_open_allocations_for_work_order(db, work_order=work_order, company_id=company_id, audit=audit)
-            audit.log_delete(
+            cancel_open_allocations_for_work_order(
+                db, work_order=work_order, company_id=company_id, audit=deferred  # type: ignore[arg-type]
+            )
+            deferred.log_delete(
                 "work_order",
                 work_order.id,
                 work_order.work_order_number,
@@ -554,25 +604,26 @@ def bulk_archive_drafts(
                 extra_data={"source": "flow_cockpit"},
             )
             nested.commit()
+            pending_audits.append(deferred)
             succeeded += 1
-            results.append(
-                WorkOrderBulkTriageResult(
-                    work_order_id=work_order.id,
-                    work_order_number=work_order.work_order_number,
-                    status="archived",
-                    detail=None,
-                )
+            by_id[work_order_id] = WorkOrderBulkTriageResult(
+                work_order_id=work_order.id,
+                work_order_number=work_order.work_order_number,
+                status="archived",
+                detail=None,
             )
         except Exception:
             nested.rollback()
-            results.append(
-                WorkOrderBulkTriageResult(
-                    work_order_id=work_order_id,
-                    work_order_number=number,
-                    status="error",
-                    detail="Work order could not be archived. Refresh and try again.",
-                )
+            by_id[work_order_id] = _item_error(
+                work_order_id,
+                number,
+                "Work order could not be archived. Refresh and try again.",
             )
+    if pending_audits:
+        audit = AuditService(db, current_user, request)
+        for deferred in pending_audits:
+            deferred.replay(audit)
+    results = [by_id[work_order_id] for work_order_id in ids]
     return WorkOrderBulkTriageResponse(
         results=results,
         succeeded_count=succeeded,

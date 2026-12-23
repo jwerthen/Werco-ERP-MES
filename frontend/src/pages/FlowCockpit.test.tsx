@@ -285,4 +285,40 @@ describe('FlowCockpit page', () => {
     expect(screen.getAllByRole('button', { name: 'Cancel' }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Archive' })).not.toBeInTheDocument();
   });
+
+  it('ignores a stale cockpit response after a newer filter loads', async () => {
+    let resolveSlow: (value: FlowCockpitResponse) => void = () => undefined;
+    const initial = fixture();
+    const slow = fixture({
+      stale_drafts: [{ ...initial.stale_drafts[0], work_order_number: 'WO-SLOW' }],
+      stale_drafts_total: 1,
+    });
+    const latest = fixture({
+      stale_drafts: [{ ...initial.stale_drafts[1], work_order_number: 'WO-LATEST' }],
+      stale_drafts_total: 1,
+    });
+    mockedApi.getFlowCockpit
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveSlow = resolve;
+          })
+      )
+      .mockResolvedValueOnce(latest);
+
+    renderPage();
+    await screen.findByRole('link', { name: 'WO-STALE-1' });
+
+    fireEvent.change(screen.getByLabelText('Draft age'), { target: { value: '7' } });
+    await waitFor(() => expect(mockedApi.getFlowCockpit).toHaveBeenCalledTimes(2));
+
+    fireEvent.change(screen.getByLabelText('Customer'), { target: { value: 'OldCo' } });
+    expect(await screen.findByRole('link', { name: 'WO-LATEST' })).toBeInTheDocument();
+
+    resolveSlow(slow);
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'WO-SLOW' })).not.toBeInTheDocument());
+    expect(screen.getByRole('link', { name: 'WO-LATEST' })).toBeInTheDocument();
+    expect(mockedApi.getFlowCockpit.mock.calls[1]?.[1]).toBeInstanceOf(AbortSignal);
+  });
 });

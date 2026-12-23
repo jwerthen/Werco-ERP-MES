@@ -275,3 +275,68 @@ def test_bulk_cancel_and_archive_audit_and_roles(
         .all()
     )
     assert any(row.action == "DELETE" for row in delete_audit)
+
+
+def test_late_risk_cap_keeps_most_urgent(client, db_session, admin_headers, test_part, monkeypatch):
+    monkeypatch.setattr("app.services.flow_cockpit_service.LATE_RISK_CAP", 2)
+    today = date.today()
+    _wo(
+        db_session,
+        test_part,
+        "CAP-SOON",
+        status=WorkOrderStatus.RELEASED,
+        due_date=today + timedelta(days=2),
+        released_at=datetime.utcnow(),
+    )
+    _wo(
+        db_session,
+        test_part,
+        "CAP-HOLD",
+        status=WorkOrderStatus.ON_HOLD,
+        due_date=today + timedelta(days=10),
+        released_at=datetime.utcnow(),
+    )
+    _wo(
+        db_session,
+        test_part,
+        "CAP-LATE",
+        status=WorkOrderStatus.IN_PROGRESS,
+        due_date=today - timedelta(days=9),
+        released_at=datetime.utcnow(),
+    )
+    db_session.commit()
+
+    body = client.get(URL, headers=admin_headers, params={"stale_age": "all"}).json()
+    numbers = [row["work_order_number"] for row in body["late_risk"] if row["work_order_number"].startswith("CAP-")]
+    assert numbers == ["CAP-LATE", "CAP-HOLD"]
+    assert "CAP-SOON" not in {row["work_order_number"] for row in body["late_risk"]}
+    assert body["kpis"]["overdue"] >= 1
+    assert body["kpis"]["blocked"] >= 1
+    assert body["kpis"]["at_risk"] >= 1
+
+
+def test_bulk_cancel_reverse_id_order_keeps_request_order_and_audits(client, db_session, supervisor_headers, test_part):
+    first = _wo(db_session, test_part, "REV-A", created_at=datetime.utcnow() - timedelta(days=21))
+    second = _wo(db_session, test_part, "REV-B", created_at=datetime.utcnow() - timedelta(days=22))
+    db_session.commit()
+    high, low = (second, first) if second.id > first.id else (first, second)
+
+    response = client.post(
+        "/api/v1/work-orders/bulk-cancel",
+        headers=supervisor_headers,
+        json={"work_order_ids": [high.id, low.id]},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert [row["work_order_id"] for row in body["results"]] == [high.id, low.id]
+    assert body["succeeded_count"] == 2
+    db_session.expire_all()
+    assert db_session.get(WorkOrder, first.id).status == WorkOrderStatus.CANCELLED
+    assert db_session.get(WorkOrder, second.id).status == WorkOrderStatus.CANCELLED
+    for work_order_id in (first.id, second.id):
+        audit = (
+            db_session.query(AuditLog)
+            .filter(AuditLog.resource_type == "work_order", AuditLog.resource_id == work_order_id)
+            .all()
+        )
+        assert any(row.action == "STATUS_CHANGE" for row in audit)
