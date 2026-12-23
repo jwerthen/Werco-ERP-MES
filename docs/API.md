@@ -30,8 +30,9 @@ Memory is the cache only when Redis is not configured. Deletes wait for an
 in-flight reconnect so invalidation is not skipped. A fill stores the snapshot
 only if the generation is unchanged since the database read. If the generation
 bump fails, the row is marked untrusted and later fills cannot restore the old
-snapshot. Tenant, active-user, PIN-session and company-active checks still run
-on the rebuilt identity.
+snapshot. If invalidation cannot finish at all, cache reads refuse Redis
+snapshots until recovery bumps `auth:epoch`. Tenant, active-user, PIN-session
+and company-active checks still run on the rebuilt identity.
 
 ### Login
 

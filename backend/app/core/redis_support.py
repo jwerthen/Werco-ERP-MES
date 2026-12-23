@@ -45,11 +45,41 @@ def mark_auth_invalidation_failed() -> None:
     _auth_invalidation_failed = True
 
 
+def auth_invalidation_incomplete() -> bool:
+    """True when a prior auth-cache invalidation did not finish."""
+    return _auth_invalidation_failed
+
+
+def clear_auth_invalidation_failed() -> None:
+    global _auth_invalidation_failed
+    _auth_invalidation_failed = False
+
+
 def consume_auth_invalidation_failed() -> bool:
     global _auth_invalidation_failed
     failed = _auth_invalidation_failed
     _auth_invalidation_failed = False
     return failed
+
+
+def retry_failed_auth_invalidation() -> bool:
+    """Bump ``auth:epoch`` after a failed invalidation if Redis is writable again.
+
+    Cache reads must not trust snapshots while this returns False. The shared
+    client may still be cached, so recovery cannot wait for a reconnect.
+    """
+    if not _auth_invalidation_failed:
+        return True
+    client = get_sync_redis(wait=True)
+    if client is None:
+        return False
+    try:
+        client.incr("auth:epoch")
+    except Exception as exc:
+        logger.warning("Auth cache epoch bump retry failed (%s)", exc)
+        return False
+    clear_auth_invalidation_failed()
+    return True
 
 
 def get_sync_redis(*, wait: bool = False):

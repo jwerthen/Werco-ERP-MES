@@ -15,7 +15,9 @@ live database row. Any ORM write to a user or company bumps that
 generation and deletes the Redis key after commit (and on rollback of a
 flushed write) so every worker misses before the next request can use
 the old value. If that generation bump cannot complete, the row is marked
-untrusted and later fills cannot restore the old snapshot.
+untrusted and later fills cannot restore the old snapshot. If invalidation
+cannot finish at all, cache reads refuse Redis snapshots until recovery
+bumps ``auth:epoch``.
 
 When ``REDIS_URL`` is set, process memory is never used for authorization:
 a Redis outage, cooldown, or in-flight reconnect loads the live database
@@ -40,6 +42,7 @@ from sqlalchemy.orm import Session, make_transient_to_detached, object_session
 
 from app.core.config import settings
 from app.core.redis_support import (
+    auth_invalidation_incomplete,
     mark_auth_invalidation_failed,
     redis_configured,
     redis_delete,
@@ -48,6 +51,7 @@ from app.core.redis_support import (
     redis_set,
     redis_setex,
     redis_setex_if_gen,
+    retry_failed_auth_invalidation,
 )
 from app.models.company import Company
 from app.models.user import User, UserRole
@@ -126,6 +130,8 @@ _memory_user_gens: Dict[int, int] = {}
 _memory_company_gens: Dict[int, int] = {}
 _memory_lock = threading.Lock()
 _listeners_registered = False
+_pending_user_invalidations: Set[int] = set()
+_pending_company_invalidations: Set[int] = set()
 
 
 def _ttl() -> int:
@@ -226,29 +232,65 @@ def _mark_untrusted(untrusted_key: str) -> bool:
     return redis_set(untrusted_key, "1")
 
 
-def _invalidate_redis_snapshot(*, gen_key: str, cache_key: str, untrusted_key: str) -> None:
+def _invalidate_redis_snapshot(*, gen_key: str, cache_key: str, untrusted_key: str) -> bool:
     advanced = _advance_generation(gen_key)
     deleted = redis_delete(cache_key)
     if advanced and deleted:
         redis_delete(untrusted_key)
-        return
+        return True
     # Generation did not move, or the snapshot is still in Redis. Refuse hits
     # and fills until a later invalidation completes, and bump the epoch so
     # other workers also miss old snapshots.
     marked = _mark_untrusted(untrusted_key)
     if not advanced:
         redis_delete(gen_key)
-    if redis_incr(_EPOCH_KEY) is None or not marked:
+    epoch_bumped = redis_incr(_EPOCH_KEY) is not None
+    if not epoch_bumped or not marked:
         mark_auth_invalidation_failed()
+        return False
+    return marked and (advanced or deleted or epoch_bumped)
+
+
+def _auth_cache_reads_blocked() -> bool:
+    """Refuse Redis snapshots while a prior invalidation is still incomplete."""
+    if not auth_invalidation_incomplete() and not _pending_user_invalidations and not _pending_company_invalidations:
+        return False
+    _retry_pending_auth_invalidations()
+    return auth_invalidation_incomplete() or bool(_pending_user_invalidations) or bool(_pending_company_invalidations)
+
+
+def _retry_pending_auth_invalidations() -> None:
+    pending_users = list(_pending_user_invalidations)
+    pending_companies = list(_pending_company_invalidations)
+    for user_id in pending_users:
+        if _invalidate_redis_snapshot(
+            gen_key=user_gen_key(user_id),
+            cache_key=user_cache_key(user_id),
+            untrusted_key=user_untrusted_key(user_id),
+        ):
+            _pending_user_invalidations.discard(user_id)
+    for company_id in pending_companies:
+        if _invalidate_redis_snapshot(
+            gen_key=company_gen_key(company_id),
+            cache_key=company_cache_key(company_id),
+            untrusted_key=company_untrusted_key(company_id),
+        ):
+            _pending_company_invalidations.discard(company_id)
+    if not _pending_user_invalidations and not _pending_company_invalidations:
+        retry_failed_auth_invalidation()
 
 
 def invalidate_user_auth_cache(user_id: int) -> None:
     if redis_configured():
-        _invalidate_redis_snapshot(
+        if _invalidate_redis_snapshot(
             gen_key=user_gen_key(user_id),
             cache_key=user_cache_key(user_id),
             untrusted_key=user_untrusted_key(user_id),
-        )
+        ):
+            _pending_user_invalidations.discard(int(user_id))
+        else:
+            _pending_user_invalidations.add(int(user_id))
+            mark_auth_invalidation_failed()
     with _memory_lock:
         _memory_users.pop(int(user_id), None)
     _bump_memory_gen(_memory_user_gens, int(user_id))
@@ -256,11 +298,15 @@ def invalidate_user_auth_cache(user_id: int) -> None:
 
 def invalidate_company_auth_cache(company_id: int) -> None:
     if redis_configured():
-        _invalidate_redis_snapshot(
+        if _invalidate_redis_snapshot(
             gen_key=company_gen_key(company_id),
             cache_key=company_cache_key(company_id),
             untrusted_key=company_untrusted_key(company_id),
-        )
+        ):
+            _pending_company_invalidations.discard(int(company_id))
+        else:
+            _pending_company_invalidations.add(int(company_id))
+            mark_auth_invalidation_failed()
     with _memory_lock:
         _memory_companies.pop(int(company_id), None)
     _bump_memory_gen(_memory_company_gens, int(company_id))
@@ -281,6 +327,8 @@ def clear_auth_user_cache_for_tests() -> None:
     keys.extend(company_gen_key(company_id) for company_id in company_ids)
     keys.extend(user_untrusted_key(user_id) for user_id in user_ids)
     keys.extend(company_untrusted_key(company_id) for company_id in company_ids)
+    _pending_user_invalidations.clear()
+    _pending_company_invalidations.clear()
     redis_delete(*keys)
 
 
@@ -417,6 +465,8 @@ def _live_redis_generation(gen_key: str) -> Optional[int]:
 
 def get_cached_user_snapshot(user_id: int) -> Optional[Dict[str, Any]]:
     if redis_configured():
+        if _auth_cache_reads_blocked():
+            return None
         if _generation_is_untrusted(user_untrusted_key(user_id)):
             return None
         healthy, raw = redis_read(user_cache_key(user_id))
@@ -442,6 +492,8 @@ def get_cached_user_snapshot(user_id: int) -> Optional[Dict[str, Any]]:
 
 def get_cached_company_snapshot(company_id: int) -> Optional[Dict[str, Any]]:
     if redis_configured():
+        if _auth_cache_reads_blocked():
+            return None
         if _generation_is_untrusted(company_untrusted_key(company_id)):
             return None
         healthy, raw = redis_read(company_cache_key(company_id))
@@ -472,6 +524,8 @@ def store_user_snapshot(user: User, expected_gen: Optional[int] = None) -> None:
     if not cache_payload_is_safe(payload):
         return
     if redis_configured():
+        if _auth_cache_reads_blocked():
+            return
         if _generation_is_untrusted(user_untrusted_key(user.id)):
             return
         generation = current_user_generation(user.id)
@@ -501,6 +555,8 @@ def store_company_snapshot(company: Company, expected_gen: Optional[int] = None)
         return
     payload = snapshot_company(company)
     if redis_configured():
+        if _auth_cache_reads_blocked():
+            return
         if _generation_is_untrusted(company_untrusted_key(company.id)):
             return
         generation = current_company_generation(company.id)

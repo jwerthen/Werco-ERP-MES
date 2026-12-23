@@ -605,3 +605,54 @@ def test_failed_generation_bump_cannot_restore_the_old_snapshot(db_session, test
     cached = get_cached_user_snapshot(user_id)
     if cached is not None:
         assert cached["role"] == UserRole.VIEWER.value
+
+
+def test_failed_invalidation_does_not_serve_the_old_snapshot(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    original_role = test_user.role
+    captured = fake.store[user_cache_key(user_id)]
+    assert captured
+
+    real_incr = fake.incr
+    real_delete = fake.delete
+    real_set = fake.set
+    real_setex = fake.setex
+
+    def _fail_write(*_args, **_kwargs):
+        raise RuntimeError("redis write failed")
+
+    fake.incr = _fail_write
+    fake.delete = _fail_write
+    fake.set = _fail_write
+    fake.setex = _fail_write
+    test_user.role = UserRole.VIEWER
+    db_session.commit()
+
+    # Writes failed, but GET still works and the shared client stays cached.
+    # The previous snapshot must not authorize the old role.
+    assert fake.store.get(user_cache_key(user_id)) == captured
+    db_session.expunge_all()
+    assert get_cached_user_snapshot(user_id) is None
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.role == UserRole.VIEWER
+    assert reloaded.role != original_role
+
+    fake.incr = real_incr
+    fake.delete = real_delete
+    fake.set = real_set
+    fake.setex = real_setex
+    db_session.expunge_all()
+    recovered = load_user_for_auth(db_session, user_id)
+    assert recovered.role == UserRole.VIEWER
+
+    db_session.expunge_all()
+    statements, stop = _count_table_selects(db_session, "users")
+    try:
+        hit = load_user_for_auth(db_session, user_id)
+        user_selects = _selects_against(statements, "users")
+    finally:
+        stop()
+    assert hit.role == UserRole.VIEWER
+    assert user_selects == []
