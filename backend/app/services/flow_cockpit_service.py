@@ -305,7 +305,7 @@ def load_flow_cockpit(
                 joinedload(WorkOrder.part),
                 joinedload(WorkOrder.operations).joinedload(WorkOrderOperation.work_center),
             )
-            .filter(WorkOrder.company_id == company_id, WorkOrder.id.in_(late_ids))
+            .filter(late_risk_filter, WorkOrder.id.in_(late_ids))
             .all()
         )
         by_id = {wo.id: wo for wo in loaded}

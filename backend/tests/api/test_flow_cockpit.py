@@ -8,6 +8,7 @@ from app.models.part import Part
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_blocker import WorkOrderBlocker, WorkOrderBlockerStatus
+from app.services.flow_cockpit_service import load_flow_cockpit
 
 URL = "/api/v1/work-orders/flow-cockpit"
 
@@ -340,3 +341,80 @@ def test_bulk_cancel_reverse_id_order_keeps_request_order_and_audits(client, db_
             .all()
         )
         assert any(row.action == "STATUS_CHANGE" for row in audit)
+
+
+class _WidenLateRiskIds:
+    """Make the id-only late-risk query also return ids that left the live set."""
+
+    def __init__(self, db, extra_ids):
+        self._db = db
+        self._extra_ids = extra_ids
+        self._widened = False
+
+    def query(self, *entities):
+        query = self._db.query(*entities)
+        if len(entities) == 1 and entities[0] is WorkOrder.id and not self._widened:
+            self._widened = True
+            original_all = query.all
+            extra_ids = self._extra_ids
+
+            def all_with_stale_ids():
+                rows = original_all()
+                seen = {row[0] for row in rows}
+                return rows + [(work_order_id,) for work_order_id in extra_ids if work_order_id not in seen]
+
+            query.all = all_with_stale_ids
+        return query
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+def test_late_risk_reload_drops_jobs_that_left_the_live_set(db_session, admin_user, test_part):
+    today = date.today()
+    live = _wo(
+        db_session,
+        test_part,
+        "RELOAD-LIVE",
+        status=WorkOrderStatus.IN_PROGRESS,
+        due_date=today - timedelta(days=3),
+        released_at=datetime.utcnow(),
+    )
+    completed = _wo(
+        db_session,
+        test_part,
+        "RELOAD-DONE",
+        status=WorkOrderStatus.COMPLETE,
+        due_date=today - timedelta(days=3),
+        released_at=datetime.utcnow(),
+    )
+    cancelled = _wo(
+        db_session,
+        test_part,
+        "RELOAD-CXL",
+        status=WorkOrderStatus.CANCELLED,
+        due_date=today - timedelta(days=3),
+        released_at=datetime.utcnow(),
+    )
+    deleted = _wo(
+        db_session,
+        test_part,
+        "RELOAD-DEL",
+        status=WorkOrderStatus.IN_PROGRESS,
+        due_date=today - timedelta(days=3),
+        released_at=datetime.utcnow(),
+    )
+    deleted.soft_delete(admin_user.id)
+    db_session.commit()
+
+    payload = load_flow_cockpit(
+        _WidenLateRiskIds(db_session, [completed.id, cancelled.id, deleted.id]),
+        test_part.company_id,
+        stale_age="all",
+    )
+    numbers = {row.work_order_number for row in payload.late_risk}
+    assert "RELOAD-LIVE" in numbers
+    assert "RELOAD-DONE" not in numbers
+    assert "RELOAD-CXL" not in numbers
+    assert "RELOAD-DEL" not in numbers
+    assert live.id in {row.id for row in payload.late_risk}
