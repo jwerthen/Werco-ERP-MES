@@ -53,12 +53,17 @@ os.environ["SECRET_KEY"] = "test-secret-key-abcdefghijklmnopqrstuvwxyz123456"
 os.environ["REFRESH_TOKEN_SECRET_KEY"] = "test-refresh-secret-key-abcdefghijklmnopqrstuvwxyz123456"
 os.environ["ENVIRONMENT"] = "test"
 os.environ["SENTRY_DSN"] = ""
+# The suite's rate limiter, auth cache, and feature-flag cache run on the
+# in-process fallback unless a test opts into Redis. An inherited REDIS_URL
+# from the VM would otherwise share state across tests whose user ids recycle.
+os.environ["REDIS_URL"] = ""
 # Realtime pushes ship dark (``Settings.REALTIME_BROADCAST_ENABLED`` defaults to False);
 # the suite runs with them ON so delivery and tenant scoping stay exercised.
 # ``test_realtime_pushes_ship_dark`` pins the shipped default separately.
 os.environ["REALTIME_BROADCAST_ENABLED"] = "true"
 
 import app.core.security as _security
+from app.core.config import settings as _settings
 from app.core.security import create_access_token, get_password_hash
 from app.db.database import Base, get_db
 from app.main import app
@@ -67,6 +72,10 @@ from app.models.part import Part
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import WorkOrder, WorkOrderOperation
+
+# ``backend/.env`` still carries REDIS_URL for local dev. The suite stays on the
+# in-process fallback unless a test opts into Redis.
+_settings.REDIS_URL = None
 
 # Suite-wide fixture modules. ``tests/llm_replay.py`` supplies the ``llm_replay``
 # fixture (scripted Anthropic responses through the REAL ``run_llm_task``). Registered
@@ -249,6 +258,39 @@ def _reset_login_throttles():
     yield
     for throttle in throttles:
         throttle.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_speed_pack_caches():
+    """Clear process-local rate-limit, auth-user, and feature-flag caches between tests.
+
+    User ids recycle after ``drop_all``, so a leftover auth snapshot would serve
+    the previous test's user. Redis keys are also dropped when a local Redis is
+    configured; the suite's default is the in-process fallback.
+    """
+    try:
+        from app.core.rate_limiter import reset_rate_limiter_for_tests
+        from app.core.redis_support import reset_sync_redis_for_tests
+        from app.services.auth_user_cache import clear_auth_user_cache_for_tests
+        from app.services.feature_flag_service import clear_feature_flag_cache_for_tests
+
+        reset_rate_limiter_for_tests()
+        clear_auth_user_cache_for_tests()
+        clear_feature_flag_cache_for_tests()
+        reset_sync_redis_for_tests()
+    except Exception:
+        pass
+    yield
+    try:
+        from app.core.rate_limiter import reset_rate_limiter_for_tests
+        from app.services.auth_user_cache import clear_auth_user_cache_for_tests
+        from app.services.feature_flag_service import clear_feature_flag_cache_for_tests
+
+        reset_rate_limiter_for_tests()
+        clear_auth_user_cache_for_tests()
+        clear_feature_flag_cache_for_tests()
+    except Exception:
+        pass
 
 
 @pytest.fixture(scope="function")

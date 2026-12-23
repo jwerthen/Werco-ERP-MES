@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import Request
-from sqlalchemy import desc, inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -40,6 +40,23 @@ logger = get_logger(__name__)
 # ``pg_advisory_xact_lock(bigint)``.
 _AUDIT_CHAIN_LOCK_KEY = (zlib.crc32(b"audit_log_chain") & 0x7FFFFFFF) - 0x40000000
 
+# Session-local cache of the chain tail this transaction has already allocated.
+# Safe because the advisory lock is held until commit, so no other writer can
+# insert a newer tail while this transaction is open.
+_SESSION_CHAIN_TAIL_KEY = "werco_audit_chain_tail"
+
+# Combined lock + skinny tail read: one round trip instead of lock, then a full
+# ORM load of the last row (JSON payloads included). SQLite keeps the two-step
+# path; it has no advisory locks.
+_LOCK_AND_TAIL_SQL = (
+    "WITH locked AS (SELECT pg_advisory_xact_lock(:k) AS locked) "
+    "SELECT audit_logs.sequence_number, audit_logs.integrity_hash "
+    "FROM locked "
+    "LEFT JOIN LATERAL ("
+    "SELECT sequence_number, integrity_hash FROM audit_logs "
+    "ORDER BY sequence_number DESC LIMIT 1"
+    ") AS audit_logs ON true"
+)
 # Bounded retries for the residual sequence_number collision (the window where
 # the advisory lock is absent, e.g. SQLite in tests, or a genuinely concurrent
 # insert). Each retry re-reads the chain tail so the chain stays contiguous.
@@ -442,6 +459,7 @@ class AuditService:
         the test backend is effectively single-writer, and the savepoint/retry
         wrapper in ``log()`` still covers a residual collision.
         """
+        self._clear_session_chain_tail()
         bind = self.db.get_bind()
         dialect = bind.dialect.name if bind is not None else ""
         if dialect == "postgresql":
@@ -505,6 +523,58 @@ class AuditService:
             nested.rollback()
             logger.error("Could not resync audit sequence '%s': %s", _AUDIT_SEQUENCE_NAME, describe_exception(exc))
 
+    def _session_info(self) -> Optional[dict]:
+        return getattr(self.db, "info", None)
+
+    def _session_chain_tail(self) -> Optional[Tuple[int, Optional[str]]]:
+        info = self._session_info()
+        if info is None:
+            return None
+        cached = info.get(_SESSION_CHAIN_TAIL_KEY)
+        if (
+            isinstance(cached, tuple)
+            and len(cached) == 2
+            and isinstance(cached[0], int)
+            and (cached[1] is None or isinstance(cached[1], str))
+        ):
+            return cached
+        return None
+
+    def _store_session_chain_tail(self, sequence_number: int, integrity_hash: Optional[str]) -> None:
+        info = self._session_info()
+        if info is None:
+            return
+        info[_SESSION_CHAIN_TAIL_KEY] = (int(sequence_number), integrity_hash)
+
+    def _clear_session_chain_tail(self) -> None:
+        info = self._session_info()
+        if info is not None:
+            info.pop(_SESSION_CHAIN_TAIL_KEY, None)
+
+    def _dialect_name(self) -> str:
+        bind = self.db.get_bind()
+        return bind.dialect.name if bind is not None else ""
+
+    def _read_skinny_tail(self) -> Tuple[int, Optional[str]]:
+        # Two columns only: the previous full-row ORM load pulled every JSON
+        # payload on the tail. ORM query (not raw SQL) so dialect-specific
+        # session doubles that stub ``query`` still work.
+        row = (
+            self.db.query(AuditLog.sequence_number, AuditLog.integrity_hash)
+            .order_by(AuditLog.sequence_number.desc())
+            .first()
+        )
+        if row and row[0] is not None:
+            return int(row[0]) + 1, row[1]
+        return 1, None
+
+    def _acquire_lock_and_read_tail(self) -> Tuple[int, Optional[str]]:
+        """Take the Postgres chain lock and read the skinny tail in one round trip."""
+        row = self.db.execute(text(_LOCK_AND_TAIL_SQL), {"k": _AUDIT_CHAIN_LOCK_KEY}).first()
+        if row and row[0] is not None:
+            return int(row[0]) + 1, row[1]
+        return 1, None
+
     def _get_next_sequence_and_previous_hash(self) -> Tuple[int, Optional[str]]:
         """
         Get the next sequence number and previous hash for chain integrity.
@@ -518,15 +588,17 @@ class AuditService:
         be called under the advisory lock acquired by ``_acquire_chain_lock``
         (PostgreSQL) and re-called on each savepoint retry so the chain stays
         correct after a residual collision.
-        """
-        # Get the last audit log entry
-        last_entry = self.db.query(AuditLog).order_by(desc(AuditLog.sequence_number)).first()
 
-        if last_entry:
-            return last_entry.sequence_number + 1, last_entry.integrity_hash
-        else:
-            # First entry in the audit log
-            return 1, None
+        The SELECT reads only ``sequence_number`` and ``integrity_hash``. Loading
+        the full ORM row pulled every JSON payload on the tail (old_values /
+        new_values / extra_data) on every audited write, which grew with payload
+        size and was wasted work: the hash of the new row does not need the
+        previous row's content, only its hash.
+        """
+        cached = self._session_chain_tail()
+        if cached is not None:
+            return cached[0] + 1, cached[1]
+        return self._read_skinny_tail()
 
     def log(
         self,
@@ -619,11 +691,17 @@ class AuditService:
             effective_company_id = company_id if company_id is not None else self.company_id
 
             chain_enabled = settings.AUDIT_HASH_CHAIN_ENABLED
+            postgres_chain = chain_enabled and self._dialect_name() == "postgresql"
 
             # Serialize the global chain's allocate+insert against concurrent
             # writers on PostgreSQL. Auto-releases at txn end; no-op on SQLite.
             # Skipped entirely while paused — this lock IS the cost being removed.
-            if chain_enabled:
+            # On PostgreSQL the first allocate of this transaction takes the lock
+            # and reads the skinny tail in one statement; later rows in the same
+            # transaction reuse the session tail (the lock is re-entrant / already
+            # held) and skip the extra round trip.
+            first_pg_allocate = postgres_chain and self._session_chain_tail() is None
+            if chain_enabled and not first_pg_allocate:
                 self._acquire_chain_lock()
 
             # Allocate + insert under a savepoint, retrying a residual unique
@@ -634,7 +712,12 @@ class AuditService:
             for attempt in range(_MAX_SEQUENCE_RETRIES):
                 if chain_enabled:
                     # Get next sequence number and previous hash (for chain integrity)
-                    sequence_number, previous_hash = self._get_next_sequence_and_previous_hash()
+                    if first_pg_allocate and attempt == 0:
+                        sequence_number, previous_hash = self._acquire_lock_and_read_tail()
+                    else:
+                        if postgres_chain:
+                            self._acquire_chain_lock()
+                        sequence_number, previous_hash = self._get_next_sequence_and_previous_hash()
 
                     # Compute integrity hash
                     integrity_hash = compute_audit_hash(
@@ -695,12 +778,19 @@ class AuditService:
                 try:
                     self.db.add(log_entry)
                     self.db.flush()  # Don't commit - let the caller handle transaction
+                    if chain_enabled:
+                        self._store_session_chain_tail(sequence_number, integrity_hash)
+                    else:
+                        # Paused allocates from the sequence (or MAX+1) and can
+                        # jump the live tail; a later resume must re-read it.
+                        self._clear_session_chain_tail()
                     return log_entry
                 except IntegrityError:
                     # Residual sequence_number race: roll back ONLY the savepoint
                     # so the caller's outer txn stays usable, then re-read the tail
                     # and retry with a freshly built entry on the next iteration.
                     nested.rollback()
+                    self._clear_session_chain_tail()
                     if not chain_enabled:
                         # Paused mode: a collision here almost certainly means the
                         # sequence has fallen behind the table (the chain ran in
@@ -726,6 +816,7 @@ class AuditService:
                     # restores the caller's transaction and discards the audit row,
                     # then fall through to the best-effort ``except Exception``.
                     nested.rollback()
+                    self._clear_session_chain_tail()
                     raise
 
             # Exhausted retries without inserting; fall through to best-effort.
@@ -912,3 +1003,15 @@ class AuditService:
 def get_audit_service(db: Session, user: Optional[User] = None, request: Optional[Request] = None) -> AuditService:
     """Factory function to create AuditService instance."""
     return AuditService(db, user, request)
+
+
+@event.listens_for(Session, "after_commit")
+def _clear_audit_chain_tail_after_commit(session: Session) -> None:
+    """Drop the session tail once the advisory lock is released at commit."""
+    session.info.pop(_SESSION_CHAIN_TAIL_KEY, None)
+
+
+@event.listens_for(Session, "after_rollback")
+def _clear_audit_chain_tail_after_rollback(session: Session) -> None:
+    """A rolled-back allocate must not be reused as the next tail."""
+    session.info.pop(_SESSION_CHAIN_TAIL_KEY, None)

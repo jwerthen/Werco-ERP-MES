@@ -35,6 +35,7 @@ from app.mcp.catalog import (
     ENGINEERING_AUTHORIZATION_OPERATIONS,
     EXCLUDED_OPERATIONS,
     EXCLUDED_TAGS,
+    FEATURE_FLAG_OPERATIONS,
     FLOOR_PIN_OPERATIONS,
     INSPECTION_SIGN_OFF_OPERATIONS,
     JSON_CONTENT_TYPE,
@@ -203,6 +204,7 @@ class TestMembership:
             ("DELETE", "/api/v1/users/{user_id}/floor-pin"),
             ("POST", "/api/v1/users/{user_id}/floor-pin/unlock"),
             ("PUT", "/api/v1/companies/me/floor-pin-policy"),
+            ("PUT", "/api/v1/companies/me/feature-flags/{flag_key}"),
             ("PUT", "/api/v1/users/{user_id}/export-authorization"),
             ("POST", "/api/v1/documents/{document_id}/access-level"),
             # Engineering authorization (migration 140): who may change the engineering record.
@@ -289,6 +291,7 @@ class TestMembership:
         assert ENGINEERING_AUTHORIZATION_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert COMMENT_WRITE_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert FLOOR_PIN_OPERATIONS <= set(EXCLUDED_OPERATIONS)
+        assert FEATURE_FLAG_OPERATIONS <= set(EXCLUDED_OPERATIONS)
         assert ROUTING_CHANGE_OPERATIONS <= set(EXCLUDED_OPERATIONS)
 
     def test_flipping_an_egress_kill_switch_is_never_a_tool(self, catalog):

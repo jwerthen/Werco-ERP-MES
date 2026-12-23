@@ -91,7 +91,9 @@ def rollup_labor_hours_for_closed_entries(
     return added
 
 
-def _operation_duration_by_type(db: Session, operation_ids: list[int]) -> dict[int, tuple[float, float]]:
+def _operation_duration_by_type(
+    db: Session, operation_ids: list[int], company_id: Optional[int] = None
+) -> dict[int, tuple[float, float]]:
     """SUM(duration_hours) per operation, split into (setup_hours, run_hours).
 
     The durable-evidence aggregation that backs the monotonic-up reconcile rollup
@@ -114,11 +116,10 @@ def _operation_duration_by_type(db: Session, operation_ids: list[int]) -> dict[i
         )
         .group_by(TimeEntry.operation_id, TimeEntry.entry_type)
     )
-    # G5-A opt-in: when REQUIRE_APPROVED_LABOR_FOR_COST is ON, only supervisor-approved
-    # entries feed the monotonic-up hour rollup (and thus actual_cost). The flag is
-    # GLOBAL (resolved via the shared chokepoint); company_id is informational so this
-    # function need not thread it. Default OFF -> no predicate -> identical to before.
-    if is_approved_labor_required():
+    # G5-A opt-in: when the company's REQUIRE_APPROVED_LABOR_FOR_COST flag is ON,
+    # only supervisor-approved entries feed the monotonic-up hour rollup (and thus
+    # actual_cost). Default OFF -> no predicate -> identical to before.
+    if is_approved_labor_required(company_id):
         rows_query = rows_query.filter(TimeEntry.approved.isnot(None))
     rows = rows_query.all()
     for row in rows:
@@ -149,7 +150,7 @@ def rollup_labor_hours_from_evidence(db: Session, work_order: WorkOrder) -> bool
     operations = [op for op in (work_order.operations or []) if op.id is not None]
     if not operations:
         return False
-    by_op = _operation_duration_by_type(db, [op.id for op in operations])
+    by_op = _operation_duration_by_type(db, [op.id for op in operations], company_id=work_order.company_id)
 
     changed = False
     wo_total = 0.0

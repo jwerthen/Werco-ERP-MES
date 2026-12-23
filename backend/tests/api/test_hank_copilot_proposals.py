@@ -44,7 +44,7 @@ def test_chat_rejects_incomplete_proposal(db_session, test_user):
 
 
 def test_commit_failure_emits_error_without_final_receipt(client, auth_headers, db_session, monkeypatch):
-    endpoint._rate_buckets.clear()
+    endpoint.reset_copilot_rate_limit()
 
     def fake_stream(self, **kwargs):
         yield {'type': 'delta', 'text': 'Review the prepared task.'}
@@ -71,4 +71,4 @@ def test_commit_failure_emits_error_without_final_receipt(client, auth_headers, 
     frames = [json.loads(chunk[6:]) for chunk in response.text.split('\n\n') if chunk.startswith('data: ')]
     assert any(frame['type'] == 'error' for frame in frames)
     assert not any(frame['type'] == 'final' for frame in frames)
-    endpoint._rate_buckets.clear()
+    endpoint.reset_copilot_rate_limit()

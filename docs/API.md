@@ -11,6 +11,16 @@ This is a high-level overview of the Werco ERP API. For interactive documentatio
 
 Most endpoints require authentication using JWT tokens.
 
+The access JWT is verified on every request. The matching `users` / `companies` primary-key
+lookups may be served from a short-TTL cache (`AUTH_USER_CACHE_TTL_SECONDS`, default 15)
+backed by Redis when `REDIS_URL` is set, otherwise by process memory. A cache hit is used
+only when the snapshot's user id matches the token; an unreadable or mismatched snapshot
+is discarded and the database is read (fail closed to the live row). Tenant, active-user,
+PIN-session and company-active checks in `resolve_access_identity` still run on the
+reconstructed user. Any ORM write to a user or company invalidates that snapshot after
+commit (and on rollback of a flushed write). The TTL is a backstop if a write bypasses
+the ORM.
+
 ### Login
 
 `POST /auth/login` is an OAuth2 password-flow endpoint: the body is **form-encoded**, with
@@ -18288,6 +18298,8 @@ The active company's own profile and self-managed settings. Mounted under `/comp
 | PUT | `/companies/me/ai-egress` | Toggle the company's **AI document-extraction egress kill switch** (`allow_ai_egress`), which also gates every AI-external API token | Admin, signed in (any API token **403**; not an MCP tool) |
 | PUT | `/companies/me/sms-egress` | Toggle the company's **notification-SMS egress kill switch** (`allow_sms_egress`) | Admin, signed in (any API token **403**; not an MCP tool) |
 | PUT | `/companies/me/floor-pin-policy` | Turn the company's **"require a PIN for Employee ID sign-in"** policy (`require_floor_pin`) on or off | Admin, signed in (any API token **403**; not an MCP tool) |
+| GET | `/companies/me/feature-flags` | List the active company's resolved feature flags | Any authenticated user |
+| PUT | `/companies/me/feature-flags/{flag_key}` | Turn one known feature flag on or off for the active company | Admin, signed in (any API token **403**; not an MCP tool) |
 
 > **`allow_ai_egress` is the AI-egress CUI kill switch (default OFF).** It gates **all** outbound
 > AI document-extraction egress to the Anthropic API (the AI analogue of `allow_carrier_egress` /
@@ -18356,6 +18368,20 @@ The active company's own profile and self-managed settings. Mounted under `/comp
 > (see [Badge sign-on and the floor PIN](#badge-sign-on-and-the-floor-pin-as9100d-852)). Exposed in the UI at **Admin Settings → Badge
 > Sign-in** (`/admin/settings?tab=floorpin`): interactive for Admin (turning it on asks first and
 > shows the count), read-only for other roles.
+
+> **Per-company feature flags (migration `157`).** `LABOR_COST_ROLLUP_ENABLED` and
+> `REQUIRE_APPROVED_LABOR_FOR_COST` remain the install-wide **defaults** (both OFF). A company
+> with no `company_feature_flags` row keeps that default, so existing tenants behave exactly as
+> before. `GET /companies/me/feature-flags` returns `{ flags: [{ key, enabled, overridden, default }] }`
+> for the caller's active company. `PUT /companies/me/feature-flags/{flag_key}` takes
+> `{ "enabled": boolean }` and returns the same list. Known keys: `labor_cost_rollup_enabled`,
+> `require_approved_labor_for_cost`. An unknown key is **404**. The write is **Admin-only**,
+> refuses any API token **403** (`API_TOKEN_FEATURE_FLAG`) before anything is read, is not an
+> MCP tool, and writes a **required** audit row (**503**, nothing changed, if it cannot be
+> written). Resolution is cached for `FEATURE_FLAG_CACHE_TTL_SECONDS` (default 30) and
+> invalidated on write. Callers that already passed `company_id` into
+> `labor_cost_service.is_labor_cost_rollup_enabled` / `is_approved_labor_required` pick up the
+> per-company value with no further change.
 
 #### Egress kill switches are a person's judgment
 
@@ -18930,7 +18956,9 @@ already gathered.
 **Limits / error codes:**
 
 - Per-user rate limit: **20 requests/minute** default (`COPILOT_RATE_LIMIT_PER_MINUTE`) → **429**.
-  This is in addition to the app-wide per-IP slowapi limits.
+  This is in addition to the app-wide per-IP slowapi limits. The budget is shared across
+  processes through Redis when `REDIS_URL` is set, and falls back to an in-process window
+  when Redis is unset or unreachable.
 - At most **8 tool rounds** per turn (`COPILOT_MAX_TOOL_ROUNDS`) plus one forced final answer
   call; tool output cap `COPILOT_MAX_TOOL_OUTPUT_TOKENS` (default 8192) and forced-final
   answer cap `COPILOT_MAX_OUTPUT_TOKENS` (default 1024); per-call upstream timeout
@@ -21007,7 +21035,9 @@ What matters from this file's point of view:
   routes also refuse API tokens, and the three reads stay tools), the four floor-PIN writes
   (`PUT` / `DELETE /users/{user_id}/floor-pin`, `POST /users/{user_id}/floor-pin/unlock`,
   `PUT /companies/me/floor-pin-policy` — a badge sign-on credential is a person's act; the routes
-  also refuse API tokens) and the two document-access writes (`PUT /users/{user_id}/export-authorization`,
+  also refuse API tokens), the per-company feature-flag write (`PUT /companies/me/feature-flags/{flag_key}`
+  — changing what the shop treats as cost truth is a person's judgment; the route also refuses
+  API tokens, and `GET /companies/me/feature-flags` stays a tool) and the two document-access writes (`PUT /users/{user_id}/export-authorization`,
   `POST /documents/{document_id}/access-level` — deciding who may open a controlled document is a
   person's judgment; the routes also refuse API tokens, and the access review stays a tool), the
   engineering-authorization grant (`PUT /users/{user_id}/engineering-authorization` — who may change

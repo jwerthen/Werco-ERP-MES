@@ -6,6 +6,7 @@ from datetime import datetime
 
 import httpx
 
+from app.core.rate_limiter import check_rate_limit
 from app.db.session import SessionLocal
 from app.models.webhook import Webhook
 from app.services.webhook_service import WebhookService
@@ -150,7 +151,9 @@ def _sign_payload(payload: dict, secret: str) -> str:
 
 
 async def _check_rate_limit(webhook_id: int) -> bool:
-    """Check if webhook is within rate limit"""
-    # TODO: Implement Redis-based rate limiting
-    # For now, always allow
-    return True
+    """Check if webhook is within the shared Redis (or in-process fallback) rate limit."""
+    return check_rate_limit(
+        f"webhook:{int(webhook_id)}",
+        limit=RATE_LIMIT,
+        window_seconds=float(RATE_LIMIT_WINDOW),
+    )

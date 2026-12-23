@@ -54,6 +54,26 @@ class CompanySMSEgressUpdate(BaseModel):
     allow_sms_egress: bool = Field(..., description="Allow outbound notification SMS egress to Twilio")
 
 
+class CompanyFeatureFlagState(BaseModel):
+    """One resolved flag for the active company."""
+
+    key: str
+    enabled: bool
+    overridden: bool = Field(
+        ...,
+        description="True when this company has an explicit override row; False when the install default applies",
+    )
+    default: bool = Field(..., description="Install-wide default from settings")
+
+
+class CompanyFeatureFlagsResponse(BaseModel):
+    flags: list[CompanyFeatureFlagState]
+
+
+class CompanyFeatureFlagUpdate(BaseModel):
+    enabled: bool = Field(..., description="Turn the flag on or off for the active company")
+
+
 class CompanyFloorPinPolicyUpdate(BaseModel):
     """Request body for the badge-sign-on PIN policy toggle."""
 

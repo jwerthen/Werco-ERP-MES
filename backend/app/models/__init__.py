@@ -8,6 +8,7 @@ from .calibration import CalibrationRecord, CalibrationStatus, Equipment
 from .carrier_account import CarrierAccount, CompanyShippingProfile
 from .comment import Comment, CommentMention, EntityWatcher
 from .company import Company
+from .company_feature_flag import CompanyFeatureFlag
 from .consumable import ConsumableCheckout
 from .continuous_improvement import ImprovementActivity, ImprovementSuggestion
 from .custom_field import CustomFieldDefinition, CustomFieldValue, EntityType, FieldType
@@ -265,6 +266,7 @@ __all__ = [
     "UserWorkspaceRecord",
     "TeamWorkspaceRecord",
     "Company",
+    "CompanyFeatureFlag",
     "ConsumableCheckout",
     "AIInteractionEvent",
     "AICorrection",
