@@ -30,7 +30,7 @@ def _script_directory() -> ScriptDirectory:
 
 def test_single_head_and_revision_chain():
     scripts = _script_directory()
-    assert scripts.get_heads() == ["157_company_feature_flags"]
+    assert scripts.get_heads() == ["158_auth_cache_generations"]
     assert scripts.get_revision(REVISION).down_revision == DOWN_REVISION
 
 

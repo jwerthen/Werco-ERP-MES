@@ -62,9 +62,7 @@ class FakeRedis:
     def eval(self, _script, _numkeys, gen_key, cache_key, expected_gen, ttl, value):
         current = self.store.get(gen_key)
         if current is None:
-            if str(expected_gen) != "0":
-                return 0
-            self.store[gen_key] = "0"
+            self.store[gen_key] = str(expected_gen)
         elif str(current) != str(expected_gen):
             return 0
         self.setex(cache_key, ttl, value)
@@ -274,6 +272,7 @@ def _simulate_other_worker_user_write(db_session, fake, user_id, sql, params):
     stale = get_cached_user_snapshot(user_id)
     assert stale is not None
     db_session.execute(text(sql), params)
+    auth_user_cache._bump_db_generation(db_session, "user", user_id)
     db_session.commit()
     fake.store.pop(user_cache_key(user_id), None)
     db_session.expunge_all()
@@ -381,6 +380,7 @@ def test_company_deactivation_on_another_worker_cannot_keep_the_company_active(d
         text("UPDATE companies SET is_active = 0 WHERE id = :id"),
         {"id": company_id},
     )
+    auth_user_cache._bump_db_generation(db_session, "company", company_id)
     db_session.commit()
     fake.store.pop(company_cache_key(company_id), None)
     db_session.expunge_all()
@@ -527,22 +527,43 @@ def test_replayed_signed_envelope_is_rejected_after_invalidation(db_session, tes
     user_id = test_user.id
     load_user_for_auth(db_session, user_id)
     captured = fake.store[user_cache_key(user_id)]
+    captured_gen = fake.store[user_gen_key(user_id)]
+    captured_epoch = fake.store.get("auth:epoch")
     assert captured
+    assert captured_gen is not None
 
     test_user.role = UserRole.VIEWER
     db_session.commit()
     fake.store[user_cache_key(user_id)] = captured
+    fake.store[user_gen_key(user_id)] = captured_gen
+    if captured_epoch is None:
+        fake.store.pop("auth:epoch", None)
+    else:
+        fake.store["auth:epoch"] = captured_epoch
     db_session.expunge_all()
 
-    assert get_cached_user_snapshot(user_id) is None
+    assert get_cached_user_snapshot(user_id, db_session) is None
     reloaded = load_user_for_auth(db_session, user_id)
     assert reloaded.role == UserRole.VIEWER
+
+
+def test_non_integer_generation_is_not_a_valid_first_fill(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    fake.store[user_gen_key(user_id)] = "nope"
+    db_session.expunge_all()
+
+    assert get_cached_user_snapshot(user_id, db_session) is None
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.id == user_id
+    assert reloaded.role == test_user.role
 
 
 def test_fill_after_invalidation_does_not_restore_the_old_snapshot(db_session, test_user, monkeypatch):
     fake = _use_fake_redis(monkeypatch)
     user_id = test_user.id
-    expected_gen = current_user_generation(user_id)
+    expected_gen = current_user_generation(user_id, db_session)
     stale_user = db_session.query(User).filter(User.id == user_id).first()
     assert stale_user is not None
     original_role = stale_user.role
@@ -576,7 +597,7 @@ def test_failed_generation_bump_cannot_restore_the_old_snapshot(db_session, test
     fake = _use_fake_redis(monkeypatch)
     user_id = test_user.id
     load_user_for_auth(db_session, user_id)
-    expected_gen = current_user_generation(user_id)
+    expected_gen = current_user_generation(user_id, db_session)
     stale_user = db_session.query(User).filter(User.id == user_id).first()
     assert stale_user is not None
     original_role = stale_user.role

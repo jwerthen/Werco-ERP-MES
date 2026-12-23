@@ -3,6 +3,7 @@ from .ai_usage import AIUsageEvent
 from .analytics import ReportTemplate
 from .api_token import ApiToken
 from .audit_log import AuditLog
+from .auth_cache_generation import AuthCacheGeneration
 from .bom import BOM, BOMItem, BOMItemType
 from .calibration import CalibrationRecord, CalibrationStatus, Equipment
 from .carrier_account import CarrierAccount, CompanyShippingProfile
@@ -266,6 +267,7 @@ __all__ = [
     "UserWorkspaceRecord",
     "TeamWorkspaceRecord",
     "Company",
+    "AuthCacheGeneration",
     "CompanyFeatureFlag",
     "ConsumableCheckout",
     "AIInteractionEvent",

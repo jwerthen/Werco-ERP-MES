@@ -17,13 +17,17 @@ an HMAC-SHA256 envelope under `auth:user:{id}` / `auth:company:{id}`
 (`AUTH_USER_CACHE_TTL_SECONDS`, default 15) and skips the primary-key read.
 Password hashes, PIN hashes, and badge `employee_id` are never stored; a handler
 that reads one of those fields reloads it from the live row. Unsigned JSON, a
-bad MAC, an expired `exp`, or a generation that no longer matches
-`auth:user:gen:{id}` / `auth:company:gen:{id}` is a miss. Role, active state,
-tenant, export and engineering grants, and the PIN-set stamp travel in the
-signed snapshot together with `iat`, `exp`, and that generation. Any ORM write
-to a user or company bumps the generation and deletes the key after commit
-(and on rollback of a flushed write) so every worker misses before the next
-request can use the old value, and a captured envelope cannot be written back.
+bad MAC, an expired `exp`, a missing or non-integer Redis generation, or a
+generation that no longer matches `auth_cache_generations` is a miss. Role,
+active state, tenant, export and engineering grants, and the PIN-set stamp
+travel in the signed snapshot together with `iat`, `exp`, and that generation.
+The generation a hit must match lives in `auth_cache_generations`, so rewriting
+`auth:user:gen:{id}`, `auth:company:gen:{id}`, or `auth:epoch` cannot restore a
+pre-invalidation identity. Any ORM write to a user or company bumps that
+database generation in the same transaction and deletes the Redis key after
+commit (and on rollback of a flushed write) so every worker misses before the
+next request can use the old value, and a captured envelope cannot be written
+back. A verified hit still skips the `users` / `companies` primary-key read.
 When `REDIS_URL` is set, process memory is never used for authorization: a
 Redis outage, cooldown, or in-flight reconnect loads the live database row.
 Memory is the cache only when Redis is not configured. Deletes wait for an

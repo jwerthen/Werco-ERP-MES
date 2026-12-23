@@ -11,13 +11,18 @@ grants, PIN-set stamp) live in an HMAC-SHA256 envelope keyed by
 generation, so a captured envelope cannot be written back after the key
 is deleted. Unsigned JSON, a bad MAC, an expired payload, a stale
 generation, or a payload that names another row is a miss and loads the
-live database row. Any ORM write to a user or company bumps that
-generation and deletes the Redis key after commit (and on rollback of a
-flushed write) so every worker misses before the next request can use
-the old value. If that generation bump cannot complete, the row is marked
-untrusted and later fills cannot restore the old snapshot. If invalidation
-cannot finish at all, cache reads refuse Redis snapshots until recovery
-bumps ``auth:epoch``.
+live database row. The generation a hit must match lives in
+``auth_cache_generations``, not in Redis: rewriting ``auth:user:gen:{id}``
+or ``auth:epoch`` cannot roll that counter back, so a captured envelope
+cannot authorize a pre-invalidation identity. A missing or non-integer
+Redis generation is a miss, never generation 0. Any ORM write to a user
+or company bumps the database generation in the same transaction and
+deletes the Redis key after commit (and on rollback of a flushed write)
+so every worker misses before the next request can use the old value. If
+the Redis generation bump cannot complete, the row is marked untrusted
+and later fills cannot restore the old snapshot. If invalidation cannot
+finish at all, cache reads refuse Redis snapshots until recovery bumps
+``auth:epoch``.
 
 When ``REDIS_URL`` is set, process memory is never used for authorization:
 a Redis outage, cooldown, or in-flight reconnect loads the live database
@@ -37,7 +42,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Optional, Set
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session, make_transient_to_detached, object_session
 
 from app.core.config import settings
@@ -53,6 +58,7 @@ from app.core.redis_support import (
     redis_setex_if_gen,
     retry_failed_auth_invalidation,
 )
+from app.models.auth_cache_generation import AuthCacheGeneration
 from app.models.company import Company
 from app.models.user import User, UserRole
 
@@ -67,7 +73,17 @@ _COMPANY_UNTRUSTED_PREFIX = "auth:company:untrusted:"
 _EPOCH_KEY = "auth:epoch"
 _SESSION_USERS = "werco_auth_cache_user_ids"
 _SESSION_COMPANIES = "werco_auth_cache_company_ids"
+_SESSION_BUMPED_USERS = "werco_auth_cache_bumped_user_ids"
+_SESSION_BUMPED_COMPANIES = "werco_auth_cache_bumped_company_ids"
 _ENVELOPE_VERSION = 1
+_SUBJECT_USER = "user"
+_SUBJECT_COMPANY = "company"
+_BUMP_GENERATION_SQL = text("""
+    INSERT INTO auth_cache_generations (subject_kind, subject_id, generation)
+    VALUES (:kind, :subject_id, 1)
+    ON CONFLICT (subject_kind, subject_id)
+    DO UPDATE SET generation = auth_cache_generations.generation + 1
+    """)
 
 # Never persisted. Reloaded from the live row when a handler reads them.
 _UNCACHED_USER_ATTRS = ("employee_id", "hashed_password", "floor_pin_hash")
@@ -163,13 +179,17 @@ def company_untrusted_key(company_id: int) -> str:
     return f"{_COMPANY_UNTRUSTED_PREFIX}{int(company_id)}"
 
 
-def _parse_counter(raw: Optional[str]) -> int:
+def _parse_counter(raw: Optional[str]) -> Optional[int]:
+    """Parse a Redis generation or epoch. Missing or non-integer is not 0."""
     if raw is None or raw == "":
-        return 0
+        return None
     try:
-        return int(raw)
+        value = int(raw)
     except (TypeError, ValueError):
-        return 0
+        return None
+    if str(value) != str(raw).strip():
+        return None
+    return value
 
 
 def _memory_gen(store: Dict[int, int], key: int) -> int:
@@ -188,24 +208,52 @@ def current_auth_epoch() -> Optional[int]:
     healthy, raw = redis_read(_EPOCH_KEY)
     if not healthy:
         return None
+    if raw is None or raw == "":
+        return 0
     return _parse_counter(raw)
 
 
-def current_user_generation(user_id: int) -> Optional[int]:
+def _db_generation(db: Session, kind: str, subject_id: int) -> int:
+    row = (
+        db.query(AuthCacheGeneration.generation)
+        .filter(
+            AuthCacheGeneration.subject_kind == kind,
+            AuthCacheGeneration.subject_id == int(subject_id),
+        )
+        .first()
+    )
+    if row is None:
+        return 0
+    return int(row[0])
+
+
+def _bump_db_generation(session: Session, kind: str, subject_id: int) -> None:
+    session.execute(_BUMP_GENERATION_SQL, {"kind": kind, "subject_id": int(subject_id)})
+
+
+def current_user_generation(user_id: int, db: Optional[Session] = None) -> Optional[int]:
+    if db is not None:
+        return _db_generation(db, _SUBJECT_USER, int(user_id))
     if not redis_configured():
         return _memory_gen(_memory_user_gens, int(user_id))
     healthy, raw = redis_read(user_gen_key(user_id))
     if not healthy:
         return None
+    if raw is None or raw == "":
+        return 0
     return _parse_counter(raw)
 
 
-def current_company_generation(company_id: int) -> Optional[int]:
+def current_company_generation(company_id: int, db: Optional[Session] = None) -> Optional[int]:
+    if db is not None:
+        return _db_generation(db, _SUBJECT_COMPANY, int(company_id))
     if not redis_configured():
         return _memory_gen(_memory_company_gens, int(company_id))
     healthy, raw = redis_read(company_gen_key(company_id))
     if not healthy:
         return None
+    if raw is None or raw == "":
+        return 0
     return _parse_counter(raw)
 
 
@@ -438,11 +486,15 @@ def snapshot_company(company: Company) -> Dict[str, Any]:
     return {"id": int(company.id), "is_active": bool(company.is_active)}
 
 
-def _stamp_freshness(payload: Dict[str, Any], *, generation: int, epoch: int) -> Dict[str, Any]:
+def _stamp_freshness(
+    payload: Dict[str, Any], *, generation: int, epoch: int, redis_generation: Optional[int] = None
+) -> Dict[str, Any]:
     stamped = dict(payload)
     now = int(time.time())
     stamped["gen"] = int(generation)
     stamped["epoch"] = int(epoch)
+    if redis_generation is not None:
+        stamped["rgen"] = int(redis_generation)
     stamped["iat"] = now
     stamped["exp"] = now + _ttl()
     return stamped
@@ -472,6 +524,15 @@ def _snapshot_matches_counters(payload: Dict[str, Any], *, generation: int, epoc
         return False
 
 
+def _snapshot_matches_db_generation(payload: Dict[str, Any], db: Optional[Session], kind: str, subject_id: int) -> bool:
+    if db is None:
+        return True
+    try:
+        return int(payload.get("gen", -1)) == _db_generation(db, kind, int(subject_id))
+    except (TypeError, ValueError):
+        return False
+
+
 def _live_redis_generation(gen_key: str) -> Optional[int]:
     healthy, raw = redis_read(gen_key)
     if not healthy or raw is None:
@@ -479,7 +540,7 @@ def _live_redis_generation(gen_key: str) -> Optional[int]:
     return _parse_counter(raw)
 
 
-def get_cached_user_snapshot(user_id: int) -> Optional[Dict[str, Any]]:
+def get_cached_user_snapshot(user_id: int, db: Optional[Session] = None) -> Optional[Dict[str, Any]]:
     if redis_configured():
         if _auth_cache_reads_blocked():
             return None
@@ -495,18 +556,28 @@ def get_cached_user_snapshot(user_id: int) -> Optional[Dict[str, Any]]:
         epoch = current_auth_epoch()
         if generation is None or epoch is None:
             return None
-        if not _snapshot_matches_counters(payload, generation=generation, epoch=epoch):
+        if not _snapshot_matches_db_generation(payload, db, _SUBJECT_USER, user_id):
+            return None
+        try:
+            if int(payload.get("epoch", -1)) != int(epoch):
+                return None
+            if int(payload.get("rgen", -1)) != int(generation):
+                return None
+        except (TypeError, ValueError):
             return None
         return payload
     payload = _read_memory(_memory_users, user_id)
     if payload is None:
         return None
-    if not _snapshot_matches_counters(payload, generation=_memory_gen(_memory_user_gens, int(user_id)), epoch=0):
+    memory_gen = _memory_gen(_memory_user_gens, int(user_id))
+    if db is not None:
+        memory_gen = _db_generation(db, _SUBJECT_USER, int(user_id))
+    if not _snapshot_matches_counters(payload, generation=memory_gen, epoch=0):
         return None
     return payload
 
 
-def get_cached_company_snapshot(company_id: int) -> Optional[Dict[str, Any]]:
+def get_cached_company_snapshot(company_id: int, db: Optional[Session] = None) -> Optional[Dict[str, Any]]:
     if redis_configured():
         if _auth_cache_reads_blocked():
             return None
@@ -522,13 +593,23 @@ def get_cached_company_snapshot(company_id: int) -> Optional[Dict[str, Any]]:
         epoch = current_auth_epoch()
         if generation is None or epoch is None:
             return None
-        if not _snapshot_matches_counters(payload, generation=generation, epoch=epoch):
+        if not _snapshot_matches_db_generation(payload, db, _SUBJECT_COMPANY, company_id):
+            return None
+        try:
+            if int(payload.get("epoch", -1)) != int(epoch):
+                return None
+            if int(payload.get("rgen", -1)) != int(generation):
+                return None
+        except (TypeError, ValueError):
             return None
         return payload
     payload = _read_memory(_memory_companies, company_id)
     if payload is None:
         return None
-    if not _snapshot_matches_counters(payload, generation=_memory_gen(_memory_company_gens, int(company_id)), epoch=0):
+    memory_gen = _memory_gen(_memory_company_gens, int(company_id))
+    if db is not None:
+        memory_gen = _db_generation(db, _SUBJECT_COMPANY, int(company_id))
+    if not _snapshot_matches_counters(payload, generation=memory_gen, epoch=0):
         return None
     return payload
 
@@ -539,27 +620,39 @@ def store_user_snapshot(user: User, expected_gen: Optional[int] = None) -> None:
     payload = snapshot_user(user)
     if not cache_payload_is_safe(payload):
         return
+    session = object_session(user)
     if redis_configured():
         if _auth_cache_reads_blocked():
             return
         if _generation_is_untrusted(user_untrusted_key(user.id)):
             return
-        generation = current_user_generation(user.id)
+        generation = current_user_generation(user.id, db=session)
+        redis_generation = _live_redis_generation(user_gen_key(user.id))
         epoch = current_auth_epoch()
         if generation is None or epoch is None:
             return
         if expected_gen is not None and generation != expected_gen:
             return
-        payload = _stamp_freshness(payload, generation=int(generation), epoch=int(epoch))
+        if redis_generation is None:
+            redis_generation = 0
+            if not redis_set(user_gen_key(user.id), "0", wait=False):
+                return
+        payload = _stamp_freshness(
+            payload, generation=int(generation), epoch=int(epoch), redis_generation=int(redis_generation)
+        )
         redis_setex_if_gen(
             user_gen_key(user.id),
             user_cache_key(user.id),
-            int(generation),
+            int(redis_generation),
             _ttl(),
             sign_cache_payload(payload),
         )
         return
-    generation = _memory_gen(_memory_user_gens, int(user.id))
+    generation = (
+        _db_generation(session, _SUBJECT_USER, int(user.id))
+        if session is not None
+        else _memory_gen(_memory_user_gens, int(user.id))
+    )
     if expected_gen is not None and generation != expected_gen:
         return
     payload = _stamp_freshness(payload, generation=int(generation), epoch=0)
@@ -570,27 +663,39 @@ def store_company_snapshot(company: Company, expected_gen: Optional[int] = None)
     if company is None or company.id is None:
         return
     payload = snapshot_company(company)
+    session = object_session(company)
     if redis_configured():
         if _auth_cache_reads_blocked():
             return
         if _generation_is_untrusted(company_untrusted_key(company.id)):
             return
-        generation = current_company_generation(company.id)
+        generation = current_company_generation(company.id, db=session)
+        redis_generation = _live_redis_generation(company_gen_key(company.id))
         epoch = current_auth_epoch()
         if generation is None or epoch is None:
             return
         if expected_gen is not None and generation != expected_gen:
             return
-        payload = _stamp_freshness(payload, generation=int(generation), epoch=int(epoch))
+        if redis_generation is None:
+            redis_generation = 0
+            if not redis_set(company_gen_key(company.id), "0", wait=False):
+                return
+        payload = _stamp_freshness(
+            payload, generation=int(generation), epoch=int(epoch), redis_generation=int(redis_generation)
+        )
         redis_setex_if_gen(
             company_gen_key(company.id),
             company_cache_key(company.id),
-            int(generation),
+            int(redis_generation),
             _ttl(),
             sign_cache_payload(payload),
         )
         return
-    generation = _memory_gen(_memory_company_gens, int(company.id))
+    generation = (
+        _db_generation(session, _SUBJECT_COMPANY, int(company.id))
+        if session is not None
+        else _memory_gen(_memory_company_gens, int(company.id))
+    )
     if expected_gen is not None and generation != expected_gen:
         return
     payload = _stamp_freshness(payload, generation=int(generation), epoch=0)
@@ -677,12 +782,12 @@ def load_password_hash_for_verification(db: Session, user: User) -> Optional[str
 
 def load_user_for_auth(db: Session, user_id: int) -> Optional[User]:
     """Return the user for ``user_id``, from a verified cache hit or the live row."""
-    snapshot = get_cached_user_snapshot(user_id)
+    snapshot = get_cached_user_snapshot(user_id, db)
     if snapshot is not None:
         cached = _attach_cached_user(db, snapshot)
         if cached is not None:
             return cached
-    expected_gen = current_user_generation(user_id)
+    expected_gen = current_user_generation(user_id, db=db)
     user = db.query(User).filter(User.id == user_id).first()
     if user is not None:
         store_user_snapshot(user, expected_gen=expected_gen)
@@ -691,10 +796,10 @@ def load_user_for_auth(db: Session, user_id: int) -> Optional[User]:
 
 def company_is_active(db: Session, company_id: int) -> Optional[bool]:
     """``True`` / ``False`` when the company exists, ``None`` when it does not."""
-    snapshot = get_cached_company_snapshot(company_id)
+    snapshot = get_cached_company_snapshot(company_id, db)
     if snapshot is not None and "is_active" in snapshot:
         return bool(snapshot["is_active"])
-    expected_gen = current_company_generation(company_id)
+    expected_gen = current_company_generation(company_id, db=db)
     company = db.query(Company).filter(Company.id == company_id).first()
     if company is None:
         return None
@@ -717,14 +822,24 @@ def _register_listeners() -> None:
 
     @event.listens_for(Session, "after_flush")
     def _track_auth_cache_writes(session: Session, _flush_context) -> None:
+        bumped_users: Set[int] = session.info.setdefault(_SESSION_BUMPED_USERS, set())
+        bumped_companies: Set[int] = session.info.setdefault(_SESSION_BUMPED_COMPANIES, set())
         for obj in list(session.new) + list(session.dirty) + list(session.deleted):
             if isinstance(obj, User) and obj.id is not None:
                 _track(session, _SESSION_USERS, obj.id)
+                if int(obj.id) not in bumped_users:
+                    _bump_db_generation(session, _SUBJECT_USER, int(obj.id))
+                    bumped_users.add(int(obj.id))
             elif isinstance(obj, Company) and obj.id is not None:
                 _track(session, _SESSION_COMPANIES, obj.id)
+                if int(obj.id) not in bumped_companies:
+                    _bump_db_generation(session, _SUBJECT_COMPANY, int(obj.id))
+                    bumped_companies.add(int(obj.id))
 
     @event.listens_for(Session, "after_commit")
     def _invalidate_auth_cache_after_commit(session: Session) -> None:
+        session.info.pop(_SESSION_BUMPED_USERS, None)
+        session.info.pop(_SESSION_BUMPED_COMPANIES, None)
         for user_id in session.info.pop(_SESSION_USERS, set()):
             invalidate_user_auth_cache(user_id)
         for company_id in session.info.pop(_SESSION_COMPANIES, set()):
@@ -732,6 +847,8 @@ def _register_listeners() -> None:
 
     @event.listens_for(Session, "after_rollback")
     def _drop_auth_cache_tracking(session: Session) -> None:
+        session.info.pop(_SESSION_BUMPED_USERS, None)
+        session.info.pop(_SESSION_BUMPED_COMPANIES, None)
         for user_id in session.info.pop(_SESSION_USERS, set()):
             invalidate_user_auth_cache(user_id)
         for company_id in session.info.pop(_SESSION_COMPANIES, set()):

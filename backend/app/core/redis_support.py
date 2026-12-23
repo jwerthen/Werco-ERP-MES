@@ -229,8 +229,7 @@ def redis_incr(key: str, *, wait: bool = True) -> Optional[int]:
 _FILL_IF_GEN_LUA = """
 local gen = redis.call('GET', KEYS[1])
 if gen == false then
-  if ARGV[1] ~= '0' then return 0 end
-  redis.call('SET', KEYS[1], '0')
+  redis.call('SET', KEYS[1], ARGV[1])
 elseif gen ~= ARGV[1] then
   return 0
 end
@@ -252,12 +251,10 @@ def redis_setex_if_gen(gen_key: str, cache_key: str, expected_gen: int, ttl_seco
             return int(stored or 0) == 1
         current = client.get(gen_key)
         if current is None:
-            if int(expected_gen) != 0:
-                return False
             if hasattr(client, "set"):
-                client.set(gen_key, "0")
+                client.set(gen_key, str(int(expected_gen)))
             else:
-                client.setex(gen_key, max(int(ttl_seconds), 1), "0")
+                client.setex(gen_key, max(int(ttl_seconds), 1), str(int(expected_gen)))
         elif str(current) != str(int(expected_gen)):
             return False
         client.setex(cache_key, ttl_seconds, value)
