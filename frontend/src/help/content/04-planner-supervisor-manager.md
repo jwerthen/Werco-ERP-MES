@@ -207,6 +207,14 @@ The **Dispatch Queue** lists open jobs with the most important work at the top �
 
 > Tip: When a capacity chip is red (over 100%), the machine is overbooked that day. Drag a job off it, shift its dates, or move it to another work center to rebalance before the day arrives.
 
+### Triage stale drafts and late jobs (Flow Cockpit)
+
+**Flow Cockpit** (sidebar → **Production → Planning → Flow Cockpit**, or `/flow-cockpit`) is the daily triage screen for drafts that never left the office and jobs that are late, due soon, or blocked.
+
+- The strip at the top counts **stale drafts** (older than 14 days), **overdue**, **at risk** (due within 72 hours), and **blocked**.
+- **Stale Draft Triage** lists DRAFT work orders. It opens on drafts older than 14 days; switch to 7 days, 30 days, or all drafts, and narrow by search, customer, or assembly. Admin / Manager / Supervisor can **Release** (the same checks as Work Orders), **Cancel**, or — Admin / Manager — **Archive**. Bulk actions ask you to confirm, and a refused job is named with the reason.
+- **Late-Risk** lists active jobs that are past due, due within 72 hours, or blocked / on hold, most urgent first. Each row shows the current operation, work center, and blocker. Click the work order number to open the job.
+
 ### See every due date at a glance (Due Dates)
 
 **Due Dates** (sidebar → **Production → Due Dates**, or `/due-dates`) shows when work orders are due, with three tabs: **Calendar** (a month grid), **Timeline** (each job's planned span against its due date) and **Due board** (one column per week, plus an **Overdue** column). It is look-only: nothing on this page changes a work order — open the job or Scheduling to move it.
