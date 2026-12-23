@@ -1,17 +1,27 @@
-"""Current-user auth lookups: live row, Redis lookup key, tamper resistance."""
+"""Current-user auth cache: skip the PK read on a hit, fail closed on stale or tampered blobs."""
 
 import json
+from datetime import datetime, timedelta
 
+from sqlalchemy import event, text
+
+from app.core.floor_pin import AUTH_METHOD_PIN, floor_pin_stamp
 from app.core.security import create_access_token
 from app.models.company import Company
 from app.models.document import DocumentAccessLevel
-from app.models.user import UserRole
+from app.models.user import User, UserRole
 from app.services.access_identity import resolve_access_identity
 from app.services.auth_user_cache import (
+    _memory_companies,
+    _memory_users,
+    _write_memory,
     cache_payload_is_safe,
     company_cache_key,
+    company_is_active,
     get_cached_user_snapshot,
     load_user_for_auth,
+    sign_cache_payload,
+    snapshot_user,
     user_cache_key,
     user_from_snapshot,
 )
@@ -45,17 +55,55 @@ def _use_fake_redis(monkeypatch):
     return fake
 
 
-def test_second_lookup_uses_the_live_row(db_session, test_user):
+def _count_table_selects(db_session, table_name):
+    statements = []
+
+    def _before_cursor_execute(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(db_session.bind, "before_cursor_execute", _before_cursor_execute)
+    return statements, lambda: event.remove(db_session.bind, "before_cursor_execute", _before_cursor_execute)
+
+
+def _selects_against(statements, table_name):
+    needle = f"FROM {table_name}"
+    return [sql for sql in statements if needle in sql.replace('"', "").replace("`", "")]
+
+
+def test_cache_hit_skips_the_user_query(db_session, test_user):
     first = load_user_for_auth(db_session, test_user.id)
     assert first is not None
     snapshot = get_cached_user_snapshot(test_user.id)
-    assert snapshot == {"id": test_user.id}
+    assert snapshot is not None
+    assert snapshot["id"] == test_user.id
+    assert snapshot["role"] == test_user.role.value
     assert cache_payload_is_safe(snapshot)
 
-    second = load_user_for_auth(db_session, test_user.id)
+    db_session.expunge_all()
+    statements, stop = _count_table_selects(db_session, "users")
+    try:
+        second = load_user_for_auth(db_session, test_user.id)
+        user_selects = _selects_against(statements, "users")
+    finally:
+        stop()
+
     assert second.id == test_user.id
     assert second.email == test_user.email
     assert second.role == test_user.role
+    assert user_selects == []
+
+
+def test_cache_hit_skips_the_company_query(db_session, test_user):
+    assert company_is_active(db_session, test_user.company_id) is True
+    db_session.expunge_all()
+    statements, stop = _count_table_selects(db_session, "companies")
+    try:
+        active = company_is_active(db_session, test_user.company_id)
+        company_selects = _selects_against(statements, "companies")
+    finally:
+        stop()
+    assert active is True
+    assert company_selects == []
 
 
 def test_role_change_is_visible_on_the_next_lookup(db_session, test_user):
@@ -85,10 +133,29 @@ def test_deactivation_invalidates_and_identity_refuses(db_session, test_user):
     assert token  # token itself is unchanged; the live row decides
 
 
-def test_snapshot_is_never_rebuilt_into_a_user():
-    assert user_from_snapshot({"id": 0}) is None
+def test_snapshot_rebuilds_a_user_without_secrets():
+    rebuilt = user_from_snapshot(
+        {
+            "id": 9,
+            "company_id": 1,
+            "email": "a@example.com",
+            "first_name": "A",
+            "last_name": "B",
+            "role": "operator",
+            "is_active": True,
+            "is_superuser": False,
+            "export_authorized": False,
+            "engineering_authorized": False,
+            "has_floor_pin": False,
+        }
+    )
+    assert rebuilt is not None
+    assert rebuilt.id == 9
+    assert rebuilt.role == UserRole.OPERATOR
+    assert rebuilt.hashed_password is None
+    assert rebuilt.employee_id is None
     assert user_from_snapshot({"id": "nope"}) is None
-    assert user_from_snapshot({"id": 9, "company_id": 1, "role": "admin"}) is None
+    assert user_from_snapshot({"id": 9, "company_id": 1, "role": "admin", "hashed_password": "x"}) is None
 
 
 def test_cache_never_returns_another_users_row(db_session, test_user, admin_user):
@@ -130,9 +197,10 @@ def test_authenticated_request_still_works(client, auth_headers, test_user):
     second = client.get("/api/v1/users/me", headers=auth_headers)
     assert second.status_code == 200
     assert second.json()["id"] == test_user.id
+    assert second.json()["employee_id"] == test_user.employee_id
 
 
-def test_redis_lookup_key_omits_secrets_and_auth_fields(db_session, test_user, monkeypatch):
+def test_redis_snapshot_omits_secrets_and_is_signed(db_session, test_user, monkeypatch):
     fake = _use_fake_redis(monkeypatch)
     test_user.floor_pin_hash = "pin-hash-must-not-leak"
     test_user.hashed_password = "password-hash-must-not-leak"
@@ -140,17 +208,25 @@ def test_redis_lookup_key_omits_secrets_and_auth_fields(db_session, test_user, m
 
     load_user_for_auth(db_session, test_user.id)
     raw = fake.store[user_cache_key(test_user.id)]
-    payload = json.loads(raw)
-    assert payload == {"id": test_user.id}
+    envelope = json.loads(raw)
+    payload = envelope["p"]
+    assert envelope["m"]
+    assert payload["id"] == test_user.id
     assert "hashed_password" not in payload
     assert "floor_pin_hash" not in payload
     assert "employee_id" not in payload
-    assert "role" not in payload
+    assert "pin-hash-must-not-leak" not in raw
+    assert "password-hash-must-not-leak" not in raw
+    assert test_user.employee_id not in raw
     assert cache_payload_is_safe(payload)
+    assert get_cached_user_snapshot(test_user.id)["role"] == test_user.role.value
 
 
 def test_healthy_redis_miss_does_not_use_process_memory(db_session, test_user, monkeypatch):
     load_user_for_auth(db_session, test_user.id)
+    stale = snapshot_user(test_user)
+    stale["role"] = UserRole.ADMIN.value
+    _write_memory(_memory_users, test_user.id, stale)
     assert get_cached_user_snapshot(test_user.id) is not None
 
     fake = _use_fake_redis(monkeypatch)
@@ -159,7 +235,140 @@ def test_healthy_redis_miss_does_not_use_process_memory(db_session, test_user, m
 
     live = load_user_for_auth(db_session, test_user.id)
     assert live.role == test_user.role
-    assert json.loads(fake.store[user_cache_key(test_user.id)]) == {"id": test_user.id}
+    cached = get_cached_user_snapshot(test_user.id)
+    assert cached["role"] == test_user.role.value
+
+
+def _simulate_other_worker_user_write(db_session, fake, user_id, sql, params):
+    """Commit a write the way another worker would, then drop only the Redis key.
+
+    Process memory on this worker is left holding the pre-write snapshot so a
+    healthy Redis miss cannot fall back to it.
+    """
+    stale = get_cached_user_snapshot(user_id)
+    assert stale is not None
+    db_session.execute(text(sql), params)
+    db_session.commit()
+    fake.store.pop(user_cache_key(user_id), None)
+    _write_memory(_memory_users, user_id, stale)
+    db_session.expunge_all()
+
+
+def test_role_change_on_another_worker_cannot_keep_the_old_role(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    _simulate_other_worker_user_write(
+        db_session,
+        fake,
+        user_id,
+        "UPDATE users SET role = :role WHERE id = :id",
+        {"role": UserRole.VIEWER.name, "id": user_id},
+    )
+
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.role == UserRole.VIEWER
+
+
+def test_deactivation_on_another_worker_cannot_keep_the_user_active(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    payload = {"user_id": str(user_id), "company_id": test_user.company_id}
+    resolve_access_identity(db_session, payload)
+    _simulate_other_worker_user_write(
+        db_session,
+        fake,
+        user_id,
+        "UPDATE users SET is_active = 0 WHERE id = :id",
+        {"id": user_id},
+    )
+
+    try:
+        resolve_access_identity(db_session, payload)
+        raised = False
+    except Exception as exc:
+        raised = True
+        assert getattr(exc, "status_code", None) == 403
+    assert raised
+
+
+def test_password_change_on_another_worker_cannot_keep_the_old_hash(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    _simulate_other_worker_user_write(
+        db_session,
+        fake,
+        user_id,
+        "UPDATE users SET hashed_password = :hashed WHERE id = :id",
+        {"hashed": "changed-on-other-worker", "id": user_id},
+    )
+
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.hashed_password == "changed-on-other-worker"
+
+
+def test_pin_change_on_another_worker_ends_the_pin_session(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    company_id = test_user.company_id
+    original_set_at = datetime.utcnow()
+    test_user.floor_pin_hash = "live-pin-hash"
+    test_user.floor_pin_set_at = original_set_at
+    db_session.commit()
+
+    payload = {
+        "user_id": str(user_id),
+        "company_id": company_id,
+        "auth_methods": ["badge", AUTH_METHOD_PIN],
+        "pin_set_stamp": floor_pin_stamp(original_set_at),
+    }
+    resolve_access_identity(db_session, payload)
+
+    new_set_at = original_set_at + timedelta(minutes=5)
+    _simulate_other_worker_user_write(
+        db_session,
+        fake,
+        user_id,
+        "UPDATE users SET floor_pin_hash = :hashed, floor_pin_set_at = :set_at WHERE id = :id",
+        {"hashed": "rotated-pin-hash", "set_at": new_set_at, "id": user_id},
+    )
+
+    try:
+        resolve_access_identity(db_session, payload)
+        raised = False
+    except Exception as exc:
+        raised = True
+        assert getattr(exc, "status_code", None) == 401
+        detail = getattr(exc, "detail", None)
+        assert isinstance(detail, dict)
+        assert detail.get("code") == "floor_pin_reauth_required"
+    assert raised
+
+
+def test_company_deactivation_on_another_worker_cannot_keep_the_company_active(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    company_id = test_user.company_id
+    payload = {"user_id": str(user_id), "company_id": company_id}
+    resolve_access_identity(db_session, payload)
+    stale_company = {"id": company_id, "is_active": True}
+    db_session.execute(
+        text("UPDATE companies SET is_active = 0 WHERE id = :id"),
+        {"id": company_id},
+    )
+    db_session.commit()
+    fake.store.pop(company_cache_key(company_id), None)
+    _write_memory(_memory_companies, company_id, stale_company)
+    db_session.expunge_all()
+
+    try:
+        resolve_access_identity(db_session, payload)
+        raised = False
+    except Exception as exc:
+        raised = True
+        assert getattr(exc, "status_code", None) == 403
+    assert raised
 
 
 def test_tampered_redis_blob_cannot_change_role_active_or_export(db_session, test_user, monkeypatch):
@@ -168,15 +377,19 @@ def test_tampered_redis_blob_cannot_change_role_active_or_export(db_session, tes
 
     tampered = {
         "id": test_user.id,
+        "company_id": test_user.company_id,
+        "email": test_user.email,
+        "first_name": test_user.first_name,
+        "last_name": test_user.last_name,
         "role": UserRole.ADMIN.value,
         "is_superuser": True,
         "is_active": True,
-        "company_id": test_user.company_id,
         "export_authorized": True,
         "engineering_authorized": True,
         "hashed_password": "stolen",
         "floor_pin_hash": "stolen-pin",
         "employee_id": "BADGE-TAMPER",
+        "has_floor_pin": False,
     }
     fake.store[user_cache_key(test_user.id)] = json.dumps(tampered)
     fake.store[company_cache_key(test_user.company_id)] = json.dumps({"id": test_user.company_id, "is_active": True})
@@ -189,6 +402,17 @@ def test_tampered_redis_blob_cannot_change_role_active_or_export(db_session, tes
     assert live.engineering_authorized is False
     assert live.employee_id == test_user.employee_id
     assert live.hashed_password == test_user.hashed_password
+
+    signed_but_edited = json.loads(sign_cache_payload(snapshot_user(test_user)))
+    signed_but_edited["p"]["role"] = UserRole.ADMIN.value
+    signed_but_edited["p"]["export_authorized"] = True
+    signed_but_edited["p"]["is_superuser"] = True
+    fake.store[user_cache_key(test_user.id)] = json.dumps(signed_but_edited)
+
+    edited = load_user_for_auth(db_session, test_user.id)
+    assert edited.role == test_user.role
+    assert edited.export_authorized is False
+    assert edited.is_superuser is False
 
     test_user.is_active = False
     test_user.role = UserRole.VIEWER
@@ -229,7 +453,7 @@ def test_tampered_company_blob_cannot_keep_a_deactivated_company_active(db_sessi
     assert raised
 
 
-def test_export_grant_comes_from_the_live_row(db_session, test_user, monkeypatch):
+def test_export_grant_comes_from_the_verified_snapshot_or_live_row(db_session, test_user, monkeypatch):
     fake = _use_fake_redis(monkeypatch)
     load_user_for_auth(db_session, test_user.id)
     fake.store[user_cache_key(test_user.id)] = json.dumps(

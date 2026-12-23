@@ -1,5 +1,6 @@
 """Shared Redis client reconnects after a failed first connect."""
 
+import threading
 import time
 
 import redis
@@ -45,5 +46,44 @@ def test_failed_first_connect_retries_after_cooldown(monkeypatch):
     client = get_sync_redis()
     assert client is not None
     assert attempts["n"] == 2
+    reset_sync_redis_for_tests()
+    monkeypatch.setattr(settings, "REDIS_URL", None)
+
+
+def test_second_caller_gets_fallback_while_reconnect_in_flight(monkeypatch):
+    reset_sync_redis_for_tests()
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://127.0.0.1:1/0")
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowDownClient:
+        def ping(self):
+            started.set()
+            release.wait(timeout=2)
+            raise RuntimeError("redis still down")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(redis, "from_url", lambda *_args, **_kwargs: SlowDownClient())
+
+    first_result = {}
+
+    def _reconnect():
+        first_result["client"] = get_sync_redis()
+
+    worker = threading.Thread(target=_reconnect)
+    worker.start()
+    assert started.wait(timeout=1)
+
+    began = time.monotonic()
+    second = get_sync_redis()
+    elapsed = time.monotonic() - began
+    assert second is None
+    assert elapsed < 0.2
+
+    release.set()
+    worker.join(timeout=2)
+    assert first_result.get("client") is None
     reset_sync_redis_for_tests()
     monkeypatch.setattr(settings, "REDIS_URL", None)

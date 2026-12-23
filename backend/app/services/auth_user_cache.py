@@ -1,37 +1,40 @@
-"""Auth-path user and company lookups.
+"""Short-TTL cache for auth-path user and company lookups.
 
-The access JWT is still verified on every request. ``load_user_for_auth`` and
-``company_is_active`` always read the live Postgres (or test SQLite) row.
-Redis, when healthy, may hold only a non-secret lookup key
-``{"id": <pk>}`` under ``auth:user:{id}`` / ``auth:company:{id}``. That key is
-never used to rebuild identity, role, active state, tenant, or export /
-engineering grants.
+The access JWT is still verified on every request. A verified cache hit
+rebuilds the user (or the company's active flag) and skips the ``users`` /
+``companies`` primary-key read. Password hashes, PIN hashes, and badge
+``employee_id`` are never written to Redis or process memory.
 
-Password hashes, PIN hashes, and badge ``employee_id`` are never written to
-Redis. A tampered or stale blob cannot change authorization because the live
-row is the only source of those fields.
+Authorization fields (role, active state, tenant, export / engineering
+grants, PIN-set stamp) live in an HMAC-SHA256 envelope keyed by
+``SECRET_KEY``. Unsigned JSON, a bad MAC, or a payload that names another
+row is a miss and loads the live database row. Any ORM write to a user or
+company deletes the Redis key after commit (and on rollback of a flushed
+write) so every worker misses before the next request can use the old
+value.
 
 When Redis is healthy a missing key is a miss; process memory is used only
-when Redis is unavailable, and even then it stores the same lookup key, not a
-user snapshot. Invalidation still runs after commit of any User or Company
-write so leftover keys from an earlier snapshot format cannot linger.
+when Redis is unavailable.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import threading
 import time
+from datetime import datetime
 from typing import Any, Dict, Optional, Set
 
 from sqlalchemy import event
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm import Session, make_transient_to_detached, object_session
 
 from app.core.config import settings
 from app.core.redis_support import redis_delete, redis_is_healthy, redis_read, redis_setex
 from app.models.company import Company
-from app.models.user import User
+from app.models.user import User, UserRole
 
 logger = logging.getLogger(__name__)
 
@@ -39,18 +42,60 @@ _USER_PREFIX = "auth:user:"
 _COMPANY_PREFIX = "auth:company:"
 _SESSION_USERS = "werco_auth_cache_user_ids"
 _SESSION_COMPANIES = "werco_auth_cache_company_ids"
+_ENVELOPE_VERSION = 1
+
+# Never persisted. Reloaded from the live row when a handler reads them.
+_UNCACHED_USER_ATTRS = ("employee_id", "hashed_password", "floor_pin_hash")
 
 _FORBIDDEN_CACHE_FIELDS = frozenset(
     {
         "hashed_password",
         "floor_pin_hash",
         "employee_id",
-        "role",
-        "is_superuser",
-        "is_active",
-        "company_id",
-        "export_authorized",
-        "engineering_authorized",
+    }
+)
+
+_USER_SNAPSHOT_FIELDS = (
+    "id",
+    "company_id",
+    "email",
+    "first_name",
+    "last_name",
+    "role",
+    "department",
+    "phone",
+    "is_active",
+    "is_superuser",
+    "password_changed_at",
+    "failed_login_attempts",
+    "locked_until",
+    "floor_pin_set_at",
+    "floor_pin_failed_attempts",
+    "floor_pin_locked_until",
+    "floor_pin_reset_required",
+    "has_floor_pin",
+    "export_authorized",
+    "export_authorized_at",
+    "export_authorized_by",
+    "engineering_authorized",
+    "engineering_authorized_at",
+    "engineering_authorized_by",
+    "created_at",
+    "updated_at",
+    "created_by",
+    "must_change_password",
+)
+
+_DATETIME_FIELDS = frozenset(
+    {
+        "password_changed_at",
+        "locked_until",
+        "floor_pin_set_at",
+        "floor_pin_locked_until",
+        "export_authorized_at",
+        "engineering_authorized_at",
+        "created_at",
+        "updated_at",
     }
 )
 
@@ -96,23 +141,88 @@ def clear_auth_user_cache_for_tests() -> None:
         redis_delete(*[company_cache_key(company_id) for company_id in company_ids])
 
 
-def lookup_key_payload(row_id: int) -> Dict[str, int]:
-    return {"id": int(row_id)}
-
-
-def snapshot_user(user: User) -> Dict[str, int]:
-    """Non-secret lookup key only. Never includes hashes, badge id, or grants."""
-    return lookup_key_payload(user.id)
-
-
-def snapshot_company(company: Company) -> Dict[str, int]:
-    return lookup_key_payload(company.id)
-
-
 def cache_payload_is_safe(payload: Optional[Dict[str, Any]]) -> bool:
     if not isinstance(payload, dict):
         return False
-    return not (_FORBIDDEN_CACHE_FIELDS & set(payload))
+    inner = payload.get("p") if "p" in payload and "m" in payload else payload
+    if not isinstance(inner, dict):
+        return False
+    return not (_FORBIDDEN_CACHE_FIELDS & set(inner))
+
+
+def _canonical_payload(payload: Dict[str, Any]) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _mac_for(payload: Dict[str, Any]) -> str:
+    secret = (settings.SECRET_KEY or "").encode("utf-8")
+    return hmac.new(secret, _canonical_payload(payload).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def sign_cache_payload(payload: Dict[str, Any]) -> str:
+    """HMAC envelope. Unsigned JSON is never written."""
+    envelope = {"v": _ENVELOPE_VERSION, "p": payload, "m": _mac_for(payload)}
+    return json.dumps(envelope, separators=(",", ":"), default=str)
+
+
+def verify_cache_envelope(raw: Optional[str], expected_id: int) -> Optional[Dict[str, Any]]:
+    if not raw:
+        return None
+    try:
+        envelope = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    payload = envelope.get("p")
+    mac = envelope.get("m")
+    if envelope.get("v") != _ENVELOPE_VERSION or not isinstance(payload, dict) or not isinstance(mac, str):
+        return None
+    if not hmac.compare_digest(mac, _mac_for(payload)):
+        return None
+    if payload.get("id") != expected_id:
+        return None
+    if not cache_payload_is_safe(payload):
+        return None
+    return payload
+
+
+def _serialize_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, UserRole):
+        return value.value
+    return value
+
+
+def _parse_datetime(value: Any) -> Optional[datetime]:
+    if value is None or isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.replace(tzinfo=None)
+    return parsed
+
+
+def snapshot_user(user: User) -> Dict[str, Any]:
+    """Non-secret auth snapshot. Never includes hashes or badge employee_id."""
+    payload: Dict[str, Any] = {}
+    for field in _USER_SNAPSHOT_FIELDS:
+        if field == "has_floor_pin":
+            payload[field] = bool(getattr(user, "floor_pin_hash", None))
+            continue
+        payload[field] = _serialize_value(getattr(user, field, None))
+    return payload
+
+
+def snapshot_company(company: Company) -> Dict[str, Any]:
+    return {"id": int(company.id), "is_active": bool(company.is_active)}
 
 
 def _read_memory(store: Dict[int, tuple[float, Dict[str, Any]]], key: int) -> Optional[Dict[str, Any]]:
@@ -131,29 +241,17 @@ def _write_memory(store: Dict[int, tuple[float, Dict[str, Any]]], key: int, payl
         store[key] = (time.monotonic() + _ttl(), dict(payload))
 
 
-def _read_json(raw: Optional[str], expected_id: int) -> Optional[Dict[str, Any]]:
-    if not raw:
-        return None
-    try:
-        payload = json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(payload, dict) or payload.get("id") != expected_id:
-        return None
-    return payload
-
-
 def get_cached_user_snapshot(user_id: int) -> Optional[Dict[str, Any]]:
     healthy, raw = redis_read(user_cache_key(user_id))
     if healthy:
-        return _read_json(raw, user_id)
+        return verify_cache_envelope(raw, user_id)
     return _read_memory(_memory_users, user_id)
 
 
 def get_cached_company_snapshot(company_id: int) -> Optional[Dict[str, Any]]:
     healthy, raw = redis_read(company_cache_key(company_id))
     if healthy:
-        return _read_json(raw, company_id)
+        return verify_cache_envelope(raw, company_id)
     return _read_memory(_memory_companies, company_id)
 
 
@@ -161,8 +259,10 @@ def store_user_snapshot(user: User) -> None:
     if user is None or user.id is None:
         return
     payload = snapshot_user(user)
+    if not cache_payload_is_safe(payload):
+        return
     if redis_is_healthy():
-        redis_setex(user_cache_key(user.id), _ttl(), json.dumps(payload))
+        redis_setex(user_cache_key(user.id), _ttl(), sign_cache_payload(payload))
         return
     _write_memory(_memory_users, int(user.id), payload)
 
@@ -172,14 +272,72 @@ def store_company_snapshot(company: Company) -> None:
         return
     payload = snapshot_company(company)
     if redis_is_healthy():
-        redis_setex(company_cache_key(company.id), _ttl(), json.dumps(payload))
+        redis_setex(company_cache_key(company.id), _ttl(), sign_cache_payload(payload))
         return
     _write_memory(_memory_companies, int(company.id), payload)
 
 
 def user_from_snapshot(snapshot: Dict[str, Any]) -> Optional[User]:
-    """Identity is never rebuilt from a cache blob. Kept for fail-closed tests."""
-    return None
+    """Rebuild a detached User from a verified snapshot. Secrets stay unloaded."""
+    if not isinstance(snapshot, dict) or snapshot.get("id") is None:
+        return None
+    if not cache_payload_is_safe(snapshot):
+        return None
+    try:
+        user_id = int(snapshot["id"])
+        company_id = int(snapshot["company_id"])
+        role = UserRole(snapshot["role"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    user = User(
+        id=user_id,
+        company_id=company_id,
+        email=snapshot.get("email") or "",
+        first_name=snapshot.get("first_name") or "",
+        last_name=snapshot.get("last_name") or "",
+        role=role,
+        department=snapshot.get("department"),
+        phone=snapshot.get("phone"),
+        is_active=bool(snapshot.get("is_active")),
+        is_superuser=bool(snapshot.get("is_superuser")),
+        password_changed_at=_parse_datetime(snapshot.get("password_changed_at")),
+        failed_login_attempts=snapshot.get("failed_login_attempts") or 0,
+        locked_until=_parse_datetime(snapshot.get("locked_until")),
+        floor_pin_set_at=_parse_datetime(snapshot.get("floor_pin_set_at")),
+        floor_pin_failed_attempts=snapshot.get("floor_pin_failed_attempts") or 0,
+        floor_pin_locked_until=_parse_datetime(snapshot.get("floor_pin_locked_until")),
+        floor_pin_reset_required=bool(snapshot.get("floor_pin_reset_required")),
+        export_authorized=bool(snapshot.get("export_authorized")),
+        export_authorized_at=_parse_datetime(snapshot.get("export_authorized_at")),
+        export_authorized_by=snapshot.get("export_authorized_by"),
+        engineering_authorized=bool(snapshot.get("engineering_authorized")),
+        engineering_authorized_at=_parse_datetime(snapshot.get("engineering_authorized_at")),
+        engineering_authorized_by=snapshot.get("engineering_authorized_by"),
+        created_at=_parse_datetime(snapshot.get("created_at")),
+        updated_at=_parse_datetime(snapshot.get("updated_at")),
+        created_by=snapshot.get("created_by"),
+        must_change_password=bool(snapshot.get("must_change_password")),
+    )
+    # Truthy sentinel so pin_session_still_valid can run without the real hash.
+    # The live hash is expired on the session-attached instance before any flush.
+    if snapshot.get("has_floor_pin"):
+        user.floor_pin_hash = "cached-pin-present"
+    else:
+        user.floor_pin_hash = None
+    return user
+
+
+def _attach_cached_user(db: Session, snapshot: Dict[str, Any]) -> Optional[User]:
+    rebuilt = user_from_snapshot(snapshot)
+    if rebuilt is None:
+        return None
+    # merge(load=False) requires a detached instance with a primary-key identity.
+    # Missing secret columns stay expired so the first read reloads them and a
+    # later flush cannot write NULL or the PIN sentinel over the live row.
+    make_transient_to_detached(rebuilt)
+    user = db.merge(rebuilt, load=False)
+    db.expire(user, list(_UNCACHED_USER_ATTRS))
+    return user
 
 
 def load_password_hash_for_verification(db: Session, user: User) -> Optional[str]:
@@ -198,11 +356,12 @@ def load_password_hash_for_verification(db: Session, user: User) -> Optional[str
 
 
 def load_user_for_auth(db: Session, user_id: int) -> Optional[User]:
-    """Return the live user for ``user_id``.
-
-    The cache is a non-secret lookup key only. Authorization fields always
-    come from the database row. A missing row stays missing.
-    """
+    """Return the user for ``user_id``, from a verified cache hit or the live row."""
+    snapshot = get_cached_user_snapshot(user_id)
+    if snapshot is not None:
+        cached = _attach_cached_user(db, snapshot)
+        if cached is not None:
+            return cached
     user = db.query(User).filter(User.id == user_id).first()
     if user is not None:
         store_user_snapshot(user)
@@ -210,11 +369,10 @@ def load_user_for_auth(db: Session, user_id: int) -> Optional[User]:
 
 
 def company_is_active(db: Session, company_id: int) -> Optional[bool]:
-    """``True`` / ``False`` when the company exists, ``None`` when it does not.
-
-    Always reads the live company row so a stale or tampered cache key cannot
-    keep a deactivated company available.
-    """
+    """``True`` / ``False`` when the company exists, ``None`` when it does not."""
+    snapshot = get_cached_company_snapshot(company_id)
+    if snapshot is not None and "is_active" in snapshot:
+        return bool(snapshot["is_active"])
     company = db.query(Company).filter(Company.id == company_id).first()
     if company is None:
         return None

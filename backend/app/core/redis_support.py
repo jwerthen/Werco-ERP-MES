@@ -8,6 +8,11 @@ skip a security check.
 
 A failed connect is retried after a short cooldown. A first failure must not
 disable Redis for the life of the process.
+
+Reconnect and ping run without holding callers that should fail open. A
+second caller that arrives while a reconnect is in flight gets ``None``
+immediately and uses the in-process fallback, so a stalled Redis cannot
+stall authenticated requests.
 """
 
 from __future__ import annotations
@@ -38,7 +43,11 @@ def get_sync_redis():
     now = time.monotonic()
     if _failed_at and (now - _failed_at) < _RETRY_COOLDOWN_SECONDS:
         return None
-    with _lock:
+    # Do not wait on a reconnect. Auth and cache callers fail open to the
+    # in-process fallback while another thread is connecting or pinging.
+    if not _lock.acquire(blocking=False):
+        return None
+    try:
         if _client is not None:
             return _client
         now = time.monotonic()
@@ -62,6 +71,8 @@ def get_sync_redis():
             _failed_at = time.monotonic()
             logger.warning("Shared Redis client unavailable (%s); callers will use the in-process fallback", exc)
             return None
+    finally:
+        _lock.release()
 
 
 def reset_sync_redis_for_tests() -> None:

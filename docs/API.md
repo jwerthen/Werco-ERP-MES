@@ -11,15 +11,19 @@ This is a high-level overview of the Werco ERP API. For interactive documentatio
 
 Most endpoints require authentication using JWT tokens.
 
-The access JWT is verified on every request. `resolve_access_identity` then loads the
-live `users` and `companies` rows from the database. Redis, when `REDIS_URL` is set,
-may hold only a non-secret lookup key (`{"id": <pk>}`) under `auth:user:{id}` /
-`auth:company:{id}` for `AUTH_USER_CACHE_TTL_SECONDS` (default 15). That key is never
-used to rebuild role, active state, tenant, export or engineering grants, password
-hashes, PIN hashes, or badge `employee_id`. A tampered or stale Redis blob cannot
-change authorization. Tenant, active-user, PIN-session and company-active checks
-still run on the live row. Any ORM write to a user or company deletes the lookup
-key after commit (and on rollback of a flushed write).
+The access JWT is verified on every request. `resolve_access_identity` then loads
+the user and the company's active flag. A verified cache hit rebuilds those from
+an HMAC-SHA256 envelope under `auth:user:{id}` / `auth:company:{id}`
+(`AUTH_USER_CACHE_TTL_SECONDS`, default 15) and skips the primary-key read.
+Password hashes, PIN hashes, and badge `employee_id` are never stored; a handler
+that reads one of those fields reloads it from the live row. Unsigned JSON or a
+bad MAC is a miss. Role, active state, tenant, export and engineering grants, and
+the PIN-set stamp travel in the signed snapshot. Any ORM write to a user or
+company deletes the key after commit (and on rollback of a flushed write) so
+every worker misses before the next request can use the old value. When Redis is
+healthy a missing key is a miss; process memory is used only when Redis is
+unavailable. Tenant, active-user, PIN-session and company-active checks still
+run on the rebuilt identity.
 
 ### Login
 

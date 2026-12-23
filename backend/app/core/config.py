@@ -760,9 +760,10 @@ class Settings(BaseSettings):
     # through ``services/labor_cost_service.is_approved_labor_required``.
     REQUIRE_APPROVED_LABOR_FOR_COST: bool = False
 
-    # Short-TTL caches. Auth snapshots are a backstop behind strict invalidation
-    # on user / company writes; feature-flag reads use the same Redis (or the
-    # in-process fallback when Redis is unset).
+    # Short-TTL caches. Auth snapshots skip the user/company PK read on a
+    # verified HMAC hit and are invalidated on user / company writes;
+    # feature-flag reads use the same Redis (or the in-process fallback when
+    # Redis is unset).
     AUTH_USER_CACHE_TTL_SECONDS: int = 15
     FEATURE_FLAG_CACHE_TTL_SECONDS: int = 30
 
