@@ -162,7 +162,8 @@ Engineering grant (`PUT /users/{id}/engineering-authorization`, migration `140`,
 engineering, its own user's included. Reading the grant (the user record) stays a tool; see
 [Engineering authorization](#engineering-authorization). The Labor AI writes are excluded too (Labor AI, 2026-12-05): the settings write and Run now (`PUT /labor-ai/settings`, `POST /labor-ai/run`, `catalog.LABOR_AI_OPERATIONS`), the clock-prompt answer (`catalog.CLOCK_PROMPT_OPERATIONS`) and bulk approve (added to `catalog.LABOR_JUDGMENT_OPERATIONS` beside approve, unapprove and set-clock-out); every route refuses API tokens too, and the Labor AI reads stay tools — see [Labor AI](#labor-ai). Bulk release (`POST /work-orders/bulk-release`) is excluded as well, so an
 agent releases one job per call; unlike those, the route itself has no API-token refusal — see
-[Work Orders](#work-orders). An agent on an API token
+[Work Orders](#work-orders). Bulk cancel and bulk archive of stale drafts
+(`POST /work-orders/bulk-cancel`, `POST /work-orders/bulk-archive`) are excluded the same way. An agent on an API token
 also gets a 403 the same person would not get in the UI when it tries to mark an AI action card
 handled — see [Credential policy for judgment writes](#credential-policy-for-judgment-writes)
 and [AI recommendations (Action Inbox)](#ai-recommendations-action-inbox).
@@ -437,6 +438,10 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | View | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | View due dates — calendar / timeline / due board read (`GET /work-orders/due-dates`, effective `work_orders:view`, the `GET /work-orders/browse` gate; read-only) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Due Dates page** (`/due-dates`) — Production nav entry + route, `work_orders:view` (the `/scheduling` tier) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| View Flow Cockpit — stale drafts, late-risk, KPIs (`GET /work-orders/flow-cockpit`, effective `work_orders:view`; read-only) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| **Flow Cockpit page** (`/flow-cockpit`) — Planning nav entry + route, `work_orders:view` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Cancel several drafts at once (`POST /work-orders/bulk-cancel`, 1–50 per call) | ✓ | ✓ | ✓ | | | | |
+| Archive several drafts at once (`POST /work-orders/bulk-archive`, 1–50 per call; soft delete) | ✓ | ✓ | | | | | |
 | Create | ✓ | ✓ | ✓ | | | | |
 | List draft unit work orders a batch release can attach (`GET /work-orders/batch-release/eligible-units`; writes nothing) | ✓ | ✓ | ✓ | | | | |
 | Preview a batch release (`POST /work-orders/batch-release/preview`; writes nothing) | ✓ | ✓ | ✓ | | | | |
@@ -494,6 +499,14 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | Replace a laser nest inside a work order template, by upload or by applying a work-order replacement (`POST /work-order-templates/{id}/nests/{nest_key}/replace`; no API token) | ✓ | ✓ | ✓ | | | | |
 | View the Sheet Gaps list (`GET /work-orders/process-sheet-gaps`) | ✓ | ✓ | | | ✓ | | |
 
+> **Flow Cockpit — endpoint mapping.** `GET /api/v1/work-orders/flow-cockpit` takes
+> `get_current_user` + `get_current_company_id` and then `require_workspace_access(…, "work-orders")`,
+> the gate `GET /work-orders/browse` uses. It is a pure read. Release from the page uses the existing
+> Release doors. `POST /api/v1/work-orders/bulk-cancel` is Admin / Manager / Supervisor (the Edit
+> gate). `POST /api/v1/work-orders/bulk-archive` is Admin / Manager (the Delete gate). Both bulk
+> writes are excluded from MCP; the GET is the read-only tool `get_flow_cockpit`. The SPA route
+> `/flow-cockpit` and its Planning sidebar entry are gated on `work_orders:view`.
+>
 > **Due Dates — endpoint mapping (no role change).** `GET /api/v1/work-orders/due-dates` takes
 > `get_current_user` + `get_current_company_id` and then `require_workspace_access(…, "work-orders")`,
 > the gate `GET /work-orders/browse` uses: effective `work_orders:view` in the active company, so every

@@ -70,6 +70,7 @@ const Purchasing = lazyWithRetry(() => import('./pages/Purchasing'));
 const PurchaseOrderDetailPage = lazyWithRetry(() => import('./pages/PurchaseOrderDetailPage'));
 const MaterialPriceHistory = lazyWithRetry(() => import('./pages/MaterialPriceHistory'));
 const Scheduling = lazyWithRetry(() => import('./pages/Scheduling'));
+const FlowCockpit = lazyWithRetry(() => import('./pages/FlowCockpit'));
 const DueDates = lazyWithRetry(() => import('./pages/DueDates'));
 const DispatchBoard = lazyWithRetry(() => import('./pages/DispatchBoard'));
 const Documents = lazyWithRetry(() => import('./pages/Documents'));
@@ -953,6 +954,20 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <Scheduling />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+
+        {/* Flow Cockpit — stale draft triage and late-risk */}
+        <Route
+          path="/flow-cockpit"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <FlowCockpit />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>

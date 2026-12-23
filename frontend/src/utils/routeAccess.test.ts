@@ -14,6 +14,26 @@ const canFor = (role: UserRole) => (permission: Permission) => hasPermission(rol
 
 afterEach(() => setCustomPermissions(null));
 
+describe('Flow Cockpit route gate', () => {
+  it('requires work_orders:view, the same tier as Scheduling', () => {
+    expect(getRouteAccessRequirement('/flow-cockpit')).toEqual({
+      prefix: '/flow-cockpit',
+      permission: 'work_orders:view',
+    });
+    expect(getRouteAccessRequirement('/flow-cockpit')?.permission).toBe(
+      getRouteAccessRequirement('/scheduling')?.permission
+    );
+  });
+
+  it('admits every default role that holds work_orders:view', () => {
+    const roles: UserRole[] = ['admin', 'manager', 'supervisor', 'operator', 'quality', 'shipping', 'viewer'];
+    roles.forEach(role => {
+      const holds = getPermissionsForRole(role).includes('work_orders:view');
+      expect(canAccessPath('/flow-cockpit', canFor(role))).toBe(holds);
+    });
+  });
+});
+
 describe('Due Dates route gate', () => {
   it('requires work_orders:view, the same tier as Scheduling', () => {
     expect(getRouteAccessRequirement('/due-dates')).toEqual({ prefix: '/due-dates', permission: 'work_orders:view' });

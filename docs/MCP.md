@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **852 tools** — 16 hand-written *convenience* tools plus
-**836 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **853 tools** — 16 hand-written *convenience* tools plus
+**837 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -523,15 +523,23 @@ joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_UNIT_OPERATIONS`). No e
 shadowed (847 tools). The new read joins the read-only catalog (8 convenience + **341** generated).
 See [API.md → Laser Nests](API.md#laser-nests).
 
+**Re-checked on 2026-12-22 after Flow Cockpit**: one Work Orders read, `get_flow_cockpit`
+(`GET /work-orders/flow-cockpit`; stale drafts, late-risk, and KPI counts, a pure read that never
+reconciles), was added, and the two bulk draft writes (`POST /work-orders/bulk-cancel`,
+`POST /work-orders/bulk-archive`) joined `EXCLUDED_OPERATIONS` (§6.1). No existing name shifted:
+16 convenience + **832** generated, 17 shadowed (848 tools). The new read joins the read-only
+catalog (8 convenience + **342** generated). It is not on the AI-external allowlist. See
+[API.md → Work Orders](API.md#work-orders) → "Flow Cockpit".
+
 **Re-checked on 2026-12-22 after one-tap Andon with escalation SLAs** (Lean Phase 2a, migration
 `157`): five generated tools were added — `list_andon_calls` (`GET /shop-floor/andon`),
 `raise_andon_call` (`POST /shop-floor/andon/raise`), `list_andon_board`
 (`GET /work-order-blockers/andon`), `respond_andon_call`
 (`POST /work-order-blockers/{blocker_id}/respond`), and `update_andon_always_notify`
 (`PUT /admin/settings/andon-always-notify`). No existing name shifted
-(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **836** generated, 17
-shadowed (852 tools). The two Andon reads join the read-only catalog (8 convenience +
-**343** generated). `update_andon_always_notify` carries the denied `Admin Settings` tag, so it
+(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **837** generated, 17
+shadowed (853 tools). The two Andon reads join the read-only catalog (8 convenience +
+**344** generated). `update_andon_always_notify` carries the denied `Admin Settings` tag, so it
 stays off the read-only catalog. See [API.md](API.md) → Andon.
 
 Generated names are derived, not curated — re-run the command after changing a router before
@@ -1188,6 +1196,7 @@ pages are `frontend/src/pages/*.tsx`; routes are from `frontend/src/App.tsx`.
 | `TvPair` (`/tv`) | Authentication (display tokens) | *No tool* — the `Authentication` tag is excluded on purpose; issue/revoke display tokens from the UI (`WALLBOARD.md`) |
 | `WorkCenters` (`/work-centers`) | Work Centers | `list_work_centers`★, `create_work_center`, `update_work_center`, `update_work_center_status`, `delete_work_center`, `list_work_center_types` |
 | `Scheduling` (`/scheduling`) | Scheduling, Work Centers, Work Orders | `get_scheduled_jobs`, `schedule_work_order`, `schedule_work_order_earliest`, `run_scheduling`, `get_capacity_heatmap`, `get_scheduling_conflicts`, `unschedule_work_order` |
+| `FlowCockpit` (`/flow-cockpit`) | Work Orders | `get_flow_cockpit`, `release_work_order`★ — **bulk release, bulk cancel and bulk archive are not tools**: `POST /work-orders/bulk-release`, `POST /work-orders/bulk-cancel` and `POST /work-orders/bulk-archive` are in `EXCLUDED_OPERATIONS` (§6.1) |
 | `Maintenance` (`/maintenance`) | Preventive Maintenance | `list_schedules`, `create_schedule`, `preventive_maintenance_list_work_orders`, `preventive_maintenance_create_work_order`, `preventive_maintenance_start_work_order`, `preventive_maintenance_complete_work_order`, `get_calendar`, `list_maintenance_assets`, `create_maintenance_asset`, `update_maintenance_asset`, `retire_maintenance_asset`, `get_maintenance_asset_history`, `preview_pm_schedule_import`, `commit_pm_schedule_import`, `list_work_order_logs` (a work order's log timeline), `create_log` (**Add log entry**), `get_history` (a work center's log) |
 | `DowntimeTracking` (`/downtime`) | Downtime Tracking, Work Centers | `list_downtime_events`, `create_downtime_event`, `resolve_downtime_event`, `get_downtime_summary`, `list_reason_codes` |
 | `OEE` (`/oee`) | OEE Tracking, Work Centers, Production Calendar | `get_oee_dashboard`, `list_oee_records`, `get_oee_trends`, `auto_calculate_oee`, `get_six_big_losses`, `get_production_calendar` (the shift choices: OEE writes name a defined shift by its id, and a record's date is a production day) |
@@ -1316,6 +1325,10 @@ minus two further, named sets:
     API token whose user holds Admin / Manager / Supervisor can still call it directly on `/api/v1` —
     so the exclusion is what keeps it off an agent's tool list. See
     [API.md → Work Orders](API.md#work-orders) → *Releasing several work orders at once*.
+  - **Bulk cancel and bulk archive of stale drafts**, `POST /work-orders/bulk-cancel` and
+    `POST /work-orders/bulk-archive` (up to 50 DRAFT work orders in one call). App actions on
+    Flow Cockpit. One job at a time stays available through the existing update and delete
+    tools. See [API.md → Work Orders](API.md#work-orders) → *Flow Cockpit*.
   - The five **comment / watcher writes** (`catalog.COMMENT_WRITE_OPERATIONS`; owner decision
     2026-11-16): `POST /comments`, `PATCH /comments/{comment_id}`, `DELETE /comments/{comment_id}`,
     `POST /watchers` and `DELETE /watchers`. A comment is a person's own words and a watch a

@@ -194,6 +194,9 @@ class TestMembership:
             ("PUT", "/api/v1/supplier-scorecards/approved-suppliers/{asl_id}"),
             # Bulk release: an app action, never a tool.
             ("POST", "/api/v1/work-orders/bulk-release"),
+            # Bulk cancel / archive of stale drafts: app actions, never tools.
+            ("POST", "/api/v1/work-orders/bulk-cancel"),
+            ("POST", "/api/v1/work-orders/bulk-archive"),
             ("POST", "/api/v1/comments"),
             ("PATCH", "/api/v1/comments/{comment_id}"),
             ("DELETE", "/api/v1/comments/{comment_id}"),
