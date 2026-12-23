@@ -344,4 +344,10 @@ describe('Layout office navigation remains available by role', () => {
     }
     expect(screen.getByRole('button', { name: 'Toggle Hank' })).toBeInTheDocument();
   });
+
+  it('opens Planning on Flow Cockpit and links the page', () => {
+    mockUser.value = { id: 3, role: 'admin', is_superuser: false, first_name: 'Office', last_name: 'User', email: 'office@x.y' };
+    renderLayout('/flow-cockpit');
+    expect(within(sidebar()).getByRole('link', { name: 'Flow Cockpit' })).toHaveAttribute('href', '/flow-cockpit');
+  });
 });

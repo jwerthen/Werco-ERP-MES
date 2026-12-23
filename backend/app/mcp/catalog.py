@@ -415,6 +415,10 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
             # work on the floor. Excluded rather than shadowed, because no convenience tool
             # calls this route.
             ("POST", "/api/v1/work-orders/bulk-release"),
+            # Bulk cancel and archive of stale drafts are app actions. One job at a
+            # time stays available through the existing update and delete tools.
+            ("POST", "/api/v1/work-orders/bulk-cancel"),
+            ("POST", "/api/v1/work-orders/bulk-archive"),
             # Issuing a Certificate of Conformance states that the shipped parts conform, and
             # over open quality items it accepts them with a reason: a named person's quality
             # judgment (shipping/2). The route refuses every API token
