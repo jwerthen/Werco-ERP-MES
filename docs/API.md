@@ -31,8 +31,10 @@ in-flight reconnect so invalidation is not skipped. A fill stores the snapshot
 only if the generation is unchanged since the database read. If the generation
 bump fails, the row is marked untrusted and later fills cannot restore the old
 snapshot. If invalidation cannot finish at all, cache reads refuse Redis
-snapshots until recovery bumps `auth:epoch`. Tenant, active-user, PIN-session
-and company-active checks still run on the rebuilt identity.
+snapshots until recovery bumps `auth:epoch`. That recovery does not wait for
+an in-flight reconnect; the request loads the live row instead. Tenant,
+active-user, PIN-session and company-active checks still run on the rebuilt
+identity.
 
 ### Login
 

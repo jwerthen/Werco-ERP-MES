@@ -129,6 +129,7 @@ _memory_companies: Dict[int, tuple[float, str]] = {}
 _memory_user_gens: Dict[int, int] = {}
 _memory_company_gens: Dict[int, int] = {}
 _memory_lock = threading.Lock()
+_pending_lock = threading.Lock()
 _listeners_registered = False
 _pending_user_invalidations: Set[int] = set()
 _pending_company_invalidations: Set[int] = set()
@@ -215,36 +216,41 @@ def _generation_is_untrusted(untrusted_key: str) -> bool:
     return raw is not None
 
 
-def _advance_generation(gen_key: str) -> bool:
+def _pending_invalidations_open() -> bool:
+    with _pending_lock:
+        return bool(_pending_user_invalidations) or bool(_pending_company_invalidations)
+
+
+def _advance_generation(gen_key: str, *, wait: bool = True) -> bool:
     """Advance ``gen_key`` so in-flight fills and old snapshots cannot match.
 
     INCR is the normal path. If it fails, SET a unique generation. If that
     also fails, the caller marks the row untrusted.
     """
-    if redis_incr(gen_key) is not None:
+    if redis_incr(gen_key, wait=wait) is not None:
         return True
-    return redis_set(gen_key, str(time.time_ns()))
+    return redis_set(gen_key, str(time.time_ns()), wait=wait)
 
 
-def _mark_untrusted(untrusted_key: str) -> bool:
-    if redis_setex(untrusted_key, _ttl() + 5, "1", wait=True):
+def _mark_untrusted(untrusted_key: str, *, wait: bool = True) -> bool:
+    if redis_setex(untrusted_key, _ttl() + 5, "1", wait=wait):
         return True
-    return redis_set(untrusted_key, "1")
+    return redis_set(untrusted_key, "1", wait=wait)
 
 
-def _invalidate_redis_snapshot(*, gen_key: str, cache_key: str, untrusted_key: str) -> bool:
-    advanced = _advance_generation(gen_key)
-    deleted = redis_delete(cache_key)
+def _invalidate_redis_snapshot(*, gen_key: str, cache_key: str, untrusted_key: str, wait: bool = True) -> bool:
+    advanced = _advance_generation(gen_key, wait=wait)
+    deleted = redis_delete(cache_key, wait=wait)
     if advanced and deleted:
-        redis_delete(untrusted_key)
+        redis_delete(untrusted_key, wait=wait)
         return True
     # Generation did not move, or the snapshot is still in Redis. Refuse hits
     # and fills until a later invalidation completes, and bump the epoch so
     # other workers also miss old snapshots.
-    marked = _mark_untrusted(untrusted_key)
+    marked = _mark_untrusted(untrusted_key, wait=wait)
     if not advanced:
-        redis_delete(gen_key)
-    epoch_bumped = redis_incr(_EPOCH_KEY) is not None
+        redis_delete(gen_key, wait=wait)
+    epoch_bumped = redis_incr(_EPOCH_KEY, wait=wait) is not None
     if not epoch_bumped or not marked:
         mark_auth_invalidation_failed()
         return False
@@ -253,31 +259,36 @@ def _invalidate_redis_snapshot(*, gen_key: str, cache_key: str, untrusted_key: s
 
 def _auth_cache_reads_blocked() -> bool:
     """Refuse Redis snapshots while a prior invalidation is still incomplete."""
-    if not auth_invalidation_incomplete() and not _pending_user_invalidations and not _pending_company_invalidations:
+    if not auth_invalidation_incomplete() and not _pending_invalidations_open():
         return False
-    _retry_pending_auth_invalidations()
-    return auth_invalidation_incomplete() or bool(_pending_user_invalidations) or bool(_pending_company_invalidations)
+    _retry_pending_auth_invalidations(wait=False)
+    return auth_invalidation_incomplete() or _pending_invalidations_open()
 
 
-def _retry_pending_auth_invalidations() -> None:
-    pending_users = list(_pending_user_invalidations)
-    pending_companies = list(_pending_company_invalidations)
+def _retry_pending_auth_invalidations(*, wait: bool = False) -> None:
+    with _pending_lock:
+        pending_users = list(_pending_user_invalidations)
+        pending_companies = list(_pending_company_invalidations)
     for user_id in pending_users:
         if _invalidate_redis_snapshot(
             gen_key=user_gen_key(user_id),
             cache_key=user_cache_key(user_id),
             untrusted_key=user_untrusted_key(user_id),
+            wait=wait,
         ):
-            _pending_user_invalidations.discard(user_id)
+            with _pending_lock:
+                _pending_user_invalidations.discard(user_id)
     for company_id in pending_companies:
         if _invalidate_redis_snapshot(
             gen_key=company_gen_key(company_id),
             cache_key=company_cache_key(company_id),
             untrusted_key=company_untrusted_key(company_id),
+            wait=wait,
         ):
-            _pending_company_invalidations.discard(company_id)
-    if not _pending_user_invalidations and not _pending_company_invalidations:
-        retry_failed_auth_invalidation()
+            with _pending_lock:
+                _pending_company_invalidations.discard(company_id)
+    if not _pending_invalidations_open():
+        retry_failed_auth_invalidation(wait=wait)
 
 
 def invalidate_user_auth_cache(user_id: int) -> None:
@@ -287,9 +298,11 @@ def invalidate_user_auth_cache(user_id: int) -> None:
             cache_key=user_cache_key(user_id),
             untrusted_key=user_untrusted_key(user_id),
         ):
-            _pending_user_invalidations.discard(int(user_id))
+            with _pending_lock:
+                _pending_user_invalidations.discard(int(user_id))
         else:
-            _pending_user_invalidations.add(int(user_id))
+            with _pending_lock:
+                _pending_user_invalidations.add(int(user_id))
             mark_auth_invalidation_failed()
     with _memory_lock:
         _memory_users.pop(int(user_id), None)
@@ -303,9 +316,11 @@ def invalidate_company_auth_cache(company_id: int) -> None:
             cache_key=company_cache_key(company_id),
             untrusted_key=company_untrusted_key(company_id),
         ):
-            _pending_company_invalidations.discard(int(company_id))
+            with _pending_lock:
+                _pending_company_invalidations.discard(int(company_id))
         else:
-            _pending_company_invalidations.add(int(company_id))
+            with _pending_lock:
+                _pending_company_invalidations.add(int(company_id))
             mark_auth_invalidation_failed()
     with _memory_lock:
         _memory_companies.pop(int(company_id), None)
@@ -327,8 +342,9 @@ def clear_auth_user_cache_for_tests() -> None:
     keys.extend(company_gen_key(company_id) for company_id in company_ids)
     keys.extend(user_untrusted_key(user_id) for user_id in user_ids)
     keys.extend(company_untrusted_key(company_id) for company_id in company_ids)
-    _pending_user_invalidations.clear()
-    _pending_company_invalidations.clear()
+    with _pending_lock:
+        _pending_user_invalidations.clear()
+        _pending_company_invalidations.clear()
     redis_delete(*keys)
 
 

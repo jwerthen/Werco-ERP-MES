@@ -62,15 +62,17 @@ def consume_auth_invalidation_failed() -> bool:
     return failed
 
 
-def retry_failed_auth_invalidation() -> bool:
+def retry_failed_auth_invalidation(*, wait: bool = False) -> bool:
     """Bump ``auth:epoch`` after a failed invalidation if Redis is writable again.
 
     Cache reads must not trust snapshots while this returns False. The shared
     client may still be cached, so recovery cannot wait for a reconnect.
+    ``wait=False`` is the read-path default: an in-flight reconnect must not
+    stall an authenticated request.
     """
     if not _auth_invalidation_failed:
         return True
-    client = get_sync_redis(wait=True)
+    client = get_sync_redis(wait=wait)
     if client is None:
         return False
     try:
@@ -192,9 +194,9 @@ def redis_setex(key: str, ttl_seconds: int, value: str, *, wait: bool = False) -
         return False
 
 
-def redis_set(key: str, value: str) -> bool:
+def redis_set(key: str, value: str, *, wait: bool = True) -> bool:
     """Write ``key`` with no TTL. Used to poison a generation after a failed INCR."""
-    client = get_sync_redis(wait=True)
+    client = get_sync_redis(wait=wait)
     if client is None:
         if redis_configured():
             mark_auth_invalidation_failed()
@@ -209,8 +211,8 @@ def redis_set(key: str, value: str) -> bool:
         return False
 
 
-def redis_incr(key: str) -> Optional[int]:
-    client = get_sync_redis(wait=True)
+def redis_incr(key: str, *, wait: bool = True) -> Optional[int]:
+    client = get_sync_redis(wait=wait)
     if client is None:
         if redis_configured():
             mark_auth_invalidation_failed()
@@ -265,10 +267,10 @@ def redis_setex_if_gen(gen_key: str, cache_key: str, expected_gen: int, ttl_seco
         return False
 
 
-def redis_delete(*keys: str) -> bool:
+def redis_delete(*keys: str, wait: bool = True) -> bool:
     if not keys:
         return True
-    client = get_sync_redis(wait=True)
+    client = get_sync_redis(wait=wait)
     if client is None:
         if redis_configured():
             mark_auth_invalidation_failed()

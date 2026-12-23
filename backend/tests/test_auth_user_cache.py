@@ -1,16 +1,22 @@
 """Current-user auth cache: skip the PK read on a hit, fail closed on stale or tampered blobs."""
 
 import json
+import threading
+import time
 from datetime import datetime, timedelta
 
+import redis
 from sqlalchemy import event, text
 
+from app.core import redis_support
 from app.core.config import settings
 from app.core.floor_pin import AUTH_METHOD_PIN, floor_pin_stamp
+from app.core.redis_support import mark_auth_invalidation_failed, reset_sync_redis_for_tests
 from app.core.security import create_access_token
 from app.models.company import Company
 from app.models.document import DocumentAccessLevel
 from app.models.user import User, UserRole
+from app.services import auth_user_cache
 from app.services.access_identity import resolve_access_identity
 from app.services.auth_user_cache import (
     cache_payload_is_safe,
@@ -656,3 +662,88 @@ def test_failed_invalidation_does_not_serve_the_old_snapshot(db_session, test_us
         stop()
     assert hit.role == UserRole.VIEWER
     assert user_selects == []
+
+
+def test_pending_invalidation_sets_survive_concurrent_reads(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+
+    def _fail_write(*_args, **_kwargs):
+        raise RuntimeError("redis write failed")
+
+    fake.incr = _fail_write
+    fake.delete = _fail_write
+    fake.set = _fail_write
+    fake.setex = _fail_write
+
+    errors = []
+
+    def _writer():
+        try:
+            for offset in range(200):
+                invalidate_user_auth_cache(user_id + (offset % 5))
+        except Exception as exc:
+            errors.append(exc)
+
+    def _reader():
+        try:
+            for _ in range(200):
+                get_cached_user_snapshot(user_id)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_writer), threading.Thread(target=_reader), threading.Thread(target=_reader)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    assert errors == []
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded is not None
+    assert reloaded.id == user_id
+
+
+def test_pending_invalidation_read_does_not_wait_for_reconnect(db_session, test_user, monkeypatch):
+    reset_sync_redis_for_tests()
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://127.0.0.1:1/0")
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowClient:
+        def ping(self):
+            started.set()
+            release.wait(timeout=2)
+            return True
+
+        def get(self, _key):
+            return None
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(redis, "from_url", lambda *_args, **_kwargs: SlowClient())
+
+    worker = threading.Thread(target=redis_support.get_sync_redis)
+    worker.start()
+    assert started.wait(timeout=1)
+
+    with auth_user_cache._pending_lock:
+        auth_user_cache._pending_user_invalidations.add(int(test_user.id))
+    mark_auth_invalidation_failed()
+
+    began = time.monotonic()
+    snapshot = get_cached_user_snapshot(test_user.id)
+    elapsed = time.monotonic() - began
+    assert snapshot is None
+    assert elapsed < 0.2
+
+    reloaded = load_user_for_auth(db_session, test_user.id)
+    assert reloaded is not None
+    assert reloaded.id == test_user.id
+
+    release.set()
+    worker.join(timeout=2)
+    reset_sync_redis_for_tests()
+    monkeypatch.setattr(settings, "REDIS_URL", None)
