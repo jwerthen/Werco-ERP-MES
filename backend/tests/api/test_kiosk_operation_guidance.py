@@ -580,6 +580,11 @@ class TestNoNPlusOne:
         wo, op1 = make_wo_with_operation(db_session, work_center=wc, sequential_operations=False)
         set_guidance(db_session, wo, op1)
 
+        # The first authenticated request fills the auth and feature-flag caches.
+        # Count only after that fill so a later cache hit is not mistaken for a
+        # cheaper handler.
+        db_session.expire_all()
+        queue_body(client, headers, wc.id)
         db_session.expire_all()
         one_row = count_queries(db_session, lambda: queue_body(client, headers, wc.id))
 
@@ -623,6 +628,8 @@ class TestNoNPlusOne:
             set_guidance(db_session, wo_n, op_n)
 
         hold_one_more_job()
+        db_session.expire_all()
+        queue_body(client, headers, wc.id)
         db_session.expire_all()
         one_row = count_queries(db_session, lambda: queue_body(client, headers, wc.id))
 

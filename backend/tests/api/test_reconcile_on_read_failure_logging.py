@@ -152,6 +152,7 @@ def test_each_reconcile_leg_logs_and_reports_its_failure_without_raising(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     sentry_spy: _SentrySpy,
+    db_session: Session,
 ):
     """All twelve blocks: absorbed (no raise), one ERROR record with the traceback and
     the reconcile's ids, one Sentry event tagged with the step and company."""
@@ -159,8 +160,9 @@ def test_each_reconcile_leg_logs_and_reports_its_failure_without_raising(
     patched_name, call_leg = LEGS[step]
     monkeypatch.setattr(module, patched_name, _Boom)
     user = SimpleNamespace(id=USER_ID)
-    # The leg fails before it touches the session; a bare sentinel proves that.
-    db = object()
+    # Cost rollup resolves the per-company flag through the request session before
+    # the patched AuditService raises. Other legs still fail before they touch it.
+    db = db_session if step == "cost_rollup" else object()
 
     with caplog.at_level(logging.ERROR, logger=module.__name__):
         call_leg(module, db, user, _transitions())  # must not raise

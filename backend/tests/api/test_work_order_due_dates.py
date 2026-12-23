@@ -538,6 +538,7 @@ def test_operations_load_without_n_plus_one(
     first = add(db_session, test_part, "N-0", due_date=date(2026, 9, 10))
     add_op(db_session, first, test_work_center, 10)
     db_session.commit()
+    fetch(client, admin_headers)
     baseline = run_and_count()
     second_center = WorkCenter(name="Fictional Brake", code="DD-BRK", work_center_type="welding", company_id=1)
     db_session.add(second_center)
@@ -547,6 +548,7 @@ def test_operations_load_without_n_plus_one(
         add_op(db_session, wo, test_work_center, 10)
         add_op(db_session, wo, second_center, 20)
     db_session.commit()
+    fetch(client, admin_headers)
     assert run_and_count() == baseline
 
 

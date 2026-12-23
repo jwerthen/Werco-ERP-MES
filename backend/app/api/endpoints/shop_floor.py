@@ -474,8 +474,8 @@ def _apply_reconcile_cost_rollup(
     completed_wo_ids = {tr.resource_id for tr in transitions if tr.resource_type == "work_order"}
     if not completed_wo_ids:
         return
-    rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
     try:
+        rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
         audit = AuditService(db, current_user)
         for work_order in work_orders:
             if work_order.id in completed_wo_ids:
