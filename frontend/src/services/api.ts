@@ -2029,6 +2029,29 @@ class ApiService {
     return (await this.api.get('/work-orders/browse', { params })).data;
   }
 
+  async getFlowCockpit(
+    params: import('../types/flowCockpit').FlowCockpitParams = {},
+    signal?: AbortSignal
+  ): Promise<import('../types/flowCockpit').FlowCockpitResponse> {
+    return (await this.api.get('/work-orders/flow-cockpit', { params, signal })).data;
+  }
+
+  async bulkCancelWorkOrders(
+    ids: number[]
+  ): Promise<import('../types/flowCockpit').WorkOrderBulkTriageResponse> {
+    const response = await this.api.post('/work-orders/bulk-cancel', { work_order_ids: ids });
+    this.invalidateDashboardCache();
+    return response.data;
+  }
+
+  async bulkArchiveWorkOrders(
+    ids: number[]
+  ): Promise<import('../types/flowCockpit').WorkOrderBulkTriageResponse> {
+    const response = await this.api.post('/work-orders/bulk-archive', { work_order_ids: ids });
+    this.invalidateDashboardCache();
+    return response.data;
+  }
+
   /** Read-only Due Dates page (calendar / timeline / due board). Never writes. */
   async getWorkOrderDueDates(
     params: import('../types/workOrderDueDates').WorkOrderDueDateParams,

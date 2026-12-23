@@ -83,7 +83,7 @@ Everything is reached from the menu on the left side of the screen — the sideb
 The sections are:
 
 - **Overview** — Dashboard and Floor Exceptions: your home view and your standup items. Admins, managers, and supervisors land on Floor Exceptions right after signing in (it leads with the "Top 3 today" — the items most worth your attention); operators go straight to the station screen; Quality lands on Quality; Shipping lands on Shipping.
-- **Production** — Shop Floor (Time Clock, Operations, and Downtime), Scheduling, Due Dates, Work Orders, Maintenance, Tool Management, and OEE.
+- **Production** — Shop Floor (Time Clock, Operations, and Downtime), Planning (Scheduling, Flow Cockpit, Due Dates, Dispatch Board), Work Orders, Maintenance, Tool Management, and OEE.
 - **Engineering** — Parts, Bill of Materials, Routing, and Engineering Changes.
 - **Inventory & Purchasing** — Warehouse (Inventory, Materials & Supplies, Receiving, and Shipping, all in one place) and Purchasing (Purchase Orders, Upload PO, and MRP).
 - **Sales & Quoting** — AI RFQ Quote, Quote Calculator, Quotes, and Customers.

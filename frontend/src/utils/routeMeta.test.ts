@@ -52,6 +52,13 @@ describe('getRouteTitle', () => {
     expect(getBreadcrumbParent('/fabrication-quotes')).toBeNull();
   });
 
+  it('titles Flow Cockpit regardless of its filter params', () => {
+    expect(getRouteTitle(loc('/flow-cockpit'))).toBe('Flow Cockpit');
+    expect(getRouteTitle(loc('/flow-cockpit', '?age=7&search=WO'))).toBe('Flow Cockpit');
+    expect(formatTabTitle(getRouteTitle(loc('/flow-cockpit')))).toBe('Flow Cockpit · Werco ERP');
+    expect(getBreadcrumbParent('/flow-cockpit')).toBeNull();
+  });
+
   it('titles Due Dates regardless of its view state', () => {
     expect(getRouteTitle(loc('/due-dates'))).toBe('Due Dates');
     expect(getRouteTitle(loc('/due-dates', '?view=board&only=risk&customer=Acme'))).toBe('Due Dates');
