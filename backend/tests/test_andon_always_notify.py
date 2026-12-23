@@ -139,6 +139,47 @@ def test_andon_raise_pings_junior_once_even_when_already_a_supervisor(db_session
     assert len(manager_rows) == 1
 
 
+def test_ordinary_hold_raised_by_junior_does_not_extra_ping_him(db_session, test_company, monkeypatch):
+    _patch_dispatch(monkeypatch)
+    junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.MANAGER)
+    event = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=14,
+        user_id=junior.id,
+        severity="high",
+        event_payload={"title": "Material missing", "category": "material_missing"},
+    )
+    asyncio.run(dispatch_for_event(db_session, event))
+    db_session.flush()
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 0
+    )
+    escalated = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_escalated",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=14,
+        user_id=junior.id,
+        severity="critical",
+        event_payload={"title": "Material missing", "from_tier": 0, "to_tier": 1},
+    )
+    asyncio.run(dispatch_for_event(db_session, escalated))
+    db_session.flush()
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_escalated")
+        .count()
+        == 0
+    )
+
+
 def test_ordinary_hold_does_not_extra_ping_junior(db_session, test_company, monkeypatch):
     _patch_dispatch(monkeypatch)
     junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.OPERATOR)

@@ -3381,9 +3381,13 @@ company-scoped.
 > stamps `responded_at` / `responded_by` and acknowledges an OPEN call. Acknowledge stays
 > `PUT /work-order-blockers/{id}` with `status: acknowledged`. Resolve stays
 > `POST /work-order-blockers/{id}/resolve`. The five-minute worker cron
-> `escalate_andon_sla_job` bumps OPEN (unacknowledged) calls across lead / supervisor /
-> manager SLA windows (`ANDON_SLA_*_MINUTES`) and emits `work_order_blocker_escalated`
-> (`wo.blocker_escalated`). Acknowledged calls do not escalate. Labor AI email remains off.
+> `escalate_andon_sla_job` bumps OPEN (unacknowledged) Andon calls — rows with
+> `raised_via` and `sla_minutes` stamped — across lead / supervisor / manager SLA
+> windows (`ANDON_SLA_*_MINUTES`) and emits `work_order_blocker_escalated`
+> (`wo.blocker_escalated`). Ordinary holds are not Andon calls: they keep null
+> `raised_via` and `sla_minutes`, do not escalate on the Andon clock, and do not
+> extra-ping the always-notify list, including when that user raised the hold.
+> Acknowledged calls do not escalate. Labor AI email remains off.
 > Every Andon raise (`work_order_blocker_created` with `andon: true`) and every Andon SLA
 > escalation also notifies the always-notify list, in addition to that event's normal
 > recipients and de-duplicated by user id. For the Werco company the shipped default is

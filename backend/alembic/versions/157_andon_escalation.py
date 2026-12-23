@@ -54,7 +54,9 @@ COLUMNS = (
     ("sla_minutes", sa.Column("sla_minutes", sa.Integer(), nullable=True)),
 )
 INDEX_NAME = "ix_work_order_blockers_company_escalation"
-FK_NAME = "fk_work_order_blockers_responded_by_users"
+# Match create_all / Postgres default naming so the 088 downgrade -> upgrade-head
+# round trip restores the same constraint name the bootstrap snapshot recorded.
+FK_NAME = "work_order_blockers_responded_by_fkey"
 
 LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '5s'"
 RESET_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = DEFAULT"
@@ -90,10 +92,20 @@ def _has_index(table_name: str, index_name: str) -> bool:
     return any(idx.get("name") == index_name for idx in _inspector().get_indexes(table_name))
 
 
-def _has_fk(table_name: str, fk_name: str) -> bool:
-    if _offline() or not _has_table(table_name):
-        return False
-    return any(fk.get("name") == fk_name for fk in _inspector().get_foreign_keys(table_name))
+def _responded_by_fk_name() -> str | None:
+    """Return the FK on responded_by, whatever create_all or this revision named it.
+
+    ``create_all`` uses Postgres's default ``work_order_blockers_responded_by_fkey``.
+    Matching only a custom name would add a second constraint on the bootstrap
+    path and then lose the default name on the 088 downgrade / upgrade-head
+    round trip.
+    """
+    if _offline() or not _has_table(TABLE) or not _has_column(TABLE, "responded_by"):
+        return None
+    for fk in _inspector().get_foreign_keys(TABLE):
+        if fk.get("constrained_columns") == ["responded_by"]:
+            return fk.get("name")
+    return None
 
 
 def upgrade() -> None:
@@ -103,7 +115,7 @@ def upgrade() -> None:
         if _offline() or not _has_column(TABLE, name):
             with op.batch_alter_table(TABLE) as batch:
                 batch.add_column(column)
-    if _dialect() == "postgresql" and (_offline() or not _has_fk(TABLE, FK_NAME)):
+    if _dialect() == "postgresql" and (_offline() or _responded_by_fk_name() is None):
         op.create_foreign_key(FK_NAME, TABLE, "users", ["responded_by"], ["id"])
     if _offline() or not _has_index(TABLE, INDEX_NAME):
         op.create_index(INDEX_NAME, TABLE, ["company_id", "status", "escalation_tier"])
@@ -116,8 +128,10 @@ def downgrade() -> None:
         op.execute(sa.text(LOCK_TIMEOUT_SQL))
     if _offline() or _has_index(TABLE, INDEX_NAME):
         op.drop_index(INDEX_NAME, table_name=TABLE)
-    if _dialect() == "postgresql" and (_offline() or _has_fk(TABLE, FK_NAME)):
-        op.drop_constraint(FK_NAME, TABLE, type_="foreignkey")
+    if _dialect() == "postgresql":
+        existing_fk = FK_NAME if _offline() else _responded_by_fk_name()
+        if existing_fk:
+            op.drop_constraint(existing_fk, TABLE, type_="foreignkey")
     for name, _column in reversed(COLUMNS):
         if _offline() or _has_column(TABLE, name):
             with op.batch_alter_table(TABLE) as batch:

@@ -197,7 +197,7 @@ table, this table wins.
 | Cron | When (shop time, America/Chicago) | What it does | Safe to arm now? | What it needs first |
 |---|---|---|---|---|
 | `relay_pending_notifications_job` | every 5 min | Re-enqueues catalog events whose after-commit enqueue was lost (`notified_at IS NULL`). Bounded: 24 h floor, 2 min grace, 500 a pass. | **Yes** | Nothing. |
-| `escalate_andon_sla_job` | every 5 min | Escalates OPEN (unacknowledged) Andon / blocker calls whose lead / supervisor / manager SLA has elapsed. Writes `escalation_tier`, emits `work_order_blocker_escalated` (`wo.blocker_escalated`). Does not send Labor AI email. | **Yes** | Migration 157. |
+| `escalate_andon_sla_job` | every 5 min | Escalates OPEN (unacknowledged) Andon calls (`raised_via` and `sla_minutes` set) whose lead / supervisor / manager SLA has elapsed. Ordinary holds are skipped. Writes `escalation_tier`, emits `work_order_blocker_escalated` (`wo.blocker_escalated`). Does not send Labor AI email. | **Yes** | Migration 157. |
 | `check_hank_watches_job` | every 5 min | Checks at most 100 saved personal watches; a match is one private in-app notice. No email, no business write. | **Yes** | Migration 109 (already applied). |
 | `run_oee_auto_calc_job` | 02:30 daily | Writes each company's previous production day of OEE (`calculation_source='auto'`); never overwrites `manual`. Previous production day only: **no backfill**, so a day it never ran for, or a later labor correction (e.g. a Labor Review set-clock-out), is never re-derived by this cron. | **Yes** | Nothing. |
 | `cleanup_runtime_metrics_job` | 02:15 daily | Physically deletes anonymous browser performance samples older than 30 days. | **Yes** | Nothing. |

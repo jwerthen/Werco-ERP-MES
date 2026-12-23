@@ -547,6 +547,23 @@ async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int,
         return True
 
 
+async def _dedup_or_always_notify(
+    event_key: str,
+    related_type,
+    related_id,
+    user_id: int,
+    channel: str,
+    always_notify_ids: set,
+) -> bool:
+    """Reserve the dedup slot, except an Andon always-notify recipient still fires.
+
+    An ordinary hold can already have reserved ``wo.blocker_created`` for a
+    manager. Flagging that hold as Andon must still ping the always-notify list.
+    """
+    reserved = await _dedup_reserve(event_key, related_type, related_id, user_id, channel)
+    return reserved or user_id in always_notify_ids
+
+
 # ---------------------------------------------------------------------------
 # Shared fan-out
 # ---------------------------------------------------------------------------
@@ -682,7 +699,9 @@ async def _fan_out(
         in_app_id: Optional[int] = None
 
         if CHANNEL_IN_APP in channels and not suppress_push:
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP):
+            if await _dedup_or_always_notify(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP, always_notify_ids
+            ):
                 notification = Notification(
                     company_id=company_id,
                     user_id=user.id,
@@ -710,7 +729,9 @@ async def _fan_out(
             # The dedup reservation stays OUTSIDE the deliverability branch on purpose: it
             # must be taken whether or not anything is enqueued, or a retry of this same
             # fan-out would write a second log row for the same recipient/channel.
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL):
+            if await _dedup_or_always_notify(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL, always_notify_ids
+            ):
                 log = NotificationLog(
                     company_id=company_id,
                     user_id=user.id,
@@ -753,7 +774,9 @@ async def _fan_out(
         # ``allow_sms_egress`` kill switch is enforced fail-closed inside sms_service,
         # so nothing leaves the boundary even if this leg enqueues.
         if CHANNEL_SMS in channels and entry.sms_eligible and not suppress_push and getattr(user, "phone", None):
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_SMS):
+            if await _dedup_or_always_notify(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_SMS, always_notify_ids
+            ):
                 await _dispatch_sms(
                     db,
                     entry=entry,
@@ -768,7 +791,9 @@ async def _fan_out(
                 )
 
         if CHANNEL_DIGEST in channels:
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST):
+            if await _dedup_or_always_notify(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST, always_notify_ids
+            ):
                 db.add(
                     DigestQueue(
                         company_id=company_id,

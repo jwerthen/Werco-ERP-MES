@@ -71,6 +71,7 @@ def test_escalate_is_tenant_scoped(db_session, test_company):
         title="Mine",
         reported_at=old,
         sla_minutes=2,
+        raised_via="kiosk",
     )
     theirs = WorkOrderBlocker(
         company_id=other.id,
@@ -82,6 +83,7 @@ def test_escalate_is_tenant_scoped(db_session, test_company):
         title="Theirs",
         reported_at=old,
         sla_minutes=2,
+        raised_via="kiosk",
     )
     db_session.add_all([mine, theirs])
     db_session.commit()

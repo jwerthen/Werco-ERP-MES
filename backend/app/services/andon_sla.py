@@ -89,6 +89,9 @@ def due_escalation_tier(
     elapsed = now_utc - reported_utc
     if elapsed < timedelta(0):
         return current_tier
+    # A missing sla_minutes is a pre-Andon / ordinary hold. Callers that escalate
+    # must skip those rows; this fallback is only for an Andon call whose stamp
+    # was lost, never a reason to put an ordinary hold on the short Andon clock.
     lead = timedelta(minutes=sla_minutes if sla_minutes else lead_sla_minutes(severity))
     supervisor = timedelta(minutes=supervisor_sla_minutes(severity))
     manager = timedelta(minutes=manager_sla_minutes(severity))

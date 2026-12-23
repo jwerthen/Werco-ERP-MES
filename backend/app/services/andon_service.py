@@ -115,6 +115,7 @@ class AndonService:
             .first()
         )
         if existing is not None:
+            already_andon = bool(existing.raised_via)
             if not existing.raised_via:
                 existing.raised_via = raised_via
             if existing.sla_minutes is None:
@@ -127,6 +128,27 @@ class AndonService:
                     resource_id=existing.id,
                     description=f"Andon call '{existing.title}' flagged from {raised_via}",
                     extra_data={"raised_via": raised_via, "button": button},
+                )
+            if not already_andon:
+                # An ordinary hold had already notified without andon:true, so the
+                # always-notify list never fired. Flagging it as Andon is the raise.
+                OperationalEventService(self.db).emit_best_effort(
+                    company_id=company_id,
+                    event_type="work_order_blocker_created",
+                    source_module="shop_floor",
+                    entity_type="work_order_blocker",
+                    entity_id=existing.id,
+                    work_order_id=existing.work_order_id,
+                    operation_id=existing.operation_id,
+                    user_id=user.id,
+                    severity=existing.severity,
+                    event_payload={
+                        "category": existing.category,
+                        "title": existing.title,
+                        "andon": True,
+                        "raised_via": raised_via,
+                        "button": button,
+                    },
                 )
             self.db.flush()
             return existing
@@ -236,6 +258,8 @@ class AndonService:
             .filter(
                 WorkOrderBlocker.company_id == company_id,
                 WorkOrderBlocker.status == WorkOrderBlockerStatus.OPEN.value,
+                WorkOrderBlocker.raised_via.isnot(None),
+                WorkOrderBlocker.sla_minutes.isnot(None),
             )
             .all()
         )

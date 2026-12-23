@@ -228,8 +228,10 @@ class WorkOrderBlockerService:
             reported_by=user.id,
             assigned_to=data.assigned_to,
             escalation_tier=0,
-            sla_minutes=lead_sla_minutes(severity),
-            raised_via=source if source in {"kiosk", "desktop", "crew", "office", "scanner"} else None,
+            # Ordinary holds stay off the Andon SLA. Only an Andon raise stamps
+            # sla_minutes / raised_via (AndonService._stamp_andon).
+            sla_minutes=lead_sla_minutes(severity) if andon else None,
+            raised_via=None,
         )
         self.db.add(blocker)
         self.db.flush()

@@ -1,13 +1,21 @@
 """Andon raise / board / respond / resolve lifecycle."""
 
+import asyncio
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
+import app.services.notification_dispatch as dispatch
+from app.core.security import create_access_token
+from app.models.notification import Notification
+from app.models.operational_event import OperationalEvent
 from app.models.part import Part
+from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.models.work_order_blocker import WorkOrderBlocker, WorkOrderBlockerStatus
 from app.services.andon_service import AndonService
 from app.services.andon_sla import due_escalation_tier
+from app.services.notification_dispatch import dispatch_for_event
 
 
 def _shop(db, company_id):
@@ -136,6 +144,191 @@ def test_operator_cannot_resolve(client, db_session, test_company, operator_head
     assert denied.status_code == 403
 
 
+def test_ordinary_hold_is_not_an_andon_call(client, db_session, test_company, operator_headers):
+    _wo, op = _shop(db_session, test_company.id)
+    held = client.put(
+        f"/api/v1/shop-floor/operations/{op.id}/hold",
+        json={"category": "material_missing", "severity": "high", "note": "Waiting on steel", "source": "kiosk"},
+        headers=operator_headers,
+    )
+    assert held.status_code == 200, held.text
+    blocker = db_session.query(WorkOrderBlocker).filter(WorkOrderBlocker.operation_id == op.id).one()
+    assert blocker.raised_via is None
+    assert blocker.sla_minutes is None
+    events = (
+        db_session.query(OperationalEvent).filter(OperationalEvent.event_type == "work_order_blocker_created").all()
+    )
+    assert events
+    assert all((event.event_payload or {}).get("andon") is not True for event in events)
+
+
+def test_ordinary_hold_raised_by_always_notify_user_skips_andon_sla_and_extra_ping(
+    client, db_session, test_company, monkeypatch
+):
+    """Ordinary holds stay off the Andon SLA even when sla_minutes was stamped.
+
+    New ordinary holds leave sla_minutes and raised_via null. A leftover
+    sla_minutes value is still not enough to escalate. The always-notify user
+    who raised the hold is not extra-pinged, and Manager/Supervisor are not
+    paged on wo.blocker_escalated.
+    """
+    monkeypatch.setattr(dispatch, "enqueue_job", AsyncMock())
+    monkeypatch.setattr(dispatch, "_dedup_reserve", AsyncMock(return_value=True))
+    junior = User(
+        company_id=test_company.id,
+        email="jmw@wercomfg.com",
+        employee_id="jmw@wercomfg.com",
+        first_name="Jon",
+        last_name="Notify",
+        hashed_password="unused",
+        role=UserRole.MANAGER,
+        is_active=True,
+    )
+    supervisor = User(
+        company_id=test_company.id,
+        email="lead@example.test",
+        employee_id="lead@example.test",
+        first_name="Lead",
+        last_name="Notify",
+        hashed_password="unused",
+        role=UserRole.SUPERVISOR,
+        is_active=True,
+    )
+    db_session.add_all([junior, supervisor])
+    db_session.commit()
+    db_session.refresh(junior)
+    db_session.refresh(supervisor)
+    headers = {
+        "Authorization": f"Bearer {create_access_token(subject=junior.id, company_id=junior.company_id)}",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    _wo, op = _shop(db_session, test_company.id)
+    held = client.put(
+        f"/api/v1/shop-floor/operations/{op.id}/hold",
+        json={"category": "material_missing", "severity": "high", "note": "Waiting on steel", "source": "kiosk"},
+        headers=headers,
+    )
+    assert held.status_code == 200, held.text
+    blocker = db_session.query(WorkOrderBlocker).filter(WorkOrderBlocker.operation_id == op.id).one()
+    assert blocker.raised_via is None
+    assert blocker.sla_minutes is None
+    created = (
+        db_session.query(OperationalEvent)
+        .filter(OperationalEvent.event_type.in_(["work_order_blocker_created", "operation_hold"]))
+        .all()
+    )
+    assert created
+    assert all((event.event_payload or {}).get("andon") is not True for event in created)
+    for event in created:
+        asyncio.run(dispatch_for_event(db_session, event))
+    db_session.flush()
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 0
+    )
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == supervisor.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        >= 1
+    )
+    # Simulate a first-commit ordinary hold that already carried sla_minutes.
+    blocker.sla_minutes = 2
+    blocker.reported_at = datetime.utcnow() - timedelta(minutes=30)
+    db_session.commit()
+    count = AndonService(db_session).escalate_company(company_id=test_company.id, now=datetime.utcnow())
+    db_session.commit()
+    db_session.refresh(blocker)
+    assert count == 0
+    assert blocker.escalation_tier == 0
+    assert (
+        db_session.query(OperationalEvent).filter(OperationalEvent.event_type == "work_order_blocker_escalated").count()
+        == 0
+    )
+    assert (
+        db_session.query(Notification)
+        .filter(
+            Notification.user_id.in_([junior.id, supervisor.id]),
+            Notification.event_key == "wo.blocker_escalated",
+        )
+        .count()
+        == 0
+    )
+
+
+def test_flagging_ordinary_hold_emits_andon_created(client, db_session, test_company, operator_headers):
+    _wo, op = _shop(db_session, test_company.id)
+    held = client.put(
+        f"/api/v1/shop-floor/operations/{op.id}/hold",
+        json={"category": "material_missing", "severity": "high", "note": "Waiting on steel", "source": "kiosk"},
+        headers=operator_headers,
+    )
+    assert held.status_code == 200, held.text
+    raised = client.post(
+        "/api/v1/shop-floor/andon/raise",
+        json={"operation_id": op.id, "button": "material", "raised_via": "kiosk"},
+        headers=operator_headers,
+    )
+    assert raised.status_code == 200, raised.text
+    blocker = db_session.query(WorkOrderBlocker).filter(WorkOrderBlocker.operation_id == op.id).one()
+    assert blocker.raised_via == "kiosk"
+    assert blocker.sla_minutes is not None
+    from app.models.operational_event import OperationalEvent
+
+    events = (
+        db_session.query(OperationalEvent).filter(OperationalEvent.event_type == "work_order_blocker_created").all()
+    )
+    assert any((event.event_payload or {}).get("andon") is True for event in events)
+
+
+def test_escalation_skips_ordinary_holds_even_with_sla_minutes(db_session, test_company):
+    wo, op = _shop(db_session, test_company.id)
+    old = datetime.utcnow() - timedelta(minutes=30)
+    ordinary = WorkOrderBlocker(
+        company_id=test_company.id,
+        work_order_id=wo.id,
+        operation_id=op.id,
+        category="material_missing",
+        severity="high",
+        status=WorkOrderBlockerStatus.OPEN.value,
+        title="Waiting on steel",
+        reported_at=old,
+        escalation_tier=0,
+        sla_minutes=2,
+        raised_via=None,
+    )
+    pre_migration = WorkOrderBlocker(
+        company_id=test_company.id,
+        work_order_id=wo.id,
+        operation_id=op.id,
+        category="other",
+        severity="high",
+        status=WorkOrderBlockerStatus.OPEN.value,
+        title="Legacy hold",
+        reported_at=old,
+        escalation_tier=0,
+        sla_minutes=None,
+        raised_via=None,
+    )
+    db_session.add_all([ordinary, pre_migration])
+    db_session.commit()
+    count = AndonService(db_session).escalate_company(company_id=test_company.id, now=datetime.utcnow())
+    db_session.commit()
+    db_session.refresh(ordinary)
+    db_session.refresh(pre_migration)
+    assert count == 0
+    assert ordinary.escalation_tier == 0
+    assert pre_migration.escalation_tier == 0
+    from app.models.operational_event import OperationalEvent
+
+    assert (
+        db_session.query(OperationalEvent).filter(OperationalEvent.event_type == "work_order_blocker_escalated").count()
+        == 0
+    )
+
+
 def test_escalation_skips_acknowledged_and_advances_open(db_session, test_company, operator_user):
     wo, op = _shop(db_session, test_company.id)
     old = datetime.utcnow() - timedelta(minutes=30)
@@ -150,6 +343,7 @@ def test_escalation_skips_acknowledged_and_advances_open(db_session, test_compan
         reported_at=old,
         escalation_tier=0,
         sla_minutes=2,
+        raised_via="kiosk",
     )
     acked = WorkOrderBlocker(
         company_id=test_company.id,
@@ -162,6 +356,7 @@ def test_escalation_skips_acknowledged_and_advances_open(db_session, test_compan
         reported_at=old,
         escalation_tier=0,
         sla_minutes=2,
+        raised_via="kiosk",
     )
     db_session.add_all([open_blocker, acked])
     db_session.commit()

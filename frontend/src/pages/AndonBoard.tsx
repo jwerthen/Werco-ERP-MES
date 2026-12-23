@@ -4,6 +4,8 @@ import api from '../services/api';
 import { useToast } from '../components/ui/Toast';
 import { PageHeader } from '../components/ui/PageHeader';
 import { usePermissions } from '../hooks/usePermissions';
+import { offTheBoardSentence, resolveBlockerOutcome, stillHeldSentence } from '../components/kiosk/heldOperations';
+import type { WorkOrderBlockerWriteResult } from '../types/aiForward';
 
 export interface AndonCall {
   id: number;
@@ -45,6 +47,7 @@ export function AndonBoard({ embedded = false }: { embedded?: boolean }) {
     try {
       const rows = await api.getAndonBoard();
       setCalls(rows);
+      setNowTick(0);
     } catch (err: unknown) {
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
       showToast('error', detail || 'Could not load the Andon board');
@@ -56,7 +59,7 @@ export function AndonBoard({ embedded = false }: { embedded?: boolean }) {
   useEffect(() => {
     void load();
     const poll = window.setInterval(() => void load(), 15000);
-    const tick = window.setInterval(() => setNowTick((n) => n + 1), 1000);
+    const tick = window.setInterval(() => setNowTick(n => n + 1), 1000);
     return () => {
       window.clearInterval(poll);
       window.clearInterval(tick);
@@ -71,7 +74,20 @@ export function AndonBoard({ embedded = false }: { embedded?: boolean }) {
       } else if (verb === 'respond') {
         await api.respondAndonCall(id);
       } else {
-        await api.resolveWorkOrderBlocker(id);
+        const result = (await api.resolveWorkOrderBlocker(id)) as WorkOrderBlockerWriteResult;
+        const {
+          stillHeld,
+          landedPending,
+          openBlockers: open,
+          withheldReason,
+          fellShort,
+        } = resolveBlockerOutcome(result);
+        if (fellShort) {
+          const shortfalls: string[] = [];
+          if (stillHeld) shortfalls.push(stillHeldSentence(withheldReason, open));
+          if (landedPending) shortfalls.push(offTheBoardSentence('The hold cleared, but the job'));
+          showToast('warning', `Resolved Andon call. ${shortfalls.join(' ')}`);
+        }
       }
       await load();
     } catch (err: unknown) {
@@ -108,7 +124,7 @@ export function AndonBoard({ embedded = false }: { embedded?: boolean }) {
         <p className="rounded border border-fd-line bg-fd-raised p-4 text-sm text-fd-mute">No active Andon calls.</p>
       ) : (
         <ul className="space-y-3" aria-label="Active Andon calls">
-          {calls.map((call) => {
+          {calls.map(call => {
             const elapsed = call.elapsed_seconds + nowTick;
             const tier = Math.min(call.escalation_tier || 0, 3);
             return (

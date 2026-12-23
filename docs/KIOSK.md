@@ -16,7 +16,8 @@ operation, and files or flags an open `WorkOrderBlocker`. The crew station uses 
 four buttons, then a badge scan so the badge holder is the audit actor. Acknowledge, On My
 Way, and Resolve stay on the office Live Andon board (`/andon`) and Floor Exceptions.
 Each raise and each SLA escalation also pings the Admin Settings Andon always-notify
-list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`).
+list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`). An ordinary Hold is not
+an Andon call: it does not take the Andon SLA and does not extra-ping that list.
 
 On `/shop-floor/operations?kiosk=1` (the default operator landing, inside `Layout`), an
 operator also sees the **Your First Shift** checklist card until they dismiss it. Progress
