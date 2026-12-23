@@ -3384,13 +3384,23 @@ company-scoped.
 > `escalate_andon_sla_job` bumps OPEN (unacknowledged) Andon calls — rows with
 > `raised_via` and `sla_minutes` stamped — across lead / supervisor / manager SLA
 > windows (`ANDON_SLA_*_MINUTES`) and emits `work_order_blocker_escalated`
-> (`wo.blocker_escalated`). Ordinary holds are not Andon calls: they keep null
+> (`wo.blocker_escalated`). The clock starts at `andon_raised_at` (migration
+> `158_andon_raised_at`): a first-time raise stamps it with the call, and flagging
+> an ordinary hold stamps it at the flag so a hold already past the manager window
+> does not jump to the top tier. Pre-158 Andon rows fall back to `reported_at`.
+> Ordinary holds are not Andon calls: they keep null
 > `raised_via` and `sla_minutes`, do not escalate on the Andon clock, and do not
 > extra-ping the always-notify list, including when that user raised the hold.
 > Acknowledged calls do not escalate. Labor AI email remains off.
 > Every Andon raise (`work_order_blocker_created` with `andon: true`) and every Andon SLA
 > escalation also notifies the always-notify list, in addition to that event's normal
-> recipients and de-duplicated by user id. For the Werco company the shipped default is
+> recipients and de-duplicated by user id. Flagging an ordinary hold emits
+> `andon: true` and `upgraded_from_hold: true`: the always-notify list is pinged,
+> and supervisors, managers, and material departments who already received the
+> original hold's `wo.blocker_created` alert are not sent a second identical one.
+> Always-notify uses a separate Redis dedup slot from the ordinary hold, and a
+> second dispatch of the same Andon event does not ping that list again. For the
+> Werco company the shipped default is
 > Jon Werthen Jr., resolved by active-user lookup of `jmw@wercomfg.com` (never a numeric
 > id). Administrators edit the list at `PUT /admin/settings/andon-always-notify`.
 >

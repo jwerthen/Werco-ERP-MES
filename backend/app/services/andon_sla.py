@@ -66,6 +66,19 @@ def sla_minutes_for_tier(tier: int, severity: Optional[str] = None) -> int:
     return manager_sla_minutes(severity)
 
 
+def andon_clock_started_at(blocker) -> Optional[datetime]:
+    """When this Andon call's SLA and board elapsed timer start.
+
+    A flagged ordinary hold keeps its original ``reported_at`` and starts the
+    Andon clock at ``andon_raised_at``. A pre-158 Andon row with no stamp
+    falls back to ``reported_at``.
+    """
+    started = getattr(blocker, "andon_raised_at", None)
+    if started is not None:
+        return started
+    return getattr(blocker, "reported_at", None)
+
+
 def due_escalation_tier(
     *,
     reported_at: Optional[datetime],

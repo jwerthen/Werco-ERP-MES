@@ -27,6 +27,7 @@ from app.schemas.work_order_blocker import WorkOrderBlockerCreate
 from app.services.andon_sla import (
     ANDON_BUTTON_CATEGORIES,
     ANDON_BUTTON_TITLES,
+    andon_clock_started_at,
     due_escalation_tier,
     lead_sla_minutes,
 )
@@ -116,11 +117,15 @@ class AndonService:
         )
         if existing is not None:
             already_andon = bool(existing.raised_via)
+            now = datetime.utcnow()
             if not existing.raised_via:
                 existing.raised_via = raised_via
             if existing.sla_minutes is None:
                 existing.sla_minutes = lead_sla_minutes(existing.severity)
-            existing.updated_at = datetime.utcnow()
+            if not already_andon:
+                # Keep the hold's reported_at. The Andon SLA starts at the flag.
+                existing.andon_raised_at = now
+            existing.updated_at = now
             if audit is not None:
                 audit.log(
                     action="ANDON_FLAG",
@@ -146,6 +151,7 @@ class AndonService:
                         "category": existing.category,
                         "title": existing.title,
                         "andon": True,
+                        "upgraded_from_hold": True,
                         "raised_via": raised_via,
                         "button": button,
                     },
@@ -269,7 +275,7 @@ class AndonService:
             if work_order is not None and work_order.status in TERMINAL_WO_STATUSES:
                 continue
             due = due_escalation_tier(
-                reported_at=blocker.reported_at,
+                reported_at=andon_clock_started_at(blocker),
                 current_tier=int(blocker.escalation_tier or 0),
                 severity=blocker.severity,
                 now=now,
@@ -333,13 +339,15 @@ class AndonService:
             "responded_at": blocker.responded_at,
             "responded_by": blocker.responded_by,
             "last_escalated_at": blocker.last_escalated_at,
-            "elapsed_seconds": _elapsed_seconds(blocker.reported_at, now),
+            "elapsed_seconds": _elapsed_seconds(andon_clock_started_at(blocker), now),
         }
 
     def _stamp_andon(self, blocker: WorkOrderBlocker, *, raised_via: str, severity: str) -> None:
         blocker.raised_via = raised_via
         blocker.escalation_tier = int(blocker.escalation_tier or 0)
         blocker.sla_minutes = blocker.sla_minutes or lead_sla_minutes(severity)
+        if blocker.andon_raised_at is None:
+            blocker.andon_raised_at = blocker.reported_at or datetime.utcnow()
 
     def _get(self, company_id: int, blocker_id: int) -> WorkOrderBlocker:
         blocker = (

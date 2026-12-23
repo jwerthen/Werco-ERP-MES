@@ -533,13 +533,19 @@ def _has_unread(db: Session, *, company_id: int, user_id: int, entry: CatalogEnt
     )
 
 
-async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int, channel: str) -> bool:
+async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int, channel: str, scope: str = "") -> bool:
     """Atomically reserve the per-recipient/channel dedup key. Returns True when this
     caller won the slot (proceed), False when a recent duplicate already holds it.
-    Best-effort: any Redis error returns True (do not suppress on infra failure)."""
+    Best-effort: any Redis error returns True (do not suppress on infra failure).
+
+    ``scope="andon"`` keeps an Andon raise off the ordinary-hold reservation for
+    the same blocker, so always-notify can still fire after a hold ping. A second
+    dispatch of that same Andon event still loses the Andon slot.
+    """
     try:
         redis = await get_redis_pool()
-        key = f"werco:notify:dedup:{event_key}:{related_type}:{related_id}:{user_id}:{channel}"
+        scoped = f"{event_key}:{scope}" if scope else event_key
+        key = f"werco:notify:dedup:{scoped}:{related_type}:{related_id}:{user_id}:{channel}"
         result = await redis.set(key, "1", ex=_DEDUP_WINDOW_SECONDS, nx=True)
         return bool(result)
     except Exception:  # pragma: no cover - dedup is best-effort
@@ -547,21 +553,50 @@ async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int,
         return True
 
 
-async def _dedup_or_always_notify(
-    event_key: str,
-    related_type,
-    related_id,
-    user_id: int,
-    channel: str,
-    always_notify_ids: set,
-) -> bool:
-    """Reserve the dedup slot, except an Andon always-notify recipient still fires.
-
-    An ordinary hold can already have reserved ``wo.blocker_created`` for a
-    manager. Flagging that hold as Andon must still ping the always-notify list.
-    """
-    reserved = await _dedup_reserve(event_key, related_type, related_id, user_id, channel)
-    return reserved or user_id in always_notify_ids
+def _already_notified_blocker_created(db: Session, *, company_id: int, user_id: int, related_type, related_id) -> bool:
+    """True when this user already has a wo.blocker_created row for the blocker."""
+    if related_id is None:
+        return False
+    if (
+        db.query(Notification.id)
+        .filter(
+            Notification.company_id == company_id,
+            Notification.user_id == user_id,
+            Notification.event_key == "wo.blocker_created",
+            Notification.related_type == related_type,
+            Notification.related_id == related_id,
+        )
+        .first()
+        is not None
+    ):
+        return True
+    if (
+        db.query(NotificationLog.id)
+        .filter(
+            NotificationLog.company_id == company_id,
+            NotificationLog.user_id == user_id,
+            NotificationLog.event_type == "wo.blocker_created",
+            NotificationLog.related_type == related_type,
+            NotificationLog.related_id == related_id,
+        )
+        .first()
+        is not None
+    ):
+        return True
+    digest_rows = (
+        db.query(DigestQueue)
+        .filter(
+            DigestQueue.company_id == company_id,
+            DigestQueue.user_id == user_id,
+            DigestQueue.event_type == "wo.blocker_created",
+        )
+        .all()
+    )
+    for row in digest_rows:
+        data = row.event_data or {}
+        if data.get("related_type") == related_type and data.get("related_id") == related_id:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -586,6 +621,8 @@ async def _fan_out(
     sms_identifier: Optional[str] = None,
     sms_detail: Optional[str] = None,
     always_notify_ids: Optional[set] = None,
+    dedup_scope: str = "",
+    skip_prior_blocker_audience: bool = False,
 ) -> int:
     """Fan out to every recipient/channel. Adds rows + enqueues emails; does NOT commit.
 
@@ -618,6 +655,18 @@ async def _fan_out(
             continue
         if not getattr(user, "is_active", False) or user.company_id != company_id:
             continue
+        if (
+            skip_prior_blocker_audience
+            and user.id not in always_notify_ids
+            and _already_notified_blocker_created(
+                db,
+                company_id=company_id,
+                user_id=user.id,
+                related_type=related_type,
+                related_id=related_id,
+            )
+        ):
+            continue
         recipients[user.id] = user
 
     automatic_ids = set(recipients)
@@ -627,6 +676,18 @@ async def _fan_out(
             .filter(User.company_id == company_id, User.is_active.is_(True), User.id.in_(selected_email_ids))
             .all()
         ):
+            if (
+                skip_prior_blocker_audience
+                and user.id not in always_notify_ids
+                and _already_notified_blocker_created(
+                    db,
+                    company_id=company_id,
+                    user_id=user.id,
+                    related_type=related_type,
+                    related_id=related_id,
+                )
+            ):
+                continue
             recipients[user.id] = user
 
     for user in recipients.values():
@@ -699,9 +760,7 @@ async def _fan_out(
         in_app_id: Optional[int] = None
 
         if CHANNEL_IN_APP in channels and not suppress_push:
-            if await _dedup_or_always_notify(
-                entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP, always_notify_ids
-            ):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP, dedup_scope):
                 notification = Notification(
                     company_id=company_id,
                     user_id=user.id,
@@ -729,9 +788,7 @@ async def _fan_out(
             # The dedup reservation stays OUTSIDE the deliverability branch on purpose: it
             # must be taken whether or not anything is enqueued, or a retry of this same
             # fan-out would write a second log row for the same recipient/channel.
-            if await _dedup_or_always_notify(
-                entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL, always_notify_ids
-            ):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL, dedup_scope):
                 log = NotificationLog(
                     company_id=company_id,
                     user_id=user.id,
@@ -774,9 +831,7 @@ async def _fan_out(
         # ``allow_sms_egress`` kill switch is enforced fail-closed inside sms_service,
         # so nothing leaves the boundary even if this leg enqueues.
         if CHANNEL_SMS in channels and entry.sms_eligible and not suppress_push and getattr(user, "phone", None):
-            if await _dedup_or_always_notify(
-                entry.event_key, related_type, related_id, user.id, CHANNEL_SMS, always_notify_ids
-            ):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_SMS, dedup_scope):
                 await _dispatch_sms(
                     db,
                     entry=entry,
@@ -791,9 +846,7 @@ async def _fan_out(
                 )
 
         if CHANNEL_DIGEST in channels:
-            if await _dedup_or_always_notify(
-                entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST, always_notify_ids
-            ):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST, dedup_scope):
                 db.add(
                     DigestQueue(
                         company_id=company_id,
@@ -977,6 +1030,8 @@ async def dispatch_for_event(db: Session, event) -> int:
         sms_identifier=_payload_identifier(event.event_payload or {}),
         sms_detail=_payload_sms_detail(event.event_payload or {}),
         always_notify_ids=always_ids,
+        dedup_scope="andon" if event_needs_always_notify(entry.event_key, event.event_payload) else "",
+        skip_prior_blocker_audience=bool((event.event_payload or {}).get("upgraded_from_hold")),
     )
 
 

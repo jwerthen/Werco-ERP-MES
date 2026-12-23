@@ -16,8 +16,11 @@ operation, and files or flags an open `WorkOrderBlocker`. The crew station uses 
 four buttons, then a badge scan so the badge holder is the audit actor. Acknowledge, On My
 Way, and Resolve stay on the office Live Andon board (`/andon`) and Floor Exceptions.
 Each raise and each SLA escalation also pings the Admin Settings Andon always-notify
-list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`). An ordinary Hold is not
-an Andon call: it does not take the Andon SLA and does not extra-ping that list.
+list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`). Flagging an existing
+ordinary hold starts the Andon SLA at the flag, pings the always-notify list, and
+does not send the original hold audience a second identical blocker-created alert.
+An ordinary Hold is not an Andon call: it does not take the Andon SLA and does
+not extra-ping that list.
 
 On `/shop-floor/operations?kiosk=1` (the default operator landing, inside `Layout`), an
 operator also sees the **Your First Shift** checklist card until they dismiss it. Progress
@@ -775,13 +778,13 @@ cannot drift into showing different subsets:
   one- or two-line strip. **More** appears only when that field's text overflows, and expands just
   that field. The station bar compacts while a job is open, and the CNC number is one strip (number,
   nest, material, thickness, sheet, a replaced nest's revision, and **View nest**) rather than a
-  second card, so Join / Leave, Record pieces, Hold, Suggest, and Back to jobs
+  second card, so Join / Leave, Record pieces, Hold, Andon, Suggest, and Back to jobs
   stay on a portrait tablet (800×1280 and 768×1024) without scrolling the page. A long CNC
   number or nest name truncates first, so an ordinary sheet size stays fully visible. A sheet
   size wider than about 40% of the row ellipsizes rather than pushing **View nest** off the row.
   Offline, dispatch, and unsaved-piece notices scroll with the job card, so a banner
   cannot push Hold, Back to jobs, or that keypad off the locked screen. The action grid stays
-  put. Join / Leave, Record pieces, Hold, Suggest, Back to jobs, View nest,
+  put. Join / Leave, Record pieces, Hold, Andon, Suggest, Back to jobs, View nest,
   Lock station, and a note's More control stay at least 48px. Record pieces auto-finishes
   the step when recorded good reaches the required quantity.
 - **Single-operator kiosk → the CLOCK IN? confirm card.** Under the quantity line, above the

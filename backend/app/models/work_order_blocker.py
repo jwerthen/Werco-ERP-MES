@@ -131,6 +131,9 @@ class WorkOrderBlocker(Base, TenantMixin):
     responded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     raised_via = Column(String(20), nullable=True)
     sla_minutes = Column(Integer, nullable=True)
+    # SLA / board elapsed start. Flagging an ordinary hold sets this to the
+    # flag instant so the clock does not inherit the earlier hold's reported_at.
+    andon_raised_at = Column(DateTime(timezone=True), nullable=True)
 
     work_order = relationship("WorkOrder")
     operation = relationship("WorkOrderOperation")

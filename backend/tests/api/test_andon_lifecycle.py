@@ -275,12 +275,15 @@ def test_flagging_ordinary_hold_emits_andon_created(client, db_session, test_com
     blocker = db_session.query(WorkOrderBlocker).filter(WorkOrderBlocker.operation_id == op.id).one()
     assert blocker.raised_via == "kiosk"
     assert blocker.sla_minutes is not None
+    assert blocker.andon_raised_at is not None
     from app.models.operational_event import OperationalEvent
 
     events = (
         db_session.query(OperationalEvent).filter(OperationalEvent.event_type == "work_order_blocker_created").all()
     )
-    assert any((event.event_payload or {}).get("andon") is True for event in events)
+    flagged = [event for event in events if (event.event_payload or {}).get("andon") is True]
+    assert flagged
+    assert all((event.event_payload or {}).get("upgraded_from_hold") is True for event in flagged)
 
 
 def test_escalation_skips_ordinary_holds_even_with_sla_minutes(db_session, test_company):
@@ -408,3 +411,45 @@ def test_due_tier_windows():
         )
         == 2
     )
+
+
+def test_flagging_old_hold_starts_andon_sla_at_flag_time(client, db_session, test_company, operator_headers):
+    _wo, op = _shop(db_session, test_company.id)
+    held = client.put(
+        f"/api/v1/shop-floor/operations/{op.id}/hold",
+        json={"category": "material_missing", "severity": "high", "note": "Waiting on steel", "source": "kiosk"},
+        headers=operator_headers,
+    )
+    assert held.status_code == 200, held.text
+    blocker = db_session.query(WorkOrderBlocker).filter(WorkOrderBlocker.operation_id == op.id).one()
+    original_reported = datetime.utcnow() - timedelta(minutes=40)
+    blocker.reported_at = original_reported
+    db_session.commit()
+
+    raised = client.post(
+        "/api/v1/shop-floor/andon/raise",
+        json={"operation_id": op.id, "button": "material", "raised_via": "kiosk"},
+        headers=operator_headers,
+    )
+    assert raised.status_code == 200, raised.text
+    db_session.refresh(blocker)
+    reported = blocker.reported_at.replace(tzinfo=None) if blocker.reported_at.tzinfo else blocker.reported_at
+    flagged_at = (
+        blocker.andon_raised_at.replace(tzinfo=None) if blocker.andon_raised_at.tzinfo else blocker.andon_raised_at
+    )
+    assert abs((reported - original_reported).total_seconds()) < 2
+    assert flagged_at > original_reported + timedelta(minutes=30)
+
+    count = AndonService(db_session).escalate_company(company_id=test_company.id, now=datetime.utcnow())
+    db_session.commit()
+    db_session.refresh(blocker)
+    assert count == 0
+    assert blocker.escalation_tier == 0
+
+    later = AndonService(db_session).escalate_company(
+        company_id=test_company.id, now=blocker.andon_raised_at + timedelta(minutes=3)
+    )
+    db_session.commit()
+    db_session.refresh(blocker)
+    assert later == 1
+    assert blocker.escalation_tier == 1
